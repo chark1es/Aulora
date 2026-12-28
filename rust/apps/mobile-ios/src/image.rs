@@ -24,8 +24,10 @@ const SMALL: u32 = 640;
 const MOST_PIXELS: u64 = 100_000_000;
 const JPEG: &str = "public.jpeg";
 const PNG: &str = "public.png";
-/// These go as they are. They move, or have sharp edges and holes, and no place in them.
-const AS_THEY_ARE: [(&str, &str); 3] = [
+/// These go as they are. Every app can show them, and `aulora-screens` takes out where they
+/// were taken.
+const AS_THEY_ARE: [(&str, &str); 4] = [
+    (JPEG, "image/jpeg"),
     (PNG, "image/png"),
     ("com.compuserve.gif", "image/gif"),
     ("org.webmproject.webp", "image/webp"),
@@ -133,7 +135,7 @@ impl Source {
         }
         let less = self.draw(SMALL)?;
         let kind = self.kind();
-        let has_holes = AS_THEY_ARE.iter().any(|(own, _)| *own == kind);
+        let has_holes = kind != JPEG && AS_THEY_ARE.iter().any(|(own, _)| *own == kind);
         let kinds = if has_holes {
             &[PNG, JPEG][..]
         } else {
@@ -191,8 +193,8 @@ pub fn take_shot(shot: &UIImage, into: &Path) -> Option<About> {
     })
 }
 
-/// Copies a photo of the phone's library to `into`. Photos become JPEG, which every app and
-/// browser can show, and lose the place where they were taken.
+/// Copies a photo of the phone's library to `into`. What not every app and browser can show
+/// becomes JPEG.
 pub fn take_photo(from: &Path, into: &Path) -> Option<About> {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     autoreleasepool(|_| {

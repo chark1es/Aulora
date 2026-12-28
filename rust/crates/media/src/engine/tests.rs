@@ -978,6 +978,46 @@ fn the_newest_share_wins() {
 }
 
 #[test]
+fn someone_can_see_themselves_before_the_call_and_nobody_else_does() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        let room = Arc::clone(&rig.room);
+        let show = Command::Show(TileKey::OwnCamera, Some((320, 180)));
+        rig.engine.send(show.clone());
+        rig.engine.send(Command::TestCamera(true));
+        let engine = rig.engine.clone();
+        let sees = || engine.picture(&TileKey::OwnCamera).is_some();
+        rig.seen("themselves", sees).await;
+        rig.until("the cameras", |view| !view.cameras.is_empty())
+            .await;
+        // In a call by voice, it closes unless they say so.
+        rig.join().await;
+        rig.engine.send(show.clone());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!sees() && !rig.view.borrow().media.camera);
+        assert_eq!(*room.pictures.lock().unwrap(), 0);
+        rig.engine.send(Command::Leave);
+        rig.until("leaving", |view| view.phase == Phase::Idle).await;
+
+        rig.engine.send(show);
+        rig.engine.send(Command::TestCamera(true));
+        rig.seen("themselves again", sees).await;
+        rig.engine
+            .send(Command::Join(JoinTarget::Call("c1".into())));
+        rig.engine.send(Command::Camera(true));
+        rig.until("the camera in the call", |view| view.media.camera)
+            .await;
+        rig.seen("pictures", || *room.pictures.lock().unwrap() > 0)
+            .await;
+        // The check was over with the call, and this ends nothing.
+        rig.engine.send(Command::TestCamera(false));
+        rig.engine.send(Command::Mute(true));
+        let view = rig.until("muting", |view| view.media.muted).await;
+        assert!(view.media.camera && view.problems.is_empty());
+    });
+}
+
+#[test]
 fn an_unplugged_camera_is_off_and_says_why() {
     limited(Clock::Real, || async {
         let mut rig = Rig::new(plain());

@@ -436,6 +436,13 @@ impl Phone {
         Ok(())
     }
 
+    /// The same in any app, for what does nothing for a screen reader.
+    pub fn tap(&self, node: &Node) -> Outcome {
+        let (x, y) = node.bounds.center();
+        self.shell(&format!("input tap {x} {y}"))?;
+        Ok(())
+    }
+
     pub fn open_conversation(&self, title: &str) -> Outcome {
         let row = self.find_start(&format!("{title}: "))?;
         self.press(row.label())?;

@@ -63,9 +63,7 @@ pub fn view(enter: &Enter, goes_back: bool, authority: &'static str) -> View {
                 goes_back,
                 is_list: false,
                 spot: None,
-                room: None,
-                picture: None,
-                call: false,
+                ..Shape::default()
             },
             status,
             busy,
@@ -158,9 +156,7 @@ pub fn view(enter: &Enter, goes_back: bool, authority: &'static str) -> View {
             goes_back: true,
             is_list: false,
             spot: None,
-            room: None,
-            picture: None,
-            call: false,
+            ..Shape::default()
         },
         status,
         busy,

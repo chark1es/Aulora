@@ -9,7 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use aulora_account::{Accounts, Bytes, Do, Now as Clock, Told};
 use aulora_api::{Command, Failure, Id, Query, attachments::Variant, chat::Message};
 use aulora_api_client::{Link, News, Reader};
-use aulora_client_chat::{Unsent, outbox::Next as Leaving};
+use aulora_client_chat::{
+    Unsent,
+    outbox::{Next as Leaving, Posted, Posting},
+};
+use aulora_client_emoji::{Recent, Tone};
 
 use crate::{
     About, Added, Asker, Change, Changer, Conversation, Fill, Find, Index, Keep, Now, Out, Part,
@@ -81,6 +85,27 @@ pub enum Say {
     Sources,
     /// After [`Talks::pause`]: everything is written down.
     Rested,
+    /// The device has this command of [`Talks::post`] now, or why not.
+    Written { id: Id, result: Result<(), String> },
+    /// [`Talks::posted`] says something else than before.
+    Posted,
+    /// [`Talks::recent`] is there now, or different.
+    Recent,
+}
+
+/// Of the emojis.
+enum Chosen {
+    Emoji { emoji: String, name: String },
+    Tone(Option<Tone>),
+}
+
+impl Chosen {
+    fn mark(&self, recent: &mut Recent) {
+        match self {
+            Self::Emoji { emoji, name } => recent.used(emoji, name),
+            Self::Tone(tone) => recent.tone = *tone,
+        }
+    }
 }
 
 struct Talk {
@@ -130,6 +155,11 @@ pub struct Talks {
     files: Files,
     /// What the outbox has of `unsent`.
     outbox: Vec<Unsent>,
+    /// The commands in it that aren't messages.
+    posted: Vec<Posted>,
+    recent: Recent,
+    /// What someone chose before the store had answered. Nothing once it has.
+    early: Option<Vec<Chosen>>,
 }
 
 struct Asking<'a>(&'a mut Accounts, u64);
@@ -174,9 +204,12 @@ impl Talks {
             search: Search::default(),
             files,
             outbox: vec![],
+            posted: vec![],
+            recent: Recent::default(),
+            early: Some(vec![]),
         };
         let step = Step {
-            jobs: vec![Job(Work::Refresh), first],
+            jobs: vec![Job(Work::Refresh), first, Job(Work::Recent)],
             ..Step::default()
         };
         (this, step)
@@ -377,7 +410,9 @@ impl Talks {
                 let out = talk.talk.done(act, result, clock);
                 self.apply(accounts, &channel, out, now, step);
             }
-        } else if self.unsent.iter().any(|unsent| unsent.id == *op) {
+        } else if self.unsent.iter().any(|unsent| unsent.id == *op)
+            || self.posted.iter().any(|posted| posted.id == *op)
+        {
             let op = op.clone();
             let now = now.ticks;
             step.jobs.push(Job(Work::Answered { op, said, now }));
@@ -482,7 +517,27 @@ impl Talks {
                 }
                 self.pump(now, step);
             }
-            Came::Unsent(unsent) => {
+            Came::Posted { id, result } => {
+                let result = result.map_err(str::to_owned);
+                step.says.push(Say::Written { id, result });
+                self.pump(now, step);
+            }
+            Came::Recent(text) => {
+                self.recent = Recent::from_text(text.as_deref());
+                let early = self.early.take().unwrap_or_default();
+                for chosen in &early {
+                    chosen.mark(&mut self.recent);
+                }
+                if !early.is_empty() {
+                    step.jobs.push(Job(Work::KeepRecent(self.recent.to_text())));
+                }
+                step.says.push(Say::Recent);
+            }
+            Came::Unsent(unsent, posted) => {
+                if self.posted != posted {
+                    self.posted = posted;
+                    step.says.push(Say::Posted);
+                }
                 self.outbox = unsent;
                 self.gather(step);
             }
@@ -794,12 +849,72 @@ impl Talks {
         self.finish(step, now)
     }
 
+    // Other commands that have to survive a crash.
+
+    /// Stores a command, and sends it until the server has answered, also after a restart.
+    /// [`Say::Written`] says whether the device has it. Those of one stream leave in their
+    /// order. What came of it shows in its stream, and [`Talks::posted`] has it until then.
+    pub fn post(&mut self, posting: Posting, now: Clock) -> Step {
+        let step = Step {
+            jobs: vec![Job(Work::Post(Box::new(posting)))],
+            ..Step::default()
+        };
+        self.finish(step, now)
+    }
+
+    /// Commands that the server doesn't have yet, and those that it refused, with the reason.
+    /// [`Talks::retry`] and [`Talks::discard`] are for those too.
+    pub fn posted(&self) -> &[Posted] {
+        &self.posted
+    }
+
+    // Emojis.
+
+    /// The emojis that this person used last on this device, and their skin tone. Empty until
+    /// the store has answered. [`Say::Recent`] says when that is.
+    pub fn recent(&self) -> &Recent {
+        &self.recent
+    }
+
+    /// Someone has chosen this emoji, for a message or a reaction. `name` is what a screen
+    /// reader says for it, from the picker or [`Recent::quick`].
+    pub fn used(&mut self, emoji: &str, name: &str, now: Clock) -> Step {
+        let (emoji, name) = (emoji.to_owned(), name.to_owned());
+        self.choose(Chosen::Emoji { emoji, name }, now)
+    }
+
+    /// The skin tone for every emoji that takes one, until someone chooses another.
+    pub fn set_tone(&mut self, tone: Option<Tone>, now: Clock) -> Step {
+        self.choose(Chosen::Tone(tone), now)
+    }
+
+    fn choose(&mut self, chosen: Chosen, now: Clock) -> Step {
+        let mut step = Step::default();
+        let before = self.recent.clone();
+        chosen.mark(&mut self.recent);
+        if let Some(early) = &mut self.early {
+            // The store has older ones, which must not be lost.
+            early.push(chosen);
+        } else if self.recent != before {
+            step.jobs.push(Job(Work::KeepRecent(self.recent.to_text())));
+        }
+        if self.recent != before {
+            step.says.push(Say::Recent);
+        }
+        self.finish(step, now)
+    }
+
     // Files. A message can be sent before its files are there. It waits for them, also after a
     // restart, and later messages don't wait for it.
 
     /// The files that someone has added in this place.
     pub fn added(&self, channel: &Id, slot: &Slot) -> Vec<Added> {
         self.files.added(channel, slot)
+    }
+
+    /// Whether this file still belongs to a message that isn't sent yet.
+    pub fn has(&self, file: u64) -> bool {
+        self.files.has(file)
     }
 
     /// The files that an unsent message waits for. Empty for any other.
@@ -891,7 +1006,9 @@ impl Talks {
 
     /// Whether anything is still being sent or loaded.
     pub fn is_busy(&self) -> bool {
-        self.files.is_busy() || self.outbox.iter().any(|unsent| unsent.failed.is_none())
+        self.files.is_busy()
+            || self.outbox.iter().any(|unsent| unsent.failed.is_none())
+            || self.posted.iter().any(|posted| posted.failed.is_none())
     }
 
     /// The system is about to stop the app. No new part leaves, and one that breaks off isn't

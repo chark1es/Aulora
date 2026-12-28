@@ -4,23 +4,24 @@ mod find;
 mod lane;
 mod naming;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod viewer;
 
 pub use self::find::FindView;
 use crate::{
-    body,
+    body, calls,
     people::{Heard, People},
+    workspace::place_of,
 };
-use aulora_api::{Id, chat::Message};
+use aulora_api::{Id, access::ChannelKind, chat::Message};
 use aulora_conversation::{Conversation, Now, Out, Place, Say, Thread};
 use aulora_ui_gpui::{
     features::Host,
     kit::{self, Kind},
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
-    SharedString, Subscription, Window, div, prelude::*,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
+    KeyDownEvent, SharedString, Subscription, Window, div, prelude::*,
 };
 use lane::{Lane, OpenPicture, OpenThread};
 use viewer::{Closed, Viewer};
@@ -225,13 +226,13 @@ impl ChatView {
                 .py_3()
                 .border_b_1()
                 .border_color(kit::color(colors.border))
-                .child(kit::muted(colors, name))
+                .child(kit::note(colors, self.id("root.name"), name))
                 .child(
                     div()
                         .id(self.id("root"))
                         .max_h(kit::space(40))
                         .overflow_y_scroll()
-                        .child(shown),
+                        .child(kit::paragraph(self.id("root.text"), shown)),
                 ),
         )
     }
@@ -372,6 +373,18 @@ impl ChatView {
         let title = lists.zip(channel).map(|(lists, it)| lists.title(it));
         let topic = channel.and_then(|channel| channel.topic.clone());
         let topic = topic.filter(|topic| !topic.trim().is_empty());
+        let can_call = channel
+            .filter(|channel| channel.kind.is_direct() || channel.kind == ChannelKind::Voice);
+        let call = can_call.and_then(|channel| calls::route_to(&channel.id));
+        let call = call.map(|route| {
+            let host = self.host.clone();
+            kit::button(colors, self.id("call"), "Call", Kind::Other, true).on_click(
+                move |event: &ClickEvent, w, cx| {
+                    let place = place_of(event, cx);
+                    host.open(&route, place, w, cx);
+                },
+            )
+        });
         div()
             .flex()
             .flex_none()
@@ -386,8 +399,11 @@ impl ChatView {
                     .flex_1()
                     .min_w_0()
                     .child(kit::title(self.id("title"), title.unwrap_or_default()))
-                    .children(topic.map(|topic| kit::muted(colors, topic).truncate())),
+                    .children(
+                        topic.map(|topic| kit::note(colors, self.id("topic"), topic).truncate()),
+                    ),
             )
+            .children(call)
             .child(
                 kit::button(colors, self.id("pinned"), "Pinned", Kind::Other, true)
                     .aria_label("Pinned messages")

@@ -260,7 +260,7 @@ fn paths(rows: &[usize]) -> Retained<NSArray<NSIndexPath>> {
 }
 
 /// A line of buttons that scrolls sideways, and what the buttons go into.
-fn names(mtm: MainThreadMarker) -> (Retained<UIScrollView>, Retained<UIStackView>) {
+pub fn names(mtm: MainThreadMarker) -> (Retained<UIScrollView>, Retained<UIStackView>) {
     let scroll = UIScrollView::new(mtm);
     scroll.setShowsHorizontalScrollIndicator(false);
     scroll.setHidden(true);
@@ -835,6 +835,11 @@ impl Talk {
                 Hint::Write(_) => {
                     self.ivars().writes.set(true);
                     app::soon();
+                }
+                Hint::Ask(_, file) => {
+                    if let Some(parts) = self.parts() {
+                        parts.files.focus(file);
+                    }
                 }
                 Hint::Say(_)
                 | Hint::Copy(_)

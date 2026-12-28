@@ -2,11 +2,9 @@
 //! Drafts, unsent messages and the search index are stored in this browser.
 #![cfg(target_family = "wasm")]
 mod actions;
-mod body;
 mod conversation;
 mod counts;
 mod directory;
-mod draft;
 mod line;
 mod outbox;
 mod room;

@@ -166,6 +166,32 @@ test("a name can be chosen by keyboard, and calls that person", async ({
   await expect(rail.getByRole("link", { name: /^Chat(, new activity)?$/ })).toBeVisible();
 });
 
+test("blanks at the end are neither sent nor saved", async ({ owner, member, newChannel }) => {
+  await member("Theo Park");
+  const id = await newChannel("blanks");
+  const page = await owner.open(`/chat/${id}`);
+  const newest = async () => {
+    const question = { channel: id, from: { type: "newest" } };
+    return (await owner.ask("chat.history", question)).messages.map((one) => one.body);
+  };
+  // Choosing a name leaves a space for the next word.
+  await composer(page).pressSequentially("Look, @the");
+  await expect(view(page).getByRole("listbox", { name: "Suggestions" })).toBeVisible();
+  await composer(page).press("Enter");
+  await expect(composer(page)).toHaveValue("Look, @Theo Park ");
+  await composer(page).press("Enter");
+  await expect.poll(newest).toEqual(["Look, @Theo Park"]);
+  await choose(page, "Look,", "Edit");
+  await page.getByRole("textbox", { name: "Text" }).fill("  indented \n\n");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(newest).toEqual(["  indented"]);
+  // Nothing but blanks is no message.
+  await composer(page).fill(" \n ");
+  await composer(page).press("Enter");
+  await write(page, "the end");
+  await expect.poll(newest).toEqual(["  indented", "the end"]);
+});
+
 test("unread messages are marked, and reading moves the mark", async ({
   owner,
   member,

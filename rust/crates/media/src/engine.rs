@@ -41,8 +41,8 @@ use crate::{
     transcriber::{Dial, Dictation, StoppedBecause, TranscriberState},
     transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
     video::{
-        BgraFrame, DecodedPicture, I420Frame, Picture, ShareProfile, Tiles, TilesStats, VideoSink,
-        camera_encoding, share_codec, share_profile,
+        BgraFrame, DecodedPicture, I420Frame, Picture, PlaneSink, ShareProfile, Tiles, TilesStats,
+        VideoSink, camera_encoding, share_codec, share_profile,
     },
 };
 
@@ -101,8 +101,8 @@ pub enum Command {
     OptOut(TranscriptId, bool),
     /// Tries again after [`TranscriberState::Stopped`].
     TranscribeAgain,
-    /// This and [`Self::Deafen`] count from [`Self::Join`] on, also before the server has
-    /// answered.
+    /// This, [`Self::Deafen`] and [`Self::Camera`] count from [`Self::Join`] on, also before
+    /// the server has answered.
     Mute(bool),
     Deafen(bool),
     /// The push-to-talk key went down or up.
@@ -122,6 +122,9 @@ pub enum Command {
     Settings(Box<Settings>),
     /// Runs the microphone's meter outside a call, for the settings page.
     TestMicrophone(bool),
+    /// Opens the camera outside a call, for whoever wants to see themselves first. Nobody else
+    /// sees it. Its picture is [`TileKey::OwnCamera`].
+    TestCamera(bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -293,6 +296,15 @@ impl Engine {
     /// The newest picture of a tile that [`Command::Show`] made visible.
     pub fn picture(&self, tile: &TileKey) -> Option<Arc<BgraFrame>> {
         self.shared.tiles.latest(tile)
+    }
+
+    /// Gives the pictures of a tile to an app that draws them itself, as phones do, or stops
+    /// that. It still gets them only while [`Command::Show`] makes the tile visible. Set it
+    /// again in each call, because a call takes its tiles with it.
+    ///
+    /// Our own shared screen has no planes, and stays in [`Self::picture`].
+    pub fn draw(&self, tile: &TileKey, sink: Option<PlaneSink>) {
+        self.shared.tiles.set_sink(tile, sink);
     }
 
     /// Someone's voice level, 0 to 1. Read it while drawing a meter.
@@ -473,6 +485,8 @@ struct Chosen {
     /// Nothing: as the settings say.
     muted: Option<bool>,
     deafened: bool,
+    /// Nothing: as the settings say, and only in a call with pictures.
+    camera: Option<bool>,
 }
 
 struct Driver {
@@ -500,6 +514,7 @@ struct Driver {
     send_again_at: Option<u64>,
     voice: Option<Voice>,
     testing_microphone: bool,
+    testing_camera: bool,
     talking: bool,
     /// What they chose since they asked to join. The server's answer comes later, and
     /// their media only starts with it.
@@ -581,6 +596,7 @@ impl Driver {
             send_again_at: None,
             voice: None,
             testing_microphone: false,
+            testing_camera: false,
             talking: false,
             chosen: Chosen::default(),
             interrupted: false,
@@ -784,6 +800,7 @@ impl Driver {
                 vec![]
             }
             Command::Camera(on) => {
+                self.chosen.camera = Some(on);
                 if on {
                     self.governor.camera_restarted();
                 }
@@ -831,6 +848,10 @@ impl Driver {
             Command::TestMicrophone(on) => {
                 self.testing_microphone = on;
                 self.follow_voice();
+                vec![]
+            }
+            Command::TestCamera(on) => {
+                self.test_camera(on);
                 vec![]
             }
         };
@@ -954,7 +975,7 @@ impl Driver {
             }
             Done::CameraOpen(request, answer) => {
                 // A cancelled one is dropped here, which closes the camera.
-                if request == self.camera_request && self.media.camera {
+                if request == self.camera_request && self.uses_camera() {
                     match answer {
                         Ok(camera) => {
                             self.camera = Some(camera);
@@ -962,6 +983,7 @@ impl Driver {
                         }
                         Err(error) => {
                             self.set_camera(false);
+                            self.test_camera(false);
                             self.problem(Problem::Camera(error));
                         }
                     }
@@ -1314,6 +1336,7 @@ impl Driver {
         if self.camera.as_ref().is_some_and(|open| open.broken.get()) {
             // Another camera could show what nobody meant to show.
             self.set_camera(false);
+            self.test_camera(false);
             self.problem(Problem::Camera(DeviceError::Missing));
         }
         if let Some(share) = &mut self.share
@@ -1384,8 +1407,12 @@ impl Driver {
             .session
             .call()
             .is_some_and(|call| call.kind == CallKind::Video);
-        if video && self.settings.join_with_camera {
+        let as_set = video && self.settings.join_with_camera;
+        if self.chosen.camera.unwrap_or(as_set) {
             self.set_camera(true);
+        }
+        if !self.media.camera {
+            self.test_camera(false);
         }
     }
 
@@ -1562,15 +1589,43 @@ impl Driver {
         }
         self.media.camera = on;
         if on {
-            self.open_camera();
+            // Whoever looked at themselves before has it open already.
+            if !std::mem::take(&mut self.testing_camera) {
+                self.open_camera();
+            }
             self.publish_camera();
         } else {
-            self.camera_request += 1;
-            self.camera = None;
-            self.camera_path.send_to(None);
-            self.shared.tiles.blank(&TileKey::OwnCamera);
+            self.close_camera();
             self.unpublish(Source::Camera);
             self.solve(Problem::NotSent(Source::Camera).kind());
+        }
+    }
+
+    fn close_camera(&mut self) {
+        self.camera_request += 1;
+        self.camera = None;
+        self.camera_path.send_to(None);
+        self.shared.tiles.blank(&TileKey::OwnCamera);
+    }
+
+    fn uses_camera(&self) -> bool {
+        self.media.camera || self.testing_camera
+    }
+
+    /// In a call, the camera is what others see.
+    fn test_camera(&mut self, on: bool) {
+        if on == self.testing_camera || on && self.session.call().is_some() {
+            return;
+        }
+        if on && !self.camera_path.apply(&self.settings, &*self.hosts.effects) {
+            self.problem(Problem::BackgroundUnavailable);
+            return;
+        }
+        self.testing_camera = on;
+        if on {
+            self.open_camera();
+        } else {
+            self.close_camera();
         }
     }
 
@@ -1707,7 +1762,7 @@ impl Driver {
             let sink = Box::new(move |event: ShareEvent<'_>| match event {
                 ShareEvent::Picture(frame) => {
                     slot.push(frame);
-                    if let Picture::Bgra { .. } = frame {
+                    if !matches!(frame, Picture::I420(_)) {
                         shared.tiles.push(&TileKey::OwnShare, &OwnShare(frame));
                     }
                 }
@@ -1763,11 +1818,12 @@ impl Driver {
             self.talking = false;
         }
         self.apply_microphone();
-        if !self.media.camera {
+        if !self.uses_camera() {
             return;
         }
         if !self.camera_path.apply(&self.settings, &*self.hosts.effects) {
             self.set_camera(false);
+            self.test_camera(false);
             self.problem(Problem::BackgroundUnavailable);
             return;
         }
@@ -1892,7 +1948,14 @@ impl DecodedPicture for OwnShare<'_> {
         self.0.size()
     }
     fn write_bgra(&self, out: &mut [u8]) {
+        let is_red_first = matches!(self.0, Picture::Rgba { .. });
         if let Picture::Bgra {
+            stride,
+            data,
+            width,
+            ..
+        }
+        | Picture::Rgba {
             stride,
             data,
             width,
@@ -1905,6 +1968,11 @@ impl DecodedPicture for OwnShare<'_> {
                 .zip(data.chunks(stride.max(1)))
             {
                 to.copy_from_slice(&from[..row]);
+                if is_red_first {
+                    for pixel in to.as_chunks_mut::<4>().0 {
+                        pixel.swap(0, 2);
+                    }
+                }
             }
         }
     }

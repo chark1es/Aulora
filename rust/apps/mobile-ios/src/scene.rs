@@ -8,11 +8,12 @@ use aulora_ui_uikit::theme::{color, letter};
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class};
-use objc2_foundation::{NSArray, ns_string};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, ns_string};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIApplicationDelegate, UIButton,
-    UIButtonConfiguration, UIResponder, UIScene, UISceneConnectionOptions, UISceneDelegate,
-    UISceneSession, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    UIButtonConfiguration, UIPopoverArrowDirection, UIResponder, UIScene, UISceneConnectionOptions,
+    UISceneDelegate, UISceneSession, UIView, UIViewController, UIWindow, UIWindowScene,
+    UIWindowSceneDelegate,
 };
 
 use crate::app;
@@ -238,6 +239,16 @@ impl Window {
         let mut top: Retained<UIViewController> = Retained::into_super(self.deck.clone());
         while let Some(next) = top.presentedViewController() {
             top = next;
+        }
+        // An iPad shows some of them, such as the one for sharing, beside what they are about,
+        // and UIKit throws if they aren't told where that is. The others have no such thing.
+        let beside = sheet.popoverPresentationController();
+        if let (Some(beside), Some(view)) = (beside, top.view()) {
+            let size = view.bounds().size;
+            let middle = NSPoint::new(size.width / 2., size.height / 2.);
+            beside.setSourceView(Some(&view));
+            beside.setSourceRect(NSRect::new(middle, NSSize::new(0., 0.)));
+            beside.setPermittedArrowDirections(UIPopoverArrowDirection::empty());
         }
         top.presentViewController_animated_completion(sheet, true, None);
     }

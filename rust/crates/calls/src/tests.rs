@@ -2,8 +2,7 @@
 //! nothing here ever reaches a network.
 
 use std::{
-    collections::HashSet,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -15,106 +14,18 @@ use aulora_account::{
 use aulora_api::{Code, Failure, Server, identity::Device};
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_media::{
-    audio::{AudioSink, Unprocessed, device::Broken},
-    camera::NoEffects,
-    control::{Grant, JoinTarget, Refusal, SeatIdentity, UserId, VideoCodec},
-    engine::{CallView, Command, Hosts, Phase},
-    quality::LinkSample,
-    session::{LinkEvent, Notice, TranscriptNotice},
-    synthetic::{ColourCamera, ColourScreen, ToneAudio},
+    control::{JoinTarget, Refusal, UserId, VideoCodec},
+    engine::{CallView, Command, Phase},
+    session::{Notice, TranscriptNotice},
+    settings::Settings,
     transcriber::TranscriberState,
-    transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
-    video::{CameraEncoding, Picture, ShareProfile, VideoSink},
 };
-use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tokio::sync::mpsc::UnboundedSender;
 
-use crate::*;
-
-/// The grants that someone came into the room with.
-#[derive(Clone, Default)]
-struct Room(Arc<Mutex<Vec<Grant>>>);
-
-struct Nothing;
-impl AudioSink for Nothing {
-    fn push(&self, _: &[i16]) {}
-}
-impl VideoSink for Nothing {
-    fn push(&self, _: Picture<'_>) {}
-}
-
-impl Transport for Room {
-    fn decodes(&self) -> Vec<VideoCodec> {
-        vec![VideoCodec::Vp8, VideoCodec::Vp9]
-    }
-    fn connect(
-        &self,
-        grant: Grant,
-        _: Arc<dyn RemoteMedia>,
-        events: UnboundedSender<LinkEvent>,
-    ) -> BoxFuture<'static, Result<Arc<dyn Connection>, TransportError>> {
-        self.0.lock().unwrap().push(grant);
-        Box::pin(async move { Ok(Arc::new(Seated(events)) as Arc<dyn Connection>) })
-    }
-}
-
-/// Keeps the way for events open, as a connection does.
-struct Seated(#[allow(dead_code)] UnboundedSender<LinkEvent>);
-
-impl Connection for Seated {
-    fn publish_microphone(
-        &self,
-        _: bool,
-    ) -> BoxFuture<'_, Result<Arc<dyn AudioSink>, TransportError>> {
-        Box::pin(async { Ok(Arc::new(Nothing) as Arc<dyn AudioSink>) })
-    }
-    fn publish_camera(
-        &self,
-        _: CameraEncoding,
-    ) -> BoxFuture<'_, Result<Arc<dyn VideoSink>, TransportError>> {
-        Box::pin(async { Ok(Arc::new(Nothing) as Arc<dyn VideoSink>) })
-    }
-    fn publish_share(
-        &self,
-        _: ShareProfile,
-    ) -> BoxFuture<'_, Result<Arc<dyn VideoSink>, TransportError>> {
-        Box::pin(async { Ok(Arc::new(Nothing) as Arc<dyn VideoSink>) })
-    }
-    fn publish_share_audio(&self) -> BoxFuture<'_, Result<Arc<dyn AudioSink>, TransportError>> {
-        Box::pin(async { Ok(Arc::new(Nothing) as Arc<dyn AudioSink>) })
-    }
-    fn unpublish(&self, _: Source) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-    fn set_muted(&self, _: bool) {}
-    fn set_deafened(&self, _: bool) {}
-    fn admit(&self, _: HashSet<SeatIdentity>) {}
-    fn show(&self, _: &TrackKey, _: Option<(u32, u32)>) {}
-    fn stats(&self) -> BoxFuture<'_, LinkSample> {
-        Box::pin(async { LinkSample::default() })
-    }
-    fn close(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-}
-
-fn hosts(room: Room) -> MakeHosts {
-    Box::new(move |control| Hosts {
-        control,
-        transport: Arc::new(room.clone()),
-        audio: Arc::new(ToneAudio::new(440.0)),
-        camera: Arc::new(ColourCamera::new([255, 0, 0])),
-        share: Arc::new(ColourScreen {
-            bgr: [255, 0, 0],
-            hz: 880.0,
-            muted_system: Broken::default(),
-        }),
-        effects: Arc::new(NoEffects),
-        processor: Arc::new(|| Box::new(Unprocessed)),
-        transcriber: None,
-    })
-}
+use crate::{
+    fixtures::{Room, call, hosts},
+    *,
+};
 
 /// No two are the same, as with real chance.
 fn bytes() -> Option<[u8; 64]> {
@@ -131,27 +42,6 @@ fn now() -> Now {
         ticks: 1_000,
         unix: 1_800_000_000_000,
     }
-}
-
-/// A call with these people in it. Mira's own row names the client that she is on.
-fn call(version: i64, people: &[(&str, i64)]) -> Value {
-    let rows = people.iter().map(|(user, generation)| {
-        let own = *user == "mira";
-        json!({
-            "user": user, "generation": generation, "identity": format!("x{user}{generation}"),
-            "guest": null, "joinedAt": 0, "silenced": false,
-            "media": {"muted": false, "deafened": false, "camera": false, "sharing": false},
-            "client": own.then_some("this-app"),
-            "rights": own.then(|| json!({"speak": true, "camera": true, "share": true})),
-        })
-    });
-    json!({
-        "id": "c1", "channel": "voice", "kind": "voice", "status": "active",
-        "initiator": "theo", "version": version, "room": 1, "startedAt": 0, "ringing": [],
-        "sharer": null, "participants": rows.collect::<Vec<_>>(), "aloneDeadline": null,
-        "aloneTimeoutSeconds": null, "endedBecause": null, "transcript": null, "putOut": null,
-        "codecs": ["vp8", "vp9", "h266"], "report": false, "serverNow": 1_000,
-    })
 }
 
 /// Mira's app, signed in to two servers. The first has a call with Theo in it.
@@ -412,6 +302,157 @@ fn a_call_on_one_server_is_left_before_one_on_another() {
     assert_eq!(stage.join(1), Err(Unsent::Busy(first)));
     let (number, view) = stage.calls.view().unwrap();
     assert_eq!((number, view.phase), (first, Phase::Connected));
+}
+
+#[test]
+fn a_call_with_another_account_ends_before_the_next_one_begins() {
+    let mut stage = Stage::new();
+    let quiet = Settings {
+        join_muted: true,
+        ..Settings::default()
+    };
+    stage.calls.set_settings(quiet);
+    stage.seated();
+    let second = stage.number(1);
+    let target = JoinTarget::Call("c9".into());
+    let sent = stage.calls.switch(second, target, &stage.accounts);
+    assert_eq!(sent, Ok(()));
+    stage.command("calls.leave");
+    let socket = stage.sockets[1];
+    let args = stage.until("the other server", |this| {
+        let joins = |(to, frame): &&(u64, Value)| *to == socket && frame["name"] == "calls.join";
+        this.frames
+            .iter()
+            .find(joins)
+            .map(|(_, frame)| frame["args"].clone())
+    });
+    assert_eq!(args["call"], "c9");
+    assert_eq!(stage.calls.view().unwrap().0, second);
+    assert!(stage.calls.settings().join_muted, "also for a new engine");
+}
+
+/// Theo calls Mira on the first server.
+fn ringing(version: i64) -> Value {
+    let mut call = call(version, &[("theo", 1)]);
+    call["id"] = json!("c2");
+    call["channel"] = json!("both");
+    call["status"] = json!("ringing");
+    call["ringing"] = json!(["mira"]);
+    call
+}
+
+#[test]
+fn a_call_rings_without_an_engine_until_someone_reacts_or_the_time_is_over() {
+    let mut stage = Stage::new();
+    let number = stage.number(0);
+    let ids = |stage: &Stage, ticks: u64| {
+        let at = Now { ticks, ..now() };
+        let all = stage.calls.ringing(&stage.accounts, at);
+        let ids = all
+            .iter()
+            .map(|(to, call)| (*to, call.id.as_str().to_owned()));
+        ids.collect::<Vec<_>>()
+    };
+    assert!(ids(&stage, 1_000).is_empty());
+    stage.event(2, json!({"id": "c2", "call": ringing(1)}));
+    let rings = [(number, "c2".to_owned())];
+    assert_eq!(ids(&stage, 1_000), rings);
+    assert!(stage.calls.view().is_none());
+    // It began one second before the server said so.
+    assert_eq!(ids(&stage, 59_999), rings);
+    assert!(ids(&stage, 60_000).is_empty());
+
+    let out = stage
+        .calls
+        .decline(number, &id("c2"), &mut stage.accounts, now());
+    stage.carry_out(out);
+    let (op, args) = stage.command("calls.decline");
+    assert_eq!(args, json!({"call": "c2"}));
+    assert!(ids(&stage, 1_000).is_empty(), "at once");
+    assert_eq!(stage.calls.take_refused(number), None);
+    let error = Failure {
+        code: Code::Unavailable,
+        message: String::new(),
+        retry_after_ms: None,
+    };
+    let op = id(&op);
+    stage.hear(stage.sockets[0], Server::Failed { op, error });
+    let refused = stage.calls.take_refused(number);
+    assert_eq!(refused, Some(Code::Unavailable));
+    assert_eq!(stage.calls.take_refused(number), None, "said once");
+    // Something else about it changes, and it stays quiet.
+    stage.event(3, json!({"id": "c2", "call": ringing(2)}));
+    assert!(ids(&stage, 1_000).is_empty());
+}
+
+#[test]
+fn a_call_is_only_heard_as_the_person_wants_it() {
+    let at = |ticks: u64| Now { ticks, ..now() };
+    let status = |choice: &str| {
+        json!({"choice": choice, "presence":
+            {"user": "mira", "status": "online", "text": null, "version": 1}})
+    };
+    let wishes = |dnd: &str, muted: &[&str], next: Option<&str>| {
+        let mute = json!({"level": null, "mute": {"type": "forever"}, "noBroadcasts": null});
+        let channels = muted
+            .iter()
+            .map(|id| json!({"channel": id, "preference": mute}));
+        json!({"workspace": {}, "dnd": dnd, "noReviews": false, "noConnections": false,
+            "channels": channels.collect::<Vec<_>>(), "next": next})
+    };
+    for (choice, dnd, muted, loud) in [
+        ("automatic", "everything", vec![], true),
+        // As it is for whoever changed nothing.
+        ("dnd", "broadcasts", vec![], true),
+        ("dnd", "allButCalls", vec![], true),
+        ("dnd", "everything", vec![], false),
+        ("automatic", "broadcasts", vec!["both"], false),
+        ("automatic", "broadcasts", vec!["elsewhere"], true),
+    ] {
+        let mut stage = Stage::new();
+        let number = stage.number(0);
+        // What was asked at the start stays without an answer.
+        stage.asked.clear();
+        stage.event(2, json!({"id": "c2", "call": ringing(1)}));
+        let is_loud = |stage: &Stage, now: Now| stage.calls.is_loud(number, &id("c2"), now);
+        assert!(!is_loud(&stage, at(1_000)), "nobody knows yet");
+        // Without any answer it rings after a while.
+        assert!(is_loud(&stage, at(4_000)));
+        stage.answer("people.status", &status(choice));
+        // The mute is on the second page.
+        let first = wishes(dnd, &[], Some("a"));
+        stage.answer("notifications.preferences", &first);
+        assert!(!is_loud(&stage, at(1_000)));
+        stage.answer("notifications.preferences", &wishes(dnd, &muted, None));
+        assert_eq!(
+            is_loud(&stage, at(1_000)),
+            loud,
+            "{choice}, {dnd}, {muted:?}"
+        );
+        // The call changes, and nobody is asked again.
+        let asked = stage.asked.len();
+        stage.event(3, json!({"id": "c2", "call": ringing(2)}));
+        assert_eq!(stage.asked.len(), asked);
+        assert_eq!(is_loud(&stage, at(1_000)), loud);
+        // The next call comes while the server doesn't answer, and this app remembers.
+        let mut next = ringing(1);
+        next["id"] = json!("c3");
+        stage.event(4, json!({"id": "c3", "call": next}));
+        assert!(stage.asked.len() > asked);
+        assert!(!stage.calls.is_loud(number, &id("c3"), at(1_000)));
+        let is_loud = stage.calls.is_loud(number, &id("c3"), at(4_000));
+        assert_eq!(is_loud, loud, "{choice}, {dnd}, {muted:?}");
+    }
+}
+
+#[test]
+fn an_answered_call_stops_ringing_at_once() {
+    let mut stage = Stage::new();
+    let number = stage.number(0);
+    stage.event(2, json!({"id": "c2", "call": ringing(1)}));
+    let join = Command::Join(JoinTarget::Call("c2".into()));
+    stage.calls.send(number, join, &stage.accounts).unwrap();
+    assert!(stage.calls.ringing(&stage.accounts, now()).is_empty());
 }
 
 #[test]

@@ -20,6 +20,7 @@ use crate::{
     Client, Pane,
     files::{self, File, Going},
     naming::Offer,
+    reacting::in_words,
     text::{self, Mark},
     view::{Action, Button, Row, Shape, View},
 };
@@ -27,8 +28,8 @@ use crate::{
 const GONE: &str = "You can’t see this conversation any more.";
 const DELETED: &str = "Message deleted";
 const NO_CHANCE: &str = "This phone can’t make a new message right now. Try again.";
-/// The web client's first ones, for a list that a thumb can reach.
-const EMOJIS: [&str; 6] = ["👍", "❤️", "😂", "🎉", "👀", "✅"];
+/// How many emojis the menu of a message offers, so that a thumb can reach the rest.
+const QUICK: usize = 6;
 
 /// A channel or conversation that is open, or a thread in it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -68,6 +69,8 @@ pub enum Does {
     Reply,
     Thread,
     React(String, bool),
+    /// Opens all emojis, to react with one.
+    PickEmoji,
     Copy,
     /// A link in it.
     Open(String),
@@ -75,6 +78,8 @@ pub enum Does {
     OpenFile(Id),
     /// Sends a message that waits, but not this file of it.
     Without(u64),
+    /// Sends this file of it, although it may say where it was taken.
+    Anyway(u64),
     Edit,
     Pin(bool),
     /// Asks first.
@@ -108,6 +113,9 @@ pub enum Hint {
     /// Add the files that another app shares to this conversation, as if they had been picked
     /// here. It comes once after [`Client::share`].
     Shared(Room),
+    /// Go to the question about this file above the field. Someone has to answer it first, and
+    /// then the message goes by itself.
+    Ask(Room, u64),
     /// Someone wants to be heard in a call. Ask the system for the microphone, or look whether it
     /// is allowed by now, and call [`Client::microphone`]. A system can only ask while the app is
     /// in front: until then, [`Call::wants_microphone`](crate::calling::Call::wants_microphone)
@@ -192,6 +200,8 @@ pub struct Said {
     pub going: Vec<Going>,
     /// Below all that, such as reactions.
     pub notes: Vec<String>,
+    /// The emojis in those, for their names.
+    pub emojis: Vec<String>,
     /// It names this person.
     pub for_me: bool,
     pub state: State,
@@ -226,9 +236,10 @@ impl Said {
             }
             out.push_str(&file);
         }
+        let emojis: Vec<&str> = self.emojis.iter().map(String::as_str).collect();
         for note in &self.notes {
             out.push_str(". ");
-            out.push_str(note);
+            out.push_str(&in_words(note, &emojis));
         }
         match &self.state {
             State::Here => {}
@@ -346,6 +357,12 @@ fn said(
         } else {
             notes(lists, message, room.thread.is_some())
         },
+        emojis: if deleted {
+            vec![]
+        } else {
+            let reactions = message.reactions.iter();
+            reactions.map(|one| one.emoji.clone()).collect()
+        },
         for_me: message.mentions_me || mentions.everyone || mentions.here,
         state: State::Here,
     })
@@ -371,6 +388,7 @@ fn unsent_row(lists: &Lists, me: &Id, unsent: &Unsent) -> Said {
             0 => vec![],
             count => vec![many(count, "file", "files")],
         },
+        emojis: vec![],
         for_me: false,
         state: match &unsent.failed {
             Some(why) => State::Failed(why.clone()),
@@ -453,6 +471,7 @@ impl Client {
             out.extend(self.follow_panes(now));
         }
         out.extend(self.name_readers());
+        self.check_picker();
         let panes = &self.panes;
         if !panes
             .all()
@@ -506,6 +525,7 @@ impl Client {
             }
         }
         self.editing.retain(|room, _| wanted.contains(room));
+        self.sending.retain(|room| wanted.contains(room));
         self.written.retain(|room, _| wanted.contains(room));
         self.problems.retain(|room, _| wanted.contains(room));
         self.readings.retain(|room, _| wanted.contains(room));
@@ -546,6 +566,10 @@ impl Client {
             Say::Added | Say::Files(_) => {}
             Say::Sources => self.rooms.sources(account),
             Say::Rested => self.rested(account),
+            // Nothing on the phones posts anything but messages yet.
+            Say::Written { .. } | Say::Posted => {}
+            // The menu of a message asks for them, and the picker keeps its own.
+            Say::Recent => {}
             Say::Show {
                 channel,
                 place,
@@ -627,7 +651,7 @@ impl Client {
             for unsent in talk.unsent(&room.place()) {
                 let id = self.numbers.of(account, format!("unsent {}", unsent.id));
                 let going = talks.waits_for(&unsent.id);
-                let going = files::going(&self.fetching, room.account, &going);
+                let going = files::going(&self.coming, room.account, &going);
                 let failed = u64::from(unsent.failed.is_some());
                 keys.push((-id - 1, (failed, 0, files::look(&going))));
             }
@@ -653,6 +677,31 @@ impl Client {
         let account = self.accounts.account(room.account);
         let known = account.and_then(|account| account.server_time(now.ticks));
         known.unwrap_or(now.unix)
+    }
+
+    /// Whether there is something to send, and not too much of it.
+    pub(crate) fn can_send(&self, room: &Room) -> bool {
+        let Some(talk) = self.talk(room) else {
+            return false;
+        };
+        let slot = self.slot(room);
+        match check(talk.draft(&slot)) {
+            // With files, a message needs no words.
+            Err(Unsendable::Empty) => match &slot {
+                Slot::Edit(message) => {
+                    let lines = [line(talk, room), Some(talk.messages())];
+                    lines.into_iter().flatten().any(|line| {
+                        let row = line.position(message).and_then(|at| line.row(at));
+                        row.is_some_and(|row| !row.message.attachments.is_empty())
+                    })
+                }
+                _ => {
+                    let talks = self.rooms.talks(room.account);
+                    talks.is_some_and(|talks| !talks.added(&room.channel, &slot).is_empty())
+                }
+            },
+            checked => checked.is_ok(),
+        }
     }
 
     fn field(&self, room: &Room, now: Now) -> Option<Field> {
@@ -692,30 +741,15 @@ impl Client {
         let added = self.rooms.talks(room.account)?;
         let added = added.added(&room.channel, &slot);
         let may_attach = self.rights(room, now, |rights| rights.attach().is_ok());
-        // With files, a message needs no words.
-        let has_files = match &slot {
-            Slot::Edit(message) => {
-                let lines = [line(talk, room), Some(talk.messages())];
-                lines.into_iter().flatten().any(|line| {
-                    let row = line.position(message).and_then(|at| line.row(at));
-                    row.is_some_and(|row| !row.message.attachments.is_empty())
-                })
-            }
-            _ => !added.is_empty(),
-        };
-        let can_send = match check(text) {
-            Err(Unsendable::Empty) => has_files,
-            checked => checked.is_ok(),
-        };
         Some(Field {
-            files: files::going(&self.fetching, room.account, &added),
+            files: files::going(&self.coming, room.account, &added),
             may_attach: !is_edit && refusal.is_none() && may_attach == Some(true),
             fill: (!is_there).then(|| text.to_owned()),
             cue,
             is_edit,
             refusal,
             problem: self.problems.get(room).cloned(),
-            can_send,
+            can_send: self.can_send(room),
             caret: self.carets.get(room).copied().filter(|_| !is_there),
             offers: self.offers(room, now),
         })
@@ -728,7 +762,7 @@ impl Client {
         let mut said = said(lists, me, talks, self.talk(room)?, room, at)?;
         if said.state != State::Here {
             let going = talks.waits_for(&said.message);
-            said.going = files::going(&self.fetching, room.account, &going);
+            said.going = files::going(&self.coming, room.account, &going);
         }
         Some(said)
     }
@@ -736,8 +770,14 @@ impl Client {
     /// The field has this text now, because someone typed it or because of [`Field::fill`].
     pub fn write(&mut self, room: &Room, text: String, now: Now) -> Vec<Do> {
         let slot = self.slot(room);
+        if self.talk(room).is_none_or(|talk| talk.draft(&slot) != text) {
+            // They aren't done with it yet.
+            self.sending.remove(room);
+        }
         self.written
             .insert(room.clone(), (slot.clone(), text.clone()));
+        // The field gets the emoji and the caret, because this isn't what it has.
+        let text = self.with_emoji(room, &slot, &text).unwrap_or(text);
         let long = check(&text).err();
         match long.and_then(problem) {
             Some(problem) => self.problems.insert(room.clone(), problem),
@@ -752,6 +792,11 @@ impl Client {
         let slot = self.slot(room);
         if let Slot::Edit(message) = &slot {
             return self.save(room, message.clone(), now);
+        }
+        if let Some(file) = self.question(room) {
+            self.sending.insert(room.clone());
+            self.hints.push(Hint::Ask(room.clone(), file));
+            return vec![];
         }
         let everyone = self.may_call_everyone(room, now);
         let names = self
@@ -773,6 +818,19 @@ impl Client {
         });
         self.explain(room, why);
         out
+    }
+
+    /// Whether this person can react to a message that is still here.
+    pub(crate) fn may_react(&self, room: &Room, message: &Id, now: Now) -> bool {
+        let found = self.talk(room).and_then(|talk| find(talk, room, message));
+        let may = |found: &Message| self.rights(room, now, |rights| rights.react(found).is_ok());
+        found.and_then(may) == Some(true)
+    }
+
+    pub(crate) fn has_reacted(&self, room: &Room, message: &Id, emoji: &str) -> bool {
+        let found = self.talk(room).and_then(|talk| find(talk, room, message));
+        let mut reactions = found.iter().flat_map(|found| &found.reactions);
+        reactions.any(|one| one.mine && one.emoji == emoji)
     }
 
     pub(crate) fn may_call_everyone(&self, room: &Room, now: Now) -> bool {
@@ -922,8 +980,16 @@ impl Client {
                 vec![]
             }
             Does::React(emoji, on) => {
-                let (emoji, on) = (emoji.clone(), *on);
-                self.with(room, now, |talk, now| talk.react(id, emoji, on, now))
+                let (sign, on) = (emoji.clone(), *on);
+                let mut out = self.with(room, now, |talk, now| talk.react(id, sign, on, now));
+                if on {
+                    out.extend(self.used_emoji(room.account, emoji, now));
+                }
+                out
+            }
+            Does::PickEmoji => {
+                self.open_picker(room, message);
+                vec![]
             }
             Does::Copy => {
                 let text = self.body(room, message);
@@ -940,11 +1006,12 @@ impl Client {
                 vec![]
             }
             Does::Without(file) => {
-                self.fetching.remove(&(room.account, *file));
+                self.coming.fetched.remove(&(room.account, *file));
                 let accounts = &mut self.accounts;
                 let remove = |talks: &mut Talks| talks.remove(accounts, *file, now);
                 self.rooms.act(room.account, now, remove)
             }
+            Does::Anyway(file) => self.send_anyway(room.account, *file, now),
             Does::Edit => {
                 self.editing.insert(room.clone(), message.clone());
                 self.carets.remove(room);
@@ -1002,6 +1069,7 @@ impl Client {
                 is_heading: false,
                 badge: None,
                 tap: Some((Action::Message(room.clone(), message.clone(), does), spoken)),
+                ..Row::default()
             });
         };
         let (talk, place) = (self.talk(room), room.place());
@@ -1015,9 +1083,23 @@ impl Client {
             status.clone_from(&unsent.failed);
             if unsent.failed.is_some() {
                 add("Try again".into(), Does::Retry, "Send");
-                let going = self.rooms.talks(room.account);
-                let going = going.map(|talks| talks.waits_for(message));
-                for file in files::going(&self.fetching, room.account, &going.unwrap_or_default()) {
+            }
+            let going = self.rooms.talks(room.account);
+            let going = going.map(|talks| talks.waits_for(message));
+            let going = files::going(&self.coming, room.account, &going.unwrap_or_default());
+            for file in going.iter().filter(|file| file.question.is_some()) {
+                // Its message was sent before anyone knew that it needs an answer.
+                status = file.question.map(str::to_owned);
+                add(
+                    format!("Send {} anyway", file.name),
+                    Does::Anyway(file.file),
+                    "Send",
+                );
+                let title = format!("Send without {}", file.name);
+                add(title, Does::Without(file.file), "Send");
+            }
+            if unsent.failed.is_some() {
+                for file in going {
                     if file.is_stuck {
                         let title = format!("Send without {}", file.name);
                         add(title, Does::Without(file.file), "Send");
@@ -1054,16 +1136,24 @@ impl Client {
                 add("Open thread".into(), Does::Thread, "Open");
             }
             if may(|rights, found| rights.react(found).is_ok()) {
-                for emoji in EMOJIS {
-                    let mine = |one: &aulora_api::chat::Reaction| one.emoji == emoji && one.mine;
-                    let on = !found.reactions.iter().any(mine);
-                    let title = if on {
-                        format!("React with {emoji}")
-                    } else {
-                        format!("Take back {emoji}")
-                    };
-                    add(title, Does::React(emoji.into(), on), "React");
+                let talks = self.rooms.talks(room.account);
+                let quick = talks.map(|talks| talks.recent().quick(QUICK));
+                let quick = quick.unwrap_or_default();
+                let mine: Vec<&str> = found
+                    .reactions
+                    .iter()
+                    .filter(|one| one.mine)
+                    .map(|one| one.emoji.as_str())
+                    .collect();
+                for emoji in &mine {
+                    let title = format!("Take back {emoji}");
+                    add(title, Does::React((*emoji).into(), false), "React");
                 }
+                for (emoji, _) in quick.iter().filter(|(emoji, _)| !mine.contains(emoji)) {
+                    let title = format!("React with {emoji}");
+                    add(title, Does::React((*emoji).into(), true), "React");
+                }
+                add("More emojis…".into(), Does::PickEmoji, "Open");
             }
             if found.body.is_some() {
                 add("Copy text".into(), Does::Copy, "Copy");
@@ -1096,9 +1186,7 @@ impl Client {
                 goes_back: true,
                 is_list: true,
                 spot: None,
-                room: None,
-                picture: None,
-                call: false,
+                ..Shape::default()
             },
             status,
             busy: false,
@@ -1147,8 +1235,7 @@ impl Client {
                 is_list: true,
                 spot: None,
                 room: Some(room.clone()),
-                picture: None,
-                call: false,
+                ..Shape::default()
             },
             status: notice.or(status).or(own),
             busy: false,
@@ -1163,7 +1250,7 @@ pub(crate) fn deleting() -> View {
         "Delete this message?",
         "Its text, files and reactions are gone for everyone.".into(),
         vec![
-            Button::main(Action::Continue, "Delete"),
+            Button::danger(Action::Continue, "Delete"),
             Button::other(Action::Back, "Cancel"),
         ],
     )
@@ -1191,9 +1278,7 @@ fn form(title: &str, text: String, buttons: Vec<Button>) -> View {
             goes_back: true,
             is_list: false,
             spot: None,
-            room: None,
-            picture: None,
-            call: false,
+            ..Shape::default()
         },
         status: None,
         busy: false,

@@ -1,3 +1,7 @@
+/* A heading such as "== calls ==" says whose the classes below it are. A class may
+   stand under one feature only, because this sheet is for all of them. What several
+   use belongs under "shared". A test in lib.rs reads the headings. */
+/* == shared == */
 @font-face { font-family: "DM Sans"; font-weight: 400; font-display: swap; src: url("fonts/dmsans-400.ttf"); }
 @font-face { font-family: "DM Sans"; font-weight: 500; font-display: swap; src: url("fonts/dmsans-500.ttf"); }
 @font-face { font-family: "DM Sans"; font-weight: 600; font-display: swap; src: url("fonts/dmsans-600.ttf"); }
@@ -162,6 +166,7 @@ dialog::backdrop { background: var(--scrim); }
 .choices label { display: flex; align-items: center; gap: 0.5rem; min-height: 1.5rem; }
 .choices input { accent-color: var(--accent); }
 
+/* == chat == */
 .app { height: 100dvh; display: grid; grid-template-columns: 14rem minmax(0, 1fr); }
 .directory { overflow-y: auto; padding: 0.75rem 0.5rem; background: var(--surface-1); }
 .directory h2 { padding: 0.25rem 0.5rem; font-size: 0.875rem; }
@@ -280,6 +285,78 @@ dialog::backdrop { background: var(--scrim); }
   border-radius: 0.5rem; background: var(--surface-2);
 }
 
+/* == boards == */
+.board { height: 100%; display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
+.board > header {
+  display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem 1rem; padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.board h1 { font-size: 1.125rem; line-height: 1.5rem; margin-right: auto; }
+.filters { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem; }
+.columns {
+  grid-row: 3; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(16rem, 20rem);
+  gap: 0.75rem; min-height: 0; padding: 0.75rem 1rem; overflow-x: auto;
+}
+.column {
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 0.5rem; min-height: 0;
+  padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--surface-1);
+}
+.column h2 { font-size: 0.9375rem; }
+.column ol { display: grid; align-content: start; gap: 0.5rem; min-height: 2rem; overflow-y: auto; }
+.new-card, .new-card ul { display: grid; gap: 0.5rem; }
+.tile.coming { padding-right: 0.75rem; border-style: dashed; overflow-wrap: anywhere; }
+.column.drop-end ol { box-shadow: 0 0.1875rem 0 var(--focus); }
+.tile {
+  position: relative; display: grid; gap: 0.25rem; padding: 0.625rem 2.75rem 0.625rem 0.75rem;
+  border: 1px solid var(--border); border-radius: 0.375rem; background: var(--surface-2);
+  /* The browser skips drawing what is far from the viewport. */
+  content-visibility: auto; contain-intrinsic-size: auto 5rem;
+}
+.tile > a { color: var(--text); font-weight: 500; text-decoration: none; }
+.tile > a:hover { text-decoration: underline; }
+.tile.drop-before { box-shadow: 0 -0.1875rem 0 var(--focus); }
+.tile.dragged { position: fixed; z-index: 5; pointer-events: none; opacity: 0.9; }
+.tile .hint:empty, .labels:empty, .marks:empty { display: none; }
+.labels, .marks { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+/* The color is only a mark, so the name keeps its contrast. */
+.label { border-left: 0.375rem solid var(--label); }
+.move {
+  position: absolute; top: 0.25rem; right: 0.25rem; width: 2.25rem; height: 2.25rem;
+  border: 0; border-radius: 0.375rem; background: none; color: var(--text-muted); cursor: grab;
+  /* A finger here drags. Everywhere else it scrolls. */
+  touch-action: none;
+}
+.move:hover { background: var(--surface-3); color: var(--text); }
+.button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.overdue { border-color: var(--danger); color: var(--danger); }
+.board.split { grid-template-columns: minmax(0, 1fr) minmax(20rem, 34rem); }
+.board.split > header, .board.split > .hint { grid-column: 1 / -1; }
+.sheet {
+  grid-row: 3; grid-column: 2; min-height: 0; overflow-y: auto; padding: 0.75rem 1rem;
+  display: grid; align-content: start; gap: 1rem; border-left: 1px solid var(--border);
+}
+.sheet > header { display: flex; flex-wrap: wrap; align-items: start; gap: 0.5rem; }
+.sheet > header h2 { flex: 1; min-width: 10rem; font-size: 1.125rem; line-height: 1.5rem; }
+.sheet > section { display: grid; gap: 0.5rem; min-width: 0; }
+.sheet h3 { font-size: 0.9375rem; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 0.75rem; }
+.checklist { display: grid; gap: 0.25rem; }
+.item { position: relative; padding-right: 2.5rem; }
+.item.done .toggle > span { color: var(--text-muted); text-decoration: line-through; }
+.theirs { display: grid; gap: 0.5rem; padding: 0.75rem; border: 1px solid var(--control); border-radius: 0.375rem; }
+/* == shared == */
+.document-text { display: grid; gap: 0.5rem; min-width: 0; overflow-wrap: anywhere; }
+.document-text p { white-space: pre-wrap; }
+.document-text .heading { font-weight: 600; }
+.document-text ul, .document-text ol { padding-left: 1.5rem; }
+.document-text li { margin-left: calc(var(--depth, 0) * 1.25rem); }
+.document-text .ticked { list-style: none; }
+.document-text blockquote { margin: 0; padding-left: 0.75rem; border-left: 0.1875rem solid var(--thread); }
+.document-text pre {
+  margin: 0; padding: 0.5rem 0.75rem; overflow-x: auto; border-radius: 0.375rem;
+  background: var(--surface-2); overflow-wrap: normal;
+}
+
 .document { height: 100dvh; overflow-y: auto; padding: 1rem; background: var(--backdrop); }
 .document article {
   max-width: 46rem; margin: 1rem auto; padding: 2rem clamp(1rem, 5vw, 4rem);
@@ -291,6 +368,7 @@ dialog::backdrop { background: var(--scrim); }
 .document h2 { margin-top: 2rem; font-size: 1.25rem; line-height: 1.75rem; }
 .document p { margin-top: 0.75rem; }
 
+/* == widths and settings == */
 @media (max-width: 44rem) {
   .shell { grid-template: "notices" auto "view" minmax(0, 1fr) "rail" auto / minmax(0, 1fr); }
   .pane { display: none; }
@@ -300,6 +378,11 @@ dialog::backdrop { background: var(--scrim); }
   .room.split { grid-template-columns: minmax(0, 1fr); }
   .room.split > .conversation:not(.thread) { display: none; }
   .thread { border-left: 0; }
+  .columns { grid-auto-columns: calc(100% - 1.5rem); scroll-snap-type: x proximity; }
+  .column { scroll-snap-align: center; }
+  .board.split { grid-template-columns: minmax(0, 1fr); }
+  .board.split > .columns, .board.split .filters { display: none; }
+  .sheet { grid-column: 1; border-left: 0; }
   .rail { padding: 0.25rem; }
   /* At the end it would cover the rail, and an on-screen keyboard would cover it. */
   .told { top: 0.5rem; bottom: auto; }
@@ -316,6 +399,7 @@ dialog::backdrop { background: var(--scrim); }
   .directory a[aria-current="page"] { border: 1px solid Highlight; }
 }
 
+/* == calls == */
 /* Calls: the bar and the way in, above every view. */
 .call-bar, .call-strip, .ringing {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
@@ -327,24 +411,24 @@ dialog::backdrop { background: var(--scrim); }
 .call-bar .button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
 .stage { display: grid; gap: 0.5rem; }
 .stage-line { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-height: 2.75rem; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr)); gap: 0.5rem; }
-.tiles.has-front { grid-template-columns: repeat(auto-fill, minmax(min(10rem, 45%), 1fr)); }
-.tile {
+.seats { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr)); gap: 0.5rem; }
+.seats.has-front { grid-template-columns: repeat(auto-fill, minmax(min(10rem, 45%), 1fr)); }
+.seat {
   position: relative; display: grid; place-items: center; overflow: hidden; aspect-ratio: 16 / 9;
   border: 0.1875rem solid transparent; border-radius: 0.5rem; background: var(--surface-2);
 }
-.tile.speaking { border-color: var(--accent); }
+.seat.speaking { border-color: var(--accent); }
 /* First to the eye. For a screen reader it stays where it is. */
-.tile.front { grid-column: 1 / -1; order: -1; width: min(100%, 120dvh); justify-self: center; }
-.tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.tile.screen video { object-fit: contain; }
-.tile video.mirror { transform: scaleX(-1); }
+.seat.front { grid-column: 1 / -1; order: -1; width: min(100%, 120dvh); justify-self: center; }
+.seat video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.seat.screen video { object-fit: contain; }
+.seat video.mirror { transform: scaleX(-1); }
 .letter { font-size: 2rem; color: var(--text-muted); }
-.tile-name {
+.seat-name {
   position: absolute; bottom: 0; left: 0; max-width: 100%; padding: 0.125rem 0.5rem;
   border-top-right-radius: 0.5rem; background: var(--surface-1);
 }
-.tile .button { position: absolute; top: 0.25rem; right: 0.25rem; }
+.seat .button { position: absolute; top: 0.25rem; right: 0.25rem; }
 @media (forced-colors: active) {
-  .tile.speaking { border-color: Highlight; }
+  .seat.speaking { border-color: Highlight; }
 }

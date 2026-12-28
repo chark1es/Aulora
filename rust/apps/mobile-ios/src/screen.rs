@@ -9,6 +9,7 @@ use objc2_ui_kit::{UIBarButtonItem, UINavigationItem, UIViewController};
 
 use crate::app;
 use crate::call::CallScreen;
+use crate::emojis::Emojis;
 use crate::form::Form;
 use crate::list::List;
 use crate::look::Look;
@@ -32,6 +33,8 @@ pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<UIViewC
         Retained::into_super(Look::new(view, place, *account, file, mtm))
     } else if view.shape.call {
         Retained::into_super(CallScreen::new(view, place, mtm))
+    } else if view.shape.emojis {
+        Retained::into_super(Emojis::new(view, place, mtm))
     } else if view.shape.is_list {
         Retained::into_super(Retained::into_super(List::new(view, place, mtm)))
     } else {
@@ -51,6 +54,8 @@ pub fn show(screen: &UIViewController, view: &View) -> bool {
         look.show(view)
     } else if let Some(call) = screen.downcast_ref::<CallScreen>() {
         call.show(view)
+    } else if let Some(emojis) = screen.downcast_ref::<Emojis>() {
+        emojis.show(view)
     } else {
         false
     }
@@ -65,6 +70,7 @@ pub fn is_same(old: &Shape, new: &Shape, place: Place) -> bool {
         && old.room == new.room
         && old.picture == new.picture
         && old.call == new.call
+        && old.emojis == new.emojis
         && old.fields == new.fields
         && (!title_counts || old.title == new.title)
 }

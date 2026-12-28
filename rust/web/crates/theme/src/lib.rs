@@ -92,7 +92,7 @@ pub fn stylesheet() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn every_variable_in_the_rules_exists() {
@@ -100,7 +100,7 @@ mod tests {
             .into_iter()
             .map(|(name, _)| name.to_owned())
             // Set by a component on its own element.
-            .chain(["gap", "height", "viewport"].map(String::from))
+            .chain(["depth", "gap", "height", "label", "viewport"].map(String::from))
             .collect();
         for used in RULES.split("var(--").skip(1) {
             let name = used.split([')', ',']).next().unwrap();
@@ -123,6 +123,103 @@ mod tests {
     fn rules_name_no_colors() {
         for line in RULES.lines() {
             assert!(!line.contains('#') && !line.contains("rgb"), "{line}");
+        }
+    }
+
+    /// The headings that belong to no feature.
+    const EVERYONES: [&str; 2] = ["shared", "widths and settings"];
+
+    fn without_comments(text: &str) -> String {
+        let mut parts = text.split("/*");
+        let mut out = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            out.push_str(part.split_once("*/").map_or("", |(_, rest)| rest));
+        }
+        out
+    }
+
+    /// Each selector with its heading, also those inside of `@media`.
+    fn selectors(rules: &str) -> Vec<(String, String)> {
+        let mut found = vec![];
+        for part in rules.split("/* == ").skip(1) {
+            let (heading, body) = part.split_once(" == */").expect("a heading ends");
+            let body = without_comments(body);
+            let mut pieces: Vec<&str> = body.split('{').collect();
+            // Nothing opens after the last one.
+            pieces.pop();
+            for piece in pieces {
+                let before = piece.rsplit(['}', ';']).next().unwrap_or_default().trim();
+                if !before.starts_with('@') {
+                    let each = before.split(',').map(|one| one.trim().to_owned());
+                    found.extend(each.map(|one| (heading.to_owned(), one)));
+                }
+            }
+        }
+        found
+    }
+
+    /// The class that a selector begins with. What it says about others inside of that
+    /// one, such as a button, changes nothing elsewhere.
+    fn class(selector: &str) -> Option<&str> {
+        let name = selector.strip_prefix('.')?;
+        let is_over = |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_';
+        name.split(is_over).next()
+    }
+
+    /// Classes that two features call theirs. Neither Git nor the compiler notices:
+    /// both rules then apply to both.
+    fn clashes(rules: &str) -> Vec<String> {
+        let mut owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (heading, selector) in selectors(rules) {
+            if let Some(class) = class(&selector).filter(|_| !EVERYONES.contains(&&*heading)) {
+                owners.entry(class.to_owned()).or_default().insert(heading);
+            }
+        }
+        let twice = owners.into_iter().filter(|(_, owners)| owners.len() > 1);
+        twice
+            .map(|(class, owners)| {
+                let owners: Vec<String> = owners.into_iter().collect();
+                format!(".{class} stands under {}", owners.join(" and "))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_two_features_have_a_class_of_the_same_name() {
+        let first = RULES.split("/* == ").next().unwrap();
+        assert!(!first.contains('{'), "a rule stands above every heading");
+        assert!(selectors(RULES).len() > 100, "the sheet can't be read");
+        let found = clashes(RULES);
+        assert!(
+            found.is_empty(),
+            "Rename one, or move it under \"shared\" if both mean the same: {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_class_of_two_features_is_found_and_a_shared_one_is_not() {
+        let sheet = |calls: &str| {
+            format!(
+                "/* == shared == */\n.button {{ a: b; }}\n\
+                 /* == boards == */\n.tile {{ a: b; }}\n.board .button {{ a: b; }}\n\
+                 .button[disabled] {{ a: b; }}\n\
+                 /* == calls == */\n/* .tile {{}} */\n{calls} {{ a: b; c: d; }}\n"
+            )
+        };
+        for bad in [
+            ".tile",
+            ".bar, .tile:hover",
+            ".tile.front > video",
+            "@media (x) { .tile",
+        ] {
+            assert_eq!(
+                clashes(&sheet(bad)),
+                [".tile stands under boards and calls"],
+                "{bad}"
+            );
+        }
+        for good in [".tiles", ".seat .tile", ".bar .button", "@media (x) { li"] {
+            assert_eq!(clashes(&sheet(good)), [""; 0], "{good}");
         }
     }
 

@@ -159,7 +159,11 @@ impl Lane {
             .items_center()
             .gap_2()
             .py_1()
-            .child(kit::text(name.clone()).min_w_0().truncate())
+            .child(
+                kit::paragraph(self.id(&format!("added.name.{file}")), name.clone())
+                    .min_w_0()
+                    .truncate(),
+            )
             .child(status)
             .when(again, |x| {
                 x.child(button("Try again", "again").on_click(cx.listener(
@@ -216,14 +220,10 @@ impl Lane {
         }
     }
 
-    /// Loads the pictures of the rows that are in view. `end` is the last one that is there as
-    /// a whole, and the one below it can be in view as well.
-    pub(super) fn look_at_pictures(&self, end: usize, cx: &mut Context<Self>) {
+    /// Loads the pictures of the rows that are in view, the newest first.
+    pub(super) fn look_at_pictures(&self, cx: &mut Context<Self>) {
         let Some(line) = self.line(cx) else { return };
-        let last = (end + 1).min(line.len().saturating_sub(1));
-        let rows = (0..=last).rev();
-        let rows = rows.skip_while(|at| self.list.bounds_for_item(*at).is_none());
-        let rows = rows.take_while(|at| self.list.bounds_for_item(*at).is_some());
+        let rows = self.list.in_view().rev();
         let files: Vec<Id> = rows
             .filter_map(|at| line.row(at))
             .flat_map(|row| row.message.attachments.iter().cloned())

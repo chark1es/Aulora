@@ -78,7 +78,7 @@ pub fn stage() -> AnyView {
             </div>
             <ul
                 role="list"
-                class="tiles"
+                class="seats"
                 class:has-front=move || stage.with(|stage| stage.front().is_some())
                 aria-label="In the call"
                 on:pointerenter=move |event| hold(&event, true)
@@ -192,11 +192,11 @@ fn place(desk: Desk, stage: RwSignal<Stage>, tile: Tile, visible: Signal<bool>) 
         !is_share && desk.voices.with(|all| all.contains_key(&who))
     };
     let has_picture = move || picture.with_value(|key| desk.stream(key)).is_some() && !is_left();
-    let label = fresh_id("tile");
+    let label = fresh_id("seat");
     let described = label.clone();
     view! {
         <li
-            class="tile"
+            class="seat"
             node_ref=node
             class:front=is_front
             class:speaking=speaks
@@ -217,7 +217,7 @@ fn place(desk: Desk, stage: RwSignal<Stage>, tile: Tile, visible: Signal<bool>) 
             >
                 {film(desk, picture, is_mine)}
             </Show>
-            <p class="tile-name">
+            <p class="seat-name">
                 <span id=label.clone()>{move || name.get()}</span>
                 " "
                 <span class="hint">{move || words()}</span>

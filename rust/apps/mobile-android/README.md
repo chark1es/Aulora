@@ -17,6 +17,7 @@ M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next 
 
 - An app icon. There is none yet.
 - Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
+- The statements for [Google Play](#what-google-play-asks) about sound in the background, with two videos.
 - The owner's key and the fingerprint of its certificate. See [Packaging](#packaging).
 
 ## Servers and certificates
@@ -43,6 +44,12 @@ account that left this phone. Nothing is ever written in the clear.
 
 When the server ends a session, the account and everything that it showed disappear at once.
 
+## Emojis
+
+[`emoji`](src/ui/emoji.rs) draws all emojis in rows, with as many next to each other as fit the width and the phone's
+text size. A long press, or TalkBack's action for it, offers the skin tones of one, and the hand at the top changes it
+for all. At each start the app asks Android which emojis it can draw, and leaves out the others.
+
 ## Files in messages
 
 What happens to a file is decided in [`aulora-screens`](../../crates/screens/README.md#files-in-messages), and its
@@ -54,6 +61,14 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
 - **Photos.** A picture up to 32 MB is read once before it is copied, for its size and for a small one of at most 640
   pixels that others see first. A HEIC photo becomes a JPEG, because few others can show it. One that this phone can't
   read goes as it is.
+- **Places.** `Helper` takes the place and the camera out of photos and films once they are copied, so that only the clean
+  file is on the phone. If that isn't possible, the file waits above the field with a question, and nothing of it leaves
+  before someone has answered.
+- **Camera.** `+` offers the phone's camera app beside the files. It writes the photo into a folder of this app and may
+  open nothing else there. The photo isn't in the gallery, and its copy goes once it is in the message. If Android ends
+  the app while someone takes a photo, that photo is lost.
+- **Sharing from other apps.** Text and files can be shared with this app. Someone chooses the conversation in the app,
+  the text goes into its field, and the files are added there. Nothing is sent by itself.
 - **Not everything is taken.** Another app can name any address. Paths, and addresses of this app itself, are
   refused, so that nobody can have it send its own files away.
 - **Saving.** A file is loaded into the private folder and then put into Android's Downloads. Other apps see it once
@@ -63,7 +78,7 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
   file has a screen of its own, with the picture in large. Android's `ImageDecoder` reads them in the size in which they
   are shown. [`pictures`](../../crates/screens/src/pictures.rs) decides which are loaded and which leave the memory.
 
-Not there yet: PDFs in the app, making a picture larger with two fingers, the camera, files that other apps share with this one, and going on with
+Not there yet: PDFs in the app, making a picture larger with two fingers, and going on with
 an upload while the app is closed. It goes on at the next start.
 
 ## How a screen comes about
@@ -77,8 +92,18 @@ an upload while the app is closed. It goes on at the next start.
 3. One background thread sends the requests, holds the live connections and writes the sealed file. It is
    `thread` in `aulora-account`, and [`net`](src/net/mod.rs) adds Android's key store and its judgement of
    certificates.
-4. [`ui`](src/ui/mod.rs) draws what is [described](../../crates/screens/src/view.rs): a form or a list. A new
-   form needs no Android code.
+4. [`ui`](src/ui/mod.rs) draws what is [described](../../crates/screens/src/view.rs). A new form or list needs
+   no Android code:
+
+   | In `Shape` | Drawn by |
+   | --- | --- |
+   | Nothing else, also a question before something happens | [`form`](src/ui/form.rs) |
+   | `is_list`, also one out of several | [`list`](src/ui/list.rs), with rows from [`row`](src/ui/row.rs): switches, ticks, people with their picture, pieces of a longer text |
+   | `paper` | [`paper`](src/ui/paper.rs): fields for texts that others may change too, and rows below them |
+   | `room`, `emojis` | [`talk`](src/ui/talk.rs), [`emoji`](src/ui/emoji.rs) |
+
+   A screen stays while its shape does. Buttons can change on it, and everything outside of `Shape`. Any other
+   change builds a new screen, which takes the focus and the keyboard away.
 
 Each workspace keeps what is open in it, and each list its place, while someone is in another workspace.
 With more than one, every list has a button to switch. That lasts as long as the app's process.
@@ -214,6 +239,51 @@ apps/mobile-android/device/run.sh $out/aulora-spike.apk $out/device-tests.apk ta
 
 The two reopen checks need root to collect garbage in Android's own processes, so they fail
 on an ordinary phone.
+
+## What Google Play asks
+
+An app for Android 14 or newer has to say in the Play Console, under **App content**, why its service runs in the
+[foreground][play-services]. Each type of service has a form of its own. These answers are for calls. **Enter them only
+once calls are in the app,** because Google compares them with the app and with the videos.
+
+**Microphone.** Use case: *Background Audio Access*
+
+> Aulora has voice calls in channels and conversations. Someone joins a call by pressing a button in the app and allows
+> the microphone. The service sends what they say to the other people in that call. A notification shows the call for as
+> long as it lasts, with buttons to mute the microphone and to leave. The service starts only when someone joins, never
+> by itself, and ends with the call.
+
+*If it is deferred or interrupted:*
+
+> The others stop hearing this person in the middle of a sentence, for example when the screen turns off or they look
+> something up in another app. A call takes place now, so sending the sound later is of no use.
+
+**Media playback.** Use case: *Media Playback*
+
+> The same service plays the voices of the other people in the call that someone has joined by pressing a button. People
+> who don't allow the microphone can join too and only listen. Then the service uses this type alone. A notification
+> shows the call, with a button to leave. Nothing plays when the app is opened.
+
+*If it is deferred or interrupted:*
+
+> The person stops hearing the call as soon as the screen turns off or another app is in front, and misses what is said
+> to them.
+
+**Videos,** one for each type, from a workspace with invented people and content:
+
+1. Microphone: open a channel, join the call, allow the microphone, speak, go to the home screen, show the notification,
+   mute, leave.
+2. Playback: join without the microphone, hear somebody, turn the screen off and on again, leave from the notification.
+
+The type for phone calls isn't used. It is for apps that hand their calls to Android's own calling, which 2.0 doesn't
+do. The camera has no type either: it pauses in the background.
+
+**More comes with later parts of calls,** each with its own answers and video:
+
+- Sharing the phone's screen needs the type `mediaProjection`. Android asks the person before every start.
+- Picture-in-picture belongs to media playback, with the use case *Show Picture in Picture*.
+
+[play-services]: https://support.google.com/googleplay/android-developer/answer/13392821
 
 ## Packaging
 

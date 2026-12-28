@@ -190,7 +190,7 @@ struct Tried {
 
 const RELAY: &str = "call relay";
 /// What only a real try can tell. A regular look repeats what came of the last one.
-const TRIED: [&str; 2] = [RELAY, "call codecs"];
+const TRIED: [&str; 3] = [RELAY, "call codecs", "call address"];
 
 /// A digest of what decides whether a try of the call relay still counts.
 fn relay_setup(env: &Env) -> String {
@@ -201,6 +201,9 @@ fn relay_setup(env: &Env) -> String {
         "LIVEKIT_API_URL",
         "LIVEKIT_API_KEY",
         "LIVEKIT_API_SECRET",
+        "LIVEKIT_VIDEO_CODECS",
+        "LIVEKIT_STUN_SERVERS",
+        "NODE_IP",
     ] {
         digest.update(env.get(name).unwrap_or_default());
         digest.update([0u8]);

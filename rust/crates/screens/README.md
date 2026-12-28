@@ -11,7 +11,13 @@ desktop has its own screens.
 | [`view`](src/view.rs) | What a screen is made of: a form with fields and buttons, or a list with rows |
 | [`panes`](src/panes.rs) | What is open in every workspace |
 | [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
+| [`sections`](src/sections.rs) | The parts of a workspace beside its conversations, and what the client needs from each |
+| [`paper`](src/paper.rs) | A screen on which someone writes a text that stays: its fields and its buttons |
+| [`input`](src/input.rs) | A field for a text that others may change at the same time |
+| [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
+| [`asking`](src/asking.rs) | A question before something happens, and one out of several |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
+| [`reacting`](src/reacting.rs) | All emojis, to react with one |
 | [`calling`](src/calling.rs) | The call that someone is in |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
@@ -57,6 +63,20 @@ After each call that returns something to do, an app also takes:
 While someone types `@` or `#`, `Field::offers` has names that fit. An app tells where the caret is with `caret`, and
 `complete` takes one of them.
 
+## Emojis
+
+The menu of a message offers the six that someone used last, and `Does::PickEmoji` opens all of them. That screen has
+`Shape::emojis`: a field with the label `reacting::SEARCH`, and below it what `picker()` describes. Its rows are a
+virtual list, whose cells are drawn as they are, with the skin tone in them.
+
+- Once after a start, call `draws_emojis` with `Support::probe`. Say `emoji_columns` whenever the width changes.
+- `find_emoji` takes each change of the field, and what a screen reader has to say about it comes as `Hint::Say`.
+- `pick_emoji` takes a cell's text, or one of `Picker::choices` after a long press, and closes the screen.
+- `emoji_tone` changes the skin tone of all of them, and it is remembered.
+- `press_emoji` moves with a keyboard.
+
+While someone writes, `:smi` offers emojis in the same line as names, and a finished `:smile:` becomes one.
+
 ## Calls
 
 `with_calls` gives the client what it needs for them: an ID of this installation, a way to make the engine, and `wake`,
@@ -93,6 +113,11 @@ picked file, with the small picture of it if the app made one, `collect` for som
 3. Hand it in with `picked`, whose `source` is the name of the copy, or say `lost`.
 4. Answer each `Chore::Read` with `read`, and with nothing if the copy is gone.
 
+`Helper::take` takes out of a photo or a film where it was taken. If it can't, the copy `asks`: call `ask_about` instead
+of `picked`. `Going::question` then stands with the file, with the buttons `SEND` for `send_anyway` and `REMOVE` for
+`take_out`. If someone sends the message before that, `Hint::Ask` names the file that needs the focus, and the message
+goes after the last answer.
+
 `Field::files` has what goes with the next message, and `Said::going` what a sent message still waits for. Each has a
 number for `take_out` and, if `can_retry`, for `try_again`.
 
@@ -110,6 +135,53 @@ wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.
 come before the accounts are here. After a tap, the text stands below whatever was written there, and `Hint::Shared`
 names the conversation for the files: add each with `attach`, as if it had been picked there. Nothing is sent by
 itself. Keep the files while `is_sharing()`, and until the hint has come.
+
+## Sections
+
+The first screen of a workspace has a row for each of its sections, above the channels: those that the server calls
+available for this person and that this version has. Everything about one is in a module of its own. How to add one is
+at the top of [`sections`](src/sections.rs).
+
+### Writing a text that stays
+
+`Shape::paper` says that someone writes here, such as a note or the title of a card. Others can change the same text
+meanwhile.
+
+| Call | What it is for |
+| --- | --- |
+| `page_is_new(account, paper)` | The app has built the screen, so its fields are empty. Also after a rotation |
+| `page(account, paper, now)` | The fields, and the buttons. Ask again after every call. `View::rows` stand below them |
+| `wrote((account, paper, field), typing, now)` | The field has this text now, with this selected, and the keyboard is composing or not |
+| `chose((account, paper, field), chosen)` | Only the caret or the selection moved |
+| `take_offer((account, paper, field), name, now)` | Someone took one of the names on offer |
+
+`Field::fill` is only there if the field needs another text, and never while the keyboard composes: what others wrote
+then waits, and both become one text afterwards. After a fill, the app calls `wrote` as if someone had typed it.
+
+The buttons of such a screen are in the `Page` and not in the `Shape`. They change while someone types, and another
+shape is another screen, which would take the field away.
+
+## Rows, questions and choices
+
+Most screens are a list or a form, and need nothing drawn for them. Put a list together with [`rows`](src/rows.rs).
+Besides its words, a `Row` can have:
+
+| Field | What it is |
+| --- | --- |
+| `check` and `sign` | A tick, a switch, or one out of several. A tap changes it, and the row comes back with the new value |
+| `face` | A person or a workspace: an uploaded picture, or letters on a color, and whether they are there |
+| `color`, `depth` | A dot, and how far it is indented |
+| `more` | What a long press does, and a button at its end |
+| `is_danger` | It takes something away. Say that in its words too |
+| `prose` | It is a piece of a longer text |
+
+- **Before something happens** that can't be undone: `Action::Ask`, with the words and with what happens then.
+- **One out of several:** `Action::Pick`. It opens a list, and a tap there closes it and does what was chosen. For three
+  or fewer, rows with `Sign::One` under a heading are quicker.
+- **Something to write:** `Shape::paper`.
+
+What changes while a screen is open belongs into its rows or its `Page`, and never into its `Shape`: another shape is
+another screen, and takes the keyboard away. Only the buttons may change.
 
 ## Search
 

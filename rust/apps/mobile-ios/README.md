@@ -15,6 +15,7 @@ What is here draws that and carries it out, on the foundation of
 | [`screen.rs`](src/screen.rs) | When a screen is still the same one, and the buttons in the bar |
 | [`form.rs`](src/form.rs), [`list.rs`](src/list.rs) | The two kinds of screen |
 | [`talk.rs`](src/talk.rs), [`message.rs`](src/message.rs) | A conversation or a thread: its list, the field, and one message |
+| [`emojis.rs`](src/emojis.rs) | All emojis, to react with one |
 | [`call.rs`](src/call.rs), [`sound.rs`](src/sound.rs) | The screen of a call, and the phone's sound for it: the microphone's question, interruptions, and where the sound goes |
 | [`entry.rs`](src/entry.rs) | The field, which also takes a picture that someone pastes |
 | [`going.rs`](src/going.rs), [`tile.rs`](src/tile.rs), [`look.rs`](src/look.rs) | Files above the field, a file in a message, and one picture on a screen of its own |
@@ -43,9 +44,11 @@ The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's 
 
 - **Choosing.** Photos and documents come from the system's own sheets, which run outside of the app. It needs no
   permission, and sees only what someone picks. A photo that is only in iCloud shows how far it is.
-- **Photos become JPEG**, because not every browser can show HEIC. That also drops the place where a photo was taken,
-  and everything else that the camera wrote into it. PNG, GIF and WebP go as they are, and so does every document. Pick
-  a photo through Files to send the original.
+- **HEIC photos become JPEG**, because not every browser can show them. The others keep their pixels. Pick a photo
+  through Files to send the original.
+- **Where a photo or a film was taken** never leaves the phone by accident. `aulora-client-clean` takes the place and the
+  camera out of the copy, whatever kind of file it is and wherever it comes from. If it can't, the file waits above the
+  field, and someone decides.
 - **Copies** lie beside the accounts' stores in folders that backups leave out. `Helper` of `aulora-screens` says when
   they go.
 - **Pictures can come from anyone.** ImageIO reads the head first, and nothing with more than 100 million pixels is
@@ -57,10 +60,10 @@ The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's 
 - **Pasting.** The field takes a picture from the clipboard. What has words too is pasted as words.
 - **The camera** is asked for once, by iOS, when someone first takes a photo. A simulator has none.
 
-**Before a release:** PNG, WebP and documents still go out with the place where they were taken, if they have one.
-`aulora-client-clean` takes it out for every app, and asks if it can't. 2.0 isn't released without that.
+- **Films** from the photo library go as they are, without the place. Newer iPhones film in HEVC, which not every
+  browser can play.
 
-Not there yet: videos, PDFs in the app, and a stand-in for a picture
+Not there yet: PDFs in the app, and a stand-in for a picture
 that is still loading.
 
 # The demo

@@ -9,8 +9,9 @@ use aulora_api::{
 };
 use aulora_client_chat::{
     Unsent,
-    outbox::{Answer, Next as Leaving},
+    outbox::{Answer, Next as Leaving, Posted, Posting},
 };
+use aulora_client_emoji::recent::SETTING;
 use aulora_storage::{Hit, Store};
 use serde_json::Value;
 
@@ -64,6 +65,11 @@ pub(crate) enum Work {
         id: Id,
     },
     Discard(Id),
+    /// Any other command, for the outbox.
+    Post(Box<Posting>),
+    /// The emojis that someone used last, and their skin tone.
+    Recent,
+    KeepRecent(String),
     /// Reads the files and messages that wait, from the person's own stream.
     Files(String),
     KeepFiles {
@@ -114,13 +120,20 @@ pub(crate) enum Came {
         result: Result<(), &'static str>,
     },
     Retried(Result<(), &'static str>),
+    /// As it is stored, if there is any.
+    Recent(Option<String>),
     Files(Box<Waiting>),
     KeptFiles {
         messages: Vec<Fresh>,
         kept: bool,
         rests: bool,
     },
-    Unsent(Vec<Unsent>),
+    /// What waits in the outbox: messages, and everything else.
+    Unsent(Vec<Unsent>, Vec<Posted>),
+    Posted {
+        id: Id,
+        result: Result<(), &'static str>,
+    },
     Leave {
         /// Of the connection that was asked for.
         epoch: i64,
@@ -132,6 +145,10 @@ pub(crate) enum Came {
     Cursor(Id, Option<i64>),
     Next(Next, (usize, usize)),
     Looked(u64, Result<Found, &'static str>),
+}
+
+fn waiting(post: &Post) -> Came {
+    Came::Unsent(post.unsent().to_vec(), post.posted().to_vec())
 }
 
 /// Lives beside the store of one account.
@@ -175,14 +192,14 @@ impl Drawer {
                 // Without it, the next start asks the server for more.
                 let _ = shelf.keep(store, &channel, &keep);
                 if keep == Keep::Purge && post.refresh(store) {
-                    vec![Came::Unsent(post.unsent().to_vec())]
+                    vec![waiting(post)]
                 } else {
                     vec![]
                 }
             }
             Work::Refresh => {
                 post.refresh(store);
-                vec![Came::Unsent(post.unsent().to_vec())]
+                vec![waiting(post)]
             }
             Work::Authorize => {
                 // Without the disk it works all the same, and the next connection asks again.
@@ -190,18 +207,18 @@ impl Drawer {
                 // Whatever couldn't be forgotten earlier stays hidden, and goes now.
                 let _ = store.purge(&[]);
                 post.refresh(store);
-                vec![Came::Unsent(post.unsent().to_vec())]
+                vec![waiting(post)]
             }
             Work::Purge(stream) => {
                 // It is hidden in any case. The rest is tried again with the next connection.
                 let _ = store.purge(&[stream.as_str()]);
                 post.refresh(store);
-                vec![Came::Unsent(post.unsent().to_vec())]
+                vec![waiting(post)]
             }
             Work::Leave(own) => {
-                let _ = store.retain(&BTreeSet::from([own.as_str()]));
+                let _ = store.retain("", &BTreeSet::from([own.as_str()]));
                 post.refresh(store);
-                vec![Came::Unsent(post.unsent().to_vec())]
+                vec![waiting(post)]
             }
             Work::Send { id, message, slot } => {
                 let result = post.send(store, shelf, &id, &message, slot.as_ref());
@@ -212,16 +229,27 @@ impl Drawer {
                         id,
                         result,
                     },
-                    Came::Unsent(post.unsent().to_vec()),
+                    waiting(post),
                 ]
             }
             Work::Retry { failed, id } => {
                 let result = post.retry(store, &failed, &id);
-                vec![Came::Retried(result), Came::Unsent(post.unsent().to_vec())]
+                vec![Came::Retried(result), waiting(post)]
             }
             Work::Discard(id) => {
                 post.discard(store, &id);
-                vec![Came::Unsent(post.unsent().to_vec())]
+                vec![waiting(post)]
+            }
+            Work::Post(posting) => {
+                let result = post.post(store, &posting);
+                let id = posting.id;
+                vec![Came::Posted { id, result }, waiting(post)]
+            }
+            Work::Recent => vec![Came::Recent(store.setting(SETTING).ok().flatten())],
+            Work::KeepRecent(text) => {
+                // Without the disk they are only forgotten with the next start.
+                let _ = store.save_setting(SETTING, &text);
+                vec![]
             }
             Work::Files(own) => {
                 let waiting = shelf.files(store, &own);
@@ -263,8 +291,7 @@ impl Drawer {
                     Said::Absent => Answer::Absent,
                 };
                 if post.answered(store, &op, answer, now) {
-                    let unsent = post.unsent().to_vec();
-                    vec![Came::Unsent(unsent), Came::Answered]
+                    vec![waiting(post), Came::Answered]
                 } else {
                     vec![Came::Answered]
                 }

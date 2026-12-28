@@ -1,9 +1,12 @@
 //! What every client decides in the same way about messages, without network,
 //! views or a clock. See the README for how the parts fit together.
+pub mod document;
 pub mod markup;
 pub mod mentions;
+pub mod merge;
 pub mod outbox;
 pub mod rights;
+pub mod rows;
 pub mod text;
 pub mod track;
 pub mod typing;

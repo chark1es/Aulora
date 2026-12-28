@@ -9,12 +9,10 @@ use std::{
 use aulora_screens::{
     chat::{Does, Hint, Key, Room, Said, State, Text},
     files::{self, Going},
-    naming::Offer,
     pictures::Key as Wanted,
-    text,
     view::{self, Action, Typed},
 };
-use aulora_tokens::{Color, Palette, Size};
+use aulora_tokens::{Color, Size};
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{
     Env,
@@ -23,20 +21,25 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use super::written;
+use super::{
+    parts::{Buttons, Line, Names, mark},
+    written,
+};
 use crate::{android::*, app::App};
 
 const ROW: jint = 99;
 const SEND_BUTTON: jint = 100;
 const CANCEL_BUTTON: jint = 101;
 const ATTACH_BUTTON: jint = 102;
+/// The first of the buttons beside the title. The others follow in their order.
+const FIRST_ACTION: jint = 50;
 /// The first of the names that are offered. The others follow in their order.
 const FIRST_NAME: jint = 200;
-/// As many as there ever are.
-const NAMES: jint = 8;
 /// The buttons that take a file out, and those that try it again.
 const FIRST_FILE: jint = 300;
 const FIRST_RETRY: jint = 400;
+/// Those that send a file although it says where it was taken.
+const FIRST_ANSWER: jint = 500;
 
 /// Text, several lines, capital letters at the start of a sentence.
 const MESSAGE_INPUT: jint = 0x1 | 0x2_0000 | 0x4000;
@@ -61,46 +64,18 @@ const STATE: jint = 8;
 /// The longest side of a picture among the messages, in dp.
 const PREVIEW: f32 = 240.;
 
-/// A line that takes no room while it has nothing to say. Setting the same text again would
-/// lay out the whole screen, and have it read out again.
-struct Line {
-    view: Global<TextView<'static>>,
-    text: RefCell<Option<String>>,
-}
-
-impl Line {
-    fn new(env: &mut Env, view: &TextView) -> Result<Self> {
-        show_if(env, view.as_ref(), false)?;
-        Ok(Self {
-            view: env.new_global_ref(view)?,
-            text: RefCell::new(None),
-        })
-    }
-
-    /// Whether that was new.
-    fn say(&self, env: &mut Env, text: Option<&str>) -> Result<bool> {
-        if self.text.borrow().as_deref() == text {
-            return Ok(false);
-        }
-        self.text.replace(text.map(str::to_owned));
-        if let Some(text) = text {
-            set_text(env, &self.view, text)?;
-        }
-        show_if(env, self.view.as_ref(), text.is_some())?;
-        Ok(true)
-    }
-
-    fn is_shown(&self) -> bool {
-        self.text.borrow().is_some()
-    }
-}
-
 /// A file above the field.
 struct FileLine {
-    row: Global<LinearLayout<'static>>,
+    /// All of it, with the question below.
+    whole: Global<LinearLayout<'static>>,
     text: Global<TextView<'static>>,
     retry: Global<Button<'static>>,
     remove: Global<Button<'static>>,
+    /// What someone has to answer before the file leaves, with both answers.
+    question: Global<LinearLayout<'static>>,
+    question_text: Global<TextView<'static>>,
+    send: Global<Button<'static>>,
+    give_up: Global<Button<'static>>,
 }
 
 pub struct Talk {
@@ -119,14 +94,16 @@ pub struct Talk {
     /// What the text is for, with a button that gives it up.
     cue: Global<LinearLayout<'static>>,
     cue_text: Line,
-    /// Names for what someone is typing, in one line that scrolls sideways.
-    names: Global<HorizontalScrollView<'static>>,
-    name_buttons: Vec<Global<Button<'static>>>,
-    offers: RefCell<Vec<Offer>>,
+    names: Names,
+    /// Beside the title, such as the one that calls.
+    actions: Buttons,
     /// What goes with the message. There are as many lines as there ever were files.
     files: RefCell<Vec<Going>>,
     file_lines: RefCell<Vec<FileLine>>,
     file_list: Global<LinearLayout<'static>>,
+    /// Around them. Many scroll in here, so that the field stays in view.
+    file_scroll: Global<ScrollView<'static>>,
+    file_height: Cell<jint>,
     attach: Global<Button<'static>>,
     may_attach: Cell<bool>,
     /// Rows whose picture isn't there yet, by their IDs.
@@ -166,6 +143,8 @@ impl Talk {
             goes_back: true,
         };
         let frame = Frame::new(env, host, number, &heading, palette.chat)?;
+        let actions = Buttons::new(env, host, number, &frame.header, (FIRST_ACTION, false))?;
+        actions.show(env, host, &view.shape.buttons)?;
         let line = |env: &mut Env, column: &LinearLayout, color: Color| -> Result<Line> {
             let text = style.text(env, context, Size::Ui, color, &style.body)?;
             style.pad(env, text.as_ref(), 4, 1)?;
@@ -200,23 +179,14 @@ impl Talk {
 
         let file_list = LinearLayout::new(env, context)?;
         file_list.set_orientation(env, VERTICAL)?;
-        add(env, &composer, &file_list, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-
-        let names = HorizontalScrollView::new(env, context)?;
-        let line_of_names = LinearLayout::new(env, context)?;
-        let mut name_buttons = Vec::new();
-        for id in (FIRST_NAME..).take(NAMES as usize) {
-            let button = style.button(env, context, id, "", None, &frame.click)?;
-            show_if(env, button.as_ref(), false)?;
-            add(env, &line_of_names, &button, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
-            name_buttons.push(env.new_global_ref(&button)?);
-        }
-        let layout = LayoutParams::new(env, WRAP_CONTENT, WRAP_CONTENT)?;
-        let group: &ViewGroup = names.as_ref();
-        let child: &View = line_of_names.as_ref();
+        let file_scroll = ScrollView::new(env, context)?;
+        let layout = LayoutParams::new(env, MATCH_PARENT, WRAP_CONTENT)?;
+        let group: &ViewGroup = file_scroll.as_ref();
+        let child: &View = file_list.as_ref();
         group.add_view(env, child, &layout)?;
-        show_if(env, names.as_ref(), false)?;
-        add(env, &composer, &names, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        add(env, &composer, &file_scroll, MATCH_PARENT, 0, 0.)?;
+
+        let names = Names::new(env, host, &composer, FIRST_NAME, &frame.click)?;
 
         let bar = LinearLayout::new(env, context)?;
         bar.set_gravity(env, GRAVITY_BOTTOM)?;
@@ -250,12 +220,13 @@ impl Talk {
             composer: env.new_global_ref(&composer)?,
             cue: env.new_global_ref(&cue)?,
             cue_text: Line::new(env, &cue_text)?,
-            names: env.new_global_ref(&names)?,
-            name_buttons,
-            offers: RefCell::default(),
+            names,
+            actions,
             files: RefCell::default(),
             file_lines: RefCell::default(),
             file_list: env.new_global_ref(&file_list)?,
+            file_scroll: env.new_global_ref(&file_scroll)?,
+            file_height: Cell::new(0),
             attach: env.new_global_ref(&attach)?,
             may_attach: Cell::new(false),
             pictures: RefCell::default(),
@@ -324,40 +295,6 @@ impl Talk {
         Ok(true)
     }
 
-    /// Whether that takes more or less room than before.
-    fn offer(&self, env: &mut Env, new: Vec<Offer>) -> Result<bool> {
-        if *self.offers.borrow() == new {
-            return Ok(false);
-        }
-        for (at, button) in self.name_buttons.iter().enumerate() {
-            let offer = new.get(at);
-            if let Some(offer) = offer {
-                set_text(env, button.as_ref(), &offer.name)?;
-                name(
-                    env,
-                    button.as_ref(),
-                    &format!("{}, {}", offer.name, offer.kind),
-                )?;
-            }
-            show_if(env, button.as_ref(), offer.is_some())?;
-        }
-        let was_empty = self.offers.borrow().is_empty();
-        show_if(env, self.names.as_ref(), !new.is_empty())?;
-        if let Some(best) = new.first().filter(|_| was_empty) {
-            // Someone who can't see them has to know that they are there.
-            let count = new.len();
-            let field: &View = self.field.as_ref();
-            say(
-                env,
-                field,
-                &format!("{count} names above the field, first {}", best.name),
-            )?;
-        }
-        let changed = was_empty != new.is_empty();
-        self.offers.replace(new);
-        Ok(changed)
-    }
-
     /// Whether that takes more or less room than before. The lines stay, so that a screen
     /// reader keeps its place while a file is being sent.
     fn show_files(&self, env: &mut Env, host: &Host, new: Vec<Going>) -> Result<bool> {
@@ -372,7 +309,7 @@ impl Talk {
         let palette = host.style.palette;
         for (at, line) in self.file_lines.borrow().iter().enumerate() {
             let file = new.get(at);
-            show_if(env, line.row.as_ref(), file.is_some())?;
+            show_if(env, line.whole.as_ref(), file.is_some())?;
             let Some(file) = file else { continue };
             if self.files.borrow().get(at) == Some(file) {
                 continue;
@@ -389,10 +326,43 @@ impl Talk {
             name(env, line.retry.as_ref(), &words)?;
             let words = format!("Remove {}", file.name);
             name(env, line.remove.as_ref(), &words)?;
+            // Beside a question, taking it out is one of the answers.
+            show_if(env, line.remove.as_ref(), file.question.is_none())?;
+            show_if(env, line.question.as_ref(), file.question.is_some())?;
+            if let Some(question) = file.question {
+                set_text(env, &line.question_text, question)?;
+                name(env, line.give_up.as_ref(), &words)?;
+                let words = format!("{}: {}", files::SEND, file.name);
+                name(env, line.send.as_ref(), &words)?;
+            }
         }
-        let changed = self.files.borrow().len() != new.len();
         self.files.replace(new);
-        Ok(changed)
+        self.fit_files(env, host)
+    }
+
+    /// Gives the files as much room as they need, and never more than a few lines. Whether that
+    /// is another height than before.
+    fn fit_files(&self, env: &mut Env, host: &Host) -> Result<bool> {
+        // The half line shows that there is more below.
+        const MOST: f32 = 3.5;
+        // Up to three lines of text, and the answers.
+        const QUESTION: f32 = 2.5;
+        let line = |file: &Going| {
+            if file.question.is_some() {
+                1. + QUESTION
+            } else {
+                1.
+            }
+        };
+        let lines: f32 = self.files.borrow().iter().map(line).sum();
+        let height = host.style.px(TARGET * lines.min(MOST));
+        if self.file_height.replace(height) == height {
+            return Ok(false);
+        }
+        let layout = LinearLayoutParams::new(env, MATCH_PARENT, height, 0.)?;
+        let scroll: &View = self.file_scroll.as_ref();
+        scroll.set_layout_params(env, &layout)?;
+        Ok(true)
     }
 
     /// The first picture of a message, in a place that has the right size at once.
@@ -461,20 +431,54 @@ impl Talk {
         style.pad(env, row.as_ref(), 2, 0)?;
         let text = style.text(env, context, Size::Ui, style.palette.text, &style.body)?;
         style.pad(env, text.as_ref(), 2, 1)?;
-        text.set_max_lines(env, 2)?;
-        let end = TruncateAt::end(env)?;
+        // Each line has the same height, also with large text.
+        text.set_single_line(env, true)?;
+        let end = TruncateAt::middle(env)?;
         text.set_ellipsize(env, &end)?;
         add(env, &row, &text, 0, WRAP_CONTENT, 1.)?;
         let retry = style.button(env, context, FIRST_RETRY + at, "Try again", None, &click)?;
         add(env, &row, &retry, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
         let remove = style.button(env, context, FIRST_FILE + at, "Remove", None, &click)?;
         add(env, &row, &remove, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
-        add(env, &self.file_list, &row, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let question = LinearLayout::new(env, context)?;
+        question.set_orientation(env, VERTICAL)?;
+        style.pad(env, question.as_ref(), 2, 0)?;
+        let question_text =
+            style.text(env, context, Size::Ui, style.palette.danger, &style.body)?;
+        style.pad(env, question_text.as_ref(), 2, 1)?;
+        // The focus goes to the question, and not to an answer that Enter would give at once.
+        let view: &View = question_text.as_ref();
+        view.set_focusable_in_touch_mode(env, true)?;
+        add(
+            env,
+            &question,
+            &question_text,
+            MATCH_PARENT,
+            WRAP_CONTENT,
+            0.,
+        )?;
+        let answers = LinearLayout::new(env, context)?;
+        // Both look the same, because nothing is chosen for anyone.
+        let send = style.button(env, context, FIRST_ANSWER + at, files::SEND, None, &click)?;
+        add(env, &answers, &send, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+        let give_up = style.button(env, context, FIRST_FILE + at, files::REMOVE, None, &click)?;
+        add(env, &answers, &give_up, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+        add(env, &question, &answers, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+
+        let whole = LinearLayout::new(env, context)?;
+        whole.set_orientation(env, VERTICAL)?;
+        add(env, &whole, &row, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        add(env, &whole, &question, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        add(env, &self.file_list, &whole, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         Ok(FileLine {
-            row: env.new_global_ref(&row)?,
+            whole: env.new_global_ref(&whole)?,
             text: env.new_global_ref(&text)?,
             retry: env.new_global_ref(&retry)?,
             remove: env.new_global_ref(&remove)?,
+            question: env.new_global_ref(&question)?,
+            question_text: env.new_global_ref(&question_text)?,
+            send: env.new_global_ref(&send)?,
+            give_up: env.new_global_ref(&give_up)?,
         })
     }
 
@@ -499,6 +503,15 @@ impl Talk {
                     self.list.hold_at(env, &host.style, id, position)?;
                 }
                 Hint::End(_) => self.list.follow_end(env, self.rows())?,
+                Hint::Ask(_, file) => {
+                    let at = self.files.borrow().iter().position(|one| one.file == file);
+                    let lines = self.file_lines.borrow();
+                    if let Some(line) = at.and_then(|at| lines.get(at)) {
+                        // It scrolls there too, and a screen reader follows.
+                        let question: &View = line.question_text.as_ref();
+                        question.request_focus(env)?;
+                    }
+                }
                 Hint::Write(_) => {
                     self.writes.set(true);
                     self.list.soon(env)?;
@@ -530,23 +543,6 @@ impl Talk {
     }
 }
 
-/// How a mark looks here.
-fn mark<'a>(palette: &Palette, one: &'a text::Mark) -> Mark<'a> {
-    Mark {
-        from: one.from as jint,
-        to: one.to as jint,
-        look: match &one.look {
-            text::Look::Bold => Look::Strong,
-            text::Look::Italic => Look::Slanted,
-            text::Look::Code => Look::Code,
-            text::Look::Link(address) => Look::Link(address),
-            text::Look::Name { mine } => {
-                Look::Colored(palette.accent_text, mine.then_some(palette.accent_soft))
-            }
-        },
-    }
-}
-
 fn part(env: &mut Env, row: &ViewGroup, part: jint, text: Option<&str>) -> Result<()> {
     if let Some(text) = text {
         put(env, row, part, text)?;
@@ -570,10 +566,10 @@ impl Screen for Talk {
         if self.problem.is_shown() {
             room += style.px(LINE);
         }
-        if !self.offers.borrow().is_empty() {
+        if !self.names.is_empty() {
             room += style.px(TARGET);
         }
-        room + style.px(TARGET) * self.files.borrow().len() as jint
+        room + self.file_height.get()
     }
 
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
@@ -633,7 +629,15 @@ impl Screen for Talk {
                 None => Ok(()),
             },
             ATTACH_BUTTON => self.app.attach(env, &self.room),
-            FIRST_RETRY.. => match self.file(id - FIRST_RETRY) {
+            FIRST_ACTION..ROW => match self.actions.action(id) {
+                Some(action) => self.app.act(env, &action, &Typed::default()),
+                None => Ok(()),
+            },
+            FIRST_ANSWER.. => match self.file(id - FIRST_ANSWER) {
+                Some(file) => self.app.send_anyway(env, &self.room, file),
+                None => Ok(()),
+            },
+            FIRST_RETRY..FIRST_ANSWER => match self.file(id - FIRST_RETRY) {
                 Some(file) => self.app.try_again(env, &self.room, file),
                 None => Ok(()),
             },
@@ -866,6 +870,7 @@ impl Screen for Talk {
     fn refresh(&self, env: &mut Env, host: &Host) -> Result<()> {
         if let Some(view) = self.app.view() {
             self.status.say(env, view.status.as_deref())?;
+            self.actions.show(env, host, &view.shape.buttons)?;
         }
         let Some(board) = self.app.board(env, &self.room)? else {
             return Ok(());
@@ -880,7 +885,8 @@ impl Screen for Talk {
             show_if(env, self.cue.as_ref(), field.cue.is_some())?;
             resized = true;
         }
-        resized |= self.offer(env, field.offers)?;
+        let own: &View = self.field.as_ref();
+        resized |= self.names.show(env, own, field.offers)?;
         resized |= self.show_files(env, host, field.files)?;
         if self.may_attach.replace(field.may_attach) != field.may_attach {
             show_if(env, self.attach.as_ref(), field.may_attach)?;
