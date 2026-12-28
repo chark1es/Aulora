@@ -3,6 +3,7 @@
 #   ./simulator.sh            use the booted simulator, or boot an iPhone
 #   ./simulator.sh <device>   use a simulator by name or UDID
 #   ./simulator.sh --package  only build the .app and print its path
+# With AULORA_DEMO=1 it is the offline demo, which installs beside the app.
 set -euo pipefail
 
 if [[ "$(uname -s)/$(uname -m)" != Darwin/arm64 ]]; then
@@ -15,20 +16,46 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$here/../.."
 triple=aarch64-apple-ios-sim
 name=aulora-mobile-ios
+what=(--bin "$name")
+program=$name
+folder=Aulora.app
 bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$here/ios/Info.plist")
 IPHONEOS_DEPLOYMENT_TARGET=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$here/ios/Info.plist")
 export IPHONEOS_DEPLOYMENT_TARGET
+if [[ "${AULORA_DEMO:-}" == 1 ]]; then
+  what=(--example demo)
+  program=examples/demo
+  folder=Demo.app
+  bundle_id=$bundle_id.demo
+fi
 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
 export CARGO_TARGET_DIR
 
 rustup target add "$triple"
-cargo build --locked -p "$name" --target "$triple"
+# Without these the simulator has no keychain for the app (-34018). They are a part of the
+# program, as Xcode does it, and not of the signature, which has no team to allow them.
+mkdir -p "$CARGO_TARGET_DIR"
+entitlements=$CARGO_TARGET_DIR/$bundle_id.entitlements
+cat > "$entitlements" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>application-identifier</key><string>AULORASIM0.$bundle_id</string>
+	<key>keychain-access-groups</key><array><string>AULORASIM0.$bundle_id</string></array>
+</dict>
+</plist>
+PLIST
+plutil -lint -s "$entitlements"
+cargo rustc --locked -p "$name" "${what[@]}" --target "$triple" -- \
+  -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$entitlements"
 
 out=$CARGO_TARGET_DIR/$triple/debug
-app=$out/Aulora.app
+app=$out/$folder
 mkdir -p "$app"
-cp "$out/$name" "$app/$name"
+cp "$out/$program" "$app/$name"
 cp "$here/ios/Info.plist" "$app/Info.plist"
+plutil -replace CFBundleIdentifier -string "$bundle_id" "$app/Info.plist"
 plutil -lint -s "$app/Info.plist"
 # Ad hoc: no certificate, profile or team.
 codesign --force --sign - "$app"

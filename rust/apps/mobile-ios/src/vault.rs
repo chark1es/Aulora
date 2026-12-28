@@ -80,7 +80,12 @@ impl<I: Item> thread::Vault for Vault<I> {
         let text = Secret::new(text);
         let saved: Saved = serde_json::from_str(text.expose()).map_err(|_| Unopened::Lost)?;
         self.holds.clone_from(&saved.accounts);
-        Ok(saved)
+        // Nobody gave up a visit that is still here: iOS ended the app during it. The sheet was
+        // a part of the app, so nothing comes back from it.
+        Ok(Saved {
+            visit: None,
+            ..saved
+        })
     }
 
     fn write(&mut self, saved: &Saved) -> bool {

@@ -242,8 +242,9 @@ jobs:
         if: runner.os == 'macOS' && runner.arch == 'ARM64'
         run: |
           rustup target add aarch64-apple-ios-sim
-          cargo clippy --locked -p aulora-mobile-ios --target aarch64-apple-ios-sim -- -D warnings
+          cargo clippy --locked -p aulora-mobile-ios --lib --bins --examples --target aarch64-apple-ios-sim -- -D warnings
           apps/mobile-ios/simulator.sh --package
+          AULORA_DEMO=1 apps/mobile-ios/simulator.sh --package
       - run: cargo build --workspace --all-targets --locked
       - name: Compile generated Android callbacks against the SDK
         if: runner.os == 'Linux'

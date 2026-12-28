@@ -2,7 +2,10 @@ use aulora_account::{
     Kept, Saved, Unopened,
     fixtures::{access, channel, direct, person, user, workspace},
 };
-use aulora_api::{Code, Config, Failure, Server};
+use aulora_api::{
+    Code, Config, Failure, Server,
+    access::{Permission, Permissions},
+};
 use aulora_api_client::{Gate, Origin, Reply, Secret};
 use serde_json::{Value, json};
 
@@ -394,7 +397,9 @@ fn signing_out_forgets_the_account_even_if_the_server_is_away() {
     let (mut client, out) = one_account();
     let number = client.accounts.all()[0].number;
     let socket = socket(&out);
+    assert!(client.has(number));
     let out = client.act(&Action::SignOut(number), &Typed::default(), NOW);
+    assert!(!client.has(number));
     assert!(matches!(out[0], Do::Close { socket: closed } if closed == socket));
     assert!(saved(&out).accounts.is_empty());
     let (ticket, _) = only(&out, "/v2/auth/sign-out");
@@ -745,4 +750,39 @@ fn a_notice_is_only_where_someone_looks() {
     tap(&mut client, Action::Switch);
     client.tell("Look.");
     assert_eq!(status(&mut client), "Look.");
+}
+
+#[test]
+fn what_waits_is_on_the_channel_and_on_its_workspace() {
+    let (mut client, out) = one_account();
+    let socket = socket(&out);
+    frame(&mut client, socket, welcome());
+    frame(
+        &mut client,
+        socket,
+        snapshot("user:mira", user(true, &[], false)),
+    );
+    let channels = ["c1", "c2"].map(|name| {
+        let mut channel = channel(name, "text", 0);
+        // To see it and to read what was there before.
+        let may = Permissions::of(&[Permission::ViewChannel, Permission::ReadHistory]);
+        channel["permissions"] = json!(may);
+        channel
+    });
+    let lists = snapshot("workspace", workspace(&[], &channels));
+    let (ticket, _) = only(&frame(&mut client, socket, lists), "/v2/query/chat.unread");
+    let count = |channel: &str, unread: u32, mentions: u32| {
+        json!({"channel": channel, "read": 0, "unread": unread, "mentions": mentions,
+            "massMentions": 0, "threads": 0, "lastAt": null, "lastAuthor": null, "cursor": 1})
+    };
+    let counts = json!([count("c1", 120, 2), count("c2", 1, 0)]);
+    client.handle(reply(ticket, 200, counts), NOW);
+    let rows = view(&mut client).rows;
+    let badge = |at: usize| rows[at].badge.clone().and_then(|badge| badge.count);
+    assert_eq!((badge(1), badge(2)), (Some("2".into()), None));
+    assert_eq!(rows[1].spoken(), "c1, 2 mentions, 99+ unread messages");
+    assert_eq!(rows[2].spoken(), "c2, 1 unread message");
+    tap(&mut client, Action::Switch);
+    let rows = view(&mut client).rows;
+    assert_eq!(rows[0].spoken(), "Ridgeline, 2 for you, chat.example.org");
 }

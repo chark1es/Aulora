@@ -16,12 +16,14 @@ use aulora_account::{
 };
 use aulora_api::{
     Id,
+    chat::Unread,
     identity::{self, Device},
 };
+use aulora_client_chat::unread::{describe, label};
 
 use self::{
     panes::Panes,
-    view::{Action, Button, Kind, Open, Row, Shape, Spot, Typed, View},
+    view::{Action, Badge, Button, Kind, Open, Row, Shape, Spot, Typed, View},
 };
 
 const RESET: &str = "This phone can’t open its saved sign-ins any more. Sign in again.";
@@ -207,6 +209,11 @@ impl Client {
     /// A window is shown, or none is any more.
     pub fn shown(&mut self, shown: bool, now: Now) -> Vec<Do> {
         self.run(|accounts| accounts.shown(shown, now))
+    }
+
+    /// Whether someone is still signed in to this account.
+    pub fn has(&self, account: u64) -> bool {
+        self.accounts.account(account).is_some()
     }
 
     /// The network came, or went.
@@ -408,6 +415,7 @@ impl Client {
                 None => account.host().to_owned(),
             },
             is_heading: false,
+            badge: waiting(account),
             tap: Some((Action::OpenWorkspace(account.number), "Open")),
         });
         View {
@@ -482,6 +490,27 @@ fn opened(account: &Account, pane: &Pane, numbers: &mut Numbers, several: bool) 
     }
 }
 
+/// What waits in one channel.
+fn unread(one: &Unread) -> Option<Badge> {
+    let for_you = one.mentions + one.threads;
+    Some(Badge {
+        count: (for_you > 0).then(|| label(for_you)),
+        spoken: describe(one)?,
+    })
+}
+
+/// What waits in a whole workspace.
+fn waiting(account: &Account) -> Option<Badge> {
+    let total = account.waiting();
+    let count = (total.for_you > 0).then(|| label(total.for_you));
+    let spoken = match &count {
+        Some(count) => format!("{count} for you"),
+        None if total.activity => "new messages".into(),
+        None => return None,
+    };
+    Some(Badge { count, spoken })
+}
+
 fn channels(
     account: &Account,
     numbers: &mut Numbers,
@@ -498,11 +527,13 @@ fn channels(
             title: group.title,
             detail: String::new(),
             is_heading: true,
+            badge: None,
             tap: None,
         });
         for entry in group.channels {
             rows.push(Row {
                 id: numbers.of(account, format!("channel {}", entry.id)),
+                badge: account.unread(&entry.id).and_then(unread),
                 title: entry.title,
                 detail: entry.detail,
                 is_heading: false,
@@ -623,6 +654,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
             platform(&session.device.platform).into()
         },
         is_heading: false,
+        badge: None,
         tap: (!session.current).then(|| {
             let id = session.id.as_str().to_owned();
             (Action::EndSession(account.number, id), "Sign out")

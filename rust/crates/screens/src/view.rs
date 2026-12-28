@@ -142,6 +142,8 @@ pub struct Row {
     pub title: String,
     pub detail: String,
     pub is_heading: bool,
+    /// Something in it waits for this person.
+    pub badge: Option<Badge>,
     /// What a tap does, and what a screen reader calls it.
     pub tap: Option<(Action, &'static str)>,
 }
@@ -149,12 +151,21 @@ pub struct Row {
 impl Row {
     /// What a screen reader says for the whole row.
     pub fn spoken(&self) -> String {
-        if self.detail.is_empty() {
-            self.title.clone()
-        } else {
-            format!("{}, {}", self.title, self.detail)
-        }
+        let waits = self.badge.as_ref().map(|badge| badge.spoken.as_str());
+        let detail = Some(self.detail.as_str()).filter(|detail| !detail.is_empty());
+        let parts = [Some(self.title.as_str()), waits, detail];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
+}
+
+/// How much waits in a row. The title of a row that has one stands out too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Badge {
+    /// How often someone meant this person. Nothing if there are only new messages, which
+    /// are a dot.
+    pub count: Option<String>,
+    /// The same in words.
+    pub spoken: String,
 }
 
 /// What the fields of a form hold. Any of it can be a password, so all of it is wiped

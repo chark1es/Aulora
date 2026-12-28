@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use aulora_api::{
     Code, Command, Failure, Id, Query, Server,
     access::{Channels, Directs, GetJoining, Joining},
+    chat::{MAX_CHANNELS, ReadMark, Unread, UnreadCounts},
     identity::{self, Sessions},
     people::PeopleById,
 };
@@ -12,10 +13,12 @@ use aulora_api_client::{
     Connection, Effect, Link, News, Origin, Reader, Secret,
     sign_in::{Method, Session},
 };
+use aulora_client_chat::unread::{Total, total};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     Ask, Asked, Do, Refusal, Tickets, Timer,
+    counts::{self, Counts},
     lists::{Lists, Need, PEOPLE, Standing, WORKSPACE},
 };
 
@@ -70,6 +73,9 @@ pub struct Account {
     pub number: u64,
     pub kept: Kept,
     pub lists: Lists,
+    counts: Counts,
+    /// Whether a window is shown.
+    awake: bool,
     /// The devices that are signed in to this account, once someone looks at them.
     pub sessions: Option<Vec<identity::Session>>,
     /// What this account changes now, under its operation. One thing at a time.
@@ -99,6 +105,8 @@ impl Account {
         Self {
             number,
             lists: Lists::new(kept.user.clone()),
+            counts: Counts::default(),
+            awake: true,
             kept,
             sessions: None,
             work: None,
@@ -123,6 +131,18 @@ impl Account {
 
     pub fn name(&self) -> &str {
         self.lists.name().unwrap_or(self.host())
+    }
+
+    /// How much this person hasn't read in a channel. Nothing until it is known, and where
+    /// they may not read.
+    pub fn unread(&self, channel: &Id) -> Option<&Unread> {
+        self.counts.of(channel)
+    }
+
+    /// The same for the whole workspace. What someone hid doesn't count.
+    pub fn waiting(&self) -> Total {
+        let shown = |one: &&Unread| !self.lists.is_hidden(&one.channel);
+        total(self.counts.all().filter(shown))
     }
 
     pub fn is_ending(&self, session: &Id) -> bool {
@@ -221,6 +241,7 @@ impl Account {
 
     /// No window is shown. The account's own stream goes on.
     pub(crate) fn background(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        self.awake = false;
         let own = self.own_stream();
         self.act(now, tickets, |live, _| {
             let mut effects = live.background(&[own.as_str()]);
@@ -230,11 +251,14 @@ impl Account {
     }
 
     pub(crate) fn foreground(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
-        self.act(now, tickets, |live, now| {
+        self.awake = true;
+        let mut out = self.act(now, tickets, |live, now| {
             let mut effects = live.foreground(now);
             effects.extend(live.activity(true));
             effects
-        })
+        });
+        out.extend(self.recount(tickets));
+        out
     }
 
     /// Someone removes the account from this device. Nothing is sent or tried again
@@ -279,13 +303,113 @@ impl Account {
                     after,
                 }),
                 Effect::Tell(news) => {
+                    let gone = self.count(&news, tickets, &mut out);
+                    let changes_lists = self.changes_lists(&news);
                     for need in self.hear(news) {
                         effects.extend(self.provide(need, now, tickets, &mut out));
+                    }
+                    for reader in gone {
+                        effects.extend(self.live.unsubscribe(reader, now));
+                    }
+                    if changes_lists {
+                        effects.extend(self.count_channels(now, tickets, &mut out));
                     }
                 }
             }
         }
         out
+    }
+
+    /// Whether the channels can be others after this.
+    fn changes_lists(&self, news: &News) -> bool {
+        match news {
+            News::Snapshot { stream, .. }
+            | News::Event { stream, .. }
+            | News::Closed { stream, .. } => self.is_for_lists(stream),
+            _ => false,
+        }
+    }
+
+    /// Takes what is about unread messages. Returns the stream that ended, if one did.
+    fn count(&mut self, news: &News, tickets: &mut Tickets, out: &mut Vec<Do>) -> Option<Reader> {
+        match news {
+            News::Link(Link::Online) => out.extend(self.recount(tickets)),
+            News::Snapshot { stream, data, .. }
+            | News::Event {
+                stream,
+                data: Some(data),
+                ..
+            } if counts::channel(stream).is_some() => {
+                if let Ok(one) = Unread::deserialize(data) {
+                    self.counts.take(one);
+                }
+            }
+            News::Closed { stream, error }
+                if matches!(error.code, Code::Denied | Code::NotFound) =>
+            {
+                return self.counts.closed(&counts::channel(stream)?);
+            }
+            // A mark on another device changes the counts without an event for them. These
+            // two are only told to the account itself.
+            News::Event {
+                stream,
+                kind,
+                data: Some(data),
+                ..
+            } if *stream == self.own_stream() => match kind.as_str() {
+                "read" => {
+                    let mark = ReadMark::deserialize(data).ok();
+                    if let Some(mark) = mark.filter(|mark| self.counts.covers(&mark.id)) {
+                        out.extend(self.ask_counts(vec![mark.id], tickets));
+                    }
+                }
+                "threads" if !self.counts.stale => {
+                    self.counts.stale = true;
+                    out.push(self.wake_counts(counts::SOON));
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        None
+    }
+
+    fn wake_counts(&self, after: u64) -> Do {
+        Do::Wake {
+            timer: Timer::Counts(self.number),
+            after,
+        }
+    }
+
+    /// Counts for the channels that this person has now.
+    fn count_channels(
+        &mut self,
+        now: u64,
+        tickets: &mut Tickets,
+        out: &mut Vec<Do>,
+    ) -> Vec<Effect> {
+        let (new, gone) = self.counts.set(self.lists.counted());
+        out.extend(self.ask_counts(new, tickets));
+        let gone = gone.into_iter();
+        gone.flat_map(|reader| self.live.unsubscribe(reader, now))
+            .collect()
+    }
+
+    fn ask_counts(&mut self, channels: Vec<Id>, tickets: &mut Tickets) -> Vec<Do> {
+        self.counts.asking(&channels);
+        let some = channels.chunks(MAX_CHANNELS);
+        some.filter_map(|some| self.ask(Need::Counts(some.to_vec()), tickets))
+            .collect()
+    }
+
+    /// Asks for the counts that no stream brings. Not while nobody looks: the next window
+    /// does it.
+    pub(crate) fn recount(&mut self, tickets: &mut Tickets) -> Vec<Do> {
+        if !self.awake || !self.is_online() {
+            return vec![];
+        }
+        let due = self.counts.due();
+        self.ask_counts(due, tickets)
     }
 
     /// Follows a stream, or asks a question.
@@ -333,6 +457,9 @@ impl Account {
                 users: users.clone(),
             }),
             Need::Joining => query(&GetJoining {}),
+            Need::Counts(channels) => query(&UnreadCounts {
+                channels: channels.clone(),
+            }),
             Need::Follow(_) => return None,
         };
         Some(self.send(ask, Asked::Need(self.number, need), tickets))
@@ -374,8 +501,16 @@ impl Account {
                 }];
             }
             // Such as after losing the workspace meanwhile. The stream says so too.
-            Err(_) => return vec![],
+            Err(_) => {
+                if let Need::Counts(wanted) = &need {
+                    self.counts.unanswered(wanted);
+                }
+                return vec![];
+            }
         };
+        if let Need::Counts(wanted) = &need {
+            return self.counted(wanted, read(&text).unwrap_or_default(), now, tickets);
+        }
         let needs = match need {
             Need::Channels(round, _) => {
                 read(&text).map(|page| self.lists.more_channels(round, page))
@@ -389,12 +524,37 @@ impl Account {
                 self.joining = read(&text);
                 None
             }
-            Need::Follow(_) => None,
+            Need::Follow(_) | Need::Counts(_) => None,
         };
         let mut out = vec![];
         for need in needs.unwrap_or_default() {
             let effects = self.provide(need, now, tickets, &mut out);
             out.extend(self.carry_out(effects, now, tickets));
+        }
+        let effects = self.count_channels(now, tickets, &mut out);
+        out.extend(self.carry_out(effects, now, tickets));
+        out
+    }
+
+    /// Follows each channel from its count on.
+    fn counted(
+        &mut self,
+        wanted: &[Id],
+        found: Vec<Unread>,
+        now: u64,
+        tickets: &mut Tickets,
+    ) -> Vec<Do> {
+        let mut effects = vec![];
+        for (channel, cursor) in self.counts.answered(wanted, found) {
+            let stream = counts::stream(&channel);
+            let (reader, more) = self.live.subscribe(&stream, Some(cursor));
+            self.counts.follows(channel, reader);
+            effects.extend(more);
+        }
+        let mut out = self.carry_out(effects, now, tickets);
+        // The same timer may already run for something sooner.
+        if self.counts.has_rest() && !self.counts.stale {
+            out.push(self.wake_counts(counts::ASK_AGAIN));
         }
         out
     }

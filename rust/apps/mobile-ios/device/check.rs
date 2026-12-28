@@ -18,8 +18,8 @@ use objc2_foundation::{NSInteger, NSString};
 #[unsafe(link_section = "__DATA,__mod_init_func")]
 static REGISTER: extern "C" fn() = register;
 
-/// Makes a test case without any Objective-C. Whether the runner finds one that no compiler
-/// has listed is one of the things to prove.
+/// Makes a test case without any Objective-C. The runner also finds one that no compiler has
+/// listed.
 extern "C" fn register() {
     let Some(case) = AnyClass::get(c"XCTestCase") else {
         eprintln!("checks: there is no XCTestCase");
@@ -36,16 +36,6 @@ extern "C" fn register() {
 }
 
 extern "C-unwind" fn test_probe(case: &AnyObject, _: Sel) {
-    run(case);
-}
-
-/// The same for a test case that a compiler has listed.
-///
-/// # Safety
-///
-/// `case` is a running `XCTestCase`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C-unwind" fn aulora_check(case: &AnyObject) {
     run(case);
 }
 
@@ -74,11 +64,11 @@ fn fail(case: &AnyObject, why: &str) {
     }
 }
 
-/// Opens the app and waits for a text. `AULORA_LOOK_FOR` names another one, which isn't
-/// there, to see that this can fail.
+/// Opens the app `AULORA_APP` and waits for the text `AULORA_LOOK_FOR`.
 fn probe() {
-    let wanted = std::env::var("AULORA_LOOK_FOR").unwrap_or_else(|_| "Ready".into());
-    let app = NSString::from_str("dev.spwnd.aulora.probe");
+    let given = |name| std::env::var(name).unwrap_or_else(|_| panic!("{name} is missing"));
+    let wanted = given("AULORA_LOOK_FOR");
+    let app = NSString::from_str(&given("AULORA_APP"));
     let text = NSString::from_str(&wanted);
     // SAFETY: XCUIApplication and its queries, with what they expect, on the main thread.
     let found: bool = unsafe {

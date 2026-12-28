@@ -3,7 +3,11 @@ use aulora_api_client::{Gate, News, Origin};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{Problem, Status, explain, fixtures::id, read};
+use crate::{
+    Problem, Status, explain,
+    fixtures::{access, channel, id, user, workspace},
+    read,
+};
 
 const NOW: Now = Now {
     ticks: 0,
@@ -587,6 +591,113 @@ fn an_operation_from_an_outbox_leaves_only_while_online() {
 
 /// The lists know three streams. Whatever another one says isn't about them, even if it
 /// looks the same.
+/// A channel that Mira may read.
+fn readable(name: &str) -> Value {
+    use aulora_api::access::{Permission, Permissions};
+    let may = Permissions::of(&[Permission::ViewChannel, Permission::ReadHistory]);
+    let mut channel = channel(name, "text", 0);
+    channel["permissions"] = json!(may);
+    channel
+}
+
+fn unread(channel: &str, count: u32, mentions: u32, read: i64, cursor: i64) -> Value {
+    json!({"channel": channel, "read": read, "unread": count, "mentions": mentions,
+        "massMentions": 0, "threads": 0, "lastAt": null, "lastAuthor": null, "cursor": cursor})
+}
+
+fn subscribed(out: &[Do]) -> Vec<(String, Value)> {
+    let frames = frames(out).into_iter();
+    let frames = frames.filter(|frame| frame["type"] == "subscribe");
+    frames
+        .map(|frame| {
+            (
+                frame["stream"].as_str().unwrap().into(),
+                frame["cursor"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn unread_messages_are_counted_and_followed() {
+    const UNREAD: &str = "/v2/query/chat.unread";
+    let (mut all, number, socket) = online();
+    let snapshot = |stream: &str, data| Server::Snapshot {
+        stream: stream.into(),
+        head: 1,
+        data,
+    };
+    let event = |stream: &str, kind: &str, data| Server::Event {
+        stream: stream.into(),
+        seq: 2,
+        kind: kind.into(),
+        data: Some(data),
+    };
+    hear(
+        &mut all,
+        socket,
+        snapshot("user:mira", user(true, &[], false)),
+    );
+    // The second one can't be read, so it has no counts.
+    let channels = [readable("c1"), channel("c2", "text", 1)];
+    let out = hear(
+        &mut all,
+        socket,
+        snapshot("workspace", workspace(&[], &channels)),
+    );
+    let ticket = sent(&out, UNREAD);
+    let out = all.handle(reply(ticket, json!([unread("c1", 3, 1, 4, 7)])), NOW);
+    assert_eq!(subscribed(&out), [("activity:c1".into(), json!(7))]);
+    let count = |all: &Accounts| {
+        let account = all.account(number).unwrap();
+        let one = account
+            .unread(&id("c1"))
+            .map(|one| (one.unread, one.mentions));
+        (one, account.waiting().for_you, account.waiting().activity)
+    };
+    assert_eq!(count(&all), (Some((3, 1)), 1, true));
+
+    // An event, and then an answer that is older than it.
+    hear(
+        &mut all,
+        socket,
+        event("activity:c1", "activity", unread("c1", 5, 2, 4, 9)),
+    );
+    let read = event("user:mira", "read", json!({"id": "c1", "seq": 8}));
+    let ticket = sent(&hear(&mut all, socket, read), UNREAD);
+    all.handle(reply(ticket, json!([unread("c1", 3, 1, 4, 7)])), NOW);
+    assert_eq!(count(&all).0, Some((5, 2)));
+    // One that knows that everything was read on another device.
+    let read = event("user:mira", "read", json!({"id": "c1", "seq": 9}));
+    let ticket = sent(&hear(&mut all, socket, read), UNREAD);
+    let out = all.handle(reply(ticket, json!([unread("c1", 0, 0, 9, 9)])), NOW);
+    assert!(subscribed(&out).is_empty());
+    assert_eq!(count(&all), (Some((0, 0)), 0, false));
+
+    // Several threads were seen elsewhere, which asks once.
+    let seen = || event("user:mira", "threads", json!({}));
+    let wakes = |out: &[Do]| -> Vec<u64> {
+        let after = |one: &Do| match one {
+            Do::Wake {
+                timer: Timer::Counts(own),
+                after,
+            } if *own == number => Some(*after),
+            _ => None,
+        };
+        out.iter().filter_map(after).collect()
+    };
+    assert_eq!(wakes(&hear(&mut all, socket, seen())).len(), 1);
+    assert!(wakes(&hear(&mut all, socket, seen())).is_empty());
+    let ticket = sent(&all.handle(Event::Woke(Timer::Counts(number)), NOW), UNREAD);
+
+    // Without the channel nothing of it is left, also not from an answer on its way.
+    let lost = event("workspace", "access", access(&[], false));
+    hear(&mut all, socket, lost);
+    assert_eq!(count(&all), (None, 0, false));
+    all.handle(reply(ticket, json!([unread("c1", 9, 9, 9, 99)])), NOW);
+    assert_eq!(count(&all), (None, 0, false));
+}
+
 #[test]
 fn another_stream_never_changes_the_lists() {
     let (mut all, number, socket) = online();

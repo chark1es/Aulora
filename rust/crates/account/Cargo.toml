@@ -11,6 +11,7 @@ fixtures = []
 [dependencies]
 aulora-api = { path = "../api" }
 aulora-api-client = { path = "../api-client" }
+aulora-client-chat = { path = "../client-chat" }
 aulora-storage = { path = "../storage" }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 # Neither of these brings certificates of its own. The app says whom to trust.
