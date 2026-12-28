@@ -41,6 +41,7 @@ pub fn ThemePicker() -> impl IntoView {
                         <label>
                             <input
                                 type="radio"
+                                autocomplete="off"
                                 name="theme"
                                 value=id
                                 prop:checked=move || chosen.get() == id

@@ -389,6 +389,7 @@ pub fn Writer(
                             <label class="toggle">
                                 <input
                                     type="checkbox"
+                                    autocomplete="off"
                                     prop:checked=move || also.get()
                                     on:change=move |event| also.set(event_target_checked(&event))
                                 />
