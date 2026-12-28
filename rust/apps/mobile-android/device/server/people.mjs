@@ -5,13 +5,15 @@
 // With a file's name, it says there where the two of them write and call each other.
 //
 // Needs NODE_EXTRA_CA_CERTS with the authority of the stage's certificate.
+// mira.mjs takes the password and `post` from here.
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const SITE = "https://localhost:38443";
-const PASSWORD = "a-long-Fixture-passphrase-1";
+export const PASSWORD = "a-long-Fixture-passphrase-1";
 
-async function post(path, data, token) {
+export async function post(path, data, token) {
   const headers = { "content-type": "application/json" };
   if (token) headers.authorization = `Bearer ${token}`;
   const answer = await fetch(`${SITE}${path}`, {
@@ -42,44 +44,49 @@ async function register(name, email) {
   return post("/v2/auth/verify", { proof, code: await mailed(email) });
 }
 
-const email = "owner@example.test";
-const owner = await post("/v2/setup/claim", {
-  token: "fixture-setup-token",
-  workspace: "Ridgeline",
-  email,
-  password: PASSWORD,
-  name: "Mira Solen",
-});
-if (!owner.token) throw new Error("the server gave a client that isn't a browser no token");
-const mail = {
-  provider: "smtp",
-  sender: "Ridgeline <aulora@example.test>",
-  host: "127.0.0.1",
-  port: 38025,
-  tls: "none",
-};
-await post("/v2/admin/mail", mail, owner.token);
-await post("/v2/admin/mail/test", { to: email }, owner.token);
+async function fill() {
+  const email = "owner@example.test";
+  const owner = await post("/v2/setup/claim", {
+    token: "fixture-setup-token",
+    workspace: "Ridgeline",
+    email,
+    password: PASSWORD,
+    name: "Mira Solen",
+  });
+  if (!owner.token) throw new Error("the server gave a client that isn't a browser no token");
+  const mail = {
+    provider: "smtp",
+    sender: "Ridgeline <aulora@example.test>",
+    host: "127.0.0.1",
+    port: 38025,
+    tls: "none",
+  };
+  await post("/v2/admin/mail", mail, owner.token);
+  await post("/v2/admin/mail/test", { to: email }, owner.token);
 
-// Whoever signs up now is in the workspace at once.
-await run(owner, "access.update_settings", { signupEnabled: true, inviteOnly: false });
-const theo = await register("Theo Park", "theo@example.test");
-const category = await run(owner, "access.create_category", { name: "Trips" });
-const ridge = await run(owner, "access.create_channel", {
-  kind: "text",
-  name: "north-ridge",
-  topic: "Huts and maps",
-  category,
-});
-await run(owner, "access.create_channel", { kind: "text", name: "owners-only", private: true });
-const channel = await run(owner, "access.open_direct", { users: [theo.user] });
-const [file] = process.argv.slice(2);
-if (file) writeFileSync(file, JSON.stringify({ channel }));
+  // Whoever signs up now is in the workspace at once.
+  await run(owner, "access.update_settings", { signupEnabled: true, inviteOnly: false });
+  const theo = await register("Theo Park", "theo@example.test");
+  const category = await run(owner, "access.create_category", { name: "Trips" });
+  const ridge = await run(owner, "access.create_channel", {
+    kind: "text",
+    name: "north-ridge",
+    topic: "Huts and maps",
+    category,
+  });
+  await run(owner, "access.create_channel", { kind: "text", name: "owners-only", private: true });
+  const channel = await run(owner, "access.open_direct", { users: [theo.user] });
+  const [file] = process.argv.slice(2);
+  if (file) writeFileSync(file, JSON.stringify({ channel }));
 
-await run(owner, "chat.send", { channel: ridge, body: "The hut is open until October." });
+  await run(owner, "chat.send", { channel: ridge, body: "The hut is open until October." });
 
-// And from now on only with an invite.
-await run(owner, "access.update_settings", { inviteOnly: true });
-await register("Nora Finch", "nora@example.test");
-await run(owner, "access.create_invite", { kind: "code", code: "HUTS-2026", maxUses: 1 });
-console.log("the workspace is ready for the device checks");
+  // And from now on only with an invite.
+  await run(owner, "access.update_settings", { inviteOnly: true });
+  await register("Nora Finch", "nora@example.test");
+  await run(owner, "access.create_invite", { kind: "code", code: "HUTS-2026", maxUses: 1 });
+  console.log("the workspace is ready for the device checks");
+}
+
+// Not when another script only takes something from here.
+if (realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await fill();
