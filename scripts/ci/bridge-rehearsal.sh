@@ -15,6 +15,11 @@ ROOT="${REHEARSAL_DIR:-/srv/aulora-bridge-rehearsal}"
 SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LIVE_PROJECT="aulora-rehearsal"
 RESTORED_PROJECT="aulora-rehearsal-restored"
+# 2.0. The version only has to look like one of 2.x, because old apps are told it.
+NEXT_REF="${REHEARSAL_NEXT_REF:-rust/server-round2}"
+NEXT_VERSION="2.0.0-rehearsal.1"
+NEXT_PROJECT="aulora-rehearsal-next"
+SITE="$ROOT/site"
 REPORT="$ROOT/report"
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -75,7 +80,9 @@ driver() {
   shift
   REHEARSAL_DIR="$ROOT" \
     REHEARSAL_WEB="http://localhost:$((8080 + offset))" \
+    REHEARSAL_API="http://localhost:$((3210 + offset))" \
     REHEARSAL_SITE="http://localhost:$((3211 + offset))" \
+    REHEARSAL_NEXT="http://localhost:38080" \
     REHEARSAL_OWNER_PASSWORD="$(cat "$ROOT/owner-password")" \
     node "$SOURCE/scripts/ci/bridge-rehearsal.mjs" "$@"
 }
@@ -92,6 +99,33 @@ take_export() {
   docker run --rm --entrypoint cp -v "${project}_backup-data:/from:ro" -v "$target:/to" \
     postgres:17-alpine -a "/from/$directory/." /to/
   chmod 0755 "$target"
+  printf '%s\n' "$output" | sed -n 's|.*manifest SHA-256: \([0-9a-f]\{64\}\).*|\1|p' > "$target.sha256"
+  [ -s "$target.sha256" ] || die "the export did not print its digest"
+}
+
+# --- 2.0 ---------------------------------------------------------------------
+
+ctl() { "$ROOT/auloractl" "$@" --dir "$SITE"; }
+
+# setting <file> <name>: as the file has it, without quotes around it.
+setting() { sed -n "s/^$2=//p" "$1" | tail -n 1 | tr -d "'\""; }
+
+answers_with() {
+  local expected="$1" address="$2" status _
+  for _ in {1..90}; do
+    status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$address")" || true
+    if [ "$status" = "$expected" ]; then return; fi
+    sleep 2
+  done
+  die "$address answered $status and not $expected"
+}
+
+# A rehearsal can't send its test mail, so the installer ends with 3 and the server runs.
+start_next() {
+  local code=0
+  ctl install --yes --local-images "$NEXT_VERSION" || code=$?
+  [ "$code" = 3 ] || die "auloractl ended with $code, and a rehearsal ends with 3"
+  answers_with 200 http://localhost:38080/health/ready
 }
 
 # --- steps -------------------------------------------------------------------
@@ -193,6 +227,93 @@ step_verify() {
   rm -rf "$ROOT/changed"
 }
 
+# A branch on GitHub, a tag or a commit.
+step_build() {
+  local ref="$NEXT_REF" rust target
+  checkout "$ROOT/next" "$(bridge_ref)"
+  if git -C "$ROOT/next" rev-parse --quiet --verify "origin/$ref^{commit}" > /dev/null; then
+    ref="origin/$ref"
+  fi
+  git -C "$ROOT/next" checkout --quiet --detach "$ref"
+  git -C "$ROOT/next" log -1 --format='2.0 is %H, %cd' | tee "$REPORT/next-commit.txt"
+  # `--local-images` looks for these names.
+  for target in server tools proxy; do
+    docker build -f "$ROOT/next/rust/deploy/Dockerfile" --target "$target" \
+      --build-arg "AULORA_VERSION=$NEXT_VERSION" -t "aulora-$target:$NEXT_VERSION" "$ROOT/next/rust"
+  done
+  # The compiler of the images, on a system that is older than the ones that run this.
+  rust="$(sed -n 's/^FROM rust:\([0-9.]*\)-.*/\1/p' "$ROOT/next/rust/deploy/Dockerfile" | head -n 1)"
+  [ -n "$rust" ] || die "the Dockerfile of 2.0 names no Rust version"
+  docker run --rm -v "$ROOT/next:/src" -w /src/rust -e "RUSTUP_TOOLCHAIN=$rust" \
+    "rust:$rust-slim-bookworm" cargo build -p aulora-operator --locked
+  install -m 0755 "$ROOT/next/rust/target/debug/auloractl" "$ROOT/auloractl"
+}
+
+# As docs/moving-to-2.md tells operators who use the machine of the old server.
+step_import() {
+  local old="$ROOT/old.env" name code=0
+  (umask 077 && cat > "$ROOT/answers" <<ANSWERS
+AULORA_SITE_URL=http://localhost:18080
+COMPOSE_PROJECT_NAME=$NEXT_PROJECT
+AULORA_HTTP_BIND=127.0.0.1:38080
+AULORA_HTTPS_BIND=127.0.0.1:38443
+OWNER_EMAIL=owner@example.test
+AULORA_EMAIL_FROM='Aulora <aulora@example.test>'
+SMTP_HOST=mail.example.test
+SMTP_TLS=starttls
+ANSWERS
+  )
+  ctl install --yes --no-start --local-images "$NEXT_VERSION" --answers "$ROOT/answers"
+  say "the settings of the old server"
+  (umask 077 && cp "$ROOT/live/infra/docker/.env" "$old")
+  printf 'yes\n%.0s' {1..9} | ctl import --old-env "$old"
+  for name in AULORA_ENCRYPTION_KEY BETTER_AUTH_SECRET VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY; do
+    [ -n "$(setting "$old" "$name")" ] || die "the old server has no $name"
+    [ "$(setting "$SITE/.env" "$name")" = "$(setting "$old" "$name")" ] \
+      || die "$name of the old server was not taken over"
+  done
+  say "the export"
+  ctl import "$ROOT/export" --digest "$(cat "$ROOT/export.sha256")" --rehearsal
+  say "the comparison"
+  ctl import "$ROOT/export" --verify --json > "$ROOT/verify.out" || code=$?
+  driver live reported
+  [ "$code" = 0 ] || die "the import could not be verified"
+}
+
+step_moved() {
+  grep -q '^AULORA_OPEN_REHEARSAL=1$' "$SITE/.env" || echo 'AULORA_OPEN_REHEARSAL=1' >> "$SITE/.env"
+  start_next
+  driver live moved
+  say "the old addresses lead to the new server"
+  # Not local, because the way back also runs when this step has failed.
+  web="$(in_stack live docker compose ps -q web)"
+  engine="$(in_stack live docker compose ps -q convex-backend)"
+  [ -n "$web" ] && [ -n "$engine" ] || die "the old server does not run"
+  trap take_back EXIT
+  docker stop "$web" "$engine" > /dev/null
+  # The port of the old site, and that of its API, which 1.x apps ask.
+  cat > "$SITE/compose.override.yaml" <<'OVERRIDE'
+services:
+  proxy:
+    ports: ["127.0.0.1:18080:8080", "127.0.0.1:13210:8080"]
+OVERRIDE
+  start_next
+  driver live switched
+  trap - EXIT
+  take_back
+}
+
+# The old server gets its addresses again, for the steps that follow.
+take_back() {
+  say "and back, because this is a rehearsal"
+  (cd "$SITE" && docker compose stop)
+  rm -f "$SITE/compose.override.yaml"
+  docker start "$engine" > /dev/null
+  answers_with 200 http://localhost:13210/version
+  docker start "$web" > /dev/null
+  answers_with 200 http://localhost:18080/
+}
+
 step_restore() {
   checkout "$ROOT/restored" "$(bridge_ref)"
   local file="$ROOT/restored/infra/docker/.env"
@@ -242,22 +363,29 @@ step_logs() {
     in_stack "$stack" docker compose ps -a > "$REPORT/$stack-containers.txt" || true
     in_stack "$stack" docker compose logs --no-color --tail 2000 > "$REPORT/$stack.log" 2>&1 || true
   done
+  if [ -f "$SITE/compose.yaml" ]; then
+    (cd "$SITE" && docker compose --profile '*' ps -a) > "$REPORT/next-containers.txt" || true
+    (cd "$SITE" && docker compose --profile '*' logs --no-color --tail 2000) \
+      > "$REPORT/next.log" 2>&1 || true
+  fi
   cp "$ROOT/load.json" "$REPORT/" 2>/dev/null || true
 }
 
 # Deletes the rehearsal's own containers, volumes and files, and nothing else.
 step_clean() {
   local project
-  for project in "$LIVE_PROJECT" "$RESTORED_PROJECT"; do
+  for project in "$LIVE_PROJECT" "$RESTORED_PROJECT" "$NEXT_PROJECT"; do
     docker compose -p "$project" down --volumes --remove-orphans
   done
-  rm -rf "$ROOT/live" "$ROOT/restored" "$ROOT/export" "$ROOT/restored-export" "$REPORT"
+  rm -rf "$ROOT/live" "$ROOT/restored" "$ROOT/export" "$ROOT/restored-export" \
+    "$ROOT/next" "$SITE" "$REPORT"
   rm -f "$ROOT/owner-password" "$ROOT/state.json" "$ROOT/session.json" "$ROOT/load.json" \
-    "$ROOT/load.stop"
+    "$ROOT/load.stop" "$ROOT/export.sha256" "$ROOT/restored-export.sha256" "$ROOT/auloractl" \
+    "$ROOT/answers" "$ROOT/old.env" "$ROOT/verify.out"
   if [ -d "$ROOT" ]; then rmdir "$ROOT"; fi
 }
 
-STEPS="start seed upgrade accounts prepare freeze frozen export verify restore unfreeze"
+STEPS="start seed upgrade accounts prepare freeze frozen export verify build import moved restore unfreeze"
 step="${1:-}"
 case " $STEPS logs clean all " in
   *" $step "*) ;;

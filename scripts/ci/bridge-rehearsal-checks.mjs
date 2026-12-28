@@ -102,3 +102,79 @@ export function checkLoad(attempts, tables, frozenAt) {
   }
   return problems;
 }
+
+/** Width and height of a PNG, or null for anything else. */
+export function pngSize(bytes) {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (bytes.length < 24 || !bytes.subarray(0, 8).equals(signature)) return null;
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+/** The report in what `auloractl import --verify --json` printed around it. */
+export function reportIn(output) {
+  const lines = output.split(/\r?\n/);
+  const start = lines.indexOf("{");
+  const end = lines.indexOf("}", start);
+  if (start === -1 || end === -1) throw new Error("the import printed no report");
+  return JSON.parse(lines.slice(start, end + 1).join("\n"));
+}
+
+const KINDS = new Map([
+  ["rejected", "Rejected rows"],
+  ["left", "Leftovers that nobody misses"],
+  ["unresolved", "References to something that is gone"],
+  ["noted", "Good to know"],
+  ["expected", "People for whom something changes as announced"],
+  ["changed", "People for whom something changes, and shouldn't"],
+  ["difference", "Differences between the export and the database"],
+]);
+
+/** What came along, and everything that stayed behind with the reason. */
+export function described(report) {
+  const lines = ["Table: rows in 1.x, stored, left, rejected"];
+  for (const table of report.tables.filter(({ rows }) => rows > 0)) {
+    const { rows, stored, left, rejected } = table;
+    lines.push(`  ${table.table} (${table.feature}): ${rows}, ${stored}, ${left}, ${rejected}`);
+  }
+  lines.push("Left behind on purpose");
+  for (const { table, rows, why } of report.behind) lines.push(`  ${table}: ${rows} rows, ${why}`);
+  for (const { feature, table, rows } of report.missing) {
+    lines.push(`NOT IMPORTED: ${table}, ${rows} rows (${feature})`);
+  }
+  for (const [kind, title] of KINDS) {
+    const notes = report.notes.filter((note) => note.kind === kind);
+    if (notes.length > 0) lines.push(title);
+    for (const { table, id, message } of notes) lines.push(`  ${table} ${id}: ${message}`);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Holds the report of an import against what was moved. `expected.bots` ran on the old
+ * server, and `expected.pictures` were SVGs. The report has to name each of them.
+ */
+export function reportProblems(report, expected) {
+  const problems = [];
+  if (!report.finished || !report.verified) problems.push("the import isn't verified");
+  if (!report.rehearsal) problems.push("this import could become a real server");
+  for (const { table, feature } of report.missing) {
+    problems.push(`${table} wasn't imported (${feature})`);
+  }
+  for (const { table, feature, rejected } of report.tables) {
+    if (rejected > 0) problems.push(`${rejected} rows of ${table} were rejected (${feature})`);
+  }
+  for (const { kind, table, id, message } of report.notes) {
+    if (kind === "changed" || kind === "difference") problems.push(`${table} ${id}: ${message}`);
+  }
+  const noted = (id, words) =>
+    report.notes.some((note) => {
+      return note.kind === "noted" && note.id === id && note.message.includes(words);
+    });
+  for (const id of expected.bots) {
+    if (!noted(id, "stands still")) problems.push(`nobody learns that bot ${id} stands still`);
+  }
+  for (const id of expected.pictures) {
+    if (!noted(id, "is a PNG now")) problems.push(`nobody learns that picture ${id} was redrawn`);
+  }
+  return problems;
+}

@@ -1,27 +1,42 @@
 # Bridge rehearsal
 
 Takes a populated 1.9.1 server through the whole move on the real Compose stack: upgrade,
-freeze, export, restore and rollback. It covers most of what the bridge's own tests can't,
+freeze, export, import into 2.0, restore and rollback. It covers most of what the bridge's own tests can't,
 because they use a stand-in for the engine. The [final export guide](bridge-export.md) explains
 what each command does.
 
-**Status, 28 December 2026: never run.** The steps come from reading the code. Expect the first
-run to correct some of them.
+| Date | Commit | Result |
+| --- | --- | --- |
+| 28 December 2026 | `10b5794e` | **Passed**, without the steps into 2.0, which didn't exist yet: [run 52233304937][run] |
+
+That run moved 40 people, 608 messages and 3 files. Around the freeze it made 185 requests: 86 were
+refused, 2 crossed the freeze, and none was lost or cut short. All 85 tables were identical after the
+restore, and the scheduled call had its job again after the rollback.
+
+**Steps 10 to 12, into 2.0, never ran.** They come from reading the code, and so does what step 2
+now adds to people and messages. Expect the first run to correct some of it.
+
+[run]: https://github.com/chark1es/Aulora/actions/runs/52233304937
 
 ## Run it
 
-**On GitHub.** Actions → Bridge rehearsal → Run workflow, and choose the branch to test. The
-workflow has to be on `main` before GitHub shows it. Expect about 30 to 45 minutes. The
-`bridge-rehearsal` artifact holds a log for each step, the manifest and the container logs.
+**On GitHub.** Actions → Bridge rehearsal → Run workflow. Choose the branch with the bridge, and
+under "2.0" the branch, tag or commit to import into. The workflow has to be on `main` before GitHub
+shows it. The `bridge-rehearsal` artifact holds a log for each step, the manifest, the
+[report of the import](import.md#the-report) as `import-report.json`, and the container logs.
 
-**On a machine.** You need root, Docker with Compose 2.24, Git, Node.js 22, `openssl`, 8 GB of
-free memory and 20 GB of disk. The commit you test must be on GitHub.
+If a step into 2.0 fails, steps 13 and 14 still run, because the way back must work then too.
+
+**On a machine.** You need root, Docker with Compose 2.24, Git, Node.js 22.18 or newer, `openssl`,
+`curl`, 8 GB of free memory and 40 GB of disk. The commits you test must be on GitHub.
 
 ```sh
 sudo scripts/ci/bridge-rehearsal.sh start     # one step at a time, in the order below
 sudo scripts/ci/bridge-rehearsal.sh all       # or every step, stopping at the first failure
 sudo scripts/ci/bridge-rehearsal.sh clean     # delete the rehearsal's containers and files
 ```
+
+`REHEARSAL_NEXT_REF` chooses another 2.0 than `rust/server-round2`.
 
 It uses its own directory (`/srv/aulora-bridge-rehearsal`), project names and ports, so it
 doesn't touch another Aulora server on the machine. Everyone in it is synthetic. Never point it
@@ -60,11 +75,20 @@ The `deploy.sh` of 1.9.1 stops with "Expected one engine image", so this install
 ## 2. `seed` — synthetic people
 
 Forty people sign up. They write 600 messages, a thread, quotes, an edit, a pin and a reaction.
-There are three files, a private channel, a direct message, a role, a permanent and a temporary
-ban, a webhook and a call scheduled three days ahead.
+There are three files, one of them with 2.5 MB, a private channel, a direct message, a permanent and
+a temporary ban, a webhook and a call scheduled three days ahead. Also:
+
+- a role with rights of its own, and overrides for it and for one person in a channel
+- a profile picture and a logo, both as SVG
+- a board with labels, a limit, a card with everything on it, a comment and a file, an archived card,
+  and a private board
+- notes in folders, with a tag, two revisions and one in the archive, and a personal note
+- one person's read mark, notification level and muted channel
+- a bot with code, a variable, a token and one channel, which the runner starts
+- a guest link for the call, and one that was withdrawn
 
 **True afterwards:** everything reads back through the web address. An outsider can't read the
-private channel and a banned person can't write.
+private channel or board, and a banned person can't write.
 
 | If not | Do this |
 | --- | --- |
@@ -96,7 +120,8 @@ One person signs in, one signs up, one changes a password and one turns on two-f
 sign-in. Every one of these writes goes through `authWrites.ts`.
 
 **True afterwards:** all four work. The old password is refused with 401 and the new one works.
-Signing in with the authenticator code works.
+Signing in with the authenticator code works. The runner has started the bot, so that the import has
+one to name.
 
 | If not | Do this |
 | --- | --- |
@@ -191,7 +216,83 @@ byte is refused.
 | The untouched copy is refused | Copy it again and compare the digests. If they match, the check is wrong |
 | The changed copy is accepted | **This blocks the release** |
 
-## 10. `restore` — into an empty 1.x server
+## 10. `build` — 2.0
+
+```sh
+docker build -f rust/deploy/Dockerfile --target server --build-arg AULORA_VERSION=2.0.0-rehearsal.1 \
+  -t aulora-server:2.0.0-rehearsal.1 rust      # and the same for tools and proxy
+cargo build -p aulora-operator --locked        # auloractl, in the container of the compiler
+```
+
+A real move downloads signed images and `auloractl` instead.
+
+**True afterwards:** `next-commit.txt` in the report names the commit of 2.0.
+
+| If not | Do this |
+| --- | --- |
+| It doesn't compile | The branch is the problem, not the move. Choose another commit |
+
+## 11. `import` — into an empty 2.0 server
+
+On the machine of the old server, as [the guide for operators][moving] describes it. The new server
+gets a name and a port of its own, and the public address of the old one.
+
+```sh
+auloractl install --yes --no-start --local-images 2.0.0-rehearsal.1 --answers answers
+auloractl import --old-env old.env
+auloractl import <export> --digest <sha256> --rehearsal
+auloractl import <export> --verify
+```
+
+**True afterwards:** the encryption key, the secret for second factors and the keys for browser
+notifications came along. The import is verified: no row was rejected, nothing differs, and nobody's
+access or sign-in changed. The report names the bot and both SVG pictures.
+
+The log lists each table with what was stored, and everything that stayed behind with the reason.
+
+| If not | Do this |
+| --- | --- |
+| "doesn't know the table" | The bridge exports a table that 2.0 has no plan for. Add it to `import/tables.rs`. **This blocks the release** |
+| A setting wasn't taken over | Compare the names in both `.env` files. Without the old key nothing opens |
+| Rows were rejected, or something differs | **This blocks the release.** Find the row by its ID in `convex.zip` |
+| "nobody learns that" | The import worked, but its report doesn't tell the operator |
+
+## 12. `moved` — 2.0 as the same people
+
+```sh
+echo AULORA_OPEN_REHEARSAL=1 >> .env
+auloractl install --yes --local-images 2.0.0-rehearsal.1   # ends with 3: a rehearsal sends no mail
+```
+
+People look for what they had, each through their own account.
+
+**True afterwards:**
+
+- They sign in with the password of 1.x, one of them with one that was changed, and one with the
+  second factor. A wrong password and a wrong code are refused.
+- Every message is there, also those that were accepted just before the freeze. The thread, quote,
+  reaction, edit and pin are at their messages, and the files have the same bytes.
+- Both bans hold. An outsider reaches neither the private channel nor the private board, and the
+  conversation has its two people. Roles and overrides give and take the same rights.
+- The call has its time and people, and the guest link leads to it. The withdrawn one doesn't.
+- Boards, notes, read marks, notification settings and the bot are the same. The bot stands still.
+  The pictures are PNGs.
+- The webhook works with its old path and secret, and a new message can be written.
+- The code of the released app says "waiting" for the old server and "ready" for the new one.
+
+Then the old server stops, and the ports of its site and its API lead to the new proxy, as on the
+evening of a move. A 1.x app now hears "ready" at both, and the webhook works at its old address.
+Afterwards the old server gets its ports back.
+
+| If not | Do this |
+| --- | --- |
+| The address answers 404 | The proxy takes the name of the site for an old address. See `AULORA_LEGACY_HOSTS` in its log |
+| `auloractl` ends with 1 | Read its last lines. The server didn't start |
+| Something is missing or different | **This blocks the release.** The verification of step 11 missed it, so it needs a test there too |
+| Somebody sees what they mustn't | **This blocks the release** |
+| "waiting" at the new server | It reports a version below 2. Apps would never lead people on |
+
+## 13. `restore` — into an empty 1.x server
 
 A second, empty stack gets the same secrets and other ports.
 
@@ -217,7 +318,7 @@ intact.
 | Messages can't be read | The stack has another `AULORA_ENCRYPTION_KEY`. Copy the secrets again |
 | Nobody can sign in | Check `BETTER_AUTH_SECRET`, and that `bridge unfreeze` ran |
 
-## 11. `unfreeze` — roll the original back
+## 14. `unfreeze` — roll the original back
 
 ```sh
 bridge gate off
@@ -239,9 +340,13 @@ unchanged, and the scheduled call has its job again.
 - Real devices, real Google, GitHub or Apple sign-in, email, push, calls and streaming.
 - The published bridge images, which don't exist yet. Repeat it with them at M10, without
   `BRIDGE_ALLOW_UNRELEASED`.
-- Large servers. Forty people and 600 messages say nothing about how long a big export takes.
+- Large servers. Forty people and 600 messages say nothing about how long a big export or import takes.
 - Remote key managers, Coolify and storage outside MinIO.
-- The 2.0 importer. It can use this rehearsal's export as its first real input.
+- The 2.0 apps. Step 12 speaks to the server as they do, but shows no screen. Folder names, board
+  columns and the live updates of an open app are compared by the import only.
+- Signed 2.0 images, TLS and separate host names. `rust/deploy/test` covers those.
 
-After a run, write the date, commit, result and link here, and correct whatever this page got
+After a run, write the date, commit, result and link at the top, and correct whatever this page got
 wrong.
+
+[moving]: https://github.com/chark1es/Aulora/blob/main/docs/moving-to-2.md
