@@ -108,6 +108,13 @@ pub fn too_long(phone: &Phone) -> Outcome {
     let long = "x".repeat(4012);
     keyboard.commit(&long)?;
     phone.find("12 characters too long to send")?;
+    // Beside the end of a field with many lines, and all of it.
+    let (text, send) = (field(phone)?.bounds, phone.find("Send")?.bounds);
+    let least = (48. * phone.density()?).floor() as i32;
+    ensure!(
+        (send.bottom - text.bottom).abs() <= 1 && send.height() >= least,
+        "Send is at {send:?}, beside the field at {text:?}"
+    );
     phone.press("Send")?;
     let text = field(phone)?.text;
     ensure!(

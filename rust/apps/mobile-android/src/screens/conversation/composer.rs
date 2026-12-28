@@ -187,6 +187,8 @@ fn field_bar(
 ) -> Result<()> {
     let bar = LinearLayout::new(env, context)?;
     bar.set_gravity(env, GRAVITY_BOTTOM)?;
+    // Android would line up the button with the first line of the text, and cut it off.
+    bar.set_baseline_aligned(env, false)?;
     style.pad(env, bar.as_ref(), 2, 1)?;
     let text: &TextView = field.as_ref();
     text.set_max_lines(env, 5)?;

@@ -1,4 +1,7 @@
-use aulora_account::fixtures::{access, channel, direct, person, user, workspace};
+use aulora_account::{
+    Kept, Saved, Unopened,
+    fixtures::{access, channel, direct, person, user, workspace},
+};
 use aulora_api::{Code, Config, Failure, Server};
 use aulora_api_client::{Gate, Origin, Reply, Secret};
 use serde_json::{Value, json};
@@ -10,6 +13,8 @@ const NOW: Now = Now {
     unix: 1_800_000_000_000,
 };
 const SERVER: &str = "https://chat.example.org";
+/// An app's own words, which name its system's settings.
+const AUTHORITY: &str = "Install your organization’s certificate authority in the settings.";
 
 fn later(ticks: u64) -> Now {
     Now { ticks, ..NOW }
@@ -27,7 +32,7 @@ fn started(saved: Result<Saved, Unopened>) -> (Client, Vec<Do>) {
         name: "Pixel 8".into(),
         platform: "android".into(),
     };
-    let (mut client, first) = Client::new(device, chance());
+    let (mut client, first) = Client::new(device, chance(), AUTHORITY);
     assert!(matches!(first[..], [Do::Recall]));
     assert!(client.view().is_none());
     assert!(client.shown(true, NOW).is_empty());
@@ -124,8 +129,15 @@ fn go(client: &mut Client, fields: &[(Kind, &str)]) -> Vec<Do> {
     client.act(&Action::Continue, &typed(fields), NOW)
 }
 
+/// The screen on top. Each look also checks that it is the same one for a phone that keeps
+/// all of them.
 fn view(client: &mut Client) -> View {
-    client.view().expect("a screen")
+    let view = client.view().expect("a screen");
+    let mut open = client.open().expect("screens");
+    let top = open.stack.as_mut().and_then(|(_, screens)| screens.pop());
+    let top = open.cover.or(top).unwrap_or(open.workspaces);
+    assert_eq!(top, view);
+    view
 }
 
 fn status(client: &mut Client) -> String {
@@ -164,8 +176,8 @@ fn open_gate(out: &[Do]) -> Event {
     assert_eq!(origin.as_str(), SERVER);
     let config = Config {
         api_version: 2,
-        version: VERSION.into(),
-        min_client_version: VERSION.into(),
+        version: "2.0.0".into(),
+        min_client_version: "2.0.0".into(),
         recommended_client_version: None,
         capabilities: vec![],
     };
@@ -298,7 +310,6 @@ fn a_server_that_cant_be_used_says_why_and_gets_nothing() {
         };
         assert!(client.handle(event, NOW).is_empty());
         assert!(status(&mut client).contains(words), "{words}");
-        // Android's own words, which name its settings.
         if refused == Some(Refusal::UnknownAuthority) {
             assert_eq!(status(&mut client), AUTHORITY);
         }
@@ -332,7 +343,7 @@ fn a_visit_is_saved_before_the_browser_opens_and_survives_the_app() {
 
     // Android ended the app. The address is there before the saved visit is.
     let text = serde_json::to_string(saved).unwrap();
-    let (mut client, _) = Client::new(Device::default(), chance());
+    let (mut client, _) = Client::new(Device::default(), chance(), AUTHORITY);
     assert!(client.returned(back, NOW).is_empty());
     let saved: Saved = serde_json::from_str(&text).unwrap();
     let out = client.handle(Event::Recalled(Ok(saved.clone())), NOW);
@@ -344,7 +355,7 @@ fn a_visit_is_saved_before_the_browser_opens_and_survives_the_app() {
     socket(&out);
 
     // Nobody waits for one from yesterday.
-    let (mut client, _) = Client::new(Device::default(), chance());
+    let (mut client, _) = Client::new(Device::default(), chance(), AUTHORITY);
     let tomorrow = Now {
         unix: NOW.unix + 86_400_000,
         ..NOW
@@ -589,7 +600,7 @@ fn a_sign_in_that_wont_last_is_said() {
 
 #[test]
 fn a_phone_that_was_put_away_early_doesnt_look_active() {
-    let (mut client, _) = Client::new(Device::default(), chance());
+    let (mut client, _) = Client::new(Device::default(), chance(), AUTHORITY);
     client.shown(true, NOW);
     client.shown(false, NOW);
     let saved = Saved {
@@ -604,4 +615,134 @@ fn a_phone_that_was_put_away_early_doesnt_look_active() {
         out.iter()
             .any(|one| matches!(one, Do::Frame { text, .. } if text == away))
     );
+}
+
+fn labels(client: &mut Client) -> Vec<String> {
+    let shape = view(client).shape;
+    shape.buttons.into_iter().map(|b| b.label).collect()
+}
+
+fn tap(client: &mut Client, action: Action) -> Vec<Do> {
+    client.act(&action, &Typed::default(), NOW)
+}
+
+#[test]
+fn a_workspace_is_found_again_as_it_was_left() {
+    let other = Kept {
+        origin: Origin::parse("https://team.example.com").unwrap(),
+        ..kept("mira")
+    };
+    let (mut client, _) = started(Ok(Saved {
+        accounts: vec![kept("mira"), other],
+        visit: None,
+    }));
+    let numbers: Vec<u64> = client.accounts.all().iter().map(|a| a.number).collect();
+    let [first, second] = numbers[..] else {
+        panic!("{numbers:?}")
+    };
+    // Neither is open yet.
+    assert_eq!(view(&mut client).shape.title, "Workspaces");
+    tap(&mut client, Action::OpenWorkspace(first));
+    assert_eq!(labels(&mut client), ["Account", "Switch"]);
+    tap(&mut client, Action::OpenAccount(first));
+
+    tap(&mut client, Action::Switch);
+    tap(&mut client, Action::OpenWorkspace(second));
+    assert_eq!(view(&mut client).shape.title, "team.example.com");
+    // The first still shows its devices, and asks for them again.
+    tap(&mut client, Action::Switch);
+    let out = tap(&mut client, Action::OpenWorkspace(first));
+    only(&out, "/v2/query/identity.sessions");
+    assert_eq!(view(&mut client).shape.title, "Signed-in devices");
+    // Back closes one after the other, and then leaves the app.
+    assert!(client.back());
+    assert_eq!(view(&mut client).shape.title, "chat.example.org");
+    assert!(client.back());
+    assert_eq!(view(&mut client).shape.title, "Workspaces");
+    assert!(!client.back());
+
+    // With one workspace there is nowhere to switch to.
+    tap(&mut client, Action::OpenWorkspace(second));
+    tap(&mut client, Action::SignOut(second));
+    assert_eq!(view(&mut client).shape.title, "Workspaces");
+    tap(&mut client, Action::OpenWorkspace(first));
+    assert_eq!(labels(&mut client), ["Account"]);
+}
+
+#[test]
+fn a_list_keeps_its_place_as_long_as_its_account() {
+    let (mut client, _) = one_account();
+    let number = client.accounts.all()[0].number;
+    let shape = view(&mut client).shape;
+    let spot = shape.spot.expect("a list");
+    assert_eq!(spot, Spot::Channels(number));
+    assert_eq!(client.spot(spot), None);
+    client.leave_spot(spot, Some((4, 0.5)));
+    assert_eq!(client.spot(spot), Some((4, 0.5)));
+    // The devices begin at the top each time that someone opens them.
+    client.leave_spot(Spot::Devices(number), Some((9, 0.)));
+    tap(&mut client, Action::OpenAccount(number));
+    assert_eq!(client.spot(Spot::Devices(number)), None);
+
+    tap(&mut client, Action::SignOut(number));
+    // The list closes last, and must not bring it back.
+    client.leave_spot(spot, Some((4, 0.5)));
+    assert_eq!(client.spot(spot), None);
+}
+
+/// The titles of a workspace's screens, from the bottom up.
+fn stack(client: &mut Client) -> Vec<String> {
+    let (_, screens) = client.open().expect("screens").stack.expect("a workspace");
+    screens.into_iter().map(|view| view.shape.title).collect()
+}
+
+#[test]
+fn the_screens_below_are_there_for_a_swipe() {
+    let (mut client, _) = one_account();
+    let number = client.accounts.all()[0].number;
+    tap(&mut client, Action::OpenAccount(number));
+    tap(&mut client, Action::EndSession(number, "s2".into()));
+    assert_eq!(
+        stack(&mut client),
+        [
+            "chat.example.org",
+            "Signed-in devices",
+            "Sign out this device?"
+        ]
+    );
+    // One that was let go halfway, and one that wasn't.
+    client.settle(number, 3);
+    assert_eq!(stack(&mut client).len(), 3);
+    client.settle(number, 2);
+    assert_eq!(view(&mut client).shape.title, "Signed-in devices");
+    // What was closed isn't what the next tap means.
+    assert!(go(&mut client, &[]).is_empty());
+    client.settle(number, 1);
+    assert_eq!(stack(&mut client), ["chat.example.org"]);
+
+    // Adding a workspace covers it, and leaves it as it was.
+    tap(&mut client, Action::OpenAccount(number));
+    tap(&mut client, Action::AddWorkspace);
+    let open = client.open().unwrap();
+    assert_eq!(open.cover.unwrap().shape.fields, [Kind::Address]);
+    assert_eq!(stack(&mut client).len(), 2);
+    assert!(client.back());
+    assert_eq!(view(&mut client).shape.title, "Signed-in devices");
+}
+
+#[test]
+fn a_notice_is_only_where_someone_looks() {
+    let (mut client, _) = started(Ok(Saved {
+        accounts: vec![kept("mira"), kept("theo")],
+        visit: None,
+    }));
+    let numbers: Vec<u64> = client.accounts.all().iter().map(|a| a.number).collect();
+    tap(&mut client, Action::OpenWorkspace(numbers[0]));
+    client.tell("Look.");
+    let open = client.open().unwrap();
+    assert_eq!(open.workspaces.status, None);
+    assert_eq!(open.stack.unwrap().1[0].status.as_deref(), Some("Look."));
+    tap(&mut client, Action::Switch);
+    client.tell("Look.");
+    assert_eq!(status(&mut client), "Look.");
 }

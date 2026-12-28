@@ -22,7 +22,7 @@ use objc2_ui_kit::{
 use crate::app::{select, with_chat};
 use crate::chat::ChatController;
 use crate::header;
-use crate::theme::{color, string, text};
+use aulora_ui_uikit::theme::{color, string, text};
 
 pub struct DirectoryIvars {
     /// What each row shows and opens. Rows and taps both read it, and it only

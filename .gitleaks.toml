@@ -34,6 +34,14 @@ regexTarget = "line"
 regexes = ['process\.env\.GITHUB_CLIENT_SECRET = "env-secret']
 
 [[allowlists]]
+description = "Made-up password of the accounts on the Android device test's throwaway server"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/apps/mobile-android/device/server/people\.mjs$']
+regexTarget = "line"
+regexes = ['const PASSWORD = "a-long-Fixture-passphrase-1";']
+
+[[allowlists]]
 description = "Native auth test HMAC secret fixture, not an authentication secret"
 targetRules = ["generic-api-key"]
 condition = "AND"

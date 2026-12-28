@@ -1,0 +1,358 @@
+//! What a device keeps of a conversation: messages for the next start, the index of the
+//! search, and drafts. The store seals all of it. An app calls this where its store lives,
+//! which can be a thread of its own.
+//!
+//! The messages between the *floor* and the end have no gaps, so they can be shown as they
+//! are. Older ones get here through an event about them, and only the search uses those.
+
+use std::collections::BTreeMap;
+
+use aulora_api::{
+    Id,
+    chat::{ChannelSnapshot, Message, Quote, Window},
+};
+use aulora_client_chat::track::{quote_of, searchable};
+use serde::{Deserialize, Serialize};
+
+use aulora_storage::{
+    Change, Collection, Document, DraftSave, Event, Record, Result, SearchText, Store,
+};
+
+use crate::Slot;
+
+/// Its records' positions are the places where complete history begins. The web client uses
+/// the same number.
+const FLOOR: Collection = match Collection::custom(16) {
+    Some(collection) => collection,
+    None => panic!("a custom number"),
+};
+/// Messages on one page, also the first.
+const PAGE: usize = 100;
+
+/// Something to write down.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Keep {
+    /// Takes the place of everything that was kept.
+    Snapshot {
+        head: i64,
+        snapshot: ChannelSnapshot,
+    },
+    /// An event of the stream, with its message if it is about one.
+    Event {
+        seq: i64,
+        message: Option<Box<Message>>,
+    },
+    /// A page that joins what is kept. The server read it when the stream was at `as_of`,
+    /// or later.
+    Page { as_of: i64, window: Window },
+    /// Empty if there is none any more.
+    Draft { slot: Slot, text: String },
+    /// Takes the place of what was kept of this before.
+    Unfinished(Unfinished),
+    /// Nothing of the conversation may stay, also not what waits to be sent.
+    Purge,
+}
+
+/// What someone is in the middle of, beside the drafts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unfinished {
+    /// Messages that are being changed, with their new text.
+    pub edits: Vec<(Id, String)>,
+    /// The messages that drafts reply to, by the name of the draft's slot. Only their IDs:
+    /// a message can be deleted meanwhile, and then its words must not stay in here.
+    quotes: Vec<(String, Id)>,
+}
+
+impl Unfinished {
+    pub(crate) fn new(edits: Vec<(Id, String)>, quotes: impl Iterator<Item = (Slot, Id)>) -> Self {
+        let quotes = quotes.map(|(slot, id)| (slot.name(), id)).collect();
+        Self { edits, quotes }
+    }
+
+    pub(crate) fn quotes(&self) -> impl Iterator<Item = (Slot, Id)> {
+        let named = |(name, id): &(String, Id)| Some((Slot::named(name)?, id.clone()));
+        self.quotes.iter().filter_map(named)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.edits.is_empty() && self.quotes.is_empty()
+    }
+}
+
+/// Where [`Unfinished`] is among the drafts. No ID has a colon.
+const UNFINISHED: &str = ":unfinished";
+
+/// The message that a page has to join.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edge {
+    pub id: Id,
+    pub seq: i64,
+}
+
+/// The last event that is kept, and the newest messages.
+pub type Kept = (i64, Window);
+
+/// What there is to remember beside the store. One for each account.
+#[derive(Default)]
+pub struct Shelf {
+    /// The revision of each draft, by channel and slot.
+    drafts: BTreeMap<(Id, String), u64>,
+}
+
+pub(crate) fn stream(channel: &Id) -> String {
+    format!("chat:{channel}")
+}
+
+impl Slot {
+    /// The name of its draft in the store. The web client uses the same.
+    fn name(&self) -> String {
+        match self {
+            Self::Channel => String::new(),
+            Self::Thread(root) => root.to_string(),
+            Self::Edit(message) => format!("edit:{message}"),
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        if name.is_empty() {
+            return Some(Self::Channel);
+        }
+        match name.strip_prefix("edit:") {
+            Some(message) => Id::new(message).map(Self::Edit),
+            None => Id::new(name).map(Self::Thread),
+        }
+    }
+}
+
+impl Shelf {
+    /// The last event of the stream that is kept.
+    pub fn cursor(&self, store: &Store, channel: &Id) -> Option<i64> {
+        store.cursor(&stream(channel)).ok().flatten()
+    }
+
+    /// What to show before the server answers. Nothing if this device has nothing, or can't
+    /// read it.
+    pub fn open(&self, store: &Store, channel: &Id) -> Option<Kept> {
+        let stream = stream(channel);
+        let cursor = store.cursor(&stream).ok()??;
+        Some((cursor, read(store, &stream, None, PAGE)?))
+    }
+
+    /// The kept page before a message.
+    pub fn older(&self, store: &Store, channel: &Id, before: &Edge) -> Option<Window> {
+        let edge = Record {
+            key: before.id.to_string(),
+            revision: 0,
+            position: before.seq,
+            body: vec![],
+        };
+        read(store, &stream(channel), Some(edge), PAGE)
+    }
+
+    /// Empty if there is none.
+    pub fn draft(&mut self, store: &Store, channel: &Id, slot: &Slot) -> String {
+        self.text(store, channel, slot.name())
+    }
+
+    /// The edits and quotes that someone hadn't finished.
+    pub fn unfinished(&mut self, store: &Store, channel: &Id) -> Unfinished {
+        let found = self.text(store, channel, UNFINISHED.to_owned());
+        serde_json::from_str(&found).unwrap_or_default()
+    }
+
+    fn text(&mut self, store: &Store, channel: &Id, name: String) -> String {
+        let found = store.draft(&stream(channel), &name).unwrap_or_default();
+        self.drafts.insert((channel.clone(), name), found.revision);
+        found.text
+    }
+
+    /// The draft that a message comes from, for the outbox, which clears it in the same step.
+    pub(crate) fn source(&self, channel: &Id, slot: &Slot) -> (String, u64) {
+        let name = slot.name();
+        let revision = self.drafts.get(&(channel.clone(), name.clone()));
+        (name, revision.copied().unwrap_or_default())
+    }
+
+    /// Writes something down.
+    ///
+    /// # Errors
+    ///
+    /// Without any harm, except for [`Keep::Draft`]: the next start asks the server for
+    /// everything else again.
+    pub fn keep(&mut self, store: &mut Store, channel: &Id, keep: &Keep) -> Result<()> {
+        let stream = stream(channel);
+        match keep {
+            Keep::Snapshot { head, snapshot } => {
+                store.snapshot(&stream, *head, &changes(&snapshot.window, *head))
+            }
+            Keep::Event { seq, message } => {
+                let changes = message.iter().map(|m| change(m, *seq)).collect();
+                // After a gap, the connection brings a new snapshot by itself.
+                let _ = store.apply(&stream, &[Event { seq: *seq, changes }])?;
+                Ok(())
+            }
+            Keep::Page { as_of, window } => {
+                store.history(&stream, *as_of, &changes(window, *as_of))
+            }
+            Keep::Draft { slot, text } => self.write(store, channel, slot.name(), text),
+            Keep::Unfinished(unfinished) => {
+                let text = if unfinished.is_empty() {
+                    String::new()
+                } else {
+                    serde_json::to_string(unfinished).unwrap_or_default()
+                };
+                self.write(store, channel, UNFINISHED.to_owned(), &text)
+            }
+            Keep::Purge => {
+                // It is hidden at once, and the store tries again by itself to erase it.
+                let _ = store.purge(&[&stream]);
+                self.drafts.retain(|(other, _), _| other != channel);
+                Ok(())
+            }
+        }
+    }
+
+    fn write(&mut self, store: &mut Store, channel: &Id, name: String, text: &str) -> Result<()> {
+        let stream = stream(channel);
+        let key = (channel.clone(), name);
+        let base = self.drafts.get(&key).copied().unwrap_or_default();
+        let mut saved = store.save_draft(&stream, &key.1, base, text)?;
+        if let DraftSave::Conflict(other) = saved {
+            // Something else saved this place first. What is being typed wins.
+            saved = store.save_draft(&stream, &key.1, other.revision, text)?;
+        }
+        if let DraftSave::Saved(revision) = saved {
+            self.drafts.insert(key, revision);
+        }
+        Ok(())
+    }
+}
+
+fn searched(message: &Message) -> Option<SearchText> {
+    Some(SearchText {
+        text: searchable(message)?.to_owned(),
+        order: message.at,
+        thread: message.thread.as_ref().map(ToString::to_string),
+    })
+}
+
+fn change(message: &Message, revision: i64) -> Change {
+    let collection = Collection::MESSAGES;
+    if message.deleted_at.is_some() && message.replies.is_none() {
+        return Change::Delete {
+            collection,
+            key: message.id.to_string(),
+            revision,
+        };
+    }
+    let mut kept = message.clone();
+    if let Some(quote) = &mut kept.reply_to {
+        // The quoted message can be deleted without an event about this one, so its words
+        // must not stay in here.
+        quote.excerpt = None;
+    }
+    Change::Put {
+        collection,
+        record: Record {
+            key: message.id.to_string(),
+            revision,
+            position: message.seq,
+            body: serde_json::to_vec(&kept).unwrap_or_default(),
+        },
+        search: searched(message),
+    }
+}
+
+/// Each floor has a key of its own. The lowest one counts.
+fn floor(window: &Window, revision: i64) -> Option<Change> {
+    let first = window.messages.first()?.seq;
+    Some(Change::Put {
+        collection: FLOOR,
+        record: Record {
+            key: first.to_string(),
+            revision,
+            position: first,
+            // Whether the channel begins here.
+            body: vec![u8::from(!window.older)],
+        },
+        search: None,
+    })
+}
+
+fn changes(window: &Window, revision: i64) -> Vec<Change> {
+    let messages = window.messages.iter().map(|m| change(m, revision));
+    messages.chain(floor(window, revision)).collect()
+}
+
+/// Up to `limit` messages outside of threads, before `end` or up to the newest. Nothing if
+/// there are none.
+fn read(store: &Store, stream: &str, mut end: Option<Record>, limit: usize) -> Option<Window> {
+    use aulora_storage::Edge;
+
+    let floor = store.records(stream, FLOOR, Edge::Oldest, 1).ok()?;
+    let floor = floor.into_iter().next()?;
+    let mut found: Vec<Message> = vec![];
+    let mut start = false;
+    while found.len() < limit && !start {
+        let edge = end.as_ref().map_or(Edge::Newest, Edge::Before);
+        let page = store
+            .records(stream, Collection::MESSAGES, edge, PAGE)
+            .ok()?;
+        start = page.len() < PAGE || page[0].position <= floor.position;
+        for record in page.iter().rev().filter(|r| r.position >= floor.position) {
+            let message: Option<Message> = serde_json::from_slice(&record.body).ok();
+            found.extend(message.filter(|m| m.thread.is_none()));
+        }
+        end = page.into_iter().next().or(end);
+    }
+    found.truncate(limit);
+    found.reverse();
+    for message in &mut found {
+        if let Some(quote) = &message.reply_to {
+            let quoted = store
+                .record(stream, Collection::MESSAGES, quote.id.as_str())
+                .ok()
+                .flatten()
+                .and_then(|r| serde_json::from_slice::<Message>(&r.body).ok());
+            let quote = quoted.map_or_else(|| unknown(quote), |m| quote_of(&m));
+            message.reply_to = Some(quote);
+        }
+    }
+    let first = found.first()?.seq;
+    let whole = floor.body.first() == Some(&1) && first <= floor.position;
+    Some(Window {
+        messages: found,
+        older: !whole,
+        newer: false,
+    })
+}
+
+/// A quote whose message isn't here. An empty excerpt means "ask for it".
+fn unknown(quote: &Quote) -> Quote {
+    Quote {
+        excerpt: Some(String::new()),
+        ..quote.clone()
+    }
+}
+
+/// The quotes that [`read`] couldn't fill in.
+pub(crate) fn missing_quotes(messages: &[Message]) -> Vec<Id> {
+    let mut missing: Vec<Id> = messages
+        .iter()
+        .filter_map(|m| m.reply_to.as_ref())
+        .filter(|q| q.excerpt.as_deref() == Some(""))
+        .map(|q| q.id.clone())
+        .collect();
+    missing.sort();
+    missing.dedup();
+    missing
+}
+
+/// A message for the index only.
+pub(crate) fn document(message: &Message, revision: i64) -> Document {
+    Document {
+        id: message.id.to_string(),
+        revision,
+        text: searched(message),
+    }
+}

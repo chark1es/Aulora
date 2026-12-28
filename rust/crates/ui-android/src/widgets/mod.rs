@@ -51,6 +51,12 @@ pub fn say(env: &mut Env, view: &View, text: &str) -> Result<()> {
     view.announce_for_accessibility(env, &text)
 }
 
+/// Only since Android 11. See [`crate::older::name_with_state`].
+pub(crate) fn set_state(env: &mut Env, view: &View, state: &str) -> Result<()> {
+    let state = env.new_string(state)?;
+    view.set_state_description(env, &state)
+}
+
 /// Has a screen reader read `view` whenever its text changes.
 pub fn announce_changes(env: &mut Env, view: &View) -> Result<()> {
     view.set_accessibility_live_region(env, ACCESSIBILITY_LIVE_REGION_POLITE)

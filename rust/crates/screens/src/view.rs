@@ -1,5 +1,5 @@
-//! What a screen shows, as plain data. There are two kinds: a form, and a list. The
-//! Android half draws either one without knowing what it is about.
+//! What a screen shows, as plain data. There are two kinds: a form, and a list. An app draws
+//! either one without knowing what it is about.
 
 use aulora_api_client::Secret;
 
@@ -45,6 +45,8 @@ pub enum Action {
     Provider(String),
     Back,
     AddWorkspace,
+    /// Goes to the list of workspaces and leaves everything open in this one.
+    Switch,
     OpenWorkspace(u64),
     OpenAccount(u64),
     SignOut(u64),
@@ -79,6 +81,24 @@ impl Button {
     }
 }
 
+/// A list that someone comes back to where they were in it. The number is an account's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Spot {
+    Workspaces,
+    Channels(u64),
+    Devices(u64),
+}
+
+impl Spot {
+    /// Whose list it is. Nothing for the one of all workspaces.
+    pub fn account(self) -> Option<u64> {
+        match self {
+            Self::Workspaces => None,
+            Self::Channels(number) | Self::Devices(number) => Some(number),
+        }
+    }
+}
+
 /// What stays the same while a screen is open. Another shape is another screen, which
 /// is built anew and read out.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +109,8 @@ pub struct Shape {
     pub buttons: Vec<Button>,
     pub goes_back: bool,
     pub is_list: bool,
+    /// Only for a list.
+    pub spot: Option<Spot>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +122,17 @@ pub struct View {
     pub busy: bool,
     /// Only a list has them.
     pub rows: Vec<Row>,
+}
+
+/// Every screen that is open, also those that another one covers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Open {
+    /// Adding a workspace, or sign-ins that can't be opened. It lies on everything else.
+    pub cover: Option<View>,
+    pub workspaces: View,
+    /// The workspace that is shown, by its account, with its screens from the bottom up.
+    /// There is at least one. Without a workspace the list of them is on top.
+    pub stack: Option<(u64, Vec<View>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

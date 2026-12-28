@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Checks that an APK from build.sh is a signed, shrunk release build in which Rust
-# can still find everything it names. Every failure says which check it was.
-# Usage: apps/mobile-android/check-apk.sh <apk> <its generated keep.pro>
+# Checks that an APK from build.sh is a signed, shrunk release build in which Rust can
+# still find everything it names, and that the libraries' own parts are in it. Every
+# failure says which check it was.
+# Usage: apps/mobile-android/check-apk.sh <apk> <its generated keep.pro> <abi>...
 set -euo pipefail
 
 fail() {
@@ -12,11 +13,14 @@ fail() {
 trap 'fail "line $LINENO stopped: $BASH_COMMAND"' ERR
 
 apk=$1 rules=$2
+shift 2
+[[ $# -gt 0 ]] || fail "say which ABIs it is for"
 [[ -s $apk ]] || fail "there is no APK at $apk"
 [[ -s $rules ]] || fail "there are no keep rules at $rules"
+# shellcheck source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/signer.sh"
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
 tools=$sdk/build-tools/37.0.0
-[[ -d $tools ]] || tools=$sdk/build-tools/36.0.0
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -26,8 +30,10 @@ trap 'rm -rf "$work"' EXIT
 grep -q '^Verified using v3 scheme .*: true$' "$work/signature" ||
     fail "the signature isn't valid under scheme v3"
 grep -qx 'Number of signers: 1' "$work/signature" || fail "there isn't exactly one signer"
-grep -q 'certificate DN: CN=Aulora spike test key$' "$work/signature" ||
-    fail "it isn't signed with the test key"
+# apksigner writes "V3.0 Signer:" before it, "V2 Signer:" or "Signer #1", by the scheme.
+fingerprints=$(sed -nE 's/^(V[0-9.]+ Signer|Signer #1):? certificate SHA-256 digest: //p' \
+    "$work/signature" | sort -u)
+name_signer check-apk "$fingerprints" || fail "see above"
 
 "$tools/zipalign" -c -P 16 4 "$apk" ||
     fail "the native library isn't aligned to 16 KB pages"
@@ -37,9 +43,28 @@ if grep -q application-debuggable "$work/badging"; then
     fail "it is debuggable"
 fi
 
+# What the libraries' manifests bring. Without a merge none of it would be there.
+"$tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk" >"$work/manifest"
+for part in com.google.firebase.iid.FirebaseInstanceIdReceiver \
+    com.google.firebase.messaging.FirebaseMessagingService \
+    com.google.firebase.components.ComponentDiscoveryService \
+    com.google.firebase.provider.FirebaseInitProvider \
+    com.google.android.c2dm.permission.RECEIVE; do
+    grep -qF "\"$part\"" "$work/manifest" || fail "the manifest lacks Firebase's $part"
+done
+
 mkdir "$work/apk"
 file=$(realpath "$apk")
 (cd "$work/apk" && jar --extract --file "$file")
+# Our library and one from an AndroidX archive, for the ABIs that were asked for only. A
+# phone picks its folder by what is there, and would miss ours in any other.
+for abi in "$@"; do
+    for library in libaulora_mobile_android.so libdatastore_shared_counter.so; do
+        [[ -s $work/apk/lib/$abi/$library ]] || fail "there is no $library for $abi"
+    done
+done
+has=$(cd "$work/apk/lib" && printf '%s\n' * | sort)
+[[ $has = "$(printf '%s\n' "$@" | sort)" ]] || fail "it has libraries for ${has//$'\n'/, }"
 "$tools/dexdump" "$work"/apk/classes*.dex >"$work/dex"
 sed -n "s/^  Class descriptor  : 'L\(.*\);'/\1/p" "$work/dex" | tr / . | sort >"$work/classes"
 count=$(wc -l <"$work/classes")
@@ -102,8 +127,51 @@ if missing:
 print(f"Rust names {len(wanted) - len(members)} classes, {len(members)} members and "
       f"{len(callbacks)} callbacks, and all are there")
 PYTHON
+# Whatever a class names has to be there, or come with Android. The shrinker says nothing when
+# a library is missing a part, and the app then ends where it would be used.
+python3 - "$apk" "$sdk/platforms/android-37.0/android.jar" <<'PYTHON' || fail "a class that is used isn't there"
+import struct, sys, zipfile
+
+
+def types(dex):
+    """The types that a dex file names, and those that it defines."""
+    table = lambda at: struct.unpack_from("<II", dex, at)
+    (_, strings), (count, kinds), (defined, classes) = table(0x38), table(0x40), table(0x60)
+    word = lambda at: struct.unpack_from("<I", dex, at)[0]
+
+    def text(index):
+        at = word(strings + 4 * index)
+        # First comes its length, seven bits in each byte.
+        while dex[at] & 0x80:
+            at += 1
+        return dex[at + 1:dex.index(0, at + 1)].decode(errors="replace")
+
+    names = [text(word(kinds + 4 * index)) for index in range(count)]
+    return names, [names[word(classes + 32 * index)] for index in range(defined)]
+
+
+app, android = map(zipfile.ZipFile, sys.argv[1:])
+named, there = set(), {f"L{name[:-6]};" for name in android.namelist() if name.endswith(".class")}
+for name in app.namelist():
+    if name.startswith("classes") and name.endswith(".dex"):
+        names, own = types(app.read(name))
+        named |= {name.lstrip("[") for name in names if name.lstrip("[").startswith("L")}
+        there |= set(own)
+if len(named) < 100 or len(there) < 1000:
+    sys.exit("check-apk: hardly any classes were found, so a file has another form now")
+# Every Android has this one, and only its SDK leaves it out. The shrinker itself uses it
+# for atomic updates, such as those of Kotlin's coroutines.
+there.add("Lsun/misc/Unsafe;")
+# The others are part of the format itself.
+missing = sorted(n for n in named - there if not n.startswith("Ldalvik/annotation/"))
+if missing:
+    sys.exit("check-apk: named and missing: " + " ".join(missing))
+PYTHON
 echo "$count classes left, $(stat -c %s "$apk") bytes"
-# RecyclerView brings layouts that the app never uses.
-if grep -qx 'androidx.recyclerview.widget.StaggeredGridLayoutManager' "$work/classes"; then
-    fail "an unused layout is still there, so nothing was shrunk"
+# Only its name in the manifest leads to this one. Firebase's own shrinker rules keep it.
+grep -qx 'com.google.firebase.messaging.FirebaseMessagingRegistrar' "$work/classes" ||
+    fail "the libraries' own shrinker rules weren't used"
+# RecyclerView brings this for dragging rows, which the app never does.
+if grep -qx 'androidx.recyclerview.widget.ItemTouchHelper' "$work/classes"; then
+    fail "an unused class is still there, so nothing was shrunk"
 fi

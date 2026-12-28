@@ -99,6 +99,19 @@ pub fn on_destroy<'local>(
     }
 }
 
+/// Only before Android 13. Newer versions ask whoever has registered.
+pub fn on_back_pressed<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: MainActivity<'local>,
+) -> Result<()> {
+    match app::running().and_then(|app| app.host(id)) {
+        Some(host) => host.go_back(env),
+        None => Ok(()),
+    }
+}
+
 /// `adb shell dumpsys activity`, which only the shell and the system can ask for.
 pub fn dump<'local>(
     env: &mut Env<'local>,

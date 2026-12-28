@@ -155,7 +155,44 @@ impl Choice {
     }
 }
 
-const SPEAKER: i32 = 2;
+// Values of public constants in `AudioDeviceInfo`.
+const EARPIECE: i32 = 1;
+pub const SPEAKER: i32 = 2;
+/// A Bluetooth headset, as far as it is for speech.
+pub const BLUETOOTH: i32 = 7;
+const WIRED: [i32; 5] = [3, 4, 11, 12, 22];
+
+/// Which of all outputs a call can use, before Android 12 says so itself. Something that
+/// is plugged in replaces the earpiece.
+pub fn for_speech(all: &[Output]) -> Vec<Output> {
+    let is_wired = |output: &Output| WIRED.contains(&output.kind);
+    let plugged = all.iter().any(is_wired);
+    let mut found: Vec<Output> = Vec::new();
+    for output in all {
+        let usable = is_wired(output)
+            || matches!(output.kind, SPEAKER | BLUETOOTH)
+            || (output.kind == EARPIECE && !plugged);
+        // Android lists some devices once for each way to reach them, and has one switch.
+        if usable && found.iter().all(|other| other.kind != output.kind) {
+            found.push(*output);
+        }
+    }
+    found
+}
+
+/// Which of those is in use, by the two switches that there were.
+pub fn in_use(outputs: &[Output], speaker: bool, bluetooth: bool) -> Option<Output> {
+    let of = |kind: i32| outputs.iter().find(|output| output.kind == kind).copied();
+    if speaker {
+        return of(SPEAKER);
+    }
+    if bluetooth && let Some(output) = of(BLUETOOTH) {
+        return Some(output);
+    }
+    let private = outputs.iter().find(|o| WIRED.contains(&o.kind)).copied();
+    // A tablet has only its speaker.
+    private.or_else(|| of(EARPIECE)).or_else(|| of(SPEAKER))
+}
 
 /// The output after the current one, around the end.
 pub fn next(ids: &[i32], current: Option<i32>) -> Option<usize> {
@@ -234,6 +271,27 @@ mod tests {
         assert_eq!(choice.among(&all[..2], Some(all[0])), Some(1));
         // A tablet has nothing to hold to the ear.
         assert_eq!(choice.among(&[], Some(all[1])), None);
+    }
+
+    #[test]
+    fn older_versions_follow_the_switches_and_the_plug() {
+        // An earpiece, the speaker, Bluetooth for music, and a doubled one for speech.
+        let all = outputs(&[1, 2, 8, 7, 7]);
+        let speech = for_speech(&all);
+        assert_eq!(speech, [all[0], all[1], all[3]]);
+        assert_eq!(in_use(&speech, false, false), Some(all[0]));
+        assert_eq!(in_use(&speech, true, false), Some(all[1]));
+        assert_eq!(in_use(&speech, false, true), Some(all[3]));
+        // Bluetooth is still switched on, and its headset has gone.
+        assert_eq!(in_use(&speech[..2], false, true), Some(all[0]));
+        // A headset takes the place of the earpiece.
+        let plugged = outputs(&[1, 2, 3]);
+        let speech = for_speech(&plugged);
+        assert_eq!(speech, plugged[1..]);
+        assert_eq!(in_use(&speech, false, false), Some(plugged[2]));
+        let tablet = outputs(&[2]);
+        assert_eq!(in_use(&for_speech(&tablet), false, false), Some(tablet[0]));
+        assert_eq!(in_use(&[], false, false), None);
     }
 
     #[test]

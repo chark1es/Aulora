@@ -23,6 +23,7 @@ const STUBS: &[Stub] = &[
             step("onCreate", &[pass(BUNDLE, "state")]),
             // Its notification leads back to it.
             step("onNewIntent", &[pass(INTENT, "intent")]),
+            event("onBackPressed", &[]),
             step("onPause", &[]),
             step("onStop", &[]),
             step("onSaveInstanceState", &[pass(BUNDLE, "state")]),
@@ -121,6 +122,7 @@ const STUBS: &[Stub] = &[
             step("onCreate", &[pass(BUNDLE, "state")]),
             // The way back from the browser, while the app is open.
             step("onNewIntent", &[pass(INTENT, "intent")]),
+            event("onBackPressed", &[]),
             step("onStart", &[]),
             step("onStop", &[]),
             step("onDestroy", &[]),

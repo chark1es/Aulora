@@ -30,8 +30,8 @@ use objc2_ui_kit::{
 };
 
 use crate::app::{select, with_chat};
-use crate::theme::{color, label, string, text};
 use crate::{copy, edit, header};
+use aulora_ui_uikit::theme::{color, label, string, text};
 
 /// Every supported iOS device is 64-bit.
 type CGFloat = f64;

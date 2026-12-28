@@ -2,9 +2,17 @@
 //! the person installed. `res/xml/network.xml` includes the second kind, which apps don't
 //! trust unless they say so. The rest of TLS is `rustls`.
 
-use std::{fmt, sync::Mutex};
+use std::{
+    fmt,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    thread,
+    time::Instant,
+};
 
-use aulora_account::net::Trust;
+use aulora_account::{Refusal, net::Trust, thread::THREAD};
 use jni::{Env, errors::Result, objects::JObjectArray};
 use rustls::{
     CertificateError, DigitallySignedStruct, Error, SignatureScheme,
@@ -20,7 +28,32 @@ use rustls::{
 };
 
 use super::with_env;
-use crate::{android::*, client::Refusal};
+use crate::android::*;
+
+/// How many certificates were judged, how many microseconds that took in all, and how
+/// many of them were judged on another thread than the network's.
+static CHECKS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// The same, for `adb shell dumpsys activity`.
+pub fn report() -> [(&'static str, u64); 3] {
+    let [checks, micros, elsewhere] = &CHECKS;
+    [
+        ("cert_checks", checks.load(Relaxed)),
+        ("cert_micros", micros.load(Relaxed)),
+        ("cert_elsewhere", elsewhere.load(Relaxed)),
+    ]
+}
+
+fn measured<T>(judge: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let verdict = judge();
+    let elsewhere = thread::current().name() != Some(THREAD);
+    let took = [1, start.elapsed().as_micros() as u64, elsewhere.into()];
+    for (count, more) in CHECKS.iter().zip(took) {
+        count.fetch_add(more, Relaxed);
+    }
+    verdict
+}
 
 pub struct AndroidTrust {
     algorithms: WebPkiSupportedAlgorithms,
@@ -58,7 +91,7 @@ impl ServerCertVerifier for AndroidTrust {
         _: &[u8],
         _: UnixTime,
     ) -> std::result::Result<ServerCertVerified, Error> {
-        let verdict = judge(end_entity, intermediates, server_name);
+        let verdict = measured(|| judge(end_entity, intermediates, server_name));
         let Err(refusal) = verdict else {
             return Ok(ServerCertVerified::assertion());
         };
@@ -71,6 +104,7 @@ impl ServerCertVerifier for AndroidTrust {
             Refusal::UnknownAuthority => CertificateError::UnknownIssuer,
             Refusal::WrongName => CertificateError::NotValidForName,
             Refusal::Revoked => CertificateError::Revoked,
+            Refusal::NotAllowed => CertificateError::ApplicationVerificationFailure,
             Refusal::Unreadable => CertificateError::BadEncoding,
         }))
     }

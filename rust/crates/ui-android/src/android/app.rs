@@ -51,27 +51,34 @@ bind! { Activity => "android.app.Activity",
     is_instance_of = { Context },
     methods {
         fn get_intent() -> Intent,
+        #[jni(requires = since(33))]
         fn get_on_back_invoked_dispatcher() -> OnBackInvokedDispatcher,
         fn get_window() -> Window,
         fn get_window_manager() -> WindowManager,
         fn is_changing_configurations() -> jboolean,
         fn request_permissions(permissions: JString[], code: jint),
+        fn move_task_to_back(also_if_not_first: jboolean) -> jboolean,
         fn set_content_view(view: View),
     },
 }
 
 bind! { Window => "android.view.Window",
     methods {
+        fn get_decor_view() -> View,
+        #[jni(requires = since(30))]
         fn set_decor_fits_system_windows(fits: jboolean),
         fn set_soft_input_mode(mode: jint),
     },
 }
 
 bind! { WindowManager => "android.view.WindowManager",
-    methods { fn get_current_window_metrics() -> WindowMetrics },
+    methods {
+        #[jni(requires = since(30))]
+        fn get_current_window_metrics() -> WindowMetrics,
+    },
 }
 
-bind! { WindowMetrics => "android.view.WindowMetrics",
+bind! { #[jni(requires = since(30))] WindowMetrics => "android.view.WindowMetrics",
     methods { fn get_bounds() -> Rect },
 }
 
@@ -79,15 +86,15 @@ bind! { Rect => "android.graphics.Rect",
     methods { fn height() -> jint },
 }
 
-bind! { OnBackInvokedCallback => "android.window.OnBackInvokedCallback", }
+bind! { #[jni(requires = since(33))] OnBackInvokedCallback => "android.window.OnBackInvokedCallback", }
 
-bind! { OnBackAnimationCallback => "android.window.OnBackAnimationCallback", }
+bind! { #[jni(requires = since(34))] OnBackAnimationCallback => "android.window.OnBackAnimationCallback", }
 
-bind! { BackEvent => "android.window.BackEvent",
+bind! { #[jni(requires = since(34))] BackEvent => "android.window.BackEvent",
     methods { fn get_progress() -> jfloat },
 }
 
-bind! { OnBackInvokedDispatcher => "android.window.OnBackInvokedDispatcher",
+bind! { #[jni(requires = since(33))] OnBackInvokedDispatcher => "android.window.OnBackInvokedDispatcher",
     methods {
         fn register_on_back_invoked_callback(priority: jint, callback: OnBackInvokedCallback),
         fn unregister_on_back_invoked_callback(callback: OnBackInvokedCallback),
@@ -109,10 +116,6 @@ bind! { Bundle => "android.os.Bundle",
         fn get_string_array(key: JString) -> JString[],
         fn put_string_array(key: JString, value: JString[]),
     },
-}
-
-bind! { BuildVersion => "android.os.Build$VERSION",
-    fields { static sdk { sig = jint, name = "SDK_INT", get = sdk } },
 }
 
 bind! { Runnable => "java.lang.Runnable", }

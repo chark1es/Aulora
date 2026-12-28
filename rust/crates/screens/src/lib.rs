@@ -1,26 +1,28 @@
-//! What the app does with its servers, without Android, network or files. Each call says
-//! what happened and gets back what to do about it. All of it runs in host tests.
+//! What the phones show and what a tap means, without a system, network or files. Each call
+//! says what happened and gets back what to do about it. All of it runs in host tests.
 //!
-//! `aulora-account` keeps the accounts, connects them and signs people in. This half knows
-//! where someone is, and describes the screens: `enter` those of adding a workspace, and
-//! `view` what a screen is made of.
+//! `aulora-account` keeps the accounts, connects them and signs people in. This knows where
+//! someone is, and describes the screens: `enter` those of adding a workspace, `view` what a
+//! screen is made of, and `panes` what is open.
 
 mod enter;
+pub mod panes;
 pub mod view;
 
 use std::collections::BTreeMap;
 
-use aulora_account::{Account, Accounts, Standing, Status, Told, explain};
-pub use aulora_account::{Chance, Do, Event, Kept, Now, Refusal, Saved, Timer, Unopened};
+use aulora_account::{
+    Account, Accounts, Chance, Do, Event, Now, Refusal, Standing, Status, Told, explain,
+};
 use aulora_api::{
     Id,
     identity::{self, Device},
 };
 
-use self::view::{Action, Button, Kind, Row, Shape, Typed, View};
-
-/// The version that a server's minimum is compared with.
-pub const VERSION: &str = "2.0.0";
+use self::{
+    panes::Panes,
+    view::{Action, Button, Kind, Open, Row, Shape, Spot, Typed, View},
+};
 
 const RESET: &str = "This phone can’t open its saved sign-ins any more. Sign in again.";
 const BUSY: &str = "This phone’s secure storage doesn’t answer, so your sign-ins can’t be opened now. \
@@ -29,20 +31,14 @@ const UNSAVED: &str = "This phone couldn’t save your sign-in. You’ll have to
     restart.";
 const UNTOLD: &str = "You’re signed out on this phone, but the server couldn’t be told. End the \
     session from another device.";
-const AUTHORITY: &str = "This phone doesn’t know who issued the server’s certificate, so nothing \
-    was sent. If your organization has its own certificate authority, install its certificate in \
-    Android’s security settings, then try again.";
 
-/// Where someone is.
+/// What can be open in a workspace, on top of its channels.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Place {
-    Workspaces,
-    /// The channels of an account.
-    Channels(u64),
-    /// The devices that are signed in to it.
-    Account(u64),
-    /// Whether to end the session of another device, with the device's name.
-    End(u64, String),
+enum Pane {
+    /// The devices that are signed in to the account.
+    Account,
+    /// Whether to end the session of another device, by its number.
+    End(String),
 }
 
 /// Row ids by the account and what the row is for. They stay while others come and go.
@@ -68,7 +64,12 @@ pub struct Client {
     typed: Typed,
     /// Whether there was anything to go back to when someone began to add one.
     has_others: bool,
-    place: Place,
+    panes: Panes<u64, Pane>,
+    /// What to do about a certificate whose issuer the phone doesn't know. It names the
+    /// system's own settings.
+    authority: &'static str,
+    /// The row at the top of each list that someone left, and how much of it was above.
+    spots: BTreeMap<Spot, (i64, f32)>,
     /// Said once, above the lists.
     notice: Option<String>,
     /// To do with the next answer, such as saving that a visit to the browser is over.
@@ -77,13 +78,17 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(device: Device, chance: Chance) -> (Self, Vec<Do>) {
+    /// `authority` is said about a certificate whose issuer the phone doesn't know, and says
+    /// where its settings take one from an organization.
+    pub fn new(device: Device, chance: Chance, authority: &'static str) -> (Self, Vec<Do>) {
         let (accounts, first) = Accounts::new(device, chance);
         let this = Self {
             accounts,
             typed: Typed::default(),
             has_others: false,
-            place: Place::Workspaces,
+            panes: Panes::default(),
+            authority,
+            spots: BTreeMap::new(),
             notice: None,
             owed: vec![],
             numbers: Numbers::default(),
@@ -105,7 +110,7 @@ impl Client {
         match told {
             Told::Ready { lost } => {
                 if let [only] = self.accounts.all() {
-                    self.place = Place::Channels(only.number);
+                    self.panes.go(Some(only.number));
                 }
                 self.has_others = !self.accounts.all().is_empty();
                 let resumed = self.accounts.enter().and_then(|enter| enter.rules());
@@ -122,24 +127,15 @@ impl Client {
             Told::SignedIn { number, removed } => {
                 self.typed = Typed::default();
                 self.notice = removed.as_ref().and_then(explain);
-                self.place = Place::Channels(number);
+                // An older sign-in to the same account may have gone.
+                self.forget();
+                self.panes.go(Some(number));
             }
             Told::Left {
-                number,
-                name,
-                by_server,
+                name, by_server, ..
             } => {
                 self.notice = by_server.then(|| format!("You were signed out of {name}."));
-                self.numbers
-                    .ids
-                    .retain(|(account, _), _| *account != number);
-                let was_here = match &self.place {
-                    Place::Workspaces => false,
-                    Place::Channels(at) | Place::Account(at) | Place::End(at, _) => *at == number,
-                };
-                if was_here {
-                    self.place = Place::Workspaces;
-                }
+                self.forget();
                 if self.accounts.all().is_empty() && self.accounts.enter().is_none() {
                     self.begin();
                     if let Some(notice) = self.notice.take() {
@@ -152,6 +148,32 @@ impl Client {
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
         }
+    }
+
+    /// Drops everything about accounts that aren't here any more.
+    fn forget(&mut self) {
+        let there = self.accounts.all();
+        let is_there = |number: u64| there.iter().any(|account| account.number == number);
+        self.panes.retain(|number| is_there(*number));
+        self.numbers.ids.retain(|(number, _), _| is_there(*number));
+        self.spots
+            .retain(|spot, _| spot.account().is_none_or(is_there));
+    }
+
+    /// Someone goes away from a list. `top` is its first row in view, and how much of that
+    /// is above the list.
+    pub fn leave_spot(&mut self, spot: Spot, top: Option<(i64, f32)>) {
+        // A list closes after its account has gone.
+        let gone = |number| self.accounts.account(number).is_none();
+        match top.filter(|_| !spot.account().is_some_and(gone)) {
+            Some(top) => self.spots.insert(spot, top),
+            None => self.spots.remove(&spot),
+        };
+    }
+
+    /// Where someone was in a list that they come back to.
+    pub fn spot(&self, spot: Spot) -> Option<(i64, f32)> {
+        self.spots.get(&spot).copied()
     }
 
     /// Shows the first step of adding a workspace, which covers everything else.
@@ -226,17 +248,27 @@ impl Client {
             }
             Action::OpenWorkspace(number) => {
                 self.notice = None;
-                self.place = Place::Channels(*number);
+                self.panes.go(Some(*number));
+                // What someone left open there may be old by now.
+                if self.panes.top() == Some(&Pane::Account) {
+                    return self.run(|accounts| accounts.ask_sessions(*number));
+                }
+                return vec![];
+            }
+            Action::Switch => {
+                self.notice = None;
+                self.panes.go(None);
                 return vec![];
             }
             Action::OpenAccount(number) => {
                 self.notice = None;
-                self.place = Place::Account(*number);
+                self.panes.push(*number, Pane::Account);
+                self.spots.remove(&Spot::Devices(*number));
                 return self.run(|accounts| accounts.ask_sessions(*number));
             }
             Action::SignOut(number) => return self.run(|accounts| accounts.sign_out(*number, now)),
             Action::EndSession(number, session) => {
-                self.place = Place::End(*number, session.clone());
+                self.panes.push(*number, Pane::End(session.clone()));
                 return vec![];
             }
             _ => {}
@@ -248,26 +280,27 @@ impl Client {
             };
             return self.run(|accounts| accounts.act(act, now));
         }
-        match (action, self.place.clone()) {
-            (Action::Continue, Place::End(number, session)) => {
-                self.place = Place::Account(number);
+        let Some(number) = self.panes.here().copied() else {
+            return vec![];
+        };
+        match (action, self.panes.top().cloned()) {
+            (Action::Continue, Some(Pane::End(session))) => {
+                self.panes.back();
                 let Some(session) = Id::new(session) else {
                     return vec![];
                 };
                 self.run(|accounts| accounts.end_session(number, session, now))
             }
-            (Action::Continue, Place::Channels(number)) => {
+            (Action::Continue, None) => {
                 let invite = typed.get(Kind::Invite);
                 self.run(|accounts| accounts.join(number, Some(invite), now))
             }
-            (Action::Join, Place::Channels(number)) => {
-                self.run(|accounts| accounts.join(number, None, now))
-            }
+            (Action::Join, None) => self.run(|accounts| accounts.join(number, None, now)),
             _ => vec![],
         }
     }
 
-    /// False if there is nothing to go back to, and Android should leave the app.
+    /// False if there is nothing to go back to. Android then leaves the app.
     pub fn back(&mut self) -> bool {
         if self.accounts.enter().is_some() {
             if let Some(out) = self.accounts.back() {
@@ -281,13 +314,15 @@ impl Client {
             return true;
         }
         self.notice = None;
-        self.place = match &self.place {
-            Place::Workspaces => return false,
-            Place::Channels(_) => Place::Workspaces,
-            Place::Account(number) => Place::Channels(*number),
-            Place::End(number, _) => Place::Account(*number),
-        };
-        true
+        self.panes.back()
+    }
+
+    /// The phone went back by itself, as an iPhone does after a swipe. The stack of this
+    /// account's workspace has so many screens now, with its first one.
+    pub fn settle(&mut self, account: u64, screens: usize) {
+        if !self.panes.settle(&account, screens).is_empty() {
+            self.notice = None;
+        }
     }
 
     /// What is on screen now. Nothing until the saved sign-ins are here, which takes an
@@ -300,22 +335,65 @@ impl Client {
             return None;
         }
         if let Some(enter) = self.accounts.enter() {
-            return Some(enter::view(enter, self.has_others));
+            return Some(enter::view(enter, self.has_others, self.authority));
         }
-        let notice = self.notice.clone();
-        let (Place::Channels(number) | Place::Account(number) | Place::End(number, _)) =
-            &self.place
-        else {
-            return Some(self.workspaces(notice));
+        let here = self.panes.here().copied();
+        let Some(account) = here.and_then(|here| self.accounts.account(here)) else {
+            return Some(self.workspaces(self.notice.clone()));
         };
-        let (number, place) = (*number, self.place.clone());
-        let account = self.accounts.account(number)?;
-        let numbers = &mut self.numbers;
-        Some(match place {
-            Place::End(_, session) => ending(account, &session),
-            Place::Account(_) => devices(account, numbers),
-            _ if account.lists.standing() == Standing::Outside => joining(account),
-            _ => channels(account, numbers, notice),
+        let several = self.accounts.all().len() > 1;
+        Some(match self.panes.top() {
+            Some(pane) => opened(account, pane, &mut self.numbers, several),
+            None => {
+                let notice = self.notice.clone();
+                first(account, &mut self.numbers, several, notice, self.authority)
+            }
+        })
+    }
+
+    /// Every screen that is open, for a phone that keeps those below the top one, such as to
+    /// show them during a swipe. [`Client::view`] is the one on top.
+    pub fn open(&mut self) -> Option<Open> {
+        if self.accounts.is_stuck() {
+            return Some(Open {
+                cover: Some(stuck()),
+                workspaces: self.workspaces(None),
+                stack: None,
+            });
+        }
+        if !self.accounts.is_ready() {
+            return None;
+        }
+        let enter = self.accounts.enter();
+        let cover = enter.map(|enter| enter::view(enter, self.has_others, self.authority));
+        let here = self.panes.here().copied();
+        let account = here.and_then(|here| self.accounts.account(here));
+        // Said once, so only where someone looks.
+        let notice = self.notice.clone().filter(|_| cover.is_none());
+        let Some(account) = account else {
+            return Some(Open {
+                cover,
+                workspaces: self.workspaces(notice),
+                stack: None,
+            });
+        };
+        let several = self.accounts.all().len() > 1;
+        let panes = self.panes.open(&account.number);
+        let mut screens = vec![first(
+            account,
+            &mut self.numbers,
+            several,
+            notice.filter(|_| panes.is_empty()),
+            self.authority,
+        )];
+        for pane in panes {
+            screens.push(opened(account, pane, &mut self.numbers, several));
+        }
+        let number = account.number;
+        Some(Open {
+            cover,
+            workspaces: self.workspaces(None),
+            stack: Some((number, screens)),
         })
     }
 
@@ -324,7 +402,9 @@ impl Client {
             id: account.number as i64,
             title: account.name().to_owned(),
             detail: match account.status() {
-                Some(status) => format!("{} · {}", account.host(), state(status)),
+                Some(status) => {
+                    format!("{} · {}", account.host(), state(status, self.authority))
+                }
                 None => account.host().to_owned(),
             },
             is_heading: false,
@@ -338,6 +418,7 @@ impl Client {
                 buttons: vec![Button::other(Action::AddWorkspace, "Add")],
                 goes_back: false,
                 is_list: true,
+                spot: Some(Spot::Workspaces),
             },
             status: notice,
             busy: false,
@@ -345,7 +426,7 @@ impl Client {
         }
     }
 
-    /// Numbers for `adb shell dumpsys activity`.
+    /// Numbers for whoever looks at the app from outside.
     pub fn report(&self) -> [(&'static str, u64); 2] {
         [
             ("accounts", self.accounts.all().len() as u64),
@@ -354,23 +435,62 @@ impl Client {
     }
 }
 
-/// Android’s own words where they say more than those for any device.
-fn refusal(refusal: Refusal) -> &'static str {
+/// The button of a list, and beside it the way to the other workspaces if there are any.
+fn with_switch(several: bool, action: Action, label: &str) -> Vec<Button> {
+    let mut buttons = vec![Button::other(action, label)];
+    if several {
+        buttons.push(Button::other(Action::Switch, "Switch"));
+    }
+    buttons
+}
+
+/// The system's own words where they say more than those for any device.
+fn refusal(refusal: Refusal, authority: &'static str) -> &'static str {
     match refusal {
-        Refusal::UnknownAuthority => AUTHORITY,
+        Refusal::UnknownAuthority => authority,
         other => other.message(),
     }
 }
 
-fn state(status: Status) -> &'static str {
+fn state(status: Status, authority: &'static str) -> &'static str {
     match status {
-        Status::Refused(why) => refusal(why),
+        Status::Refused(why) => refusal(why, authority),
         other => other.message(),
     }
 }
 
-fn channels(account: &Account, numbers: &mut Numbers, notice: Option<String>) -> View {
-    let status = account.status().map(|status| state(status).to_owned());
+/// The first screen of a workspace.
+fn first(
+    account: &Account,
+    numbers: &mut Numbers,
+    several: bool,
+    notice: Option<String>,
+    authority: &'static str,
+) -> View {
+    if account.lists.standing() == Standing::Outside {
+        joining(account, authority)
+    } else {
+        channels(account, numbers, several, notice, authority)
+    }
+}
+
+/// What is open on top of that.
+fn opened(account: &Account, pane: &Pane, numbers: &mut Numbers, several: bool) -> View {
+    match pane {
+        Pane::Account => devices(account, numbers, several),
+        Pane::End(session) => ending(account, session),
+    }
+}
+
+fn channels(
+    account: &Account,
+    numbers: &mut Numbers,
+    several: bool,
+    notice: Option<String>,
+    authority: &'static str,
+) -> View {
+    let status = account.status();
+    let status = status.map(|status| state(status, authority).to_owned());
     let mut rows = vec![];
     for group in account.lists.groups() {
         rows.push(Row {
@@ -397,12 +517,10 @@ fn channels(account: &Account, numbers: &mut Numbers, notice: Option<String>) ->
             title: account.name().to_owned(),
             text: None,
             fields: vec![],
-            buttons: vec![Button::other(
-                Action::OpenAccount(account.number),
-                "Account",
-            )],
+            buttons: with_switch(several, Action::OpenAccount(account.number), "Account"),
             goes_back: true,
             is_list: true,
+            spot: Some(Spot::Channels(account.number)),
         },
         status: notice.or(status).or(empty),
         busy: false,
@@ -411,7 +529,7 @@ fn channels(account: &Account, numbers: &mut Numbers, notice: Option<String>) ->
 }
 
 /// For someone who is signed in, and not in the workspace.
-fn joining(account: &Account) -> View {
+fn joining(account: &Account, authority: &'static str) -> View {
     let found = account.joining.as_ref();
     let banned = found.is_some_and(|found| found.banned);
     let listed = found.filter(|found| found.allowlisted && !found.banned);
@@ -449,7 +567,7 @@ fn joining(account: &Account) -> View {
         account
             .problem
             .clone()
-            .or(offline.map(|status| state(status).to_owned()))
+            .or(offline.map(|status| state(status, authority).to_owned()))
     };
     View {
         shape: Shape {
@@ -462,6 +580,7 @@ fn joining(account: &Account) -> View {
             buttons,
             goes_back: true,
             is_list: false,
+            spot: None,
         },
         status,
         busy,
@@ -481,6 +600,7 @@ fn stuck() -> View {
             ],
             goes_back: false,
             is_list: false,
+            spot: None,
         },
         status: None,
         busy: false,
@@ -489,7 +609,7 @@ fn stuck() -> View {
 }
 
 /// The devices that are signed in, this one first.
-fn devices(account: &Account, numbers: &mut Numbers) -> View {
+fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
     let mut sessions: Vec<&identity::Session> = account.sessions.iter().flatten().collect();
     sessions.sort_by_key(|session| !session.current);
     let rows = sessions.into_iter().map(|session| Row {
@@ -514,9 +634,10 @@ fn devices(account: &Account, numbers: &mut Numbers) -> View {
             title: "Signed-in devices".into(),
             text: None,
             fields: vec![],
-            buttons: vec![Button::other(Action::SignOut(account.number), "Sign out")],
+            buttons: with_switch(several, Action::SignOut(account.number), "Sign out"),
             goes_back: true,
             is_list: true,
+            spot: Some(Spot::Devices(account.number)),
         },
         status: account.problem.clone().or(loading),
         busy: false,
@@ -539,6 +660,7 @@ fn ending(account: &Account, session: &str) -> View {
             ],
             goes_back: true,
             is_list: false,
+            spot: None,
         },
         status: None,
         busy: false,

@@ -657,6 +657,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-conversation"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "aulora-crypto"
 version = "0.1.0"
 dependencies = [
@@ -809,25 +822,35 @@ dependencies = [
  "aulora-api-client",
  "aulora-bridge-generator",
  "aulora-chat",
+ "aulora-screens",
+ "aulora-storage",
  "aulora-tokens",
  "aulora-ui-android",
  "getrandom 0.3.4",
  "jni",
  "rustls",
  "serde_json",
- "tokio",
+ "zeroize",
 ]
 
 [[package]]
 name = "aulora-mobile-ios"
 version = "0.1.0"
 dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
  "aulora-chat",
  "aulora-tokens",
+ "aulora-ui-uikit",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "objc2-security",
  "objc2-ui-kit",
+ "rustls",
+ "serde_json",
 ]
 
 [[package]]
@@ -885,6 +908,17 @@ dependencies = [
 [[package]]
 name = "aulora-schedule"
 version = "0.1.0"
+
+[[package]]
+name = "aulora-screens"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "aulora-server"
@@ -976,6 +1010,20 @@ dependencies = [
  "wayland-protocols",
  "windows 0.62.2",
  "x11rb",
+]
+
+[[package]]
+name = "aulora-ui-uikit"
+version = "0.1.0"
+dependencies = [
+ "aulora-tokens",
+ "block2 0.6.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1976,6 +2024,7 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -4863,6 +4912,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
 dependencies = [
+ "bitflags",
  "objc2-core-foundation",
 ]
 

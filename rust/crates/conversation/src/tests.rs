@@ -1,0 +1,787 @@
+//! What the web client learned in its rounds with the real server, and what several views of
+//! one conversation need. Everyone and everything here is made up.
+
+use aulora_api::{
+    Code, Failure, Id,
+    chat::{ChannelSnapshot, Mentions, Message, Quote, Unread, Window},
+};
+use aulora_api_client::{Link, News};
+use aulora_client_chat::{Names, Unsent, text::Unsendable};
+use serde_json::{Value, json};
+
+use crate::*;
+
+pub(crate) fn id(text: &str) -> Id {
+    Id::new(text).unwrap()
+}
+
+pub(crate) fn message(seq: i64, author: &str) -> Message {
+    Message {
+        id: id(&format!("m{seq}")),
+        channel: id("c"),
+        seq,
+        author: id(author),
+        // Far apart, so that each has its name.
+        at: seq * 600_000,
+        body: Some(format!("text {seq}")),
+        thread: None,
+        reply_to: None,
+        attachments: vec![],
+        mentions: Mentions::default(),
+        mentions_me: false,
+        reactions: vec![],
+        replies: None,
+        edited_at: None,
+        deleted_at: None,
+        pinned_at: None,
+        system: None,
+    }
+}
+
+pub(crate) fn window(seqs: std::ops::RangeInclusive<i64>, older: bool, newer: bool) -> Window {
+    Window {
+        messages: seqs.map(|seq| message(seq, "theo")).collect(),
+        older,
+        newer,
+    }
+}
+
+fn at(ticks: u64) -> Now {
+    Now {
+        ticks,
+        server: 1_800_000_000_000 + ticks as i64,
+    }
+}
+
+fn failure(code: Code) -> Failure {
+    Failure {
+        code,
+        message: "No.".into(),
+        retry_after_ms: None,
+    }
+}
+
+fn snapshot(head: i64, window: Window, read: i64) -> News {
+    News::Snapshot {
+        stream: "chat:c".into(),
+        head,
+        data: serde_json::to_value(ChannelSnapshot { window, read }).unwrap(),
+    }
+}
+
+fn event(seq: i64, message: &Message) -> News {
+    News::Event {
+        stream: "chat:c".into(),
+        seq,
+        kind: "message".into(),
+        data: Some(serde_json::to_value(message).unwrap()),
+    }
+}
+
+fn ready() -> News {
+    News::Ready {
+        stream: "chat:c".into(),
+    }
+}
+
+/// A conversation with one view, which does with its rows only what it is told.
+struct Screen {
+    talk: Conversation,
+    rows: Vec<Key>,
+    wants: Vec<Want>,
+    wake: Option<u64>,
+}
+
+impl Screen {
+    fn new() -> Self {
+        let (talk, first) = Conversation::new(id("c"), id("mira"));
+        let asks = [Want::Draft(Slot::Channel), Want::Open, Want::Unfinished];
+        assert_eq!(first.wants, asks);
+        Self {
+            talk,
+            rows: vec![],
+            wants: vec![],
+            wake: None,
+        }
+    }
+
+    /// With the messages of `window`, read up to `read`, and everything caught up.
+    fn with(window: Window, read: i64) -> Self {
+        let mut this = Self::new();
+        this.run(|talk| talk.opened(None, at(0)));
+        this.hear(&snapshot(100, window, read), 0);
+        this.hear(&ready(), 0);
+        this.wants.clear();
+        this
+    }
+
+    fn run(&mut self, call: impl FnOnce(&mut Conversation) -> Out) {
+        let out = call(&mut self.talk);
+        for (place, change) in out.rows {
+            if place != Place::Channel {
+                continue;
+            }
+            match change {
+                Change::Inserted { at, rows } => drop(self.rows.splice(at..at, rows)),
+                Change::Changed { at, row } => {
+                    assert_eq!(self.rows[at].id, row.id);
+                    assert!(self.rows[at].revision < row.revision);
+                    self.rows[at] = row;
+                }
+                Change::Removed { at, rows } => {
+                    let gone = self.rows.drain(at..at + rows.len());
+                    assert!(gone.map(|row| row.id).eq(rows));
+                }
+            }
+        }
+        // Following the changes always leads to what the conversation has.
+        assert!(self.rows.iter().eq(self.talk.messages().keys()));
+        self.wants.extend(out.wants);
+        self.wake = out.wake;
+    }
+
+    fn hear(&mut self, news: &News, ticks: u64) {
+        self.run(|talk| talk.hear(news, at(ticks)));
+    }
+
+    fn look(&mut self, last: i64, ticks: u64) {
+        self.run(|talk| talk.look(1, Place::Channel, Some(last), at(ticks)));
+    }
+
+    fn tick(&mut self, ticks: u64) {
+        self.run(|talk| talk.tick(at(ticks)));
+    }
+
+    fn answer(&mut self, ask: u64, answer: &Value) {
+        let answer = Ok(answer.to_string());
+        self.run(|talk| talk.answered(ask, answer, at(0)));
+    }
+
+    /// The last question, whatever else is wanted.
+    fn asked(&self) -> (u64, Question) {
+        let asks = self.wants.iter().rev().find_map(|want| match want {
+            Want::Ask { ask, question } => Some((*ask, question.clone())),
+            _ => None,
+        });
+        asks.expect("a question")
+    }
+
+    /// Up to where the reader is said to have read, each time that it was said.
+    fn marks(&self) -> Vec<i64> {
+        let marks = self.wants.iter().filter_map(|want| match want {
+            Want::Change {
+                act_on: Act::MarkRead(mark),
+                ..
+            } => Some(mark.seq),
+            _ => None,
+        });
+        marks.collect()
+    }
+
+    fn spoken(&self) -> Vec<i64> {
+        let spoken = self.wants.iter().filter_map(|want| match want {
+            Want::Speak(message) => Some(message.seq),
+            _ => None,
+        });
+        spoken.collect()
+    }
+
+    fn rescued(&self) -> Vec<(Slot, String)> {
+        let rescued = self.wants.iter().filter_map(|want| match want {
+            Want::Rescue(all) => Some(all.clone()),
+            _ => None,
+        });
+        rescued.flatten().map(|one| (one.slot, one.text)).collect()
+    }
+
+    fn seqs(&self) -> Vec<i64> {
+        self.rows.iter().map(|row| row.seq).collect()
+    }
+
+    /// Where the unread messages begin.
+    fn fresh(&self) -> Option<i64> {
+        let line = self.talk.messages();
+        let mut rows = (0..line.len()).filter_map(|at| line.row(at));
+        Some(rows.find(|row| row.fresh)?.message.seq)
+    }
+
+    fn act(&self) -> (u64, Act) {
+        let acts = self.wants.iter().rev().find_map(|want| match want {
+            Want::Change { act, act_on } => Some((*act, act_on.clone())),
+            _ => None,
+        });
+        acts.expect("a change")
+    }
+}
+
+// Rows.
+
+#[test]
+fn a_view_learns_of_each_row_that_differs_and_of_no_other() {
+    let mut screen = Screen::with(window(3..=6, true, false), 6);
+    let before = screen.rows.clone();
+    screen.hear(&event(101, &message(7, "nina")), 0);
+    assert_eq!(screen.seqs(), [3_i64, 4, 5, 6, 7]);
+    // A reaction, for example.
+    let changed = Message {
+        edited_at: Some(1),
+        ..message(4, "theo")
+    };
+    screen.hear(&event(102, &changed), 0);
+    assert_eq!(screen.rows[0], before[0]);
+    assert!(screen.rows[1].revision > before[1].revision);
+    assert_eq!(screen.rows[2..4], before[2..]);
+
+    // The stream has too much to catch up with. Only what differs is new.
+    let before = screen.rows.clone();
+    let mut fresh = window(5..=9, true, false);
+    fresh.messages[2] = message(7, "nina");
+    screen.hear(&snapshot(200, fresh, 6), 0);
+    assert_eq!(screen.seqs(), [5_i64, 6, 7, 8, 9]);
+    assert_eq!(screen.rows[..2], before[2..4]);
+}
+
+#[test]
+fn a_row_changes_with_the_ones_around_it() {
+    // Two messages of one author, a minute apart.
+    let close = |seq: i64| Message {
+        at: 1_000_000 + seq * 60_000,
+        ..message(seq, "theo")
+    };
+    let one = Window {
+        messages: vec![close(2)],
+        older: true,
+        newer: false,
+    };
+    let mut screen = Screen::with(one, 9);
+    assert!(!screen.talk.messages().row(0).unwrap().joined);
+    let before = screen.rows[0].clone();
+    screen.run(|talk| talk.near_start(&Place::Channel, at(0)));
+    let Some(Want::Older { ask, before: edge }) = screen.wants.pop() else {
+        panic!("the device comes first")
+    };
+    assert_eq!(edge.seq, 2);
+    let page = Window {
+        messages: vec![close(1)],
+        older: false,
+        newer: false,
+    };
+    screen.run(|talk| talk.found_older(ask, Some(page), at(0)));
+    assert!(screen.talk.messages().row(1).unwrap().joined);
+    assert!(screen.rows[1].revision > before.revision);
+}
+
+// Reading.
+
+#[test]
+fn the_mark_moves_only_as_far_as_someone_has_really_seen() {
+    let mut screen = Screen::with(window(1..=20, false, false), 5);
+    assert_eq!(screen.fresh(), Some(6));
+    screen.look(8, 1_000);
+    assert_eq!(screen.wake, Some(500));
+    // On the way past it.
+    screen.look(12, 1_300);
+    screen.tick(1_500);
+    assert!(screen.marks().is_empty());
+    assert_eq!(screen.wake, Some(300));
+    screen.tick(1_800);
+    assert_eq!((screen.marks(), screen.wake), (vec![12], None));
+    // Neither further up nor when nobody looks.
+    screen.look(9, 2_000);
+    screen.look(20, 3_000);
+    screen.run(|talk| talk.hide(1, at(3_100)));
+    screen.tick(9_000);
+    assert_eq!(screen.marks(), [12_i64]);
+    // The line stays where they left off, until they come back.
+    assert_eq!(screen.fresh(), Some(6));
+    screen.look(12, 10_000);
+    assert_eq!(screen.fresh(), Some(13));
+}
+
+#[test]
+fn nothing_counts_as_read_before_it_is_known_where_someone_left_off() {
+    let mut screen = Screen::new();
+    // The device has messages, and the stream goes on from them without a snapshot.
+    let kept = Some((90, window(1..=20, false, false)));
+    screen.run(|talk| talk.opened(kept, at(0)));
+    assert_eq!(screen.wants, [Want::Follow(Some(90))]);
+    screen.look(20, 0);
+    screen.tick(5_000);
+    assert_eq!((screen.marks(), screen.wake), (vec![], None));
+    screen.hear(&ready(), 5_000);
+    let (ask, question) = screen.asked();
+    assert!(matches!(question, Question::UnreadCounts(_)));
+    let counts = Unread {
+        channel: id("c"),
+        read: 15,
+        unread: 5,
+        mentions: 0,
+        mass_mentions: 0,
+        threads: 0,
+        last_at: None,
+        last_author: None,
+        cursor: 90,
+    };
+    screen.answer(ask, &json!([counts]));
+    assert_eq!(screen.fresh(), Some(16));
+    screen.tick(5_100);
+    assert_eq!(screen.marks(), [20_i64]);
+}
+
+#[test]
+fn a_mark_that_is_on_its_way_isnt_taken_back_by_a_snapshot() {
+    let mut screen = Screen::with(window(1..=20, false, false), 5);
+    screen.look(20, 0);
+    screen.tick(500);
+    screen.hear(&snapshot(200, window(1..=21, false, false), 5), 600);
+    screen.look(21, 700);
+    screen.tick(1_200);
+    assert_eq!(screen.marks(), [20_i64, 21]);
+}
+
+#[test]
+fn only_what_arrives_while_someone_looks_is_read_out() {
+    let mut screen = Screen::new();
+    screen.run(|talk| talk.opened(Some((90, window(1..=3, false, false))), at(0)));
+    screen.look(3, 0);
+    // It was sent while this was away.
+    screen.hear(&event(91, &message(4, "theo")), 0);
+    screen.hear(&ready(), 0);
+    assert!(screen.spoken().is_empty());
+    screen.hear(&event(92, &message(5, "theo")), 0);
+    screen.hear(&event(93, &message(6, "mira")), 0);
+    assert_eq!(screen.spoken(), [5_i64]);
+    // After a break, the same as at first.
+    screen.hear(&News::Link(Link::Offline), 0);
+    screen.hear(&News::Link(Link::Online), 0);
+    screen.hear(&event(94, &message(7, "theo")), 0);
+    screen.hear(&ready(), 0);
+    screen.run(|talk| talk.hide(1, at(0)));
+    screen.hear(&event(95, &message(8, "theo")), 0);
+    assert_eq!(screen.spoken(), [5_i64]);
+}
+
+#[test]
+fn the_line_doesnt_run_ahead_of_someone_who_reads_along() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    screen.look(3, 0);
+    screen.hear(&event(101, &message(4, "theo")), 0);
+    assert_eq!(screen.fresh(), None);
+    screen.run(|talk| talk.hide(1, at(0)));
+    screen.hear(&event(102, &message(5, "theo")), 0);
+    assert_eq!(screen.fresh(), Some(5));
+}
+
+// Losing the connection, and losing access.
+
+#[test]
+fn a_stream_that_only_waits_costs_nobody_anything() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    screen.run(|talk| talk.typed(Slot::Channel, "half a tho".into(), at(0)));
+    let delayed = News::Delayed {
+        stream: "chat:c".into(),
+        error: failure(Code::Unavailable),
+    };
+    screen.hear(&delayed, 0);
+    assert!(screen.talk.is_delayed() && !screen.talk.is_closed());
+    assert_eq!(screen.seqs(), [1_i64, 2, 3]);
+    assert_eq!(screen.talk.draft(&Slot::Channel), "half a tho");
+    screen.hear(&ready(), 0);
+    assert!(!screen.talk.is_delayed());
+}
+
+#[test]
+fn lost_access_takes_everything_and_hands_over_the_words() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let root = id("m1");
+    screen.run(|talk| talk.open_thread(root.clone(), at(0)));
+    screen.run(|talk| talk.typed(Slot::Channel, "a thought".into(), at(0)));
+    let slot = Slot::Thread(root.clone());
+    screen.run(|talk| talk.typed(slot.clone(), "a reply".into(), at(0)));
+    let waiting = Unsent {
+        id: id("o1"),
+        message: serde_json::from_value(json!({"channel": "c", "body": "on its way"})).unwrap(),
+        stream: "chat:c".into(),
+        failed: None,
+    };
+    let other = Unsent {
+        id: id("o2"),
+        message: serde_json::from_value(json!({"channel": "d", "body": "elsewhere"})).unwrap(),
+        stream: "chat:d".into(),
+        failed: None,
+    };
+    screen.talk.waits(&[waiting, other]);
+    assert_eq!(screen.talk.unsent(&Place::Channel).count(), 1);
+    screen.wants.clear();
+    let closed = News::Closed {
+        stream: "chat:c".into(),
+        error: failure(Code::Denied),
+    };
+    screen.hear(&closed, 0);
+    assert_eq!(
+        screen.rescued(),
+        [
+            (Slot::Channel, "a thought".into()),
+            (slot, "a reply".into()),
+            (Slot::Channel, "on its way".into()),
+        ]
+    );
+    assert_eq!(screen.wants.last(), Some(&Want::Keep(Keep::Purge)));
+    let talk = &screen.talk;
+    assert!(talk.is_closed() && screen.rows.is_empty() && talk.thread(&root).is_none());
+    assert_eq!(talk.draft(&Slot::Channel), "");
+    assert_eq!(talk.unsent(&Place::Channel).count(), 0);
+
+    // Nothing brings any of it back.
+    screen.wants.clear();
+    screen.hear(&snapshot(300, window(1..=3, false, false), 3), 0);
+    screen.run(|talk| talk.typed(Slot::Channel, "more".into(), at(0)));
+    screen.run(|talk| talk.go_to(id("m2"), at(0)));
+    screen.run(|talk| talk.opened(Some((1, window(1..=3, false, false))), at(0)));
+    screen.talk.found_draft(Slot::Channel, "old".into());
+    assert!(screen.rows.is_empty() && screen.wants.is_empty());
+    assert_eq!(screen.talk.draft(&Slot::Channel), "");
+}
+
+// Writing.
+
+#[test]
+fn a_draft_is_kept_and_a_late_one_doesnt_undo_what_was_typed() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    screen.talk.found_draft(Slot::Channel, "from before".into());
+    assert_eq!(screen.talk.draft(&Slot::Channel), "from before");
+    screen.run(|talk| talk.typed(Slot::Channel, String::new(), at(0)));
+    screen.talk.found_draft(Slot::Channel, "from before".into());
+    assert_eq!(screen.talk.draft(&Slot::Channel), "");
+    let kept = Want::Keep(Keep::Draft {
+        slot: Slot::Channel,
+        text: String::new(),
+    });
+    assert_eq!(screen.wants, [kept]);
+}
+
+#[test]
+fn a_message_leaves_its_field_and_comes_back_if_it_cant_be_saved() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let (slot, names) = (Slot::Channel, Names::default());
+    let send = |talk: &mut Conversation, own: &str| {
+        talk.send(&Slot::Channel, id(own), None, &names, at(0))
+    };
+    assert_eq!(send(&mut screen.talk, "o1"), Err(Unsendable::Empty));
+    screen.run(|talk| talk.typed(slot.clone(), "hello".into(), at(0)));
+    screen.run(|talk| talk.quote(slot.clone(), Some(&id("m2")), at(0)));
+    screen.wants.clear();
+    screen.run(|talk| send(talk, "o1").unwrap());
+    let [
+        Want::Signal(typing),
+        Want::Send {
+            message,
+            slot: Some(Slot::Channel),
+            ..
+        },
+        Want::Keep(Keep::Unfinished(_)),
+        Want::End(Place::Channel),
+    ] = &screen.wants[..]
+    else {
+        panic!("{:?}", screen.wants)
+    };
+    assert!(!typing.typing);
+    assert_eq!(message.body, "hello");
+    assert_eq!(message.reply_to, Some(id("m2")));
+    assert_eq!(screen.talk.draft(&slot), "");
+    assert!(screen.talk.quoted(&slot).is_none());
+
+    screen.run(|talk| talk.typed(slot.clone(), "and more".into(), at(0)));
+    screen.run(|talk| talk.saved(&id("o1"), Err("Too many.".into()), at(0)));
+    assert_eq!(screen.talk.draft(&slot), "hello\nand more");
+    // With what it replies to.
+    assert_eq!(screen.talk.quoted(&slot).unwrap().id, id("m2"));
+    assert_eq!(screen.wants.last(), Some(&Want::Tell("Too many.".into())));
+}
+
+#[test]
+fn a_reply_can_go_to_the_channel_too() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let slot = Slot::Thread(id("m1"));
+    screen.run(|talk| talk.open_thread(id("m1"), at(0)));
+    screen.run(|talk| talk.typed(slot.clone(), "both".into(), at(0)));
+    screen.wants.clear();
+    let names = Names::default();
+    let copy = Some(id("o2"));
+    screen.run(|talk| talk.send(&slot, id("o1"), copy, &names, at(0)).unwrap());
+    let sent: Vec<_> = screen
+        .wants
+        .iter()
+        .filter_map(|want| match want {
+            Want::Send { message, slot, .. } => Some((message.thread.clone(), slot.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [(Some(id("m1")), Some(slot)), (None, None)]);
+}
+
+#[test]
+fn an_edit_stays_until_the_server_has_it() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let (own, slot) = (id("m2"), Slot::Edit(id("m2")));
+    screen.run(|talk| talk.start_edit(&own, at(0)));
+    assert_eq!(screen.talk.draft(&slot), "text 2");
+    screen.run(|talk| talk.typed(slot.clone(), "better".into(), at(0)));
+    screen.run(|talk| talk.save_edit(&own, at(0)).unwrap());
+    let (act, _) = screen.act();
+    let refused = Err(failure(Code::Unavailable));
+    screen.run(|talk| talk.done(act, refused, at(0)));
+    assert_eq!(screen.talk.draft(&slot), "better");
+    screen.run(|talk| talk.save_edit(&own, at(0)).unwrap());
+    let (act, _) = screen.act();
+    screen.run(|talk| talk.done(act, Ok(()), at(0)));
+    assert_eq!(screen.talk.draft(&slot), "");
+
+    // Someone else deletes a message while it is being changed.
+    screen.run(|talk| talk.start_edit(&own, at(0)));
+    screen.run(|talk| talk.typed(slot.clone(), "in vain".into(), at(0)));
+    let deleted = Message {
+        body: None,
+        deleted_at: Some(1),
+        ..message(2, "theo")
+    };
+    screen.hear(&event(101, &deleted), 0);
+    assert_eq!(screen.rescued(), [(slot, "in vain".into())]);
+}
+
+/// What the device is told to keep of what someone is in the middle of.
+fn unfinished(screen: &Screen) -> Unfinished {
+    let kept = screen.wants.iter().rev().find_map(|want| match want {
+        Want::Keep(Keep::Unfinished(kept)) => Some(kept.clone()),
+        _ => None,
+    });
+    kept.expect("something unfinished")
+}
+
+#[test]
+fn an_edit_and_a_quote_are_there_again_after_a_restart() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let (edit, slot) = (Slot::Edit(id("m2")), Slot::Channel);
+    screen.run(|talk| talk.start_edit(&id("m2"), at(0)));
+    screen.run(|talk| talk.typed(edit.clone(), "better".into(), at(0)));
+    screen.run(|talk| talk.quote(slot.clone(), Some(&id("m3")), at(0)));
+    let kept = unfinished(&screen);
+
+    let mut again = Screen::new();
+    // The device has only the newest message.
+    again.run(|talk| talk.opened(Some((90, window(3..=3, true, false))), at(0)));
+    again.run(|talk| talk.found_unfinished(&kept, at(0)));
+    assert_eq!(again.talk.draft(&edit), "better");
+    assert!(again.talk.edits().eq([&id("m2")]));
+    assert_eq!(again.talk.quoted(&slot).unwrap().id, id("m3"));
+
+    // Now it doesn't have the message at all, and the server does.
+    let mut again = Screen::new();
+    again.run(|talk| talk.opened(None, at(0)));
+    again.run(|talk| talk.found_unfinished(&kept, at(0)));
+    assert!(again.talk.awaits_quote(&slot) && again.talk.quoted(&slot).is_none());
+    let asks = |screen: &Screen| {
+        let asks = screen.wants.iter().filter(|want| {
+            matches!(
+                want,
+                Want::Ask {
+                    question: Question::MessagesById(_),
+                    ..
+                }
+            )
+        });
+        asks.count()
+    };
+    assert_eq!(asks(&again), 0);
+    again.hear(&snapshot(100, window(8..=9, true, false), 9), 0);
+    again.hear(&ready(), 0);
+    let (ask, _) = again.asked();
+    assert_eq!(asks(&again), 1);
+    again.answer(ask, &json!([message(3, "theo")]));
+    assert_eq!(again.talk.quoted(&slot).unwrap().id, id("m3"));
+    assert!(!again.talk.awaits_quote(&slot));
+}
+
+#[test]
+fn a_reply_that_leaves_early_still_replies_to_the_same_message() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let slot = Slot::Channel;
+    screen.run(|talk| talk.quote(slot.clone(), Some(&id("m3")), at(0)));
+    let kept = unfinished(&screen);
+    let mut again = Screen::new();
+    again.run(|talk| talk.opened(None, at(0)));
+    again.run(|talk| talk.found_unfinished(&kept, at(0)));
+    again.run(|talk| talk.typed(slot.clone(), "yes".into(), at(0)));
+    let names = Names::default();
+    again.run(|talk| talk.send(&slot, id("o1"), None, &names, at(0)).unwrap());
+    let replies: Vec<_> = again
+        .wants
+        .iter()
+        .filter_map(|want| match want {
+            Want::Send { message, .. } => Some(message.reply_to.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies, [Some(id("m3"))]);
+    assert_eq!(unfinished(&again), Unfinished::default());
+}
+
+#[test]
+fn what_was_deleted_meanwhile_gives_the_words_back() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    screen.run(|talk| talk.start_edit(&id("m2"), at(0)));
+    screen.run(|talk| talk.quote(Slot::Channel, Some(&id("m2")), at(0)));
+    let kept = unfinished(&screen);
+    let mut again = Screen::new();
+    again.run(|talk| talk.opened(Some((90, window(1..=3, false, false))), at(0)));
+    again.run(|talk| talk.found_unfinished(&kept, at(0)));
+    let mut now = window(1..=3, false, false);
+    now.messages[1].body = None;
+    now.messages[1].deleted_at = Some(1);
+    again.hear(&snapshot(100, now, 3), 0);
+    let words = (Slot::Edit(id("m2")), "text 2".to_owned());
+    assert_eq!(again.rescued(), [words]);
+    assert!(again.talk.quoted(&Slot::Channel).is_none());
+    assert_eq!(unfinished(&again), Unfinished::default());
+}
+
+// Pages, jumps and threads.
+
+#[test]
+fn an_answer_for_a_list_that_is_gone_joins_no_other() {
+    let mut screen = Screen::with(window(50..=60, true, false), 60);
+    screen.run(|talk| talk.near_start(&Place::Channel, at(0)));
+    let Some(Want::Older { ask: late, .. }) = screen.wants.pop() else {
+        panic!("a page")
+    };
+    // This device doesn't have it, and the server is slow.
+    screen.run(|talk| talk.found_older(late, None, at(0)));
+    assert!(matches!(screen.asked().1, Question::History(_)));
+    let jump = message(12, "theo");
+    screen.run(|talk| talk.go_to(jump.id.clone(), at(0)));
+    let (ask, _) = screen.asked();
+    let found = json!({"message": jump, "root": null, "window": window(10..=15, true, true)});
+    screen.answer(ask, &found);
+    let show = Want::Show {
+        place: Place::Channel,
+        message: jump.id,
+    };
+    assert_eq!(screen.wants.last(), Some(&show));
+    screen.run(|talk| talk.near_start(&Place::Channel, at(0)));
+    screen.answer(late, &json!(window(40..=49, true, false)));
+    assert_eq!(screen.seqs(), [10_i64, 11, 12, 13, 14, 15]);
+    // What the server said was right all the same, so the device keeps it.
+    assert!(matches!(
+        screen.wants.last(),
+        Some(Want::Keep(Keep::Page { as_of: 100, .. }))
+    ));
+    // New messages don't show up in the middle of old ones.
+    screen.hear(&event(101, &message(61, "theo")), 0);
+    assert_eq!(screen.rows.len(), 6);
+    assert!(screen.talk.messages().has_newer());
+}
+
+#[test]
+fn a_deletion_isnt_undone_by_an_answer_that_is_older() {
+    let mut screen = Screen::with(window(50..=60, true, false), 60);
+    screen.run(|talk| talk.go_to(id("m12"), at(0)));
+    let (ask, _) = screen.asked();
+    let deleted = Message {
+        body: None,
+        deleted_at: Some(1),
+        ..message(13, "theo")
+    };
+    screen.hear(&event(101, &deleted), 0);
+    let found = json!({"message": message(12, "theo"), "root": null,
+        "window": window(10..=15, true, true)});
+    screen.answer(ask, &found);
+    assert_eq!(screen.talk.messages().row(3).unwrap().message, &deleted);
+}
+
+#[test]
+fn a_link_to_a_reply_opens_its_thread_there() {
+    let mut screen = Screen::with(window(50..=60, true, false), 60);
+    let root = message(55, "theo");
+    let reply = Message {
+        thread: Some(root.id.clone()),
+        ..message(58, "nina")
+    };
+    screen.run(|talk| talk.go_to(id("elsewhere"), at(0)));
+    let (ask, _) = screen.asked();
+    let found = json!({"message": reply, "root": root, "window": window(50..=60, true, false)});
+    screen.answer(ask, &found);
+    let (ask, question) = screen.asked();
+    let Question::GetThread(question) = question else {
+        panic!("{question:?}")
+    };
+    assert_eq!(question.thread, root.id);
+    let replies = Window {
+        messages: vec![reply.clone()],
+        older: false,
+        newer: false,
+    };
+    let view = json!({"root": root, "replies": replies, "following": true});
+    screen.answer(ask, &view);
+    let place = Place::Thread(root.id.clone());
+    let show = Want::Show {
+        place: place.clone(),
+        message: reply.id,
+    };
+    assert_eq!(screen.wants.last(), Some(&show));
+    let thread = screen.talk.thread(&root.id).unwrap();
+    assert!(thread.following && thread.line.len() == 1);
+    assert_eq!(thread.root.as_ref(), Some(&root));
+
+    // A mention in it is seen like a message of the channel.
+    screen.run(|talk| talk.look(2, place, Some(58), at(0)));
+    screen.tick(500);
+    assert!(matches!(screen.act().1, Act::SeeThread(seen) if seen.seq == 58));
+    // After a gap its replies can be missing too.
+    screen.hear(&snapshot(300, window(50..=60, true, false), 60), 600);
+    assert!(matches!(screen.asked().1, Question::GetThread(_)));
+}
+
+#[test]
+fn kept_messages_learn_what_they_quote() {
+    let quoting = Message {
+        reply_to: Some(Quote {
+            id: id("m1"),
+            author: id("theo"),
+            excerpt: Some(String::new()),
+        }),
+        ..message(9, "nina")
+    };
+    let mut screen = Screen::new();
+    let kept = Window {
+        messages: vec![quoting],
+        older: true,
+        newer: false,
+    };
+    screen.run(|talk| talk.opened(Some((90, kept)), at(0)));
+    let (ask, _) = screen.asked();
+    screen.answer(ask, &json!([message(1, "theo")]));
+    let row = screen.talk.messages().row(0).unwrap();
+    let quote = row.message.reply_to.as_ref().unwrap();
+    assert_eq!(quote.excerpt.as_deref(), Some("text 1"));
+    assert_eq!(screen.seqs(), [9_i64]);
+}
+
+#[test]
+fn pins_come_newest_first_and_stay_current() {
+    let mut screen = Screen::with(window(1..=9, false, false), 9);
+    let pinned = |seq: i64, at: i64| Message {
+        pinned_at: Some(at),
+        ..message(seq, "theo")
+    };
+    screen.run(|talk| talk.pins(false, at(0)));
+    let (ask, _) = screen.asked();
+    screen.answer(ask, &json!({"items": [pinned(3, 30)], "next": null}));
+    screen.hear(&event(101, &pinned(2, 40)), 0);
+    let ids = |screen: &Screen| -> Vec<i64> {
+        let pins = &screen.talk.pinned().messages;
+        pins.iter().map(|one| one.seq).collect()
+    };
+    assert_eq!(ids(&screen), [2_i64, 3]);
+    screen.hear(&event(102, &message(3, "theo")), 0);
+    assert_eq!(ids(&screen), [2_i64]);
+}
