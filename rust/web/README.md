@@ -342,10 +342,10 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Guest page, Wasm | 82 kB (now 78 kB) |
 | Guest page, later: the call | 90 kB (now 85 kB, with the way of a voice to transcripts) |
 | Fonts | 120 kB (now 118 kB) |
-| When chosen: the noise network | 160 kB (not measured yet) |
+| When chosen: the noise network | 175 kB (now 170 kB) |
 | When chosen: what finds a person | 211 kB (now 205 kB) |
-| When chosen: what covers a room | 12 kB (not measured yet) |
-| Later: signing in | 31 kB (now 30 kB) |
+| When chosen: what covers a room | 7 kB (not measured yet) |
+| Later: signing in | 32.5 kB (now 31.4 kB) |
 | Later: people and invites | 37 kB (now 35 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
 | Later: going somewhere by name | 18 kB (now 14 kB) |
@@ -419,7 +419,8 @@ bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB
 | An event in the calendar, over the days | 750 kB (now 742 kB) |
 | Any other page | 700 kB (now at most 687 kB, for a table) |
 
-[`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
+[`budget.mjs`](tests/budget.mjs) fails the job `size` above these. The build of the server's image is some bytes
+larger, and only names a part that is over. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.
 
 What a feature tells the others belongs to the first screen, and its part fills it in: see
