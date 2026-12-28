@@ -157,7 +157,9 @@ pub fn new_face<'local>(env: &mut Env<'local>, host: &Host) -> Result<View<'loca
 pub fn color(text: &str) -> Option<Color> {
     let digits = text.strip_prefix('#')?;
     let is_whole = digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
-    let digits = Some(digits).filter(|_| is_whole)?;
+    if !is_whole {
+        return None;
+    }
     u32::from_str_radix(digits, 16).ok().map(Color)
 }
 
