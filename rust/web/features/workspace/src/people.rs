@@ -1,6 +1,6 @@
 //! Who is in the workspace, and what can be done about each.
 use crate::{
-    asked::Pick,
+    asked::{Pick, Text},
     bans::BanDialog,
     dialogs::{LateDialog, late},
     for_members,
@@ -178,7 +178,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
         })
     });
     let name = move || own.with_value(|id| workspace().name(id));
-    let (bio, note) = (RwSignal::new(None::<String>), RwSignal::new(String::new()));
+    let (bio, note) = (RwSignal::new(None::<String>), Text::new(""));
     let last_online = RwSignal::new(None::<i64>);
     let offline = Memo::new(move |_| {
         let presence = own.with_value(|id| workspace().presence(id));
@@ -208,32 +208,41 @@ fn person(shell: Shell, id: Id) -> AnyView {
             bio.try_set(profile.bio);
         }
         if let Ok(Some(found)) = http.ask(&GetNote { about }).await {
-            note.try_set(found.body.unwrap_or_default());
+            note.follow(found.body.unwrap_or_default());
         }
     });
     let save_note = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let command = WriteNote {
             about: user(),
-            body: note.get_untracked(),
+            body: note.value.get_untracked(),
         };
         run(shell, command, move |()| shell.say("Saved"));
     };
     let own_page = move || shell.user().get() == Some(user());
     let can = move |permission| workspace().can(permission);
-    let nickname = RwSignal::new(String::new());
+    let nickname = Text::new("");
+    // It comes again with everything else about them, such as another role.
     Effect::new(move |_| {
-        let known = member.with(|m| m.as_ref()?.as_ref()?.nickname.clone());
-        nickname.set(known.unwrap_or_default());
+        let known = member.with(|m| Some(m.as_ref()?.as_ref()?.nickname.clone()));
+        if let Some(known) = known {
+            nickname.follow(known.unwrap_or_default());
+        }
     });
     let rename = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let text = nickname.get_untracked().trim().to_owned();
+        let Some(typed) = nickname.ready() else {
+            return shell.tell("Choose first which name to keep.");
+        };
+        let text = typed.trim().to_owned();
         let command = SetNickname {
             user: user(),
             nickname: (!text.is_empty()).then_some(text),
         };
-        run(shell, command, move |()| shell.say("Saved"));
+        run(shell, command, move |()| {
+            nickname.saved(typed);
+            shell.say("Saved");
+        });
     };
     let renames = move || {
         if own_page() {
@@ -344,13 +353,14 @@ fn person(shell: Shell, id: Id) -> AnyView {
                     <form class="inline" on:submit=rename>
                         <TextField
                             label="Nickname in this workspace"
-                            value=nickname
+                            value=nickname.value
                             required=false
                         />
                         <button class="button" type="submit">
                             "Save"
                         </button>
                     </form>
+                    {nickname.meanwhile()}
                 </Show>
                 <fieldset class="rights">
                     <legend>"Roles"</legend>
@@ -398,7 +408,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
                 </Show>
                 <Show when=move || !own_page()>
                     <form on:submit=save_note>
-                        <TextArea label="Your private note" value=note />
+                        <TextArea label="Your private note" value=note.value />
                         <button class="button" type="submit">
                             "Save the note"
                         </button>

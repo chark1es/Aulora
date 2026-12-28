@@ -5,7 +5,7 @@ use aulora_api::identity::{
     Probe, Setting, Setup, SignInSettings, Source, Switch, TestMail, Tls, path,
 };
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Choice, Show, TextField, Toggle};
+use aulora_web_ui::{Choice, Show, Text, TextField, Toggle, set_back};
 use leptos::{prelude::*, task::spawn_local};
 
 fn choices(list: &'static [(&'static str, &'static str)]) -> Signal<Vec<(String, String)>> {
@@ -21,17 +21,11 @@ fn choices(list: &'static [(&'static str, &'static str)]) -> Signal<Vec<(String,
 #[component]
 pub fn MailPage(shell: Shell) -> impl IntoView {
     let field = || RwSignal::new(String::new());
-    let (sender, host, port, username, password, key, to) = (
-        field(),
-        field(),
-        field(),
-        field(),
-        field(),
-        field(),
-        field(),
-    );
-    let provider = RwSignal::new("smtp".to_owned());
-    let tls = RwSignal::new("starttls".to_owned());
+    let (password, key, to) = (field(), field(), field());
+    // Somebody can be quicker than the answer about what is saved.
+    let text = || Text::new("");
+    let (sender, host, port, username) = (text(), text(), text(), text());
+    let (provider, tls) = (Text::new("smtp"), Text::new("starttls"));
     let held = RwSignal::new(None::<MailSettings>);
     let problem = RwSignal::new(None::<String>);
     let done = RwSignal::new(None::<&'static str>);
@@ -51,13 +45,15 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
                 Tls::Starttls => "starttls",
                 Tls::None => "none",
             };
-            sender.try_set(found.sender.clone());
-            host.try_set(found.host.clone());
-            port.try_set(found.port.to_string());
-            username.try_set(found.username.clone());
-            tls.try_set(encryption.into());
-            if found.provider == Some(MailProvider::Resend) {
-                provider.try_set("resend".into());
+            sender.follow(found.sender.clone());
+            host.follow(found.host.clone());
+            port.follow(found.port.to_string());
+            username.follow(found.username.clone());
+            tls.follow(encryption.into());
+            match found.provider {
+                Some(MailProvider::Smtp) => provider.follow("smtp".into()),
+                Some(MailProvider::Resend) => provider.follow("resend".into()),
+                None => {}
             }
             held.try_set(Some(found));
         });
@@ -70,26 +66,28 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
         event.prevent_default();
         done.set(None);
         let given = |text: RwSignal<String>| Some(text.get_untracked()).filter(|t| !t.is_empty());
-        let smtp = provider.get_untracked() == "smtp";
-        let Ok(number) = port.get_untracked().trim().parse::<u16>() else {
+        let all = [sender, host, port, username, provider, tls];
+        let sent = all.map(|text| text.value.get_untracked());
+        let [sender, host, port, username, provider, tls] = sent.clone();
+        let Ok(number) = port.trim().parse::<u16>() else {
             problem.set(Some("The port is a number, usually 587 or 465.".into()));
             return;
         };
         let change = ChangeMail {
-            provider: if smtp {
+            provider: if provider == "smtp" {
                 MailProvider::Smtp
             } else {
                 MailProvider::Resend
             },
-            sender: sender.get_untracked(),
-            host: host.get_untracked(),
+            sender,
+            host,
             port: number,
-            tls: match tls.get_untracked().as_str() {
+            tls: match tls.as_str() {
                 "implicit" => Tls::Implicit,
                 "none" => Tls::None,
                 _ => Tls::Starttls,
             },
-            username: username.get_untracked(),
+            username,
             password: given(password),
             resend_key: given(key),
         };
@@ -98,8 +96,15 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
             let saved = with_proof(|| http.call::<()>(path::MAIL, &change)).await;
             match saved {
                 Ok(()) => {
-                    password.try_set(String::new());
-                    key.try_set(String::new());
+                    for (text, sent) in all.into_iter().zip(sent) {
+                        text.saved(sent);
+                    }
+                    for (field, sent) in [(password, &change.password), (key, &change.resend_key)] {
+                        // Not one that somebody has begun meanwhile.
+                        if field.try_get_untracked() == *sent {
+                            field.try_set(String::new());
+                        }
+                    }
                     problem.try_set(None);
                     done.try_set(Some("Saved. Send a test now."));
                     load();
@@ -130,7 +135,7 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
             }
         });
     };
-    let smtp = move || provider.get() == "smtp";
+    let smtp = move || provider.value.get() == "smtp";
     view! {
         <Show when=move || {
             held.with(|h| h.as_ref().is_some_and(|h| h.source == Source::Environment))
@@ -143,17 +148,17 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
             <Choice
                 label="Send with"
                 options=choices(&[("smtp", "An SMTP relay"), ("resend", "Resend")])
-                value=provider
-                on_change=Callback::new(move |now| provider.set(now))
+                value=provider.value
+                on_change=Callback::new(move |now| provider.value.set(now))
             />
             <TextField
                 label="Sender"
                 hint="For example Ridgeline <aulora@example.com>."
-                value=sender
+                value=sender.value
             />
             <Show when=smtp>
-                <TextField label="Host" value=host />
-                <TextField label="Port" value=port />
+                <TextField label="Host" value=host.value />
+                <TextField label="Port" value=port.value />
                 <Choice
                     label="Encryption"
                     options=choices(
@@ -163,10 +168,10 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
                             ("none", "None, only for a relay in a private network"),
                         ],
                     )
-                    value=tls
-                    on_change=Callback::new(move |now| tls.set(now))
+                    value=tls.value
+                    on_change=Callback::new(move |now| tls.value.set(now))
                 />
-                <TextField label="Username (optional)" value=username required=false />
+                <TextField label="Username (optional)" value=username.value required=false />
                 <TextField
                     label="Password"
                     hint="Leave it empty to keep the saved one."
@@ -228,14 +233,20 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
         });
     };
     load();
-    let change = move |change: ChangeSettings| {
+    // `saved` is a field, and what is in it when this is sent.
+    let change = move |change: ChangeSettings, saved: Option<(Text, String)>| {
         done.set(None);
         spawn_local(async move {
             let http = shell.http();
-            let saved = with_proof(|| http.call::<()>(path::SETTINGS, &change)).await;
-            let failure = saved.err().map(|failure| failure.message);
+            let answer = with_proof(|| http.call::<()>(path::SETTINGS, &change)).await;
+            let failure = answer.err().map(|failure| failure.message);
             if failure.is_none() {
+                if let Some((text, sent)) = saved {
+                    text.saved(sent);
+                }
                 done.try_set(Some("Saved.".into()));
+            } else {
+                set_back();
             }
             problem.try_set(failure);
             load();
@@ -272,15 +283,16 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
                 method: method.clone(),
                 enabled,
             }];
-            change(ChangeSettings {
+            let switched = ChangeSettings {
                 switches,
                 ..ChangeSettings::default()
-            });
+            };
+            change(switched, None);
         });
         view! { <Toggle label checked=Signal::derive(move || one.enabled) on_change=flip /> }
     };
-    let setting = move |one: Setting| {
-        let value = RwSignal::new(one.value.clone().unwrap_or_default());
+    let setting = move |one: Setting, text: Text| {
+        text.follow(one.value.clone().unwrap_or_default());
         let from = match one.source {
             Source::Environment => "from the environment",
             Source::Owner => "set here",
@@ -289,24 +301,26 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
         let (key, cleared) = (one.key.clone(), one.key.clone());
         let save = move |event: leptos::ev::SubmitEvent| {
             event.prevent_default();
-            change(ChangeSettings {
-                set: vec![(key.clone(), value.get_untracked())],
+            let typed = text.value.get_untracked();
+            let set = ChangeSettings {
+                set: vec![(key.clone(), typed.clone())],
                 ..ChangeSettings::default()
-            });
+            };
+            change(set, Some((text, typed)));
         };
         let own = one.source == Source::Owner;
         view! {
-            <li>
                 <form class="inline" on:submit=save>
                     <TextField
                         label=format!("{} ({from})", one.key)
                         kind={if one.secret { "password" } else { "text" }}
-                        value
+                        value=text.value
                     />
                     <button class="button" type="submit">
                         "Save"
                     </button>
                 </form>
+                {text.meanwhile()}
                 {own
                     .then(|| {
                         view! {
@@ -314,34 +328,60 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
                                 class="button"
                                 type="button"
                                 on:click=move |_| {
-                                    change(ChangeSettings {
+                                    let clear = ChangeSettings {
                                         clear: vec![cleared.clone()],
                                         ..ChangeSettings::default()
-                                    });
+                                    };
+                                    // What is typed there goes too.
+                                    change(clear, Some((text, text.value.get_untracked())));
                                 }
                             >
                                 "Go back to the environment's value"
                             </button>
                         }
                     })}
-            </li>
         }
     };
-    let shown = move || {
-        let found = held.get()?;
-        Some(view! {
-            {found
-                .locked
-                .then(|| view! { <p>"The operator allows no changes here."</p> })}
+    // Each is drawn again only when it is another one itself. Saving one leaves alone what
+    // somebody types in the next.
+    let known = Memo::new(move |_| held.with(Option::is_some));
+    let locked = Memo::new(move |_| held.with(|h| h.as_ref().is_some_and(|h| h.locked)));
+    let switches =
+        Memo::new(move |_| held.with(|h| h.as_ref().map_or_else(Vec::new, |h| h.switches.clone())));
+    let callbacks = Memo::new(move |_| {
+        held.with(|h| h.as_ref().map_or_else(Vec::new, |h| h.callbacks.clone()))
+    });
+    let keys = Memo::new(move |_| {
+        held.with(|h| {
+            let all = h.iter().flat_map(|h| &h.settings);
+            all.map(|one| one.key.clone()).collect::<Vec<_>>()
+        })
+    });
+    let row = move |key: String| {
+        let text = Text::new("");
+        let one = Memo::new(move |_| {
+            held.with(|h| {
+                let mut all = h.iter().flat_map(|h| &h.settings);
+                all.find(|one| one.key == key).cloned()
+            })
+        });
+        view! { <li>{move || one.get().map(|one| setting(one, text))}</li> }
+    };
+    let shown =
+        move || {
+            known.get().then(|| view! {
+            {move || {
+                locked.get().then(|| view! { <p>"The operator allows no changes here."</p> })
+            }}
             <section aria-labelledby="ways-title">
                 <h2 id="ways-title">"Ways to sign in"</h2>
-                {found.switches.into_iter().map(switch).collect_view()}
+                {move || switches.get().into_iter().map(switch).collect_view()}
             </section>
             <section aria-labelledby="callbacks-title">
                 <h2 id="callbacks-title">"Addresses to register with each provider"</h2>
                 <ul role="list" class="rows">
-                    {found
-                        .callbacks
+                    {move || callbacks
+                        .get()
                         .into_iter()
                         .map(|one| {
                             let id = one.id.clone();
@@ -366,11 +406,11 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
             <section aria-labelledby="values-title">
                 <h2 id="values-title">"Values"</h2>
                 <ul role="list" class="rows">
-                    {found.settings.into_iter().map(setting).collect_view()}
+                    {move || keys.get().into_iter().map(row).collect_view()}
                 </ul>
             </section>
         })
-    };
+        };
     view! {
         <p role="status">{move || done.get()}</p>
         <p class="problem" role="alert">

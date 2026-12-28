@@ -112,6 +112,11 @@ account may no longer read. `place.visible` says whether anyone sees the view.
 [`Menu`](crates/ui/src/menu.rs) from `aulora-web-ui` is the menu of a right click, of the context-menu key
 and of a long press. It only repeats what a button or a dialog offers, so make one list of actions for both.
 The browser keeps its own menu for fields, links and pictures, for selected text, and with Shift held.
+
+[`Text`](crates/ui/src/text.rs) is for every field that shows what the server has. Give it each answer with
+`follow`. What comes late fills only a field that nobody has touched, and if somebody else changes the same text
+later, both stand there. Never set the signal of a field from an answer.
+
 [`Drag`](crates/ui/src/drag.rs) follows a pointer that moves something.
 
 Use these from the features that are there already:

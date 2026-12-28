@@ -1,7 +1,7 @@
 //! Making and changing channels, and who is in them.
 use crate::{blocked::Blocked, permissions::OverrideEditor, picker::PeoplePicker, workspace};
 use aulora_api::{
-    Id,
+    Failure, Id,
     access::{
         AddChannelMember, ArchiveChannel, Channel, ChannelKind, ChannelMembers, CreateChannel,
         Cursor, GetOverrides, MoveChannel, Override, Permission, Permissions, Readers,
@@ -9,7 +9,7 @@ use aulora_api::{
     },
 };
 use aulora_web_identity::{act, run};
-use aulora_web_shell::Route;
+use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Choice, Dialog, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 use std::collections::BTreeSet;
@@ -243,7 +243,7 @@ pub fn ChannelPeople(open: RwSignal<bool>, channel: Id) -> impl IntoView {
     }
 }
 
-async fn everyone_in(channel: Id) -> Result<Vec<Id>, aulora_api::Failure> {
+async fn everyone_in(channel: Id) -> Result<Vec<Id>, Failure> {
     let http = workspace().shell().http();
     let mut found = vec![];
     let mut before: Option<Cursor> = None;
@@ -356,17 +356,31 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
                 })
             />
             <Blocked channel=id.get_value() changed=Callback::new(move |()| exceptions.notify()) />
-            {move || {
-                exceptions.track();
-                view! { <Overrides scope=Scope::Channel(id.get_value()) /> }
-            }}
+            <Overrides scope=Scope::Channel(id.get_value()) again=exceptions />
         </Dialog>
     }
 }
 
-/// Exceptions for a role or a person, in a channel or a whole category.
+async fn exceptions_of(shell: Shell, scope: Scope) -> Result<Vec<Override>, Failure> {
+    shell.http().ask(&GetOverrides { scope }).await
+}
+
+/// What the server has now, with those bits as they are in `ours` that somebody changed here.
+/// `before` is what they saw when they began. Each is what is allowed and what is refused.
+fn merged(theirs: Exception, before: Exception, ours: Exception) -> Exception {
+    let bits = |one: Exception| (one.0.bits(), one.1.bits());
+    let ((had, hadnt), (has, hasnt)) = (bits(before), bits(ours));
+    let changed = Permissions::from_bits((had ^ has) | (hadnt ^ hasnt));
+    let take =
+        |theirs: Permissions, ours: Permissions| theirs.without(changed).with(ours.both(changed));
+    (take(theirs.0, ours.0), take(theirs.1, ours.1))
+}
+type Exception = (Permissions, Permissions);
+
+/// Exceptions for a role or a person, in a channel or a whole category. `again` says that
+/// something else has changed them.
 #[component]
-pub fn Overrides(scope: Scope) -> impl IntoView {
+pub fn Overrides(scope: Scope, #[prop(optional)] again: Option<Trigger>) -> impl IntoView {
     let shell = workspace().shell();
     let scope = StoredValue::new(scope);
     let list = RwSignal::new(None::<Vec<Override>>);
@@ -376,18 +390,22 @@ pub fn Overrides(scope: Scope) -> impl IntoView {
         RwSignal::new(Permissions::NONE),
         RwSignal::new(Permissions::NONE),
     );
-    spawn_local(async move {
-        let question = GetOverrides {
-            scope: scope.get_value(),
-        };
-        match shell.http().ask(&question).await {
-            Ok(found) => {
-                let _ = list.try_set(Some(found));
-            }
-            Err(failure) => {
-                let _ = problem.try_set(Some(failure.message));
-            }
+    let before = StoredValue::new(Exception::default());
+    Effect::new(move |_| {
+        if let Some(again) = again {
+            again.track();
         }
+        let scope = scope.get_value();
+        spawn_local(async move {
+            match exceptions_of(shell, scope).await {
+                Ok(found) => {
+                    let _ = list.try_set(Some(found));
+                }
+                Err(failure) => {
+                    let _ = problem.try_set(Some(failure.message));
+                }
+            }
+        });
     });
     let name = |target: &Target| match target {
         Target::Member(user) => workspace().name(user),
@@ -403,6 +421,7 @@ pub fn Overrides(scope: Scope) -> impl IntoView {
             Some((own.allow, own.deny))
         });
         let (allowed, denied) = held.unwrap_or_default();
+        before.set_value((allowed, denied));
         allow.set(allowed);
         deny.set(denied);
         editing.set(Some(target));
@@ -411,24 +430,39 @@ pub fn Overrides(scope: Scope) -> impl IntoView {
         let Some(target) = editing.get_untracked() else {
             return;
         };
-        let mut next = list.get_untracked().unwrap_or_default();
-        next.retain(|own| own.target != target);
-        let (allow, deny) = (allow.get_untracked(), deny.get_untracked());
-        // One that says nothing would only be in the way.
-        if !allow.is_empty() || !deny.is_empty() {
-            next.push(Override {
-                target,
-                allow,
-                deny,
-            });
-        }
-        let command = SetOverrides {
-            scope: scope.get_value(),
-            overrides: next.clone(),
-        };
-        run(shell, command, move |()| {
-            list.try_set(Some(next));
-            editing.try_set(None);
+        let ours = (allow.get_untracked(), deny.get_untracked());
+        let (before, scope) = (before.get_value(), scope.get_value());
+        spawn_local(async move {
+            // The server takes the whole list. So it is read again first, or somebody else's
+            // change of the last minutes would be lost.
+            let mut next = match exceptions_of(shell, scope.clone()).await {
+                Ok(next) => next,
+                Err(failure) => {
+                    problem.try_set(Some(failure.message));
+                    return;
+                }
+            };
+            let theirs = next.iter().find(|own| own.target == target);
+            let theirs = theirs.map(|own| (own.allow, own.deny)).unwrap_or_default();
+            let (allow, deny) = merged(theirs, before, ours);
+            next.retain(|own| own.target != target);
+            // One that says nothing would only be in the way.
+            if !allow.is_empty() || !deny.is_empty() {
+                next.push(Override {
+                    target,
+                    allow,
+                    deny,
+                });
+            }
+            let command = SetOverrides {
+                scope,
+                overrides: next.clone(),
+            };
+            if act(shell, &command).await.is_some() {
+                problem.try_set(None);
+                list.try_set(Some(next));
+                editing.try_set(None);
+            }
         });
     };
     let roles = Signal::derive(|| {
@@ -468,17 +502,20 @@ pub fn Overrides(scope: Scope) -> impl IntoView {
             <Show
                 when=move || editing.with(Option::is_some)
                 fallback=move || {
+                    // Without the list nobody knows what the role has already.
                     view! {
-                        <Choice
-                            label="Add an exception for a role"
-                            options=roles
-                            value=Signal::derive(String::new)
-                            on_change=Callback::new(move |role: String| {
-                                if let Some(role) = Id::new(role) {
-                                    edit(Target::Role(role));
-                                }
-                            })
-                        />
+                        <Show when=move || list.with(Option::is_some)>
+                            <Choice
+                                label="Add an exception for a role"
+                                options=roles
+                                value=Signal::derive(String::new)
+                                on_change=Callback::new(move |role: String| {
+                                    if let Some(role) = Id::new(role) {
+                                        edit(Target::Role(role));
+                                    }
+                                })
+                            />
+                        </Show>
                     }
                 }
             >
