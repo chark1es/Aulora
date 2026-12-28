@@ -1,11 +1,11 @@
 # Every setting that a 1.9.1 server reads from its .env, for the test in old_env.rs.
 # One with a reason after it isn't compared with this installation.
-APNS_ENVIRONMENT: of the push relay, which runs elsewhere
-APNS_KEY_ID: gone, and said if it was set
-APNS_KEY_P8: of the push relay, which runs elsewhere
-APNS_KEY_PATH: of the push relay, which runs elsewhere
-APNS_TEAM_ID: of the push relay, which runs elsewhere
-APNS_TOPIC: of the push relay, which runs elsewhere
+APNS_ENVIRONMENT
+APNS_KEY_ID
+APNS_KEY_P8
+APNS_KEY_PATH: a sentence of its own
+APNS_TEAM_ID
+APNS_TOPIC
 APPLE_CLIENT_ID
 APPLE_CLIENT_SECRET
 AUDIT_LOG_RETENTION_DAYS
@@ -72,10 +72,10 @@ DEVICE_RETENTION_DAYS
 DO_NOT_REQUIRE_SSL: this installation has a database of its own
 EKM_PROXY_TOKEN
 EKM_PROXY_URL
-FCM_ACCESS_TOKEN: of the push relay, which runs elsewhere
-FCM_PROJECT_ID: gone, and said if it was set
-FCM_SERVICE_ACCOUNT_JSON: of the push relay, which runs elsewhere
-FCM_SERVICE_ACCOUNT_PATH: of the push relay, which runs elsewhere
+FCM_ACCESS_TOKEN: for tests, and good for an hour
+FCM_PROJECT_ID
+FCM_SERVICE_ACCOUNT_JSON
+FCM_SERVICE_ACCOUNT_PATH: a sentence of its own
 GCP_KMS_KEY_NAME
 GITHUB_CLIENT_ID
 GITHUB_CLIENT_SECRET
@@ -115,7 +115,7 @@ POSTGRES_PASSWORD: this installation has a database of its own
 POSTGRES_PORT: this installation has a database of its own
 POSTGRES_URL: this installation has a database of its own
 POSTGRES_USER: this installation has a database of its own
-PUSH_RELAY_PORT: of the push relay, which runs elsewhere
+PUSH_RELAY_PORT: the relay here has no port outside
 PUSH_RELAY_TOKEN
 PUSH_RELAY_URL
 RESEND_API_KEY
@@ -151,7 +151,7 @@ TURN_TLS_PORT: gone, and said if it was set
 TURN_TTL_SECONDS
 TURN_URLS
 UNIFIEDPUSH_ALLOWED_HOSTS
-UNIFIEDPUSH_ENABLED: of the push relay, which runs elsewhere
+UNIFIEDPUSH_ENABLED: a sentence of its own
 UPLOAD_MAX_BYTES
 UPLOAD_RATE_LIMIT
 UPLOAD_RATE_WINDOW_MS

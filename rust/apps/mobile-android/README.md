@@ -112,8 +112,9 @@ With more than one, every list has a button to switch. That lasts as long as the
 
 **The usual build has no call engine,** so it says that it can't make calls. `build.sh --calls` adds it: LiveKit and
 libwebrtc, whose archive [`webrtc.py`](../../crates/media/webrtc.py) checks. The workflow *Rust Android app with calls*
-builds that for real phones and says how large it is. **No call has gone through it yet,** and `--ship` refuses it until
-there is a libwebrtc without H.264.
+builds that for real phones and says how large it is. It also has an emulator with Android 16 call someone in a browser,
+through the real server and LiveKit ([call.rs](device/checks/call.rs)). **No real phone has made a call with it yet,**
+and `--ship` refuses it until there is a libwebrtc without H.264.
 
 libwebrtc has a Java half and a C++ half, which find each other by name:
 
