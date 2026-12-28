@@ -4,7 +4,7 @@ use crate::{counts::counts, parts, search::Search};
 use aulora_api::{Id, access::ChannelKind};
 use aulora_client_chat::mentions::suggest;
 use aulora_web_shell::{Route, Section, Shell, piece};
-use aulora_web_ui::{Dialog, For, Icon, fresh_id, icon, icons};
+use aulora_web_ui::{Dialog, For, Icon, composes, fresh_id, icon, icons};
 use aulora_web_workspace::{Finder, Standing, talk_to, workspace};
 use leptos::{ev::KeyboardEvent, prelude::*, task::spawn_local};
 use std::{cell::Cell, cmp::Reverse};
@@ -286,7 +286,7 @@ fn Choices(shell: Shell) -> impl IntoView {
     let option = move |at: usize| jump.list.with_value(|list| format!("{list}-{at}"));
     let key = move |event: KeyboardEvent| {
         let count = all.with_untracked(Vec::len);
-        if count == 0 || event.is_composing() {
+        if count == 0 || composes(&event) {
             return false;
         }
         let now = at.get_untracked();

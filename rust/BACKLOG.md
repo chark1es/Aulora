@@ -124,6 +124,23 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - An annotation that was saved can't be removed or changed.
 - Text that only a font program explains reads as unknown.
 
+## Web client: starting without the server
+
+A page that is open goes on without its server. One that starts without it says that it can't reach the server, tries
+again by itself, and shows nothing that is stored. 1.x is the same, so 2.0 doesn't wait for this (28 December 2026).
+The files of the client are there already, from the service worker.
+
+What it would take:
+
+- **Who is signed in.** Only the server says that today. The browser would have to keep it, and it has to go with signing
+  out, also in other tabs, and with another account.
+- **The lease.** The store opens only after the server has let the account in. It would open under the lease that it
+  has, which ends after 14 days, and then hide everything.
+- **A frame without facts.** The rail, the list of channels, rights and names come from streams that aren't stored. They
+  would have to be, and the pages would have to say how old they are.
+- **What can be done meanwhile.** Writing and sending would wait, as they do in an open page. Everything else would have to
+  say why it can't.
+
 ## Files section of the native apps
 
 1.x has neither of these, and the feature audit asks for neither.

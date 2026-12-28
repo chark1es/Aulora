@@ -817,6 +817,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-log"
+version = "0.1.0"
+
+[[package]]
 name = "aulora-client-notes"
 version = "0.1.0"
 dependencies = [
@@ -1662,6 +1666,7 @@ version = "0.1.0"
 dependencies = [
  "aulora-board",
  "aulora-chat",
+ "aulora-client-log",
  "aulora-notes",
  "aulora-schedule",
  "aulora-sync",

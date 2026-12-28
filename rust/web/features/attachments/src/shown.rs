@@ -40,6 +40,16 @@ fn name(file: &Attachment) -> String {
         .unwrap_or_else(|| "A file without a name".into())
 }
 
+/// How wide a picture is drawn, in 24 by 20 rem at most, as the style says. Until it is here
+/// it has no size of its own. Then it would push away what is below it, perhaps from under a
+/// finger that has just touched it.
+fn room((width, height): &(String, String)) -> Option<String> {
+    let (width, height) = (width.parse::<u64>().ok()?, height.parse::<u64>().ok()?);
+    let tall = width.checked_mul(2_000)?.checked_div(height)?;
+    let (whole, rest) = (tall / 100, tall % 100);
+    Some(format!("min({width}px, 24rem, {whole}.{rest:02}rem)"))
+}
+
 /// `1280x720`.
 fn dimensions(file: &Attachment) -> Option<(String, String)> {
     let (width, height) = file.dimensions.as_deref()?.split_once('x')?;
@@ -247,6 +257,8 @@ fn one(
     };
     let nothing = Callback::new(|()| {});
     let picture = move || {
+        let room = sides.with_value(|sides| sides.as_ref().and_then(room));
+        let room = room.unwrap_or_else(|| "auto".into());
         let (width, height) = sides.get_value().unzip();
         view! {
             <button
@@ -261,6 +273,7 @@ fn one(
                     alt=""
                     width=width
                     height=height
+                    style:width=room
                     loading="lazy"
                     on:error=move |_| renew(nothing)
                 />

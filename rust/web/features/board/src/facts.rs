@@ -407,7 +407,7 @@ pub fn Clock(whole: Whole) -> impl IntoView {
     });
     let now = RwSignal::new(shell.live().server_time());
     Effect::new(move |_| {
-        timer.track();
+        timer.with(|_| ());
         now.set(shell.live().server_time());
     });
     let ticking = set_interval_with_handle(

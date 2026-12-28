@@ -1,7 +1,15 @@
-use crate::{Kept, Servers, Shared, View, worker::Worker};
+use crate::{
+    Kept, Servers, Shared, View,
+    rescue::{self, Rescued},
+    worker::Worker,
+};
 use aulora_api::{Config, Id};
-use aulora_storage::{Account, Purged, Store, Window};
-use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
+use aulora_storage::{Account, Store, Window};
+use aulora_web_client::{
+    Gate, Http, Link, Live, News, Owner, Restore, Route, check,
+    log::{self, Level},
+    owner,
+};
 use aulora_web_storage::{Local, Saving};
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
@@ -81,6 +89,13 @@ pub struct Shell {
     announcement: Shared<String>,
     saving: Shared<Saving>,
     told: RwSignal<Option<String>>,
+    /// What this person wrote in places that they can't open any more. It is only here, until
+    /// they have copied what they need.
+    rescued: RwSignal<Vec<Rescued>>,
+    /// The server needs a newer client than this one.
+    pub(crate) outdated: RwSignal<bool>,
+    /// Connected before.
+    met: StoredValue<bool>,
     account: Signal<Option<Id>>,
     start: StoredValue<Option<Route>>,
     worker: Worker,
@@ -121,6 +136,9 @@ impl Shell {
             announcement: Shared::new(String::new()),
             saving: Shared::new(Saving::Saved),
             told: RwSignal::new(None),
+            rescued: RwSignal::new(vec![]),
+            outdated: RwSignal::new(false),
+            met: StoredValue::new(false),
             account,
             start: StoredValue::new(start),
             worker: Worker::new(),
@@ -288,6 +306,10 @@ impl Shell {
         self.told
     }
 
+    pub(crate) fn rescued(&self) -> RwSignal<Vec<Rescued>> {
+        self.rescued
+    }
+
     pub(crate) fn worker(&self) -> Worker {
         self.worker
     }
@@ -312,6 +334,27 @@ impl Shell {
         self.hear_other_tabs();
         self.worker.start(shell);
         self.look();
+    }
+
+    /// The server can be another version since the connection broke. An older client goes on,
+    /// so that nobody loses what they were doing, and says that it is too old.
+    fn look_again(&self) {
+        let shell = *self;
+        spawn_local(async move {
+            match check(&Http::session(), VERSION).await {
+                Gate::Open(config) => {
+                    shell.outdated.set(false);
+                    if shell
+                        .config
+                        .with_untracked(|own| own.as_ref() != Some(&*config))
+                    {
+                        shell.config.set(Some(*config));
+                    }
+                }
+                Gate::OldClient { .. } => shell.outdated.set(true),
+                _ => {}
+            }
+        });
     }
 
     /// Asks which server this is, now.
@@ -347,7 +390,16 @@ impl Shell {
                 self.link.set(*link);
                 match link {
                     _ if self.leaving.get_value() => self.close(),
-                    Link::Online => self.phase.set(Phase::Open),
+                    Link::Online => {
+                        self.phase.set(Phase::Open);
+                        // The first time, it was asked a moment ago.
+                        let again = self
+                            .met
+                            .try_update_value(|met| std::mem::replace(met, true));
+                        if again == Some(true) {
+                            self.look_again();
+                        }
+                    }
                     Link::SignedOut if self.ends_deletion() => {}
                     Link::SignedOut => {
                         // The account's stored data stays. An expired session
@@ -374,28 +426,45 @@ impl Shell {
     }
 
     /// Deletes what was stored for streams that this account may not read any
-    /// more, and says so if something unsent was among it. An unfinished purge
-    /// keeps a stream hidden and runs again later.
+    /// more. Whatever this person wrote there and didn't send is shown to them, so that they can
+    /// copy it. An unfinished purge keeps a stream hidden and runs again later.
     pub fn purge(&self, streams: &[&str]) {
         let Some(local) = self.local() else { return };
-        self.lost(&local.with(|store| store.purge(streams)));
-    }
-
-    /// Deletes every stored stream of this kind, such as `chat:`, that isn't in
-    /// the list of all that this account may read.
-    pub fn retain(&self, kind: &str, streams: &BTreeSet<&str>) {
-        let Some(local) = self.local() else { return };
-        self.lost(&local.with(|store| store.retain(kind, streams)));
-    }
-
-    fn lost(&self, purged: &Purged) {
-        match purged.operations.len() {
+        let ((mut words, messages), purged) =
+            local.with(|store| (rescue::unsent(store, streams), store.purge(streams)));
+        let is_shown = |id: &String| messages.iter().any(|(own, _)| own == id);
+        let others = purged.operations.iter().filter(|id| !is_shown(id)).count();
+        words.extend(messages.into_iter().map(|(_, message)| message));
+        self.show_rescued(words);
+        match others {
             0 => {}
             1 => self.tell("An unsent message was deleted, because you can't open its channel."),
             n => self.tell(format!(
                 "{n} unsent messages were deleted, because you can't open their channels."
             )),
         }
+    }
+
+    /// The same for the drafts in one part of a stream, such as a card of a board: those whose
+    /// slots begin with `prefix`. They need a name: see [`Draft::named`](crate::Draft::named).
+    pub fn hand_back(&self, stream: &str, prefix: &str) {
+        let Some(local) = self.local() else { return };
+        self.show_rescued(local.with(|store| rescue::take(store, stream, prefix)));
+    }
+
+    fn show_rescued(&self, words: Vec<Rescued>) {
+        if !words.is_empty() {
+            self.rescued.update(|all| all.extend(words));
+        }
+    }
+
+    /// Deletes every stored stream of this kind, such as `chat:`, that isn't in
+    /// the list of all that this account may read.
+    pub fn retain(&self, kind: &str, streams: &BTreeSet<&str>) {
+        let Some(local) = self.local() else { return };
+        let gone = local.with(|store| store.unauthorized(kind, streams));
+        let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
+        self.purge(&gone);
     }
 
     pub(crate) fn go_home(&self) {
@@ -415,6 +484,7 @@ impl Shell {
         self.local.set_value(None);
         self.storage.set(Storage::Opening);
         self.saving.set(Saving::Saved);
+        self.rescued.set(vec![]);
     }
 
     fn welcome(&self, user: Id) {
@@ -473,6 +543,7 @@ impl Shell {
                 return;
             }
             let Ok(local) = opened else {
+                log::record(Level::Error, "storage", "what is stored can't be read");
                 shell.storage.set(Storage::Unreadable);
                 return;
             };
@@ -480,6 +551,7 @@ impl Shell {
             let saving = shell.saving;
             local.on_saving(move |now| saving.set(now.clone()));
             let state = if local.memory_only().is_some() {
+                log::record(Level::Warning, "storage", "nothing is kept after a reload");
                 Storage::MemoryOnly
             } else {
                 Storage::Ready

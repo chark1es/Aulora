@@ -9,7 +9,7 @@
 //! | Connections to the database at once | A desktop asks about ten questions when it starts, and each takes some milliseconds | 6 of the 32. The others wait their turn |
 //! | Sockets | One for each device and each tab: ten devices, or a browser with 30 tabs | 64 |
 //! | Subscriptions | A desktop in a large workspace has up to 180 for activity and some dozens for what is open | 5,000, which is 20 such devices. They cost 170 reads a second |
-//! | Changes | Somebody who writes fast makes 1 a second, and sorting a board or marking everything as read some dozens at once | 1,000 at once, and 10 more each second |
+//! | Changes | Somebody who writes fast makes 1 a second, and sorting a board or marking everything as read some dozens at once. A program of theirs can make some thousand cards or notes | 1,000 at once, and 30 more each second. Uploads begin more slowly than that: see `throttle` in `attachments/upload.rs` |
 
 use crate::{Error, Result};
 use aulora_api::Id;
@@ -29,7 +29,7 @@ const AT_ONCE: usize = 6;
 const SOCKETS: usize = 64;
 const SUBSCRIPTIONS: usize = 5_000;
 const BURST: f64 = 1_000.0;
-const PER_SECOND: f64 = 10.0;
+const PER_SECOND: f64 = 30.0;
 /// As long as for a connection from the pool.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -52,7 +52,8 @@ impl Bucket {
     fn take(&mut self, now: Instant) -> Result<()> {
         self.refill(now);
         if self.left < 1.0 {
-            return Err(Error::rate_limited((1000.0 / PER_SECOND) as u64));
+            // Rounded up, or the next one would come a moment too early.
+            return Err(Error::rate_limited((1000.0 / PER_SECOND).ceil() as u64));
         }
         self.left -= 1.0;
         Ok(())
@@ -190,9 +191,16 @@ mod tests {
         }
         let refused = bucket.take(now).unwrap_err();
         assert_eq!(refused.code(), Code::RateLimited);
-        assert_eq!(refused.into_failure().retry_after_ms, Some(100));
-        bucket.take(now + Duration::from_millis(100)).unwrap();
-        assert!(bucket.take(now + Duration::from_millis(100)).is_err());
+        assert_eq!(refused.into_failure().retry_after_ms, Some(34));
+        let later = now + Duration::from_millis(34);
+        bucket.take(later).unwrap();
+        assert!(bucket.take(later).is_err());
+        // A second later there are 30 more, and not one above that.
+        let later = later + Duration::from_secs(1);
+        for _ in 0..30 {
+            bucket.take(later).unwrap();
+        }
+        assert!(bucket.take(later).is_err());
     }
 
     #[tokio::test]

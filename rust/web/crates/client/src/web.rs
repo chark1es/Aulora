@@ -1,5 +1,8 @@
 //! Carries out what [`Connection`] decides, in a page.
-use crate::{Connection, Effect, Fetch, Link, News, Reply, decode};
+use crate::{
+    Connection, Effect, Fetch, Link, News, Reply, decode,
+    log::{self, Level},
+};
 use aulora_api::{Call, Code, Command, Failure, Id, QUERY, Query, SYNC, Server, identity::GetMe};
 use aulora_api_client::{
     Reader,
@@ -65,7 +68,9 @@ impl Http {
             options.set_headers_headers(&headers);
             options.set_body_opt_str(Some(body));
         }
-        Self::fetch(path, &options).await
+        let reply = Self::fetch(path, &options).await;
+        log::answered(path, reply.as_ref().map(|reply| reply.status));
+        reply
     }
 
     fn options(&self, method: &str, limit: u32) -> RequestInit {
@@ -486,7 +491,13 @@ impl Live {
                 c.command(op, name, args, now)
             }
         });
-        answered.await.unwrap_or_else(|_| Err(unreadable()))
+        let answer = answered.await.unwrap_or_else(|_| Err(unreadable()));
+        if let Err(failure) = &answer {
+            // Its message can have words of the workspace in it.
+            let text = format!("command/{name}: {:?}", failure.code);
+            log::record(Level::Warning, "command", &text);
+        }
+        answer
     }
 
     /// Sends a stored operation once and as it is, or asks what became of it.
@@ -630,7 +641,20 @@ impl Live {
             News::Absent { .. } => {}
             News::Delayed { stream, .. } => self.update(stream, &StreamUpdate::Delayed),
             News::Welcome { epoch, .. } => self.0.epoch.set(Some(*epoch)),
-            News::Link(_) | News::OtherAccount { .. } => {}
+            News::Link(link) => {
+                // It tries again and again, which would fill the log.
+                let state = match link {
+                    Link::Offline => "offline",
+                    Link::Online => "online",
+                    Link::SignedOut => "nobody is signed in",
+                    Link::Suspended => "the session belongs to another account",
+                    Link::Connecting => "",
+                };
+                if !state.is_empty() {
+                    log::record(Level::Info, "connection", state);
+                }
+            }
+            News::OtherAccount { .. } => {}
         }
         let watchers = self.0.watchers.borrow().clone();
         for watcher in watchers {
@@ -641,6 +665,9 @@ impl Live {
     fn answer(&self, op: &Id, result: Result<Value, Failure>) {
         if let Some(waiting) = self.waiting(op) {
             let _ = waiting.send(result);
+        } else if let Err(failure) = result {
+            let text = format!("something that waited to be sent: {:?}", failure.code);
+            log::record(Level::Warning, "command", &text);
         }
     }
 

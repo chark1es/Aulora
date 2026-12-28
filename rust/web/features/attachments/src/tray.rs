@@ -114,13 +114,26 @@ pub struct Desk {
     asked: RwSignal<Vec<Asked>>,
     rows: RwSignal<Vec<Row>>,
     jobs: StoredValue<ByRow<Rc<Job>>, LocalStorage>,
+    /// Numbers the rows and what was picked together.
+    last: StoredValue<u32>,
 }
 
-/// Draws the tray that is in the context, and uploads what comes into it.
+/// Draws the tray that is in the context. What comes into it is uploaded from the first
+/// time on, wherever it is drawn after that.
 pub fn draw(shell: Shell) -> AnyView {
     let Some(tray) = use_context::<Tray>() else {
         return ().into_any();
     };
+    let desk = tray.desk.get_value().unwrap_or_else(|| {
+        let desk = tray.within(|| work(shell, tray));
+        tray.desk.set_value(Some(desk));
+        desk
+    });
+    show(desk)
+}
+
+/// Uploads what comes into the tray.
+fn work(shell: Shell, tray: Tray) -> Desk {
     let rows = RwSignal::new(Vec::<Row>::new());
     let desk = Desk {
         shell,
@@ -130,16 +143,16 @@ pub fn draw(shell: Shell) -> AnyView {
         asked: RwSignal::new(vec![]),
         rows,
         jobs: StoredValue::new_local(ByRow::default()),
+        last: StoredValue::new(0),
     };
     let Desk {
         files,
         questions,
         asked,
         jobs,
+        last,
         ..
     } = desk;
-    // Numbers the rows and what was picked together.
-    let last = StoredValue::new(0_u32);
     Effect::new(move |_| {
         tray.news.track();
         let picked = tray.picked.try_update_value(std::mem::take);
@@ -225,6 +238,18 @@ pub fn draw(shell: Shell) -> AnyView {
             }
         }
     });
+    desk
+}
+
+fn show(desk: Desk) -> AnyView {
+    let Desk {
+        tray,
+        asked,
+        rows,
+        jobs,
+        last,
+        ..
+    } = desk;
     let remove = move |number: u32| {
         let job = jobs.try_update_value(|jobs| jobs.take(number));
         if let Some(job) = job.flatten() {
@@ -296,9 +321,9 @@ pub fn draw(shell: Shell) -> AnyView {
                         tabindex="-1"
                         aria-label=question.with_value(|name| format!("Question about {name}"))
                         on:keydown=move |event| {
-                            if event.key() == "Escape" && tray.wish.get_untracked() {
+                            if event.key() == "Escape" && let Some(leave) = tray.leave.get_value() {
                                 event.prevent_default();
-                                tray.take_back();
+                                leave.run(());
                             }
                         }
                     >

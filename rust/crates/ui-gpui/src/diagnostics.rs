@@ -9,9 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod redact;
 mod view;
-pub use redact::redact;
+pub use aulora_client_log::redact;
 pub(super) use view::DiagnosticsFeature;
 
 /// The screen shows them all, so a report has nothing that nobody saw.

@@ -423,7 +423,7 @@ every script. The same goes for one that saves the files of a bot. All others ke
 
 | What | Limit | What happens then |
 | --- | --- | --- |
-| Changes of any kind | 1,000 at once, and 10 more each second | The app waits a moment and tries again by itself |
+| Changes of any kind | 1,000 at once, and 30 more each second | The app waits a moment and tries again by itself |
 | Requests at the database at the same time | 6 | The others wait their turn |
 | Open connections, one for each device and tab | 64 | The next one is refused until another closes |
 | Channels, boards and other things that all its devices follow together | 5,000 | The next one is followed later |

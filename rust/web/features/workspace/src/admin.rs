@@ -19,7 +19,7 @@ use aulora_api::{
 use aulora_client_settings::features::UNCHANGED;
 use aulora_web_identity::{MailPage, SignInPage, run};
 use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
-use aulora_web_ui::{For, Show, TextArea, TextField, Toggle, once_drawn};
+use aulora_web_ui::{For, Show, TextArea, TextField, Toggle, empties, once_drawn};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
@@ -381,9 +381,8 @@ fn ChannelsPage(shell: Shell) -> impl IntoView {
         let command = CreateCategory {
             name: name.get_untracked(),
         };
-        run(shell, command, move |_| {
-            let _ = name.try_set(String::new());
-        });
+        let empty = empties(name);
+        run(shell, command, move |_| empty());
     };
     let editing = RwSignal::new(None::<Id>);
     let (open, deleting) = (RwSignal::new(false), RwSignal::new(false));

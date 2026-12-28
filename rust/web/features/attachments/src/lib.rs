@@ -16,11 +16,15 @@ use aulora_api::{
     attachments::{Attachment, Place},
 };
 use aulora_web_shell::{Part, Shell, piece};
-use aulora_web_ui::{fresh_id, once_drawn};
-use leptos::prelude::*;
+use aulora_web_ui::{follow, fresh_id};
+use leptos::{
+    prelude::*,
+    task::{spawn_local, tick},
+};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicU32, Ordering},
 };
 use wasm_bindgen::JsCast;
 use web_sys::{
@@ -73,12 +77,11 @@ pub fn begin(shell: Shell, parts: Parts) {
     };
     KNOWN.set(Some(known));
     let user = shell.account();
-    let user = Memo::new(move |_| user.get());
-    Effect::new(move |_| {
-        user.track();
+    let forget = move || {
         known.found.set(BTreeMap::new());
         known.wanted.set_value(BTreeSet::new());
-    });
+    };
+    follow(move || user.get(), forget);
     // A file that misses its place would open instead of this page.
     for name in ["dragover", "drop"] {
         let _ = window_event_listener_untyped(name, |event| {
@@ -167,12 +170,16 @@ pub struct Tray {
     /// Those that are in the tray now, and whether they have arrived.
     held: RwSignal<Vec<Held>>,
     problem: RwSignal<Option<String>>,
-    /// Someone has sent the message, and it leaves by itself once every file has
-    /// arrived and every question is answered. Until then it stays where it is
-    /// written. Whoever changes it there has to send it again.
-    pub wish: RwSignal<bool>,
+    /// What Escape does in a question about a file.
+    pub leave: StoredValue<Option<Callback<()>>>,
     /// The ID of its list in the page.
     list: StoredValue<String>,
+    number: u32,
+    /// Everything here belongs to it, so a tray lives until its view or
+    /// [`Tray::end`] ends it.
+    owner: StoredValue<Owner>,
+    /// What uploads, from the first drawing on. The tray can be drawn elsewhere later.
+    desk: StoredValue<Option<tray::Desk>, LocalStorage>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -200,7 +207,17 @@ pub enum Load {
 }
 
 impl Tray {
+    /// It belongs to the view that is being built.
     pub fn new(place: Place, most: usize, each: Option<Callback<Arrived>>) -> Self {
+        let owner = Owner::current()
+            .expect("a view that is being built")
+            .child();
+        let own = owner.clone();
+        owner.with(|| Self::make(own, place, most, each))
+    }
+
+    fn make(owner: Owner, place: Place, most: usize, each: Option<Callback<Arrived>>) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let tray = Self {
             place: StoredValue::new(place),
             most,
@@ -211,20 +228,24 @@ impl Tray {
             news: RwSignal::new(0),
             held: RwSignal::new(vec![]),
             problem: RwSignal::new(None),
-            wish: RwSignal::new(false),
+            leave: StoredValue::new(None),
             list: StoredValue::new(fresh_id("tray")),
+            number: NEXT.fetch_add(1, Ordering::Relaxed),
+            owner: StoredValue::new(owner),
+            desk: StoredValue::new_local(None),
         };
         // A browser keeps no file over a reload, also not one that the part which
         // uploads hasn't taken yet.
-        known().shell.protect(Signal::derive(move || {
-            tray.news.track();
-            !tray.is_empty() || tray.picked.with_value(|picked| !picked.is_empty())
-        }));
+        known()
+            .shell
+            .protect(Signal::derive(move || !tray.is_empty()));
         tray
     }
 
+    /// Also counts what was picked and isn't held yet.
     pub fn is_empty(&self) -> bool {
-        self.held.with(Vec::is_empty)
+        self.news.track();
+        self.held.with(Vec::is_empty) && self.picked.with_value(Vec::is_empty)
     }
 
     pub fn load(&self) -> Load {
@@ -251,13 +272,20 @@ impl Tray {
         self.problem.set(None);
     }
 
-    /// The message isn't to leave by itself any more. On screen, the line that
-    /// says that it waits goes away. A screen reader hears it.
-    pub fn take_back(&self) {
-        if self.wish.get_untracked() {
-            self.wish.set(false);
-            let shell = known().shell;
-            shell.say("The message isn't sent. It is still in the field.");
+    /// No other tray of this page has it.
+    pub fn number(&self) -> u32 {
+        self.number
+    }
+
+    /// Makes something that lives as long as this tray.
+    pub fn within<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.owner.get_value().with(work)
+    }
+
+    /// Gives up what is on its way. Nothing may use the tray after that.
+    pub fn end(&self) {
+        if let Some(owner) = self.owner.try_get_value() {
+            owner.cleanup();
         }
     }
 
@@ -267,13 +295,18 @@ impl Tray {
             .with(|held| held.iter().filter(|one| one.asks).count())
     }
 
-    /// Leads to the first question about a file.
+    /// Leads to the first question about a file. The tray can still be on its way to
+    /// another place in the page.
     pub fn focus_question(&self) {
         let place = self.list.with_value(|list| format!("#{list} .question"));
-        once_drawn(move || {
-            let found = document().query_selector(&place).ok().flatten();
-            if let Some(found) = found.and_then(|one| one.dyn_into::<HtmlElement>().ok()) {
-                let _ = found.focus();
+        spawn_local(async move {
+            for _ in 0..10 {
+                tick().await;
+                let found = document().query_selector(&place).ok().flatten();
+                if let Some(found) = found.and_then(|one| one.dyn_into::<HtmlElement>().ok()) {
+                    let _ = found.focus();
+                    return;
+                }
             }
         });
     }

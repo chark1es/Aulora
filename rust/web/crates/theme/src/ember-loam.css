@@ -22,8 +22,14 @@ h1, h2, h3 { font-family: "Space Grotesk", "DM Sans", sans-serif; font-weight: 6
 ol, ul { list-style: none; }
 button, input, textarea { font: inherit; color: inherit; }
 a { color: var(--accent-text); }
+/* As large as WCAG 2.2 asks for. A link in the middle of a text keeps its line. */
+a, summary { min-width: 1.5rem; min-height: 1.5rem; }
 ::selection { background: var(--field-selection); }
 :focus-visible { outline: 0.125rem solid var(--focus); outline-offset: 0.125rem; }
+/* In WebKit the focus is on the day, the month or the year in it, and not on the field. */
+input[type="date"]:focus, input[type="date"]:focus-within {
+  outline: 0.125rem solid var(--focus); outline-offset: 0.125rem;
+}
 
 .quiet {
   position: absolute; width: 1px; height: 1px; margin: -1px;
@@ -122,6 +128,7 @@ dialog::backdrop { background: var(--scrim); }
 }
 .told[hidden] { display: none; }
 .told .button { flex: none; }
+.told .stack { min-width: 0; max-height: 50vh; overflow: auto; }
 
 .qr { width: 12rem; height: 12rem; background: var(--paper); }
 .qr path { fill: var(--ink); }
@@ -321,6 +328,10 @@ dialog::backdrop { background: var(--scrim); }
   background: var(--surface-2); color: var(--text-muted); cursor: pointer;
 }
 .more:hover { border-color: var(--control); color: var(--text); }
+/* One's own messages on the right, for whoever wants that. */
+[data-own-side="right"] .head.own { justify-content: flex-end; }
+[data-own-side="right"] .message.own { display: grid; justify-items: end; padding-right: 0; padding-left: 2.5rem; }
+[data-own-side="right"] .message.own .more { right: auto; left: 0; }
 .bio { white-space: pre-wrap; }
 .text { display: grid; gap: 0.25rem; }
 .text p { white-space: pre-wrap; }
@@ -356,7 +367,7 @@ dialog::backdrop { background: var(--scrim); }
 .emoji-strip { display: flex; flex-wrap: wrap; gap: 0.125rem; }
 .emoji-strip .icon-button { font-size: 1.125rem; }
 .emoji-grid {
-  position: relative; height: 18.75rem; overflow-y: auto;
+  position: relative; height: 18.75rem; overflow-y: auto; -webkit-user-select: none; user-select: none;
   overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 0.5rem;
 }
 .emoji-grid > div { position: relative; }
@@ -585,10 +596,16 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
   .narrow .directory { max-height: none; padding: 0; border: 0; background: none; }
   .back { display: inline; }
   .room.split { grid-template-columns: minmax(0, 1fr); }
-  .room.split > .conversation:not(.thread) { display: none; }
+  /* The name of the channel is still the heading of the page, for whoever hears it. */
+  .room.split > .conversation:not(.thread), .room.peopled > .conversation {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .room.split > .conversation:not(.thread) > :not(header), .room.peopled > .conversation > :not(header),
+  .room.split > .conversation:not(.thread) > header > :not(h1), .room.peopled > .conversation > header > :not(h1) {
+    display: none;
+  }
   .thread { border-left: 0; }
   .room.peopled { grid-template-columns: minmax(0, 1fr); }
-  .room.peopled > .conversation { display: none; }
   .here { border-left: 0; }
   .columns { grid-auto-columns: calc(100% - 1.5rem); scroll-snap-type: x proximity; }
   .column { scroll-snap-align: center; }

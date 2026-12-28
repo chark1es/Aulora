@@ -1,5 +1,8 @@
 use crate::{
-    Part, Place, Server, Shell, Storage, ThemePicker, View, initials, part::load_all, shell::Phase,
+    Part, Place, Server, Shell, Storage, ThemePicker, View, initials,
+    part::{load_all, piece},
+    rescue::Rescued,
+    shell::Phase,
     tips::tips,
 };
 use aulora_web_client::{Gate, Link, OLD_SERVER, Owner, Route};
@@ -31,6 +34,8 @@ pub struct Options {
     /// What to load in the background once someone is connected, the last one
     /// first.
     pub parts: Vec<Part>,
+    /// Draws what went wrong, for the page of a server that can't be used.
+    pub log: Option<Part>,
 }
 
 impl Options {
@@ -43,6 +48,7 @@ impl Options {
             rail_end: |_| ().into_any(),
             start: None,
             parts: vec![],
+            log: None,
         }
     }
 }
@@ -57,7 +63,13 @@ pub fn run(options: Options) {
         (options.begin)(shell);
         load_all(shell, options.parts);
         shell.begin();
-        frame(shell, options.sign_in, options.above, options.rail_end)
+        frame(
+            shell,
+            options.sign_in,
+            options.above,
+            options.rail_end,
+            options.log,
+        )
     });
 }
 
@@ -66,6 +78,7 @@ fn frame(
     sign_in: fn(Shell) -> AnyView,
     above: fn(Shell) -> AnyView,
     rail_end: fn(Shell) -> AnyView,
+    log: Option<Part>,
 ) -> impl IntoView {
     // A memo, so that a page isn't built again for the same phase.
     let phase = shell.phase();
@@ -77,15 +90,8 @@ fn frame(
     let announcement = shell.announcement();
     view! {
         {move || match phase.get() {
-            Phase::Starting => {
-                view! {
-                    <main class="starting">
-                        <p role="status">"Connecting…"</p>
-                    </main>
-                }
-                    .into_any()
-            }
-            Phase::Blocked(gate) => blocked(shell, &gate),
+            Phase::Starting => starting(shell),
+            Phase::Blocked(gate) => blocked(shell, &gate, log),
             Phase::SignedOut => sign_in(shell),
             Phase::Leaving => leaving(shell),
             Phase::SomeoneElse => someone_else(shell),
@@ -95,6 +101,48 @@ fn frame(
         <p class="quiet" role="status">{move || announcement.get()}</p>
         {tips()}
     }
+}
+
+/// Until the server has said who is here. It can be lost again right after it said which
+/// version it is.
+fn starting(shell: Shell) -> AnyView {
+    let link = shell.link();
+    let lost = RwSignal::new(false);
+    Effect::new(move |before: Option<Link>| {
+        let now = link.get();
+        match (before, now) {
+            // It has tried.
+            (Some(Link::Connecting), Link::Offline) => lost.set(true),
+            (_, Link::Online) => lost.set(false),
+            _ => {}
+        }
+        now
+    });
+    view! {
+        <main class="starting">
+            <p role="status">
+                {move || {
+                    if lost.get() {
+                        "Can't reach the server. Aulora keeps trying."
+                    } else {
+                        "Connecting…"
+                    }
+                }}
+            </p>
+            <Show when=move || lost.get()>
+                <p>
+                    <button
+                        class="button primary"
+                        type="button"
+                        on:click=move |_| shell.live().retry()
+                    >
+                        "Try again"
+                    </button>
+                </p>
+            </Show>
+        </main>
+    }
+    .into_any()
 }
 
 /// Says it before anything of the other account is shown.
@@ -148,20 +196,51 @@ fn leaving(shell: Shell) -> AnyView {
     .into_any()
 }
 
-/// What [`Shell::tell`] said, wherever the reader is.
+/// What [`Shell::tell`] said, and what the reader wrote in a place that they lost, wherever
+/// they are.
 fn told(shell: Shell) -> impl IntoView {
-    let told = shell.told();
+    let (told, rescued) = (shell.told(), shell.rescued());
+    let is_empty = move || told.with(Option::is_none) && rescued.with(Vec::is_empty);
+    // One after the other, so that nobody dismisses their own words with something else.
+    let dismiss = move |_| {
+        if told.with_untracked(Option::is_some) {
+            told.set(None);
+        } else {
+            rescued.set(vec![]);
+        }
+    };
+    let words = move || {
+        let words = rescued.get();
+        (!words.is_empty()).then(|| {
+            let words = words.into_iter().map(|Rescued { place, text }| {
+                view! {
+                    {(!place.is_empty()).then(|| view! { <p class="hint">{place}</p> })}
+                    <pre class="code" tabindex="0" role="group" aria-label="What you wrote">
+                        {text}
+                    </pre>
+                }
+            });
+            view! {
+                <p>
+                    "You can't open the place where you wrote this any more. Copy what you need, because it isn't stored."
+                </p>
+                {words.collect_view()}
+            }
+        })
+    };
     view! {
-        <div class="told" role="status" hidden=move || told.with(Option::is_none)>
-            <p>{move || told.get()}</p>
-            <button class="button" type="button" on:click=move |_| told.set(None)>
+        <div class="told" role="status" hidden=is_empty>
+            <div class="stack">
+                {move || told.get().map(|text| view! { <p>{text}</p> })} {words}
+            </div>
+            <button class="button" type="button" on:click=dismiss>
                 "Dismiss"
             </button>
         </div>
     }
 }
 
-fn blocked(shell: Shell, gate: &Gate) -> AnyView {
+fn blocked(shell: Shell, gate: &Gate, log: Option<Part>) -> AnyView {
     let (title, text) = match gate {
         Gate::OldServer => ("Upgrade needed", OLD_SERVER.to_owned()),
         Gate::OldClient { minimum } => (
@@ -194,6 +273,23 @@ fn blocked(shell: Shell, gate: &Gate) -> AnyView {
                     {if old_client { "Reload" } else { "Try again" }}
                 </button>
             </p>
+            {log
+                .map(|log| {
+                    let shown = RwSignal::new(false);
+                    view! {
+                        <p class="hint">
+                            <button
+                                class="link"
+                                type="button"
+                                aria-expanded=move || shown.get().to_string()
+                                on:click=move |_| shown.update(|shown| *shown = !*shown)
+                            >
+                                "Error log"
+                            </button>
+                        </p>
+                        {move || shown.get().then(|| piece(shell, log, "stack"))}
+                    }
+                })}
         </main>
     }
     .into_any()
@@ -496,7 +592,7 @@ fn notices(shell: Shell) -> impl IntoView {
             );
         }
     });
-    let update = shell.worker().update_ready();
+    let (update, outdated) = (shell.worker().update_ready(), shell.outdated);
     let unshown = shell.worker().unshown();
     let storage = shell.storage();
     let saving = shell.saving();
@@ -540,9 +636,15 @@ fn notices(shell: Shell) -> impl IntoView {
                     </button>
                 </p>
             </Show>
-            <Show when=move || update.get()>
+            <Show when=move || update.get() || outdated.get()>
                 <p class="notice">
-                    "A new version is ready. "
+                    {move || {
+                        if outdated.get() {
+                            "The server needs a newer version of Aulora than this page. "
+                        } else {
+                            "A new version is ready. "
+                        }
+                    }}
                     <button class="button" type="button" on:click=move |_| shell.worker().update()>
                         "Reload"
                     </button>

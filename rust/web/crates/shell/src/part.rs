@@ -3,7 +3,10 @@
 //! opens without a connection.
 use crate::{Badge, Feature, Place, Route, Shell, View, shell::heading_focused};
 use aulora_api::Config;
-use aulora_web_client::Link;
+use aulora_web_client::{
+    Link,
+    log::{self, Level},
+};
 use leptos::{prelude::*, task::spawn_local};
 use std::{pin::Pin, time::Duration};
 
@@ -18,6 +21,18 @@ pub type Draw = fn(Shell, Option<Place>) -> AnyView;
 /// `None` if the part couldn't be loaded. Asking again tries again.
 pub type Loading = Pin<Box<dyn Future<Output = Option<Draw>>>>;
 pub type Part = fn() -> Loading;
+
+async fn get(part: Part) -> Option<Draw> {
+    let found = part().await;
+    if found.is_none() {
+        log::record(
+            Level::Error,
+            "parts",
+            "a part of the client couldn't be loaded",
+        );
+    }
+    found
+}
 
 #[derive(Clone, Copy)]
 enum State {
@@ -94,7 +109,7 @@ pub fn later_in(
     let load = move |again: bool| {
         state.set(State::Loading);
         spawn_local(async move {
-            let found = part().await;
+            let found = get(part).await;
             // The heading or the button goes away, and the focus with it.
             let focused = again || heading_focused();
             // Its view can be gone by now.
@@ -147,7 +162,7 @@ pub fn piece(shell: Shell, part: Part, class: &'static str) -> AnyView {
     let load = move || {
         state.set(State::Loading);
         spawn_local(async move {
-            let found = part().await;
+            let found = get(part).await;
             // Its view can be gone by now.
             state.try_set(found.map_or(State::Failed, State::Here));
         });
@@ -195,7 +210,7 @@ pub fn on_first_use(
         loading.set(true);
         let opens = opens.clone();
         spawn_local(async move {
-            let part = part().await;
+            let part = get(part).await;
             // Its view can be gone by now.
             if loading.try_set(false).is_some() {
                 return;
@@ -238,7 +253,7 @@ pub(crate) fn load_all(shell: Shell, parts: Vec<Part>) {
             move || {
                 spawn_local(async move {
                     while let Some(part) = left.with_value(|left| left.last().copied()) {
-                        if part().await.is_none() {
+                        if get(part).await.is_none() {
                             break;
                         }
                         left.update_value(|left| {

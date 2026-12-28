@@ -1,6 +1,6 @@
 //! What people say about a card, and what happened to it.
 use crate::{
-    card::{COMMENT, Whole, draft_place},
+    card::Whole,
     tools::{Tool, dialog},
 };
 use aulora_api::{
@@ -11,7 +11,7 @@ use aulora_api::{
 use aulora_client_board::Detail;
 use aulora_client_chat::{Names, Token, text::trimmed};
 use aulora_web_identity::{act, moment, run};
-use aulora_web_shell::{Draft, Route};
+use aulora_web_shell::{Rewrite, Route};
 use aulora_web_ui::{Composer, Confirm, Dialog, For, Show, TextArea};
 use aulora_web_workspace::{Naming, Suggestions, named, workspace};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
@@ -143,12 +143,7 @@ fn too_long(text: &str) -> Option<String> {
 #[component]
 fn Write(whole: Whole) -> impl IntoView {
     let shell = whole.open.shell;
-    let place = whole.card.with_untracked(|card| {
-        let card = card.as_ref()?;
-        Some(draft_place(&card.board, &card.summary.id, COMMENT))
-    });
-    let (stream, slot) = place.unwrap_or_default();
-    let draft = Draft::new(shell, stream, slot);
+    let draft = whole.draft("comment", "Comment on", None);
     let problem = RwSignal::new(None::<String>);
     let busy = StoredValue::new(false);
     let node = NodeRef::<Textarea>::new();
@@ -249,48 +244,65 @@ pub fn EditDialog(
     editing: RwSignal<Option<Comment>>,
     open: RwSignal<bool>,
 ) -> impl IntoView {
-    let shell = whole.open.shell;
-    let text = RwSignal::new(String::new());
-    let problem = RwSignal::new(None::<String>);
-    let before = move || editing.with(|own| own.as_ref().and_then(|own| own.body.clone()));
-    // What the text goes over: the comment as someone saw it last.
-    let seen = RwSignal::new(None::<Comment>);
-    let now = move || {
-        let id = editing.with(|own| own.as_ref().map(|own| own.id.clone()))?;
-        let find = |detail: &Detail| detail.comments().iter().find(|own| own.id == id).cloned();
-        whole.read(find).flatten()
-    };
-    // The same person can have changed it on another device, or a manager.
-    let theirs = Memo::new(move |_| {
-        let (now, seen) = (now()?, seen.get()?);
-        let newer = now.revision > seen.revision && now.body != seen.body;
-        let body = now.body.filter(|_| newer)?;
-        text.with(|text| trimmed(text) != body).then_some(body)
-    });
-    Effect::new(move |_| {
-        if editing.with(Option::is_some) {
-            seen.set(editing.get());
-            text.set(before().unwrap_or_default());
-            problem.set(None);
-        }
-    });
     Effect::new(move |_| {
         if !open.get() {
             editing.set(None);
         }
     });
-    shell.protect(Signal::derive(move || {
-        open.get() && text.with(|text| before().as_ref() != Some(text))
-    }));
+    view! {
+        <Dialog open title="Edit the comment">
+            <EditForm whole editing open />
+        </Dialog>
+    }
+}
+
+/// It is kept like a draft until it is saved or discarded.
+#[component]
+fn EditForm(
+    whole: Whole,
+    editing: RwSignal<Option<Comment>>,
+    open: RwSignal<bool>,
+) -> impl IntoView {
+    let shell = whole.open.shell;
+    let Some(own) = editing.get_untracked() else {
+        return ().into_any();
+    };
+    let draft = whole.draft(&format!("edit:{}", own.id), "Change to a comment on", None);
+    let rewrite = Rewrite::new(draft, own.body.clone().unwrap_or_default());
+    // Nobody knows any more what it said when they began, so they see what it says now.
+    let earlier = own.body.clone().filter(|_| rewrite.is_restored);
+    let earlier = earlier.map(|body| {
+        view! {
+            <p class="hint">
+                "You began this change earlier. It isn't saved yet. The comment says now:"
+            </p>
+            <p class="text">{body}</p>
+        }
+    });
+    // What the text goes over: the comment as someone saw it last.
+    let seen = RwSignal::new(own);
+    let now = move || {
+        let id = seen.with(|own| own.id.clone());
+        let find = |detail: &Detail| detail.comments().iter().find(|own| own.id == id).cloned();
+        whole.read(find).flatten()
+    };
+    // The same person can have changed it on another device, or a manager.
+    let theirs = Memo::new(move |_| {
+        let now = now()?;
+        let newer = seen.with(|seen| now.revision > seen.revision && now.body != seen.body);
+        let body = now.body.filter(|_| newer)?;
+        let same = rewrite.text.with(|text| trimmed(text) == body);
+        (!same).then_some(body)
+    });
+    let problem = RwSignal::new(None::<String>);
     let send = move || {
-        let body = text.with_untracked(|text| trimmed(text).to_owned());
+        let body = rewrite.text.with_untracked(|text| trimmed(text).to_owned());
         if let Some(long) = too_long(&body) {
             problem.set(Some(long));
             return;
         }
-        let Some(seen) = seen.get_untracked() else {
-            return;
-        };
+        problem.set(None);
+        let seen = seen.get_untracked();
         // Its text is as they saw it, or else there is a question.
         let now = untrack(now).map_or(0, |now| now.revision);
         let command = EditComment {
@@ -298,7 +310,9 @@ pub fn EditDialog(
             revision: now.max(seen.revision),
             body,
         };
+        let saved = rewrite.when_saved();
         run(shell, command, move |_| {
+            saved();
             open.try_set(false);
         });
     };
@@ -309,42 +323,58 @@ pub fn EditDialog(
         }
     };
     let replace = move |_| {
-        seen.set(untrack(now));
-        send();
+        if let Some(now) = untrack(now) {
+            seen.set(now);
+            send();
+        }
+    };
+    let leave = move |_| {
+        rewrite.forget();
+        open.set(false);
     };
     view! {
-        <Dialog open title="Edit the comment">
-            <form on:submit=save>
-                <TextArea label="Comment" value=text />
-                <p class="problem" role="alert">
-                    {move || problem.get()}
-                </p>
-                <Show
-                    when=move || theirs.with(Option::is_some)
-                    fallback=|| {
-                        view! {
+        <form on:submit=save>
+            {earlier} <TextArea label="Comment" value=rewrite.text />
+            <p class="problem" role="alert">
+                {move || problem.get()}
+            </p>
+            <Show
+                when=move || theirs.with(Option::is_some)
+                fallback=move || {
+                    view! {
+                        <div class="actions">
                             <button class="button primary" type="submit">
                                 "Save"
                             </button>
-                        }
-                    }
-                >
-                    <div class="theirs" role="status">
-                        <p>"This comment was changed somewhere else meanwhile. It says now:"</p>
-                        <p class="text">{move || theirs.get()}</p>
-                        <div class="actions">
-                            <button class="button" type="button" on:click=replace>
-                                "Replace it with mine"
-                            </button>
-                            <button class="button" type="button" on:click=move |_| open.set(false)>
-                                "Leave it"
-                            </button>
+                            <Show when=move || rewrite.is_changed.get()>
+                                <button
+                                    class="button"
+                                    type="button"
+                                    on:click=move |_| rewrite.discard()
+                                >
+                                    "Discard my changes"
+                                </button>
+                            </Show>
                         </div>
+                    }
+                }
+            >
+                <div class="theirs" role="status">
+                    <p>"This comment was changed somewhere else meanwhile. It says now:"</p>
+                    <p class="text">{move || theirs.get()}</p>
+                    <div class="actions">
+                        <button class="button" type="button" on:click=replace>
+                            "Replace it with mine"
+                        </button>
+                        <button class="button" type="button" on:click=leave>
+                            "Leave it"
+                        </button>
                     </div>
-                </Show>
-            </form>
-        </Dialog>
+                </div>
+            </Show>
+        </form>
     }
+    .into_any()
 }
 
 #[component]

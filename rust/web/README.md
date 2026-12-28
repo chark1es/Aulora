@@ -124,8 +124,9 @@ Use these from the features that are there already:
 | [`for_members`](features/workspace/src/lib.rs) | Draws a view for members, and the way in for everyone else |
 
 The server's rights decide what is offered. When it takes a channel away, the open view closes, and its
-messages, search index, drafts and unsent messages leave the store at once. A stream that ends because
-the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
+messages, search index, drafts and unsent messages leave the store at once. The same goes for a board.
+What somebody wrote there and didn't send is [shown to them](crates/shell/src/rescue.rs) once, to copy. A
+stream that ends because the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
 
 ## Other servers
 
@@ -168,12 +169,17 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
   so a channel shows before the server answers. Older pages come from the store first.
 - **Sending.** The [outbox](features/chat/src/outbox.rs) stores a message and clears its draft in one step,
   then sends it under one ID until there is an answer, also after a reload.
+- **One's own messages** stand on the left like all others, or on the right for whoever chooses that in the
+  settings, as in 1.x. The choice stays in this browser, under the key of 1.x.
+- **Files on their way.** A message whose files haven't all arrived [waits](features/chat/src/parcel.rs) above the
+  field with them, and later messages go ahead of it. Closing its thread stops nothing. A reload loses the files,
+  so the browser asks first, and the words come back into the field.
 - **Emojis.** [`aulora-client-emoji`](../crates/client-emoji/README.md) has the list. The
   [picker](features/workspace/src/emoji_picker.rs) and the list are a part that loads when someone opens the
   picker, types a `:code:`, or in the background. What stays in the first screen is
   [`emojis()`](features/workspace/src/emoji.rs): the ones used last, for reactions, and what finds a code in a
-  text. A new use needs only `<EmojiPicker open on_choose />`. Two different skin tones for two people can't be
-  chosen yet.
+  text. A new use needs only `<EmojiPicker open on_choose />`. A right click, Shift+F10 or a finger that rests on
+  an emoji offers its skin tones, and for two people one each.
 - **Search.** The [index](features/chat/src/search.rs) fills in the background, one page every half
   second. Each hit is read from the server before it is shown. What fills it is in a part of its own. A
   search that comes first says that it waits, and goes on without it if it can't be loaded.
@@ -200,7 +206,7 @@ the message that quotes it.
 - **Links.** A link names only a kind and an ID. The card [asks](features/board/src/facts.rs) for the title, and
   whoever may not see the target reads "A note" or "A file".
 - **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
-  changed it, their text stands beside it.
+  changed it, their text stands beside it. A change to a comment or a message is a draft too.
 
 ## Notes
 
@@ -269,7 +275,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 
 | Part | Limit, Brotli |
 | --- | --- |
-| First screen of the signed-in client, Wasm | 550 kB (now 523 kB) |
+| First screen of the signed-in client, Wasm | 550 kB (now 545 kB) |
 | Guest page, Wasm | 60 kB (now 52 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 31 kB (now 30 kB) |
@@ -277,7 +283,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
 | Later: going somewhere by name | 18 kB (now 14 kB) |
 | Later: who is here | 32 kB (now 28 kB) |
-| Later: emojis, of which the list is 31 kB | 66 kB (now 62 kB) |
+| Later: emojis, of which the list is 31 kB | 67.5 kB (now 66 kB) |
 | Later: joining | 12 kB (now 10 kB) |
 | Later: one's threads, and filling the index | 18 kB (now 16 kB) |
 | Later: administration | 47 kB (now 43 kB) |
@@ -318,7 +324,10 @@ first screen doesn't need into a part instead of raising it.
 [`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings,
 administration, and more. `on_first_use` draws a dialog that is in one when somebody
 opens it. If one can type into it at once, as in a search, only what stands below the field comes later: see
-[`dialogs.rs`](features/chat/src/dialogs.rs). `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+[`dialogs.rs`](features/chat/src/dialogs.rs). `wasm-split-cli` cuts the client apart at those functions. What
+several parts share comes in files of its own, and small ones are joined, even with the first screen. `--request-cost`
+in [`build.sh`](build.sh) says how small: a lower number makes more files, and each page loads less that it doesn't
+need. A part is loaded when it is
 opened, or in the background three seconds after someone is connected, so that it also opens without a
 connection. The pages about the server and about bots only come when somebody opens them. If a part can't be
 loaded, its page says so and offers another try.
@@ -373,9 +382,20 @@ page then says that it has stopped, and offers to reload: see [`crash.rs`](crate
 place in the code is in the browser's console. Every browser test fails if this happens, or if an error or a
 promise is left without anyone to catch it.
 
+**The error log** is in the settings and on the page for signing in. [`log`](crates/client/src/log.rs) keeps the last
+200 things that went wrong in memory: requests and commands that failed, the state of the connection, parts that
+couldn't be loaded, and errors that nobody caught. After a crash, the next page knows the place in the code. The page
+takes out addresses, links, IDs and passwords by [the rules of all clients](../crates/client-log/README.md), and shows
+the whole report before anybody copies or saves it. Nothing is sent, and signing out empties it.
+
 The usual cause is a value that is read after its view is gone. After an `await`, use `try_get_untracked` and
 its like, and read what you need before it. State that lives as long as the page is a
 [`Shared`](crates/shell/src/shared.rs), whose signal nobody can lose.
+
+A quieter fault is an effect that never runs again. `memo.track()` only names the memo as a source. If nobody else
+reads it, it is never worked out, so it hears of nothing, and the effect sleeps for good. Use
+[`follow`](crates/ui/src/lib.rs), or read the memo with `memo.with(|_| ())`. A signal can be tracked.
+[`memos.mjs`](tests/memos.mjs) finds this in every check.
 
 ## An account in memory
 

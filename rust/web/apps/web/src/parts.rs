@@ -39,6 +39,9 @@ part!(
     feature!(aulora_web_identity::Recovery)
 );
 part!(settings, draw_preferences, PREFERENCES, feature!(SETTINGS));
+part!(settings, draw_error_log, ERROR_LOG, |shell, _| {
+    aulora_web_identity::error_log(shell)
+});
 part!(settings, end_visit, VISIT, |shell, _| {
     aulora_web_identity::finish_visit(shell);
     ().into_any()

@@ -170,6 +170,38 @@ withNotes("two people write in one note, and nothing is lost", async ({ owner, m
   await expect(words(theirs)).toHaveCount(0);
 });
 
+withNotes("the same note in two tabs of one person loses nothing of either", async ({ owner, write }) => {
+  const { id, title } = await write("Two tabs", "one\ntwo\nthree");
+  const [first, second] = [await owner.open(`/notes/${id}`), await owner.open(`/notes/${id}`)];
+  for (const page of [first, second]) {
+    await expect(heading(page)).toHaveText(title);
+    await press(view(page), "Edit");
+  }
+  // Without waiting for each other. The whole text is one part, so whichever is saved second
+  // is asked, and nothing goes without an answer.
+  const written = new Map([
+    [first, "ONE\ntwo\nthree"],
+    [second, "one\ntwo\nTHREE"],
+  ]);
+  for (const [page, body] of written) await words(page).fill(body);
+  const asks = (page) => view(page).getByText(/^Someone else has changed this meanwhile/);
+  await expect.poll(async () => (await asks(first).count()) + (await asks(second).count())).toBe(1);
+  const asked = (await asks(first).count()) === 1 ? first : second;
+  const other = asked === first ? second : first;
+  await expect(words(asked)).toHaveValue(written.get(asked));
+  expect(await text(owner, id)).toBe(written.get(other));
+  // It shows what the other one wrote, so both can be put together.
+  const theirs = asked === first ? "THREE" : "ONE";
+  await expect(view(asked).getByRole("list", { name: "Changes" })).toContainText(theirs);
+  await words(asked).fill("ONE\ntwo\nTHREE");
+  await press(view(asked), "Keep mine");
+  await expect.poll(() => text(owner, id)).toBe("ONE\ntwo\nTHREE");
+  for (const page of [first, second]) {
+    await expect(words(page)).toHaveValue("ONE\ntwo\nTHREE");
+    await expect(asks(page)).toHaveCount(0);
+  }
+});
+
 withNotes("what is open in the history stays open when something changes", async ({ owner, write }) => {
   const { id, title } = await write("Ledger", "ten\ntwenty");
   await owner.run("notes.update", { note: id, revision: 0, body: "ten\nthirty" });

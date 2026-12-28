@@ -27,7 +27,11 @@ if [[ ${3:-} == parts ]]; then
     --config 'profile.web.strip=false'
   rm -rf target/parts
   mkdir -p target/parts
-  wasm-split-cli --target web --out-name app "target/$target/web/$crate.wasm" target/parts
+  # It puts code that several parts share into files of their own, and joins those where it
+  # expects that to save something, also with the first screen. Its own number for one more
+  # request is 16 kB. Ours all come at once over one connection.
+  wasm-split-cli --target web --out-name app --cost-model binary --request-cost 4096 \
+    "target/$target/web/$crate.wasm" target/parts
   # The parts need the table of functions, which it would leave out.
   bind "$crate" target/parts/app.wasm --keep-lld-exports
   for file in target/parts/*; do
