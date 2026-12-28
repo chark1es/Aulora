@@ -23,7 +23,7 @@ what each command does.
 - Both ways back work: a new 1.x server from the export had the same 85 tables, and the old server went on
   after it had been frozen and replaced.
 
-**What no run has shown** is [at the end](#what-it-doesnt-cover). Before a server that people use moves, go
+**What no run has shown** is [at the end](#what-no-run-has-shown). Before a server that people use moves, go
 through [the first real move](first-move.md).
 
 [first]: https://github.com/chark1es/Aulora/actions/runs/52233304937
@@ -364,7 +364,7 @@ unchanged, and the scheduled call has its job again.
 | Clients are still told to update | The owner saved a minimum version in Instance settings, or `.env` sets one |
 | The scheduled job is gone | A rollback would lose jobs. **This blocks the release** |
 
-## What it doesn't cover
+## What no run has shown
 
 - **Real devices and the 2.0 apps.** Step 12 speaks to the server as they do, but shows no screen. The way
   from a 1.9.2 app to the 2.0 app is only decided there, not taken.
