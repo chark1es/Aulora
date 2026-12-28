@@ -389,13 +389,21 @@ from the fake's true history, which the engine cannot read.
   `REQUIRED`.
 - **Planted bugs** (`planted` feature, test builds only): the simulation fails
   for each of accepting U by content, resending after a lost reply, saving the
-  cursor before its jobs, and trusting a pull's first head read. Both fail for
-  R12's first rule, which took whatever was recorded before the send for older:
+  cursor before its jobs, trusting a pull's first head read, committing a capture
+  nobody verified, ordering captures by their times, pinning the head, asking for a
+  pin again unread, and taking a gap for the end of the doubt. Both fail for R12's
+  first rule, which took whatever was recorded before the send for older:
   once with an edit seen before the send, once with one first seen after the
   watch. The interleaved one also finds the edit lost without (a) and (b).
 - **Everyday use** ([`tests/ordinary.rs`](tests/ordinary.rs)): a day of saves on
   both sides, then the end of the watches. It counts how often links end blocked
-  or stopped, and fails if more than one in twenty do with no race.
+  or stopped, and fails if more than one in twenty do with no race. Of 600
+  histories, 532 had no race and all ended active. Of the 68 with a race 66 did, and
+  2 stopped as diverged. Before step 4 existed none of those 68 stayed active. It
+  also counts [the pins](#what-a-busy-file-costs-in-pins).
+- **Long runs.** The workflow's `histories` job, started by hand, runs 5,000
+  sequential and 2,000 interleaved histories. Its `replay` job runs one seed and
+  prints the evidence.
 
 Run them with the [log's services](../README.md#run):
 `cargo test --locked -p aulora-sync`.
