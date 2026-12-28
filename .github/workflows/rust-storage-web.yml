@@ -1,23 +1,12 @@
 name: Rust client storage for the web
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "rust/crates/storage/**"
-      - "rust/Cargo.lock"
-      - "rust/rust-toolchain.toml"
-      - ".github/workflows/rust-storage-web.yml"
-  pull_request:
-    paths:
-      - "rust/crates/storage/**"
-      - "rust/Cargo.lock"
-      - "rust/rust-toolchain.toml"
-      - ".github/workflows/rust-storage-web.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
-  group: rust-storage-web-${{ github.ref }}
+  group: rust-storage-web-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

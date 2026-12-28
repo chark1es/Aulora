@@ -1,27 +1,8 @@
 name: Rust encryption
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "rust/crates/crypto/**"
-      - "rust/Cargo.lock"
-      - "rust/Cargo.toml"
-      - "rust/rust-toolchain.toml"
-      - "packages/convex/convex/lib/ekm.ts"
-      - "packages/convex/convex/lib/sse.ts"
-      - "packages/convex/package.json"
-      - ".github/workflows/rust-crypto.yml"
-  pull_request:
-    paths:
-      - "rust/crates/crypto/**"
-      - "rust/Cargo.lock"
-      - "rust/Cargo.toml"
-      - "rust/rust-toolchain.toml"
-      - "packages/convex/convex/lib/ekm.ts"
-      - "packages/convex/convex/lib/sse.ts"
-      - "packages/convex/package.json"
-      - ".github/workflows/rust-crypto.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:

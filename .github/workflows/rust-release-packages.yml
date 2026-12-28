@@ -3,8 +3,8 @@ name: Rust release packages
 # Whether an installed 1.x app can replace itself with the desktop packages of a
 # release. docs/rust-redesign/desktop-packages.md explains it.
 #
-# The release workflow calls it with its own files. After a change of the checks it
-# goes from one published 1.x release to the next, which has to work.
+# The release workflow calls it with its own files. rust-tests.yml calls it without any, and
+# then it goes from one published 1.x release to the next, which has to work.
 on:
   workflow_call:
     inputs:
@@ -20,14 +20,6 @@ on:
         description: They have the key of a test, in the artifact desktop-test-key, and no Apple identity
         type: boolean
         default: false
-  push:
-    paths:
-      - "rust/deploy/release/check-packages.*"
-      - ".github/workflows/rust-release-packages.yml"
-  pull_request:
-    paths:
-      - "rust/deploy/release/check-packages.*"
-      - ".github/workflows/rust-release-packages.yml"
   workflow_dispatch:
 
 permissions:
