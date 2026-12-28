@@ -1025,7 +1025,10 @@ test("devices are chosen in the middle of a call, hold at once, and stay chosen"
   });
   // Whoever says no to the browser is told, and the test is over.
   await button(dialog, "Test the microphone").click();
-  await expect(dialog.getByRole("alert")).toContainText("doesn't let Aulora use the microphone");
+  // The other place for alerts belongs to one's own picture, and is empty.
+  await expect(dialog.getByRole("alert").filter({ hasText: /\S/ })).toHaveText(
+    /doesn't let Aulora use the microphone/,
+  );
   await expect(button(dialog, "Test the microphone")).toBeVisible();
   await page.keyboard.press("Escape");
   await button(page, "Camera").click();
