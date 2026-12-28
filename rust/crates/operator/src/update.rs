@@ -11,7 +11,7 @@
 use crate::{
     env_file::{EnvFile, write_private},
     files::{self, Files},
-    host::{Folder, Machine, download},
+    host::{Folder, Machine, download, have},
     import,
     release::{self, MANIFEST_URL, Release},
     vault,
@@ -350,13 +350,7 @@ impl Updater<'_> {
         for image in release.images.values() {
             download(self.machine, &["pull", "--quiet", image])?;
         }
-        let tools = &release.images["tools"];
-        // Nothing of ours reaches this container, and it reaches nothing.
-        let run = ["run", "--rm", "--network", "none", "--read-only"];
-        let files = self
-            .machine
-            .docker(&[&run[..], &[tools.as_str(), "files"]].concat(), None)?;
-        let files = files::parse(&files)?;
+        let files = files::of_image(self.machine, &release.images["tools"])?;
         let waiting = Waiting {
             release,
             files,
@@ -697,9 +691,8 @@ impl Updater<'_> {
             "AULORA_TOOLS_IMAGE",
         ] {
             let image = old.settings.get(name).map_or("", String::as_str);
-            let here = ["image", "inspect", "--format", "{{.Id}}", image];
-            if !image.is_empty() && self.machine.docker(&here, None).is_err() {
-                download(self.machine, &["pull", "--quiet", image])?;
+            if !image.is_empty() {
+                have(self.machine, image)?;
             }
         }
         let mut schema = None;

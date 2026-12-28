@@ -4,7 +4,7 @@ use crate::{
     check,
     env_file::EnvFile,
     files,
-    host::{Folder, Machine, ask, ask_secret, download},
+    host::{Folder, Machine, ask, ask_secret, download, have},
     import, push,
     release::{self, Release},
     settings, transcriber,
@@ -508,7 +508,7 @@ impl Installer<'_> {
             }
             env = header;
         }
-        files::write(&files::bundled(), self.folder.path())?;
+        files::write(&self.files(&env)?, self.folder.path())?;
         env.save(&self.folder.env())?;
         machine.say(&format!("Wrote {}", self.folder.env().display()));
         if options.no_start {
@@ -610,6 +610,16 @@ impl Installer<'_> {
             env.set(&name, &value);
         }
         Ok(())
+    }
+
+    /// They have to fit the images, and this program can be older or newer than those.
+    fn files(&self, env: &EnvFile) -> anyhow::Result<files::Files> {
+        let tools = env.get("AULORA_TOOLS_IMAGE");
+        let (None, Some(tools)) = (&self.options.local_images, tools) else {
+            return Ok(files::bundled());
+        };
+        have(self.machine, tools)?;
+        files::of_image(self.machine, tools)
     }
 
     fn release(&self, env: &EnvFile) -> anyhow::Result<Release> {
@@ -982,6 +992,43 @@ mod tests {
         let mut options = answers(&[("COMPOSE_PROJECT_NAME", "aulora")]);
         options.no_start = true;
         run(&fake, &place.0, &options).unwrap();
+    }
+
+    #[test]
+    fn a_repair_writes_the_files_of_the_version_that_runs() {
+        let place = Temporary::create();
+        let mut options = answers(&[]);
+        options.no_start = true;
+        run(&docker(Rc::new(Cell::new(true))), &place.0, &options).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(place.0.compose()).unwrap(),
+            files::bundled()["compose.yaml"]
+        );
+        // Since then another version came, as after an update from the app.
+        let mut env = place.0.load().unwrap();
+        env.set(
+            "AULORA_TOOLS_IMAGE",
+            "registry.example/tools@sha256:synthetic",
+        );
+        env.save(&place.0.env()).unwrap();
+        options.local_images = None;
+        for (has, pulls) in [(true, 0), (false, 1)] {
+            let fake = Fake::new(move |call| {
+                ensure!(has || !call.contains("image inspect"), "no such image");
+                Ok(if call.starts_with("compose version") {
+                    "2.30.1"
+                } else if call.ends_with("registry.example/tools@sha256:synthetic files") {
+                    r#"{"compose.yaml":"of that version"}"#
+                } else {
+                    ""
+                }
+                .into())
+            });
+            run(&fake, &place.0, &options).unwrap();
+            let written = std::fs::read_to_string(place.0.compose()).unwrap();
+            assert_eq!(written, "of that version");
+            assert_eq!(fake.count("pull --quiet"), pulls);
+        }
     }
 
     #[test]
