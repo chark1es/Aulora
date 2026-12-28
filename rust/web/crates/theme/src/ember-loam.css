@@ -258,7 +258,7 @@ dialog::backdrop { background: var(--scrim); }
 .group.drop-end { box-shadow: 0 0.125rem 0 var(--focus); }
 .directory .dragged { opacity: 0.5; }
 /* A mouse drags them, which would select their names. */
-.directory li, .fold { -webkit-user-select: none; user-select: none; }
+[data-channel], .fold { -webkit-user-select: none; user-select: none; }
 
 /* The menu of a right click */
 .menu {
