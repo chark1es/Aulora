@@ -248,8 +248,8 @@ impl Notices {
             }
             Alert::Keep(text) => shared::write(&shared::kept(&self.files.0), &text),
             Alert::Ledger { owner, text } => shared::write(&self.files.of_app(&owner), &text),
-            // Only the other process gets pushes.
-            Alert::Done(..) => {}
+            // Only the other process gets pushes, and only Apple wakes an iPhone.
+            Alert::Done(..) | Alert::Register(_) | Alert::Unregister(_) => {}
         }
     }
 }

@@ -42,7 +42,11 @@ pub fn start(origin: &str, state: &mut State, asked: &Asked, file: Option<&str>)
                     .violations
                     .push("a copy that a whole domain may see".into());
             }
-            let id = body["id"].as_str().unwrap().to_owned();
+            // Google gives one to a file that comes without.
+            let id = match body["id"].as_str() {
+                Some(id) => id.to_owned(),
+                None => state.id("made-"),
+            };
             if state.files.contains_key(&id) {
                 return Err(refuse(409, "fileIdInUse"));
             }
@@ -135,7 +139,7 @@ pub fn put(state: &mut State, asked: &Asked, take: Option<usize>) -> Answer {
             id: session.file.clone(),
             name: body["name"].as_str().unwrap().into(),
             mime: "application/pdf".into(),
-            drive: None,
+            drive: body["parents"][0].as_str().map(str::to_owned),
             trashed: false,
             revisions: Vec::new(),
             version: 1,

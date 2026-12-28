@@ -210,6 +210,15 @@ and with at most writing ([`rules::sharing`](src/rules/sharing.rs)).
 - If the original's permissions cannot be read, or it is gone or in the trash, every
   permission Aulora made on the copy ends.
 
+**A copy goes no further than its original may.** Whether the audience in Aulora is still
+the approved one is asked under the link's lock before the copy goes on record, before each
+chunk and once more before it becomes a link. If it isn't, the original stops for its
+audience and there is no link of the copy. It goes on after an approval, with the same
+file. The copy's link takes over the audience that was approved for the original, and never
+the one of that moment, so a file that comes into a channel meanwhile needs the yes of
+somebody who manages the workspace. What Drive has of the copy by then stays its holder's
+alone. Aulora deletes no file in Drive, so it tells them that it can be there.
+
 Drive does not end access to two files at once. Somebody who loses the original goes
 on seeing the copy until Aulora has learned of it and acted, and the bound is **90
 minutes**:
@@ -283,7 +292,8 @@ by then, nothing happens and they look again.
 - Drive is asked nothing more for the link, as after a disconnect. A push whose last
   bytes may have arrived ends in G8, and its editor is told to look in Drive.
 - The conflicted copy's link ends with it. The copy stays in Drive, and so does who can
-  see it. A copy that was just being made stays its holder's alone.
+  see it. A copy that was just being made stays its holder's alone, and they are told that
+  it can be there.
 - Every version stays in Aulora, and a conflict can still be decided there. Its reminders
   end.
 - Nothing brings the link back: no `retry`, `resume` or `repick`, and the database refuses

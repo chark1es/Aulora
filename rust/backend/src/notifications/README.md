@@ -64,9 +64,15 @@ narrower circle must name only the people in it.
 5. A reply in a thread that names nobody is only for those who follow it: they wrote in it, began it, were
    named in it or chose to. And for those who set this channel to `all`, which isn't the same as `all` for
    the workspace. Someone who unfollowed it hears only of replies that name them, directly or
-   through a role. Being named makes them follow it again, which chat decides.
+   through a role. Being named makes them follow it again, which chat decides. Following is enough: nobody has to
+   join a channel for one of its threads.
 6. Someone who switched off reviews or lost connections hears nothing of those.
 7. Whoever may see it at that moment.
+
+**Everything of a channel is only for those who have joined it.** So whoever sets a channel to `all` joins it in the
+same transaction, and somebody in a timeout, who can't join, can't choose that either. Whoever makes a channel is in it
+from the start. When somebody leaves, or is removed, [`left`](preferences.rs) lets the channel follow the workspace
+again. The levels `mentions` and `nothing` stay, or leaving would make a quiet channel louder.
 
 ## For you
 
@@ -141,13 +147,28 @@ gets its usual fields, with a random ID for this wake as `messageId` and `-` as 
 
 Push addresses come from people. They must be public https addresses, and a name that leads into the
 server's network is never connected. They are sealed. Only for UnifiedPush can an operator list hosts that
-may use HTTP and a private address. The relay makes that request, looks the name up, and has the same list.
+may use HTTP and a private address.
+
+**UnifiedPush has no relay.** A relay holds the keys of an app at Apple and Google, and here there are none: the push
+server takes a wake from everybody who knows the address. So the server sends it like one for a browser, with the same
+checks and limits: the name is looked up once and only that address is connected, no redirect is followed, one person
+has at most 8 under way, and an address that is slow or silent is left alone. The phone gets JSON with `serverId`,
+`messageId` (the wake), `kind` (`message`, `call`, `seen` or `ended`) and `channelId`, which is `-`.
+
+- **With `keys` in the registration** it is sealed for that phone, as RFC 8291 has it for browsers, by
+  [`aulora-web-push`](../../../crates/web-push/README.md). With VAPID keys the server also signs it. Some push servers
+  take nothing else. They see who sends it and when, and always the same size. A browser gets an empty push, so there
+  is nothing to seal, and its keys aren't kept.
+- **Without keys** it is plain, and so it is for a phone that can't keep them.
+- The keys are stored behind the address, in one sealed value. An address that comes again with other keys is the same
+  phone.
 
 | Variable | For |
 | --- | --- |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers, as in 1.x. The subject is the server's own address by default |
-| `UNIFIEDPUSH_ALLOWED_HOSTS` | `host` or `host:port`, separated by commas. The same value as for the relay. Without a port, only 80 and 443 |
-| `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Phones, as in 1.x. The relay may be inside of the network |
+| `UNIFIEDPUSH_ENABLED` | On unless it says something else than `1` or `true` |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` | `host` or `host:port`, separated by commas. Without a port, only 80 and 443 |
+| `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Phones of Apple and Google, as in 1.x. The relay may be inside of the network |
 
 An owner can change the relay and `AULORA_SERVER_ID` in the app, and turn the relay off there. Every batch of
 wakes reads [`administration::environment`](../administration/README.md) again, so a change counts for the

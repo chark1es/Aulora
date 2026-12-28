@@ -141,10 +141,35 @@ fn changed(ctx: &mut Ctx, user: &Id, channel: Option<&Id>) {
     );
 }
 
+/// These people have left this channel, or all of them without one. Whoever chose to hear
+/// everything of it follows the workspace again. Quieter choices stay, so that nobody hears more
+/// for having left. It takes back nothing from whoever is still in it.
+pub(crate) async fn left(ctx: &mut Ctx, users: &[String], channel: Option<&Id>) -> Result<()> {
+    let gone: Vec<(String, String)> = sqlx::query_as(
+        "UPDATE notification_preferences p SET level = NULL
+         WHERE p.user_id = ANY($1) AND p.level = 'all' AND p.channel_id IS NOT NULL
+         AND ($2::text IS NULL OR p.channel_id = $2)
+         AND NOT EXISTS (SELECT 1 FROM channel_members m
+            WHERE m.channel_id = p.channel_id AND m.user_id = p.user_id)
+         RETURNING p.user_id, p.channel_id",
+    )
+    .bind(users)
+    .bind(channel.map(Id::as_str))
+    .fetch_all(ctx.db())
+    .await?;
+    for (user, channel) in gone {
+        changed(ctx, &stored_id(user)?, Some(&stored_id(channel)?));
+    }
+    Ok(())
+}
+
 impl Handle for SetLevel {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let channel = self.channel.as_ref();
         let user = open(ctx, channel).await?;
+        if let Some(channel) = channel.filter(|_| self.level == Some(Level::All)) {
+            access::join_to_hear(ctx, &user, channel).await?;
+        }
         let id = ctx.new_id();
         sqlx::query(
             "INSERT INTO notification_preferences (id, user_id, channel_id, level)

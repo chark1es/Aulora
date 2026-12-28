@@ -25,7 +25,7 @@ use serde_json::Value;
 
 pub use self::{
     book::{Apart, Back, Job},
-    choices::{Choices, Chosen, Edit, Same, Scope},
+    choices::{Choices, Chosen, Edit, Joins, Same, Scope},
     host::{Host, Known, Roster},
     list::{Entry, Inbox},
     notices::{Badge, Notices},

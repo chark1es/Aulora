@@ -50,7 +50,19 @@ bind! { NotificationChannel => "android.app.NotificationChannel",
 }
 
 // What gets an intent without a window.
-bind! { BroadcastReceiver => "android.content.BroadcastReceiver", }
+bind! { BroadcastReceiver => "android.content.BroadcastReceiver",
+    methods { fn go_async() -> PendingResult },
+}
+bind! { PendingResult => "android.content.BroadcastReceiver$PendingResult",
+    methods { fn finish() },
+}
+bind! { #[jni(requires = since(34))] BroadcastOptions => "android.app.BroadcastOptions",
+    methods {
+        static fn make_basic() -> BroadcastOptions,
+        fn set_share_identity_enabled(shares: jboolean) -> BroadcastOptions,
+        fn to_bundle() -> Bundle,
+    },
+}
 
 bind! { NotificationStyle => "android.app.Notification$Style", }
 
@@ -97,6 +109,7 @@ bind! { AlarmManager => "android.app.AlarmManager",
 }
 
 bind! { PendingIntent => "android.app.PendingIntent",
+    is_instance_of = { Parcelable },
     methods {
         static fn get_activity(context: Context, code: jint, intent: Intent, flags: jint) -> PendingIntent,
         static fn get_broadcast(context: Context, code: jint, intent: Intent, flags: jint) -> PendingIntent,

@@ -12,13 +12,13 @@ use aulora_api::{
     access::{
         AddChannelMember, ArchiveChannel, Category, Channel, ChannelKind, ChannelMembers,
         CreateCategory, CreateChannel, DeleteCategory, MoveChannel, Permission,
-        RemoveChannelMember, SetPrivate, channel_link,
+        RemoveChannelMember, SetPrivate, Staying, channel_link,
     },
     notifications::Mute,
 };
 use aulora_client_notices::{Chosen, Edit, Same, Scope};
 use aulora_people::{Of, Offer, blocked, offers};
-use aulora_settings::{Field, Page, Settings, Why};
+use aulora_settings::{Field, Page, Settings, Why, words};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::colors::backgrounds;
@@ -505,21 +505,34 @@ fn edit(account: &Account, numbers: &mut Numbers, settings: &Settings, id: &Id, 
     let number = account.number;
     let title = account.lists.title(channel);
     let mut list = List::new(account, numbers, format!("edit {id}"));
+    let staying = settings.answer(&Staying {
+        channel: id.clone(),
+    });
     let (text, word) = if channel.private {
-        (
-            "Everybody whose roles allow it can see this channel then, with everything that was \
-             ever written in it.",
-            "Make public",
-        )
+        (Some(words::OPENED.to_owned()), "Make public")
     } else {
+        let people = staying.value;
         (
-            "Only you can see this channel then, and the people whom you let in.",
+            people.map(|all| words::staying(all, account)),
             "Make private",
         )
     };
-    let then = Act::Private(id.clone(), !channel.private);
-    let asks = ask(number, format!("{word}: {title}?"), text, word, false, then);
-    let row = list.tap("private", "Private channel", "", asks, word);
+    let row = if let Some(text) = text {
+        let then = Act::Private(id.clone(), !channel.private);
+        let asks = ask(
+            number,
+            format!("{word}: {title}?"),
+            &text,
+            word,
+            false,
+            then,
+        );
+        list.tap("private", "Private channel", "", asks, word)
+    } else {
+        // Nobody closes a channel without having read who stays in it.
+        let why = staying.problem.unwrap_or("Looking who would stay in it…");
+        list.row("private", "Private channel", why)
+    };
     row.check = Some(channel.private);
     row.sign = Sign::Switch;
     if channel.private {

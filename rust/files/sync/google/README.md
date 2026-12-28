@@ -63,6 +63,41 @@ Google belong to the connection service.
 - A permission without an address stays in the list as somebody unknown, so a copy is
   withheld rather than shared with too few or too many.
 
+## With real accounts
+
+[`live.sh`](live.sh) runs what checkpoint C asks for: ten races on each kind of drive, the
+eight failures, how long uploads of four sizes stay open, and 1,000 linked files with 20
+refusals over the limit. Without anything after it, it says what it needs. **One person can
+run it alone**, with Docker and Rust 1.100 on the computer. [The program](examples/live.rs) is
+the real engine and this adapter on a database of its own.
+
+- **Tokens come from the environment only.** No line that has one in it is printed, and
+  none is written to disk. Don't put them into a command: a shell keeps those.
+- **It touches no file but its own.** There is no way to name one. It makes each file, and
+  refuses every request about another before it leaves. At the end its files are in the trash.
+- **The second account saves in the real race**, after Aulora's last check and before the
+  last part of the upload. Aulora isn't told of it. Afterwards the program looks whether
+  Google has that version too, and says that apart.
+- **All failures but F5 are made by the program,** which changes what Google has answered.
+  The report says so.
+
+| Setting | What it is |
+| --- | --- |
+| `AULORA_LIVE_CLIENT_ID`, `AULORA_LIVE_CLIENT_SECRET` | A client of the test project, of the kind "Web application". For the playground below it needs `https://developers.google.com/oauthplayground` as a redirect address |
+| `AULORA_LIVE_REFRESH_A` | A refresh token of account A with the scope `drive.file` alone, as Aulora has it |
+| `AULORA_LIVE_REFRESH_B` | One of account B with the scope `drive`, since B saves into files that A has made. Use an account without private files |
+| `AULORA_LIVE_SHARED_DRIVE` | The ID of a shared drive where both may write |
+
+[Google's playground](https://developers.google.com/oauthplayground) gives a refresh token:
+under the gear choose "Use your own OAuth credentials", then the scope, then sign in with the
+account. **Take both away again afterwards** in each account under "Third-party access".
+
+Whether `drive.file` allows a new file at the top of a shared drive isn't documented. If the
+program stops there with 404, that is a finding too.
+
+[The same run against the stand-in](tests/live_run.rs) is a test, so that the program itself
+is known to work, and to fail when Aulora loses a version.
+
 ## Owed live
 
 For the owner's two test accounts, on My Drive and on a shared drive. Each measurement

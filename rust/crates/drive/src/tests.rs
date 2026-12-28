@@ -942,12 +942,12 @@ fn a_folder_is_one_batch_with_names_of_their_own() {
     let going = app.drive.uploads();
     let names: Vec<&str> = going.iter().map(|it| it.name.as_str()).collect();
     assert_eq!(names, ["Plan.txt", "Plan (Summer).txt", "film.mp4"]);
-    // The server takes no films, and says nothing about the others.
+    // None is turned away for its kind.
     let all = app.drive.batches().remove(0);
-    assert_eq!((all.number, all.files, all.failed), (batch, 3, 1));
+    assert_eq!((all.number, all.files, all.failed), (batch, 3, 0));
     app.call(|drive, now| drive.pause(batch, true, now));
     let paused = |it: &&Going| it.stage == Stage::Paused;
-    assert_eq!(app.drive.uploads().iter().filter(paused).count(), 2);
+    assert_eq!(app.drive.uploads().iter().filter(paused).count(), 3);
     app.call(|drive, now| drive.cancel(batch, now));
     assert!(app.drive.uploads().is_empty());
 }
@@ -1017,6 +1017,38 @@ fn a_download_goes_on_where_it_was() {
     assert_eq!(fetch(&mut app), PART..PART + 5);
     assert!(write(&mut app).is_last);
     assert!(app.drive.loads()[0].done);
+}
+
+#[test]
+fn an_older_version_is_loaded_with_its_own_size() {
+    let version = |size: i64, kept: bool| {
+        json!([{"revision": 1, "parents": [], "author": "mira", "at": 1, "size": size,
+            "kept": kept, "lost": false},
+            {"revision": 2, "parents": [1], "author": "mira", "at": 2, "size": 5,
+            "kept": true, "lost": false}])
+    };
+    let mut app = App::online();
+    app.open("a", 2, "tiles");
+    let load = |app: &mut App, view| {
+        let to = To::View(view);
+        app.with(|drive, now| drive.load(&[id("a")], Some(1), &to, now))
+            .unwrap();
+        // The current one is another version, so its size says nothing.
+        assert_eq!(app.has("Content"), 0);
+    };
+    load(&mut app, 7);
+    app.answer("History", Ok(version(9, true)));
+    app.answer("Content", Ok(json!("/v2/files/content/t")));
+    assert_eq!(fetch(&mut app), 0..9);
+    let part = write(&mut app);
+    assert_eq!((part.to, part.is_last), (To::View(7), true));
+
+    // Retention has taken it away.
+    load(&mut app, 8);
+    app.answer("History", Ok(version(9, false)));
+    assert_eq!(app.has("Content"), 0);
+    let failed = app.drive.loads().into_iter().find_map(|it| it.failed);
+    assert_eq!(failed.as_deref(), Some("This version is no longer kept."));
 }
 
 #[test]
@@ -1264,6 +1296,30 @@ fn nobody_gets_to_read_a_picture_before_it_was_looked_at() {
 }
 
 #[test]
+fn a_film_and_whatever_nothing_shows_are_looked_at_too() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    let files = [("lake", "film"), ("shore", "other")].map(|(name, format)| {
+        let mut file = file(name, 1);
+        file["format"] = json!(format);
+        file
+    });
+    app.snapshot("files:user:mira", json!({"files": files, "next": null}));
+    for (name, beginning) in [
+        ("lake", "This film says where it was taken."),
+        ("shore", "This picture says where it was taken."),
+    ] {
+        let act = app.change(name, open_channel());
+        assert_eq!((app.has("GetTells"), app.has("Move")), (1, 0));
+        app.answer("GetTells", Ok(told(1, "place", "")));
+        let ask = app.drive.asks(act).unwrap();
+        assert!(ask.text.starts_with(beginning), "{ask:?}");
+        app.decide(act, Take::Leave);
+        assert_eq!(app.has("Move"), 0);
+    }
+}
+
+#[test]
 fn what_says_nothing_or_goes_to_nobody_new_is_not_asked_about() {
     let mut app = App::with_photo();
     app.change("words", open_channel());
@@ -1329,7 +1385,7 @@ fn a_picture_that_nobody_could_look_at_stays_where_it_is() {
     let mut app = App::with_photo();
     let act = app.change("boat", open_channel());
     app.answer("GetTells", no(Code::RateLimited));
-    let why = "Nothing was shared, because nobody could look at this picture. No.";
+    let why = "Nothing was shared, because nobody could look at this file. No.";
     let result = Err(why.to_owned());
     assert!(app.says.contains(&Say::Acted { act, result }));
     assert_eq!(app.has("Move"), 0);
@@ -1685,6 +1741,71 @@ fn an_edit_goes_into_the_tab_that_somebody_had_on_screen() {
 }
 
 #[test]
+fn what_was_typed_stands_beside_how_the_document_reads_since_then() {
+    let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+    let other = json!({"id": "t2", "title": "Tab 2", "level": 0});
+    let read = |revision: &str, text: &str| Ok(read_google(revision, &tab, &page(text)));
+    let mut app = App::online();
+    app.open_doc("tiles");
+    app.type_into_doc("tiles", "blue ");
+    assert!(!app.doc().is_beside());
+    let moved = json!({"is": "moved", "revision": "r2", "why": "Somebody else was faster."});
+    app.answer("EditGoogle", Ok(moved.clone()));
+    // What is on screen is from before that, so it says nothing about the others.
+    assert!(app.doc().stop().is_some() && app.doc().is_whole());
+    assert!(!app.doc().is_beside());
+    // This time nobody answers, but the next look at it does.
+    app.answer("ReadGoogle", no(Code::Unavailable));
+    assert!(!app.doc().is_beside());
+    app.passes(60_000);
+    app.answer("OpenGoogle", Ok(opened_google("document", 2)));
+    app.answer("ReadGoogle", read("r2", "red tiles"));
+    assert!(app.doc().is_beside());
+
+    // Others go on while somebody chooses, and it stays the newest one.
+    app.passes(60_000);
+    app.answer("OpenGoogle", Ok(opened_google("document", 3)));
+    app.answer("ReadGoogle", read("r3", "green tiles"));
+    assert!(app.doc().is_beside() && app.doc().unsaved().is_some());
+
+    // Another tab says nothing about this one.
+    app.call(|drive, now| drive.show_tab(&id("plan"), "t2".into(), now));
+    app.answer(
+        "ReadGoogle",
+        Ok(read_google("r3", &other, &page("green tiles"))),
+    );
+    assert!(app.doc().is_whole() && !app.doc().is_beside());
+    app.call(|drive, now| drive.show_tab(&id("plan"), "t1".into(), now));
+    app.answer("ReadGoogle", read("r3", "green tiles"));
+    assert!(app.doc().is_beside());
+
+    // What they chose leaves for that version, and for no older one.
+    let edits = Edits::Word(vec![WordEdit::Type {
+        paragraph: 0,
+        seen: "green tiles".into(),
+        start: 0,
+        end: 5,
+        new: "blue".into(),
+    }]);
+    let chosen = edits.clone();
+    app.call(|drive, now| drive.go_on_doc(&id("plan"), Some(chosen), now));
+    app.passes(1_000);
+    assert!(app.doc().stop().is_none() && !app.doc().is_beside());
+    let sent = app.wants.iter().find_map(|want| match want {
+        Want::Send { order, .. } => match &**order {
+            Order::EditGoogle(edit) => Some(edit.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    let sent = serde_json::to_value(sent.expect("it leaves")).unwrap();
+    assert_eq!(sent["revision"], json!("r3"), "{sent}");
+    // Somebody was faster once more, and nothing of it is lost.
+    app.answer("EditGoogle", Ok(moved));
+    assert_eq!(app.doc().unsaved(), Some(edits));
+}
+
+#[test]
 fn what_google_never_answered_and_what_others_wrote_waits_over_a_restart() {
     let unsure = json!({"is": "unsure", "revision": "r2"});
     let review = json!({"is": "saved", "revision": "r2", "merged": true, "checked": true,
@@ -1869,6 +1990,74 @@ fn a_new_version_is_made_of_the_one_that_somebody_saw() {
         _ => None,
     });
     assert_eq!(base, Some(1), "so the two wait for a decision");
+}
+
+#[test]
+fn a_new_version_can_be_anything_that_is_not_certainly_another_kind() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    let of = |name: &str, format: &str| {
+        let mut file = file(name, 1);
+        file["format"] = json!(format);
+        file
+    };
+    // A newer server knows a format that this app doesn't.
+    let files = [
+        of("lake", "film"),
+        of("tool", "other"),
+        of("odd", "hologram"),
+    ];
+    app.snapshot("files:user:mira", json!({"files": files, "next": null}));
+    assert_eq!(
+        app.names(&Shelf::Mine).len(),
+        3,
+        "the list is there as a whole"
+    );
+    let mut replace = |file: &str, name: &str| {
+        app.with(|drive, now| drive.replace(&id(file), 1, source(name, 3), now))
+            .is_ok()
+    };
+    assert!(replace("lake", "Lake.mov") && replace("tool", "Tool.exe"));
+    assert!(replace("odd", "Plan.pdf") && !replace("lake", "Plan.pdf"));
+}
+
+#[test]
+fn a_player_gets_the_parts_that_it_wants_and_says_when_it_has_all() {
+    let mut app = App::online();
+    let mut film = file("a", 1);
+    film["format"] = json!("film");
+    film["size"] = json!(2 * PART + 5);
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    app.snapshot("files:user:mira", json!({"files": [film], "next": null}));
+    app.with(|drive, now| drive.load(&[id("a")], None, &To::View(7), now))
+        .unwrap();
+    app.answer("Content", Ok(json!("/v2/files/content/t")));
+    let next = |app: &mut App| {
+        let is_part = |want: &Want| matches!(want, Want::Write(_));
+        let Want::Write(part) = app.next(is_part) else {
+            unreachable!()
+        };
+        assert_eq!(part.to, To::View(7));
+        part
+    };
+    assert_eq!(fetch(&mut app), 0..PART);
+    let first = next(&mut app);
+    // What describes this film stands at its end.
+    app.call(|drive, now| drive.wrote_and_wants(first.load, 2 * PART, now));
+    assert_eq!(fetch(&mut app), 2 * PART..2 * PART + 5);
+    let end = next(&mut app);
+    // The one in the middle is still missing, and nobody may take it for whole.
+    assert_eq!((end.from, end.is_last), (2 * PART, false));
+    assert!(!app.drive.loads()[0].done);
+    // The address has ended meanwhile, and the same part comes again.
+    app.passes(5 * 60 * 1_000);
+    app.call(|drive, now| drive.wrote_and_wants(first.load, PART, now));
+    app.answer("Content", Ok(json!("/v2/files/content/u")));
+    assert_eq!(fetch(&mut app), PART..2 * PART);
+    let middle = next(&mut app);
+    assert_eq!((middle.from, middle.is_last), (PART, false));
+    app.call(|drive, now| drive.cancel(first.load, now));
+    assert!(app.drive.loads().is_empty() && app.has("fetch") == 0);
 }
 
 #[test]

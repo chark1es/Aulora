@@ -33,6 +33,8 @@ pub(crate) const GOOGLE_API: &str = "https://www.googleapis.com";
 const CALENDAR_LIST: &str = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 const CALENDAR_READ: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
 const CALENDAR_WRITE: &str = "https://www.googleapis.com/auth/calendar.events";
+/// Only when others are busy. Who unticks it still has their own events.
+const CALENDAR_BUSY: &str = "https://www.googleapis.com/auth/calendar.events.freebusy";
 const DRIVE_FILE: &str = "https://www.googleapis.com/auth/drive.file";
 
 pub(crate) fn service_name(service: Service) -> &'static str {
@@ -115,6 +117,11 @@ pub(crate) fn access(service: Service, scopes: &[String]) -> Access {
         Service::GoogleCalendar if !writes => Access::Read,
         _ => Access::Write,
     }
+}
+
+/// Whether these scopes allow to ask when others are busy.
+pub(crate) fn sees_busy(scopes: &[String]) -> bool {
+    scopes.iter().any(|scope| scope == CALENDAR_BUSY)
 }
 
 /// People can untick single permissions at Google.
@@ -211,7 +218,10 @@ pub(super) fn authorize(
             // `include_granted_scopes` stays off. It would add what the same
             // project was granted for signing in.
             query
-                .append_pair("scope", &format!("openid email {CALENDAR_LIST} {events}"))
+                .append_pair(
+                    "scope",
+                    &format!("openid email {CALENDAR_LIST} {CALENDAR_BUSY} {events}"),
+                )
                 .append_pair("access_type", "offline");
             match known {
                 Some(account) => query
@@ -527,6 +537,7 @@ mod tests {
         let read = page(Service::GoogleCalendar, Access::Read, None);
         let scopes = value(&read, "scope").unwrap();
         assert!(scopes.contains(CALENDAR_READ) && !scopes.contains("drive"));
+        assert!(scopes.contains(CALENDAR_BUSY));
         assert!(!scopes.split(' ').any(|scope| scope == CALENDAR_WRITE));
         assert_eq!(value(&read, "include_granted_scopes"), None);
         let write = page(Service::GoogleCalendar, Access::Write, None);

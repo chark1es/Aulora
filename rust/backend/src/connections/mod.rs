@@ -14,7 +14,7 @@ pub(crate) use app::setup;
 pub(crate) use aulora_api::connections::Access;
 pub(crate) use grant::{Answer, Token, Trouble, Whose, call, is_lost, still};
 pub(crate) use picks::{PICKED_MS, Pick, picks, require_pick};
-pub(crate) use provider::{GITHUB_API, GOOGLE_API, access as allows, configured};
+pub(crate) use provider::{GITHUB_API, GOOGLE_API, access as allows, configured, sees_busy};
 
 use crate::{
     Answer as Reads, Cleanup, Ctx, Error, Handle, Job, Module, Result, Run, State, View, access,

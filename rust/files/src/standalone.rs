@@ -21,7 +21,8 @@ pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
         .fetch_one(&mut *tx)
         .await?;
     if !applied {
-        for sql in [crate::SCHEMA, include_str!("../migrations/standalone.sql")] {
+        let own = include_str!("../migrations/standalone.sql");
+        for sql in [crate::SCHEMA, crate::ANY_FILE, own] {
             sqlx::raw_sql(sql).execute(&mut *tx).await?;
         }
     }

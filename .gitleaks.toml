@@ -204,3 +204,11 @@ condition = "AND"
 paths = ['rust/apps/mobile-android/src/reminders\.rs$']
 regexTarget = "line"
 regexes = ['key: "aulora\.reminders\.v1",']
+
+[[allowlists]]
+description = "The name of a key in Android's key store, for the registration that wakes the phone. The key itself never leaves the phone"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/apps/mobile-android/src/unified\.rs$']
+regexTarget = "line"
+regexes = ['key: "aulora\.unified\.v1",']

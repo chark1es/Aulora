@@ -117,6 +117,8 @@ pub(crate) struct World {
     pub lost: BTreeSet<String>,
     /// Mira isn't in the workspace any more.
     pub removed: bool,
+    /// Mira can only read until then.
+    pub timeout: Option<i64>,
     events: Vec<(String, i64, &'static str, Value)>,
     /// Older events than these are gone.
     pub kept_from: i64,
@@ -156,6 +158,7 @@ impl World {
             wakes: BTreeMap::new(),
             lost: BTreeSet::new(),
             removed: false,
+            timeout: None,
             events: vec![],
             kept_from: 0,
         }
@@ -232,6 +235,7 @@ impl World {
         let channels: Vec<Value> = self.channels.iter().filter(there).cloned().collect();
         let mut all = fixtures::workspace(&self.categories, &channels);
         all["access"]["me"]["sections"] = self.sections.clone();
+        all["access"]["me"]["timeoutUntil"] = json!(self.timeout);
         all
     }
 
@@ -1027,6 +1031,11 @@ impl App {
     /// Mira may not read this channel any more.
     pub fn lose(&mut self, channel: &str) {
         self.world.lost.insert(channel.into());
+        self.change_rights();
+    }
+
+    /// The server sends what Mira may do, and which channels they are in.
+    pub fn change_rights(&mut self) {
         let access = self.world.workspace()["access"].clone();
         self.emit("workspace", "access", access);
     }

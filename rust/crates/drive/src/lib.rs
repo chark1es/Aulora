@@ -158,7 +158,8 @@ pub struct Part {
     pub place: Option<String>,
     pub from: u64,
     pub bytes: Bytes,
-    /// The file is whole now, and gets its name. Until then nobody should take it for one.
+    /// The file is whole now, and gets its name. Until then nobody should take it for one. It never
+    /// says so after [`Drive::wrote_and_wants`].
     pub is_last: bool,
 }
 

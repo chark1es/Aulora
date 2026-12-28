@@ -3,12 +3,13 @@
 
 use aulora_api::{
     Id,
-    calendar::{Calendar, Event},
+    calendar::{Calendar, Event, Reach, When},
 };
 use aulora_client_connections::{
     calendar::writable,
     day::{Date, Offset},
     event::{Form, Problem},
+    invite,
 };
 use aulora_connections::Wish;
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,8 @@ pub enum Put {
     End(u16),
     /// Whether Google mails the guests about the change.
     Notify(bool),
+    /// Which times of a series change.
+    Reach(Reach),
 }
 
 /// Everything in the form, as the store has it.
@@ -65,6 +68,14 @@ pub(crate) struct Rough {
     /// Others are invited.
     pub guests: bool,
     pub notify: bool,
+    /// What the change can be for, if it is one of a series, and what it is for.
+    #[serde(default)]
+    pub reaches: Vec<Reach>,
+    #[serde(default)]
+    pub reach: Reach,
+    /// Names the time that it was then.
+    #[serde(default)]
+    pub at: Option<When>,
 }
 
 pub(crate) struct Writing {
@@ -90,17 +101,23 @@ impl Writing {
             of: None,
             guests: false,
             notify: false,
+            reaches: vec![],
+            reach: Reach::One,
+            at: None,
         })
     }
 
     pub fn of(form: Form, event: &Event) -> Self {
-        let guests = event.guests.iter().any(|guest| !guest.own);
         Self::with(Rough {
             form,
             calendar: event.calendar.clone(),
             of: Some((event.event.clone(), event.version.clone())),
-            guests,
-            notify: guests,
+            guests: invite::has_guests(event),
+            // Nobody gets a mail before somebody says so.
+            notify: false,
+            reaches: event.reaches.clone(),
+            reach: Reach::One,
+            at: invite::at(event),
         })
     }
 
@@ -127,6 +144,7 @@ impl Writing {
             Put::Last(day) => times.last = *day,
             Put::End(minutes) => times.to = *minutes,
             Put::Notify(on) => self.rough.notify = *on,
+            Put::Reach(reach) => self.rough.reach = *reach,
         }
     }
 
@@ -152,6 +170,8 @@ impl Writing {
                 version,
                 draft,
                 notify: self.rough.notify,
+                reach: self.rough.reach,
+                at: self.rough.at.clone(),
             },
         })
     }

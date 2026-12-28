@@ -78,6 +78,8 @@
 -keep class dev.spwnd.aulora.PushService { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.TokenListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.NoticeReceiver { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.UnifiedReceiver { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.WakeService { <init>(...); native <methods>; }
 -keep class com.google.firebase.messaging.FirebaseMessaging {
     com.google.firebase.messaging.FirebaseMessaging getInstance();
     com.google.android.gms.tasks.Task getToken();

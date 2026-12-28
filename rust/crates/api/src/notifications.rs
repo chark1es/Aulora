@@ -179,11 +179,15 @@ pub enum PushTarget {
     Android {
         token: String,
     },
+    /// With keys, whoever passes the push on can't read it. Without them it is plain JSON.
     UnifiedPush {
         endpoint: String,
+        #[serde(default)]
+        keys: Option<PushKeys>,
     },
 }
 
+/// What seals a push for one receiver, both in base64url: RFC 8291.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct PushKeys {
     pub p256dh: String,
@@ -289,8 +293,11 @@ pub struct GoneNotice {
 pub struct PushSettings {
     /// The `applicationServerKey` for browsers. `None` if Web Push is off.
     pub web_key: Option<String>,
-    /// Whether phones can be woken.
+    /// Whether phones can be woken through Apple and Google.
     pub relay: bool,
+    /// Whether phones can be woken through UnifiedPush, which needs no relay.
+    #[serde(default)]
+    pub unified_push: bool,
     /// The `serverId` in the wakes of this server.
     pub server: String,
 }
@@ -436,7 +443,9 @@ macro_rules! requests {
 requests! { Command:
     /// Without a level, a channel follows the workspace and the workspace is
     /// at [`Level::All`]. If a channel is set to that itself, every reply in its threads
-    /// is announced as well, and not only those in threads that the person follows.
+    /// is announced as well, and not only those in threads that the person follows. With that
+    /// they join a channel that they aren't in yet, because nothing of it is announced to anybody
+    /// else, and a timeout refuses it. Whoever leaves the channel follows the workspace again.
     SetLevel("notifications.set_level") -> () {
         channel: Option<Id>,
         level: Option<Level>,

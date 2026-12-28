@@ -39,6 +39,9 @@ bytes whenever `Disk::Read` asks, also after a restart. Give nothing if it isn't
   anew after a restart.
 
 **Memory.** Text, tables, documents and slides come as a whole in `Sheet::content`. A file has at most 100 MB.
+- **A film or a sound** plays from `To::View` while it loads. Say with `Drive::wrote_and_wants` which part comes next: the
+  one that the player waits for. Call `Drive::cancel` once all of them are here, since only the app knows that.
+- **`Format::Other` has no preview.** Show its name and size, and offer to save it. Never open one by itself.
 - Draw only the rows in view. [`look::lines` and `look::tables`](../client-edit/src/look.rs) make plain lines and cells of
   every kind. A table has all its rows and columns, up to a million and 16,384, so draw only the columns in view too.
 - Pages of a PDF aren't in here. [`pages::Column`](../client-files/src/pages.rs) says which are in view and which pictures
@@ -55,7 +58,8 @@ Nothing is chosen beforehand, and going away means no.
 | **They add a file where others can read it** (`others_read`), or over one that others read | Look at the original first, with `aulora-client-clean`. Give what it says to `Telling`, and show `Telling::ask` until it is `None` | Send what `Telling::takes` says. No byte leaves before that |
 | **They move or share a picture that is here** | `Say::Asks` with the number of the change. Show `Drive::asks` | `Drive::answer`. After `Take::Clean`, `Say::Saved` names the copy: say that there are two files now |
 | **They have typed something, and others were faster** | `Sheet::stop`, and what they did | `go_on`, or `save_beside` |
-| **Two versions wait** | That they do. Deciding is for the desktop in 2.0 | |
+| **The same in a Google document** | `Doc::stop`, and once `Doc::is_beside` says yes, both beside each other with `aulora_client_edit::meanwhile` | `go_on_doc` with the steps that they chose |
+| **Two versions wait** | That they do. Deciding is for the desktop in 2.0. For another app: `Drive::read_both` and the version that both come from, then `aulora_client_edit::compare` | `Drive::decide` |
 | **They link a file with Google Drive** | `Google::terms` in full, and `link::depth` of `Google::history`: how many versions there are, and how many more Aulora can keep. `Drive::ask_terms` asks for both | `link_pick` |
 | **A link has stopped** | The reasons in `DriveLink`, and `link::offers` | `decide_link` |
 | **They end a link** | Only if `link::ends` gives something: a button `link::END`, and then all of `Ends::text` with its two buttons. Ask `Drive::look_at_link` when it opens, and draw it again when `Say::File` comes. If the server refuses, more is open by now: leave it on screen | `decide_link` with `Ends::step` of what is on screen. Afterwards say `link::HAS_ENDED` |

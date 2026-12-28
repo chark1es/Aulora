@@ -212,9 +212,8 @@ pub fn gather(paths: &[PathBuf], into: bool) -> (Vec<Batch>, Option<String>) {
                 walked.unread.join(", ")
             ));
         }
-        // What the server takes no file of isn't worth a line for each.
         let files = walked.files.into_iter();
-        let files = files.filter(|(own, _)| making::format(&own.name, &own.mime).is_some());
+        let files = files.filter(|(own, _)| !making::is_clutter(&own.name));
         let files: Vec<_> = files
             .map(|(picked, within)| Chosen::new(picked, within, into))
             .collect();
