@@ -37,6 +37,8 @@ const WINDOW: &str = "web";
 const AWAY: f64 = 5. * 60. * 1000.;
 const LOOK_ROUND: Duration = Duration::from_secs(15);
 const FORMAT: &str = "web:1 ";
+/// Nobody can tell what it was, or whether it was sent already.
+const UNREAD: &str = "This browser can't read everything that it kept from a place that you can't open any more. If you didn't send something there, it can be lost.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
@@ -460,18 +462,25 @@ impl Shell {
     /// copy it. An unfinished purge keeps a stream hidden and runs again later.
     pub fn purge(&self, streams: &[&str]) {
         let Some(local) = self.local() else { return };
-        let ((mut words, messages), purged) =
+        let (unsent, purged) =
             local.with(|store| (rescue::unsent(store, streams), store.purge(streams)));
-        let is_shown = |id: &String| messages.iter().any(|(own, _)| own == id);
+        let is_shown = |id: &String| unsent.messages.iter().any(|(own, _)| own == id);
         let others = purged.operations.iter().filter(|id| !is_shown(id)).count();
-        words.extend(messages.into_iter().map(|(_, message)| message));
+        let mut words = unsent.drafts;
+        words.extend(unsent.messages.into_iter().map(|(_, message)| message));
         self.show_rescued(words);
-        match others {
-            0 => {}
-            1 => self.tell("An unsent message was deleted, because you can't open its channel."),
-            n => self.tell(format!(
+        let others = match others {
+            0 => None,
+            1 => Some("An unsent message was deleted, because you can't open its channel.".into()),
+            n => Some(format!(
                 "{n} unsent messages were deleted, because you can't open their channels."
             )),
+        };
+        // Together, because the next thing that is told takes the place of the one before.
+        let damaged = unsent.is_damaged.then(|| UNREAD.to_owned());
+        let said: Vec<String> = damaged.into_iter().chain(others).collect();
+        if !said.is_empty() {
+            self.tell(said.join(" "));
         }
     }
 
@@ -479,7 +488,11 @@ impl Shell {
     /// slots begin with `prefix`. They need a name: see [`Draft::named`](crate::Draft::named).
     pub fn hand_back(&self, stream: &str, prefix: &str) {
         let Some(local) = self.local() else { return };
-        self.show_rescued(local.with(|store| rescue::take(store, stream, prefix)));
+        let (words, is_damaged) = local.with(|store| rescue::take(store, stream, prefix));
+        self.show_rescued(words);
+        if is_damaged {
+            self.tell(UNREAD);
+        }
     }
 
     fn show_rescued(&self, words: Vec<Rescued>) {

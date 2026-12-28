@@ -4,7 +4,7 @@
 //! The words of a channel say enough by themselves. Elsewhere a draft has a name that says
 //! where it was, because by then nobody can ask the server for a title any more. The names
 //! are in the same stream, so they go with it.
-use aulora_storage::Store;
+use aulora_storage::{Error, Result, Store};
 use aulora_web_client::decode;
 use std::collections::BTreeMap;
 
@@ -81,17 +81,34 @@ fn named(store: &Store, stream: &str, places: &Places) -> Vec<Rescued> {
     places.iter().filter_map(words).collect()
 }
 
-/// Everything that was written in these streams and not sent: the drafts, and the words of each
-/// message that waits or failed, with its ID.
-pub(crate) fn unsent(store: &Store, streams: &[&str]) -> (Vec<Rescued>, Vec<(String, Rescued)>) {
+/// Whether there can be words that nobody gets back. A stream that is already being deleted was
+/// asked before.
+fn is_unread<T>(found: &Result<T>) -> bool {
+    matches!(found, Err(error) if *error != Error::Denied)
+}
+
+/// Everything that was written somewhere and not sent.
+pub(crate) struct Unsent {
+    pub drafts: Vec<Rescued>,
+    /// The words of each message that waits or failed, with its ID.
+    pub messages: Vec<(String, Rescued)>,
+    /// Something is there too, and can't be read.
+    pub is_damaged: bool,
+}
+
+pub(crate) fn unsent(store: &Store, streams: &[&str]) -> Unsent {
     let unnamed = |text: String| Rescued {
         place: String::new(),
         text,
     };
-    let mut drafts = vec![];
+    let (mut drafts, mut is_damaged) = (vec![], false);
     for stream in streams {
+        let found = store.drafts(stream);
+        is_damaged |= is_unread(&found);
+        let found = found.unwrap_or_default();
+        is_damaged |= found.damaged;
         if stream.starts_with("chat:") {
-            let texts = store.drafts(stream).unwrap_or_default().texts.into_iter();
+            let texts = found.texts.into_iter();
             drafts.extend(texts.filter(|text| has_words(text)).map(unnamed));
         } else {
             drafts.extend(named(store, stream, &places(store, stream)));
@@ -108,14 +125,21 @@ pub(crate) fn unsent(store: &Store, streams: &[&str]) -> (Vec<Rescued>, Vec<(Str
             messages.push((one.id, unnamed(body)));
         }
     }
-    (drafts, messages)
+    Unsent {
+        drafts,
+        messages,
+        is_damaged,
+    }
 }
 
-/// Takes the drafts with a name whose slots begin with this.
-pub(crate) fn take(store: &mut Store, stream: &str, prefix: &str) -> Vec<Rescued> {
+/// Takes the drafts with a name whose slots begin with this. Second is whether one of them, or
+/// the names, can't be read.
+pub(crate) fn take(store: &mut Store, stream: &str, prefix: &str) -> (Vec<Rescued>, bool) {
     let (own, others): (Places, Places) = places(store, stream)
         .into_iter()
         .partition(|(slot, _)| slot.starts_with(prefix));
+    let mut slots = own.keys().map(String::as_str).chain([PLACES]);
+    let is_damaged = slots.any(|slot| is_unread(&store.draft(stream, slot)));
     let words = named(store, stream, &own);
     if !own.is_empty() {
         for slot in own.keys() {
@@ -123,5 +147,5 @@ pub(crate) fn take(store: &mut Store, stream: &str, prefix: &str) -> Vec<Rescued
         }
         keep(store, stream, &others);
     }
-    words
+    (words, is_damaged)
 }
