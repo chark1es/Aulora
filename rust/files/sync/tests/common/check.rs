@@ -43,8 +43,9 @@ struct Records {
     /// When the bytes of a revision were captured, or Drive had said for the last
     /// time that it was gone. From then on it may be gone over.
     excused: HashMap<String, i64>,
-    /// The operations that a G8 names, and those a person has reviewed.
+    /// The operations that a G8 names.
     doubted: HashSet<String>,
+    /// The saves carried by a push whose G8 a person has reviewed.
     reviewed: HashSet<String>,
     annotated: HashSet<String>,
     /// In the ledger, and not yet matched against the sessions' digests.
@@ -114,8 +115,8 @@ async fn records(world: &World) -> Records {
         .await,
         reviewed: ids(
             world,
-            "SELECT g.operation FROM drive_gaps g JOIN drive_reviews r ON r.gap_id=g.id
-             WHERE g.link_id=$1 AND g.operation IS NOT NULL",
+            "SELECT p.queued_revision::text FROM drive_gaps g JOIN drive_reviews r ON r.gap_id=g.id
+             JOIN drive_pushes p ON p.operation=g.operation WHERE g.link_id=$1",
         )
         .await,
         annotated: ids(
@@ -382,8 +383,7 @@ async fn proofs_and_echoes(world: &World, records: &Records) -> Check {
         ensure!(!imported, "an import was pushed back as an echo");
         if !irregular.contains(&write.revision) {
             // After a review it is sent again if Drive does not show it.
-            let reviewed = records.operation(session);
-            let reviewed = reviewed.is_some_and(|o| records.reviewed.contains(o));
+            let reviewed = records.reviewed.contains(&queued.to_string());
             let first = carried.insert(queued) || reviewed;
             ensure!(first, "save {queued} was committed twice");
         } else if disclosed.contains(&write.revision) && records.state == "active" {
