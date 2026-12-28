@@ -445,11 +445,17 @@ pub(super) fn letters(count: usize) -> String {
 }
 
 /// The STUN servers that LiveKit tells an app to ask, in its answer to a join.
-fn stun_servers(message: &str) -> Vec<String> {
-    let ends = |c: char| !c.is_ascii_alphanumeric() && !".:-[]".contains(c);
-    let starts = message.match_indices("stun:");
-    let named = starts.filter_map(|(at, start)| message[at + start.len()..].split(ends).next());
-    named.map(str::to_owned).collect()
+fn stun_servers(message: &[u8]) -> Vec<String> {
+    // Protobuf has a field's number and its length before a name. The next field follows
+    // without a gap, and its first byte can look like one more digit of the port.
+    const ADDRESS: u8 = 0x0a;
+    let named = message.windows(2).enumerate().filter_map(|(at, head)| {
+        let length = usize::from(head[1]);
+        let name = message.get(at + 2..at + 2 + length)?;
+        let name = name.strip_prefix(b"stun:").filter(|_| head[0] == ADDRESS)?;
+        String::from_utf8(name.to_vec()).ok()
+    });
+    named.collect()
 }
 
 /// An empty call of our own, in which LiveKit knows us.
@@ -490,9 +496,9 @@ async fn enter(livekit: &LiveKit<'_>, now: i64) -> Option<Call> {
     let introduced = timeout(Duration::from_secs(10), async {
         while theirs.is_none() || media.is_none() {
             let message = socket.next().await?.ok()?.into_data();
+            stun.extend(stun_servers(&message));
             let message = String::from_utf8_lossy(&message);
             media = media.or_else(|| media_address(&message));
-            stun.extend(stun_servers(&message));
             if theirs.is_none()
                 && let Some(found) = offer(&message)
             {
@@ -631,16 +637,27 @@ mod tests {
     }
 
     #[test]
-    fn stun_servers_are_found_between_other_bytes() {
-        let join =
-            "\u{8}\u{1}J=\n\u{1d}stun:stun.l.google.com:19302\n\u{10}stun:127.0.0.1:9\u{12}\u{0}R";
-        let found = stun_servers(join);
+    fn stun_servers_end_where_their_length_says() {
+        // As LiveKit joins them: field 5 with two addresses, and field 6, whose first
+        // byte is the character 0. A port would get that as its last digit.
+        let mut servers: Vec<u8> = Vec::new();
+        for name in ["stun:stun.l.google.com:19302", "stun:127.0.0.1:9"] {
+            servers.extend([0x0a, name.len() as u8]);
+            servers.extend(name.as_bytes());
+        }
+        let mut join = vec![0x22, 1, b'J', 0x2a, servers.len() as u8];
+        join.extend(servers);
+        join.extend([0x30, 1, 0x50, 15]);
+        let found = stun_servers(&join);
         assert_eq!(found, ["stun.l.google.com:19302", "127.0.0.1:9"]);
-        assert_eq!(
-            stun_servers(r#"["stun:a.example:3478"]"#),
-            ["a.example:3478"]
-        );
-        assert!(stun_servers("a=ice-ufrag:stunned turn:a.example").is_empty());
+        for other in [
+            &b"a=ice-ufrag:stunned stun:a.example:3478"[..],
+            b"\nstun:cut off",
+            b"\x0a\x7fstun:a",
+            b"\n",
+        ] {
+            assert!(stun_servers(other).is_empty(), "{other:?}");
+        }
     }
 
     #[test]
