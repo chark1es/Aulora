@@ -4,11 +4,11 @@ use crate::people::{NO_DIALOG, Picture, Saving};
 use aulora_api::{Id, attachments::Attachment, chat::Message};
 use aulora_client_files::words::{clean, fit, shape, size};
 use aulora_conversation::{About, Added, Going};
-use aulora_local_files::picture::is_picture;
+use aulora_local_files::{REMOVE, SEND, WARNING, picture::is_picture};
 use aulora_ui_gpui::kit::{self, Kind};
 use gpui::{
-    App, Context, Div, ExternalPaths, KeyDownEvent, ObjectFit, PathPromptOptions, Stateful, div,
-    img, prelude::*, px,
+    App, Context, Div, ExternalPaths, KeyDownEvent, ObjectFit, PathPromptOptions, Role, Stateful,
+    Window, div, img, prelude::*, px,
 };
 use std::path::PathBuf;
 
@@ -142,7 +142,99 @@ impl Lane {
         added.iter().map(|one| self.added(one, cx)).collect()
     }
 
+    /// Whether a file may leave that can say where it was taken. Nothing is chosen beforehand.
+    fn question(&self, one: &Added, cx: &Context<Self>) -> Div {
+        let colors = self.host.colors(cx);
+        let (file, name) = (one.file, clean(&one.name));
+        let leaves = self
+            .people
+            .read(cx)
+            .is_wanted(self.number, &self.channel, &self.slot());
+        let more = if leaves {
+            " Your message leaves after your answer."
+        } else {
+            ""
+        };
+        let answer = |word: &'static str, id: &str, sends: bool| {
+            let id = self.id(&format!("added.{id}.{file}"));
+            kit::button(colors, id, word, Kind::Other, true)
+                .aria_label(format!("{word}: {name}"))
+                .on_click(cx.listener(move |this, _, w, cx| this.answer(file, sends, w, cx)))
+        };
+        // It has the keyboard after someone has pressed Send.
+        let asked = self.asked == Some(file);
+        let question = div()
+            .id(self.id(&format!("question.{file}")))
+            .role(Role::Group)
+            .aria_label(format!("{name}. {WARNING}{more}"))
+            .when(asked, |x| x.track_focus(&self.question))
+            .on_key_down(cx.listener(Self::question_key))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded(kit::space(1))
+            .bg(kit::color(colors.surface_2))
+            .child(kit::text(name.clone()).truncate())
+            .child(kit::muted(colors, format!("{WARNING}{more}")))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(answer(SEND, "anyway", true))
+                    .child(answer(REMOVE, "without", false)),
+            );
+        div().py_1().child(question)
+    }
+
+    fn answer(&mut self, file: u64, sends: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let (number, channel, slot) = (self.number, self.channel.clone(), self.slot());
+        let next = self.people.update(cx, |people, cx| {
+            let was_wanted = people.is_wanted(number, &channel, &slot);
+            if sends {
+                people.send_anyway(number, file, cx);
+            } else {
+                people.remove_file(number, file, cx);
+            }
+            let next = people.question(number, &channel, &slot);
+            next.filter(|_| was_wanted)
+        });
+        match next {
+            Some(next) => self.ask(next, w, cx),
+            None => {
+                self.asked = None;
+                w.focus(&self.composer.focus_handle(cx), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Gives the keyboard to the question about this file.
+    pub(super) fn ask(&mut self, file: u64, w: &mut Window, cx: &mut Context<Self>) {
+        self.asked = Some(file);
+        w.focus(&self.question, cx);
+        cx.notify();
+    }
+
+    /// Escape: they don't want to send the message now.
+    fn question_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key != "escape" {
+            return;
+        }
+        let (number, channel, slot) = (self.number, self.channel.clone(), self.slot());
+        self.people.update(cx, |people, cx| {
+            people.take_back(number, &channel, &slot, cx);
+        });
+        self.asked = None;
+        w.focus(&self.composer.focus_handle(cx), cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn added(&self, one: &Added, cx: &Context<Self>) -> Div {
+        if one.going == Going::Asks {
+            return self.question(one, cx);
+        }
         let colors = self.host.colors(cx);
         let (file, name) = (one.file, clean(&one.name));
         let (words, problem) = state(one);

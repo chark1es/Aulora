@@ -886,6 +886,7 @@ version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
+ "aulora-client-clean",
  "aulora-client-files",
  "aulora-conversation",
  "gpui",

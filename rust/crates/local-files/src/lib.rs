@@ -2,11 +2,13 @@
 //! someone chose, saving what someone wants to keep, and drawing pictures within limits. All
 //! of it can take a while, so call it away from the interface's thread.
 
+mod cleaned;
 pub mod disk;
 pub mod download;
 pub mod folder;
 pub mod picture;
 
+pub use aulora_client_clean::{REMOVE, SEND, WARNING};
 use aulora_client_files::words::clean;
 
 /// Windows takes these for devices, whatever ending they have.
