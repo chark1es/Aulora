@@ -9,10 +9,10 @@ mod style;
 
 pub use back::Back;
 pub(crate) use frame::fit;
-pub use frame::{BACK_BUTTON, Frame, Heading};
+pub use frame::{BACK_BUTTON, Frame, Heading, LINE_BUTTON};
 pub use list::{List, Place};
 pub use rich::{Look, Mark, set_rich_text};
-pub use rows::{describe, empty_row, full_width, hide, put};
+pub use rows::{Role, describe, describe_as, empty_row, full_width, hide, put};
 pub use style::{Style, TARGET};
 
 use aulora_tokens::Color;
@@ -25,7 +25,7 @@ use jni::{
     sys::{jfloat, jint},
 };
 
-use crate::android::*;
+use crate::{android::*, diagnostics};
 
 // Values of public constants in the Android SDK.
 pub const MATCH_PARENT: jint = -1;
@@ -141,7 +141,10 @@ pub fn restore_cursor(env: &mut Env, field: &EditText, (start, end): (jint, jint
     let view: &View = field.as_ref();
     view.request_focus(env)?;
     let length = units(&text_of(env, field.as_ref())?);
-    field.select(env, start.clamp(0, length), end.clamp(0, length))
+    let (start, end) = (start.clamp(0, length), end.clamp(0, length));
+    field.select(env, start, end)?;
+    diagnostics::caret_at(start);
+    Ok(())
 }
 
 /// The length of `text` as Android counts it.

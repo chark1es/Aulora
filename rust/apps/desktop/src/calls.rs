@@ -1,0 +1,539 @@
+//! Calls: the one that someone is in, which all windows share, whoever calls, and the page
+//! with those of a server. `aulora-calls` does the work.
+use crate::people::{CallsMoved, People, id_of};
+use aulora_account::Account;
+use aulora_api::{Code, Command as Change, Id};
+use aulora_calls::{Unsent, words};
+use aulora_media::{
+    audio::{Ringing, device::AudioHost},
+    control::{JoinTarget, Participant, UserId},
+    engine::{CallView, Command, Phase},
+    session::TranscriptNotice,
+    settings::Settings,
+    share::ShareHost,
+};
+use aulora_ui_gpui::{
+    CallRequest, CallState,
+    diagnostics::{Level, record},
+    features::{Feature, Host, Manifest, Screen},
+};
+use aulora_workspace::Route;
+use gpui::{
+    AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, SharedString, Subscription,
+    Task,
+};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+
+mod before;
+mod float;
+mod page;
+mod pictures;
+mod share;
+#[cfg(test)]
+mod tests;
+
+pub use float::Float;
+use page::CallsView;
+use pictures::Pictures;
+
+pub type Screens = Arc<dyn ShareHost>;
+/// What the ringtone plays on.
+pub type Speakers = Arc<dyn AudioHost>;
+
+/// The engine of a build that has one: LiveKit with this computer's devices.
+#[cfg(feature = "calls")]
+pub fn engine() -> Option<aulora_calls::MakeHosts> {
+    Some(Box::new(aulora_media::desktop::hosts))
+}
+#[cfg(not(feature = "calls"))]
+pub fn engine() -> Option<aulora_calls::MakeHosts> {
+    None
+}
+
+/// What this computer can share, for choosing it.
+#[cfg(feature = "calls")]
+fn screens() -> Option<Screens> {
+    Some(Arc::new(aulora_media::desktop::SystemScreens))
+}
+#[cfg(not(feature = "calls"))]
+fn screens() -> Option<Screens> {
+    None
+}
+
+#[cfg(feature = "calls")]
+fn speakers() -> Option<Speakers> {
+    Some(Arc::new(aulora_media::desktop::SystemAudioDevices))
+}
+#[cfg(not(feature = "calls"))]
+fn speakers() -> Option<Speakers> {
+    None
+}
+
+/// Someone calls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ring {
+    pub number: u64,
+    pub call: Id,
+    pub channel: Option<Id>,
+    pub words: SharedString,
+}
+
+/// The call that someone is in, for every window, the tray and the menus, and those that ring.
+pub struct Calling {
+    people: Entity<People>,
+    pictures: Entity<Pictures>,
+    screens: Option<Screens>,
+    speakers: Option<Speakers>,
+    /// The account, and what there is to show.
+    now: Option<(u64, CallView)>,
+    rings: Vec<Ring>,
+    /// The ringtone, while it is heard.
+    ringing: Option<Ringing>,
+    /// Goes while there is a call, for its length, and while one rings, for its end.
+    seconds: Option<Task<()>>,
+    /// The tabs in which the notice about the transcript is on the screen.
+    noticing: HashSet<EntityId>,
+    /// How loud others are, where it isn't as they come.
+    volumes: HashMap<UserId, f32>,
+    /// Whose names were asked for.
+    met: HashSet<(u64, Id)>,
+    /// Why the server didn't do the last thing about someone else.
+    refused: Option<SharedString>,
+    file: Option<PathBuf>,
+    _follows: Subscription,
+}
+
+impl Calling {
+    pub fn new(people: Entity<People>, cx: &mut App) -> Entity<Self> {
+        Self::with(people, screens(), speakers(), cx)
+    }
+
+    fn with(
+        people: Entity<People>,
+        screens: Option<Screens>,
+        speakers: Option<Speakers>,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let pictures = Pictures::new(people.clone(), cx);
+        let folder = people.read(cx).folder();
+        let file = folder.map(|folder| folder.join("calls.json"));
+        let kept = file.as_ref().map(std::fs::read_to_string);
+        cx.new(|cx: &mut Context<Self>| {
+            let mut this = Self {
+                _follows: cx.subscribe(&people, |this, _, _: &CallsMoved, cx| this.moved(cx)),
+                people,
+                pictures,
+                screens,
+                speakers,
+                now: None,
+                rings: vec![],
+                ringing: None,
+                seconds: None,
+                noticing: HashSet::new(),
+                volumes: HashMap::new(),
+                met: HashSet::new(),
+                refused: None,
+                file,
+            };
+            if let Some(Ok(kept)) = kept {
+                this.apply(Settings::from_json(&kept), cx);
+            }
+            this
+        })
+    }
+
+    fn moved(&mut self, cx: &mut Context<Self>) {
+        self.now = self.people.read(cx).calls().view();
+        let call = self.view().and_then(|view| view.call.as_ref());
+        let call = call.map(|call| call.id.clone());
+        self.pictures
+            .update(cx, |pictures, cx| pictures.follow(call, cx));
+        self.look_for_rings(cx);
+        self.follow_notice(cx);
+        self.look_for_refusal(cx);
+        self.meet(cx);
+        self.count(cx);
+        cx.notify();
+    }
+
+    fn view(&self) -> Option<&CallView> {
+        self.now.as_ref().map(|(_, view)| view)
+    }
+
+    fn look_for_rings(&mut self, cx: &App) {
+        let people = self.people.read(cx);
+        let now = aulora_account::now();
+        let all = people.calls().ringing(people.accounts(), now);
+        let rings = all.into_iter().filter_map(|(number, call)| {
+            let account = people.accounts().account(number)?;
+            let channel = call.channel.as_ref();
+            let known = channel.and_then(|id| account.lists.channel(id));
+            let title = known.map(|channel| account.lists.title(channel));
+            let caller = account.lists.called(&call.initiator);
+            Some(Ring {
+                number,
+                words: words::calling(caller, title.as_deref()).into(),
+                channel: call.channel.clone(),
+                call: call.id,
+            })
+        });
+        self.rings = rings.collect();
+        self.ring(cx);
+    }
+
+    /// Lets the ringtone begin or end. It doesn't play into a call: the corner of the window
+    /// says it there.
+    fn ring(&mut self, cx: &App) {
+        let calls = self.people.read(cx).calls();
+        let now = aulora_account::now();
+        let mut rings = self.rings.iter();
+        let is_heard =
+            !self.is_busy() && rings.any(|ring| calls.is_loud(ring.number, &ring.call, now));
+        if !is_heard {
+            self.ringing = None;
+        } else if self.ringing.is_none()
+            && let Some(speakers) = self.speakers.clone()
+        {
+            let device = calls.settings().output_device_id.clone();
+            self.ringing = Some(Ringing::start(speakers, device));
+        }
+    }
+
+    fn look_for_refusal(&mut self, cx: &mut Context<Self>) {
+        let Some(number) = self.now.as_ref().map(|(number, _)| *number) else {
+            self.refused = None;
+            return;
+        };
+        let refused = self
+            .people
+            .update(cx, |people, _| people.calls_mut().take_refused(number));
+        if let Some(failure) = refused {
+            self.refused = Some(match failure.code {
+                Code::Denied => "You may not do that.".into(),
+                Code::NotFound => "That isn’t in the call any more.".into(),
+                // Such as that there is no speech model yet.
+                Code::Conflict if !failure.message.is_empty() => failure.message.into(),
+                _ => "The server couldn’t do that. Try again.".into(),
+            });
+        }
+    }
+
+    /// Asks once for the names of those in calls. Most people aren't in any list yet.
+    fn meet(&mut self, cx: &mut Context<Self>) {
+        let mut new = BTreeMap::<u64, Vec<Id>>::new();
+        let people = self.people.read(cx);
+        for account in people.accounts().all() {
+            let number = account.number;
+            let calls = people.calls().of(number).into_iter();
+            for call in calls.flat_map(|calls| calls.live()) {
+                let members = call.participants.iter().filter(|row| row.guest.is_none());
+                let everyone = members.map(|row| &row.user).chain([&call.initiator]);
+                for user in everyone {
+                    if self.met.insert((number, user.clone())) {
+                        new.entry(number).or_default().push(user.clone());
+                    }
+                }
+            }
+        }
+        if new.is_empty() {
+            return;
+        }
+        self.people.update(cx, |people, cx| {
+            for (number, users) in new {
+                people.meet(number, users, cx);
+            }
+        });
+    }
+
+    fn count(&mut self, cx: &mut Context<Self>) {
+        let runs = self.view().is_some_and(|view| view.call.is_some());
+        if !runs && self.rings.is_empty() {
+            self.seconds = None;
+        } else if self.seconds.is_none() {
+            self.seconds = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let counted = this.update(cx, |this, cx| {
+                        this.look_for_rings(cx);
+                        cx.notify();
+                    });
+                    if counted.is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// For the bar, the tray and the menus.
+    pub fn shown(&self, cx: &App) -> Option<aulora_ui_gpui::Call> {
+        let (number, view) = self.now.as_ref()?;
+        let call = view.call.as_ref()?;
+        let account = self.people.read(cx).accounts().account(*number)?;
+        let channel = call.channel.as_ref().and_then(|id| Id::new(id.0.as_str()));
+        Some(aulora_ui_gpui::Call {
+            state: CallState {
+                active: true,
+                muted: view.media.muted,
+                deafened: view.media.deafened,
+            },
+            place: place(account, channel.as_ref()),
+            server: id_of(account)?,
+            route: home()?,
+            elapsed: elapsed(account, call.started_at),
+            push_to_talk: self.settings(cx).push_to_talk,
+        })
+    }
+
+    pub fn rings(&self) -> &[Ring] {
+        &self.rings
+    }
+
+    /// What there is to show about calls with this account.
+    fn of(&self, number: u64) -> Option<&CallView> {
+        let (own, view) = self.now.as_ref()?;
+        (*own == number).then_some(view)
+    }
+
+    /// Whether someone is in a call, or comes into one.
+    fn is_busy(&self) -> bool {
+        self.view().is_some_and(|view| view.phase != Phase::Idle)
+    }
+
+    fn send(&self, number: u64, command: Command, cx: &mut Context<Self>) -> Result<(), Unsent> {
+        self.people
+            .update(cx, |people, _| people.call(number, command))
+    }
+
+    /// The same for the present call. Nothing happens if it has just ended.
+    fn tell(&self, command: Command, cx: &mut Context<Self>) {
+        if let Some((number, _)) = &self.now {
+            let _ = self.send(*number, command, cx);
+        }
+    }
+
+    /// Joins, and leaves another call first. Ask before that.
+    pub fn join(
+        &mut self,
+        number: u64,
+        target: JoinTarget,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Unsent> {
+        let joined = self
+            .people
+            .update(cx, |people, _| people.switch_call(number, target));
+        self.look_for_rings(cx);
+        cx.notify();
+        joined
+    }
+
+    pub fn decline(&mut self, ring: &Ring, cx: &mut Context<Self>) {
+        let (number, call) = (ring.number, ring.call.clone());
+        self.people.update(cx, |people, cx| {
+            people.follow_calls(cx, |calls, accounts, now| {
+                calls.decline(number, &call, accounts, now)
+            });
+        });
+    }
+
+    /// Something that the engine has no part in, such as muting someone else.
+    fn change<C: Change>(&mut self, number: u64, command: &C, cx: &mut Context<Self>) {
+        self.refused = None;
+        self.people.update(cx, |people, cx| {
+            people.follow_calls(cx, |calls, accounts, now| {
+                calls.change(number, command, accounts, now)
+            });
+        });
+    }
+
+    fn settings<'a>(&self, cx: &'a App) -> &'a Settings {
+        self.people.read(cx).calls().settings()
+    }
+
+    fn apply(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        self.pictures
+            .update(cx, |pictures, _| pictures.mirror = settings.mirror_camera);
+        self.people
+            .update(cx, |people, _| people.calls_mut().set_settings(settings));
+        cx.notify();
+    }
+
+    /// Changes the settings for calls, and keeps them on this computer.
+    fn set(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        let mut settings = self.settings(cx).clone();
+        change(&mut settings);
+        if let Some(file) = &self.file
+            && let Ok(text) = serde_json::to_string(&settings)
+            && let Err(error) = std::fs::write(file, text)
+        {
+            record(Level::Warning, "calls", format!("settings: {error}"));
+        }
+        self.apply(settings, cx);
+    }
+
+    fn volume(&self, user: &UserId) -> f32 {
+        self.volumes.get(user).copied().unwrap_or(1.)
+    }
+
+    fn set_volume(&mut self, user: UserId, volume: f32, cx: &mut Context<Self>) {
+        let volume = volume.clamp(0., 2.);
+        self.volumes.insert(user.clone(), volume);
+        self.tell(Command::Volume(user, volume), cx);
+        cx.notify();
+    }
+
+    fn is_noticing(&self, tab: EntityId) -> bool {
+        self.noticing.contains(&tab)
+    }
+
+    /// Whether the notice about the transcript is on the screen in this tab.
+    fn notice(&mut self, tab: EntityId, shown: bool, cx: &mut Context<Self>) {
+        let changed = if shown {
+            self.noticing.insert(tab)
+        } else {
+            self.noticing.remove(&tab)
+        };
+        if changed {
+            self.follow_notice(cx);
+            cx.notify();
+        }
+    }
+
+    fn follow_notice(&mut self, cx: &mut Context<Self>) {
+        let about = self.view().and_then(|view| view.transcription.as_ref());
+        let Some(about) = about else {
+            self.noticing.clear();
+            return;
+        };
+        let shown = !self.noticing.is_empty();
+        let changes = match about.notice {
+            // Another transcript can begin while the same words stand there.
+            TranscriptNotice::Missing => shown,
+            TranscriptNotice::Showing => !shown,
+            TranscriptNotice::Stood => false,
+        };
+        if changes {
+            let transcript = about.transcript.clone();
+            self.tell(Command::NoticeShown(transcript, shown), cx);
+        }
+    }
+
+    /// Why nobody hears this person, if no tab says it.
+    fn unheard(&self) -> Option<&'static str> {
+        let view = self.view().filter(|_| self.noticing.is_empty())?;
+        words::unheard(view)
+    }
+
+    /// What someone wants of the call, with a key or in the bar, a menu or the tray.
+    pub fn asked(&self, request: CallRequest, cx: &mut Context<Self>) {
+        self.tell(
+            match request {
+                CallRequest::Mute(muted) => Command::Mute(muted),
+                CallRequest::Deafen(deafened) => Command::Deafen(deafened),
+                CallRequest::Talk(talking) => Command::Talk(talking),
+                CallRequest::Leave => Command::Leave,
+            },
+            cx,
+        );
+    }
+
+    /// Leaves the call because the app ends, and gives the server a moment to hear of it.
+    /// Nothing if there is no call.
+    pub fn leave_for_good(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        if !self.is_busy() {
+            return None;
+        }
+        self.tell(Command::Leave, cx);
+        Some(cx.spawn(async move |this, cx| {
+            // Usually after the first look. Without an answer, the server notices by itself.
+            for _ in 0..20 {
+                let pause = Duration::from_millis(50);
+                cx.background_executor().timer(pause).await;
+                if !matches!(this.read_with(cx, |this, _| this.is_busy()), Ok(true)) {
+                    break;
+                }
+            }
+            // What was handed to the network goes out.
+            let pause = Duration::from_millis(100);
+            cx.background_executor().timer(pause).await;
+        }))
+    }
+}
+
+pub fn home() -> Option<Route> {
+    Route::home("calls").ok()
+}
+
+/// The page for the call of a channel or conversation.
+pub fn route_to(channel: &Id) -> Option<Route> {
+    Route::object("calls", "channel", channel.as_str()).ok()
+}
+
+/// What a call is called: its channel or conversation.
+fn place(account: &Account, channel: Option<&Id>) -> SharedString {
+    let channel = channel.and_then(|id| account.lists.channel(id));
+    channel.map_or("Meeting".into(), |channel| {
+        account.lists.title(channel).into()
+    })
+}
+
+fn elapsed(account: &Account, started: u64) -> Duration {
+    let now = account.server_time(aulora_account::now().ticks);
+    let since = now.map_or(0, |now| now - i64::try_from(started).unwrap_or(now));
+    Duration::from_millis(u64::try_from(since).unwrap_or(0))
+}
+
+/// A guest's name is what they typed.
+fn name(account: &Account, row: &Participant) -> String {
+    match (&row.guest, Id::new(row.user.0.as_str())) {
+        (Some(typed), _) => format!("{typed} (guest)"),
+        (None, Some(user)) => account.lists.called(&user).to_owned(),
+        (None, None) => "…".into(),
+    }
+}
+
+pub struct CallsFeature(pub Entity<People>, pub Entity<Calling>);
+
+impl Feature for CallsFeature {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "calls",
+            name: "Calls",
+            glyph: "wave",
+        }
+    }
+    fn title(&self, route: &Route) -> Option<SharedString> {
+        match route.kind() {
+            None => Some("Calls".into()),
+            Some("channel") => Some("Call".into()),
+            Some(_) => None,
+        }
+    }
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+        let channel = route.id().filter(|_| route.kind() == Some("channel"));
+        let channel = channel.and_then(Id::new);
+        let (people, calling) = (self.0.clone(), self.1.clone());
+        Rc::new(CallsScreen(
+            cx.new(|cx| CallsView::new(people, calling, host, channel, cx)),
+        ))
+    }
+}
+
+struct CallsScreen(Entity<CallsView>);
+impl Screen for CallsScreen {
+    fn view(&self) -> AnyView {
+        self.0.clone().into()
+    }
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.0.read(cx).focus.clone()
+    }
+    fn revision(&self, _: &App) -> u64 {
+        0
+    }
+}

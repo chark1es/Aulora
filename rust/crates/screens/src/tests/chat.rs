@@ -1,19 +1,21 @@
 //! Conversations, with a store in memory that answers at once.
 
+mod calling;
 mod files;
+mod reacting;
 mod sharing;
 
 use aulora_api::{
     access::Permissions,
     chat::{ChannelSnapshot, Mentions, Message, Window},
 };
-use aulora_conversation::Drawer;
 use aulora_storage::{Account as Owner, DataKey, KeyError, KeyProvider, MemoryBackend, Store};
 
 use super::*;
 use crate::{
     chat::{Board, Does, Room, Said, State, Text},
     finding::{PAUSE, SETTLE},
+    stores::Hands,
 };
 
 struct NoKeys;
@@ -59,7 +61,7 @@ fn message(seq: i64, author: &str) -> Message {
 /// Mira's phone, in a workspace with one channel.
 struct Phone {
     client: Client,
-    stores: BTreeMap<u64, (Store, Drawer)>,
+    stores: BTreeMap<u64, (Store, Hands)>,
     account: u64,
     socket: u64,
     ticks: u64,
@@ -135,12 +137,12 @@ impl Phone {
                         self.errands.push(format!("open {account}"));
                         let memory = MemoryBackend::default();
                         let store = Store::open(memory, NoKeys, owner, Default::default());
-                        let own = (store.unwrap(), Drawer::default());
+                        let own = (store.unwrap(), Hands::default());
                         self.stores.insert(account, own);
                     }
-                    Errand::Run { account, job } => {
-                        let (store, drawer) = self.stores.get_mut(&account).unwrap();
-                        let backs = drawer.run(store, job);
+                    Errand::Run { account, work } => {
+                        let (store, hands) = self.stores.get_mut(&account).unwrap();
+                        let backs = hands.run(store, work);
                         let stored = Stored::Back { account, backs };
                         let out = self.client.stored(stored, later(self.ticks));
                         self.out.extend(out);

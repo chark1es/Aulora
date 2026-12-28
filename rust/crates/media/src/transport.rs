@@ -49,6 +49,11 @@ pub trait RemoteMedia: Send + Sync {
 pub trait Transport: Send + Sync + 'static {
     /// What this build can show.
     fn decodes(&self) -> Vec<VideoCodec>;
+    /// The system records by itself, as on phones. Then nobody hears what the engine
+    /// pushes, publishing the microphone opens it, and only muting stops it.
+    fn records(&self) -> bool {
+        false
+    }
     /// Joins the room. Everything that happens to the connection afterwards
     /// goes to `events`, but not [`LinkEvent::Connected`]: returning says that.
     fn connect(

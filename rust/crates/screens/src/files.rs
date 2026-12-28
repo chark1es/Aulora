@@ -509,7 +509,7 @@ impl Client {
 
     /// Whether anything is still being sent or loaded.
     pub fn is_busy(&self) -> bool {
-        self.rooms.is_busy()
+        self.rooms.is_busy() || self.sections.is_busy()
     }
 
     /// The system is about to stop the app. [`Hint::Rested`] says that everything is written
@@ -517,28 +517,40 @@ impl Client {
     pub fn pause(&mut self, now: Now) -> Vec<Do> {
         let all = self.rooms.accounts();
         self.resting = all.iter().copied().collect();
-        if all.is_empty() {
-            self.hints.push(Hint::Rested);
-        }
         let mut out = vec![];
         for account in all {
             out.extend(self.files(account, now, |talks, accounts| talks.pause(accounts, now)));
         }
+        let outcome = self.sections.pause(&mut self.accounts, now);
+        out.extend(self.take(outcome));
+        // Only now everybody has begun to write something down.
+        self.pauses = true;
+        self.check_rest();
         out
     }
 
     /// The system lets the app go on after all.
     pub fn go_on(&mut self, now: Now) -> Vec<Do> {
         self.resting.clear();
+        self.pauses = false;
         let mut out = vec![];
         for account in self.rooms.accounts() {
             out.extend(self.files(account, now, |talks, accounts| talks.go_on(accounts, now)));
         }
+        let outcome = self.sections.go_on(&mut self.accounts, now);
+        out.extend(self.take(outcome));
         out
     }
 
     pub(crate) fn rested(&mut self, account: u64) {
-        if self.resting.remove(&account) && self.resting.is_empty() {
+        self.resting.remove(&account);
+        self.check_rest();
+    }
+
+    /// Says once that everything is written down, after [`Client::pause`].
+    pub(crate) fn check_rest(&mut self) {
+        let rests = self.resting.is_empty() && !self.sections.is_resting();
+        if rests && std::mem::take(&mut self.pauses) {
             self.hints.push(Hint::Rested);
         }
     }
@@ -582,8 +594,8 @@ impl Client {
                 goes_back: true,
                 is_list: false,
                 spot: None,
-                room: None,
                 picture: (file.kind == Some(Kind::Picture)).then(|| (account, id.clone())),
+                ..Shape::default()
             },
             status: notice,
             busy: false,

@@ -150,11 +150,16 @@ bridge prepare
 bridge status
 ```
 
-**True afterwards:** every backfill says `finished`.
+**True afterwards:** every backfill says `finished`. If `attachmentScopes` wasn't before, the step also checks that
+each message was read exactly once.
+
+The server itself reads 500 messages a minute, so that nobody notices it. `prepare` runs the same pages one after the
+other, and the cron may go on beside it.
 
 | If not | Do this |
 | --- | --- |
-| It times out on `memberRoles` or `attachmentScopes` | They advance once a minute. Large servers need longer: set `BRIDGE_DRAIN_TIMEOUT` in seconds. If the count stands still, read the engine's log for the cron |
+| "the server is frozen, so this can't be finished now" | Run `bridge unfreeze`, then `bridge prepare` again |
+| "nothing has moved" with `memberRoles` or `attachmentScopes` | Read the engine's log, then run it again. It goes on where it was |
 | `setupMigrations` or `encryptionKey` is unfinished | Run `docker compose run --rm setup` and repeat |
 
 ## 6. `freeze` — drain and freeze under load
@@ -174,7 +179,7 @@ bridge gate 2.0.0
 
 | If not | Do this |
 | --- | --- |
-| "jobs did not finish in time" | One of the named jobs was already due when `freeze` began and is stuck. Read the engine's log for it. New jobs can't cause this |
+| "jobs did not finish in time" | One of the named jobs was already due when `freeze` began and is stuck. Read the engine's log for it. New jobs can't cause this. After "nobody can write any more" it names a job that still runs. Then run it again |
 | "running jobs did not finish in time" | An action, such as a transcript summary, is still running. Repeat `bridge freeze`: it goes on waiting |
 | "WARNING: new jobs keep coming" | The freeze went on. The named cleanup is held, so the export may contain rows that were being deleted. Note the names and report them |
 | "End every call before freezing" | Someone joined a call that was already running. Run the step again |

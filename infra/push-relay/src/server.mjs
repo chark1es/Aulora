@@ -9,7 +9,7 @@
  * Contract (POST /v1/wake):
  *   Authorization: Bearer <PUSH_RELAY_TOKEN>
  *   {
- *     "v": 1,
+ *     "v": 1,                     // 2 from a server of 2.0: its app shows the wake itself
  *     "serverId": "<opaque>",
  *     "channelId": "<opaque>",
  *     "messageId": "<opaque>",

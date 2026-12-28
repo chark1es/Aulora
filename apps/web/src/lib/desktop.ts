@@ -372,6 +372,8 @@ export interface DesktopUpdateStatus {
   readonly pubDate?: number | null;
   readonly source?: "menu" | "auto";
   readonly downloaded?: boolean;
+  /** What the next major version needs, if this computer is too old for it. */
+  readonly needs?: string;
 }
 
 export interface DesktopUpdateProgress {
@@ -410,6 +412,7 @@ export async function checkDesktopUpdate(nextMajor = false): Promise<DesktopUpda
       error: typeof value.error === "string" ? value.error : null,
       pubDate: typeof value.pubDate === "number" ? value.pubDate : null,
       ...(typeof value.downloaded === "boolean" ? { downloaded: value.downloaded } : {}),
+      ...(typeof value.needs === "string" ? { needs: value.needs } : {}),
     };
   } catch (error) {
     return {
@@ -437,8 +440,9 @@ export async function downloadDesktopUpdate(nextMajor = false): Promise<void> {
 /** Installs the verified download and restarts the shell. */
 export async function installDesktopUpdate(): Promise<void> {
   // The replacement can be 2.0, which cannot read this webview's storage.
-  const { writeRecoverySnapshot } = await import("./desktop-handoff");
+  const { writeChoicesHandoff, writeRecoverySnapshot } = await import("./desktop-handoff");
   await writeRecoverySnapshot();
+  await writeChoicesHandoff();
   await invokeDesktopCommand("install_app_update");
 }
 
