@@ -4,7 +4,8 @@
 //!
 //! A new one adds a line to [`READY`], a field to [`Sections`] and to both of its lists, a
 //! variant to `Pane` and to [`Action`], and one to [`Work`](crate::stores::Work) and
-//! [`Backs`](crate::stores::Backs) if it keeps something in the store.
+//! [`Backs`](crate::stores::Backs) if it keeps something in the store. If someone writes there,
+//! it adds one to [`Paper`], and a line to [`Sections::on`] and [`Sections::on_mut`].
 
 use aulora_account::{Account, Accounts, Do, Now, Told};
 use aulora_api::access::{Section, SectionState};
@@ -13,6 +14,8 @@ use crate::{
     Errand, Numbers, Pane,
     chat::Hint,
     files::Chore,
+    input::Held,
+    paper::{At, Page, Paper, Typing},
     view::{Action, Row},
 };
 
@@ -41,7 +44,7 @@ pub(crate) struct Outcome {
 }
 
 impl Outcome {
-    fn join(&mut self, other: Self) {
+    pub fn join(&mut self, other: Self) {
         self.dos.extend(other.dos);
         self.errands.extend(other.errands);
         self.chores.extend(other.chores);
@@ -80,6 +83,29 @@ pub(crate) trait Part {
 
     /// The system lets the app go on after all.
     fn go_on(&mut self, accounts: &mut Accounts, now: Now) -> Outcome;
+
+    // Only for a section where someone writes. It gets its own papers and no others.
+
+    /// What the screen shows. Nothing if there is no such text any more.
+    fn page(&self, _: &Accounts, _: (u64, &Paper), _: Now) -> Option<Page> {
+        None
+    }
+
+    /// What this field has, for as long as its screen is open. Nothing before someone has
+    /// been there.
+    fn held(&mut self, _: At<'_>) -> Option<&mut Held> {
+        None
+    }
+
+    /// The field has this now. See [`Held::wrote`].
+    fn wrote(&mut self, _: &mut Accounts, _: At<'_>, _: Typing, _: Now) -> Outcome {
+        Outcome::default()
+    }
+
+    /// Someone took one of the names on offer.
+    fn take_offer(&mut self, _: &mut Accounts, _: At<'_>, _: &str, _: Now) -> Outcome {
+        Outcome::default()
+    }
 }
 
 /// The state of all of them.
@@ -93,6 +119,15 @@ impl Sections {
 
     fn all_mut(&mut self) -> [&mut dyn Part; 0] {
         []
+    }
+
+    /// The section that this text belongs to.
+    pub fn on(&self, paper: &Paper) -> &dyn Part {
+        match *paper {}
+    }
+
+    pub fn on_mut(&mut self, paper: &Paper) -> &mut dyn Part {
+        match *paper {}
     }
 
     fn each(&mut self, mut call: impl FnMut(&mut dyn Part) -> Outcome) -> Outcome {
@@ -152,6 +187,7 @@ pub(crate) fn rows(account: &Account, numbers: &mut Numbers) -> Vec<Row> {
         is_heading: false,
         badge: None,
         tap: Some((open(account.number), "Open")),
+        ..Row::default()
     };
     there.map(row).collect()
 }

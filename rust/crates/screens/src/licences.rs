@@ -20,6 +20,7 @@ pub(crate) fn list(account: u64, notices: &Notices) -> View {
         is_heading: false,
         badge: None,
         tap: Some((Action::OpenLicence(account, at), "Open")),
+        ..Row::default()
     });
     screen(
         "Licences".into(),
@@ -40,6 +41,7 @@ pub(crate) fn page(notices: &Notices, at: usize) -> View {
             is_heading,
             badge: None,
             tap: None,
+            ..Row::default()
         });
     };
     let Some(part) = notices.parts.get(at) else {

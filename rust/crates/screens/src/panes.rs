@@ -98,6 +98,13 @@ impl<W: Clone + Ord, P: PartialEq> Panes<W, P> {
         true
     }
 
+    /// Closes what is on top in this workspace, whichever is shown.
+    pub fn back_in(&mut self, workspace: &W) {
+        if let Some((_, panes)) = self.open.iter_mut().find(|(own, _)| own == workspace) {
+            panes.pop();
+        }
+    }
+
     /// Forgets the other workspaces, such as after someone signed out.
     pub fn retain(&mut self, is_there: impl Fn(&W) -> bool) {
         self.open.retain(|(own, _)| is_there(own));

@@ -1023,6 +1023,7 @@ impl Client {
                 is_heading: false,
                 badge: None,
                 tap: Some((Action::Message(room.clone(), message.clone(), does), spoken)),
+                ..Row::default()
             });
         };
         let (talk, place) = (self.talk(room), room.place());
