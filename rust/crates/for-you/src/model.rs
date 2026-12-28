@@ -7,7 +7,7 @@ use aulora_client_chat::unread::Total;
 use aulora_client_notices::{
     Choices, Chosen, Cue, Edit, Inbox, Kind, Notice, Notices, Place, Scope, Settings, Step, View,
 };
-use aulora_feature::{accounts, decide, hear_all, hear_notices, now, numbered};
+use aulora_feature::{accounts, decide, hear_all, hear_notices, hear_taken_back, now, numbered};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use jiff::tz::TimeZone;
 
@@ -41,7 +41,7 @@ pub struct Model {
     rings: Vec<String>,
     ringing: Option<Task<()>>,
     wake: Option<Task<()>>,
-    _hears: [Option<Subscription>; 2],
+    _hears: [Option<Subscription>; 3],
 }
 
 impl Model {
@@ -72,6 +72,12 @@ impl Model {
                     this.drive(cx, |notices, accounts, now| {
                         let (title, words) = (&notice.title, &notice.words);
                         notices.tell(accounts, notice.number, &route, title, words, now)
+                    });
+                }),
+                hear_taken_back(cx, |this: &mut Self, taken, cx| {
+                    let route = taken.route.to_string();
+                    this.drive(cx, |notices, accounts, now| {
+                        notices.take_back(accounts, taken.number, &route, now)
                     });
                 }),
             ],

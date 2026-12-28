@@ -128,7 +128,8 @@ pub struct Seen {
 }
 
 impl Shell {
-    /// What someone sees in this window now, one for each pane. Empty unless they work in it.
+    /// What someone sees in this window now, one for each pane that is drawn. Empty unless they
+    /// work in it.
     /// Ask when something arrives: the shell doesn't hear of changes inside a screen.
     pub fn in_front(&self, w: &Window, cx: &App) -> Vec<Seen> {
         if !w.is_window_active() || self.has_cover() || self.detached {
@@ -137,7 +138,12 @@ impl Shell {
         let Some(server) = self.profile.read(cx).at(self.server) else {
             return vec![];
         };
-        let leaves = self.workspace.root().leaves();
+        let width = self.width(w);
+        // A window that is too narrow for all panes draws only this one.
+        let only = self.columns(width).collapsed(width);
+        let only = only.then(|| self.workspace.focused());
+        let mut leaves = self.workspace.root().leaves();
+        leaves.retain(|leaf| only.is_none_or(|only| leaf.id == only));
         let seen = leaves.iter().filter_map(|leaf| {
             let tab = leaf.active();
             let within = match self.views.screens.get(&tab) {

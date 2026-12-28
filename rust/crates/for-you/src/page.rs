@@ -332,7 +332,7 @@ impl Render for List {
             Some((account, inbox, numbered(account, cx)?.server_time(cx)))
         });
         let Some((account, inbox, now)) = found else {
-            return page.child(kit::text(GONE));
+            return page.child(kit::paragraph(id(&self.host, "gone"), GONE));
         };
         let state = Self::state(&inbox, now);
         let more = inbox.more_threads;
@@ -397,7 +397,7 @@ impl Render for List {
         }
         if more {
             let words = "Older threads are in their conversations.";
-            column = column.child(kit::muted(colors, words));
+            column = column.child(kit::note(colors, id(&self.host, "older"), words));
         }
         page.on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
             this.walk(&order, event, w, cx);

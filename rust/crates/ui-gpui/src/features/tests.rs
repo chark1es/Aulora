@@ -201,6 +201,16 @@ fn only_what_someone_sees_is_in_front() {
         route: "board/card/7".parse().unwrap(),
         within: vec!["item-3".into()],
     };
+    // The sample workspace has a file in the pane beside it.
+    let file = Seen {
+        server: "RS".into(),
+        route: "drive/file/q3-roadmap".parse().unwrap(),
+        within: vec![],
+    };
+    assert_eq!(seen(&mut rig), [card.clone(), file]);
+    // There is only room for the pane that someone works in, so nobody sees the file.
+    rig.v.simulate_resize(size(px(640.), px(676.)));
+    rig.v.run_until_parked();
     assert_eq!(seen(&mut rig), [card]);
     rig.follow("aulora://open/RS/board/card/7?at=covered")
         .unwrap();

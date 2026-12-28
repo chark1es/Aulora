@@ -1497,11 +1497,11 @@ pub(crate) mod tests {
         static MANNER: Cell<Manner> = Cell::default();
     }
 
-    /// A feature whose screen always has something to lose.
     thread_local! {
         /// What the editor has on its way.
         pub(crate) static BUSY: Cell<Option<&'static str>> = const { Cell::new(None) };
     }
+    /// A feature whose screen always has something to lose.
     struct Editor;
     impl Feature for Editor {
         fn manifest(&self) -> Manifest {

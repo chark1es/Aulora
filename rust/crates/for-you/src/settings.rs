@@ -322,8 +322,9 @@ impl Settings {
             .children(self.sounds(cx))
             .child(kit::section(self.id("quiet"), "Quiet times"))
             .children(self.quiet(w, cx))
-            .child(kit::muted(
+            .child(kit::note(
                 colors,
+                self.id("device"),
                 "These are only for this device. During quiet times messages still count.",
             ))
     }
@@ -455,7 +456,7 @@ impl Settings {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(kit::muted(colors, "They begin on"))
+                    .child(kit::note(colors, self.id("begin"), "They begin on"))
                     .child(
                         div()
                             .id(self.id("days"))
@@ -564,11 +565,12 @@ impl Settings {
             .flex_col()
             .gap_2()
             .when(differ.contains(&true), |x| {
-                x.child(kit::muted(colors, "Its channels differ now."))
+                let own = self.id(&format!("{id}.differ"));
+                x.child(kit::note(colors, own, "Its channels differ now."))
             })
             .child(levels)
             .child(mutes)
-            .children(until.map(|words| kit::muted(colors, words)))
+            .children(until.map(|words| kit::note(colors, self.id(&format!("{id}.until")), words)))
             .child(everyone)
             .when(chosen.saving, |x| {
                 let words = "Not saved yet. This is sent as soon as there is a connection.";
@@ -684,7 +686,7 @@ impl Settings {
                     let place = self.place(&key, &scope, &chosen, now, cx).px_3().pb_4();
                     let later = matches!(scope, Scope::Category(_)).then(|| {
                         let words = "A channel that is added later follows the workspace.";
-                        kit::muted(colors, words)
+                        kit::note(colors, self.id(&format!("{key}.later")), words)
                     });
                     rows.push(place.children(later));
                 }

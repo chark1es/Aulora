@@ -63,7 +63,6 @@ fn mention(stage: &mut Stage, cx: &mut TestAppContext) {
     own.mentions_me = true;
     let window = json!({"messages": [own], "older": false, "newer": false});
     stage.answer("chat.history", &window, cx);
-    stage.name_everyone(cx);
 }
 
 /// Opens a page of the server, as a link does.
@@ -89,6 +88,7 @@ fn a_mention_is_announced_and_a_click_leads_to_it(cx: &mut TestAppContext) {
     go(&stage, "for-you", cx);
     assert_eq!(route(&stage, cx), "for-you");
     mention(&mut stage, cx);
+    stage.name_everyone(cx);
     let shown = cx.delivered_system_notifications();
     assert_eq!(shown.len(), 1);
     assert_eq!(&*shown[0].title, "Theo Park in #general");
@@ -127,6 +127,7 @@ fn the_keyboard_alone_goes_from_the_list_to_the_message(cx: &mut TestAppContext)
     stage.answer("chat.threads", &json!({"items": [], "next": null}), cx);
     assert!(stage.page(cx).contains("Nothing waits for you."));
     mention(&mut stage, cx);
+    stage.name_everyone(cx);
     route(&stage, cx);
     let row = "New, Theo Park in #general, @Mira look";
     for _ in 0..60 {
@@ -147,6 +148,7 @@ fn the_list_of_channels_leads_there_and_says_how_much_waits(cx: &mut TestAppCont
     route(&stage, cx);
     stage.tab_to("For you", cx);
     mention(&mut stage, cx);
+    stage.name_everyone(cx);
     route(&stage, cx);
     stage.tab_to("For you, 1 waiting", cx);
     stage.press("enter", cx);
@@ -166,6 +168,13 @@ fn a_switch_answers_the_keyboard_and_says_what_it_is(cx: &mut TestAppContext) {
     };
     assert!(!on(cx));
     mention(&mut stage, cx);
+    // Nobody asks for a name that no notice needs.
+    assert!(
+        !stage
+            .asked
+            .iter()
+            .any(|(_, to)| to.ends_with("/people.by_id"))
+    );
     assert!(cx.shown_system_notifications().is_empty());
 }
 
@@ -175,6 +184,7 @@ fn signing_out_takes_its_notices_away(cx: &mut TestAppContext) {
     know(&mut stage, cx);
     go(&stage, "for-you", cx);
     mention(&mut stage, cx);
+    stage.name_everyone(cx);
     assert_eq!(cx.delivered_system_notifications().len(), 1);
     let number = cx.update(|cx| stage.people.read(cx).accounts().all()[0].number);
     cx.update(|cx| {
