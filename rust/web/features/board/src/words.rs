@@ -1,0 +1,264 @@
+//! Texts of a card that someone changes: its title, the lines of its checklist,
+//! and its description. What was typed stays until it is saved.
+use crate::card::{NOTES, Unsaved, Whole, draft_place};
+use aulora_client_board::{Change, Writing};
+use aulora_client_chat::document::{Tick, ticked};
+use aulora_web_shell::Draft;
+use aulora_web_ui::{Show, TextField};
+use aulora_web_workspace::document;
+use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
+
+/// One line to change, in place of what it shows. `now` is the text as it is
+/// saved, or `None` if it is gone.
+#[component]
+pub fn LineForm(
+    whole: Whole,
+    label: &'static str,
+    #[prop(into)] now: Signal<Option<String>>,
+    change: Callback<Writing, Change>,
+    close: Callback<()>,
+) -> impl IntoView {
+    let begun = now.get_untracked().unwrap_or_default();
+    let writing = StoredValue::new(Writing::new(&begun));
+    let text = RwSignal::new(begun);
+    let problem = RwSignal::new(None::<String>);
+    let base = move || writing.with_value(|writing| writing.base.clone());
+    whole
+        .open
+        .shell
+        .protect(Signal::derive(move || text.with(|text| *text != base())));
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        writing.update_value(|writing| writing.text = text.get_untracked());
+        problem.set(None);
+        let change = change.run(writing.get_value());
+        spawn_local(async move {
+            let done = whole.change(change).await;
+            if text.is_disposed() {
+                return;
+            }
+            match done {
+                Ok(()) => close.run(()),
+                Err(Unsaved::Refused(why)) => problem.set(Some(why)),
+                Err(Unsaved::Contested) => problem.set(Some(match now.get_untracked() {
+                    Some(theirs) => {
+                        writing.update_value(|writing| writing.accept(&theirs));
+                        format!(
+                            "Someone else wrote “{theirs}” meanwhile. Save again to replace it."
+                        )
+                    }
+                    None => "Someone else removed this meanwhile.".into(),
+                })),
+            }
+        });
+    };
+    view! {
+        <form on:submit=save>
+            <TextField label value=text />
+            <p class="problem" role="alert">
+                {move || problem.get()}
+            </p>
+            <div class="actions">
+                <button class="button primary" type="submit">
+                    "Save"
+                </button>
+                <button class="button" type="button" on:click=move |_| close.run(())>
+                    "Cancel"
+                </button>
+            </div>
+        </form>
+    }
+}
+
+/// The description, to read and to change. A change that wasn't saved is still
+/// there after the page was closed.
+#[component]
+pub fn Description(whole: Whole) -> impl IntoView {
+    let place = whole.card.with_untracked(|card| {
+        let card = card.as_ref()?;
+        Some(draft_place(&card.board, &card.summary.id, NOTES))
+    });
+    let (stream, slot) = place.unwrap_or_default();
+    let draft = Draft::new(whole.open.shell, stream, slot);
+    let writing = RwSignal::new(Writing::restored(&draft.text.get_untracked()));
+    Effect::new(move |_| {
+        let kept = writing.with(|w| w.as_ref().map(Writing::stored).unwrap_or_default());
+        if draft.text.with_untracked(|text| *text != kept) {
+            draft.text.set(kept);
+        }
+    });
+    let notes = Memo::new(move |_| {
+        whole
+            .card
+            .with(|card| card.as_ref().map(|card| card.notes.clone()))
+            .unwrap_or_default()
+    });
+    let may = Memo::new(move |_| whole.may_edit());
+    let is_writing = Memo::new(move |_| writing.with(Option::is_some));
+    let node = NodeRef::<Textarea>::new();
+    let begin = move |_| {
+        writing.set(Some(Writing::new(&notes.get_untracked())));
+        request_animation_frame(move || {
+            if let Some(area) = node.try_get_untracked().flatten() {
+                let _ = area.focus();
+            }
+        });
+    };
+    let tick = Callback::new(move |tick: Tick| {
+        let base = notes.get_untracked();
+        if let Some(text) = ticked(&base, tick) {
+            whole.apply(Change::Notes(Writing { base, text }));
+        }
+    });
+    let heading = aulora_web_ui::fresh_id("description");
+    view! {
+        <section aria-labelledby=heading.clone()>
+            <h3 id=heading.clone()>"Description"</h3>
+            <Show
+                when=move || is_writing.get()
+                fallback=move || {
+                    view! {
+                        <div class="document-text">
+                            {move || document(&notes.get(), 3, may.get().then_some(tick))}
+                        </div>
+                        <Show when=move || notes.with(|notes| notes.trim().is_empty())>
+                            <p class="hint">"No description yet."</p>
+                        </Show>
+                        <Show when=move || may.get()>
+                            <button class="button" type="button" on:click=begin>
+                                "Edit the description"
+                            </button>
+                        </Show>
+                    }
+                }
+            >
+                <NotesForm whole writing notes may node />
+            </Show>
+        </section>
+    }
+}
+
+#[component]
+fn NotesForm(
+    whole: Whole,
+    writing: RwSignal<Option<Writing>>,
+    notes: Memo<String>,
+    may: Memo<bool>,
+    node: NodeRef<Textarea>,
+) -> impl IntoView {
+    let problem = RwSignal::new(None::<String>);
+    let id = aulora_web_ui::fresh_id("notes");
+    let text = move || writing.with(|w| w.as_ref().map(|w| w.text.clone()).unwrap_or_default());
+    // What is on its way is shown as the card's already, and isn't theirs.
+    let sent = RwSignal::new(None::<String>);
+    // Shown as soon as the other one has saved, and not only after a refusal.
+    let contested = Memo::new(move |_| {
+        writing.with(|w| {
+            w.as_ref().is_some_and(|w| {
+                notes.with(|now| w.is_contested(now) && sent.with(|s| s.as_ref() != Some(now)))
+            })
+        })
+    });
+    let save = move || {
+        let Some(mine) = writing.get_untracked() else {
+            return;
+        };
+        problem.set(None);
+        sent.set(Some(mine.text.clone()));
+        spawn_local(async move {
+            let done = whole.change(Change::Notes(mine.clone())).await;
+            if problem.is_disposed() {
+                return;
+            }
+            sent.set(None);
+            match done {
+                // Someone can have written on meanwhile.
+                Ok(()) => writing.update(|writing| {
+                    if let Some(now) = writing.take_if(|now| now.text != mine.text) {
+                        *writing = Some(Writing {
+                            base: mine.text,
+                            text: now.text,
+                        });
+                    } else {
+                        *writing = None;
+                    }
+                }),
+                // Theirs stands beside it by now.
+                Err(Unsaved::Contested) => {}
+                Err(Unsaved::Refused(why)) => problem.set(Some(why)),
+            }
+        });
+    };
+    let replace = move |_| {
+        writing.update(|writing| {
+            if let Some(writing) = writing {
+                notes.with_untracked(|now| writing.accept(now));
+            }
+        });
+        save();
+    };
+    let keys = move |event: KeyboardEvent| {
+        if event.key() == "Enter" && (event.ctrl_key() || event.meta_key()) && !event.is_composing()
+        {
+            event.prevent_default();
+            save();
+        }
+    };
+    view! {
+        <Show when=move || contested.get()>
+            <div class="theirs" role="status">
+                <p>"Someone else has changed the description meanwhile. This is theirs:"</p>
+                <div class="document-text">{move || document(&notes.get(), 4, None)}</div>
+                <div class="actions">
+                    <button class="button" type="button" on:click=replace>
+                        "Replace it with mine"
+                    </button>
+                    <button class="button" type="button" on:click=move |_| writing.set(None)>
+                        "Take theirs"
+                    </button>
+                </div>
+            </div>
+        </Show>
+        <form on:submit=move |event| {
+            event.prevent_default();
+            save();
+        }>
+            <div class="field">
+                <label for=id.clone()>"Description, with Markdown"</label>
+                <textarea
+                    id=id
+                    rows="10"
+                    autocomplete="off"
+                    node_ref=node
+                    prop:value=text
+                    on:keydown=keys
+                    on:input=move |event| {
+                        let text = event_target_value(&event);
+                        writing
+                            .update(|writing| {
+                                if let Some(writing) = writing {
+                                    writing.text = text;
+                                }
+                            });
+                    }
+                ></textarea>
+            </div>
+            <Show when=move || !may.get()>
+                <p class="problem">"You can't change this card any more. Copy what you need."</p>
+            </Show>
+            <p class="problem" role="alert">
+                {move || problem.get()}
+            </p>
+            <div class="actions">
+                <Show when=move || !contested.get()>
+                    <button class="button primary" type="submit">
+                        "Save"
+                    </button>
+                </Show>
+                <button class="button" type="button" on:click=move |_| writing.set(None)>
+                    "Discard my changes"
+                </button>
+            </div>
+        </form>
+    }
+}
