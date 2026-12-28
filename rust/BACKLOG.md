@@ -252,6 +252,13 @@ The owner made this decision on 16 December 2026.
 - (DeepSeek) `build.json` has no schema version, so older manifests get a generic “differs” error. Verification still rejects them and binds each manifest to its revision.
 - (Astra) (Opus) A writer racing the pre-launch hash check and execution would have to guess a fresh path inside a private `0700` directory. Such interference falls outside the honest-operator model.
 
+## A change for everybody makes every device check every stream (M5 benchmark)
+
+A change that names nobody, such as switching calls off, makes each socket authorize all its streams, one after the
+other. A desktop follows up to 180 in a large workspace. [Rust devices](../.github/workflows/rust-devices.yml) measures
+it by hand: how long the devices are held up, and how many transactions it takes. Record its numbers with the benchmark
+of M5, before and after streams of one kind are authorized together.
+
 ## The bundled push relay serves no UnifiedPush
 
 `push-relay` in the Compose files is the image of 1.9.1. Its UnifiedPush adapter sends a wake to any address
