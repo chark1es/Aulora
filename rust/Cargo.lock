@@ -854,6 +854,7 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-connections",
  "aulora-storage",
@@ -1571,8 +1572,10 @@ version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
+ "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-connections",
+ "aulora-client-files",
  "aulora-connections",
  "aulora-feature",
  "aulora-storage",
