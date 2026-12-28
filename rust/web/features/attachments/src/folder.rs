@@ -2,22 +2,22 @@
 //! that says how far it is. Which files the server takes and what they are called is decided
 //! in `aulora-client-files`.
 use crate::{
-    Arrived, Care, Fresh, Held, Picking, Tray,
+    Arrived, Care, Fresh, Picking, Tray,
     care::Asked,
     clean::{Look, look},
     size_text,
-    tray::{CHANGED, Desk, Row, Stand, readable, upload},
+    tray::{Behalf, CHANGED, Desk, Row, Stand, readable, upload},
 };
 use aulora_client_clean::{Doing, Kind, Tells, question};
 use aulora_client_files::making;
 use aulora_web_client::Link;
-use aulora_web_shell::pause;
+use aulora_web_shell::{Shell, pause};
 use aulora_web_ui::Show;
 use futures_channel::oneshot;
 use js_sys::Reflect;
 use leptos::{prelude::*, task::spawn_local};
 use std::time::Duration;
-use web_sys::{Blob, DragEvent, File, FileList, HtmlInputElement};
+use web_sys::{Blob, DragEvent, File, HtmlInputElement};
 
 /// So many files are on their way at once.
 const AT_ONCE: usize = 2;
@@ -38,23 +38,26 @@ const LOST: &str = "It couldn't be added. Try again.";
 /// A property that only some browsers have.
 const WHOLE: &str = "webkitdirectory";
 
-/// A folder as somebody has just picked it.
+/// A folder as somebody has just picked it, with everything that is in it.
 pub struct Whole {
-    name: String,
-    /// Each with the name that it gets.
-    files: Vec<(File, String)>,
-    /// There are more than [`MOST`], and the rest isn't in here.
-    cut: bool,
+    files: Vec<File>,
     about: String,
     care: Care,
 }
 
-/// The browser gives everything in the folder, and all that is within it. What the server
-/// takes no file of is left out, and so is what is hidden.
-fn gather(files: &FileList) -> (String, Vec<(File, String)>, bool) {
+/// One that is in the tray now. The part finds it in the context.
+#[derive(Clone, Copy)]
+pub struct Begun {
+    pub desk: Desk,
+    pub number: u32,
+}
+
+/// The folder's name, and each of its files with the name that it gets. What the server takes
+/// no file of is left out, and so is what is hidden. Also whether there are more than [`MOST`].
+fn gather(files: Vec<File>) -> (String, Vec<(File, String)>, bool) {
     let mut found = vec![];
     let mut whole = String::new();
-    for file in (0..files.length()).filter_map(|at| files.get(at)) {
+    for file in files {
         let path = Reflect::get(&file, &"webkitRelativePath".into()).ok();
         let path = path.and_then(|path| path.as_string()).unwrap_or_default();
         let hidden = path.split('/').skip(1).any(|part| part.starts_with('.'));
@@ -98,11 +101,9 @@ pub fn PickFolder(tray: Tray) -> impl IntoView {
                         let field: HtmlInputElement = event_target(&event);
                         if let Some(files) = field.files() {
                             let pressed = tray.pressed.try_update_value(Option::take).flatten();
-                            let (name, files, cut) = gather(&files);
+                            let files = (0..files.length()).filter_map(|at| files.get(at));
                             tray.put(Picking::Folder(Whole {
-                                name,
-                                files,
-                                cut,
+                                files: files.collect(),
                                 about: pressed.unwrap_or_else(|| tray.about.get_value()),
                                 care: tray.care.get_value(),
                             }));
@@ -181,9 +182,9 @@ struct State {
 
 /// What the page shows of one.
 #[derive(Clone)]
-pub struct Folder {
+struct Folder {
     /// Also of what the tray holds for it.
-    pub number: u32,
+    number: u32,
     name: String,
     about: String,
     care: Care,
@@ -195,25 +196,32 @@ pub struct Folder {
     waits: ArcRwSignal<(u32, Option<&'static str>)>,
 }
 
-/// Begins with one that was just picked.
-pub fn take(desk: Desk, whole: Whole) {
-    let tray = desk.tray;
-    if whole.files.is_empty() {
-        tray.problem.set(Some(NOTHING.into()));
-        return;
+/// Begins with the folder that is in the context, and draws its line.
+pub fn draw(_: Shell) -> AnyView {
+    let Some(Begun { desk, number }) = use_context() else {
+        return ().into_any();
+    };
+    let whole = desk.wholes.try_update_value(|all| all.take(number));
+    let Some(Whole { files, about, care }) = whole.flatten() else {
+        return ().into_any();
+    };
+    let (name, files, cut) = gather(files);
+    if files.is_empty() || cut {
+        let problem = if cut { TOO_MANY } else { NOTHING };
+        desk.tray.problem.set(Some(problem.into()));
     }
-    if whole.cut {
-        tray.problem.set(Some(TOO_MANY.into()));
+    if files.is_empty() {
+        desk.remove(number);
+        return ().into_any();
     }
-    let number = desk.number();
     let folder = Folder {
         number,
-        name: whole.name,
-        about: whole.about,
-        care: whole.care,
+        name,
+        about,
+        care,
         state: ArcRwSignal::new(State {
             stage: Stage::Looking,
-            files: whole.files.len(),
+            files: files.len(),
             done: 0,
             failed: vec![],
             sent: 0,
@@ -222,22 +230,14 @@ pub fn take(desk: Desk, whole: Whole) {
         going: ArcRwSignal::new(vec![]),
         waits: ArcRwSignal::new((0, None)),
     };
-    tray.held.update(|held| {
-        held.push(Held {
-            number,
-            done: None,
-            failed: false,
-            asks: false,
-        });
-    });
-    desk.folders.update(|all| all.push(folder.clone()));
-    let files = whole.files.into_iter().map(|(file, name)| One {
+    let files = files.into_iter().map(|(file, name)| One {
         file,
         name,
         clean: None,
         settled: false,
     });
-    spawn_local(begin(desk, folder, files.collect()));
+    spawn_local(begin(desk, folder.clone(), files.collect()));
+    folder.line(desk)
 }
 
 /// Looks at all of them, asks once, and sends them.
@@ -388,7 +388,13 @@ async fn arrive(
     body: Blob,
 ) -> Result<(), String> {
     let (told, end) = oneshot::channel();
-    upload(desk, row, &one.file, body, Some((folder, told))).await?;
+    let waits = folder.clone();
+    let behalf = Behalf {
+        number: folder.number,
+        told,
+        waits: Box::new(move |full, milliseconds| waits.wait(desk, full, milliseconds)),
+    };
+    upload(desk, row, &one.file, body, Some(behalf)).await?;
     let id = end.await.unwrap_or_else(|_| Err(String::new()))?;
     // Somebody can have stopped it meanwhile, or left the page.
     let each = desk.tray.each.filter(|_| desk.holds(folder.number));
@@ -418,7 +424,7 @@ impl Folder {
     }
 
     /// The server takes nothing more for so many milliseconds. `full` if that is its limit.
-    pub fn wait(&self, desk: Desk, full: bool, milliseconds: u64) {
+    fn wait(&self, desk: Desk, full: bool, milliseconds: u64) {
         let why = if full { FULL } else { AWAY };
         let own = self.waits.with_untracked(|(count, _)| count + 1);
         self.waits.set((own, Some(why)));
@@ -492,7 +498,7 @@ impl Folder {
     }
 
     /// Its line in the tray.
-    pub fn draw(self, desk: Desk) -> AnyView {
+    fn line(self, desk: Desk) -> AnyView {
         let number = self.number;
         let label = format!("Folder {}", self.name);
         let progress = label.clone();

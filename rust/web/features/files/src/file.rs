@@ -1,9 +1,9 @@
 //! One file: what is in it, its versions, and what waits for a decision.
 use crate::{
     Inside,
-    actions::{FileDialog, others},
+    actions::{file_dialog, others},
     google::{Linked, STATUS},
-    history::{History, Past, save},
+    history::{Looks, Past, save},
     library::mark,
     may, name,
     paper::{Reads, Source},
@@ -14,18 +14,17 @@ use aulora_api::{
     Code, Id,
     attachments::Place as Upload,
     documents::TextKind,
-    files::{Conflict, Conflicts, File, FilePlace, Open, Opened, PageSource, Save, Side},
+    files::{Conflict, Conflicts, File, FilePlace, Open, Opened, PageSource, Save},
 };
 use aulora_client_files::{
-    conflict::Compared,
     save::Work,
     viewer::{Can, Pdf, Viewer, shown},
 };
 use aulora_web_attachments::{Arrived, Care, Pick, Tray, pages};
 use aulora_web_client::{StreamUpdate, Subscription};
 use aulora_web_identity::moment;
-use aulora_web_shell::{Part, Place, Route, Shell, piece};
-use aulora_web_ui::{For, Show};
+use aulora_web_shell::{Place, Route, Shell, piece};
+use aulora_web_ui::Show;
 use aulora_web_workspace::{document, workspace};
 use leptos::{prelude::*, task::spawn_local};
 
@@ -48,7 +47,7 @@ pub struct Page {
     pub shell: Shell,
     pub id: StoredValue<Id>,
     opened: RwSignal<Option<Opened>>,
-    conflicts: RwSignal<Vec<Conflict>>,
+    pub conflicts: RwSignal<Vec<Conflict>>,
     /// Deleted, or not for this person any more.
     gone: RwSignal<bool>,
     problem: RwSignal<Option<String>>,
@@ -175,7 +174,12 @@ impl Page {
 }
 
 pub fn file(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
-    let Inside { paper, google } = parts;
+    let Inside {
+        google,
+        versions,
+        dialog,
+        ..
+    } = parts;
     let page = Page::new(shell, id);
     let changes = Changes::new(shell);
     let file = Signal::derive(move || page.file());
@@ -189,7 +193,7 @@ pub fn file(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
     });
     let revision = Memo::new(move |_| file.with(|file| file.as_ref().map(|file| file.revision)));
     let waiting = Signal::derive(move || page.conflicts.with(|all| !all.is_empty()));
-    let past = Past::new(page, revision, waiting);
+    let past = Past::new(page, revision);
     let saves = Memo::new(move |_| page.saves());
     let manages = Memo::new(move |_| {
         file.with(|file| {
@@ -257,7 +261,20 @@ pub fn file(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
         })
     };
 
+    let undecided = move || {
+        provide_context(Looks::Undecided(past));
+        piece(shell, versions, "stack")
+    };
+    let history = move || {
+        provide_context(Looks::List {
+            past,
+            saves,
+            changes,
+        });
+        piece(shell, versions, "stack")
+    };
     let open = RwSignal::new(false);
+    let changed = Callback::new(move |()| page.load());
     let line = move || {
         let file = file.get()?;
         let saver = workspace().name(&file.saved_by);
@@ -329,12 +346,22 @@ pub fn file(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
                 </Show>
                 {move || marked().map(|text| view! { <p class="tag">{text}</p> })}
                 <Show when=move || waiting.get()>
-                    <Undecided page past />
+                    {undecided}
                 </Show>
-                <Content page revision seen paper />
+                <Content page revision seen parts />
                 {linked}
-                <History page past saves changes />
-                <FileDialog shell file open done=Callback::new(move |()| page.load()) />
+                <section class="history">
+                    <button
+                        class="button"
+                        type="button"
+                        aria-expanded=move || past.open.get().to_string()
+                        on:click=move |_| past.open.update(|open| *open = !*open)
+                    >
+                        "Versions"
+                    </button>
+                    <Show when=move || past.open.get()>{history}</Show>
+                </section>
+                {file_dialog(shell, dialog, file, open, changed)}
             </article>
         }
         .into_any()
@@ -347,86 +374,13 @@ fn is_shared(file: &File) -> bool {
     file.place != FilePlace::Private || !others(file).is_empty()
 }
 
-/// Which versions wait for a decision. The desktop app compares them.
-#[component]
-fn Undecided(page: Page, past: Past) -> impl IntoView {
-    let pairs = move || {
-        let file = page.file();
-        let conflicts = page.conflicts.get();
-        let compared = |file: &File| {
-            conflicts
-                .into_iter()
-                .map(|conflict| Compared::new(file, conflict))
-                .collect::<Vec<_>>()
-        };
-        file.as_ref().map(compared).unwrap_or_default()
-    };
-    let side = move |of: &Compared, side: Side| {
-        let revision = of.revision(side);
-        let what = match side {
-            Side::Current => "The current version",
-            Side::Other if of.conflict.from_drive => "The version from Google Drive",
-            Side::Other => "The other version",
-        };
-        let said = move || {
-            past.version(revision).map(|version| {
-                let author = workspace().name(&version.author);
-                format!(", by {author}, {}", moment(version.at))
-            })
-        };
-        let save = move |_| {
-            if let Some(file) = page.now() {
-                save(page.shell, file.id.clone(), revision, name(&file));
-            }
-        };
-        view! {
-            <li class="row">
-                <span>{what} {said}</span>
-                <button
-                    class="link"
-                    type="button"
-                    aria-label=format!("Save version {revision}")
-                    on:click=save
-                >
-                    "Save to disk"
-                </button>
-            </li>
-        }
-    };
-    let pair = move |of: Compared| {
-        view! {
-            <li>
-                <ul role="list" class="rows" aria-label="Versions to decide between">
-                    {side(&of, Side::Current)}
-                    {side(&of, Side::Other)}
-                </ul>
-            </li>
-        }
-    };
-    view! {
-        <section class="question" aria-label="A decision is needed">
-            <p>
-                "Two people changed this file at the same time. Both versions are kept. In the \
-                 desktop app you can compare them and decide."
-            </p>
-            <ul role="list">
-                <For
-                    each=pairs
-                    key=|of| (of.conflict.id, of.conflict.tip, of.head)
-                    children=pair
-                />
-            </ul>
-        </section>
-    }
-}
-
 /// What is in the current version, as far as this client can show it.
 #[component]
 fn Content(
     page: Page,
     revision: Memo<Option<i64>>,
     seen: RwSignal<Option<i64>>,
-    paper: Part,
+    parts: Inside,
 ) -> impl IntoView {
     let shell = page.shell;
     let user = shell.user();
@@ -471,8 +425,9 @@ fn Content(
                 of: Source::File(page.id),
                 revision,
                 seen,
+                sheet: parts.sheet,
             });
-            Some(piece(shell, paper, "stack"))
+            Some(piece(shell, parts.paper, "stack"))
         }
         Viewer::Pages(_) => Some(pages(Signal::derive(move || {
             let (file, revision) = (page.id.try_get_value()?, revision.get()?);

@@ -190,12 +190,16 @@ part!(attached, draw_attached, ATTACHED, |shell, _| {
 part!(attach, draw_tray, TRAY, |shell, _| {
     aulora_web_attachments::draw_tray(shell)
 });
+part!(folder, draw_folder, FOLDER, |shell, _| {
+    aulora_web_attachments::draw_folder(shell)
+});
 part!(pages, draw_pages, PAGES, |shell, _| {
     aulora_web_attachments::draw_pages(shell)
 });
 pub const ATTACHMENTS: aulora_web_attachments::Parts = aulora_web_attachments::Parts {
     shown: ATTACHED,
     tray: TRAY,
+    folder: FOLDER,
     pages: PAGES,
 };
 part!(note, draw_note, NOTE, |shell, place| {
@@ -206,6 +210,10 @@ part!(note, draw_note, NOTE, |shell, place| {
 });
 const IN_FILES: aulora_web_files::Inside = aulora_web_files::Inside {
     paper: PAPER,
+    sheet: SHEET,
+    versions: VERSIONS,
+    dialog: FILE_DIALOG,
+    hits: HITS,
     google: GOOGLE,
 };
 pub const SHELVES: aulora_web_files::Files = aulora_web_files::Files {
@@ -221,6 +229,18 @@ part!(file, draw_file, FILE, |shell, place| {
 });
 part!(paper, draw_paper, PAPER, |shell, _| {
     aulora_web_files::paper(shell)
+});
+part!(sheet, draw_sheet, SHEET, |shell, _| {
+    aulora_web_files::sheet(shell)
+});
+part!(versions, draw_versions, VERSIONS, |shell, _| {
+    aulora_web_files::versions(shell)
+});
+part!(file_dialog, draw_file_dialog, FILE_DIALOG, |shell, _| {
+    aulora_web_files::dialog(shell)
+});
+part!(hits, draw_hits, HITS, |shell, _| {
+    aulora_web_files::hits(shell)
 });
 part!(google, draw_google, GOOGLE, |shell, _| {
     aulora_web_files::google(shell)

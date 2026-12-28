@@ -800,6 +800,7 @@ name = "aulora-client-edit"
 version = "0.1.0"
 dependencies = [
  "aulora-api",
+ "serde_json",
 ]
 
 [[package]]

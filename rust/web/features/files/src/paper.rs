@@ -3,17 +3,18 @@
 use aulora_api::{
     Id,
     documents::{Block, Content, Deck, ListKind, Run, Shape, ShapeKind, TextFormat, Word},
-    files::{Action, GoogleView, View as Ask, ViewGoogle, Viewed},
+    files::{Action, View as Ask, ViewGoogle, Viewed},
 };
 use aulora_client_edit::{
     format::{Marks, given},
-    look::{MOST_COLUMNS, MOST_ROWS, Table, TableCell, letters, name_of, tables},
+    read,
 };
 use aulora_client_files::view::Reading;
-use aulora_web_shell::{Shell, pause};
-use aulora_web_ui::{For, Grid, GridCell, Show};
+use aulora_web_shell::{Part, Shell, pause, piece};
+use aulora_web_ui::{For, Show};
 use leptos::{prelude::*, task::spawn_local};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
+use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 
 /// So many pieces of a document are drawn, and as many more on demand.
@@ -41,13 +42,16 @@ pub struct Reads {
     /// Which version is on screen. It can be an older one while the newest is loaded, or if it
     /// can't be.
     pub seen: RwSignal<Option<i64>>,
+    /// Draws tables.
+    pub sheet: Part,
 }
 
 /// What is there to draw.
-enum Held {
+pub enum Held {
     Word(Word),
     Deck(Deck),
-    Tables(Vec<Table>),
+    /// A workbook or a CSV file, which the part for tables makes ready.
+    Tables(Content),
     /// A table whose quotes don't match is only text.
     Text(String),
 }
@@ -58,7 +62,7 @@ impl Held {
             Content::Word(word) => Self::Word(word),
             Content::Deck(deck) => Self::Deck(deck),
             Content::Text(text) => Self::Text(text.text.concat()),
-            Content::Workbook(_) | Content::Grid(_) => Self::Tables(tables(&content)),
+            Content::Workbook(_) | Content::Grid(_) => Self::Tables(content),
             Content::Pdf(_) | Content::Picture(_) => return None,
         })
     }
@@ -73,14 +77,14 @@ impl Held {
 }
 
 #[derive(Clone, Copy)]
-struct Paper {
+pub struct Paper {
     shell: Shell,
     of: Source,
     seen: RwSignal<Option<i64>>,
     /// It stays until a newer version is here as a whole.
-    held: RwSignal<Option<Arc<Held>>>,
+    pub held: RwSignal<Option<Arc<Held>>>,
     /// Changes with what is held.
-    version: RwSignal<u32>,
+    pub version: RwSignal<u32>,
     /// Parts that are here, and all of them once that is known.
     progress: RwSignal<(usize, Option<usize>)>,
     problem: RwSignal<Option<String>>,
@@ -93,15 +97,10 @@ type Failed = Option<String>;
 
 impl Paper {
     /// Asks for one part, and again while the server is busy.
-    async fn part<T: DeserializeOwned>(
-        self,
-        own: u32,
-        path: &str,
-        question: &impl Serialize,
-    ) -> Result<T, Failed> {
+    async fn part(self, own: u32, path: &str, question: &impl Serialize) -> Result<Value, Failed> {
         let mut tries = 0;
         loop {
-            let answer = self.shell.http().call(path, question).await;
+            let answer = self.shell.http().call::<Value>(path, question).await;
             if self.round.try_get_value() != Some(own) {
                 return Err(None);
             }
@@ -120,8 +119,9 @@ impl Paper {
     async fn file(self, own: u32, file: Id, revision: i64) -> Result<Option<Content>, Failed> {
         let mut reading = Reading::new(file, revision);
         while let Some(part) = reading.next() {
-            let part: Viewed = self.part(own, Ask::PATH, &part).await?;
-            reading.take(part).map_err(|_| Some(ODD.to_owned()))?;
+            let part = self.part(own, Ask::PATH, &part).await?;
+            let part = viewed(&part, "revision").and_then(|part| reading.take(part).ok());
+            part.ok_or_else(|| Some(ODD.to_owned()))?;
             self.progress.set(reading.progress());
         }
         Ok(reading.finish())
@@ -138,10 +138,11 @@ impl Paper {
                     modified_at: all.as_ref().map(|all| all.0),
                     part,
                 };
-                let next: GoogleView = self.part(own, ViewGoogle::PATH, &question).await?;
+                let next = self.part(own, ViewGoogle::PATH, &question).await?;
+                let next = viewed(&next, "modifiedAt").ok_or_else(|| Some(ODD.to_owned()))?;
                 match &mut all {
-                    None => all = Some((next.modified_at, next.parts, next.content)),
-                    Some((modified, ..)) if *modified != next.modified_at => break,
+                    None => all = Some((next.revision, next.parts, next.content)),
+                    Some((modified, ..)) if *modified != next.revision => break,
                     Some((.., content)) => {
                         if !content.join(next.content) {
                             return Err(Some(ODD.into()));
@@ -186,9 +187,24 @@ impl Paper {
     }
 }
 
+/// One answer. `revision` is the name of what says which version it is of.
+fn viewed(answer: &Value, revision: &str) -> Option<Viewed> {
+    Some(Viewed {
+        revision: answer[revision].as_i64()?,
+        parts: usize::try_from(answer["parts"].as_u64()?).ok()?,
+        content: read::content(&answer["content"])?,
+    })
+}
+
 /// Draws the file that is in the context.
 pub fn paper(shell: Shell) -> AnyView {
-    let Some(Reads { of, revision, seen }) = use_context() else {
+    let Some(Reads {
+        of,
+        revision,
+        seen,
+        sheet,
+    }) = use_context()
+    else {
         return ().into_any();
     };
     let paper = Paper {
@@ -235,7 +251,10 @@ pub fn paper(shell: Shell) -> AnyView {
         drawing.get()?;
         let held = paper.held.get_untracked()?;
         Some(match &*held {
-            Held::Tables(_) => sheets(paper),
+            Held::Tables(_) => {
+                provide_context(paper);
+                piece(shell, sheet, "stack")
+            }
             Held::Text(text) => view! {
                 <pre class="source" tabindex="0" role="group" aria-label="Text of the file">
                     {text.clone()}
@@ -466,7 +485,7 @@ fn shapes(shapes: &[Shape]) -> AnyView {
     flow.done()
 }
 
-fn look(marks: Marks) -> String {
+pub fn look(marks: Marks) -> String {
     let mut class = String::new();
     for (is, name) in [
         (marks.bold, "bold"),
@@ -518,136 +537,4 @@ fn inline(text: &str, runs: &[Run], given: &TextFormat) -> AnyView {
     }
     add(at, last, marks(None));
     all.into_any()
-}
-
-// Tables.
-
-/// What a cell shows, and what there is to say about it.
-fn shown(cell: &TableCell) -> GridCell {
-    GridCell {
-        text: cell.shown.clone(),
-        class: look(cell.marks),
-        note: cell.note.clone(),
-    }
-}
-
-/// All of a cell, also what has no room in it.
-fn told(table: &Table, (row, column): (usize, usize)) -> String {
-    let name = name_of(row, column);
-    let Some(cell) = table.get(row, column).filter(|cell| !cell.shown.is_empty()) else {
-        return format!("{name} is empty");
-    };
-    let mut text = format!("{name}: {}", cell.shown);
-    if cell.typed != cell.shown {
-        text = format!("{text} · {}", cell.typed);
-    }
-    if let Some(note) = &cell.note {
-        text = format!("{text} · {note}");
-    }
-    text
-}
-
-fn sheets(paper: Paper) -> AnyView {
-    let chosen = RwSignal::new(0_usize);
-    let at = RwSignal::new((0, 0));
-    // The table that is on screen.
-    fn with<T>(
-        held: Option<&Arc<Held>>,
-        chosen: usize,
-        read: impl FnOnce(&Table) -> T,
-    ) -> Option<T> {
-        match held.map(|held| &**held) {
-            Some(Held::Tables(all)) => all.get(chosen.min(all.len().checked_sub(1)?)).map(read),
-            _ => None,
-        }
-    }
-    let names = Memo::new(move |_| {
-        paper.held.with(|held| match held.as_deref() {
-            Some(Held::Tables(all)) => all
-                .iter()
-                .map(|table| table.name.clone())
-                .collect::<Vec<_>>(),
-            _ => vec![],
-        })
-    });
-    let size = Memo::new(move |_| {
-        let size = |table: &Table| (table.rows.len(), table.columns);
-        let size = paper
-            .held
-            .with(|held| with(held.as_ref(), chosen.get(), size));
-        size.unwrap_or_default()
-    });
-    let cut = Memo::new(move |_| {
-        let cut = paper
-            .held
-            .with(|held| with(held.as_ref(), chosen.get(), |table| table.cut));
-        cut == Some(true)
-    });
-    let version = Signal::derive(move || {
-        // Another sheet is another table, and there are far fewer of them than this.
-        paper.version.get().wrapping_mul(1 << 12) + chosen.get() as u32
-    });
-    let cell = Callback::new(move |(row, column): (usize, usize)| {
-        let cell = |table: &Table| table.get(row, column).map(shown);
-        let cell = paper
-            .held
-            .with_untracked(|held| with(held.as_ref(), chosen.get_untracked(), cell));
-        cell.flatten().unwrap_or_default()
-    });
-    let label = Signal::derive(move || {
-        let name = names.with(|names| names.get(chosen.get()).cloned());
-        match name.filter(|name| !name.is_empty()) {
-            Some(name) => format!("Table {name}"),
-            None => "Table".into(),
-        }
-    });
-    let all = move || {
-        paper
-            .held
-            .with(|held| with(held.as_ref(), chosen.get(), |table| told(table, at.get())))
-    };
-    let choose = move |(place, name): (usize, String)| {
-        view! {
-            <button
-                class="button"
-                type="button"
-                aria-pressed=move || (chosen.get() == place).to_string()
-                on:click=move |_| {
-                    at.set((0, 0));
-                    chosen.set(place);
-                }
-            >
-                {name}
-            </button>
-        }
-    };
-    let several = Memo::new(move |_| names.with(Vec::len) > 1);
-    let filled = Memo::new(move |_| size.get().0 > 0);
-    view! {
-        <Show when=move || several.get()>
-            <div class="actions" role="group" aria-label="Sheets">
-                <For
-                    each=move || names.get().into_iter().enumerate()
-                    key=Clone::clone
-                    children=choose
-                />
-            </div>
-        </Show>
-        <Show when=move || cut.get()>
-            <p class="hint">
-                {format!(
-                    "This table has more than the {MOST_ROWS} rows and {MOST_COLUMNS} columns that \
-                     are shown here. Save the file to see all of it.",
-                )}
-            </p>
-        </Show>
-        <Show
-            when=move || filled.get()
-            fallback=|| view! { <p class="hint">"There is nothing in it."</p> }
-        >
-            <p class="cell-said">{all}</p>
-            <Grid label size version head=letters cell at />
-        </Show>
-    }
-    .into_any()
 }

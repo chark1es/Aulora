@@ -1,13 +1,13 @@
 //! The lists of files, and adding new ones.
 use crate::{
     Inside,
-    actions::FileDialog,
+    actions::file_dialog,
     format,
     google::{Shelf as Google, is_connected},
     lists::Lists,
     name,
     saving::{Changes, new_file, once},
-    search::Search,
+    search::{Finding, Search},
     size,
 };
 use aulora_api::{
@@ -160,6 +160,10 @@ pub fn library(shell: Shell, place: Place, inside: Inside) -> AnyView {
             .collect::<Vec<Shelf>>()
     });
     let heading = fresh_id("files");
+    let finds = move || {
+        provide_context(Finding { search, choose });
+        piece(shell, inside.hits, "stack")
+    };
     let row = move |file: File| view! { <Row file choose /> };
     view! {
         <div
@@ -204,7 +208,7 @@ pub fn library(shell: Shell, place: Place, inside: Inside) -> AnyView {
                 />
             </form>
             <Show when=move || search.is_on()>
-                <Hits search choose />
+                {finds}
             </Show>
             <div class="shelves" hidden=move || search.is_on()>
                 <nav class="places" aria-label="Lists of files">
@@ -228,7 +232,7 @@ pub fn library(shell: Shell, place: Place, inside: Inside) -> AnyView {
                     there
                         .get()
                         .then(|| {
-                            provide_context(Google { paper: inside.paper });
+                            provide_context(Google { inside });
                             piece(shell, inside.google, "stack")
                         })
                 }}
@@ -272,51 +276,14 @@ pub fn library(shell: Shell, place: Place, inside: Inside) -> AnyView {
                     </Show>
                 </section>
             </div>
-            <FileDialog shell file open done=Callback::new(move |()| changed()) />
+            {file_dialog(shell, inside.dialog, file, open, Callback::new(move |()| changed()))}
         </div>
     }
     .into_any()
 }
 
-/// What the search has found, in place of the lists.
-#[component]
-fn Hits(search: Search, choose: Callback<Id>) -> impl IntoView {
-    let count = Memo::new(move |_| search.files.with(Vec::len));
-    let said = move || {
-        let (count, more) = (count.get(), search.has_more());
-        match (search.busy.get(), count) {
-            (true, _) => "Searching…".into(),
-            (false, 0) if more => "Nothing yet, and not all files have been looked at.".into(),
-            (false, 0) => "No file has this in its name.".into(),
-            (false, _) if more => format!("{count} found, and not all files have been looked at."),
-            (false, 1) => "1 file".into(),
-            (false, _) => format!("{count} files"),
-        }
-    };
-    let failed = move || search.problem.with(Option::is_some);
-    let row = move |file: File| view! { <Row file choose /> };
-    view! {
-        <section aria-label="Files that were found">
-            <p class="problem" role="alert">
-                {move || search.problem.get()}
-            </p>
-            <p class="hint" role="status">
-                {move || (!failed()).then(said)}
-            </p>
-            <ul role="list" class="note-list" aria-label="Files that were found">
-                <For each=move || search.files.get() key=drawn_by children=row />
-            </ul>
-            <Show when=move || search.has_more() && !search.busy.get()>
-                <button class="button" type="button" on:click=move |_| search.more()>
-                    "Search on"
-                </button>
-            </Show>
-        </section>
-    }
-}
-
 /// A row is drawn again when one of these changes.
-fn drawn_by(file: &File) -> impl Hash + use<> {
+pub fn drawn_by(file: &File) -> impl Hash + use<> {
     (
         (file.id.clone(), file.revision, file.name.clone()),
         (file.conflicts, file.lost, file.can_manage),
@@ -351,7 +318,7 @@ pub fn mark(file: &File) -> Option<String> {
 }
 
 #[component]
-fn Row(file: File, choose: Callback<Id>) -> impl IntoView {
+pub fn Row(file: File, choose: Callback<Id>) -> impl IntoView {
     let title = name(&file);
     let actions = format!("Actions for {title}");
     let place = channel(&file).map(Shelf::Channel);

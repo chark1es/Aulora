@@ -10,7 +10,7 @@ use aulora_api::{
 };
 use aulora_client_files::rights::{Allowed, Rights};
 use aulora_web_identity::run;
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Part, Shell, on_first_use};
 use aulora_web_ui::{Choice, Confirm, Dialog, For, Show, TextField, Toggle};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::prelude::*;
@@ -23,14 +23,33 @@ pub fn others(file: &File) -> Vec<Person> {
     people
 }
 
-/// Name, place, people and deletion of one file. `done` hears of every change.
-#[component]
-pub fn FileDialog(
+/// What the dialog is about. The part finds it in the context.
+#[derive(Clone, Copy)]
+struct About {
+    file: Signal<Option<File>>,
+    open: RwSignal<bool>,
+    /// Hears of every change.
+    done: Callback<()>,
+}
+
+/// Name, place, people and deletion of one file, in a part that comes when somebody opens
+/// it. `done` hears of every change.
+pub fn file_dialog(
     shell: Shell,
-    #[prop(into)] file: Signal<Option<File>>,
+    part: Part,
+    file: Signal<Option<File>>,
     open: RwSignal<bool>,
     done: Callback<()>,
-) -> impl IntoView {
+) -> AnyView {
+    let needs = move || provide_context(About { file, open, done });
+    on_first_use(shell, part, vec![open], Box::new(needs))
+}
+
+/// Draws the dialog that is in the context.
+pub fn dialog(shell: Shell) -> AnyView {
+    let Some(About { file, open, done }) = use_context() else {
+        return ().into_any();
+    };
     Effect::new(move |_| {
         // Someone else can have taken it away.
         if open.get() && file.with(Option::is_none) {
@@ -243,6 +262,7 @@ pub fn FileDialog(
             on_yes=delete
         />
     }
+    .into_any()
 }
 
 /// Runs a command that ends what the dialog was open for.

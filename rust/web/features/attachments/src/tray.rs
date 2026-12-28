@@ -3,8 +3,8 @@ use crate::{
     Arrived, Care, Fresh, Held, Picking, Tray,
     care::{Asked, Batch, refusal, unsure},
     clean::{Look, look},
-    folder::{DROPPED, Folder, Stock, take},
-    picture, size_text,
+    folder::{Begun, DROPPED, Stock, Whole},
+    known, picture, size_text,
 };
 use aulora_api::{
     Code, Id,
@@ -16,7 +16,7 @@ use aulora_client_files::{
     upload::{Next, Record, State, Upload},
 };
 use aulora_web_client::Link;
-use aulora_web_shell::{Shell, pause};
+use aulora_web_shell::{Shell, pause, piece};
 use aulora_web_ui::{For, Show};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
@@ -60,6 +60,16 @@ pub struct Row {
 
 /// Gets the ID once it has arrived, or why it can't.
 type Told = oneshot::Sender<Result<Id, String>>;
+
+/// For a file that is one of a folder.
+pub struct Behalf {
+    /// The folder's own.
+    pub number: u32,
+    pub told: Told,
+    /// Hears that the server takes nothing for so many milliseconds, and whether that is
+    /// because of its limit.
+    pub waits: Box<dyn Fn(bool, u64)>,
+}
 
 struct Job {
     shell: Shell,
@@ -123,8 +133,10 @@ pub struct Desk {
     pub tray: Tray,
     /// Numbers the rows and what was picked together.
     last: StoredValue<u32>,
-    /// Whole folders, and their files that aren't there yet.
-    pub folders: RwSignal<Vec<Folder>>,
+    /// Whole folders by their numbers, what was picked with each, and their files that aren't
+    /// there yet. Another part has the rest of it.
+    folders: RwSignal<Vec<u32>>,
+    pub wholes: StoredValue<ByRow<Whole>, LocalStorage>,
     pub stocks: StoredValue<ByRow<Stock>, LocalStorage>,
     files: StoredValue<ByRow<Picked>, LocalStorage>,
     /// Each waits for an answer, whether to take it as it is. Without a sender
@@ -146,6 +158,7 @@ pub fn draw(shell: Shell) -> AnyView {
         tray,
         last: StoredValue::new(0),
         folders: RwSignal::new(vec![]),
+        wholes: StoredValue::new_local(ByRow::default()),
         stocks: StoredValue::new_local(ByRow::default()),
         files: StoredValue::new_local(ByRow::default()),
         questions: StoredValue::new_local(ByRow::default()),
@@ -159,6 +172,7 @@ pub fn draw(shell: Shell) -> AnyView {
         asked,
         jobs,
         folders,
+        wholes,
         stocks,
         ..
     } = desk;
@@ -182,7 +196,10 @@ pub fn draw(shell: Shell) -> AnyView {
         let picked = picked.unwrap_or_default().into_iter().filter_map(single);
         let picked: Vec<Fresh> = picked.collect();
         for folder in whole {
-            take(desk, folder);
+            let number = desk.number();
+            tray.hold(number);
+            wholes.update_value(|all| all.put(number, folder));
+            folders.update(|folders| folders.push(number));
         }
         if dropped {
             tray.problem.set(Some(DROPPED.into()));
@@ -211,14 +228,7 @@ pub fn draw(shell: Shell) -> AnyView {
                 care,
                 stand: ArcRwSignal::new(Stand::Beginning),
             };
-            tray.held.update(|held| {
-                held.push(Held {
-                    number: row.number,
-                    done: None,
-                    failed: false,
-                    asks: false,
-                });
-            });
+            tray.hold(row.number);
             files.update_value(|files| {
                 let as_it_is = None;
                 files.put(row.number, Picked { file, as_it_is });
@@ -233,8 +243,9 @@ pub fn draw(shell: Shell) -> AnyView {
             .held
             .with(|held| held.iter().map(|one| one.number).collect());
         jobs.update_value(|jobs| jobs.0.retain(|(_, job)| held.contains(&job.whose)));
+        wholes.update_value(|wholes| wholes.keep(&held));
         stocks.update_value(|stocks| stocks.keep(&held));
-        let gone = |one: &Folder| !held.contains(&one.number);
+        let gone = |number: &u32| !held.contains(number);
         if folders.with_untracked(|folders| folders.iter().any(gone)) {
             folders.update(|folders| folders.retain(|one| !gone(one)));
         }
@@ -373,15 +384,15 @@ pub fn draw(shell: Shell) -> AnyView {
             </div>
         }
     };
+    let folder = move |number: u32| {
+        provide_context(Begun { desk, number });
+        piece(shell, known().parts.folder, "file")
+    };
     view! {
         <For each=move || asked.get() key=|one| one.number children=together />
         <Show when=move || folders.with(|folders| !folders.is_empty())>
             <div class="tray">
-                <For
-                    each=move || folders.get()
-                    key=|folder| folder.number
-                    children=move |folder: Folder| folder.draw(desk)
-                />
+                <For each=move || folders.get() key=|number| *number children=folder />
             </div>
         </Show>
         <Show when=move || rows.with(|rows| !rows.is_empty())>
@@ -473,13 +484,12 @@ pub async fn upload(
     row: &Row,
     file: &File,
     body: Blob,
-    folder: Option<(&Folder, Told)>,
+    folder: Option<Behalf>,
 ) -> Result<(), String> {
     let Desk {
         shell, tray, jobs, ..
     } = desk;
-    let (folder, told) = folder.unzip();
-    let whose = folder.map_or(row.number, |folder| folder.number);
+    let whose = folder.as_ref().map_or(row.number, |folder| folder.number);
     let picture = picture::read(&body, &file.type_()).await;
     let Some(place) = tray.place.try_get_value() else {
         return Ok(());
@@ -509,11 +519,11 @@ pub async fn upload(
             Trouble::Epoch | Trouble::SignIn => LATER,
             _ => return Err(failure.message),
         };
-        let Some(folder) = folder.filter(|_| desk.holds(whose)) else {
+        let Some(folder) = folder.as_ref().filter(|_| desk.holds(whose)) else {
             return Err(failure.message);
         };
         let wait = wait.max(1_000);
-        folder.wait(desk, failure.code == Code::RateLimited, wait);
+        (folder.waits)(failure.code == Code::RateLimited, wait);
         pause(Duration::from_millis(wait)).await;
     };
     let record = Record::new(&start, &started, Some(file.last_modified() as i64));
@@ -522,7 +532,7 @@ pub async fn upload(
         tray,
         row: row.clone(),
         whose,
-        told: RefCell::new(told),
+        told: RefCell::new(folder.map(|folder| folder.told)),
         body,
         small,
         upload: RefCell::new(Upload::new(record)),
@@ -646,6 +656,18 @@ impl Desk {
 }
 
 impl Tray {
+    /// There is one more, and it hasn't arrived.
+    fn hold(&self, number: u32) {
+        self.held.update(|held| {
+            held.push(Held {
+                number,
+                done: None,
+                failed: false,
+                asks: false,
+            });
+        });
+    }
+
     pub fn asks(&self, number: u32, asks: bool) {
         self.held.try_update(|held| {
             if let Some(own) = held.iter_mut().find(|own| own.number == number) {

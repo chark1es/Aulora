@@ -10,7 +10,7 @@ mod picture;
 mod shown;
 mod tray;
 
-pub use folder::{PickFolder, drop_files};
+pub use folder::{PickFolder, draw as draw_folder, drop_files};
 pub use pages::{draw as draw_pages, pages};
 pub use shown::draw as draw_shown;
 pub use tray::draw as draw_tray;
@@ -39,6 +39,8 @@ pub struct Parts {
     pub shown: Part,
     /// Uploads new ones: [`draw_tray`].
     pub tray: Part,
+    /// Brings a whole folder to the server: [`draw_folder`].
+    pub folder: Part,
     /// Shows the pages of a PDF: [`draw_pages`].
     pub pages: Part,
 }

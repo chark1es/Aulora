@@ -3,12 +3,13 @@
 //! disconnecting are with the other connected accounts. Whatever needs a decision, the desktop
 //! app has.
 use crate::{
+    Inside,
     paper::{Reads, Source},
     saving::{Changes, new_file, once},
 };
 use aulora_api::{
-    Id,
-    connections::{Connections, Service, State},
+    Id, Query,
+    connections::Connections,
     files::{
         Action, AddGoogle, DriveLink, FilePlace, GetGoogleFiles, GetLink, GetNotices, GetPicked,
         GetTerms, GoogleFile, GoogleKind, Import, Link, Notice, Picked, PickedUse, RemoveGoogle,
@@ -21,7 +22,7 @@ use aulora_client_files::{
 };
 use aulora_web_client::{Link as Line, StreamUpdate, Subscription};
 use aulora_web_identity::{moment, run};
-use aulora_web_shell::{Part, Route, Shell, piece};
+use aulora_web_shell::{Route, Shell, piece};
 use aulora_web_ui::{Dialog, For, Show, once_drawn};
 use leptos::{html, prelude::*, task::spawn_local};
 use serde_json::Value;
@@ -34,7 +35,7 @@ const NAMELESS: &str = "A file that Google says nothing about now";
 #[derive(Clone, Copy)]
 pub struct Shelf {
     /// Shows what a document holds.
-    pub paper: Part,
+    pub inside: Inside,
 }
 
 /// The links of an open file, which the part draws instead if this is in the context.
@@ -88,9 +89,12 @@ pub fn is_connected(shell: Shell) -> RwSignal<bool> {
     let connected = RwSignal::new(false);
     follow(shell, &["connection"], move |_| {
         spawn_local(async move {
-            if let Ok(all) = shell.http().ask(&Connections {}).await {
-                let drive = all.iter().find(|one| one.service == Service::GoogleDrive);
-                connected.try_set(drive.is_some_and(|one| one.state == State::Active));
+            // Read by hand, because everybody loads this and few people have an account there.
+            let all = shell.http().ask_as(Connections::NAME, "{}".into()).await;
+            if let Some(all) = all.ok().as_ref().and_then(Value::as_array) {
+                let is_it =
+                    |one: &Value| one["service"] == "googleDrive" && one["state"] == "active";
+                connected.try_set(all.iter().any(is_it));
             }
         });
     });
@@ -103,7 +107,7 @@ pub fn google(shell: Shell) -> AnyView {
         return status(shell, linked);
     }
     match use_context::<Shelf>() {
-        Some(Shelf { paper }) => shelf(shell, paper),
+        Some(Shelf { inside }) => shelf(shell, inside),
         None => ().into_any(),
     }
 }
@@ -367,7 +371,7 @@ fn title(file: &GoogleFile) -> String {
     file.name.clone().unwrap_or_else(|| NAMELESS.into())
 }
 
-fn shelf(shell: Shell, paper: Part) -> AnyView {
+fn shelf(shell: Shell, inside: Inside) -> AnyView {
     let desk = Desk {
         shell,
         picks: RwSignal::new(None),
@@ -393,7 +397,7 @@ fn shelf(shell: Shell, paper: Part) -> AnyView {
                 when=move || is_open.get()
                 fallback=move || view! { <Lists desk /> }
             >
-                <Reader desk paper />
+                <Reader desk inside />
             </Show>
         </section>
     }
@@ -596,7 +600,7 @@ fn Lists(desk: Desk) -> impl IntoView {
 
 /// What a document of Google holds, to read.
 #[component]
-fn Reader(desk: Desk, paper: Part) -> impl IntoView {
+fn Reader(desk: Desk, inside: Inside) -> impl IntoView {
     let back = NodeRef::<html::Button>::new();
     once_drawn(move || {
         if let Some(back) = back.try_get_untracked().flatten() {
@@ -621,8 +625,9 @@ fn Reader(desk: Desk, paper: Part) -> impl IntoView {
             of: Source::Google(StoredValue::new(id)),
             revision: changed,
             seen: RwSignal::new(None),
+            sheet: inside.sheet,
         });
-        piece(desk.shell, paper, "stack")
+        piece(desk.shell, inside.paper, "stack")
     });
     view! {
         <div class="actions">

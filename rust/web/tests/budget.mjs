@@ -58,9 +58,14 @@ const limits = [
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
   ["Later: lists of files", /^part-files\./, 30_000],
-  // Not measured yet: a guess from the size of what is like them.
-  ["Later: documents, slides and tables", /^part-paper\./, 40_000],
-  ["Later: the pages of a PDF", /^part-pages\./, 22_000],
+  ["Later: the pages of a PDF", /^part-pages\./, 26_000],
+  // The rest aren't measured yet: guesses from the size of what is like them.
+  ["Later: documents and slides", /^part-paper\./, 30_000],
+  ["Later: tables", /^part-sheet\./, 30_000],
+  ["Later: the versions of a file", /^part-versions\./, 15_000],
+  ["Later: name, place and people of a file", /^part-file_dialog\./, 25_000],
+  ["Later: what a search for files finds", /^part-hits\./, 10_000],
+  ["Later: a whole folder", /^part-folder\./, 20_000],
   // Only for whoever has connected Google.
   ["Later: Google Drive", /^part-google\./, 25_000],
   ["Later: one file", /^part-file\./, 35_000],
@@ -75,6 +80,11 @@ const waits = {
   // Its stage and the engine follow whoever joins.
   // They open beside what is said about the file.
   paper: ["A document, by its link", ["file", "paper"], USUAL],
+  sheet: ["A table, by its link", ["file", "paper", "sheet"], USUAL],
+  versions: ["A file with its versions", ["file", "versions"], USUAL],
+  file_dialog: ["A file with its dialog", ["file", "file_dialog"], USUAL],
+  hits: ["A search for files", ["files", "hits"], USUAL],
+  folder: ["Files, and a folder", ["files", "attach", "folder"], USUAL],
   google: ["Google Drive", ["files", "google"], USUAL],
   pages: ["A PDF, by its link", ["file", "pages"], USUAL],
   stage: ["A call, by its link", ["calls", "stage", "call"], 750_000],

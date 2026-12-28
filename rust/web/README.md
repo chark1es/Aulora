@@ -244,7 +244,9 @@ the message that quotes it.
 - **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Two versions that wait
   for a decision are shown with author and time. The desktop app decides.
 - **Documents, slides and tables.** The server reads them out of the file, and [one part](features/files/src/paper.rs)
-  draws them. Numbers of lists, colors and fonts are left out, and the page says that it can look different elsewhere.
+  draws them, with [another](features/files/src/sheet.rs) for tables. The answer is
+  [read by hand](../crates/client-edit/src/read.rs), because the decoders of all types of a document weighed more than
+  what draws them. Numbers of lists, colors and fonts are left out, and the page says that it can look different elsewhere.
   Whoever reads a table keeps their sheet and their cell when someone saves the file.
 - **The pages of a PDF.** The server draws them too. [The viewer](features/attachments/src/pages.rs) loads what is near,
   and has the text of each page for screen readers and for copying. It takes a file or an attachment.
@@ -340,8 +342,13 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: showing attachments | 30 kB (now 25 kB) |
 | Later: uploading, with what takes places out of photos | 88 kB (now 84 kB) |
 | Later: lists of files | 30 kB (now 24 kB) |
-| Later: documents, slides and tables | 40 kB (a guess, not measured yet) |
-| Later: the pages of a PDF | 22 kB (a guess, not measured yet) |
+| Later: the pages of a PDF | 26 kB (now 25 kB) |
+| Later: documents and slides | 30 kB (a guess, not measured yet) |
+| Later: tables | 30 kB (a guess, not measured yet) |
+| Later: the versions of a file | 15 kB (a guess, not measured yet) |
+| Later: name, place and people of a file | 25 kB (a guess, not measured yet) |
+| Later: what a search for files finds | 10 kB (a guess, not measured yet) |
+| Later: a whole folder | 20 kB (a guess, not measured yet) |
 | Later: Google Drive | 25 kB (a guess, not measured yet) |
 | Later: one file | 35 kB (now 29 kB) |
 | Later: dialogs of channels and messages | 45 kB (now 41 kB) |

@@ -11,6 +11,7 @@ mod paper;
 mod passing;
 mod saving;
 mod search;
+mod sheet;
 
 use aulora_api::files::{File, Format};
 use aulora_client_files::rights::{Allowed, Rights};
@@ -18,8 +19,12 @@ use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
 use aulora_web_workspace::for_members;
 use leptos::prelude::*;
 
+pub use actions::dialog;
 pub use google::google;
+pub use history::versions;
 pub use paper::paper;
+pub use search::hits;
+pub use sheet::sheet;
 
 /// One file is a part of its own beside the lists. `file` is the one that draws
 /// [`one`].
@@ -28,11 +33,19 @@ pub struct Files {
     pub inside: Inside,
 }
 
-/// Parts that only some files need.
+/// Parts that only some files need, or that come once somebody opens them.
 #[derive(Clone, Copy)]
 pub struct Inside {
-    /// Documents, presentations and tables: [`paper()`].
+    /// Documents and presentations, and what reads tables: [`paper()`].
     pub paper: Part,
+    /// Tables, which nobody opens together with a document: [`sheet()`].
+    pub sheet: Part,
+    /// The versions of a file, and two that wait for a decision: [`versions()`].
+    pub versions: Part,
+    /// Name, place, people and deletion of a file: [`dialog()`].
+    pub dialog: Part,
+    /// What the search has found: [`hits()`].
+    pub hits: Part,
     /// Everything about Google Drive: [`google()`]. Most people never load it.
     pub google: Part,
 }
