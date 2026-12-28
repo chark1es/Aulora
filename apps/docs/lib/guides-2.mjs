@@ -19,6 +19,16 @@ export const GROUPS_2 = [
       { file: "keyboard.md", label: "Keyboard and screen reader" },
     ],
   },
+  {
+    label: "Run a server",
+    pages: [
+      { file: "install.md", label: "Install a server" },
+      { file: "update.md", label: "Update, and go back" },
+      { file: "backup.md", label: "Backups" },
+      { file: "connect.md", label: "Google and GitHub" },
+      { file: "push.md", label: "Notifications for phones" },
+    ],
+  },
 ];
 
 /** Whether this build has the guides of 2.0 in it. */

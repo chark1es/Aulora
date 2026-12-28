@@ -13,11 +13,9 @@ These choices count on all your devices. In the menu of a channel or a conversat
 | Choice | What you hear |
 | --- | --- |
 | **All messages** | Everything |
-| **Only mentions and calls** | Messages that name you or a role of yours, and calls |
+| **What is meant for you** | Messages in conversations, messages that name you or a role of yours, and calls |
 | **Nothing** | Nothing from there |
 | **As the workspace** | What you have chosen for the whole workspace, in the settings under **Notifications** |
-
-If you choose **Only mentions and calls** for the whole workspace, that also counts for conversations with one person. Choose **All messages** in the menu of those that you want to hear.
 
 - **Mute** silences a channel for an hour, for 8 hours, or until you change it.
 - **@everyone and @here** can be left out, for one channel or everywhere.

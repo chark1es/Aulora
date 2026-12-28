@@ -40,10 +40,6 @@ You can read what the phone has already loaded, and go on writing. Messages wait
 - Making a link for guests without an account, and starting a transcript
 - Bots, webhooks and the settings of the server
 
-## If you had the earlier app
-
-Sign in to each workspace once more. If the earlier app still had messages that it couldn't send, you find them under **Unsent messages from the earlier app**. Aulora doesn't send them by itself. Look into the conversation first, and then copy what is missing.
-
 ## If it doesn't work
 
 | What you see | What to do |

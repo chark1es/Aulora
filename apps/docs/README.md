@@ -57,16 +57,20 @@ Everything else stays as it is, so the guides of 1.x go on where they are.
 | Guide | For | |
 | --- | --- | --- |
 | Overview, First steps, Conversations, Calls, Meetings, Boards, Notes, Files and Google Drive, Notifications, On a phone, Keyboard and screen reader | Everyone | Written |
-| Install a server | Operators | Planned |
-| Update, and go back | Operators | Planned |
-| Backups, and restoring one | Operators | Planned |
-| Move from Aulora 1 | Operators | Planned, with a part for everyone else |
-| Google and GitHub | Operators | Planned |
-| Notifications for phones | Operators | Planned |
+| Install a server; Update, and go back; Backups, and restoring one; Google and GitHub; Notifications for phones | Operators | Written |
+
+Still to add, once it is in `main`:
+
+- **Google and GitHub:** the calendar needs one more permission, `calendar.events.freebusy`.
+- **First steps:** pictures of people in the browser.
+
+To look at in the trial with real Google accounts: whether picking files also needs the Google Picker API to be
+switched on. The guide names only the APIs that our own list has.
 
 How they are written:
 
 - Only what the code does. What isn't in 2.0 yet is left out, and not promised.
+- About 2.0 alone, without comparing it with 1.x.
 - In the words of the app, in bold where it is a button.
 - Short, with "If it doesn't work" at the end. The test asks for it.
 - A list item is one line, however long, because the renderer ends it there.
