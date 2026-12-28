@@ -1672,7 +1672,12 @@ mod tests {
                 .iter()
                 .any(|start| line.starts_with(start))
         };
-        lines.map(str::to_owned).partition(|line| switch(line))
+        // Each file says in its own words where a missing image comes from.
+        let alike = |line: &str| match line.split_once(":?") {
+            Some((image, _)) if image.starts_with("image: ") => format!("{image}:?"),
+            _ => line.to_owned(),
+        };
+        lines.map(alike).partition(|line| switch(line))
     }
 
     #[test]
