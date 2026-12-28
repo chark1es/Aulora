@@ -1,0 +1,605 @@
+//! Loads what the rules need, and locks it.
+use super::policy::{self, Bot, Held, Layer, Person};
+use crate::{Error, Result, stored_id};
+use aulora_api::{
+    Code, Id,
+    access::{
+        ChannelKind, EVERYONE, Explanation, Override, Permission, Permissions, Scope, Target,
+    },
+};
+use sqlx::PgConnection;
+use std::collections::{HashMap, HashSet};
+
+/// The advisory lock that stands for every policy row at once: workspace,
+/// roles, members, bans, categories, channels, memberships and overrides.
+///
+/// One lock instead of row locks, for two reasons. A row lock can't hold what
+/// isn't there yet, such as a ban or an override. And Postgres lets new row
+/// readers pass a waiting writer, so a busy channel could hold up a ban.
+/// Waiting for an advisory lock is a queue.
+const POLICY: i64 = 0x6163_6365_7373;
+
+/// Policy can't change until this transaction ends.
+pub(super) async fn hold(db: &mut PgConnection) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
+        .bind(POLICY)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Take this before anything else in a command that changes policy. Reading
+/// first and changing later can deadlock, although the command is then retried.
+pub(crate) async fn change(db: &mut PgConnection) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(POLICY)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub(super) fn mask(bits: i64) -> Permissions {
+    Permissions::from_bits(bits as u64)
+}
+pub(super) fn bits(mask: Permissions) -> i64 {
+    mask.bits() as i64
+}
+
+pub(super) fn kind(name: &str) -> Result<ChannelKind> {
+    Ok(match name {
+        "text" => ChannelKind::Text,
+        "announcement" => ChannelKind::Announcement,
+        "voice" => ChannelKind::Voice,
+        "dm" => ChannelKind::Dm,
+        "group_dm" => ChannelKind::GroupDm,
+        _ => return Err(anyhow::anyhow!("a stored channel kind is unknown").into()),
+    })
+}
+
+/// Where a channel stands, for one person.
+#[derive(Clone, Debug)]
+pub(super) struct Place {
+    pub id: Id,
+    pub kind: ChannelKind,
+    pub category: Option<Id>,
+    pub private: bool,
+    pub archived: bool,
+    /// Has a row in `channel_members`.
+    pub joined: bool,
+}
+
+impl Place {
+    /// `ViewChannel` opens a public channel. A private one and a conversation
+    /// also need membership, even for an owner.
+    fn shows(&self, permissions: Permissions) -> bool {
+        permissions.has(Permission::ViewChannel)
+            && (self.joined || !(self.private || self.kind.is_direct()))
+    }
+}
+
+type PersonRow = (
+    bool,
+    bool,
+    Option<i64>,
+    Option<Vec<String>>,
+    Option<i64>,
+    bool,
+    Vec<String>,
+    Vec<i32>,
+    Vec<i64>,
+);
+
+/// Anyone, member or not. An unknown or disabled account is no member.
+pub(super) async fn person(db: &mut PgConnection, user: &Id, now: i64) -> Result<Person> {
+    let row = sqlx::query_as::<_, PersonRow>(
+        "SELECT m.user_id IS NOT NULL AND u.disabled_at IS NULL, coalesce(m.owner, false),
+            m.bot_grants,
+            CASE WHEN m.bot_scoped THEN
+                ARRAY(SELECT channel_id FROM bot_channels WHERE user_id = u.id) END,
+            m.timeout_until,
+            EXISTS (SELECT 1 FROM bans b WHERE b.user_id = u.id
+                AND (b.expires_at IS NULL OR b.expires_at > $2)),
+            held.ids, held.positions, held.masks
+         FROM users u LEFT JOIN members m ON m.user_id = u.id
+         CROSS JOIN LATERAL (
+            SELECT coalesce(array_agg(r.id ORDER BY r.position DESC, r.id), '{}') AS ids,
+                coalesce(array_agg(r.position ORDER BY r.position DESC, r.id), '{}') AS positions,
+                coalesce(array_agg(r.permissions ORDER BY r.position DESC, r.id), '{}') AS masks
+            FROM roles r WHERE m.bot_grants IS NULL AND (r.id = $3
+                OR r.id IN (SELECT role_id FROM member_roles WHERE user_id = u.id))
+         ) held WHERE u.id = $1",
+    )
+    .bind(user.as_str())
+    .bind(now)
+    .bind(EVERYONE)
+    .fetch_optional(db)
+    .await?;
+    let Some((member, owner, grants, channels, timeout_until, banned, ids, positions, masks)) = row
+    else {
+        return Ok(Person {
+            user: user.clone(),
+            member: false,
+            owner: false,
+            banned: false,
+            timeout_until: None,
+            bot: None,
+            roles: Vec::new(),
+        });
+    };
+    let bot = match grants {
+        Some(grants) => Some(Bot {
+            grants: mask(grants),
+            channels: channels
+                .map(|ids| ids.into_iter().map(stored_id).collect::<Result<_>>())
+                .transpose()?,
+        }),
+        None => None,
+    };
+    let mut roles = Vec::with_capacity(ids.len());
+    for ((id, position), permissions) in ids.into_iter().zip(positions).zip(masks) {
+        roles.push(Held {
+            id: stored_id(id)?,
+            position,
+            permissions: mask(permissions),
+        });
+    }
+    Ok(Person {
+        user: user.clone(),
+        member,
+        owner: member && owner,
+        banned,
+        timeout_until,
+        bot,
+        roles,
+    })
+}
+
+pub(super) async fn place(db: &mut PgConnection, channel: &Id, user: &Id) -> Result<Option<Place>> {
+    let row = sqlx::query_as::<_, (String, Option<String>, bool, bool, bool)>(
+        "SELECT c.kind, c.category_id, c.private, c.archived,
+            EXISTS (SELECT 1 FROM channel_members WHERE channel_id = c.id AND user_id = $2)
+         FROM channels c WHERE c.id = $1",
+    )
+    .bind(channel.as_str())
+    .bind(user.as_str())
+    .fetch_optional(db)
+    .await?;
+    let Some((name, category, private, archived, joined)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(Place {
+        id: channel.clone(),
+        kind: kind(&name)?,
+        category: category.map(stored_id).transpose()?,
+        private,
+        archived,
+        joined,
+    }))
+}
+
+type OverrideRow = (Option<String>, Option<String>, i64, i64);
+
+fn entry((role, user, allow, deny): OverrideRow) -> Result<Override> {
+    let target = match (role, user) {
+        (Some(id), None) => Target::Role(stored_id(id)?),
+        (None, Some(id)) => Target::Member(stored_id(id)?),
+        _ => return Err(anyhow::anyhow!("a stored override has no single target").into()),
+    };
+    Ok(Override {
+        target,
+        allow: mask(allow),
+        deny: mask(deny),
+    })
+}
+
+/// The overrides of one category or channel, in a fixed order.
+pub(super) async fn overrides(db: &mut PgConnection, scope: &Scope) -> Result<Vec<Override>> {
+    let (category, channel) = match scope {
+        Scope::Workspace => return Ok(Vec::new()),
+        Scope::Category(id) => (Some(id.as_str()), None),
+        Scope::Channel(id) => (None, Some(id.as_str())),
+    };
+    sqlx::query_as::<_, OverrideRow>(
+        "SELECT role_id, user_id, allow, deny FROM overrides
+         WHERE category_id = $1 OR channel_id = $2 ORDER BY role_id, user_id",
+    )
+    .bind(category)
+    .bind(channel)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(entry)
+    .collect()
+}
+
+/// The scopes whose overrides apply, outermost first, with those overrides.
+async fn layers(
+    db: &mut PgConnection,
+    scope: &Scope,
+    place: Option<&Place>,
+) -> Result<Vec<(Scope, Vec<Override>)>> {
+    let mut list = Vec::new();
+    if let Some(category) = place.and_then(|place| place.category.clone()) {
+        list.push(Scope::Category(category));
+    }
+    if *scope != Scope::Workspace {
+        list.push(scope.clone());
+    }
+    let mut layers = Vec::with_capacity(list.len());
+    for scope in list {
+        let overrides = overrides(db, &scope).await?;
+        layers.push((scope, overrides));
+    }
+    Ok(layers)
+}
+
+fn borrow(layers: &[(Scope, Vec<Override>)]) -> Vec<Layer<'_>> {
+    layers
+        .iter()
+        .map(|(scope, overrides)| Layer {
+            scope: scope.clone(),
+            overrides,
+        })
+        .collect()
+}
+
+/// A member and what they may do in one place.
+#[derive(Clone, Debug)]
+pub(crate) struct Member {
+    pub(super) person: Person,
+    /// The channel, if one was asked about.
+    pub(super) place: Option<Place>,
+    /// In the scope that was asked about.
+    pub(crate) permissions: Permissions,
+    /// Without any override. The most that this member can hand out.
+    pub(crate) workspace: Permissions,
+}
+
+#[allow(dead_code)] // Later packages read what they need.
+impl Member {
+    pub(crate) fn user(&self) -> &Id {
+        &self.person.user
+    }
+    pub(crate) fn is_owner(&self) -> bool {
+        self.person.owner
+    }
+    pub(crate) fn is_bot(&self) -> bool {
+        self.person.bot.is_some()
+    }
+    /// For a second permission in the same scope. It ignores a timeout and an
+    /// archived channel, which [`require`] has already looked at.
+    pub(crate) fn has(&self, permission: Permission) -> bool {
+        self.permissions.has(permission)
+    }
+    pub(crate) fn channel_kind(&self) -> Option<ChannelKind> {
+        self.place.as_ref().map(|place| place.kind)
+    }
+    pub(crate) fn is_archived(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| place.archived)
+    }
+
+    /// Nobody hands out what they don't have. Administrators hand out anything.
+    pub(crate) fn may_grant(&self, granted: Permissions) -> Result<()> {
+        if self.workspace.contains(Permission::Administrator)
+            || granted.without(self.workspace).is_empty()
+        {
+            return Ok(());
+        }
+        Err(Error::new(
+            Code::Denied,
+            "You can't grant a permission that you don't have.",
+        ))
+    }
+}
+
+fn not_a_member() -> Error {
+    Error::new(Code::Denied, "You're not a member of this workspace.")
+}
+
+/// The channel of a scope. A category or channel must exist.
+async fn locate(db: &mut PgConnection, scope: &Scope, user: &Id) -> Result<Option<Place>> {
+    let found = match scope {
+        Scope::Workspace => return Ok(None),
+        Scope::Channel(id) => {
+            return place(db, id, user)
+                .await?
+                .map(Some)
+                .ok_or_else(Error::not_found);
+        }
+        Scope::Category(id) => {
+            sqlx::query("SELECT 1 FROM categories WHERE id = $1")
+                .bind(id.as_str())
+                .fetch_optional(db)
+                .await?
+        }
+    };
+    found.map(|_| None).ok_or_else(Error::not_found)
+}
+
+/// Refuses an outsider and anything hidden, and says nothing yet about what
+/// the member may do there.
+pub(super) async fn look(
+    db: &mut PgConnection,
+    user: &Id,
+    scope: &Scope,
+    now: i64,
+) -> Result<Member> {
+    let person = person(db, user, now).await?;
+    if !person.active() {
+        return Err(match scope {
+            Scope::Workspace => not_a_member(),
+            _ => Error::not_found(),
+        });
+    }
+    let place = locate(db, scope, user).await?;
+    let layers = layers(db, scope, place.as_ref()).await?;
+    let permissions = policy::resolve(&person, &borrow(&layers), place.as_ref().map(|p| &p.id));
+    if place
+        .as_ref()
+        .is_some_and(|place| !place.shows(permissions))
+    {
+        return Err(Error::not_found());
+    }
+    let workspace = policy::resolve(&person, &[], None);
+    Ok(Member {
+        person,
+        place,
+        permissions,
+        workspace,
+    })
+}
+
+/// [`require`] for a [`View`](crate::View), which sees one moment and needs no lock.
+pub(crate) async fn allowed(
+    db: &mut PgConnection,
+    user: &Id,
+    permission: Permission,
+    scope: &Scope,
+    now: i64,
+) -> Result<Member> {
+    let member = look(db, user, scope, now).await?;
+    if !member.permissions.has(permission) {
+        return Err(Error::denied());
+    }
+    if !policy::reads(permission) {
+        participates(&member, now)?;
+    }
+    if member.is_archived() && policy::posts(permission) {
+        return Err(Error::new(
+            Code::Denied,
+            "This channel is archived. Restore it first.",
+        ));
+    }
+    Ok(member)
+}
+
+/// Whoever is in a timeout can read, and nothing else.
+pub(super) fn participates(member: &Member, now: i64) -> Result<()> {
+    if member.person.timed_out(now) {
+        return Err(Error::new(
+            Code::Denied,
+            "You're in a timeout. You can read, but not take part.",
+        ));
+    }
+    Ok(())
+}
+
+/// Checks a permission inside a command, and keeps the answer true until the
+/// command commits. Call it before locking the feature's own rows.
+///
+/// What the user can't see is `not_found`. What they see and may not do is
+/// `denied`. A timeout refuses everything but reading, and an archived channel
+/// refuses new content.
+#[allow(dead_code)] // The features that come next call it.
+pub(crate) async fn require(
+    db: &mut PgConnection,
+    user: &Id,
+    permission: Permission,
+    scope: &Scope,
+    now: i64,
+) -> Result<Member> {
+    hold(db).await?;
+    allowed(db, user, permission, scope, now).await
+}
+
+/// For what only owners may do.
+#[allow(dead_code)] // The identity package calls it.
+pub(crate) async fn require_owner(db: &mut PgConnection, user: &Id, now: i64) -> Result<()> {
+    hold(db).await?;
+    let member = look(db, user, &Scope::Workspace, now).await?;
+    if member.is_owner() {
+        Ok(())
+    } else {
+        Err(Error::new(Code::Denied, "Only an owner can do that."))
+    }
+}
+
+/// Someone's rights and what decided each of them. It doesn't check who asks.
+/// A missing category or channel is `not_found`.
+pub(crate) async fn effective(
+    db: &mut PgConnection,
+    user: &Id,
+    scope: &Scope,
+    now: i64,
+) -> Result<Explanation> {
+    let person = person(db, user, now).await?;
+    let place = locate(db, scope, user).await?;
+    let layers = layers(db, scope, place.as_ref()).await?;
+    let channel = place.as_ref().map(|place| &place.id);
+    let (permissions, decisions) = policy::explain(&person, &borrow(&layers), channel);
+    Ok(Explanation {
+        user: user.clone(),
+        member: person.member,
+        owner: person.owner,
+        banned: person.banned,
+        timeout_until: person.timeout_until.filter(|until| *until > now),
+        visible: person.member && place.as_ref().is_none_or(|p| p.shows(permissions)),
+        permissions,
+        decisions,
+    })
+}
+
+type ScopedRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+    i64,
+);
+
+/// Every channel and conversation that the user sees, with their rights there.
+/// Sorted by ID. Two queries, however many channels there are.
+pub(super) async fn seen(
+    db: &mut PgConnection,
+    person: &Person,
+) -> Result<Vec<(Place, Permissions)>> {
+    if !person.active() {
+        return Ok(Vec::new());
+    }
+    let user = person.user.as_str();
+    let rows = sqlx::query_as::<_, (String, String, Option<String>, bool, bool, bool)>(
+        "SELECT c.id, c.kind, c.category_id, c.private, c.archived, m.user_id IS NOT NULL
+         FROM channels c
+         LEFT JOIN channel_members m ON m.channel_id = c.id AND m.user_id = $1
+         WHERE m.user_id IS NOT NULL OR NOT (c.private OR c.kind IN ('dm', 'group_dm'))",
+    )
+    .bind(user)
+    .fetch_all(&mut *db)
+    .await?;
+    let roles: Vec<&str> = person.roles.iter().map(|role| role.id.as_str()).collect();
+    let mut found: HashMap<String, Vec<Override>> = HashMap::new();
+    for (category, channel, role, target, allow, deny) in sqlx::query_as::<_, ScopedRow>(
+        "SELECT category_id, channel_id, role_id, user_id, allow, deny FROM overrides
+         WHERE user_id = $1 OR role_id = ANY($2)",
+    )
+    .bind(user)
+    .bind(roles)
+    .fetch_all(db)
+    .await?
+    {
+        let key = match (category, channel) {
+            (Some(id), _) => format!("category:{id}"),
+            (None, Some(id)) => format!("channel:{id}"),
+            (None, None) => continue,
+        };
+        found
+            .entry(key)
+            .or_default()
+            .push(entry((role, target, allow, deny))?);
+    }
+    let mut seen = Vec::new();
+    for (id, name, category, private, archived, joined) in rows {
+        let place = Place {
+            id: stored_id(id)?,
+            kind: kind(&name)?,
+            category: category.map(stored_id).transpose()?,
+            private,
+            archived,
+            joined,
+        };
+        let mut layers = Vec::with_capacity(2);
+        if let Some(id) = &place.category
+            && let Some(overrides) = found.get(&format!("category:{id}"))
+        {
+            let scope = Scope::Category(id.clone());
+            layers.push(Layer { scope, overrides });
+        }
+        if let Some(overrides) = found.get(&format!("channel:{}", place.id)) {
+            let scope = Scope::Channel(place.id.clone());
+            layers.push(Layer { scope, overrides });
+        }
+        let permissions = policy::resolve(person, &layers, Some(&place.id));
+        if place.shows(permissions) {
+            seen.push((place, permissions));
+        }
+    }
+    seen.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+    Ok(seen)
+}
+
+/// Every channel and conversation that the user sees, with their rights there.
+#[allow(dead_code)] // For search, notifications and unread counts.
+pub(crate) async fn visible_channels(
+    db: &mut PgConnection,
+    user: &Id,
+    now: i64,
+) -> Result<Vec<(Id, Permissions)>> {
+    let person = person(db, user, now).await?;
+    let seen = seen(db, &person).await?;
+    Ok(seen
+        .into_iter()
+        .map(|(place, permissions)| (place.id, permissions))
+        .collect())
+}
+
+/// Everyone who sees a channel, bots included, for fan-out. A missing channel
+/// has no readers. The number of queries doesn't grow with the members.
+pub(crate) async fn readers_of(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<Id>> {
+    let nobody = Id::new("nobody").expect("a valid ID");
+    let Some(place) = place(db, channel, &nobody).await? else {
+        return Ok(Vec::new());
+    };
+    let layers = layers(db, &Scope::Channel(channel.clone()), Some(&place)).await?;
+    let layers = borrow(&layers);
+    let mut roles = HashMap::new();
+    for (id, position, permissions) in
+        sqlx::query_as::<_, (String, i32, i64)>("SELECT id, position, permissions FROM roles")
+            .fetch_all(&mut *db)
+            .await?
+    {
+        let held = Held {
+            id: stored_id(id.clone())?,
+            position,
+            permissions: mask(permissions),
+        };
+        roles.insert(id, held);
+    }
+    let rows = sqlx::query_as::<_, (String, bool, Option<i64>, bool, bool, Vec<String>)>(
+        "SELECT m.user_id, m.owner, m.bot_grants,
+            m.bot_scoped AND NOT EXISTS (SELECT 1 FROM bot_channels b
+                WHERE b.user_id = m.user_id AND b.channel_id = $1),
+            c.user_id IS NOT NULL,
+            ARRAY(SELECT role_id FROM member_roles r WHERE r.user_id = m.user_id)
+         FROM members m JOIN users u ON u.id = m.user_id
+         LEFT JOIN channel_members c ON c.channel_id = $1 AND c.user_id = m.user_id
+         WHERE u.disabled_at IS NULL AND (c.user_id IS NOT NULL OR NOT $2)
+         AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = m.user_id
+            AND (b.expires_at IS NULL OR b.expires_at > $3))
+         ORDER BY m.user_id",
+    )
+    .bind(channel.as_str())
+    .bind(place.private || place.kind.is_direct())
+    .bind(now)
+    .fetch_all(db)
+    .await?;
+    let mut readers = Vec::new();
+    for (user, owner, grants, elsewhere, joined, held) in rows {
+        let bot = grants.map(|grants| Bot {
+            grants: mask(grants),
+            channels: elsewhere.then(HashSet::new),
+        });
+        let held = held.iter().map(String::as_str).chain([EVERYONE]);
+        let person = Person {
+            user: stored_id(user)?,
+            member: true,
+            owner,
+            banned: false,
+            timeout_until: None,
+            roles: match bot {
+                Some(_) => Vec::new(),
+                None => held.filter_map(|id| roles.get(id).cloned()).collect(),
+            },
+            bot,
+        };
+        let permissions = policy::resolve(&person, &layers, Some(channel));
+        let place = Place {
+            joined,
+            ..place.clone()
+        };
+        if place.shows(permissions) {
+            readers.push(person.user);
+        }
+    }
+    Ok(readers)
+}

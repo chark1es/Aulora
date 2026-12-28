@@ -1,0 +1,206 @@
+//! The workspace's name, policies and switches.
+use super::{Permission, Scope, WORKSPACE, audit, everyone_changed, manage, maybe, store, text};
+use crate::{Answer, Ctx, Error, Handle, Result, View};
+use aulora_api::{
+    Code, Id,
+    access::{Addon, GetSettings, SetAddon, Settings, UpdateSettings, UpdateWorkspace},
+};
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+
+const MAX_DOMAINS: usize = 100;
+const MAX_AUDIT_DAYS: u32 = 3650;
+
+pub(super) async fn claimed(db: &mut PgConnection) -> Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT claimed_at IS NOT NULL FROM workspace")
+            .fetch_one(db)
+            .await?,
+    )
+}
+
+pub(super) async fn load(db: &mut PgConnection) -> Result<Settings> {
+    let value: Value = sqlx::query_scalar("SELECT settings FROM workspace")
+        .fetch_one(db)
+        .await?;
+    Ok(serde_json::from_value(value)?)
+}
+
+async fn save(db: &mut PgConnection, settings: &Settings) -> Result<()> {
+    sqlx::query("UPDATE workspace SET settings = $1")
+        .bind(serde_json::to_value(settings)?)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Refuses while the operator has the addon switched off. Roles are a separate
+/// question.
+#[allow(dead_code)] // Each optional feature calls it.
+pub(crate) async fn require_addon(db: &mut PgConnection, addon: Addon) -> Result<()> {
+    if load(db).await?.addons.contains(&addon) {
+        return Ok(());
+    }
+    Err(Error::new(
+        Code::Denied,
+        "This is turned off for the workspace. Someone who manages the workspace can turn it on.",
+    ))
+}
+
+impl Handle for UpdateWorkspace {
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        manage(ctx, Permission::ManageWorkspace, &Scope::Workspace).await?;
+        let mut changed = Vec::new();
+        if let Some(name) = &self.name {
+            let name = text(name, "The name", 80, false)?;
+            sqlx::query("UPDATE workspace SET name = $1")
+                .bind(name)
+                .execute(ctx.db())
+                .await?;
+            changed.push("name");
+        }
+        if let Some(description) = &self.description {
+            let description = maybe(Some(description), "The description", 1000, true)?;
+            sqlx::query("UPDATE workspace SET description = $1")
+                .bind(description.unwrap_or_default())
+                .execute(ctx.db())
+                .await?;
+            changed.push("description");
+        }
+        if let Some(seed) = &self.icon_seed {
+            let seed = text(seed, "The icon", 200, false)?;
+            sqlx::query("UPDATE workspace SET icon_seed = $1")
+                .bind(seed)
+                .execute(ctx.db())
+                .await?;
+            changed.push("iconSeed");
+        }
+        if changed.is_empty() {
+            return Ok(());
+        }
+        ctx.emit(WORKSPACE, "workspace", json!({}));
+        audit(
+            ctx,
+            "server.updateBranding",
+            None,
+            json!({"changed": changed}),
+        )
+        .await
+    }
+}
+
+/// Sets or removes the logo. The attachments package calls this after it has
+/// checked that the file is an image and belongs to the caller.
+#[allow(dead_code)]
+pub(crate) async fn set_logo(ctx: &mut Ctx, file: Option<&Id>) -> Result<()> {
+    manage(ctx, Permission::ManageWorkspace, &Scope::Workspace).await?;
+    sqlx::query("UPDATE workspace SET logo = $1")
+        .bind(file.map(Id::as_str))
+        .execute(ctx.db())
+        .await?;
+    ctx.emit(WORKSPACE, "workspace", json!({}));
+    audit(ctx, "server.setLogo", None, json!({"set": file.is_some()})).await
+}
+
+fn domain(value: &str) -> Result<String> {
+    let value = value.trim().trim_start_matches('@').to_lowercase();
+    let valid = value.contains('.')
+        && value.len() <= 253
+        && !value.starts_with('.')
+        && !value.ends_with('.')
+        && !value.contains(|c: char| c.is_whitespace() || c.is_control() || c == '@');
+    if valid {
+        Ok(value)
+    } else {
+        Err(Error::invalid("Enter domains like example.com."))
+    }
+}
+
+impl Handle for UpdateSettings {
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        let actor = manage(ctx, Permission::ManageWorkspace, &Scope::Workspace).await?;
+        let before = load(ctx.db()).await?;
+        let mut next = before.clone();
+        let set = |field: &mut bool, value: Option<bool>| *field = value.unwrap_or(*field);
+        set(&mut next.signup_enabled, self.signup_enabled);
+        set(&mut next.invite_only, self.invite_only);
+        set(&mut next.voice_enabled, self.voice_enabled);
+        set(&mut next.video_enabled, self.video_enabled);
+        set(&mut next.screen_share_enabled, self.screen_share_enabled);
+        if let Some(domains) = &self.allowed_email_domains {
+            if domains.len() > MAX_DOMAINS {
+                return Err(Error::invalid("That's too many domains."));
+            }
+            let mut domains = domains
+                .iter()
+                .map(|value| domain(value))
+                .collect::<Result<Vec<_>>>()?;
+            domains.sort();
+            domains.dedup();
+            next.allowed_email_domains = domains;
+        }
+        if let Some(count) = self.max_call_participants {
+            next.max_call_participants = count.clamp(2, 50);
+        }
+        if let Some(days) = self.audit_days {
+            // Otherwise a manager could shorten the log to hide something.
+            if !actor.is_owner() {
+                return Err(Error::new(
+                    Code::Denied,
+                    "Only an owner can change how long the audit log is kept.",
+                ));
+            }
+            next.audit_days = days.min(MAX_AUDIT_DAYS);
+        }
+        if next == before {
+            return Ok(());
+        }
+        save(ctx.db(), &next).await?;
+        ctx.emit(WORKSPACE, "workspace", json!({}));
+        let changed = changes(&serde_json::to_value(before)?, &serde_json::to_value(next)?);
+        audit(ctx, "server.updateSettings", None, changed).await
+    }
+}
+
+/// The fields that differ, each with its old and new value.
+fn changes(before: &Value, after: &Value) -> Value {
+    let (Some(before), Some(after)) = (before.as_object(), after.as_object()) else {
+        return json!({});
+    };
+    after
+        .iter()
+        .filter(|(key, value)| before.get(*key) != Some(*value))
+        .map(|(key, value)| (key.clone(), json!({"from": before.get(key), "to": value})))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+impl Handle for SetAddon {
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        manage(ctx, Permission::ManageWorkspace, &Scope::Workspace).await?;
+        let mut settings = load(ctx.db()).await?;
+        let changed = if self.enabled {
+            settings.addons.insert(self.addon)
+        } else {
+            settings.addons.remove(&self.addon)
+        };
+        if !changed {
+            return Ok(());
+        }
+        save(ctx.db(), &settings).await?;
+        ctx.emit(WORKSPACE, "workspace", json!({}));
+        // The state of each section is part of a member's own access.
+        everyone_changed(ctx);
+        let metadata = json!({"addon": self.addon, "enabled": self.enabled});
+        audit(ctx, "addons.setEnabled", None, metadata).await
+    }
+}
+
+impl Answer for GetSettings {
+    async fn run(self, view: &mut View) -> Result<Settings> {
+        let (user, now) = (view.caller.user.clone(), view.now);
+        let scope = Scope::Workspace;
+        store::allowed(view.db(), &user, Permission::ManageWorkspace, &scope, now).await?;
+        load(view.db()).await
+    }
+}

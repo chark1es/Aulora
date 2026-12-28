@@ -1,4 +1,9 @@
 //! The 2.0 server. See the README for how a feature plugs in.
+// Unit tests share `tests/support`, which names this crate from outside.
+#[cfg(test)]
+extern crate self as aulora_backend;
+
+mod access;
 mod address;
 mod base;
 mod command;
@@ -47,7 +52,7 @@ const _: () = assert!(SETTLE.as_millis() >= socket::WRITE.as_millis() + 1000);
 
 /// Every feature of the product, one line each.
 pub fn modules() -> Vec<Module> {
-    vec![]
+    vec![access::module()]
 }
 
 #[derive(Clone, Debug)]

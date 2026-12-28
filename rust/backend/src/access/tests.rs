@@ -1,0 +1,717 @@
+//! What other features call. Commands are tested in `tests/access.rs`.
+#[path = "../../tests/support/mod.rs"]
+mod support;
+
+use super::*;
+use crate::{Error, execute, modules};
+use aulora_api::access::{
+    Addon, BanUser, ChannelKind, CreateChannel, EVERYONE, Override, SetOverrides, SetPrivate,
+    Target, UpdateSettings,
+};
+use aulora_api::{Code, Command};
+use rand::{Rng, SeedableRng, rngs::StdRng};
+use std::time::Duration;
+use support::{Fixture, call, server_with};
+
+fn id(name: &str) -> Id {
+    Id::new(name).unwrap()
+}
+
+fn code<T: std::fmt::Debug>(result: Result<T>) -> Code {
+    result.unwrap_err().code()
+}
+
+async fn start(env: &[(&str, &str)]) -> Option<Fixture> {
+    let env = crate::Env::new(env.iter().copied());
+    server_with(modules(), |settings| settings.env = env).await
+}
+
+async fn begin(server: &Fixture) -> Ctx {
+    Ctx::begin(&server.state, None).await.unwrap()
+}
+
+/// A new account, as identity reports it.
+async fn sign_up(server: &Fixture, name: &str, groups: &[&str]) -> Result<()> {
+    server.sign_in(name).await;
+    let groups: Vec<String> = groups.iter().map(|group| group.to_string()).collect();
+    let mut ctx = begin(server).await;
+    let email = format!("{name}@Example.com");
+    account_created(&mut ctx, &id(name), &email, true, &groups).await?;
+    ctx.commit().await
+}
+
+/// A claimed server whose owner is `owner`.
+async fn claimed(env: &[(&str, &str)]) -> Option<Fixture> {
+    let server = start(env).await?;
+    sign_up(&server, "owner", &[]).await.unwrap();
+    let mut ctx = begin(&server).await;
+    claim_owner(&mut ctx, &id("owner")).await.unwrap();
+    ctx.commit().await.unwrap();
+    Some(server)
+}
+
+async fn run<C: Command>(server: &Fixture, user: &str, command: &C) -> Result<C::Output> {
+    let (caller, _) = server.sign_in(user).await;
+    let op = format!("op-{}", rand::random::<u64>());
+    let output = execute(&server.state, &caller, &call(&op, server.now(), command)).await?;
+    Ok(serde_json::from_value(output)?)
+}
+
+async fn join(server: &Fixture, name: &str) {
+    server.sign_in(name).await;
+    let mut ctx = begin(server).await;
+    change(ctx.db()).await.unwrap();
+    account::admit(&mut ctx, &id(name)).await.unwrap();
+    ctx.commit().await.unwrap();
+}
+
+fn channel(name: &str) -> CreateChannel {
+    CreateChannel {
+        kind: ChannelKind::Text,
+        name: name.into(),
+        topic: None,
+        category: None,
+        private: false,
+        members: vec![],
+        roles: vec![],
+        overrides: vec![],
+    }
+}
+
+async fn may(server: &Fixture, user: &str, permission: Permission, scope: &Scope) -> Result<()> {
+    let mut ctx = begin(server).await;
+    let now = ctx.now;
+    let member = require(ctx.db(), &id(user), permission, scope, now).await?;
+    assert_eq!(member.user(), &id(user));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_is_claimed_once_and_takes_accounts_by_its_settings() {
+    let Some(server) = start(&[]).await else {
+        return;
+    };
+    let mut db = server.state.pool().acquire().await.unwrap();
+    assert_eq!(
+        code(may_register(&mut db, "a@example.com", 0).await),
+        Code::Denied
+    );
+    drop(db);
+    for name in ["a", "b"] {
+        sign_up(&server, name, &[]).await.unwrap();
+    }
+    // Two claims at once.
+    let claim = async |name: &str| {
+        let mut ctx = begin(&server).await;
+        claim_owner(&mut ctx, &id(name)).await?;
+        ctx.commit().await
+    };
+    let (one, two) = tokio::join!(claim("a"), claim("b"));
+    assert_ne!(one.is_ok(), two.is_ok());
+    assert_eq!(code(one.and(two)), Code::Conflict);
+    let mut db = server.state.pool().acquire().await.unwrap();
+    let owners: i64 = sqlx::query_scalar("SELECT count(*) FROM members WHERE owner")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(owners, 1);
+    may_register(&mut db, "a@example.com", 0).await.unwrap();
+    sqlx::query("UPDATE workspace SET settings = $1")
+        .bind(json!({"allowedEmailDomains": ["example.com"]}))
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    may_register(&mut db, " A@Example.COM ", 0).await.unwrap();
+    for bad in [
+        "a@evil.com",
+        "a@sub.example.com",
+        "a@example.com.evil",
+        "example.com",
+    ] {
+        assert_eq!(
+            code(may_register(&mut db, bad, 0).await),
+            Code::Denied,
+            "{bad}"
+        );
+    }
+    sqlx::query("UPDATE workspace SET settings = $1")
+        .bind(json!({"signupEnabled": false}))
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(
+        code(may_register(&mut db, "a@example.com", 0).await),
+        Code::Denied
+    );
+    drop(db);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_workspace_admits_new_accounts_with_their_mapped_roles() {
+    let map = [(
+        "OIDC_GROUP_ROLE_MAP",
+        r#"{"eng": ["Engineering"], "x": "New"}"#,
+    )];
+    let Some(server) = claimed(&map).await else {
+        return;
+    };
+    // Invite-only, as every new workspace is.
+    sign_up(&server, "early", &["eng"]).await.unwrap();
+    assert_eq!(
+        code(may(&server, "early", Permission::ViewChannel, &Scope::Workspace).await),
+        Code::Denied
+    );
+    let open = UpdateSettings {
+        invite_only: Some(false),
+        signup_enabled: None,
+        allowed_email_domains: None,
+        voice_enabled: None,
+        video_enabled: None,
+        screen_share_enabled: None,
+        max_call_participants: None,
+        audit_days: None,
+    };
+    run(&server, "owner", &open).await.unwrap();
+    sign_up(&server, "late", &["eng", "x", "unknown"])
+        .await
+        .unwrap();
+    may(&server, "late", Permission::SendMessages, &Scope::Workspace)
+        .await
+        .unwrap();
+    // The mapping made both roles. They are at the bottom and grant nothing.
+    let roles: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT r.name, r.permissions FROM member_roles m JOIN roles r ON r.id = m.role_id
+         WHERE m.user_id = 'late' ORDER BY r.name",
+    )
+    .fetch_all(server.state.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        roles,
+        [(String::from("Engineering"), 0), (String::from("New"), 0)]
+    );
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_owner_stays_even_when_all_leave_at_once() {
+    let Some(server) = claimed(&[]).await else {
+        return;
+    };
+    join(&server, "second").await;
+    sqlx::query("UPDATE members SET owner = true")
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+    // What identity does: end the membership, then disable the account.
+    let delete = async |name: &str, fail: bool| -> Result<()> {
+        let mut ctx = begin(&server).await;
+        account_deleted(&mut ctx, &id(name)).await?;
+        if fail {
+            return Err(Error::conflict("The deletion failed later."));
+        }
+        sqlx::query("UPDATE users SET disabled_at = 1 WHERE id = $1")
+            .bind(name)
+            .execute(ctx.db())
+            .await?;
+        ctx.commit().await
+    };
+    // An interrupted deletion changes nothing.
+    assert!(delete("second", true).await.is_err());
+    let (one, two) = tokio::join!(delete("owner", false), delete("second", false));
+    assert_ne!(one.is_ok(), two.is_ok());
+    let left = if one.is_ok() { "second" } else { "owner" };
+    let mut db = server.state.pool().acquire().await.unwrap();
+    require_owner(&mut db, &id(left), server.now())
+        .await
+        .unwrap();
+    assert_eq!(code(delete(left, false).await), Code::Conflict);
+    // An owner whose account no longer works doesn't count.
+    join(&server, "ghost").await;
+    sqlx::query("UPDATE members SET owner = true WHERE user_id = 'ghost'")
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET disabled_at = 1 WHERE id = 'ghost'")
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+    assert_eq!(code(delete(left, false).await), Code::Conflict);
+    drop(db);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn require_tells_hidden_from_forbidden() {
+    let Some(server) = claimed(&[]).await else {
+        return;
+    };
+    for name in ["mira", "theo"] {
+        join(&server, name).await;
+    }
+    server.sign_in("stranger").await;
+    let open = Scope::Channel(run(&server, "owner", &channel("open")).await.unwrap());
+    let private = CreateChannel {
+        private: true,
+        members: vec![id("mira")],
+        ..channel("private")
+    };
+    let private_id = run(&server, "owner", &private).await.unwrap();
+    let private = Scope::Channel(private_id.clone());
+    let missing = Scope::Channel(id("missing"));
+    let gone = Scope::Category(id("missing"));
+    use Permission::{ManageChannels, SendMessages, ViewChannel};
+    for (user, permission, scope, expected) in [
+        ("mira", SendMessages, &open, None),
+        ("mira", SendMessages, &private, None),
+        ("mira", ManageChannels, &open, Some(Code::Denied)),
+        ("mira", ManageChannels, &private, Some(Code::Denied)),
+        (
+            "mira",
+            ManageChannels,
+            &Scope::Workspace,
+            Some(Code::Denied),
+        ),
+        ("theo", ViewChannel, &private, Some(Code::NotFound)),
+        ("theo", ManageChannels, &private, Some(Code::NotFound)),
+        ("theo", ViewChannel, &missing, Some(Code::NotFound)),
+        ("theo", ViewChannel, &gone, Some(Code::NotFound)),
+        ("stranger", ViewChannel, &open, Some(Code::NotFound)),
+        (
+            "stranger",
+            ViewChannel,
+            &Scope::Workspace,
+            Some(Code::Denied),
+        ),
+        ("nobody", ViewChannel, &open, Some(Code::NotFound)),
+    ] {
+        let result = may(&server, user, permission, scope).await;
+        let found = result.err().map(|e| e.code());
+        assert_eq!(found, expected, "{user} {permission:?} {scope:?}");
+    }
+    // Even an owner sees a private channel only as one of its people.
+    let without = SetPrivate {
+        channel: private_id,
+        private: true,
+        members: vec![id("theo")],
+    };
+    run(&server, "owner", &without).await.unwrap();
+    sqlx::query("DELETE FROM channel_members WHERE user_id = 'owner'")
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        code(may(&server, "owner", ViewChannel, &private).await),
+        Code::NotFound
+    );
+    assert_eq!(
+        code(may(&server, "mira", ViewChannel, &private).await),
+        Code::NotFound
+    );
+    may(&server, "theo", ViewChannel, &private).await.unwrap();
+
+    // A timeout leaves reading, and ends by itself.
+    sqlx::query("UPDATE members SET timeout_until = $1 WHERE user_id = 'mira'")
+        .bind(server.now() + 1000)
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+    may(&server, "mira", ViewChannel, &open).await.unwrap();
+    assert_eq!(
+        code(may(&server, "mira", SendMessages, &open).await),
+        Code::Denied
+    );
+    server.advance(1000);
+    may(&server, "mira", SendMessages, &open).await.unwrap();
+    // An archived channel takes nothing new, and can be read and managed.
+    sqlx::query("UPDATE channels SET archived = true")
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+    may(&server, "mira", ViewChannel, &open).await.unwrap();
+    assert_eq!(
+        code(may(&server, "owner", SendMessages, &open).await),
+        Code::Denied
+    );
+    may(&server, "owner", ManageChannels, &open).await.unwrap();
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_stays_true_until_the_command_commits() {
+    let Some(server) = claimed(&[]).await else {
+        return;
+    };
+    join(&server, "mira").await;
+    let mut sending = begin(&server).await;
+    let now = sending.now;
+    let scope = Scope::Workspace;
+    require(
+        sending.db(),
+        &id("mira"),
+        Permission::SendMessages,
+        &scope,
+        now,
+    )
+    .await
+    .unwrap();
+    let ban = BanUser {
+        user: id("mira"),
+        reason: None,
+        duration_ms: None,
+    };
+    let (caller, _) = server.sign_in("owner").await;
+    let state = server.state.clone();
+    let banning =
+        tokio::spawn(async move { execute(&state, &caller, &call("ban", now, &ban)).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut db = server.state.pool().acquire().await.unwrap();
+    let bans = async |db: &mut sqlx::PgConnection| -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM bans")
+            .fetch_one(db)
+            .await
+            .unwrap()
+    };
+    assert_eq!(bans(&mut db).await, 0);
+    // A new sender waits behind the ban instead of passing it.
+    let state = server.state.clone();
+    let late = tokio::spawn(async move {
+        let mut ctx = Ctx::begin(&state, None).await?;
+        let scope = Scope::Workspace;
+        require(ctx.db(), &id("mira"), Permission::SendMessages, &scope, now).await?;
+        Ok::<_, Error>(())
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!late.is_finished());
+    sending.commit().await.unwrap();
+    assert_eq!(code(late.await.unwrap()), Code::Denied);
+    banning.await.unwrap().unwrap();
+    assert_eq!(bans(&mut db).await, 1);
+    drop(db);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_has_its_grants_and_nothing_from_everyone() {
+    let Some(server) = claimed(&[]).await else {
+        return;
+    };
+    let one = run(&server, "owner", &channel("one")).await.unwrap();
+    let two = run(&server, "owner", &channel("two")).await.unwrap();
+    server.sign_in("bot").await;
+    let save = async |grants: &[Permission], channels: Option<&[Id]>| {
+        let mut ctx = begin(&server).await;
+        save_bot(&mut ctx, &id("bot"), Permissions::of(grants), channels).await?;
+        ctx.commit().await
+    };
+    use Permission::{ManageEmoji, SendMessages, ViewChannel};
+    let (first, second) = (Scope::Channel(one.clone()), Scope::Channel(two));
+    save(&[], None).await.unwrap();
+    assert_eq!(
+        code(may(&server, "bot", ViewChannel, &first).await),
+        Code::NotFound
+    );
+    save(&[ViewChannel], None).await.unwrap();
+    may(&server, "bot", ViewChannel, &second).await.unwrap();
+    assert_eq!(
+        code(may(&server, "bot", SendMessages, &first).await),
+        Code::Denied
+    );
+    // An override can take from a bot, and can't add to it.
+    let overrides = SetOverrides {
+        scope: first.clone(),
+        overrides: vec![Override {
+            target: Target::Member(id("bot")),
+            allow: Permissions::of(&[SendMessages]),
+            deny: Permissions::NONE,
+        }],
+    };
+    run(&server, "owner", &overrides).await.unwrap();
+    assert_eq!(
+        code(may(&server, "bot", SendMessages, &first).await),
+        Code::Denied
+    );
+    save(&[ViewChannel, SendMessages], Some(&[one]))
+        .await
+        .unwrap();
+    may(&server, "bot", SendMessages, &first).await.unwrap();
+    assert_eq!(
+        code(may(&server, "bot", ViewChannel, &second).await),
+        Code::NotFound
+    );
+    assert_eq!(code(save(&[ManageEmoji], None).await), Code::Invalid);
+    let mut ctx = begin(&server).await;
+    let person = save_bot(&mut ctx, &id("owner"), Permissions::NONE, None).await;
+    assert_eq!(code(person), Code::Invalid);
+    drop(ctx);
+    let mut ctx = begin(&server).await;
+    remove_bot(&mut ctx, &id("bot")).await.unwrap();
+    ctx.commit().await.unwrap();
+    assert_eq!(
+        code(may(&server, "bot", ViewChannel, &first).await),
+        Code::NotFound
+    );
+    server.close().await;
+}
+
+/// The bulk answers are other queries than `require`, so they are compared
+/// over random workspaces.
+#[tokio::test(flavor = "multi_thread")]
+async fn bulk_answers_agree_with_require() {
+    let Some(server) = claimed(&[]).await else {
+        return;
+    };
+    let mut rng = StdRng::seed_from_u64(7);
+    let now = server.now();
+    let mut db = server.state.pool().acquire().await.unwrap();
+    let mut users = vec![id("owner")];
+    for i in 0..12 {
+        let user = format!("u{i}");
+        server.sign_in(&user).await;
+        users.push(id(&user));
+    }
+    let mask = |rng: &mut StdRng| {
+        // Mostly about seeing, so that the answers differ.
+        let bits = [0, 1, 1, 1 << 12, 1 << 22][rng.random_range(0..5)];
+        bits as i64
+    };
+    for round in 0..15 {
+        for sql in [
+            "DELETE FROM bans",
+            "DELETE FROM channels",
+            "DELETE FROM categories",
+            "DELETE FROM roles WHERE id <> 'everyone'",
+            "DELETE FROM members WHERE NOT owner",
+        ] {
+            sqlx::query(sql).execute(&mut *db).await.unwrap();
+        }
+        sqlx::query("UPDATE roles SET permissions = $1")
+            .bind(i64::from(rng.random_ratio(1, 2)))
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        for i in 0..3 {
+            sqlx::query(
+                "INSERT INTO roles (id, name, position, permissions) VALUES ($1, 'r', $2, $3)",
+            )
+            .bind(format!("r{i}"))
+            .bind(i + 1)
+            .bind(mask(&mut rng))
+            .execute(&mut *db)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO categories VALUES ($1, 'k', $2)")
+                .bind(format!("k{i}"))
+                .bind(i)
+                .execute(&mut *db)
+                .await
+                .unwrap();
+        }
+        let mut channels = Vec::new();
+        for i in 0..6 {
+            let channel = format!("c{i}");
+            sqlx::query(
+                "INSERT INTO channels (id, kind, category_id, private, dm_key, created_at)
+                 VALUES ($1, $2, $3, $4, $5, 0)",
+            )
+            .bind(&channel)
+            .bind(if i == 5 { "group_dm" } else { "text" })
+            .bind((i < 4).then(|| format!("k{}", i % 3)))
+            .bind(i % 2 == 1 && i != 5)
+            .bind((i == 5).then_some("group_dm:x"))
+            .execute(&mut *db)
+            .await
+            .unwrap();
+            channels.push(id(&channel));
+        }
+        for user in &users[1..] {
+            if rng.random_ratio(1, 8) {
+                sqlx::query("INSERT INTO bans (user_id, at, expires_at) VALUES ($1, 0, $2)")
+                    .bind(user.as_str())
+                    .bind(now + rng.random_range(0..2))
+                    .execute(&mut *db)
+                    .await
+                    .unwrap();
+            }
+            if rng.random_ratio(1, 8) {
+                continue;
+            }
+            let bot = rng.random_ratio(1, 5).then(|| mask(&mut rng));
+            let scoped = bot.is_some() && rng.random_ratio(1, 2);
+            sqlx::query("INSERT INTO members (user_id, joined_at, bot_grants, bot_scoped) VALUES ($1, 0, $2, $3)")
+                .bind(user.as_str())
+                .bind(bot)
+                .bind(scoped)
+                .execute(&mut *db)
+                .await
+                .unwrap();
+            for i in 0..3 {
+                if bot.is_none() && rng.random_ratio(1, 3) {
+                    sqlx::query("INSERT INTO member_roles VALUES ($1, $2)")
+                        .bind(user.as_str())
+                        .bind(format!("r{i}"))
+                        .execute(&mut *db)
+                        .await
+                        .unwrap();
+                }
+            }
+            for channel in &channels {
+                if scoped && rng.random_ratio(1, 2) {
+                    sqlx::query("INSERT INTO bot_channels VALUES ($1, $2)")
+                        .bind(user.as_str())
+                        .bind(channel.as_str())
+                        .execute(&mut *db)
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+        for channel in &channels {
+            for user in &users {
+                if rng.random_ratio(1, 2) {
+                    sqlx::query("INSERT INTO channel_members VALUES ($1, $2, 0)")
+                        .bind(channel.as_str())
+                        .bind(user.as_str())
+                        .execute(&mut *db)
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+        for (column, scopes) in [("category_id", 3), ("channel_id", 5)] {
+            for i in 0..scopes {
+                let scope = format!("{}{i}", if scopes == 3 { "k" } else { "c" });
+                for (target, name) in [
+                    ("role_id", EVERYONE.to_owned()),
+                    ("role_id", format!("r{}", rng.random_range(0..3))),
+                    ("user_id", format!("u{}", rng.random_range(0..12))),
+                ] {
+                    if rng.random_ratio(1, 2) {
+                        let allow = mask(&mut rng);
+                        let deny = mask(&mut rng) & !allow;
+                        // Both names come from the lists above.
+                        sqlx::query(&format!(
+                            "INSERT INTO overrides ({column}, {target}, allow, deny)
+                             VALUES ($1, $2, $3, $4)"
+                        ))
+                        .bind(&scope)
+                        .bind(name)
+                        .bind(allow)
+                        .bind(deny)
+                        .execute(&mut *db)
+                        .await
+                        .unwrap();
+                    }
+                }
+            }
+        }
+        let mut readers = Vec::new();
+        for channel in &channels {
+            readers.push(readers_of(&mut db, channel, now).await.unwrap());
+        }
+        for user in &users {
+            let visible = visible_channels(&mut db, user, now).await.unwrap();
+            for (channel, readers) in channels.iter().zip(&readers) {
+                let scope = Scope::Channel(channel.clone());
+                let view = Permission::ViewChannel;
+                let one = allowed(&mut db, user, view, &scope, now).await.ok();
+                let one = one.map(|member| member.permissions);
+                let many = visible
+                    .iter()
+                    .find(|(id, _)| id == channel)
+                    .map(|(_, p)| *p);
+                assert_eq!(one, many, "round {round} {user} {channel}");
+                assert_eq!(
+                    one.is_some(),
+                    readers.contains(user),
+                    "round {round} {user} {channel}"
+                );
+                let told = effective(&mut db, user, &scope, now).await.unwrap();
+                assert_eq!(one.is_some(), told.visible && !told.banned);
+                if let Some(permissions) = one {
+                    assert_eq!(told.permissions, permissions);
+                }
+            }
+        }
+    }
+    let missing = readers_of(&mut db, &id("missing"), now).await.unwrap();
+    assert!(missing.is_empty());
+    drop(db);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owners_addons_the_logo_and_the_log_answer_other_features() {
+    let Some(server) = claimed(&[]).await else {
+        return;
+    };
+    join(&server, "mira").await;
+    let mut db = server.state.pool().acquire().await.unwrap();
+    let now = server.now();
+    require_owner(&mut db, &id("owner"), now).await.unwrap();
+    assert_eq!(
+        code(require_owner(&mut db, &id("mira"), now).await),
+        Code::Denied
+    );
+    assert_eq!(
+        code(require_owner(&mut db, &id("nobody"), now).await),
+        Code::Denied
+    );
+    assert_eq!(
+        code(require_addon(&mut db, Addon::Notes).await),
+        Code::Denied
+    );
+    let on = aulora_api::access::SetAddon {
+        addon: Addon::Notes,
+        enabled: true,
+    };
+    assert_eq!(code(run(&server, "mira", &on).await), Code::Denied);
+    run(&server, "owner", &on).await.unwrap();
+    require_addon(&mut db, Addon::Notes).await.unwrap();
+    assert_eq!(
+        code(require_addon(&mut db, Addon::Kanban).await),
+        Code::Denied
+    );
+
+    for (name, allowed) in [("mira", false), ("owner", true)] {
+        let (caller, _) = server.sign_in(name).await;
+        let mut ctx = Ctx::begin(&server.state, Some(caller)).await.unwrap();
+        let done = set_logo(&mut ctx, Some(&id("file"))).await;
+        assert_eq!(done.is_ok(), allowed);
+        if allowed {
+            ctx.commit().await.unwrap();
+        }
+    }
+    let logo: Option<String> = sqlx::query_scalar("SELECT logo FROM workspace")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(logo.as_deref(), Some("file"));
+
+    let mut ctx = begin(&server).await;
+    audit(&mut ctx, "test.job", Some(&id("mira")), json!({"n": 1}))
+        .await
+        .unwrap();
+    email_changed(&mut ctx, &id("mira"), " New@Example.com ", true)
+        .await
+        .unwrap();
+    ctx.commit().await.unwrap();
+    let entry: (Option<String>, String, i64) =
+        sqlx::query_as("SELECT actor, target, at FROM audit_log WHERE action = 'test.job'")
+            .fetch_one(&mut *db)
+            .await
+            .unwrap();
+    assert_eq!(entry, (None, String::from("mira"), now));
+    let mut ctx = begin(&server).await;
+    account_deleted(&mut ctx, &id("mira")).await.unwrap();
+    ctx.account_ended(&id("mira")).await.unwrap();
+    ctx.commit().await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM addresses WHERE user_id = 'mira'")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    drop(db);
+    server.close().await;
+}
