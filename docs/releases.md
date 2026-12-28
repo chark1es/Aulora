@@ -601,3 +601,62 @@ never use this relay.
 release 1.9.1 no update reached them. A server that takes this release with the updater of 1.9.1
 needs `docker compose --profile turn up -d --no-deps coturn` and
 `docker compose --profile push-relay up -d --no-deps push-relay` once, where these run.
+
+## Beside Aulora 2
+
+2.0 is another server, and its apps can't open servers of 1.x. Nobody may get there by an
+ordinary update. Since release 1.9.2 the installers, the updater and the desktop app stay on major
+version 1 by themselves. **Older releases don't, and nobody can change them any more. Only the names
+below protect them.**
+
+### Never publish this in this repository
+
+| Never | What would happen |
+| --- | --- |
+| A tag `v2.0.0`, or any other `vX.Y.Z` that isn't 1.x | `install.sh` and `install.ps1` of 1.7.0 to 1.9.1 take the highest such tag when the checkout isn't exactly on a release. Every updater up to 1.9.1 offers it if `latest.json` can't be read and GitHub calls it the latest. With automatic updates it then builds that commit on the live server |
+| A tag such as `v2.0.0-rc.1` | The same updaters offer it on the beta channel, even if it is never the latest |
+| Anything but the newest 1.x release as GitHub's "latest" | 1.x servers and desktop apps look there. Create every other release with `--latest=false`, also `apps-stable` and `server-stable` |
+| A "latest" release without `latest.json`, or one whose `version` or `workspace` isn't 1.x | Apps and servers find no update, or 2.0 |
+| 2.x images as `latest`, `1` or `1.x` of `aulora-web`, `aulora-setup`, `aulora-smtp-gateway`, `aulora-bot-runner`, `aulora-transcriber`, `aulora-backup` or `aulora-push-relay` | Servers that set `AULORA_IMAGE_TAG=latest` would run them |
+| 2.x on the branch `release` | Installations up to 1.6.2 were made from it and pull it |
+| A deleted or moved 1.x tag, release or image | Older servers update through them, and people come to 2.0 through 1.9.2 |
+
+2.x uses the tags `aulora-2.Y.Z`, `apps-stable` and `server-stable`. No released updater or installer
+takes them for a version.
+
+### How people get the 2.0 app
+
+| Their app | After their server has moved |
+| --- | --- |
+| Desktop from 1.9.2 | **Update now** reads `releases/download/apps-stable/latest.json`, which is built in, and installs 2.0. If that fails, **Get Aulora 2** opens the page of `apps-stable` |
+| Phones from 1.9.2 | **Get Aulora 2** opens that page. It never leads to the store |
+| Desktop and phones before 1.9.2 | Their button leads to the newest 1.x. After that update they get the row above. So 1.9.2 or newer has to stay the latest release and the store's app |
+| Browser | A reload brings 2.0 |
+
+A 1.x app never asks for 2.0 by itself: not in the update settings, the menu or the recommended
+version. It does so only while the connected server requires 2.0.0 **and** reports a 2.x version. A
+server that requires 2.0.0 but still runs 1.x is moving. Its apps say so and offer nothing, so a move
+that is called off leaves nobody with the wrong app.
+
+`apps-stable` needs these before the first server moves:
+
+- `latest.json` in Tauri's format with `version`, and the targets `darwin-aarch64`, `darwin-x86_64`,
+  `windows-x86_64`, `linux-x86_64` (AppImage) and `linux-x86_64-deb`, all signed with the updater key
+  of 1.x. A signature that names a version has to name the announced one.
+- Links for iOS and Android in its text, because phones open the page itself.
+
+**What the 2.0 packages must keep, so that the 1.x updater can install them:**
+
+| System | Needed |
+| --- | --- |
+| macOS | A `.app.tar.gz` with one app folder at its top. The updater puts it where the old app was and starts `CFBundleExecutable`. Keep the bundle ID `dev.spwnd.aulora`, the signing team and the scheme `aulora` |
+| Windows | An `.exe` installer that understands `/P`, `/UPDATE`, `/R` and `/ARGS` like Tauri's NSIS template, installs for the current user, and uses the product name `Aulora`. By that name it finds the old folder and uninstaller |
+| Linux, AppImage | One AppImage. It overwrites the old file, whose name stays |
+| Linux, Debian | The package name `aulora` and a program at `/usr/bin/aulora-desktop`, or the app doesn't come back after the update. `dpkg -i` installs no dependencies, so a new one makes it fail. The person then needs the page |
+
+1.x has no autostart entry to take over.
+
+**Stores.** While 1.x servers exist, 2.0 must not replace the app on today's store listings: a store
+updates every phone, whatever its server runs. If it is published there later, set the Actions variable
+`STORES_SERVE_2=true` first. `release.yml` then sends no 1.x build to Google Play or TestFlight, which
+would replace 2.0. TestFlight builds expire after 90 days, so until then 1.x needs a new one in time.

@@ -213,12 +213,13 @@ visibility** to **Public**. Until you do, self-hosters cannot pull anonymously a
 | --- | --- | --- |
 | macOS Apple Silicon and Intel | DMGs and distinct updater archives | Developer ID and Apple notarization, plus updater signatures |
 | Windows x64 | NSIS installer | Unsigned installer, signed updater artifact |
-| Linux x64 | AppImage and Debian package | AppImage updater signature |
+| Linux x64 | AppImage and Debian package | Updater signatures for both |
 | Android | APK and Play Store AAB | Private release keystore |
 | iOS | App Store IPA | Apple Distribution and production APNs entitlement |
 | Web and docs | ZIP archives | No signing credentials needed |
 
-`latest.json` contains all four desktop updater targets. Mac archive filenames
+`latest.json` contains all five desktop updater targets. An installed Debian package only accepts
+another one, so `linux-x86_64-deb` stands beside the AppImage. Mac archive filenames
 include the architecture so one cannot overwrite the other. `SHA256SUMS` covers
 every release asset. License, copyright notice, commercial-use instructions,
 and generated JavaScript notices accompany the release and web/docs archives. A legal ZIP contains upstream license files. Signed mobile builds embed the notices; desktop bundles include the source license and required notices.

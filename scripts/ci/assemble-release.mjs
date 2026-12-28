@@ -16,6 +16,7 @@ export async function assembleRelease(version, repository, notes = "", rollout =
     "darwin-x86_64": /_darwin-x86_64\.app\.tar\.gz$/,
     "windows-x86_64": /_x64-setup\.exe$/,
     "linux-x86_64": /\.AppImage$/,
+    "linux-x86_64-deb": /_amd64\.deb$/,
   };
   const baseUrl = `https://github.com/${repository}/releases/download/v${version}`;
   const platforms = [];

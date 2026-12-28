@@ -190,7 +190,8 @@ async function seedChannels(state) {
   state.general = await create({ name: "general", topic: "Synthetic talk" });
   const memberIds = people.slice(0, 5).map((person) => person.id);
   state.private = await create({ name: "private", private: true, memberIds });
-  state.direct = await mutation(people[0], "channels:createDm", { otherUserId: people[1].id });
+  const direct = await mutation(people[0], "channels:createDm", { otherUserId: people[1].id });
+  state.direct = direct.channelId;
 }
 
 async function seedHistory(state) {

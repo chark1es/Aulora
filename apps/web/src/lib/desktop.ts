@@ -389,14 +389,16 @@ function isUpdateStatus(value: unknown): value is DesktopUpdateStatus {
 
 /**
  * Asks the shell whether a signed update is published. Outside the desktop
- * shell this is a no-op so the web client can call it unconditionally.
+ * shell this is a no-op so the web client can call it unconditionally. The next
+ * major version is only looked for with `nextMajor`, after a server has moved.
  */
-export async function checkDesktopUpdate(): Promise<DesktopUpdateStatus | null> {
+export async function checkDesktopUpdate(nextMajor = false): Promise<DesktopUpdateStatus | null> {
   if (!isDesktop()) {
     return null;
   }
   try {
-    const value = await invokeDesktopCommand("check_for_app_update");
+    const args = nextMajor ? { nextMajor } : undefined;
+    const value = await invokeDesktopCommand("check_for_app_update", args);
     if (!isUpdateStatus(value)) {
       return null;
     }
@@ -428,8 +430,8 @@ export async function desktopVersion(): Promise<string> {
 }
 
 /** Downloads and verifies the update without interrupting the app. */
-export async function downloadDesktopUpdate(): Promise<void> {
-  await invokeDesktopCommand("download_app_update");
+export async function downloadDesktopUpdate(nextMajor = false): Promise<void> {
+  await invokeDesktopCommand("download_app_update", nextMajor ? { nextMajor } : undefined);
 }
 
 /** Installs the verified download and restarts the shell. */
