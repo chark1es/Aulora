@@ -191,6 +191,10 @@ fn a_file_of_google_drive_is_linked_with_the_keyboard_alone(cx: &mut TestAppCont
         "seen": {"name": "Plan.docx", "can": "link", "why": null}, "linked": null}]);
     stage.answer("drive/picked", &picks, cx);
     says(&mut stage, "Connected as mira@example.org.", cx);
+    // Whoever looks for the channel here is told where the copy goes, and why.
+    let page = stage.page(cx);
+    assert!(page.contains("Copy to My files: Plan.docx"), "{page}");
+    assert!(page.contains("and not into a channel yet"), "{page}");
     press_on(&stage, "Keep linked: Plan.docx", cx);
     assert_eq!(stage.focused(cx), "Link a file");
     let terms = json!({"text": ["Google keeps old versions for a while."], "id": "t1"});

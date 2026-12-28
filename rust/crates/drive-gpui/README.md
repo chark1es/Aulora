@@ -48,6 +48,7 @@ through a document. Text that stands by itself is a `kit::paragraph` or a `kit::
 
 - The question about the place before a file that is here already is moved or shared. The server has to look at it, which
   comes with `files.tells` and `files.copy_clean`.
-- Adding, renaming and deleting a tab of a Google Doc.
 - Formats, new rows, sheets, slides and paragraphs; marks in a PDF; turning and cropping a picture.
-- Two versions side by side. "Look at it" shows one after the other.
+
+Later, in [the backlog](../../BACKLOG.md#files-section-of-the-native-apps): managing the tabs of a Google Doc, and two versions
+side by side.

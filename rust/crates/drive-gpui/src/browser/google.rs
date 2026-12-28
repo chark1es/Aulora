@@ -12,7 +12,8 @@ use super::*;
 
 /// The page for connected accounts.
 const CONNECTIONS: &str = "connections";
-const COPIES: &str = "A copy goes to My files. From there you can move or share it.";
+const COPIES: &str = "A copy goes to My files, and not into a channel yet: a picture can say where it was \
+                      taken, and nobody has looked at it.";
 
 /// How Google Drive stands, and what opens the page where that can change.
 fn standing(state: State) -> (&'static str, Option<&'static str>) {
@@ -208,7 +209,7 @@ impl Browser {
         let link = (can == PickedUse::Link && linked.is_none())
             .then(|| button("link", "Keep linked", Self::begin_link));
         let copy = matches!(can, PickedUse::Link | PickedUse::Copy)
-            .then(|| button("copy", "Copy it here", Self::import));
+            .then(|| button("copy", "Copy to My files", Self::import));
         let add = (can == PickedUse::Google).then(|| {
             button("add", "Add to my documents", |this, pick, cx| {
                 this.act_on(cx, |drive, now| drive.add_pick(pick, now));
