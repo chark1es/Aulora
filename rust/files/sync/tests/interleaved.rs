@@ -8,7 +8,7 @@ mod common;
 mod history;
 mod interleave;
 
-use aulora_sync::Planted;
+use aulora_drive_sync::Planted;
 use common::runner::{seeds, setting};
 
 /// What a run of any size worth the name must have been through.

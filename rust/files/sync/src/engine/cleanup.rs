@@ -10,29 +10,34 @@ use crate::{
     rules::capture::{self, Pinned},
     store::{self, Link},
 };
-use aulora_files::ObjectStore;
+use aulora_files::{Host, ObjectStore};
 use sqlx::{PgConnection, Row};
 
 /// What the journal has on one pin.
 struct Case {
     file: String,
     revision: String,
+    #[cfg_attr(not(feature = "synthetic"), allow(dead_code))]
     link: Link,
     facts: Pinned,
 }
 
 const CASES: &str = "SELECT p.drive_file_id, p.revision_id, p.link_id, p.state='owned' AS owned,
       NOT p.prior AND p.settled_at IS NOT NULL AND p.asked>0 AS journalled,
-      EXISTS (SELECT FROM drive_captures c JOIN object_refs r ON r.revision_id=c.captured
+      EXISTS (SELECT FROM drive_captures c JOIN file_object_refs r ON r.revision_id=c.captured
         WHERE c.link_id=p.link_id AND c.revision_id=p.revision_id) AS stored,
       EXISTS (SELECT FROM drive_captures c JOIN file_events e ON e.revision_id=c.captured
-        JOIN conflicts b ON b.id=e.conflict_id AND b.branch=c.branch
+        JOIN file_conflicts b ON b.id=e.conflict_id AND b.branch=c.branch
         WHERE c.link_id=p.link_id AND c.revision_id=p.revision_id
         AND b.resolved_by IS NOT NULL) AS resolved
     FROM drive_pins p WHERE p.gone_at IS NULL AND p.state<>'intended'
       AND ($1::text IS NULL OR p.drive_file_id=$1) ORDER BY 1,2";
 
-async fn cases(db: &mut PgConnection, file: Option<&str>) -> Result<Vec<Case>, Error> {
+async fn cases(
+    host: &dyn Host,
+    db: &mut PgConnection,
+    file: Option<&str>,
+) -> Result<Vec<Case>, Error> {
     let rows = sqlx::query(CASES).bind(file).fetch_all(&mut *db).await?;
     let mut cases = Vec::new();
     for row in rows {
@@ -47,7 +52,7 @@ async fn cases(db: &mut PgConnection, file: Option<&str>) -> Result<Vec<Case>, E
                 stored: row.try_get("stored")?,
                 resolved: row.try_get("resolved")?,
                 displaced: newest.is_some_and(|seen| seen.revision != revision),
-                authorized: unusable(db, &link).await?.is_none(),
+                authorized: unusable(host, db, &link).await?.is_none(),
             },
             revision,
             link,
@@ -62,7 +67,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub async fn audit_pins(&self) -> Result<usize, Error> {
         let mut db = self.pool.acquire().await?;
         let mut new = 0;
-        for case in cases(&mut db, None).await? {
+        for case in cases(self.files.host(), &mut db, None).await? {
             if let Err(why) = capture::deletable(&case.facts) {
                 let at = self.now();
                 let added = store::audit_pin(&mut db, &case.file, &case.revision, why, at).await?;
@@ -110,7 +115,7 @@ impl<D: SyntheticDrive, S: ObjectStore> Engine<D, S> {
     pub async fn clean_up(&self, file: &str) -> Result<usize, Error> {
         self.audit_pins().await?;
         let mut db = self.pool.acquire().await?;
-        let found = cases(&mut db, Some(file)).await?;
+        let found = cases(self.files.host(), &mut db, Some(file)).await?;
         drop(db);
         let mut freed = 0;
         for case in found {
@@ -126,7 +131,7 @@ impl<D: SyntheticDrive, S: ObjectStore> Engine<D, S> {
         // Asked again right before, and journalled: a replay settles by ID.
         let mut db = self.begin().await?;
         store::lock_ledger(&mut db, &case.link.id).await?;
-        let now = cases(&mut db, Some(&case.file)).await?;
+        let now = cases(self.files.host(), &mut db, Some(&case.file)).await?;
         let still = now.iter().find(|c| c.revision == case.revision);
         if still.is_none_or(|c| capture::deletable(&c.facts).is_err()) {
             db.rollback().await?;
@@ -145,6 +150,7 @@ impl<D: SyntheticDrive, S: ObjectStore> Engine<D, S> {
         let call = request(&case.link);
         let request = self
             .drive
+            .inner
             .delete_revision(&call, &case.file, &case.revision);
         match self.once(point!("delete revision"), request).await {
             // Gone already: an earlier attempt's answer was lost.

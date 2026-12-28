@@ -1,7 +1,13 @@
 //! A server on a database of its own. Features use this for their tests too.
 #![allow(dead_code)]
+pub mod authority;
+pub mod office;
+
 use aulora_api::{Call, Client, Command, Id, Server};
-use aulora_backend::{Caller, Clock, Env, Module, Settings, State, new_id, start, token_hash};
+use aulora_backend::{
+    Caller, Clock, Env, HttpClient, Module, Outbound, Request, Sending, Settings, State,
+    Unreachable, new_id, start, token_hash,
+};
 use futures_util::{SinkExt, StreamExt};
 use sqlx::PgPool;
 use std::{
@@ -22,6 +28,14 @@ pub const ORIGIN: &str = "https://team.example";
 pub const NOW: i64 = 1_800_000_000_000;
 /// Public test material: 32 zero bytes.
 pub const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+/// No test reaches the network, unless it brings an answer of its own.
+struct Nobody;
+impl HttpClient for Nobody {
+    fn send(&self, _: Request) -> Sending<'_> {
+        Box::pin(async { Err(Unreachable) })
+    }
+}
 
 pub struct Fixture {
     pub state: State,
@@ -68,6 +82,7 @@ pub async fn server_with(
     let mut settings = Settings {
         clock: Clock::Manual(clock.clone()),
         env: Env::default().with("AULORA_ENCRYPTION_KEY", KEY),
+        outbound: Outbound::new(Arc::new(Nobody)),
         ..Settings::new(ORIGIN)
     };
     change(&mut settings);
@@ -138,6 +153,31 @@ impl Fixture {
         socket
     }
 
+    /// Which of these words can be read in which column of these tables, as
+    /// `word in table.column`. It says nothing else of what is stored. Take words of
+    /// at least 16 letters: a short one turns up by chance in a long sealed text.
+    pub async fn readable(&self, tables: &[&str], words: &[&str]) -> Vec<String> {
+        assert!(words.iter().all(|word| word.len() >= 16), "too short");
+        let mut found = Vec::new();
+        for table in tables {
+            // Bytes come out as hexadecimal digits, so they are looked for as well.
+            // The names of the tables are the test's own.
+            let sql = format!(
+                "SELECT DISTINCT w || ' in {table}.' || c.key
+                 FROM {table} t, jsonb_each_text(to_jsonb(t)) c, unnest($1::text[]) w
+                 WHERE strpos(lower(c.value), lower(w)) > 0
+                    OR strpos(c.value, encode(convert_to(w, 'UTF8'), 'hex')) > 0"
+            );
+            let hits: Vec<String> = sqlx::query_scalar(&sql)
+                .bind(words)
+                .fetch_all(self.state.pool())
+                .await
+                .unwrap();
+            found.extend(hits);
+        }
+        found
+    }
+
     pub async fn close(self) {
         self.state.pool().close().await;
         sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
@@ -158,7 +198,11 @@ pub struct Socket {
 
 impl Socket {
     pub async fn send(&mut self, frame: &Client) {
-        let text = serde_json::to_string(frame).unwrap();
+        self.send_text(serde_json::to_string(frame).unwrap()).await;
+    }
+
+    /// Something that no client would send.
+    pub async fn send_text(&mut self, text: String) {
         self.ws.send(Message::Text(text.into())).await.unwrap();
     }
 

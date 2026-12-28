@@ -251,6 +251,8 @@ impl World {
                 "factors" => "- 'totp_secret' - 'backup_codes'",
                 "encryption_keys" => "- 'key_check'",
                 "channels" => "- 'name'",
+                "invites" => "- 'code_mac'",
+                "invite_secret" => "- 'sealed'",
                 _ => "",
             };
             let rows: Value = sqlx::query_scalar(&format!(

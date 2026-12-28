@@ -101,7 +101,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         operation: &str,
     ) -> Result<(), Error> {
         match aulora_files::hold_in(db, file, revision, Hold::OpenGap, operation).await {
-            Ok(()) | Err(aulora_files::Error::Gone) => Ok(()),
+            Ok(()) | Err(aulora_files::Error::Gone | aulora_files::Error::Lost) => Ok(()),
             Err(error) => Err(error.into()),
         }
     }
@@ -113,7 +113,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return Ok(Outcome::Again(self.now() + 1000));
         }
         let mut db = self.pool.acquire().await?;
-        let refused = barred(&mut db, link).await?;
+        let refused = barred(self.files.host(), &mut db, link).await?;
         drop(db);
         let budget = claim.budget(Phase::Job);
         let refused = match refused {

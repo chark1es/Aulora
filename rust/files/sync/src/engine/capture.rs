@@ -10,7 +10,6 @@ use super::{
     access::barred,
     call::{Budget, Held, point},
     drain::download_context,
-    link::md5_hex,
     pull::log_error,
     worker::{Outcome, record_outcome},
 };
@@ -19,7 +18,7 @@ use crate::{
     rules::{BARRED_MS, LEASE_MS, PUSH_DEADLINE_MS, budget::Phase, capture::Loss},
     store::{self, Counter, DOUBT, Gap, Job, JobKind, Link, NewJob, Placement, Wanted},
 };
-use aulora_files::{Attach, Capture, Holder, ObjectStore, Receipt, Step};
+use aulora_files::{Attach, Capture, Holder, Host, ObjectStore, Receipt, Step};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -53,6 +52,7 @@ enum Got {
 
 /// The rows that commit with a captured revision.
 struct Captured<'a> {
+    host: &'a dyn Host,
     fetch: &'a Fetch,
     placed: &'a Placement,
     at: i64,
@@ -67,7 +67,7 @@ impl Captured<'_> {
         store::lock_ledger(db, link).await?;
         store::hold_job(db, fetch.job.id, fetch.generation, 0).await?;
         let now = store::load_link(db, link).await?;
-        if barred(db, &now).await?.is_some() {
+        if barred(self.host, db, &now).await?.is_some() {
             return Err(Error::Stale);
         }
         // What the evidence says now, not when the bytes were asked for (R14, R15).
@@ -172,7 +172,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     async fn fetch_and_publish(&self, fetch: &Fetch) -> Result<(), Error> {
         let (mut db, link) = self.fenced_fetch(fetch, 0).await?;
         let wanted = store::wanted(&mut db, &link.id, &fetch.revision).await?;
-        if barred(&mut db, &link).await?.is_some() {
+        if barred(self.files.host(), &mut db, &link).await?.is_some() {
             store::put_off(&mut db, &link.id, &fetch.revision, self.now() + BARRED_MS).await?;
             return self.end_fetch(db, fetch).await;
         }
@@ -258,7 +258,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     return Ok(Got::Bytes(bytes));
                 }
                 Ok(bytes) => {
-                    let (got, length) = (md5_hex(&bytes), bytes.len() as u64);
+                    let (got, length) = (self.drive.of(&bytes), bytes.len() as u64);
                     if got == *md5 && length == size {
                         return Ok(Got::Bytes(bytes));
                     }
@@ -306,6 +306,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 after: placed.after,
             };
             let attach = Captured {
+                host: self.files.host(),
                 fetch,
                 placed: &placed,
                 at: self.now(),
@@ -323,7 +324,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 }
                 // Something it rests on changed. The next round says what.
                 Err(aulora_files::Error::Moved) => {}
-                Err(aulora_files::Error::Denied) => break,
+                Err(aulora_files::Error::Denied | aulora_files::Error::Full(_)) => break,
                 Err(aulora_files::Error::Invalid(why)) => {
                     let (mut db, link) = self.fenced_fetch(fetch, 0).await?;
                     let (id, seen) = (&fetch.revision, json!({ "refused": why }));
@@ -335,9 +336,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 Err(error) => return Err(error.into()),
             }
         }
-        // Access went, or the ground keeps moving: look again later.
+        // Access went, there is no room, or the ground keeps moving: look again later.
         let (mut db, link) = self.fenced_fetch(fetch, 0).await?;
-        let later = match barred(&mut db, &link).await? {
+        let later = match barred(self.files.host(), &mut db, &link).await? {
             Some(_) => BARRED_MS,
             None => crate::rules::GRACE_MS,
         };

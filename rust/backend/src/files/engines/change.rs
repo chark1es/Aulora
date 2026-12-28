@@ -1,0 +1,495 @@
+//! Edits in the wire's words made to a file, one after another. If somebody else has saved
+//! since, each is made to both versions: to the one it was written for, which shows whether
+//! it is right at all, and to the current one, where its place has moved to.
+use super::super::edit::{Changed, Refusal};
+use super::{
+    fit::{self, Drift},
+    from_wire,
+    view::limits,
+};
+use aulora_api::{
+    documents::{Edits, GridEdit, Mark, PictureEdit, SheetEdit, SlideEdit, TextEdit, WordEdit},
+    files::Format,
+};
+use aulora_documents::{CellEdit, Document, Edit, Format as Office, TextChange};
+use aulora_pdf::Date;
+use aulora_plain::{CsvEdit, CsvLimits, ImageEdit, ImageLimits, TextFile, TextLimits};
+use std::collections::HashSet;
+
+/// Each step writes the file anew and checks it. Cells and paragraphs that are only set
+/// or typed in count as one, however many there are.
+const STEPS: usize = 100;
+const MANY: Refusal = Refusal::No(std::borrow::Cow::Borrowed(
+    "those are too many changes at once",
+));
+
+fn no<T>(why: &'static str) -> Result<T, Refusal> {
+    Err(Refusal::No(why.into()))
+}
+
+/// It was right where it was written, so the other version is why it isn't now.
+fn moved(why: impl Into<Refusal>) -> Refusal {
+    match why.into() {
+        Refusal::No(why) | Refusal::Moved(why) => Refusal::Moved(why),
+        Refusal::Busy => Refusal::Busy,
+    }
+}
+
+fn typed(seen: String, start: usize, end: usize, text: String) -> TextChange {
+    TextChange {
+        seen,
+        start,
+        end,
+        text,
+    }
+}
+
+fn word(edit: WordEdit) -> Result<Edit, Refusal> {
+    Ok(match edit {
+        WordEdit::Type {
+            paragraph,
+            seen,
+            start,
+            end,
+            new,
+        } => Edit::Word {
+            paragraph,
+            change: typed(seen, start, end, new),
+        },
+        other => Edit::WordStructure(from_wire(other)?),
+    })
+}
+
+fn sheet(edit: SheetEdit) -> Result<Edit, Refusal> {
+    Ok(match edit {
+        SheetEdit::Set {
+            sheet,
+            cell,
+            seen,
+            content,
+        } => Edit::Cell(CellEdit {
+            sheet,
+            cell,
+            seen: from_wire(seen)?,
+            content: from_wire(content)?,
+        }),
+        other => Edit::SheetStructure(from_wire(other)?),
+    })
+}
+
+fn slide(edit: SlideEdit) -> Result<Edit, Refusal> {
+    Ok(match edit {
+        SlideEdit::Type {
+            slide,
+            text,
+            paragraph,
+            seen,
+            start,
+            end,
+            new,
+        } => Edit::Slide {
+            slide,
+            shape: text,
+            paragraph,
+            change: typed(seen, start, end, new),
+        },
+        other => Edit::SlideStructure(from_wire(other)?),
+    })
+}
+
+/// What an edit is made to, if others elsewhere can be made in the same step.
+fn place(edit: &Edit) -> Option<(String, [usize; 3])> {
+    match edit {
+        Edit::Word { paragraph, .. } => Some((String::new(), [*paragraph, 0, 0])),
+        Edit::Slide {
+            slide,
+            shape,
+            paragraph,
+            ..
+        } => Some((String::new(), [*slide, *shape, *paragraph])),
+        Edit::Cell(cell) => {
+            let name = format!("{}!{}", cell.sheet.to_lowercase(), cell.cell.to_uppercase());
+            Some((name, [0; 3]))
+        }
+        _ => None,
+    }
+}
+
+/// The edits in steps. In one, no edit moves the place of another.
+fn steps(edits: Vec<Edit>) -> Vec<Vec<Edit>> {
+    let mut steps: Vec<Vec<Edit>> = Vec::new();
+    let mut taken = HashSet::new();
+    for edit in edits {
+        let place = place(&edit);
+        let apart = |place| !taken.is_empty() && !taken.contains(place);
+        match steps.last_mut() {
+            Some(step) if place.as_ref().is_some_and(apart) => step.push(edit),
+            _ => {
+                taken.clear();
+                steps.push(vec![edit]);
+            }
+        }
+        taken.extend(place);
+    }
+    steps
+}
+
+fn apply(format: Office, bytes: &[u8], step: &[Edit]) -> Result<Changed, Refusal> {
+    let done = Document::open(format, bytes, limits())?.apply(step)?;
+    Ok(Changed {
+        bytes: done.bytes,
+        stale_charts: !done.stale_caches.is_empty(),
+    })
+}
+
+fn office(
+    format: Office,
+    base: &[u8],
+    head: Option<&[u8]>,
+    edits: Vec<Edit>,
+) -> Result<Changed, Refusal> {
+    let steps = steps(edits);
+    if steps.len() > STEPS {
+        return Err(MANY);
+    }
+    let (mut own, mut theirs) = (base.to_vec(), head.map(<[u8]>::to_vec));
+    let mut stale_charts = false;
+    for step in steps {
+        let done = apply(format, &own, &step)?;
+        match &mut theirs {
+            Some(theirs) => {
+                let step = fit::office(format, &own, theirs, &step)?;
+                let done = apply(format, theirs, &step).map_err(moved)?;
+                stale_charts |= done.stale_charts;
+                *theirs = done.bytes;
+            }
+            None => stale_charts |= done.stale_charts,
+        }
+        own = done.bytes;
+    }
+    Ok(Changed {
+        bytes: theirs.unwrap_or(own),
+        stale_charts,
+    })
+}
+
+/// A time in UTC, from milliseconds since 1970.
+fn date(at: i64) -> Date {
+    let seconds = at.div_euclid(1000);
+    let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    // The civil calendar in eras of 400 years, each year starting in March.
+    let days = days + 719_468;
+    let (era, day) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day = day - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = year + era * 400 + i64::from(month <= 2);
+    // Each is in range by now.
+    let small = |n: i64| u8::try_from(n).unwrap_or_default();
+    Date {
+        year: u16::try_from(year).unwrap_or_default(),
+        month: small(month),
+        day: small(day),
+        hour: small(rest / 3600),
+        minute: small(rest / 60 % 60),
+        second: small(rest % 60),
+    }
+}
+
+fn mark(mark: Mark, by: &str, at: i64) -> Result<aulora_pdf::Mark, Refusal> {
+    let (author, date) = (by.to_owned(), date(at));
+    Ok(match mark {
+        Mark::Highlight {
+            page,
+            quads,
+            color,
+            opacity,
+            note,
+            name,
+        } => aulora_pdf::Mark::Highlight(aulora_pdf::Highlight {
+            page,
+            quads: from_wire(quads)?,
+            color,
+            opacity,
+            author,
+            note,
+            date,
+            name,
+        }),
+        Mark::Ink {
+            page,
+            strokes,
+            width,
+            color,
+            opacity,
+            note,
+            name,
+        } => aulora_pdf::Mark::Ink(aulora_pdf::Ink {
+            page,
+            strokes: from_wire(strokes)?,
+            width,
+            color,
+            opacity,
+            author,
+            note,
+            date,
+            name,
+        }),
+        Mark::Comment {
+            page,
+            at,
+            text,
+            color,
+            name,
+        } => aulora_pdf::Mark::Comment(aulora_pdf::Comment {
+            page,
+            at: from_wire(at)?,
+            text,
+            color,
+            author,
+            date,
+            name,
+        }),
+    })
+}
+
+fn pdf(
+    base: &[u8],
+    head: Option<&[u8]>,
+    marks: Vec<Mark>,
+    by: &str,
+    at: i64,
+) -> Result<Changed, Refusal> {
+    let marks = marks.into_iter().map(|one| mark(one, by, at));
+    let marks = marks.collect::<Result<Vec<_>, _>>()?;
+    let limits = aulora_pdf::Limits::default();
+    let document = aulora_pdf::Document::open(base, limits)?;
+    let seen = aulora_pdf::Seen {
+        page_count: document.pages().len(),
+        pages: document.pages().to_vec(),
+    };
+    let mut done = document.annotate(&seen, &marks)?;
+    if let Some(head) = head {
+        let current = aulora_pdf::Document::open(head, limits).map_err(moved)?;
+        done = current.annotate(&seen, &marks).map_err(moved)?;
+    }
+    Ok(Changed {
+        bytes: done.bytes,
+        stale_charts: false,
+    })
+}
+
+fn picture(base: &[u8], head: Option<&[u8]>, edits: Vec<PictureEdit>) -> Result<Changed, Refusal> {
+    let mut picture = aulora_plain::Picture::open(base, ImageLimits::default())?;
+    for edit in edits {
+        let edit = match edit {
+            PictureEdit::RotateRight => ImageEdit::RotateRight,
+            PictureEdit::RotateLeft => ImageEdit::RotateLeft,
+            PictureEdit::Crop {
+                left,
+                top,
+                width,
+                height,
+            } => ImageEdit::Crop {
+                left,
+                top,
+                width,
+                height,
+            },
+        };
+        picture.apply(0, edit)?;
+    }
+    if head.is_some() {
+        // A part to keep means nothing in another picture.
+        return Err(Refusal::Moved("somebody changed the picture".into()));
+    }
+    Ok(Changed {
+        bytes: picture.save()?.bytes,
+        stale_charts: false,
+    })
+}
+
+/// A text, and the current one if it is another.
+struct Texts {
+    own: TextFile,
+    theirs: Option<(TextFile, Drift)>,
+}
+
+impl Texts {
+    fn open(base: &[u8], head: Option<&[u8]>) -> Result<Self, Refusal> {
+        let limits = TextLimits {
+            // A new column of a table is an edit in each row.
+            edits: CsvLimits::default().rows,
+            undo: 0,
+            ..TextLimits::default()
+        };
+        let own = TextFile::open(base, limits)?;
+        let theirs = head.map(|head| {
+            let theirs = TextFile::open(head, limits).map_err(moved)?;
+            let drift = Drift::between(own.text(), theirs.text());
+            Ok::<_, Refusal>((theirs, drift))
+        });
+        let theirs = theirs.transpose()?;
+        Ok(Self { own, theirs })
+    }
+
+    /// Makes edits that all count from the text as it is now.
+    fn apply(&mut self, edits: &[aulora_plain::TextEdit]) -> Result<(), Refusal> {
+        let before = self.own.text().len();
+        self.own.apply(0, edits)?;
+        let Some((theirs, drift)) = &mut self.theirs else {
+            return Ok(());
+        };
+        let there = edits.iter().map(|edit| {
+            let start = drift.place(&(edit.start..edit.end))?;
+            Ok(aulora_plain::TextEdit {
+                start,
+                end: start + edit.end - edit.start,
+                ..edit.clone()
+            })
+        });
+        let there = there.collect::<Result<Vec<_>, Refusal>>()?;
+        let was = theirs.text().len();
+        theirs.apply(0, &there).map_err(moved)?;
+        match edits {
+            [edit] => {
+                let grown = |now: usize, before: usize| now as isize - before as isize;
+                let own = grown(self.own.text().len(), before);
+                let other = grown(theirs.text().len(), was);
+                drift.edited(&(edit.start..edit.end), own, other);
+            }
+            _ => *drift = Drift::between(self.own.text(), theirs.text()),
+        }
+        Ok(())
+    }
+
+    fn done(self) -> Changed {
+        let file = self.theirs.map_or(self.own, |theirs| theirs.0);
+        Changed {
+            bytes: file.to_bytes(),
+            stale_charts: false,
+        }
+    }
+}
+
+fn text(base: &[u8], head: Option<&[u8]>, edits: Vec<TextEdit>) -> Result<Changed, Refusal> {
+    let mut texts = Texts::open(base, head)?;
+    for edit in edits {
+        texts.apply(&[aulora_plain::TextEdit {
+            start: edit.start,
+            end: edit.end,
+            seen: edit.seen,
+            text: edit.new,
+        }])?;
+    }
+    Ok(texts.done())
+}
+
+fn grid(base: &[u8], head: Option<&[u8]>, edits: Vec<GridEdit>) -> Result<Changed, Refusal> {
+    if edits.len() > STEPS {
+        return Err(MANY);
+    }
+    let mut texts = Texts::open(base, head)?;
+    for edit in edits {
+        let edit = match edit {
+            GridEdit::Set {
+                row,
+                column,
+                seen,
+                value,
+            } => CsvEdit::Set {
+                row,
+                column,
+                seen,
+                value,
+            },
+            GridEdit::InsertRow { row, values } => CsvEdit::InsertRow { row, values },
+            GridEdit::RemoveRow { row } => CsvEdit::RemoveRow { row },
+            GridEdit::InsertColumn { column } => CsvEdit::InsertColumn { column },
+            GridEdit::RemoveColumn { column } => CsvEdit::RemoveColumn { column },
+        };
+        let read = aulora_plain::Grid::read(texts.own.text(), None, CsvLimits::default())?;
+        let plan = read.plan(texts.own.text(), &edit)?;
+        texts.apply(&plan)?;
+    }
+    Ok(texts.done())
+}
+
+fn all<T, U>(edits: Vec<T>, one: fn(T) -> Result<U, Refusal>) -> Result<Vec<U>, Refusal> {
+    edits.into_iter().map(one).collect()
+}
+
+/// Makes the edits, all of them or none.
+pub(super) fn change(
+    format: Format,
+    base: &[u8],
+    head: Option<&[u8]>,
+    edits: Edits,
+    by: &str,
+    at: i64,
+) -> Result<Changed, Refusal> {
+    match (format, edits) {
+        (Format::Docx, Edits::Word(edits)) => office(Office::Docx, base, head, all(edits, word)?),
+        (Format::Xlsx, Edits::Workbook(edits)) => {
+            office(Office::Xlsx, base, head, all(edits, sheet)?)
+        }
+        (Format::Pptx, Edits::Deck(edits)) => office(Office::Pptx, base, head, all(edits, slide)?),
+        (Format::Pdf, Edits::Pdf(marks)) => pdf(base, head, marks, by, at),
+        (Format::Png | Format::Jpeg | Format::Webp, Edits::Picture(edits)) => {
+            picture(base, head, edits)
+        }
+        (Format::Text, Edits::Text(edits)) => text(base, head, edits),
+        (Format::Text, Edits::Grid(edits)) => grid(base, head, edits),
+        _ => no("those changes are for another kind of file"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_date_is_that_of_the_calendar() {
+        let read = |at: i64| {
+            let d = date(at);
+            (d.year, d.month, d.day, d.hour, d.minute, d.second)
+        };
+        assert_eq!(read(0), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(read(951_827_696_789), (2000, 2, 29, 12, 34, 56));
+        assert_eq!(read(1_798_416_000_000), (2026, 12, 28, 0, 0, 0));
+        assert_eq!(read(1_772_323_199_999), (2026, 2, 28, 23, 59, 59));
+    }
+
+    #[test]
+    fn edits_of_different_places_are_one_step() {
+        let set = |cell: &str| {
+            Edit::Cell(CellEdit {
+                sheet: "A".into(),
+                cell: cell.into(),
+                seen: aulora_documents::CellContent::Empty,
+                content: aulora_documents::CellContent::Bool(true),
+            })
+        };
+        let alone = || {
+            Edit::SheetStructure(aulora_documents::SheetEdit::InsertRows {
+                sheet: "A".into(),
+                rows: "1".into(),
+            })
+        };
+        let sizes =
+            |edits: Vec<Edit>| -> Vec<usize> { steps(edits).iter().map(Vec::len).collect() };
+        assert_eq!(sizes(vec![set("A1"), set("B1"), set("C1")]), [3]);
+        // The second to the same cell sees what the first has set.
+        assert_eq!(
+            sizes(vec![set("A1"), set("B1"), set("a1"), set("B1")]),
+            [2, 2]
+        );
+        assert_eq!(
+            sizes(vec![set("A1"), alone(), alone(), set("A1"), set("B1")]),
+            [1, 1, 1, 2]
+        );
+        assert!(steps(Vec::new()).is_empty());
+    }
+}
