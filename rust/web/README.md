@@ -275,7 +275,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 
 | Part | Limit, Brotli |
 | --- | --- |
-| First screen of the signed-in client, Wasm | 550 kB (now 523 kB) |
+| First screen of the signed-in client, Wasm | 550 kB (now 545 kB) |
 | Guest page, Wasm | 60 kB (now 52 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 31 kB (now 30 kB) |
@@ -283,7 +283,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
 | Later: going somewhere by name | 18 kB (now 14 kB) |
 | Later: who is here | 32 kB (now 28 kB) |
-| Later: emojis, of which the list is 31 kB | 66 kB (now 62 kB) |
+| Later: emojis, of which the list is 31 kB | 67.5 kB (now 66 kB) |
 | Later: joining | 12 kB (now 10 kB) |
 | Later: one's threads, and filling the index | 18 kB (now 16 kB) |
 | Later: administration | 47 kB (now 43 kB) |

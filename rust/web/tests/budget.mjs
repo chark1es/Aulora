@@ -33,8 +33,9 @@ const limits = [
   // For an account that isn't a member yet, and for whoever has an invite.
   ["Later: joining", /^part-join\./, 12_000],
   ["Later: one's threads, and filling the index", /^part-threads\./, 18_000],
-  // Half of it is the list: 1,923 emojis with their names, codes and search words.
-  ["Later: emojis", /^part-emoji\./, 66_000],
+  // Half of it is the list: 1,923 emojis with their names, codes and search words. Two
+  // people can have a skin tone each, and choosing those took 4 kB.
+  ["Later: emojis", /^part-emoji\./, 67_500],
   ["Later: administration", /^part-admin\./, 47_000],
   ["Later: invites, bans and the log", /^part-comings\./, 45_000],
   ["Later: the server, for its owners", /^part-server\./, 51_500],
