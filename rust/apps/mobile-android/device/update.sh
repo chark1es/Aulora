@@ -28,7 +28,9 @@ until_it() {
         sleep 2
     done
 }
-fact() { adb shell dumpsys package "$app" | tr -d '\r' | grep -m 1 -oE "$1=.*" | cut -d= -f2-; }
+# Nothing here may close a pipe early: whatever still writes to it would fail then, and with it
+# the script, now and then.
+fact() { adb shell dumpsys package "$app" | tr -d '\r' | grep -oE "$1=.*" | sed -n '1s/^[^=]*=//p'; }
 starts() {
     adb shell cmd package query-activities --brief -a android.intent.action.MAIN \
         -c android.intent.category.LAUNCHER | tr -d ' \r' | grep "^$app[/.]" || true
@@ -113,8 +115,10 @@ echo "$(fact versionName), version code $(fact versionCode), in launchers: $now"
 
 # Twice, because the first start may leave something that the second one trips over.
 shows() {
-    adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 &&
-        adb shell cat /sdcard/window.xml | grep -E "Server address|Enter the address of your workspace" >/dev/null
+    local page
+    adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || return 1
+    page=$(adb shell cat /sdcard/window.xml) || return 1
+    [[ $page = *"Server address"* || $page = *"Enter the address of your workspace"* ]]
 }
 for try in first second; do
     start
