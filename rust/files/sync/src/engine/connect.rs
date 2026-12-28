@@ -301,6 +301,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         for why in RESUMABLE.into_iter().chain([DISCONNECTED, PICK_AGAIN]) {
             store::lift(&mut db, &link.id, why, at).await?;
         }
+        // What paused over it is due again.
+        sqlx::query("UPDATE drive_jobs SET state='done' WHERE link_id=$1 AND state='paused'")
+            .bind(&link.id)
+            .execute(&mut *db)
+            .await?;
         store::look_now(&mut db, &link.id, at).await?;
         store::look_at_copy(&mut db, &link.id, at).await?;
         self.queue_pull(&mut db, &link.id).await?;

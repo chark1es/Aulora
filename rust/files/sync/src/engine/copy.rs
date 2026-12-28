@@ -26,16 +26,24 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
     }
 
+    /// Also after a job that paused and was asked to try again, or a resume.
+    pub(crate) async fn schedule_copies(&self) -> Result<(), Error> {
+        let mut db = self.pool.acquire().await?;
+        for link in store::to_copy(&mut db).await? {
+            super::pull::queue_copy(&mut db, &link, self.now()).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn run_copy(&self, claim: &Claim) -> Result<Outcome, Error> {
         let mut db = self.pool.acquire().await?;
         let link = store::load_link(&mut db, &claim.link.id).await?;
         let refused = unusable(&mut db, &link).await?;
         let copy = store::find_copy(&mut db, &link.id).await?;
         drop(db);
-        let open = link
-            .divergence
-            .as_ref()
-            .is_some_and(|d| d.delivered.is_none());
+        // Once somebody has decided, a copy is no more use.
+        let open = link.divergence.as_ref();
+        let open = open.is_some_and(|d| d.delivered.is_none() && d.resolved_by.is_none());
         if !open || link.copy_of.is_some() {
             return Ok(Outcome::Done);
         }
