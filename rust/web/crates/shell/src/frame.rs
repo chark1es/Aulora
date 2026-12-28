@@ -2,7 +2,7 @@ use crate::{
     Part, Place, Server, Shell, Storage, ThemePicker, View, initials,
     part::{load_all, piece},
     rescue::Rescued,
-    shell::Phase,
+    shell::{Phase, Within},
     tips::tips,
 };
 use aulora_web_client::{Gate, Link, OLD_SERVER, Owner, Route};
