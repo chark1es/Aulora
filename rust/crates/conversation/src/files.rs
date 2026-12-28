@@ -72,6 +72,10 @@ pub struct Picked {
 pub enum Going {
     /// The app doesn't have it yet.
     Preparing,
+    /// It may say where it was taken, and the app couldn't take that out. Nothing of it leaves
+    /// before [`Talks::send_anyway`](crate::Talks::send_anyway) or
+    /// [`Talks::remove`](crate::Talks::remove).
+    Asks,
     /// So many bytes of all are there. `waits` if it doesn't go on now: there is no
     /// connection, the app rests, or something failed and is tried again.
     Sending {
@@ -132,12 +136,24 @@ pub struct Part {
 pub(crate) struct Waiting {
     files: Vec<Waits>,
     messages: Vec<Held>,
+    #[serde(default)]
+    wishes: Vec<Wish>,
 }
 
 impl Waiting {
     pub(crate) fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.messages.is_empty()
+        self.files.is_empty() && self.messages.is_empty() && self.wishes.is_empty()
     }
+}
+
+/// Someone wanted to send this while a file in it had an open question.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Wish {
+    channel: Id,
+    /// The name of the draft.
+    slot: String,
+    /// As it was then. Whoever goes on writing isn't done, and sends it again themselves.
+    text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -150,6 +166,9 @@ struct Waits {
     name: String,
     /// Nothing if the app was still preparing it. Then it is lost.
     picked: Option<Picked>,
+    /// Someone still has to answer for it.
+    #[serde(default)]
+    asks: bool,
     record: Option<Record>,
     /// Its ID there, and since when.
     there: Option<(Id, i64)>,
@@ -187,6 +206,7 @@ enum Of {
 #[derive(Debug)]
 enum Stage {
     Preparing,
+    Asks,
     /// The server has to hear of it, not before this time.
     Due(u64),
     Starting,
@@ -248,6 +268,7 @@ impl File {
             size,
             going: match &self.stage {
                 Stage::Preparing => Going::Preparing,
+                Stage::Asks => Going::Asks,
                 Stage::Due(_) | Stage::Starting => sending((0, size.unwrap_or(0)), self.tries > 0),
                 Stage::Up(upload) => sending(upload.bytes(), *upload.state() != State::Running),
                 Stage::There { .. } => Going::There,
@@ -326,6 +347,7 @@ pub(crate) struct Files {
     last: u64,
     files: Vec<File>,
     held: Vec<Held>,
+    wishes: Vec<Wish>,
     ops: BTreeMap<Id, (u64, Op)>,
     asks: BTreeMap<u64, Asked>,
     known: BTreeMap<Id, Known>,
@@ -355,6 +377,7 @@ impl Files {
             last: 0,
             files: vec![],
             held: vec![],
+            wishes: vec![],
             ops: BTreeMap::new(),
             asks: BTreeMap::new(),
             known: BTreeMap::new(),
@@ -461,7 +484,8 @@ impl Files {
         self.files.iter_mut().find(|file| file.number == number)
     }
 
-    pub(crate) fn picked(&mut self, number: u64, picked: Picked, step: &mut Step) {
+    /// `asks` if somebody has to answer before anything of it leaves.
+    pub(crate) fn picked(&mut self, number: u64, picked: Picked, asks: bool, step: &mut Step) {
         let largest = self.largest;
         // An answer to an earlier start is about another file.
         self.ops.retain(|_, (of, _)| *of != number);
@@ -474,6 +498,7 @@ impl Files {
         file.tries = 0;
         file.stage = match largest.filter(|largest| picked.size > *largest) {
             Some(largest) => Stage::Failed(too_large(largest)),
+            None if asks => Stage::Asks,
             None => Stage::Due(0),
         };
         // Such as when somebody chooses a lost file again.
@@ -489,6 +514,62 @@ impl Files {
             file.stage = Stage::Failed(why);
             self.changed = true;
         }
+    }
+
+    /// Someone sends a file although it may say where it was taken.
+    pub(crate) fn send_anyway(&mut self, number: u64) {
+        if let Some(file) = self.find(number)
+            && matches!(file.stage, Stage::Asks)
+        {
+            file.stage = Stage::Due(0);
+            self.changed = true;
+        }
+    }
+
+    /// The first file in this place that somebody has to answer for.
+    pub(crate) fn question(&self, channel: &Id, slot: &Slot) -> Option<u64> {
+        let of = Of::Slot(slot.clone());
+        let mut own = self.of(channel, &of);
+        let asks = own.find(|file| matches!(file.stage, Stage::Asks));
+        asks.map(|file| file.number)
+    }
+
+    /// Someone wants to send this text, and has to answer first.
+    pub(crate) fn wish(&mut self, channel: &Id, slot: &Slot, text: String) {
+        let slot = slot.name();
+        self.wishes
+            .retain(|wish| wish.channel != *channel || wish.slot != slot);
+        let channel = channel.clone();
+        self.wishes.push(Wish {
+            channel,
+            slot,
+            text,
+        });
+        self.changed = true;
+    }
+
+    /// The text that someone wanted to send from there, while they still have to answer.
+    pub(crate) fn wished(&self, channel: &Id, slot: &Slot) -> Option<&str> {
+        let name = slot.name();
+        let mut own = self.wishes.iter();
+        let own = own.find(|wish| wish.channel == *channel && wish.slot == name)?;
+        Some(&own.text)
+    }
+
+    /// Those where everything is answered now, each with its text. They are over with this.
+    pub(crate) fn granted(&mut self) -> Vec<(Id, Slot, String)> {
+        let mut granted = vec![];
+        for wish in std::mem::take(&mut self.wishes) {
+            match Slot::named(&wish.slot) {
+                Some(slot) if self.question(&wish.channel, &slot).is_none() => {
+                    granted.push((wish.channel, slot, wish.text));
+                    self.changed = true;
+                }
+                Some(_) => self.wishes.push(wish),
+                None => {}
+            }
+        }
+        granted
     }
 
     /// Tries a file again that failed.
@@ -1067,6 +1148,7 @@ impl Files {
                 message,
                 name: file.name.clone(),
                 picked: file.picked.clone(),
+                asks: matches!(file.stage, Stage::Asks),
                 record: match &file.stage {
                     Stage::Up(upload) => Some(upload.record().clone()),
                     _ => None,
@@ -1084,6 +1166,7 @@ impl Files {
         let waiting = Waiting {
             files: files.collect(),
             messages: self.held.clone(),
+            wishes: self.wishes.clone(),
         };
         step.jobs.push(Job(Work::KeepFiles {
             own: self.own.clone(),
@@ -1105,6 +1188,7 @@ impl Files {
             let stage = match (waits.failed, waits.there, waits.record) {
                 (Some(why), ..) => Stage::Failed(why),
                 _ if waits.picked.is_none() => Stage::Failed(UNPREPARED.into()),
+                _ if waits.asks => Stage::Asks,
                 (_, Some((id, since)), _) => Stage::There { id, since },
                 (.., Some(record)) => Stage::Up(Box::new(Upload::resume(record))),
                 _ => Stage::Due(0),
@@ -1119,6 +1203,16 @@ impl Files {
                 stage,
                 tries: 0,
             });
+        }
+        // One that was granted when the app ended is over: its text is still in the field.
+        for wish in waiting.wishes {
+            let slot = Slot::named(&wish.slot);
+            if let Some(slot) = slot
+                && self.question(&wish.channel, &slot).is_some()
+                && self.wished(&wish.channel, &slot).is_none()
+            {
+                self.wishes.push(wish);
+            }
         }
         // What was written before that comes after it.
         let since = std::mem::replace(&mut self.held, waiting.messages);
@@ -1194,6 +1288,7 @@ impl Files {
     ) {
         let left = |own: &Id| channel.is_none_or(|channel| channel == own);
         self.held.retain(|held| !left(&held.message.channel));
+        self.wishes.retain(|wish| !left(&wish.channel));
         self.drop_files(accounts, |file| left(&file.channel), now, step);
         self.asking.retain(|_, own| !left(own));
         let gone = self.known.iter();
@@ -1210,10 +1305,19 @@ impl Files {
         step.says.push(Say::Added);
     }
 
-    /// Whether anything is still on its way, in either direction.
+    /// Whether anything is still on its way, in either direction. What waits for an answer of
+    /// the person isn't.
     pub(crate) fn is_busy(&self) -> bool {
-        let goes = |file: &File| !matches!(file.stage, Stage::There { .. } | Stage::Failed(_));
-        let waits = self.unsent().any(|unsent| unsent.failed.is_none());
+        let rests = |file: &File| {
+            matches!(
+                file.stage,
+                Stage::There { .. } | Stage::Failed(_) | Stage::Asks
+            )
+        };
+        let goes = |file: &File| !rests(file);
+        let asks = |message: &Id| self.with(message).iter().any(|it| it.going == Going::Asks);
+        let mut unsent = self.unsent();
+        let waits = unsent.any(|unsent| unsent.failed.is_none() && !asks(&unsent.id));
         self.files.iter().any(goes) || waits || !self.loads.is_empty()
     }
 

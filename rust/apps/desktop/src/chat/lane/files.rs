@@ -24,6 +24,7 @@ const UNKNOWN: (f32, f32) = (240., 160.);
 fn state(one: &Added) -> (String, bool) {
     match &one.going {
         Going::Preparing => ("Getting ready…".into(), false),
+        Going::Asks => (size(one.size.unwrap_or(0)), false),
         Going::Sending { done, all, waits } => {
             let word = if *waits { "Waiting" } else { "Sending" };
             (format!("{word}, {} of {}", size(*done), size(*all)), false)
