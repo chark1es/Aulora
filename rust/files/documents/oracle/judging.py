@@ -17,6 +17,29 @@ def of_office(error):
     )
 
 
+def went_away(error):
+    """Whether LibreOffice ended while it was asked. That says nothing yet of the
+    file: it can be the file that ends it, or chance."""
+    return type(error).__name__ in (
+        "com.sun.star.lang.DisposedException",
+        "com.sun.star.connection.NoConnectException",
+    )
+
+
+def read_twice(read, renew):
+    """What `read` gives, and what the first reading failed with if LibreOffice
+    went away in it. Then `renew` starts another one, which gets the same file
+    once more. A second failure is the file's, whatever it is."""
+    try:
+        return read(), None
+    except Exception as error:
+        if not went_away(error):
+            raise
+        gone = told(error)
+    renew()
+    return read(), gone
+
+
 def told(error):
     """An error in a line, with the place in the script if the fault is its own."""
     said = f"{type(error).__name__}: {error}"[:200]
