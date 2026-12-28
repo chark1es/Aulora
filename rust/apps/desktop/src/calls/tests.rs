@@ -414,6 +414,8 @@ fn a_ringing_call_takes_no_focus_and_goes_when_it_is_declined(cx: &mut TestAppCo
     stage.wait("silence", cx, |stage, cx| {
         !stage.page(cx).contains("Theo Park is calling.")
     });
+    // The button has gone, and the keyboard is back on the page.
+    stage.choose("Join the call in voice", cx);
 }
 
 #[gpui::test]
