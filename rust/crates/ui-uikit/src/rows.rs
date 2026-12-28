@@ -1,7 +1,12 @@
 //! What changed between two versions of a list. A table that is told only this keeps the
 //! place of everything else, and VoiceOver keeps its focus.
+//!
+//! And which row a finger meant, if they have just moved.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 /// Names a row for as long as it is there, with something that differs when the row does.
 pub type Key<R> = (i64, R);
@@ -45,9 +50,103 @@ pub fn changes<R: PartialEq>(old: &[Key<R>], new: &[Key<R>]) -> Option<Changes> 
     Some(changes)
 }
 
+/// Nobody sees that rows have moved and stops their finger faster than this.
+const REACTION: Duration = Duration::from_millis(400);
+
+/// Where a row was on the screen, from its top to its bottom, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub id: i64,
+    pub top: f64,
+    pub bottom: f64,
+}
+
+/// What a touch counts for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meant {
+    /// What lies there now.
+    Now,
+    /// The row with this name, wherever it is now.
+    Row(i64),
+}
+
+/// How the rows were before they moved, the oldest first, each with the moment when that ended.
+#[derive(Debug, Default)]
+pub struct Moves(Vec<(Instant, Vec<Place>)>);
+
+impl Moves {
+    /// The rows move now, and this is how they were.
+    pub fn moved(&mut self, were: Vec<Place>, now: Instant) {
+        self.0.retain(|(until, _)| *until + REACTION > now);
+        self.0.push((now, were));
+    }
+
+    /// Somebody scrolls, so they have seen the rows where they are now.
+    pub fn forget(&mut self) {
+        self.0.clear();
+    }
+
+    /// For a touch at this height, which began at that moment.
+    pub fn meant(&self, height: f64, began: Instant) -> Meant {
+        let seen = self.0.iter().find(|(until, _)| *until + REACTION > began);
+        let there = seen.and_then(|(_, rows)| {
+            let mut rows = rows.iter();
+            rows.find(|row| (row.top..row.bottom).contains(&height))
+        });
+        there.map_or(Meant::Now, |row| Meant::Row(row.id))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows of 50 points each, from this height on.
+    fn stand(ids: &[i64], from: f64) -> Vec<Place> {
+        let each = ids.iter().enumerate();
+        let each = each.map(|(at, id)| {
+            let top = from + at as f64 * 50.;
+            Place {
+                id: *id,
+                top,
+                bottom: top + 50.,
+            }
+        });
+        each.collect()
+    }
+
+    #[test]
+    fn a_touch_counts_for_the_row_that_was_there_when_somebody_aimed() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let mut moves = Moves::default();
+        assert_eq!(moves.meant(120., after(0)), Meant::Now);
+        // A line about the connection stood above them, and goes. So all of them move up.
+        moves.moved(stand(&[1, 2, 3], 50.), after(1_000));
+        assert_eq!(moves.meant(120., after(1_100)), Meant::Row(2));
+        assert_eq!(moves.meant(120., after(1_399)), Meant::Row(2));
+        assert_eq!(moves.meant(120., after(1_400)), Meant::Now);
+        // Where the line was, there was no row.
+        assert_eq!(moves.meant(20., after(1_100)), Meant::Now);
+        assert_eq!(moves.meant(200., after(1_100)), Meant::Now);
+        moves.forget();
+        assert_eq!(moves.meant(120., after(1_100)), Meant::Now);
+    }
+
+    #[test]
+    fn of_two_moves_the_first_counts_for_as_long_as_nobody_can_know_of_it() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let mut moves = Moves::default();
+        moves.moved(stand(&[1, 2], 0.), after(0));
+        moves.moved(stand(&[9, 1, 2], 0.), after(200));
+        assert_eq!(moves.meant(60., after(300)), Meant::Row(2));
+        assert_eq!(moves.meant(60., after(500)), Meant::Row(1));
+        assert_eq!(moves.meant(60., after(600)), Meant::Now);
+        // What is over isn't kept.
+        moves.moved(stand(&[1], 0.), after(5_000));
+        assert_eq!(moves.0.len(), 1);
+    }
 
     fn keys(rows: &[(i64, u8)]) -> Vec<Key<u8>> {
         rows.to_vec()

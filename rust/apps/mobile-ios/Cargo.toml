@@ -264,6 +264,7 @@ features = [
     "UIListContentConfiguration",
     "UIListContentImageProperties",
     "UIListContentTextProperties",
+    "UILongPressGestureRecognizer",
     "UIMenu",
     "UIMenuElement",
     "UINavigationBar",
