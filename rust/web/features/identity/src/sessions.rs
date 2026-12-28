@@ -32,7 +32,7 @@ pub fn moment(at: i64) -> String {
         }
         kept.as_ref().map(|(_, format)| format.format())
     });
-    let date = Date::new(&(at as f64).into());
+    let date = JsValue::from(Date::new(&(at as f64).into()));
     let text = format.and_then(|format| format.call1(&JsValue::UNDEFINED, &date).ok());
     text.and_then(|text| text.as_string()).unwrap_or_default()
 }
