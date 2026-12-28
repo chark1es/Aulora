@@ -1,19 +1,37 @@
 //! Changes that go to GitHub or Google. They go through the outbox to the server, which hands
 //! them on and says later what came of it. Until then nobody may think that they are done.
+//!
+//! The outbox has a letter until the server takes it. After that it is kept here, because GitHub
+//! or Google can still refuse it, and nobody else has the words then.
 
 use aulora_api::{
-    Command, Failure, Id,
+    Code, Command, Failure, Id,
     calendar::{Create, Delete, Draft, GetWrite, Update, Write, Written},
     github::{GetSent, SendComment, Sent},
 };
 use aulora_client_chat::outbox::{Posted, Posting};
-use aulora_client_connections::github::UNSURE;
+use aulora_client_connections::{
+    calendar::Span,
+    day::{Date, Offset},
+    github::UNSURE,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Ctx, Order, Part, loaded::parse};
+use crate::{
+    Ctx, Order, Part,
+    cabinet::{Came, Job},
+    loaded::parse,
+};
+
+/// Those that the server has taken, on the device.
+pub(crate) const KEPT: &str = "connections.letters";
+const UNSURE_EVENT: &str = "Nobody knows any more whether this change arrived. Look in Google \
+    Calendar before you send it again.";
+const NOT_NOW: &str = "This device can’t do that right now. Try again.";
 
 /// What someone wants to change.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Wish {
     Comment {
         repository: String,
@@ -150,6 +168,25 @@ impl Wish {
         }
     }
 
+    /// What someone wrote, for copying it. Nothing if there is nothing to copy.
+    pub fn text(&self, today: Date, offset: Offset) -> Option<String> {
+        let draft = match self {
+            Self::Comment { body, .. } => return Some(body.clone()),
+            Self::Create { draft, .. } | Self::Update { draft, .. } => draft,
+            Self::Delete { .. } => return None,
+        };
+        let when = Span::of(&draft.start, &draft.end).map(|span| span.words(today, offset));
+        let parts = [
+            draft.title.clone(),
+            when.unwrap_or_default(),
+            draft.location.clone(),
+            draft.description.clone(),
+        ];
+        let parts = parts.iter().map(|part| part.trim());
+        let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+        Some(parts.join("\n"))
+    }
+
     /// What it is, in words, such as "Changing “Standup”".
     pub fn words(&self) -> String {
         let named = |what: &str, title: &str| match title.trim() {
@@ -201,6 +238,35 @@ pub struct Letter {
     asking: Option<u64>,
 }
 
+impl Letter {
+    /// The server took it, and the service didn't. Only this device has the words.
+    fn is_only_here(&self) -> bool {
+        self.sent.is_some() && matches!(self.standing, Standing::Refused(_))
+    }
+}
+
+/// One that the server has taken, as the device keeps it.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    op: Id,
+    wish: Wish,
+    sent: Id,
+    /// Why, if it was refused. Otherwise it is on its way.
+    refused: Option<String>,
+}
+
+/// Whether something in what the device has under [`KEPT`] was refused.
+pub(crate) fn has_refused(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    // What can't be read can have some.
+    let Ok(all) = serde_json::from_str::<Vec<Kept>>(text) else {
+        return true;
+    };
+    all.iter().any(|one| one.refused.is_some())
+}
+
 /// What became of a letter that is over.
 pub(crate) enum End {
     /// It is done, or may be, so whoever shows what it is about looks again.
@@ -214,11 +280,84 @@ pub(crate) struct Letters {
     all: Vec<Letter>,
     /// Questions about something that another run of the app sent.
     strays: Vec<(u64, bool)>,
+    /// Refused ones that are sent again, by their new ID, until the outbox has that.
+    again: Vec<(Id, Letter)>,
+    /// Whether the device has said what it has. Nothing is written over that before.
+    known: bool,
+    /// Goes up whenever others are refused.
+    changes: u64,
 }
 
 impl Letters {
     pub fn all(&self) -> &[Letter] {
         &self.all
+    }
+
+    pub fn begin(&self, ctx: &mut Ctx<'_>) {
+        ctx.step.jobs.push(Job::read(KEPT));
+    }
+
+    /// Whether some are only on this device. Nothing until it has said it.
+    pub fn is_any_refused(&self) -> Option<bool> {
+        let any = !self.again.is_empty() || self.all.iter().any(Letter::is_only_here);
+        (any || self.known).then_some(any)
+    }
+
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    fn keep(&self, ctx: &mut Ctx<'_>) {
+        if !self.known {
+            return;
+        }
+        let all = self.all.iter().chain(self.again.iter().map(|(_, one)| one));
+        let all: Vec<Kept> = all
+            .filter_map(|one| {
+                Some(Kept {
+                    op: one.op.clone(),
+                    wish: one.wish.clone(),
+                    sent: one.sent.clone()?,
+                    refused: match &one.standing {
+                        Standing::Refused(why) => Some(why.clone()),
+                        _ => None,
+                    },
+                })
+            })
+            .collect();
+        let text = if all.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&all).unwrap_or_default()
+        };
+        ctx.step.jobs.push(Job::write(KEPT, text));
+    }
+
+    /// What the device had at the start.
+    pub fn came(&mut self, ctx: &mut Ctx<'_>, came: &Came) {
+        let Came::Found(text) = came else { return };
+        if std::mem::replace(&mut self.known, true) {
+            return;
+        }
+        let kept = serde_json::from_str::<Vec<Kept>>(text).unwrap_or_default();
+        for one in kept {
+            // The outbox can still have it, if the app ended at that very moment.
+            self.all.retain(|own| own.op != one.op);
+            let mut letter = Letter {
+                op: one.op,
+                wish: one.wish,
+                standing: one.refused.map_or(Standing::Sending, Standing::Refused),
+                sent: Some(one.sent),
+                asking: None,
+            };
+            if letter.standing == Standing::Sending {
+                ask(ctx, &mut letter);
+            }
+            ctx.changed(letter.wish.part());
+            self.all.push(letter);
+        }
+        self.changes += 1;
+        self.keep(ctx);
     }
 
     pub fn post(&mut self, ctx: &mut Ctx<'_>, wish: Wish) -> Option<Id> {
@@ -244,6 +383,15 @@ impl Letters {
 
     /// Whether this device has it now.
     pub fn written(&mut self, ctx: &mut Ctx<'_>, op: &Id, result: Result<(), String>) {
+        // The outbox has the words now, or the refused one comes back.
+        if let Some(at) = self.again.iter().position(|(new, _)| new == op) {
+            let (_, old) = self.again.remove(at);
+            if result.is_err() {
+                self.all.push(old);
+            }
+            self.changes += 1;
+            self.keep(ctx);
+        }
         let Some(at) = self.all.iter().position(|one| one.op == *op) else {
             return;
         };
@@ -314,6 +462,7 @@ impl Letters {
         one.standing = Standing::Sending;
         ask(ctx, one);
         ctx.changed(one.wish.part());
+        self.keep(ctx);
     }
 
     /// The server says that something came of one.
@@ -356,9 +505,9 @@ impl Letters {
                 false => "Your change to the calendar wasn’t made",
             };
             match read(answer, comment) {
-                Some(Came::Refused(why)) => ctx.tell(format!("{what}. {why}")),
-                Some(Came::Unsure) => ctx.tell(UNSURE.to_owned()),
-                Some(Came::Done) | None => {}
+                Some(Said::Refused(why)) => ctx.tell(format!("{what}. {why}")),
+                Some(Said::Unsure) => ctx.tell(UNSURE.to_owned()),
+                Some(Said::Done) | None => {}
             }
             return Some(End::Open);
         }
@@ -366,20 +515,31 @@ impl Letters {
         let one = &mut self.all[at];
         one.asking = None;
         ctx.changed(one.wish.part());
-        match read(answer, one.wish.is_comment()) {
-            None => Some(End::Open),
-            Some(Came::Done) => Some(End::Look(Box::new(self.all.remove(at).wish))),
-            Some(Came::Unsure) => {
-                ctx.tell(format!("{}: {UNSURE}", one.wish.words()));
-                one.standing = Standing::Refused(UNSURE.into());
-                Some(End::Look(Box::new(one.wish.clone())))
+        let comment = one.wish.is_comment();
+        let came = match answer {
+            // The server forgets them after a while, and with the connection.
+            Err(failure) if failure.code == Code::NotFound => Some(Said::Unsure),
+            _ => read(answer, comment),
+        };
+        let end = match came {
+            None => return Some(End::Open),
+            Some(Said::Done) => End::Look(Box::new(self.all.remove(at).wish)),
+            Some(Said::Unsure) => {
+                let why = if comment { UNSURE } else { UNSURE_EVENT };
+                ctx.tell(format!("{}: {why}", one.wish.words()));
+                one.standing = Standing::Refused(why.into());
+                self.changes += 1;
+                End::Look(Box::new(one.wish.clone()))
             }
-            Some(Came::Refused(why)) => {
+            Some(Said::Refused(why)) => {
                 ctx.tell(format!("{} didn’t work. {why}", one.wish.words()));
                 one.standing = Standing::Refused(why);
-                Some(End::Open)
+                self.changes += 1;
+                End::Open
             }
-        }
+        };
+        self.keep(ctx);
+        Some(end)
     }
 
     pub fn try_again(&mut self, ctx: &mut Ctx<'_>, op: &Id) {
@@ -387,12 +547,19 @@ impl Letters {
         let Some(at) = self.all.iter().position(refused) else {
             return;
         };
-        let one = self.all.remove(at);
-        if one.sent.is_some() {
-            // The outbox is done with it, so this is a new one.
-            self.post(ctx, one.wish);
+        if self.all[at].sent.is_some() {
+            // The outbox is done with it, so this is a new one. The old one stays on the device
+            // until the outbox has that.
+            let wish = self.all[at].wish.clone();
+            let Some(new) = self.post(ctx, wish) else {
+                return ctx.tell(NOT_NOW);
+            };
+            let old = self.all.remove(at);
+            self.again.push((new, old));
+            self.changes += 1;
             return;
         }
+        let one = self.all.remove(at);
         ctx.changed(one.wish.part());
         ctx.step.orders.push(Order::Again(op.clone()));
     }
@@ -406,6 +573,9 @@ impl Letters {
         ctx.changed(one.wish.part());
         if one.sent.is_none() {
             ctx.step.orders.push(Order::GiveUp(op.clone()));
+        } else {
+            self.changes += 1;
+            self.keep(ctx);
         }
     }
 }
@@ -424,7 +594,7 @@ fn ask(ctx: &mut Ctx<'_>, one: &mut Letter) {
     }
 }
 
-enum Came {
+enum Said {
     Done,
     Refused(String),
     /// Nobody will find out any more.
@@ -432,18 +602,18 @@ enum Came {
 }
 
 /// Nothing as long as it is on its way.
-fn read(answer: &Result<String, Failure>, comment: bool) -> Option<Came> {
+fn read(answer: &Result<String, Failure>, comment: bool) -> Option<Said> {
     if comment {
         return match parse(answer).ok()? {
             Sent::Sending => None,
-            Sent::Sent { .. } => Some(Came::Done),
-            Sent::Failed { message } => Some(Came::Refused(message)),
-            Sent::Unsure => Some(Came::Unsure),
+            Sent::Sent { .. } => Some(Said::Done),
+            Sent::Failed { message } => Some(Said::Refused(message)),
+            Sent::Unsure => Some(Said::Unsure),
         };
     }
     match parse(answer).ok()? {
         Written::Sending => None,
-        Written::Done => Some(Came::Done),
-        Written::Failed { message } => Some(Came::Refused(message)),
+        Written::Done => Some(Said::Done),
+        Written::Failed { message } => Some(Said::Refused(message)),
     }
 }
