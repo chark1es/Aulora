@@ -15,8 +15,8 @@ import { createRequire } from "node:module";
 import net from "node:net";
 import { dirname, join } from "node:path";
 import tls from "node:tls";
+import { PASSWORD, post as send } from "./people.mjs";
 
-const SITE = "https://localhost:38443";
 const FRONT = 38444;
 const LINE = 38445;
 const PAGE = 38446;
@@ -51,21 +51,11 @@ http
   .listen(PAGE, "127.0.0.1");
 
 let token;
-async function post(path, data) {
-  const headers = { "content-type": "application/json" };
-  if (token) headers.authorization = `Bearer ${token}`;
-  const answer = await fetch(`${SITE}${path}`, { method: "POST", headers, body: JSON.stringify(data) });
-  const text = await answer.text();
-  if (!answer.ok) throw new Error(`${path}: ${answer.status} ${text}`);
-  return JSON.parse(text);
-}
+const post = (path, data) => send(path, data, token);
 const ask = (name, args) => post(`/v2/query/${name}`, args);
 const run = (name, args) => post("/v2/command", { op: randomUUID(), epoch: Date.now(), name, args });
 
-const me = await post("/v2/auth/sign-in", {
-  email: "owner@example.test",
-  password: "a-long-Fixture-passphrase-1",
-});
+const me = await post("/v2/auth/sign-in", { email: "owner@example.test", password: PASSWORD });
 token = me.token;
 
 const browser = await own("@playwright/test").chromium.launch({
