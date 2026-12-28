@@ -437,7 +437,7 @@ async fn no_wake_says_what_happened() {
             other => other,
         };
         let expected = json!({
-            "v": 1, "kind": "message", "serverId": "server-1", "channelId": "-",
+            "v": 2, "kind": "message", "serverId": "server-1", "channelId": "-",
             "messageId": notice, "platform": platform, "token": address,
         });
         assert_eq!(body, expected);
@@ -1868,7 +1868,8 @@ fn hushed(world: &World) -> Vec<(String, String)> {
     let kinds = seen.into_iter().filter_map(|seen| {
         let body: Value = serde_json::from_slice(&seen.body).ok()?;
         let kind = body["kind"].as_str()?.to_owned();
-        assert_eq!(body["channelId"], "-");
+        // The relay refuses these kinds from an older server.
+        assert_eq!((&body["v"], &body["channelId"]), (&json!(2), &json!("-")));
         (kind == "seen" || kind == "ended").then_some((seen.to, kind))
     });
     let mut kinds: Vec<_> = kinds.collect();
