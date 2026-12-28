@@ -40,13 +40,14 @@ function makeConfig(fake, workDir, overrides = {}) {
   return { ...loadConfig(env), ...overrides };
 }
 
-function createTestRunner(fake, workDir, overrides = {}) {
+function createTestRunner(fake, workDir, overrides = {}, deps = {}) {
   const config = makeConfig(fake, workDir, overrides);
   const warnings = [];
   const runner = createRunner({
     config,
     api: createRunnerApi(config),
     logger: { warn: (m) => warnings.push(m), log: () => undefined, error: (m) => warnings.push(m) },
+    ...deps,
   });
   return Object.assign(runner, { warnings, config });
 }
@@ -66,13 +67,13 @@ async function withHarness(testContext, body) {
     await fake.close();
     rmSync(workDir, { recursive: true, force: true });
   });
-  const build = (overrides) => {
-    const runner = createTestRunner(fake, workDir, overrides);
+  const build = (overrides, deps) => {
+    const runner = createTestRunner(fake, workDir, overrides, deps);
     runners.push(runner);
     return runner;
   };
-  const start = (overrides) => {
-    const runner = build(overrides);
+  const start = (overrides, deps) => {
+    const runner = build(overrides, deps);
     runner.start();
     return runner;
   };
@@ -276,21 +277,6 @@ test("relaunches a crashed bot after a backoff", async (t) => {
   });
 });
 
-// Holds back every timer of one of these lengths until the test runs it, so the
-// poll loop goes one step at a time however slow the machine is. All other timers
-// are real.
-function holdTimers(t, lengths) {
-  const held = [];
-  const realSetTimeout = globalThis.setTimeout;
-  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
-    if (!lengths.includes(ms)) return realSetTimeout(callback, ms, ...args);
-    const timer = { callback, ms };
-    held.push(timer);
-    return timer;
-  });
-  return held;
-}
-
 test("polls on the active cadence with a bot and backs off once none remain", async (t) => {
   const ACTIVE_MS = 3000;
   const IDLE_MS = 20_000;
@@ -299,7 +285,12 @@ test("polls on the active cadence with a bot and backs off once none remain", as
     fake.state.desired = [desiredBot(botId)];
     fake.state.bundles.set(botId, bundleFor(botId, [file("main.mjs", markerSource("POLL"))]));
 
-    const held = holdTimers(t, [ACTIVE_MS, IDLE_MS]);
+    // The loop's waits are kept here instead of being timed, so it goes one step
+    // at a time however slow the machine is.
+    const held = [];
+    const schedule = (callback, ms) => {
+      held.push({ callback, ms });
+    };
     // The wait the loop asks for after its nth poll. Nothing polls until it is run.
     const waitAfterPoll = async (n) => {
       await waitFor(() => held.length > 0, { message: `the wait after poll ${n}` });
@@ -308,7 +299,7 @@ test("polls on the active cadence with a bot and backs off once none remain", as
       return held.shift();
     };
 
-    start({ pollIntervalMs: ACTIVE_MS, pollIdleIntervalMs: IDLE_MS, pollJitter: 0 });
+    start({ pollIntervalMs: ACTIVE_MS, pollIdleIntervalMs: IDLE_MS, pollJitter: 0 }, { schedule });
     let wait = await waitAfterPoll(1);
     await waitFor(() => reportCount(fake, botId, "running") >= 1, { message: "running report" });
     for (const poll of [2, 3, 4]) {
