@@ -47,7 +47,7 @@ test("runs under the strict policy in both themes", async ({ page, browserName }
 });
 
 test("the newest message is whole on screen, whatever changes its height", async ({ page }) => {
-  await open(page, "#chat");
+  const problems = await open(page, "#chat");
   const last = page.getByRole("list", { name: "Messages" }).getByRole("listitem").last();
   const whole = async () => {
     await expect(last).toHaveAttribute("aria-posinset", `${(await probe(page)).messages}`);
@@ -64,6 +64,8 @@ test("the newest message is whole on screen, whatever changes its height", async
   await page.keyboard.type("One\u00a0more ".repeat(30));
   await page.keyboard.press("Enter");
   await whole();
+  // A resize loop is reported here. It means that rows can jump.
+  expect(problems).toEqual([]);
 });
 
 test("tree: sign-in names, states and errors", async ({ page }) => {
@@ -130,7 +132,7 @@ test("tree: focus order", async ({ page, browserName }) => {
 });
 
 test("tree: rows by keyboard, across the whole history", async ({ page }) => {
-  await open(page, "#chat");
+  const problems = await open(page, "#chat");
   const row = (n) => page.locator(`[aria-posinset="${n}"]`);
   await row(MESSAGES).focus();
   await page.keyboard.press("ArrowUp");
@@ -143,6 +145,7 @@ test("tree: rows by keyboard, across the whole history", async ({ page }) => {
   await page.keyboard.press("End");
   await expect(row(MESSAGES)).toBeFocused();
   await expect(row(MESSAGES)).toBeInViewport({ ratio: 0.99 });
+  expect(problems).toEqual([]);
 });
 
 test("keyboard: signs in and sends", async ({ page }) => {
@@ -375,7 +378,7 @@ test("scrolls 10,000 messages", async ({ page, browserName }) => {
   measure("scrollPlain", plain.toFixed(0));
   expect(plain, "the machine delivers scrolling at all").toBeGreaterThan(2000);
 
-  await open(page, "#chat");
+  const problems = await open(page, "#chat");
   const session = browserName === "chromium" ? await page.context().newCDPSession(page) : null;
   if (session) await session.send("Performance.enable");
   const cost = async () =>
@@ -422,6 +425,7 @@ test("scrolls 10,000 messages", async ({ page, browserName }) => {
     [x + width / 2, y + height / 2],
   );
   expect(row).toBe(true);
+  expect(problems).toEqual([]);
 });
 
 test("starts", async ({ browser, baseURL }) => {

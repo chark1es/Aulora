@@ -53,6 +53,10 @@ impl Heights {
         self.top(self.len())
     }
 
+    pub fn get(&self, row: usize) -> Option<f64> {
+        self.rows.get(row).copied()
+    }
+
     pub fn set(&mut self, row: usize, height: f64) {
         let Some(old) = self.rows.get_mut(row) else {
             return;
@@ -155,6 +159,7 @@ mod tests {
         let heights = Heights::new(3, 10.);
         assert_eq!((heights.at(-5.), heights.at(1e9)), (0, 2));
         assert_eq!(heights.top(99), 30.);
+        assert_eq!((heights.get(2), heights.get(3)), (Some(10.), None));
         let empty = Heights::new(0, 10.);
         assert_eq!((empty.at(0.), empty.total()), (0, 0.));
     }

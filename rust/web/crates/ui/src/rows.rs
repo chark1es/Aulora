@@ -9,6 +9,11 @@
 //! while someone scrolls can stop the scroll in Safari. So the list absorbs
 //! the difference as slack above its first row, and settles it once the
 //! scrolling pauses.
+//!
+//! New rows are measured right after they are drawn, before the browser
+//! paints. The `ResizeObserver` reports only later changes, such as a loaded
+//! image. Drawing more rows from inside its report would make it report again
+//! in the same frame, which browsers cut short, so that waits for the next one.
 use crate::Heights;
 use leptos::{
     ev::KeyboardEvent,
@@ -43,6 +48,10 @@ struct Inner {
     slack: f64,
     /// The last known scroll position. Only someone scrolling up gets above it.
     last: f64,
+    /// The height of the viewport at the last look.
+    view: i32,
+    /// Inside the observer's report.
+    reporting: bool,
     /// Ends the present scroll, if there is one.
     pause: Option<TimeoutHandle>,
     observer: Option<(ResizeObserver, Callback)>,
@@ -82,6 +91,8 @@ impl Rows {
                 pinned: true,
                 slack: 0.,
                 last: 0.,
+                view: 0,
+                reporting: false,
                 pause: None,
                 observer: None,
             }),
@@ -193,6 +204,16 @@ impl Rows {
         let Some(frame) = self.frame.get_untracked() else {
             return;
         };
+        if self.inner.with_value(|i| i.reporting) {
+            self.moved.update(|n| *n = n.wrapping_add(1));
+            let rows = *self;
+            request_animation_frame(move || {
+                if rows.alive() {
+                    rows.draw();
+                }
+            });
+            return;
+        }
         let top = self.position() - self.inner.with_value(|i| i.slack);
         let bottom = top + f64::from(frame.client_height());
         let rows: Vec<i64> = self.inner.with_value(|inner| {
@@ -211,8 +232,60 @@ impl Rows {
         });
         if self.shown.with_untracked(|shown| *shown != rows) {
             self.shown.set(rows);
+            // Runs after the effects that draw them.
+            let rows = *self;
+            queue_microtask(move || {
+                if rows.alive() {
+                    rows.measure();
+                }
+            });
         }
         self.moved.update(|n| *n = n.wrapping_add(1));
+    }
+
+    /// The list can be gone before its last callback.
+    fn alive(&self) -> bool {
+        self.inner.try_with_value(|_| ()).is_some()
+    }
+
+    fn measure(&self) {
+        let mut heights = vec![];
+        let mut next = self
+            .list
+            .get_untracked()
+            .and_then(|list| list.first_element_child());
+        while let Some(element) = next {
+            heights.extend(height(&element));
+            next = element.next_element_sibling();
+        }
+        self.learn(&heights);
+    }
+
+    /// Corrects the heights that differ, if any.
+    fn learn(&self, heights: &[(i64, f64)]) {
+        // Without a viewport nothing has its real size.
+        if self
+            .frame
+            .get_untracked()
+            .is_none_or(|f| f.client_height() == 0)
+        {
+            return;
+        }
+        let new: Vec<(usize, f64)> = self.inner.with_value(|inner| {
+            let changed = |(row, height): &(i64, f64)| {
+                let index = inner.index(*row)?;
+                let known = inner.heights.get(index)?;
+                ((known - height).abs() > 0.05).then_some((index, *height))
+            };
+            heights.iter().filter_map(changed).collect()
+        });
+        if !new.is_empty() {
+            self.keep_place(|inner| {
+                for (index, height) in new {
+                    inner.heights.set(index, height);
+                }
+            });
+        }
     }
 
     /// The space above a drawn row.
@@ -281,23 +354,30 @@ impl Rows {
         let mut heights = vec![];
         for entry in entries.iter() {
             let target = entry.unchecked_into::<ResizeObserverEntry>().target();
-            if !target.is_connected() {
+            if target.is_connected() {
+                heights.extend(height(&target));
+            } else {
                 self.inner.with_value(|i| {
                     if let Some((observer, _)) = &i.observer {
                         observer.unobserve(&target);
                     }
                 });
-            } else if let Some(row) = number(&target) {
-                heights.push((row, target.get_bounding_client_rect().height()));
             }
         }
-        self.keep_place(|inner| {
-            for (row, height) in heights {
-                if let Some(index) = inner.index(row) {
-                    inner.heights.set(index, height);
-                }
-            }
+        let view = self
+            .frame
+            .get_untracked()
+            .map_or(0, |frame| frame.client_height());
+        let resized = self.inner.with_value(|i| i.view != view) && view > 0;
+        self.inner.update_value(|i| {
+            i.reporting = true;
+            i.view = view;
         });
+        self.learn(&heights);
+        if resized {
+            self.keep_place(|_| {});
+        }
+        self.inner.update_value(|i| i.reporting = false);
     }
 
     fn watch(&self, element: &Element) {
@@ -311,8 +391,7 @@ impl Rows {
     fn start(&self) {
         let rows = *self;
         let callback = Callback::new(move |entries: js_sys::Array| {
-            // The list can be gone before its last report.
-            if rows.inner.try_with_value(|_| ()).is_some() {
+            if rows.alive() {
                 rows.resized(&entries);
             }
         });
@@ -321,6 +400,8 @@ impl Rows {
                 .update_value(|i| i.observer = Some((observer, callback)));
         }
         if let Some(frame) = self.frame.get_untracked() {
+            let view = frame.client_height();
+            self.inner.update_value(|i| i.view = view);
             self.watch(&frame);
         }
         self.settle();
@@ -396,6 +477,10 @@ impl Rows {
             });
         });
     }
+}
+
+fn height(row: &Element) -> Option<(i64, f64)> {
+    Some((number(row)?, row.get_bounding_client_rect().height()))
 }
 
 fn number(element: &Element) -> Option<i64> {
