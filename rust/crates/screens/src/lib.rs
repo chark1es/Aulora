@@ -35,6 +35,7 @@ pub mod setting;
 mod sharing;
 pub mod stores;
 pub mod text;
+mod tuning;
 pub mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -108,6 +109,8 @@ enum Pane {
     Search,
     /// The call that someone is in, by its account.
     Call(u64),
+    /// What someone chose for calls on this phone.
+    Tuning,
     /// What others made that is in the app.
     Licences,
     /// One of those.
@@ -125,7 +128,7 @@ impl Pane {
     /// don't remember, and what lies on such a pane goes with it.
     fn lasts(&self) -> bool {
         match self {
-            Self::Account | Self::Room(_) => true,
+            Self::Account | Self::Room(_) | Self::Tuning => true,
             Self::Own(pane) => pane.lasts(),
             Self::People(pane) => pane.lasts(),
             Self::Channels(pane) => pane.lasts(),
@@ -353,7 +356,6 @@ impl Client {
                 self.follow(told);
             }
         }
-        self.follow_choice();
         self.check_rest();
         self.check_call();
         out.append(&mut self.owed);
@@ -756,6 +758,11 @@ impl Client {
                 self.panes.push(*account, Pane::Call(*account));
                 return vec![];
             }
+            Action::OpenTuning(number) => {
+                self.notice = None;
+                self.panes.push(*number, Pane::Tuning);
+                return vec![];
+            }
             Action::OpenLicences(number) => {
                 self.notice = None;
                 self.spots.remove(&Spot::Licences(*number));
@@ -941,12 +948,15 @@ impl Client {
         match pane {
             Pane::People(pane) => return self.people_view(account, pane, notice),
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
+            Pane::Tuning => return self.tuning_view(account, notice),
             _ => {}
         }
         let account = self.accounts.account(account)?;
         Some(match pane {
             // Their screens are above.
-            Pane::Account | Pane::Own(_) | Pane::People(_) | Pane::Channels(_) => return None,
+            Pane::Account | Pane::Own(_) | Pane::People(_) | Pane::Channels(_) | Pane::Tuning => {
+                return None;
+            }
             Pane::Room(room) => {
                 let status = account.status();
                 let status = status.map(|status| state(status, self.authority).to_owned());

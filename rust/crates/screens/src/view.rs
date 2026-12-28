@@ -115,6 +115,9 @@ pub enum Action {
     Call(u64, Act),
     /// The screen of the call that someone is in.
     OpenCall(u64),
+    /// The page with what someone chose for calls on this phone. It is opened in this account,
+    /// and counts for all of them.
+    OpenTuning(u64),
     /// What others made that is in the app.
     OpenLicences(u64),
     /// One of those, by its place in the list.

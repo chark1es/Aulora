@@ -91,6 +91,8 @@ pub struct App {
     /// Where someone is, for the next run, and what the file has of it.
     file: File,
     written: RefCell<Option<Place>>,
+    /// What someone chose for calls.
+    tuning: File,
     /// Tells about the network for as long as the process lives.
     _network: Option<Network>,
     /// The same when something else needs the sound.
@@ -283,6 +285,10 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     if let Some(place) = file.read() {
         client.resume(place);
     }
+    let tuning = File::new(folder.join("calls"));
+    // One that can't be read isn't the same as none.
+    let kept = tuning.path().exists().then(|| tuning.read::<String>());
+    client.use_call_settings(kept.map(Option::unwrap_or_default).as_deref());
     if let Some(own) = installation(&folder) {
         client.with_calls(own, engine(), || turn::wake(calls_work));
     }
@@ -307,6 +313,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         visits: Cell::new(0),
         file,
         written: RefCell::new(None),
+        tuning,
         _network: Network::watch(network),
         _interruptions: Interruptions::watch(),
         _power: Power::watch(power),
@@ -1269,6 +1276,10 @@ impl App {
                 | Hint::Open(_)
                 | Hint::Save { .. } => {
                     after.push(hint);
+                }
+                Hint::KeepCalls(text) => {
+                    // Without any room left, it counts until the app ends.
+                    let _ = self.tuning.write(&text);
                 }
                 Hint::Rested => self.rest.end(),
                 Hint::Microphone | Hint::Cue(..) | Hint::Tick => after.push(hint),

@@ -8,7 +8,7 @@ use aulora_account::{Account, Do, Now};
 use aulora_api::{
     Id,
     access::{ChannelKind, Permission},
-    calls::{Call as Live, CallStatus},
+    calls::Call as Live,
 };
 use aulora_calls::{Calls, MakeHosts, Service, words};
 use aulora_client_calls::stage::{Kind, Stage, Tile};
@@ -25,7 +25,7 @@ use aulora_media::{
 use crate::{
     Client, Pane,
     chat::Hint,
-    lasting,
+    tuning::Tuning,
     view::{Action, Button, Face, Shape, View},
 };
 
@@ -51,14 +51,14 @@ pub enum Act {
     Dismiss,
     /// Puts a picture in front, or back.
     Pin(Tile),
+    /// Whether someone comes into every call with their microphone off.
+    JoinMuted(bool),
 }
 
 /// A call that someone hasn't answered yet. It lies over everything, in every workspace.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ringing {
     pub account: u64,
-    /// The same after a restart, for a notice of the system: see [`Client::answer`].
-    pub name: String,
     pub call: Id,
     /// Who calls.
     pub title: String,
@@ -69,15 +69,6 @@ pub struct Ringing {
     /// into another call.
     pub makes_sound: bool,
     pub buttons: Vec<Button>,
-}
-
-/// What someone chose in a notice, until the calls of that account are here.
-struct Chosen {
-    name: String,
-    call: Id,
-    answers: bool,
-    /// On the clock that goes on.
-    until: u64,
 }
 
 /// What became of the phone's sound, which only the app knows.
@@ -225,10 +216,10 @@ impl Call {
 #[derive(Default)]
 pub(crate) struct Calling {
     pub calls: Option<Calls>,
-    settings: Settings,
+    pub tuning: Tuning,
     stage: Stage,
     /// The system's answer, once it was asked.
-    microphone: Option<bool>,
+    pub microphone: Option<bool>,
     /// They want to be heard, and have to be asked first.
     wants: bool,
     /// The app has drawn the sentences about the transcript. They can only be read while the app
@@ -238,16 +229,11 @@ pub(crate) struct Calling {
     unsent: Option<&'static str>,
     outputs: Vec<Output>,
     output: Option<i32>,
-    chosen: Option<Chosen>,
     /// The account whose call comes after the one that is being left.
     next: Option<u64>,
     /// Whether this person was connected at the last look, and who else was there.
     heard: Option<BTreeSet<String>>,
 }
-
-/// A call rings for a minute, and somebody who chose something then doesn't wait longer.
-const PATIENCE: u64 = 60_000;
-const OVER: &str = "That call is over.";
 
 impl Client {
     /// The call that rings for someone here, the oldest one first. Ask after every call.
@@ -282,7 +268,6 @@ impl Client {
         let face = self.face(number, &call.initiator);
         Some(Ringing {
             account: number,
-            name: lasting(account),
             title: caller.to_owned(),
             text,
             face: face.unwrap_or_else(|| Face::new(&call.initiator, caller)),
@@ -295,66 +280,11 @@ impl Client {
         })
     }
 
-    /// Nobody says when the time of a call that rings is over, or when someone has waited for
-    /// long enough.
+    /// Nobody says when the time of a call that rings is over.
     pub(crate) fn ringing_wake(&self) -> Option<u64> {
         let calls = self.calling.calls.as_ref()?;
         let rings = !calls.ringing(&self.accounts, self.now).is_empty();
-        let rings = rings.then_some(self.now.ticks + 1_000);
-        let chosen = self.calling.chosen.as_ref().map(|chosen| chosen.until);
-        rings.into_iter().chain(chosen).min()
-    }
-
-    /// Someone chose "Answer" in a notice. `account` is its [`Ringing::name`]. The app can have
-    /// been started by that, so this waits for the account and its calls.
-    pub fn answer(&mut self, account: &str, call: &Id, now: Now) -> Vec<Do> {
-        self.choose_call(account, call, true, now)
-    }
-
-    /// The same for "Decline".
-    pub fn decline(&mut self, account: &str, call: &Id, now: Now) -> Vec<Do> {
-        self.choose_call(account, call, false, now)
-    }
-
-    fn choose_call(&mut self, name: &str, call: &Id, answers: bool, now: Now) -> Vec<Do> {
-        self.calling.chosen = Some(Chosen {
-            name: name.to_owned(),
-            call: call.clone(),
-            answers,
-            until: now.ticks + PATIENCE,
-        });
-        self.calls_work(now)
-    }
-
-    /// Does what someone chose in a notice, once it is known whether that call still rings.
-    pub(crate) fn follow_choice(&mut self) {
-        let Some(chosen) = &self.calling.chosen else {
-            return;
-        };
-        let is_late = chosen.until <= self.now.ticks;
-        let all = self.accounts.all();
-        let own = all.iter().find(|own| lasting(own) == chosen.name);
-        let number = own.map(|own| own.number);
-        let calls = self.calling.calls.as_ref();
-        let calls = calls.zip(number).and_then(|(calls, own)| calls.of(own));
-        let is_known = calls.is_some_and(|calls| calls.available().is_some());
-        // An account that isn't here any more never gets any calls.
-        let is_gone = self.accounts.is_ready() && number.is_none();
-        if !is_known && !is_gone && !is_late {
-            return;
-        }
-        let live = calls.and_then(|calls| calls.find(&chosen.call));
-        let is_live = live.is_some_and(|call| call.status != CallStatus::Ended);
-        let Some(chosen) = self.calling.chosen.take() else {
-            return;
-        };
-        match number.filter(|_| is_live) {
-            Some(number) if chosen.answers => self.answer_call(number, &chosen.call),
-            Some(number) => self.decline_call(number, &chosen.call),
-            // Whoever didn't want it doesn't have to hear that.
-            None if chosen.answers => self.tell(OVER),
-            None => {}
-        }
+        rings.then_some(self.now.ticks + 1_000)
     }
 
     fn answer_call(&mut self, account: u64, call: &Id) {
@@ -370,7 +300,7 @@ impl Client {
     }
 
     /// Says who came and went since the last look, and that this person is connected.
-    fn follow_people(&mut self) {
+    fn follow_seats(&mut self) {
         let view = self.calling.calls.as_ref().and_then(Calls::view);
         let Some((_, view)) = view.filter(|(_, view)| view.phase != Phase::Idle) else {
             self.calling.heard = None;
@@ -414,7 +344,7 @@ impl Client {
             None => vec![],
         };
         self.look_at_stage();
-        self.follow_people();
+        self.follow_seats();
         self.follow_notice();
         self.settled(&mut out, now);
         out
@@ -563,6 +493,7 @@ impl Client {
             Act::Join(channel) => self.join_call(account, channel),
             Act::Answer(call) => self.answer_call(account, call),
             Act::Decline(call) => self.decline_call(account, call),
+            Act::JoinMuted(on) => self.join_muted(*on),
             Act::Mute(true) => {
                 self.calling.wants = false;
                 self.order(account, Command::Mute(true));
@@ -611,12 +542,13 @@ impl Client {
 
     fn enter_call(&mut self, account: u64, target: JoinTarget) {
         // Everybody comes in muted. Whoever wants to be heard has to be asked first.
-        let joins_muted = self.calling.settings.join_muted;
+        let own = &self.calling.tuning.settings;
+        let joins_muted = own.join_muted;
         let settings = Settings {
             join_muted: true,
             // Nobody's camera turns on by itself on a phone.
             join_with_camera: false,
-            ..self.calling.settings.clone()
+            ..own.clone()
         };
         let Some(calls) = &mut self.calling.calls else {
             return;

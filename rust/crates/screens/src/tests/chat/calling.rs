@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::calling::{Act, Call, Person};
+use aulora_media::settings::BackgroundEffect;
 
 /// Mira's phone, on a server that has calls or doesn't, with these in the channel's call.
 fn phone(available: bool, people: &[&str]) -> Phone {
@@ -155,20 +156,13 @@ fn rings(phone: &mut Phone, id: &str, ago: i64) {
     ));
 }
 
-fn mira(phone: &Phone) -> String {
-    lasting(phone.client.accounts.account(phone.account).unwrap())
-}
-
 #[test]
 fn a_call_that_rings_says_who_calls_until_someone_declines() {
     let mut phone = phone(true, &[]);
     assert_eq!(phone.client.ringing(), None);
     rings(&mut phone, "c2", 1_000);
     let ringing = phone.client.ringing().unwrap();
-    assert_eq!(
-        (ringing.name.clone(), ringing.call.clone()),
-        (mira(&phone), id("c2"))
-    );
+    assert_eq!(ringing.call, id("c2"));
     assert_eq!(ringing.text, "general");
     // Somebody has to look again, because nobody says when the time is over.
     let wake = phone.client.wake().unwrap();
@@ -198,25 +192,73 @@ fn nothing_rings_behind_another_app_and_the_time_ends() {
     assert_eq!(phone.client.ringing(), None);
 }
 
-#[test]
-fn a_choice_from_a_notice_waits_for_the_calls() {
-    let mut phone = Phone::new();
-    phone.client.with_calls(id("phone-1"), None, || {});
-    phone.call(Client::calls_work);
-    let name = mira(&phone);
-    phone.call(|client, now| client.decline(&name, &id("c2"), now));
-    assert!(phone.left("calls.decline").is_empty());
-    rings(&mut phone, "c2", 1_000);
-    assert_eq!(phone.left("calls.decline").len(), 1);
-    // Once is enough.
-    rings(&mut phone, "c2", 1_000);
-    assert_eq!(phone.left("calls.decline").len(), 1);
+/// What the app was told to write down, as it was the last time.
+fn kept(phone: &mut Phone) -> Option<String> {
+    let hints = phone.client.hints().into_iter();
+    let mut texts = hints.filter_map(|hint| match hint {
+        Hint::KeepCalls(text) => Some(text),
+        _ => None,
+    });
+    texts.next_back()
+}
+
+/// The page, after it was opened, with the switch in it.
+fn joins_muted(phone: &mut Phone) -> Row {
+    phone.act(&Action::OpenTuning(phone.account));
+    let page = view(&mut phone.client);
+    assert_eq!(page.shape.title, "Voice and video");
+    let row = page.rows.into_iter().find(|row| row.title == "Join muted");
+    row.unwrap()
 }
 
 #[test]
-fn whoever_answers_too_late_is_told() {
+fn whoever_wants_to_join_muted_says_it_once() {
     let mut phone = phone(true, &[]);
-    let name = mira(&phone);
-    phone.call(|client, now| client.answer(&name, &id("gone"), now));
-    assert_eq!(status(&mut phone.client), "That call is over.");
+    let row = joins_muted(&mut phone);
+    assert_eq!((row.check, row.sign), (Some(false), Sign::Switch));
+    phone.act(&row.tap.unwrap().0);
+    let text = kept(&mut phone).unwrap();
+    assert_eq!(joins_muted(&mut phone).check, Some(true));
+    // Another start.
+    let mut phone = Phone::new();
+    phone.client.use_call_settings(Some(&text));
+    assert!(phone.client.call_settings().join_muted);
+    assert_eq!(kept(&mut phone), None);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_still_hides_the_room() {
+    let mut phone = Phone::new();
+    let effect = |phone: &Phone| phone.client.call_settings().background_effect;
+    phone.client.use_call_settings(None);
+    assert_eq!(effect(&phone), BackgroundEffect::None);
+    phone.client.use_call_settings(Some(""));
+    assert_eq!(effect(&phone), BackgroundEffect::Blur);
+}
+
+#[test]
+fn choices_of_1x_count_once_and_replace_nothing_new() {
+    let old = json!({
+        "format": "aulora-choices-handoff", "version": 1,
+        "voice": {"joinMuted": true, "backgroundEffect": "blur"},
+    });
+    let old = old.to_string();
+    let mut phone = Phone::new();
+    assert!(!phone.client.calls_from_1x(&old));
+    assert!(phone.client.call_settings().join_muted);
+    // It is on the disk from the next start on, and then nobody reads the old file again.
+    let text = kept(&mut phone).unwrap();
+    let mut phone = Phone::new();
+    phone.client.use_call_settings(Some(&text));
+    assert!(phone.client.calls_from_1x(""));
+    assert!(phone.client.call_settings().join_muted);
+    assert_eq!(kept(&mut phone), None);
+
+    // Somebody was faster. What hides their room comes along all the same.
+    let mut phone = Phone::new();
+    phone.act(&Action::Call(phone.account, Act::JoinMuted(false)));
+    assert!(!phone.client.calls_from_1x(&old));
+    let settings = phone.client.call_settings();
+    assert!(!settings.join_muted);
+    assert_eq!(settings.background_effect, BackgroundEffect::Blur);
 }
