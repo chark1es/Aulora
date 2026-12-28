@@ -47,11 +47,24 @@ before it goes on, which can take minutes.
 of work, and during a large one it prints every ten seconds how many of its messages are written. That
 number starts after they are sorted, and at 100% they are still checked and their mentions stored.
 
-**A long history** takes one to one and a half minutes for each million messages to be connected, after they
-were read. On a machine of GitHub's with 5,000,000 messages, half of them in one channel, that took 6.5
-minutes, and checking them as a whole 38 seconds. Postgres needed 4 GB of disk for temporary files meanwhile,
-beside the 3 GB of the messages. The workflow
-[Rust import scale](../../.github/workflows/rust-import-scale.yml) measures it.
+**A long history** is first read and stored, and then connected: each message gets its place, its thread and
+its quote. Verification reads all of it again and compares it. For 1,000,000 sealed messages, half of them in
+one channel, two machines of GitHub's needed:
+
+| Step | Time |
+| --- | --- |
+| Checking the export | 3 to 4 seconds |
+| Reading and storing | 40 to 48 seconds |
+| Connecting | 64 seconds |
+| Verification | 52 to 76 seconds |
+
+The import itself took 33 MiB of memory, and Postgres 196 MiB. Connecting 5,000,000 messages took 6.5 minutes,
+which is a little more for each. The other steps aren't measured for so many yet. The workflow
+[Rust import scale](../../.github/workflows/rust-import-scale.yml) measures all of it.
+
+**Leave room on the disk of Postgres:** 3 GB for each million messages, and 2 GB for its log. A million needed
+1.9 GB and 1.1 GB at most. While messages are connected, the disk holds them twice, and up to 0.5 GB of
+temporary files for a million of them. A full disk stops the import. Make room, and run the same command again.
 
 **How long it takes** depends on the stored files. The import reads each of them four times and writes
 it once, and verification reads the export and the bucket again. Every five seconds it prints how many
@@ -91,7 +104,7 @@ import can't run or be verified again.
 | References to something that is gone | The row is there without the part that named it |
 | People for whom something changes as announced | [Changes from 1.x](changes-from-1x.md#import) explains each |
 | People for whom something changes, and shouldn't | Always stops the move |
-| Differences | The database isn't what the export says. Always stops the move |
+| Differences | The database isn't what the export says. Always stops the move. After 1,000 in one table the rest of it isn't compared |
 
 It holds IDs and reasons, the email addresses of people for whom something changes, and the names of bots
 that ran on the old server. **Those stand still:** run them elsewhere, or deploy them if the server has a
@@ -165,6 +178,8 @@ impl Import for Reactions {
   statistics there: the tables were just filled, and the server's role may not analyze them. Join by one
   unique ID and compare everything else after the join. With a channel, board or account in the condition
   too, Postgres may merge by that alone and compare all of its rows with each other.
+- **Look up many IDs with `.persistent(false)`** if the table grows during the import, such as `import_rows`.
+  Postgres could otherwise go on with a plan from when the table was small, and read all of it for each batch.
 - **In `compare`,** read only what belongs to the rows of the batch. A query over a whole note or account
   would run again for each batch of it.
 - **Numbers** are floats in 1.x. Use `Ms` for times, `Whole` for counts and `Mask` for permissions.

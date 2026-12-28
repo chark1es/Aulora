@@ -75,11 +75,17 @@ impl Options {
 }
 
 pub fn module() -> Module {
-    let module = Module::new().migration(
-        1800,
-        "import",
-        include_str!("../../migrations/1800_import.sql"),
-    );
+    let module = Module::new()
+        .migration(
+            1800,
+            "import",
+            include_str!("../../migrations/1800_import.sql"),
+        )
+        .migration(
+            1801,
+            "import notes row",
+            include_str!("../../migrations/1801_import_notes_row.sql"),
+        );
     let module = access::importers(identity::importers(module));
     push::importers(module).import::<run::KeyVersions>()
 }
