@@ -367,7 +367,7 @@ async fn locate(db: &mut PgConnection, scope: &Scope, user: &Id) -> Result<Optio
 
 /// Refuses an outsider and anything hidden, and says nothing yet about what
 /// the member may do there.
-pub(super) async fn look(
+pub(crate) async fn look(
     db: &mut PgConnection,
     user: &Id,
     scope: &Scope,
@@ -399,7 +399,7 @@ pub(super) async fn look(
 }
 
 /// [`look`] inside a command, for what needs no permission.
-pub(super) async fn enter(
+pub(crate) async fn enter(
     db: &mut PgConnection,
     user: &Id,
     scope: &Scope,
@@ -434,7 +434,7 @@ pub(crate) async fn allowed(
 }
 
 /// Whoever is in a timeout can read, and nothing else.
-pub(super) fn participates(member: &Member, now: i64) -> Result<()> {
+pub(crate) fn participates(member: &Member, now: i64) -> Result<()> {
     if member.person.timed_out(now) {
         return Err(Error::new(
             Code::Denied,

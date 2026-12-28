@@ -44,7 +44,7 @@ pub(super) fn page<T>(mut items: Vec<T>, place: impl Fn(&T) -> (i64, String)) ->
 }
 
 /// For lists that any member may read. A bot needs `ViewChannel` for them.
-pub(super) async fn browse(view: &mut View) -> Result<()> {
+pub(crate) async fn browse(view: &mut View) -> Result<()> {
     let (user, now) = (view.caller.user.clone(), view.now);
     let member = store::look(view.db(), &user, &Scope::Workspace, now).await?;
     if member.is_bot() && !member.has(Permission::ViewChannel) {
@@ -136,7 +136,7 @@ type MemberRow = (
 );
 
 /// Those of `users` who are members, in the order they joined.
-pub(super) async fn members(db: &mut PgConnection, users: &[String]) -> Result<Vec<MemberView>> {
+pub(crate) async fn members(db: &mut PgConnection, users: &[String]) -> Result<Vec<MemberView>> {
     sqlx::query_as::<_, MemberRow>(
         "SELECT m.user_id, m.owner, m.bot_grants IS NOT NULL, m.nickname,
             ARRAY(SELECT r.id FROM member_roles h JOIN roles r ON r.id = h.role_id

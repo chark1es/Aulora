@@ -22,6 +22,38 @@ fn bits(ip: IpAddr) -> u128 {
     }
 }
 
+/// Whether an address belongs to the public Internet. Whoever may tell the
+/// server where to send something must not reach the network behind it.
+pub(crate) fn is_public(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !(ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_multicast()
+                || ip.is_documentation()
+                || a == 0
+                || a >= 240
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (18..20).contains(&b)))
+        }
+        IpAddr::V6(ip) => {
+            let part = ip.segments();
+            // NAT64 carries an IPv4 address in its last 32 bits.
+            if part[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                return is_public(IpAddr::V4((ip.to_bits() as u32).into()));
+            }
+            // Only 2000::/3 is handed out. In it, 2001::/23 is for protocols,
+            // 2001:db8::/32 for documents, and 2002::/16 wraps IPv4 addresses.
+            part[0] & 0xe000 == 0x2000
+                && !(part[0] == 0x2001 && (part[1] < 0x200 || part[1] == 0xdb8))
+                && part[0] != 0x2002
+        }
+    }
+}
+
 impl Proxies {
     pub fn parse(list: &str) -> anyhow::Result<Self> {
         list.split([',', ' '])
@@ -155,6 +187,47 @@ mod tests {
         assert_eq!(mapped, "9.9.9.9");
         assert_eq!(client("fd00::/8", "fd00::1", &["9.9.9.9"]), "9.9.9.9");
         assert_eq!(client("fd00::/8", "fe00::1", &["9.9.9.9"]), "fe00::/64");
+    }
+
+    #[test]
+    fn only_the_internet_is_public() {
+        for ip in [
+            "9.9.9.9",
+            "172.32.0.1",
+            "100.63.0.1",
+            "2620:fe::9",
+            "::ffff:9.9.9.9",
+        ] {
+            assert!(is_public(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(is_public("64:ff9b::909:909".parse().unwrap()));
+        for ip in [
+            "0.0.0.0",
+            "10.0.0.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.16.0.1",
+            "192.0.0.8",
+            "192.0.2.1",
+            "192.168.1.1",
+            "198.18.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::a00:1",
+            "64:ff9b:1::1",
+            "2001::1",
+            "2001:db8::1",
+            "2002:a00:1::1",
+            "fd00::1",
+            "fe80::1",
+            "ff02::1",
+        ] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
     }
 
     #[test]

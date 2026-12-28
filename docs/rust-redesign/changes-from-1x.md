@@ -73,3 +73,108 @@ These were checked because they may look like changes.
 | `X-Real-IP` was believed. | Only listed proxies are, through `X-Forwarded-For`. | Operators behind a proxy | Set `AULORA_TRUSTED_PROXIES` |
 | Sensitive changes needed a session. | They need a password or code from the last ten minutes. | Everyone, now and then | Nothing |
 | `SETUP_TOKEN` could be short. | It needs 16 characters. | Automated installs | Use a longer one |
+
+## Import
+
+[The guide](import.md) has the procedure. Everyone signs in once more after the move. The report names
+each person for whom one of the first four rows applies. Any other change of someone's access or
+sign-in stops the move.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Signing in with a provider never asked for the second factor. | It does. | People with a confirmed second factor and a linked provider. | Tell them to have their authenticator or a backup code ready. |
+| A second factor could be switched off on the account and still be stored as confirmed. Then nobody asked for it. | It counts, and is asked for. | Accounts where switching it off was cut short. | `aulora recover-factor <email>`, or an owner does it. |
+| An account could ask for a second factor that was missing or never confirmed. A backup code sometimes got past that. | Nobody gets in before the factor is recovered. | Accounts where enrolling was cut short. | The same. |
+| A damaged second factor failed each time someone entered a code. | The account needs a recovery. | Its owner, who couldn't get in with a code before either. | The same. |
+| Mail went through an SMTP gateway, with encryption if the relay offered it. | Aulora talks to the relay itself and needs STARTTLS or TLS. | Operators whose relay has neither. | Send a test mail before traffic switches. |
+| New accounts worked at once. | They work once an owner's test mail was accepted. | People who join right after the move. | The same test mail. |
+| `AULORA_EMAIL_PROVIDER` could be overruled with "no mail" in the settings. | There is no such setting, and the environment counts. | Operators who had switched mail off there. | Take the relay out of the environment. |
+| Several bans of one person could exist, and any of them counted. | One remains, the one that lasts longest. | Nobody. | Nothing. |
+
+## Chat
+
+### Can surprise someone
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| A deleted message was hidden from everyone, and its sealed text and reactions stayed in the database. | They are erased. Only a marker with the author and the time stays. | Operators who looked into the database for it. Backups that were made before still hold the sealed text until they expire. | Export what must be kept before it is deleted, and keep backups only as long as you need them. A message that was deleted in 1.x arrives without its text. |
+| An archived channel still let people edit messages and pin them. | Editing and pinning are refused. Deleting and unpinning still work. | Authors and moderators there. | Restore the channel. |
+| Someone in a timeout could still pin, and unpin. | A timeout leaves only reading. | Moderators in a timeout. | Another moderator ends it. |
+| A limit on sending started again after each window, 30 messages in 10 seconds and 3 calls of `@everyone` in a minute. | The same numbers refill steadily: three messages each second, and one call each 20 seconds. | Bots that send in bursts. | `SEND_RATE_LIMIT` and `SEND_RATE_WINDOW_MS` still work. |
+
+### Stricter
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Unread counts and read marks needed `ViewChannel` only. | They also need `ReadHistory`. | People who see a channel and can't read it. They had a badge for messages that they couldn't open. | Grant `ReadHistory`. |
+| Whoever saw a channel could show that they were typing. | They have to be allowed to send messages there. | Nobody who can write. | Nothing. |
+| A role's mention told everyone who saw the channel. | It tells those who can read it. | People without `ReadHistory`. | Grant `ReadHistory`. |
+| A deleted message could still be pinned and get reactions. The line about a pin could be edited. | Neither works. | Scripts. | Nothing. |
+| Any text counted as a reaction, and their number had no limit. | At most 64 bytes without spaces, and 50 different ones on a message. Imported ones stay. | Scripts. | Nothing. |
+| A message could mention any number of people one by one. | At most 500 of each kind. A role still reaches everyone who holds it. | Scripts. | Use a role. |
+
+### Counts
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| A thread counted replies that had been deleted, and showed their authors. | It doesn't. | People see lower numbers after the import. | Nothing. |
+| A thread stayed marked after the reply that mentioned someone was deleted. | The mark goes with the reply. | Mentioned people. | Nothing. |
+| Unread counts looked at a limited number of messages and could be too low or guess. Mentions stopped at 200. | They are exact up to 100, which shows as 99+. | Nobody. | Nothing. |
+| The line about a pin made a channel unread in the list and not in the badge. | It is quiet in both. | Nobody misses anything. | Nothing. |
+
+New: people can unfollow a thread, or follow one that they haven't replied in.
+
+### The same as 1.x
+
+- A message can have 4,000 characters, counted in UTF-16 units, and ten attachments.
+- There is no slow mode, no forwarding and no retention for messages. Drafts stay on the device.
+- An edit notifies nobody. A moderator's edit or deletion of someone else's message is logged.
+- Threads are one level deep. `@everyone` doesn't work in threads and conversations.
+- An account that is deleted takes its reactions and marks with it. What it wrote stays.
+
+## People and notifications
+
+### Can break something that works today
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| A UnifiedPush address could use HTTP or lead into the local network. | It must be a public https address. | People with a push server at home or without a certificate | Give the push server a public name and a certificate |
+| Wakes for phones carried the IDs of the channel and the message. | They carry a random ID, and `-` instead of the channel. | Operators of a relay of their own, if it reads these fields | Nothing for the bundled relay |
+| `VAPID_*`, `PUSH_RELAY_*` and `DEVICE_RETENTION_DAYS` could be changed in the app. | They are read from the environment. | Owners who had changed them in the app | Copy the values to the environment |
+
+### Who is woken
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| An open app held back every push, also in a hidden tab. | Only a device that someone is using does. | People who left a tab open. Their phone is woken now. | Nothing |
+| Invisible people were woken while they used the app. | They aren't, like everyone else. | People who are invisible | Nothing |
+| A `#channel` mention also woke people who couldn't read the message. | They have to be able to read it when it is delivered. | Members of a mentioned channel without access to the other one | Nothing |
+| Someone who was named in a public channel that they hadn't joined wasn't woken. | They are, if they can read it. | People who are mentioned there | Nothing |
+| `@everyone` asked for `ViewChannel`. | It asks for `ReadHistory`, like all messages. | People who see a channel and can't read it | Nothing |
+| A push to a browser about a call waited for up to four weeks. | It ends with the ringing, after 60 seconds. | People whose browser was closed | Nothing |
+| Do Not Disturb silenced only `@everyone` and `@here`. | The same, and people can choose more. | Nobody, until they choose | Nothing |
+| A failed push was tried again even if it may have arrived. | It is tried again only if it surely didn't. | Nobody is woken twice. In rare cases a wake is lost. | Nothing |
+| Pushes for ordinary messages weren't tried again, and dead addresses stayed. | They are tried for up to a day, and dead ones are removed. | People with a bad connection to their push service | Nothing |
+
+### Preferences
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Muting a channel forgot its level. | The mute is separate, so the level comes back. After an import, the level from before an old mute is unknown and follows the workspace. | People who mute | Nothing |
+| A channel with any setting copied the level of the workspace and kept it. | It follows the workspace until it has a level of its own. Imported levels stay. | People who change the workspace's level later | Nothing |
+| A mute for the workspace didn't silence channels with a setting. | It silences everything. | People who mute the workspace | Nothing |
+
+### People and devices
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Clients reported every 30 seconds, and a silent one was idle after one minute and offline after two and a half. | The connection counts. Offline comes 20 seconds after the last one closed, and up to two minutes after a crash. | Bots and scripts that sent heartbeats. They connect to the socket now. | Nothing |
+| The last tab to report decided between online and idle. | Someone is online while anyone uses one of their devices. | People with several devices | Nothing |
+| A custom status stayed until it was removed, without a limit. | It can have an end, and at most 140 characters. | People who write a longer one. Imported ones stay, and so do chosen statuses. | Nothing |
+| The search looked only at the first 500 members. | It looks at all of them. | Larger workspaces | Nothing |
+| Someone in a timeout could change their bio, avatar and status text. | They can't. The choice between online, idle, Do Not Disturb and invisible still works. | People in a timeout | Nothing |
+| The apps couldn't change the account's name. | They can. It needs `ChangeOwnNickname`, like the nickname. | People who want another name | Nothing |
+| A private note had no limit on the server. | New ones have at most 10,000 characters. Imported ones stay. | Nobody. The apps stopped at 1,000. | Nothing |
+| One person had one device for each push address. | Each session has one. Signing out, or someone else signing in on that device, ends its wakes. | People who share a browser | Nothing |
+
+Message alignment (D03) is still kept on the device and needs nothing from the server.
