@@ -10,6 +10,7 @@ use super::{
 use crate::{
     Answer, Ctx, Error, Handle, Result, View,
     access::{Permission, Scope, readable_channels, require},
+    notifications,
 };
 use aulora_api::{
     Id,
@@ -142,6 +143,7 @@ impl Handle for SeeThreads {
         .await?;
         if seen.rows_affected() > 0 {
             told(ctx, &user, "threads", None);
+            notifications::read(ctx).await?;
         }
         Ok(())
     }
@@ -165,6 +167,7 @@ impl Handle for SeeThread {
         .await?;
         if seen.rows_affected() > 0 {
             told(ctx, &user, "threads", None);
+            notifications::read(ctx).await?;
         }
         Ok(())
     }
