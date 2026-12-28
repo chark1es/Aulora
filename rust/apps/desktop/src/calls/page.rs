@@ -326,7 +326,8 @@ impl CallsView {
                     },
                 )
                 .aria_label(format!("Begin a call in {title}"));
-            all.push(self.line(title, "Nobody is in the call.".into(), begin, cx));
+            let about = self.id(&format!("about.{}", channel.id));
+            all.push(self.line(about, title, "Nobody is in the call.".into(), begin, cx));
         }
         if live.is_empty() && quiet.is_empty() {
             let words = "Nobody is in a call. Begin one in a conversation.";
@@ -337,6 +338,7 @@ impl CallsView {
 
     fn line(
         &self,
+        id: SharedString,
         title: String,
         about: String,
         button: Stateful<Div>,
@@ -351,7 +353,7 @@ impl CallsView {
             .items_center()
             .gap_3()
             .w_full()
-            .child(text.child(kit::muted(self.host.colors(cx), about)))
+            .child(text.child(kit::note(self.host.colors(cx), id, about)))
             .child(button)
             .into_any_element()
     }
@@ -372,7 +374,9 @@ impl CallsView {
                 },
             )
             .aria_label(format!("Join the call in {title}"));
-        self.line(title, words::people_in(call.participants.len()), join, cx)
+        let about = self.id(&format!("about.{}", call.id));
+        let people = words::people_in(call.participants.len());
+        self.line(about, title, people, join, cx)
     }
 
     // The call.
@@ -414,7 +418,7 @@ impl CallsView {
                     .flex_1()
                     .min_w_0()
                     .child(kit::title(self.id("call.title"), title))
-                    .child(kit::muted(colors, state)),
+                    .child(kit::note(colors, self.id("call.state"), state)),
             )
             .child(kit::spoken(self.id("call.phase"), spoken))
             .into_any_element()
@@ -502,6 +506,14 @@ impl CallsView {
         }
     }
 
+    /// A name with that. Who speaks isn't in it, because it would never be quiet then.
+    fn spoken(name: &str, state: &str) -> String {
+        match state {
+            "" | "Speaking" => name.to_owned(),
+            state => format!("{name}, {state}"),
+        }
+    }
+
     /// What each place on the stage shows, if there is a picture for it.
     fn picture_of(place: &Place, view: &CallView) -> Option<TileKey> {
         let mut people = view.participants.iter();
@@ -550,14 +562,14 @@ impl CallsView {
                 };
                 img(picture).absolute().size_full().object_fit(fit)
             });
+        let kind = if is_share { "share" } else { "person" };
+        let id = format!("tile.{}.{kind}", tile.identity);
         let waits = (is_share && picture.is_none() && !place.is_left)
-            .then(|| kit::muted(colors, "Loading…").w_auto());
+            .then(|| kit::note(colors, self.id(&format!("{id}.waits")), "Loading…").w_auto());
         let face = (picture.is_none() && !is_share).then(|| kit::face(colors, &who, 16));
         let own = tile.clone();
         let pinned = self.stage.is_pinned(tile);
         let words = if pinned { "Put back" } else { "Put in front" };
-        let kind = if is_share { "share" } else { "person" };
-        let id = format!("tile.{}.{kind}", tile.identity);
         let pin = self
             .act(
                 &format!("{id}.pin"),
@@ -585,10 +597,7 @@ impl CallsView {
             .child(kit::muted(colors, state).w_auto().whitespace_nowrap())
             .child(div().flex_1())
             .child(pin);
-        let spoken = match state {
-            "" | "Speaking" => title,
-            state => format!("{title}, {state}"),
-        };
+        let spoken = Self::spoken(&title, state);
         let edge = if speaks {
             colors.secondary
         } else {
@@ -873,7 +882,7 @@ impl CallsView {
                 );
             }
         }
-        self.group(&format!("person.{key}"), who.clone())
+        self.group(&format!("person.{key}"), Self::spoken(&who, state))
             .w_full()
             .child(div().truncate().child(who))
             .child(kit::muted(colors, state))
@@ -1057,7 +1066,8 @@ impl Render for CallsView {
         let page = kit::page(self.id("page"), "Calls").track_focus(&self.focus);
         let Some(account) = self.account(cx) else {
             let words = words::unsent(Unsent::NoAccount);
-            return page.child(kit::text(words)).into_any_element();
+            let id = self.id("nobody");
+            return page.child(kit::paragraph(id, words)).into_any_element();
         };
         if let Some(view) = view.as_ref().filter(|view| self.shows(view)) {
             return self.during(view, account, cx);

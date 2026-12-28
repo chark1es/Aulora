@@ -181,7 +181,7 @@ impl CallsView {
         let echo = echo.then(|| {
             let words = "The others may hear themselves faintly, because this system can’t leave \
                 the call out.";
-            kit::muted(colors, words)
+            kit::note(colors, self.id("share.echo"), words)
         });
         self.panel("Share your screen", cx)
             .child(qualities)

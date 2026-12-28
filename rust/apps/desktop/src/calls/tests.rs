@@ -279,6 +279,8 @@ impl Stage {
 fn someone_joins_with_the_keyboard_and_leaves_again(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.sees("Join the call in voice", cx);
+    // The page is what screen readers find. Text without an ID isn't in it.
+    assert!(stage.page(cx).contains("1 person"));
     stage.choose("Join the call in voice", cx);
     stage.sees("In the call: Theo Park", cx);
     stage.choose("Come in muted", cx);

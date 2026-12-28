@@ -106,7 +106,7 @@ impl Float {
         let card = self
             .card(cx)?
             .child(kit::status(colors, id("words"), ring.words.clone(), true))
-            .children(busy.then(|| kit::muted(colors, words::SWITCH)))
+            .children(busy.then(|| kit::note(colors, id("switch"), words::SWITCH)))
             .child(buttons);
         Some(card.into_any_element())
     }

@@ -246,7 +246,7 @@ impl CallsView {
             (false, true) => "Join",
             (false, false) => "Call",
         };
-        let switch = busy.then(|| kit::muted(colors, words::SWITCH));
+        let switch = busy.then(|| kit::note(colors, self.id("before.switch"), words::SWITCH));
         let buttons = div()
             .flex()
             .flex_wrap()
@@ -265,7 +265,7 @@ impl CallsView {
             }));
         let mut all = vec![
             kit::title(self.id("before.title"), format!("Call in {place}")).into_any_element(),
-            kit::muted(colors, who).into_any_element(),
+            kit::note(colors, self.id("before.who"), who).into_any_element(),
         ];
         all.extend(transcribed.map(IntoElement::into_any_element));
         all.extend(preview.map(IntoElement::into_any_element));
