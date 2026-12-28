@@ -104,7 +104,7 @@ impl Picker {
             columns: columns.max(1),
             query: String::new(),
             tone: recent.tone,
-            recent: recent.emojis().to_vec(),
+            recent: recent.emojis().into_iter().map(str::to_owned).collect(),
             cells: vec![],
             rows: vec![],
             at: 0,
@@ -349,9 +349,9 @@ mod tests {
     #[test]
     fn it_shows_everything_in_groups() {
         let mut recent = Recent::default();
-        recent.used("🎉");
-        recent.used("👍🏽");
-        recent.used("not-an-emoji");
+        recent.used("🎉", "party popper");
+        recent.used("👍🏽", "thumbs up, medium skin tone");
+        recent.used("not-an-emoji", "");
         let picker = Picker::new(&recent, Support::default(), 8);
         let names: Vec<&str> = picker.sections().iter().map(|(s, _)| s.name()).collect();
         assert_eq!(
@@ -454,14 +454,9 @@ mod tests {
         assert_eq!(shaking[6].text, "🫱🏻‍🫲🏼");
         assert_eq!(picker.choices(&cell("🧑‍🤝‍🧑")).len(), 26);
         // Where new tones can't be drawn, the plain one is offered.
-        let old = Picker::new(
-            &Recent {
-                tone: Some(Tone::Dark),
-                ..Recent::default()
-            },
-            Support::probe(|_| false),
-            8,
-        );
+        let mut recent = Recent::default();
+        recent.tone = Some(Tone::Dark);
+        let old = Picker::new(&recent, Support::probe(|_| false), 8);
         let cell = old.cell(find("🤝").unwrap().emoji);
         assert_eq!(cell.text, "🤝");
         assert_eq!(old.choices(&cell).len(), 1);

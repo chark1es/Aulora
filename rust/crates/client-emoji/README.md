@@ -25,7 +25,7 @@ picker.set_query("rocket");             // for each letter in the search field
 picker.press(Key::Down);                // Move::To(place): scroll there. Move::Leave: to the search field
 let cell = picker.selected();           // Enter, or a tap after `select(position)`
 
-recent.used(&cell.text);                // then send `cell.text` as it is
+recent.used(&cell.text, &cell.spoken()); // then send `cell.text` as it is
 store.save_setting(recent::SETTING, &recent.to_text())?;
 ```
 
@@ -57,8 +57,9 @@ Never leave out a reaction that others have chosen. Show it as the device can.
 
 ## Before the list is loaded
 
-`recent.quick(6)` gives a few emojis for the menu of a message, and `recent::FIRST` the names of the usual
-ones. Neither touches the list. On the web, only the picker and `spoken` belong into the part that is
+`recent.quick(6)` gives a few emojis for the menu of a message, each with its name. It doesn't touch the list,
+because `recent.used` keeps the name too. For a tap on the reaction of someone else, that name can be empty:
+an earlier one stays then. On the web, only the picker and `spoken` belong into the part that is
 loaded later: everything else stays out of the first screen.
 
 ## In the composer
