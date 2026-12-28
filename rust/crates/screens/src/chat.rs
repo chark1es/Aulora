@@ -108,6 +108,11 @@ pub enum Hint {
     /// Add the files that another app shares to this conversation, as if they had been picked
     /// here. It comes once after [`Client::share`].
     Shared(Room),
+    /// Someone wants to be heard in a call. Ask the system for the microphone, or look whether it
+    /// is allowed by now, and call [`Client::microphone`]. A system can only ask while the app is
+    /// in front: until then, [`Call::wants_microphone`](crate::calling::Call::wants_microphone)
+    /// stays true.
+    Microphone,
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
 }
@@ -1093,6 +1098,7 @@ impl Client {
                 spot: None,
                 room: None,
                 picture: None,
+                call: false,
             },
             status,
             busy: false,
@@ -1131,12 +1137,18 @@ impl Client {
                 },
                 text: None,
                 fields: vec![],
-                buttons: vec![],
+                buttons: if room.thread.is_none() {
+                    let call = self.call_button(room.account, &room.channel);
+                    call.into_iter().collect()
+                } else {
+                    vec![]
+                },
                 goes_back: true,
                 is_list: true,
                 spot: None,
                 room: Some(room.clone()),
                 picture: None,
+                call: false,
             },
             status: notice.or(status).or(own),
             busy: false,
@@ -1181,6 +1193,7 @@ fn form(title: &str, text: String, buttons: Vec<Button>) -> View {
             spot: None,
             room: None,
             picture: None,
+            call: false,
         },
         status: None,
         busy: false,

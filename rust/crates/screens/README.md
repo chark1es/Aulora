@@ -12,6 +12,7 @@ desktop has its own screens.
 | [`panes`](src/panes.rs) | What is open in every workspace |
 | [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
+| [`calling`](src/calling.rs) | The call that someone is in |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
 | [`finding`](src/finding.rs) | The search for messages |
@@ -55,6 +56,25 @@ After each call that returns something to do, an app also takes:
 
 While someone types `@` or `#`, `Field::offers` has names that fit. An app tells where the caret is with `caret`, and
 `complete` takes one of them.
+
+## Calls
+
+`with_calls` gives the client what it needs for them: an ID of this installation, a way to make the engine, and `wake`,
+after which the app calls `calls_work` soon. A channel or conversation where someone can call has a button in
+`Shape::buttons`, and a list says which channels have a call.
+
+`call()` describes the call that someone is in: who is there, the pictures on its stage, what is happening and which
+buttons there are. It is the same for its screen, which has `Shape::call`, for the line above other screens, and for a
+notice of the system. It stays valid while no screen is open.
+
+- **Microphone.** `Hint::Microphone` comes when someone wants to be heard for the first time, and never before. Answer
+  with `microphone`. Whoever says no goes on listening.
+- **Sound.** Say with `call_sound` whether the call has the phone's sound. While something else has it, nobody hears
+  this person, and what they chose stays.
+- **Pictures.** Each `Shown` can name a picture. Say with `show_picture` how large it is drawn, in pixels, and that it
+  isn't any more. `engine()` has the newest frame and the levels.
+- **Transcripts.** As long as `Call::transcript` has a sentence, it has to be on the screen. Say so with `notice_shown`:
+  nobody hears this person before it has stood for three seconds.
 
 ## Files in messages
 

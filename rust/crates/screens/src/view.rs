@@ -4,7 +4,10 @@
 use aulora_api::Id;
 use aulora_api_client::Secret;
 
-use crate::chat::{Does, Room};
+use crate::{
+    calling::Act,
+    chat::{Does, Room},
+};
 
 /// What a field is for. It decides the keyboard and what a password manager offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +73,10 @@ pub enum Action {
     Message(Room, Id, Does),
     /// Saves a file of a message on the phone, by its account.
     SaveFile(u64, Id),
+    /// Something in a call, or to come into one, by its account.
+    Call(u64, Act),
+    /// The screen of the call that someone is in.
+    OpenCall(u64),
     /// What others made that is in the app.
     OpenLicences(u64),
     /// One of those, by its place in the list.
@@ -145,6 +152,8 @@ pub struct Shape {
     pub room: Option<Room>,
     /// The app loads and draws this picture, by its account, and lets someone make it larger.
     pub picture: Option<(u64, Id)>,
+    /// The call that someone is in. The app draws it from [`Client::call`](crate::Client::call).
+    pub call: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

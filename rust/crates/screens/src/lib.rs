@@ -5,6 +5,7 @@
 //! someone is, and describes the screens: `enter` those of adding a workspace, `view` what a
 //! screen is made of, and `panes` what is open.
 
+pub mod calling;
 pub mod chat;
 pub mod chores;
 pub mod copies;
@@ -38,6 +39,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::rooms::Errand;
 use self::{
+    calling::Calling,
     chat::{Hint, Room},
     files::Fetching,
     finding::{Ahead, Finding},
@@ -80,6 +82,8 @@ enum Pane {
     Rescued,
     /// The search for messages.
     Search,
+    /// The call that someone is in, by its account.
+    Call(u64),
     /// What others made that is in the app.
     Licences,
     /// One of those.
@@ -168,6 +172,7 @@ pub struct Client {
     naming: BTreeSet<Room>,
     /// Where someone was in each room. Nothing means at its end.
     readings: BTreeMap<Room, Option<(i64, f32)>>,
+    calling: Calling,
     /// How far the app is with files that it doesn't have yet.
     fetching: Fetching,
     /// Something from another app, until someone has chosen where it goes.
@@ -212,6 +217,7 @@ impl Client {
             carets: BTreeMap::new(),
             naming: BTreeSet::new(),
             readings: BTreeMap::new(),
+            calling: Calling::default(),
             fetching: BTreeMap::new(),
             sharing: None,
             resting: BTreeSet::new(),
@@ -247,9 +253,16 @@ impl Client {
             }
             for told in told {
                 out.extend(self.rooms.told(&mut self.accounts, &told, now));
+                if let Some(calls) = &mut self.calling.calls {
+                    out.extend(calls.told(&told, &mut self.accounts, now));
+                }
                 self.follow(told);
             }
+            if let Some(calls) = &mut self.calling.calls {
+                out.extend(calls.follow_accounts(&mut self.accounts, now));
+            }
         }
+        self.check_call();
         out.append(&mut self.owed);
     }
 
@@ -558,6 +571,15 @@ impl Client {
                 };
                 return self.open_message(room, message.clone(), now);
             }
+            Action::Call(account, act) => {
+                self.notice = None;
+                self.do_in_call(*account, act);
+                return vec![];
+            }
+            Action::OpenCall(account) => {
+                self.panes.push(*account, Pane::Call(*account));
+                return vec![];
+            }
             Action::OpenLicences(number) => {
                 self.notice = None;
                 self.spots.remove(&Spot::Licences(*number));
@@ -672,8 +694,10 @@ impl Client {
             let number = account.number;
             return self.opened(number, &pane, notice);
         }
+        let calls = self.in_calls(account.number);
         Some(first(
             account,
+            &calls,
             &mut self.numbers,
             several,
             notice,
@@ -712,8 +736,10 @@ impl Client {
         let several = self.accounts.all().len() > 1;
         let number = account.number;
         let panes = self.panes.open(&number).to_vec();
+        let calls = self.in_calls(number);
         let mut screens = vec![first(
             account,
+            &calls,
             &mut self.numbers,
             several,
             notice.clone().filter(|_| panes.is_empty()),
@@ -758,6 +784,7 @@ impl Client {
                 licences::page(notices, *at)
             }
             Pane::Delete(..) => chat::deleting(),
+            Pane::Call(_) => self.call_view(notice),
             Pane::Rescued => {
                 let own = self
                     .rescued
@@ -795,6 +822,7 @@ impl Client {
                 spot: Some(Spot::Workspaces),
                 room: None,
                 picture: None,
+                call: false,
             },
             status: notice,
             busy: false,
@@ -835,9 +863,10 @@ fn state(status: Status, authority: &'static str) -> &'static str {
     }
 }
 
-/// The first screen of a workspace.
+/// The first screen of a workspace. `calls` says of its channels how many are in a call.
 fn first(
     account: &Account,
+    calls: &BTreeMap<Id, String>,
     numbers: &mut Numbers,
     several: bool,
     notice: Option<String>,
@@ -846,7 +875,7 @@ fn first(
     if account.lists.standing() == Standing::Outside {
         joining(account, authority)
     } else {
-        channels(account, numbers, several, notice, authority)
+        channels(account, calls, numbers, several, notice, authority)
     }
 }
 
@@ -873,6 +902,7 @@ fn waiting(account: &Account) -> Option<Badge> {
 
 fn channels(
     account: &Account,
+    calls: &BTreeMap<Id, String>,
     numbers: &mut Numbers,
     several: bool,
     notice: Option<String>,
@@ -892,11 +922,14 @@ fn channels(
             tap: None,
         });
         for entry in group.channels {
+            let call = calls.get(&entry.id).map(String::as_str);
+            let detail = Some(entry.detail.as_str()).filter(|detail| !detail.is_empty());
+            let detail: Vec<&str> = call.into_iter().chain(detail).collect();
             rows.push(Row {
                 id: numbers.of(account, format!("channel {}", entry.id)),
                 badge: account.unread(&entry.id).and_then(unread),
                 title: entry.title,
-                detail: entry.detail,
+                detail: detail.join(" · "),
                 at: None,
                 is_heading: false,
                 tap: Some((Action::OpenChannel(account.number, entry.id), "Open")),
@@ -919,6 +952,7 @@ fn channels(
             spot: Some(Spot::Channels(account.number)),
             room: None,
             picture: None,
+            call: false,
         },
         status: notice.or(status).or(empty),
         busy: false,
@@ -981,6 +1015,7 @@ fn joining(account: &Account, authority: &'static str) -> View {
             spot: None,
             room: None,
             picture: None,
+            call: false,
         },
         status,
         busy,
@@ -1003,6 +1038,7 @@ fn stuck() -> View {
             spot: None,
             room: None,
             picture: None,
+            call: false,
         },
         status: None,
         busy: false,
@@ -1063,6 +1099,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
             spot: Some(Spot::Devices(account.number)),
             room: None,
             picture: None,
+            call: false,
         },
         status: account.problem.clone().or(loading),
         busy: false,
@@ -1088,6 +1125,7 @@ fn ending(account: &Account, session: &str) -> View {
             spot: None,
             room: None,
             picture: None,
+            call: false,
         },
         status: None,
         busy: false,

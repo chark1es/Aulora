@@ -841,6 +841,7 @@ impl Talk {
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)
+                | Hint::Microphone
                 | Hint::Rested => {}
             }
         }
