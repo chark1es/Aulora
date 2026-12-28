@@ -1,7 +1,10 @@
-//! Every durable object has one address, whichever feature draws it. Features
-//! link to each other with these and never build a path by hand.
+//! Every durable object has one address, in every client and whichever feature
+//! draws it. Features link to each other with these and never build a path by
+//! hand.
+use crate::Origin;
 use aulora_api::Id;
 use std::fmt;
+use url::{Position, Url};
 
 macro_rules! text {
     ($(#[$doc:meta])* $name:ident, $max:literal, $valid:expr) => {
@@ -72,6 +75,7 @@ pub enum Route {
         root: Id,
     },
     Call(Id),
+    People,
     Person(Id),
     Meetings,
     Meeting(Id),
@@ -108,6 +112,9 @@ pub enum Route {
     Settings(Option<Section>),
     Admin(Option<Section>),
     Invite(Id),
+    /// Where the mail for a new password leads. The token is in the fragment,
+    /// which no route keeps.
+    Reset,
 }
 
 /// What happens to a route that was open when the page went away.
@@ -120,11 +127,21 @@ pub enum Restore {
 }
 
 impl Route {
-    pub fn parse(path: &str) -> Option<Self> {
+    /// Reads a path. A query counts only on `/`, where links that people copy
+    /// have `?channel=<id>`.
+    pub fn parse(address: &str) -> Option<Self> {
+        let address = address.split('#').next()?;
+        let (path, query) = address.split_once('?').unwrap_or((address, ""));
         let id = |text: &str| Id::new(text);
         let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
         Some(match parts[..] {
-            [] => Self::Home,
+            [] => {
+                let mut channel = query.split('&').filter_map(|p| p.strip_prefix("channel="));
+                match channel.next() {
+                    Some(c) => Self::Channel(id(c)?),
+                    None => Self::Home,
+                }
+            }
             ["for-you"] => Self::ForYou,
             ["chat"] => Self::Chat,
             ["chat", c] => Self::Channel(id(c)?),
@@ -137,6 +154,7 @@ impl Route {
                 root: id(r)?,
             },
             ["calls", c] => Self::Call(id(c)?),
+            ["people"] => Self::People,
             ["people", p] => Self::Person(id(p)?),
             ["meetings"] => Self::Meetings,
             ["meetings", m] => Self::Meeting(id(m)?),
@@ -175,12 +193,25 @@ impl Route {
             ["admin"] => Self::Admin(None),
             ["admin", section] => Self::Admin(Some(Section::new(section)?)),
             ["invite", code] => Self::Invite(id(code)?),
+            ["reset"] => Self::Reset,
             _ => return None,
         })
     }
 
-    /// The name of the [`Feature`](crate::Feature) that draws it. `Home` is
-    /// the shell's own.
+    /// A link from outside, with the server that it belongs to. That server
+    /// may be one that this client doesn't know.
+    pub fn from_link(link: &str) -> Option<(Origin, Self)> {
+        let url = Url::parse(link.trim()).ok()?;
+        let origin = Origin::parse(url.as_str()).ok()?;
+        Some((origin, Self::parse(&url[Position::BeforePath..])?))
+    }
+
+    /// The link to copy. It works in every client.
+    pub fn link(&self, origin: &Origin) -> String {
+        format!("{origin}{self}")
+    }
+
+    /// The name of the feature that draws it. `Home` is the shell's own.
     pub fn feature(&self) -> &'static str {
         match self {
             Self::Home => "home",
@@ -189,6 +220,7 @@ impl Route {
             | Self::Channel(_)
             | Self::Message { .. }
             | Self::Thread { .. }
+            | Self::People
             | Self::Person(_) => "chat",
             Self::Call(_) => "calls",
             Self::Meetings | Self::Meeting(_) | Self::Transcript(_) => "meetings",
@@ -202,14 +234,18 @@ impl Route {
             Self::Settings(_) => "settings",
             Self::Admin(_) => "admin",
             Self::Invite(_) => "invite",
+            Self::Reset => "reset",
         }
     }
 
     /// Routes with the same view share one, with its scroll position and
-    /// drafts. A link to a message moves inside its channel's view.
+    /// drafts. A link to a message moves inside its channel's view, and a
+    /// thread opens beside it.
     pub fn view(&self) -> Self {
         match self {
-            Self::Message { channel, .. } => Self::Channel(channel.clone()),
+            Self::Message { channel, .. } | Self::Thread { channel, .. } => {
+                Self::Channel(channel.clone())
+            }
             Self::Card { board, .. } => Self::Board(board.clone()),
             Self::CalendarDay(_) => Self::Calendar,
             other => other.clone(),
@@ -218,7 +254,7 @@ impl Route {
 
     pub fn restore(&self) -> Restore {
         match self {
-            Self::Call(_) | Self::Invite(_) | Self::Admin(_) => Restore::Never,
+            Self::Call(_) | Self::Invite(_) | Self::Reset | Self::Admin(_) => Restore::Never,
             _ => Restore::Reopen,
         }
     }
@@ -240,6 +276,7 @@ impl fmt::Display for Route {
             Self::Message { channel, message } => write!(f, "/chat/{channel}/message/{message}"),
             Self::Thread { channel, root } => write!(f, "/chat/{channel}/thread/{root}"),
             Self::Call(c) => write!(f, "/calls/{c}"),
+            Self::People => f.write_str("/people"),
             Self::Person(p) => write!(f, "/people/{p}"),
             Self::Meetings => f.write_str("/meetings"),
             Self::Meeting(m) => write!(f, "/meetings/{m}"),
@@ -272,6 +309,7 @@ impl fmt::Display for Route {
             Self::Admin(None) => f.write_str("/admin"),
             Self::Admin(Some(section)) => write!(f, "/admin/{section}"),
             Self::Invite(code) => write!(f, "/invite/{code}"),
+            Self::Reset => f.write_str("/reset"),
         }
     }
 }
@@ -282,7 +320,7 @@ mod tests {
 
     /// One of each. `feature` has no wildcard, so a new route fails to build
     /// there first. Add it here too.
-    const PATHS: [&str; 31] = [
+    const PATHS: [&str; 33] = [
         "/",
         "/for-you",
         "/chat",
@@ -290,6 +328,7 @@ mod tests {
         "/chat/c1/message/m1",
         "/chat/c1/thread/m1",
         "/calls/c1",
+        "/people",
         "/people/u1",
         "/meetings",
         "/meetings/m1",
@@ -314,6 +353,7 @@ mod tests {
         "/admin",
         "/admin/members",
         "/invite/Abc-123",
+        "/reset",
     ];
 
     #[test]
@@ -351,14 +391,45 @@ mod tests {
 
     #[test]
     fn a_link_into_a_view_keeps_the_view() {
-        let message = Route::parse("/chat/c1/message/m1").unwrap();
-        assert_eq!(message.view(), Route::parse("/chat/c1").unwrap());
-        assert_eq!(message.feature(), message.view().feature());
+        for path in ["/chat/c1/message/m1", "/chat/c1/thread/m1"] {
+            let inside = Route::parse(path).unwrap();
+            assert_eq!(inside.view(), Route::parse("/chat/c1").unwrap());
+            assert_eq!(inside.feature(), inside.view().feature());
+        }
+    }
+
+    #[test]
+    fn a_copied_link_leads_to_its_server_and_channel() {
+        let channel = Route::parse("/chat/c1").unwrap();
+        let id = Id::new("c1").unwrap();
+        let copied = aulora_api::access::channel_link("https://chat.example.org", &id);
+        let origin = Origin::parse("chat.example.org").unwrap();
+        for link in [copied, channel.link(&origin)] {
+            let found = Route::from_link(&link).unwrap();
+            assert_eq!(found, (origin.clone(), channel.clone()), "{link}");
+        }
+        assert_eq!(Route::parse("/?from=mail"), Some(Route::Home));
+        assert_eq!(Route::parse("/?channel=a:b"), None);
+        for link in [
+            "http://chat.example.org/chat/c1",
+            "https://chat.example.org@evil.example/chat/c1",
+            "aulora://auth/callback?code=x",
+            "https://chat.example.org/nope",
+            "/chat/c1",
+        ] {
+            assert_eq!(Route::from_link(link), None, "{link}");
+        }
+    }
+
+    #[test]
+    fn a_token_in_an_address_never_gets_into_a_route() {
+        let route = Route::parse("/reset#token=s3cret").unwrap();
+        assert_eq!((route.to_string(), route), ("/reset".into(), Route::Reset));
     }
 
     #[test]
     fn nothing_that_acts_reopens_by_itself() {
-        for path in ["/calls/c1", "/invite/x", "/admin/members"] {
+        for path in ["/calls/c1", "/invite/x", "/admin/members", "/reset"] {
             assert_eq!(Route::parse(path).unwrap().restore(), Restore::Never);
         }
         let channel = Route::parse("/chat/c1").unwrap();

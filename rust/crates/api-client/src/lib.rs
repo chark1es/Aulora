@@ -3,8 +3,12 @@
 //! See the README for a client that drives it.
 mod connection;
 mod gate;
+mod origin;
+mod route;
 pub use connection::{Connection, Effect, Link, News, Reader};
 pub use gate::{Fetch, Gate, OLD_SERVER, Reply, check};
+pub use origin::{BadAddress, Origin};
+pub use route::{Day, Name, Restore, Route, Section};
 
 /// Keeps the example in the README working.
 #[cfg(doctest)]

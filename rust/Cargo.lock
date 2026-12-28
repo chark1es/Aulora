@@ -564,6 +564,7 @@ dependencies = [
  "aulora-api",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]
