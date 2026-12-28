@@ -4,9 +4,7 @@ use aulora_desktop_people::Model as Known;
 use aulora_feature::HostAccount as _;
 use aulora_people::{Offer, Say as Told};
 use aulora_ui_gpui::features::Host;
-use gpui::{
-    AppContext as _, Context, Entity, PromptButton, PromptLevel, SharedString, Subscription, Window,
-};
+use gpui::{Context, Entity, PromptButton, PromptLevel, SharedString, Subscription, Window};
 
 /// The last thing that was asked for in one view.
 #[derive(Default)]
