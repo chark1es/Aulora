@@ -7,6 +7,7 @@
 
 mod agenda;
 mod cabinet;
+mod cards;
 mod drafts;
 mod github;
 mod guests;
@@ -28,6 +29,7 @@ use aulora_client_connections::calendar::Entry;
 pub use self::{
     agenda::Agenda,
     cabinet::{Back, Cabinet, Job},
+    cards::Linked,
     github::{GitHub, Shown, Subject, Thread},
     guests::{Guests, Hosted, NewLink},
     letters::{Letter, Standing, Wish},
@@ -87,6 +89,8 @@ pub enum Say {
 pub enum Part {
     Links,
     GitHub,
+    /// Under messages with a link.
+    Cards,
     Calendar,
     Meetings,
     Guests,

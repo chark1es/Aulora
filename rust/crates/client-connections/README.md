@@ -10,6 +10,7 @@ time zone database for that, and a page asks the browser.
 | --- | --- |
 | [`connect`](src/connect.rs) | How a connection stands, what someone can do about it, and what to say before they do |
 | [`github`](src/github.rs) | Lists that are read page by page, the queue, the order of a conversation, and states in words |
+| [`card`](src/card.rs) | GitHub links in messages: which ones count, what to ask the server, and what a reader may see |
 | [`patch`](src/patch.rs) | The lines of a changed file with their numbers |
 | [`calendar`](src/calendar.rs) | The days of a view, what is on each and where, reminders, and whether an event can be changed |
 | [`event`](src/event.rs) | The form for an event |
@@ -48,6 +49,7 @@ These repeat something of the server's. If it changes there, change it here:
 
 - `event` has the limits of `calendar/write.rs`.
 - `meeting::door` decides as `meetings/door.rs` does, and `meeting::Form` checks as `meetings/plan.rs`.
+- `card::links` finds what `github/links.rs` finds.
 - `connect::offers` knows which access each service has, from `connections/visit.rs`.
 
 The server decides again in any case. A refusal is shown in its words.

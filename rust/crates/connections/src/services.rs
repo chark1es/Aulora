@@ -5,7 +5,7 @@ use aulora_api::{
     Command, Failure, Id,
     calendar::{Refresh, Select},
     connections::{Access, Service},
-    github::RefreshQueue,
+    github::{RefreshQueue, ShareLink, UnshareLink},
     identity::Return,
     meetings::{
         AdmitEarly, AdmitWaiting, CancelMeeting, CopyMeeting, CreateMeeting, DeclineWaiting,
@@ -18,8 +18,8 @@ use aulora_client_connections::{github::check, meeting::STREAM};
 use serde_json::Value;
 
 use crate::{
-    Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Links, Meetings, Part, Shown, Step, Subject,
-    Transcripts, Wish,
+    Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Linked, Links, Meetings, Part, Shown, Step,
+    Subject, Transcripts, Wish,
     drafts::Drafts,
     github::Look,
     letters::{End, Letters},
@@ -29,6 +29,11 @@ const WORKSPACE: &str = "workspace";
 const NO_ID: &str = "This device can’t do that right now. Try again.";
 const NO_CALENDAR: &str =
     "There is no calendar to put it in. Connect Google Calendar and allow changes first.";
+
+/// Whether an author has shown a link to others in a conversation, or took that back.
+fn is_shared(stream: &str, kind: &str) -> bool {
+    kind == "github" && stream.starts_with("chat:")
+}
 
 /// A change of which only the result matters.
 struct Act {
@@ -65,6 +70,7 @@ pub struct Services {
     online: bool,
     links: Links,
     github: GitHub,
+    linked: Linked,
     agenda: Agenda,
     meetings: Meetings,
     pub(crate) guests: Guests,
@@ -92,6 +98,7 @@ impl Services {
             online: false,
             links: Links::new(back),
             github: GitHub::default(),
+            linked: Linked::default(),
             agenda: Agenda::new(now.unix),
             meetings: Meetings::default(),
             guests: Guests::default(),
@@ -119,6 +126,11 @@ impl Services {
 
     pub fn github(&self) -> &GitHub {
         &self.github
+    }
+
+    /// What is under messages.
+    pub fn linked(&self) -> &Linked {
+        &self.linked
     }
 
     pub fn calendar(&self) -> &Agenda {
@@ -176,6 +188,7 @@ impl Services {
         self.links.refresh(ctx);
         self.meetings.follow(ctx);
         self.github.online(ctx);
+        self.linked.online(ctx);
         self.agenda.refresh(ctx);
         self.letters.online(ctx);
         self.guests.again(ctx);
@@ -191,6 +204,7 @@ impl Services {
         let id = |service| self.links.active(service).and_then(|one| one.id.clone());
         let (github, calendar) = (id(Service::Github), id(Service::GoogleCalendar));
         self.github.whose(ctx, github.as_ref());
+        self.linked.whose(ctx, github.as_ref());
         self.agenda.whose(ctx, calendar.as_ref());
     }
 
@@ -205,6 +219,7 @@ impl Services {
         };
         match news {
             News::Welcome { .. } | News::Link(_) => true,
+            News::Event { stream, kind, .. } if is_shared(stream, kind) => true,
             News::Snapshot { stream, .. }
             | News::Event { stream, .. }
             | News::Ready { stream }
@@ -262,6 +277,14 @@ impl Services {
                     _ => {}
                 }
             }
+            News::Event {
+                stream, kind, data, ..
+            } if is_shared(stream, kind) => {
+                let message = data.as_ref().and_then(|data| data["message"].as_str());
+                if let Some(message) = message.and_then(Id::new) {
+                    self.linked.changed(ctx, &message);
+                }
+            }
             // Meetings may have been turned on, or this person was let into the workspace.
             News::Snapshot { stream, .. } | News::Event { stream, .. } if stream == WORKSPACE => {
                 self.meetings.follow(ctx);
@@ -272,6 +295,7 @@ impl Services {
             News::Closed { stream, .. } if stream == WORKSPACE => {
                 // Someone who left can still disconnect, and see nothing else.
                 self.github.whose(ctx, None);
+                self.linked.close(ctx);
                 self.agenda.whose(ctx, None);
                 self.meetings.close(ctx);
                 self.guests.close(ctx);
@@ -354,6 +378,7 @@ impl Services {
         }
         // Nobody else has asked, or nobody waits for it any more.
         let _ = self.github.answered(ctx, ticket, answer)
+            || self.linked.answered(ctx, ticket, answer)
             || self.agenda.answered(ctx, ticket, answer)
             || self.meetings.answered(ctx, ticket, answer)
             || self.guests.answered(ctx, ticket, answer)
@@ -494,6 +519,51 @@ impl Services {
 
     pub fn sync_queue(&mut self, accounts: &mut Accounts, now: Now) -> Step {
         self.simple(accounts, now, &RefreshQueue {}, Part::GitHub, Then::Nothing)
+    }
+
+    /// These messages are drawn, or have other words now. Nothing is asked about those without
+    /// a link to GitHub.
+    pub fn see_messages(
+        &mut self,
+        accounts: &mut Accounts,
+        messages: &[(Id, String)],
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| this.linked.see(ctx, messages))
+    }
+
+    /// What others would see of a link. Show it before [`Services::share_link`].
+    pub fn open_preview(&mut self, accounts: &mut Accounts, url: &str, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.linked.open_preview(ctx, url);
+        })
+    }
+
+    pub fn close_preview(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.linked.close_preview(ctx))
+    }
+
+    /// Shows everyone who can read this message what the preview showed.
+    pub fn share_link(
+        &mut self,
+        accounts: &mut Accounts,
+        message: Id,
+        preview: Id,
+        now: Now,
+    ) -> Step {
+        let share = ShareLink { message, preview };
+        self.simple(accounts, now, &share, Part::Cards, Then::Nothing)
+    }
+
+    pub fn unshare_link(
+        &mut self,
+        accounts: &mut Accounts,
+        message: Id,
+        url: String,
+        now: Now,
+    ) -> Step {
+        let unshare = UnshareLink { message, url };
+        self.simple(accounts, now, &unshare, Part::Cards, Then::Nothing)
     }
 
     pub fn open_owners(&mut self, accounts: &mut Accounts, again: bool, now: Now) -> Step {
