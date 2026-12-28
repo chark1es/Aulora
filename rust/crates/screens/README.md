@@ -23,6 +23,7 @@ desktop has its own screens.
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
 | [`finding`](src/finding.rs) | The search for messages |
+| [`review`](src/review.rs) | A workspace without a server, for whoever reviews the app for a store |
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
 | [`chores`](src/chores.rs) | Does what files need from the disk, in a thread of its own |
@@ -63,6 +64,10 @@ message, that is at once.
 **Links.** Hand every address that opens the app to `returned`. `aulora://connect?server=…` fills in the address of a
 server, and `aulora://invite/<code>` the field for an invite. Any app can open one, so it never goes on by itself. An
 invite belongs to the first account that it can be for, and is gone when that one signs out.
+
+**For the review of a store.** Whoever enters `demo.aulora.example` as the address, and then any email and password, gets
+a made-up workspace. [`review`](src/review.rs) answers the real client in the place of a server, so these are the real
+screens, and nothing for it reaches the network. An app needs no code for this. It has no files to add and no calls.
 
 **A newer version.** `Hint::Store` asks for this app's page in the phone's store.
 

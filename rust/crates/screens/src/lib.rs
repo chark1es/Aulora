@@ -22,6 +22,7 @@ pub mod paper;
 pub mod pictures;
 pub mod prose;
 pub mod reacting;
+pub mod review;
 mod rooms;
 mod rows;
 mod sections;
@@ -55,6 +56,7 @@ use self::{
     finding::{Ahead, Finding},
     panes::Panes,
     reacting::Emojis,
+    review::Review,
     rooms::Rooms,
     sections::{Outcome, Sections},
     sharing::Sharing,
@@ -225,6 +227,8 @@ pub struct Client {
     /// Something from another app, until someone has chosen where it goes.
     sharing: Option<Sharing>,
     arriving: Arriving,
+    /// The server of the offline demo. It does nothing until someone enters its address.
+    review: Review,
     /// The accounts that still write something down after [`Client::pause`].
     resting: BTreeSet<u64>,
     /// Someone waits for [`Hint::Rested`].
@@ -274,6 +278,7 @@ impl Client {
             calling: Calling::default(),
             sharing: None,
             arriving: Arriving::default(),
+            review: Review::default(),
             resting: BTreeSet::new(),
             pauses: false,
             rescued: vec![],
@@ -325,6 +330,22 @@ impl Client {
         self.check_call();
         self.check_arriving();
         out.append(&mut self.owed);
+        self.ask_demo(out, now);
+    }
+
+    /// The offline demo answers at once, so nothing for it ever reaches the network.
+    fn ask_demo(&mut self, out: &mut Vec<Do>, now: Now) {
+        let asks: Vec<Do> = out.extract_if(.., |one| self.review.takes(one)).collect();
+        if asks.is_empty() {
+            return;
+        }
+        for ask in asks {
+            for event in self.review.carry_out(ask, now) {
+                out.extend(self.accounts.handle(event, now));
+            }
+        }
+        // What came of that can lead to more questions.
+        self.settled(out, now);
     }
 
     /// Passes on what a section wants, and returns what is for the network.
