@@ -94,19 +94,19 @@ builds. No criterion needs the fallback. The milestone still needs two phones, f
 [listed below](#what-the-two-phones-still-have-to-show).
 
 CI runs the checks on an emulator with Android 16 whenever this code changes. They drive
-the app from an APK of their own, in another process, so nothing in the app is built
-differently for them.
+the app from an APK of their own, in another process. One thing in the app is built differently
+for them: it can fill a conversation with synthetic messages. The phones' APK can't.
 
 | Criterion | Evidence |
 | --- | --- |
 | Generated JNI for the activity, adapter, service and listeners | Tables in the [bridge generator](../../crates/bridge-generator/src/lib.rs). CI writes the code again and compares it with `generated` |
-| Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, aligned for 16 KB pages, every class that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
-| RecyclerView timeline | [timeline](device/checks/timeline.rs): 10,000 messages of mixed height in a few recycled rows. Older ones arrive above without moving the page. Keyboard focus comes back to a row that was recycled |
-| Text composition and keyboard | [typing](device/checks/typing.rs): a scripted keyboard composes through Android's input connection. Japanese, emoji and right-to-left text are sent exactly once. The message field stays above the keyboard, even one that claims the whole screen |
+| Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, aligned for 16 KB pages, every class, method, field and callback that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
+| RecyclerView timeline | [timeline](device/checks/timeline.rs): 10,000 messages of mixed height in a few recycled rows. Older ones arrive above without moving the page. Keyboard focus comes back to a row that was recycled, or to the button in it. A rotation keeps the place, also in the middle of a tall message |
+| Text composition and keyboard | [typing](device/checks/typing.rs): a scripted keyboard composes through Android's input connection. Japanese, emoji and right-to-left text are sent exactly once. The message field stays above the keyboard, even one that claims the whole screen. A keyboard that is late can't bring back what was sent. A rotation keeps the cursor and the keyboard |
 | Accessibility | [accessibility](device/checks/accessibility.rs): every control on every screen has a name, role, state and action and is at least 48 dp, in portrait, in landscape and at the largest text size |
 | Lifecycle | [lifecycle](device/checks/lifecycle.rs): rotation, process death, themes, and Back previewed, cancelled and finished |
-| Foreground audio | [audio](device/checks/audio.rs): both permissions refused and granted, pausing for another app, losing the audio to one, switching the output, and stopping from the notification |
-| 100 reopens | [reopen](device/checks/reopen.rs): one activity left, no late callback, and fewer than 10 more global references. A deliberate leak is noticed |
+| Foreground audio | [audio](device/checks/audio.rs): both permissions refused and granted, pausing for another app, losing the audio to one, switching through every output that the device has, and stopping. Audio counts as off only once Android has taken back the microphone |
+| 100 reopens | [reopen](device/checks/reopen.rs): one activity left, no late callback, and fewer than 10 more global references, with audio starting and stopping on the way. A deliberate leak is noticed |
 | Room for M8 | One module for each screen, over models without Android types that run in host tests |
 
 ### What the two phones still have to show
@@ -214,14 +214,17 @@ write the function that the build then asks for.
   the matching `aulora-tokens` palette.
 - The text field owns the text while someone types. Rust reads it before Back,
   Send and saving state. The search field reports each change instead.
-- Rotation hands the whole session to the new activity in memory. If Android ends
+- Rotation hands the whole session to the new activity in memory, with the cursor and whether
+  the keyboard was open. If Android ends
   the process in the background, saved state restores the selected conversation,
   drafts, pending replies and recent messages. Only conversations with local sends share the
   saved-state history budget. If the file has more messages and its newest
   messages match the saved state, the older messages are restored too.
   A cold launch reads the file directly.
 - The session file is written when you send or change a message, when the app pauses, and
-  again when it stops. The last two include the text in the message field. It is `session` in `getNoBackupFilesDir()`, which is
+  again when it stops. The last two include the text in the message field. This happens on the main thread, and
+  so does searching. That is enough for the trial, whose file holds 64 KB of each conversation at most.
+  The app keeps its messages in `aulora-storage`, away from the main thread. It is `session` in `getNoBackupFilesDir()`, which is
   private to the app and left out of backups. A failed write leaves the app running,
   and the next pause or stop tries again. If the file can't be read, the app starts
   fresh and replaces the file only once there is a new draft, reply or message.
@@ -235,8 +238,10 @@ write the function that the build then asks for.
   row with keyboard focus scrolls away, the list holds the focus and gives it back when the
   row returns.
 - The screen keeps clear of the system bars, the cutout and the keyboard. A keyboard can
-  claim any height, so 120 dp always stay for the message field and the reply above it.
-  When the keyboard leaves less than 160 dp, the title makes room until it closes.
+  claim any height, so each screen says how much it needs at least: 56 dp for a field, and more
+  for a bar above it. When there is no room for the title as well, it goes until the keyboard closes.
+- A text that is too long stays in the field, with a note, and can't be sent. The field itself
+  takes 20,000 characters.
 - Autofill ignores the search and message fields, and is never shown what is around them.
   A field for a sign-in needs an ordinary `EditText` instead of `ProseField`.
 - Back is only registered while the app has somewhere to go back to, so that Android can
