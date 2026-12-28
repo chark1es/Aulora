@@ -291,16 +291,21 @@ After 2.0. A signed-in account can hold 64 MiB with half-sent messages on 64 soc
 up to 1 MiB. Taking large commands only over HTTP would close it, where a request needs a place before it is taken in,
 but that changes the protocol.
 
-## The bundled push relay serves no UnifiedPush
+## The Android app can't use UnifiedPush
 
-`push-relay` in the Compose files is the image of 1.9.1. Its UnifiedPush adapter sends a wake to any address
-that a member's app names, also into the deployment's network, and follows redirects. So the service doesn't
-get `UNIFIEDPUSH_ENABLED`, and phones without Apple or Google aren't woken. The source has checked addresses
-since d7bc9fa5. With an image that has that check, or with a relay in Rust:
+The server wakes phones through UnifiedPush without a relay: see
+[notifications](backend/src/notifications/README.md#what-leaves-the-server). No app registers for it yet, neither 1.x's
+nor ours, so a phone without Google's services gets notices only while the app is open. What the app needs:
 
-- change the digest in both Compose files, and pass on `UNIFIEDPUSH_ENABLED` and `UNIFIEDPUSH_ALLOWED_HOSTS`
-- let `import --old-env` take the first one along (`silent_phones` in `old_env.rs`)
-- change the test `the_push_relay_is_off_by_default_and_serves_only_apple_and_google`.
+- **find a distributor,** such as the ntfy app, and ask the person if there are several. Google's services come first
+  if the phone has them
+- **register there and take its address:** broadcasts of the UnifiedPush specification for Android, with a receiver
+  for a new address, a message and the end of the registration
+- `Client::reachable_at` with `PushTarget::UnifiedPush`, only at servers whose `PushSettings::unified_push` is true.
+  [`reach.rs`](crates/screens/src/reach.rs) asks only `relay` today
+- **a message is JSON** with `serverId`, `messageId` and `kind`, as in the data of a push from Google. The rest can go
+  the same way, through `notices::hear`
+- a test with a stand-in for the distributor on the emulator without Google's services, and one on a real phone.
 
 ## Colors of a call that aren't BT.601
 

@@ -270,8 +270,11 @@ pub struct GoneNotice {
 pub struct PushSettings {
     /// The `applicationServerKey` for browsers. `None` if Web Push is off.
     pub web_key: Option<String>,
-    /// Whether phones can be woken.
+    /// Whether phones can be woken through Apple and Google.
     pub relay: bool,
+    /// Whether phones can be woken through UnifiedPush, which needs no relay.
+    #[serde(default)]
+    pub unified_push: bool,
     /// The `serverId` in the wakes of this server.
     pub server: String,
 }

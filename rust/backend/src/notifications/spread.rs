@@ -106,7 +106,7 @@ pub(super) fn parse_kind(name: &str) -> Result<NoticeKind> {
 
 /// Wakes the devices of these people soon after the transaction commits, and
 /// never if it doesn't. It takes no lock and works out nobody yet, so it is
-/// cheap. Without any push settings it does nothing.
+/// cheap. If this server can wake nothing, it does nothing.
 pub(crate) async fn notify(ctx: &mut Ctx, notice: &Notice) -> Result<()> {
     let state = ctx.state.clone();
     if Push::load(&state, ctx.db()).await?.is_off() {

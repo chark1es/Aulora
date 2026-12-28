@@ -385,10 +385,7 @@ async fn no_wake_says_what_happened() {
         token: "apns-1".into(),
     };
     world.device("theo", ios).await;
-    let unified = PushTarget::UnifiedPush {
-        endpoint: "https://push.example.com/up-1".into(),
-    };
-    world.device("zoe", unified).await;
+    world.device("zoe", unified("up-1")).await;
     world.send(message("secret-message", members())).await;
     drain(&world.server.state).await;
     let notice: String = sqlx::query_scalar("SELECT id FROM notices")
@@ -435,20 +432,22 @@ async fn no_wake_says_what_happened() {
     });
     assert_eq!(claims, expected);
     // The relay refuses every field that isn't one of these.
-    for (name, platform) in [("apns-1", "ios"), ("up-1", "unifiedpush")] {
-        let phone = to(name);
-        assert_eq!(phone.headers["authorization"], "Bearer synthetic");
-        let body: Value = serde_json::from_slice(&phone.body).unwrap();
-        let address = match name {
-            "up-1" => "https://push.example.com/up-1",
-            other => other,
-        };
-        let expected = json!({
-            "v": 2, "kind": "message", "serverId": "server-1", "channelId": "-",
-            "messageId": notice, "platform": platform, "token": address,
-        });
-        assert_eq!(body, expected);
-    }
+    let phone = to("apns-1");
+    assert_eq!(phone.headers["authorization"], "Bearer synthetic");
+    let body: Value = serde_json::from_slice(&phone.body).unwrap();
+    let expected = json!({
+        "v": 2, "kind": "message", "serverId": "server-1", "channelId": "-",
+        "messageId": notice, "platform": "ios", "token": "apns-1",
+    });
+    assert_eq!(body, expected);
+    // Nobody stands between this server and the one that the phone named.
+    let phone = to("up-1");
+    assert_eq!(phone.url, "https://push.example.com/up-1");
+    assert!(phone.public && !phone.headers.contains_key("authorization"));
+    let body: Value = serde_json::from_slice(&phone.body).unwrap();
+    let expected = json!({"kind": "message", "serverId": "server-1", "channelId": "-",
+        "messageId": notice});
+    assert_eq!(body, expected);
     world.server.close().await;
 }
 
@@ -1139,8 +1138,11 @@ async fn the_sweep_revives_and_forgets() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn without_settings_nothing_is_kept_or_promised() {
-    let Some(server) = server_with(modules(), |_| {}).await else {
+async fn without_any_way_to_wake_nothing_is_kept_or_promised() {
+    let started = server_with(modules(), |settings| {
+        settings.env = settings.env.with("UNIFIEDPUSH_ENABLED", "false");
+    });
+    let Some(server) = started.await else {
         return;
     };
     let mut ctx = Ctx::begin(&server.state, None).await.unwrap();
@@ -1157,7 +1159,8 @@ async fn without_settings_nothing_is_kept_or_promised() {
     let settings = query(&server.state, &caller, GetPushSettings::NAME, json!({}))
         .await
         .unwrap();
-    let expected = json!({"webKey": null, "relay": false, "server": crate::support::ORIGIN});
+    let expected = json!({"webKey": null, "relay": false, "unifiedPush": false,
+        "server": crate::support::ORIGIN});
     assert_eq!(settings, expected);
     server.close().await;
 }
@@ -1991,8 +1994,11 @@ fn hushed(world: &World) -> Vec<(String, String)> {
     let kinds = seen.into_iter().filter_map(|seen| {
         let body: Value = serde_json::from_slice(&seen.body).ok()?;
         let kind = body["kind"].as_str()?.to_owned();
-        // The relay refuses these kinds from an older server.
-        assert_eq!((&body["v"], &body["channelId"]), (&json!(2), &json!("-")));
+        assert_eq!(body["channelId"], "-");
+        if seen.url.ends_with("/v1/wake") {
+            // The relay refuses these kinds from an older server.
+            assert_eq!(body["v"], 2);
+        }
         (kind == "seen" || kind == "ended").then_some((seen.to, kind))
     });
     let mut kinds: Vec<_> = kinds.collect();
@@ -2003,6 +2009,12 @@ fn hushed(world: &World) -> Vec<(String, String)> {
 fn android(token: &str) -> PushTarget {
     PushTarget::Android {
         token: token.into(),
+    }
+}
+
+fn unified(name: &str) -> PushTarget {
+    PushTarget::UnifiedPush {
+        endpoint: format!("https://push.example.com/{name}"),
     }
 }
 
@@ -2224,13 +2236,62 @@ async fn a_relay_that_knows_no_silent_push_is_left_alone_for_a_day() {
     world.server.close().await;
 }
 
-/// Each such wake takes a worker's time from everybody else's.
+/// An operator without keys of Apple and Google has no relay, and needs none for these.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_browser_that_never_answers_is_left_alone_for_a_while() {
+async fn a_phone_with_its_own_push_server_needs_no_relay() {
     let Some(world) = world().await else {
         return;
     };
-    world.browsers(&["zoe"]).await;
+    talkative(&world).await;
+    let off = json!([["PUSH_RELAY_ENABLED", "false"]]);
+    world.settings(off, json!([])).await;
+    let phone = world.device("mira", unified("up-mira")).await;
+    let desk = world.device("mira", web("mira")).await;
+    let told = world.ask(&phone, GetPushSettings {}).await.unwrap();
+    assert!(told.unified_push && !told.relay);
+    world.posted("one").await;
+    assert_eq!(world.services.take(), ["mira", "up-mira"]);
+
+    // It also hears that the notice is over. What its server says to that is about no relay.
+    world.reads(&desk).await;
+    world.services.set("up-mira", Answer::Status(400));
+    assert_eq!(world.after(11_000).await, [silent("up-mira", "seen")]);
+    let paused = "SELECT count(*) FROM silent_relay";
+    assert_eq!(world.count(paused).await, 0);
+    // Nor does the pause of an old relay concern it.
+    let until = world.server.now() + DAY;
+    let sql = format!("INSERT INTO silent_relay (off_until) VALUES ({until})");
+    world.sql(&sql).await;
+    world.services.set("up-mira", Answer::Status(200));
+    world.posted("two").await;
+    world.reads(&desk).await;
+    assert_eq!(world.after(6 * MINUTE).await, [silent("up-mira", "seen")]);
+
+    // One that its server has forgotten is forgotten here.
+    world.services.set("up-mira", Answer::Status(404));
+    world.posted("three").await;
+    let phones = "SELECT count(*) FROM devices WHERE kind = 'unified_push'";
+    assert_eq!(world.count(phones).await, 0);
+    world.server.close().await;
+}
+
+/// Each such wake takes a worker's time from everybody else's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_never_answers_is_left_alone_for_a_while() {
+    left_alone(web("zoe")).await;
+}
+
+/// People name these addresses, too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_server_that_never_answers_is_left_alone_as_well() {
+    left_alone(unified("zoe")).await;
+}
+
+async fn left_alone(target: PushTarget) {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.device("zoe", target).await;
     world.services.set("zoe", Answer::Broken);
     for subject in ["m1", "m2", "m3"] {
         assert_eq!(world.wakes(message(subject, members())).await, ["zoe"]);

@@ -138,13 +138,20 @@ gets its usual fields, with a random ID for this wake as `messageId` and `-` as 
 
 Push addresses come from people. They must be public https addresses, and a name that leads into the
 server's network is never connected. They are sealed. Only for UnifiedPush can an operator list hosts that
-may use HTTP and a private address. The relay makes that request, looks the name up, and has the same list.
+may use HTTP and a private address.
+
+**UnifiedPush has no relay.** A relay holds the keys of an app at Apple and Google, and here there are none: the push
+server takes a wake from everybody who knows the address. So the server sends it like one for a browser, with the same
+checks and limits: the name is looked up once and only that address is connected, no redirect is followed, one person
+has at most 8 under way, and an address that is slow or silent is left alone. The phone gets JSON with `serverId`,
+`messageId` (the wake), `kind` (`message`, `call`, `seen` or `ended`) and `channelId`, which is `-`.
 
 | Variable | For |
 | --- | --- |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers, as in 1.x. The subject is the server's own address by default |
-| `UNIFIEDPUSH_ALLOWED_HOSTS` | `host` or `host:port`, separated by commas. The same value as for the relay. Without a port, only 80 and 443 |
-| `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Phones, as in 1.x. The relay may be inside of the network |
+| `UNIFIEDPUSH_ENABLED` | On unless it says something else than `1` or `true` |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` | `host` or `host:port`, separated by commas. Without a port, only 80 and 443 |
+| `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Phones of Apple and Google, as in 1.x. The relay may be inside of the network |
 
 An owner can change the relay and `AULORA_SERVER_ID` in the app, and turn the relay off there. Every batch of
 wakes reads [`administration::environment`](../administration/README.md) again, so a change counts for the
