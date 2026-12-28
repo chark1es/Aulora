@@ -1,0 +1,422 @@
+//! What someone sees and hears of a player: the picture of a film, Play, the position, the
+//! volume, and the speed of a recording. Only one plays at a time.
+
+use std::{sync::Arc, time::Duration};
+
+use aulora_ui_gpui::{
+    features::Host,
+    kit::{self, Kind as Button, Slide},
+};
+use gpui::{
+    App, Context, Div, Global, ObjectFit, Render, RenderImage, SharedString, Stateful, Task,
+    WeakEntity, Window, div, img, prelude::*, px,
+};
+
+use crate::{Frame, Kind, LocalCopy, Look, Order, Player, Problem, State};
+
+/// How often a film is drawn, and how often the position of a sound.
+const FILM: Duration = Duration::from_millis(16);
+const SOUND: Duration = Duration::from_millis(100);
+/// So long it still looks after an order, while nothing plays: a new place has a new picture.
+const AFTER_AN_ORDER: Duration = Duration::from_secs(2);
+/// The room for a film, and its shape until the first picture is here.
+const ROOM: (f32, f32) = (640., 420.);
+const SHAPE: (f32, f32) = (640., 360.);
+const SPEEDS: [f64; 4] = [1., 1.25, 1.5, 2.];
+
+/// The one that plays, and the volume that somebody chose last.
+struct Playing {
+    now: Option<WeakEntity<View>>,
+    volume: f64,
+    /// Copies that another program shows. They stay until the app ends.
+    lent: Vec<LocalCopy>,
+}
+impl Global for Playing {}
+
+fn playing(cx: &mut App) -> &mut Playing {
+    if !cx.has_global::<Playing>() {
+        cx.set_global(Playing {
+            now: None,
+            volume: 1.,
+            lent: vec![],
+        });
+    }
+    cx.global_mut::<Playing>()
+}
+
+/// Whatever plays anywhere in the app pauses. For a call that begins.
+pub fn pause_all(cx: &mut App) {
+    let now = playing(cx).now.take();
+    if let Some(view) = now.and_then(|view| view.upgrade()) {
+        view.update(cx, View::pause);
+    }
+}
+
+/// One file with its controls. Drop it when access to the file ends, and it is silent and
+/// its copy is gone.
+pub struct View {
+    host: Host,
+    /// For the IDs of its controls.
+    id: SharedString,
+    name: SharedString,
+    kind: Kind,
+    copy: LocalCopy,
+    player: Result<Player, Problem>,
+    look: Look,
+    picture: Option<Arc<RenderImage>>,
+    speed: f64,
+    /// How long it still looks although nothing moves.
+    rest: Duration,
+    looks: Option<Task<()>>,
+}
+
+impl View {
+    /// `kind` is from [`crate::look_at`], for the finished `copy`. Nothing plays yet.
+    pub fn new(
+        host: Host,
+        id: impl Into<SharedString>,
+        name: impl Into<SharedString>,
+        copy: LocalCopy,
+        kind: Kind,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let volume = playing(cx).volume;
+        let mut player = Player::open(copy.path(), &kind);
+        if let Ok(player) = &mut player {
+            player.order(Order::Volume(volume));
+        }
+        cx.on_release(|this, cx| {
+            if let Some(picture) = this.picture.take() {
+                // A window can be drawing it right now.
+                cx.defer(move |cx| cx.drop_image(picture, None));
+            }
+        })
+        .detach();
+        let mut view = Self {
+            host,
+            id: id.into(),
+            name: name.into(),
+            kind,
+            copy,
+            player,
+            look: Look::default(),
+            picture: None,
+            speed: 1.,
+            rest: AFTER_AN_ORDER,
+            looks: None,
+        };
+        view.watch(cx);
+        view
+    }
+
+    /// How far it is.
+    pub fn look(&self) -> &Look {
+        &self.look
+    }
+
+    pub fn play(&mut self, cx: &mut Context<Self>) {
+        let own = cx.weak_entity();
+        let (other, volume) = {
+            let playing = playing(cx);
+            (playing.now.replace(own.clone()), playing.volume)
+        };
+        let other = other.filter(|other| *other != own);
+        if let Some(other) = other.and_then(|other| other.upgrade()) {
+            other.update(cx, Self::pause);
+        }
+        // Somebody may have changed it at another one.
+        self.order(Order::Volume(volume), cx);
+        self.order(Order::Play, cx);
+    }
+
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        self.order(Order::Pause, cx);
+    }
+
+    fn turn(&mut self, cx: &mut Context<Self>) {
+        if self.look.state == State::Playing {
+            self.pause(cx);
+        } else {
+            self.play(cx);
+        }
+    }
+
+    fn order(&mut self, order: Order, cx: &mut Context<Self>) {
+        let Ok(player) = &mut self.player else { return };
+        player.order(order);
+        match order {
+            // It shows at once what someone has done, and the player follows.
+            Order::Seek(to) => self.look.at = to,
+            Order::Play => self.look.state = State::Playing,
+            Order::Pause if self.look.state == State::Playing => self.look.state = State::Paused,
+            Order::Speed(speed) => self.speed = speed,
+            Order::Volume(volume) => playing(cx).volume = volume,
+            Order::Pause => {}
+        }
+        self.rest = AFTER_AN_ORDER;
+        self.watch(cx);
+        cx.notify();
+    }
+
+    /// Looks again and again, as long as something can change.
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        if self.looks.is_some() || self.player.is_err() {
+            return;
+        }
+        let every = if self.kind.is_film { FILM } else { SOUND };
+        self.looks = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(every).await;
+                let goes_on = this.update(cx, |this, cx| {
+                    let goes_on = this.look_again(every, cx);
+                    if !goes_on {
+                        this.looks = None;
+                    }
+                    goes_on
+                });
+                if !goes_on.unwrap_or_default() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn look_again(&mut self, every: Duration, cx: &mut Context<Self>) -> bool {
+        let Ok(player) = &mut self.player else {
+            return false;
+        };
+        let look = player.look();
+        let frame = player.frame();
+        if look != self.look {
+            self.look = look;
+            cx.notify();
+        }
+        if let Some(picture) = frame.and_then(drawable) {
+            // Each window keeps it on its graphics card until someone says otherwise.
+            if let Some(last) = self.picture.replace(picture) {
+                cx.defer(move |cx| cx.drop_image(last, None));
+            }
+            cx.notify();
+        }
+        if self.look.problem.is_some() {
+            return false;
+        }
+        if matches!(self.look.state, State::Opening | State::Playing) {
+            self.rest = AFTER_AN_ORDER;
+            return true;
+        }
+        self.rest = self.rest.saturating_sub(every);
+        !self.rest.is_zero()
+    }
+
+    fn problem(&self) -> Option<Problem> {
+        let problem = self.player.as_ref().err();
+        problem.or(self.look.problem.as_ref()).cloned()
+    }
+
+    fn control_id(&self, name: &str) -> SharedString {
+        self.host.control_id(&format!("{name}.{}", self.id))
+    }
+
+    /// Another program can have what this one can't play. The copy ends as its content says,
+    /// so it opens as sound or video and never starts a program.
+    fn open_elsewhere(&self, cx: &mut Context<Self>) {
+        playing(cx).lent.push(self.copy.clone());
+        cx.open_with_system(self.copy.path());
+    }
+
+    fn film(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let colors = self.host.colors(cx);
+        let shape = self.picture.as_ref().map(|picture| {
+            let size = picture.size(0);
+            (size.width.0 as f32, size.height.0 as f32)
+        });
+        let (wide, high) = room(shape.unwrap_or(SHAPE));
+        let does = if self.look.state == State::Playing {
+            "Pause"
+        } else {
+            "Play"
+        };
+        let id = self.control_id("film");
+        kit::frame(colors, id, format!("{does} the film {}", self.name))
+            // The button below does the same for the keyboard.
+            .tab_stop(false)
+            .w(px(wide))
+            .h(px(high))
+            .max_w_full()
+            .overflow_hidden()
+            .bg(kit::color(colors.surface_2))
+            .children(
+                self.picture
+                    .clone()
+                    .map(|picture| img(picture).size_full().object_fit(ObjectFit::Contain)),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.turn(cx)))
+    }
+
+    fn controls(&self, volume: f64, cx: &Context<Self>) -> Div {
+        let colors = self.host.colors(cx);
+        let does = match self.look.state {
+            State::Playing => "Pause",
+            State::Ended => "Play again",
+            State::Opening | State::Paused => "Play",
+        };
+        let length = self.look.length;
+        let place = match length {
+            Some(length) => format!("{} of {}", clock(self.look.at), clock(length)),
+            None => clock(self.look.at),
+        };
+        let slide = |at: f64, most: f64, step: f64| Slide { at, most, step };
+        let this = cx.weak_entity();
+        let seek = move |to: f64, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.order(Order::Seek(to), cx));
+        };
+        let this = cx.weak_entity();
+        let louder = move |to: f64, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.order(Order::Volume(to), cx));
+        };
+        let position = length.map(|length| {
+            let id = self.control_id("position");
+            let words = format!("Position in {}", self.name);
+            let slide = slide(self.look.at, length, 5.);
+            kit::slider(colors, id, words, place.clone(), slide, seek).flex_1()
+        });
+        let loud = format!("{} percent", (volume * 100.).round());
+        let speed = next_speed(self.speed);
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .child(
+                kit::button(colors, self.control_id("play"), does, Button::Other, true)
+                    .aria_label(format!("{does} {}", self.name))
+                    .on_click(cx.listener(|this, _, _, cx| this.turn(cx))),
+            )
+            .children(position)
+            .child(kit::muted(colors, place).flex_none())
+            .when(!self.kind.is_film, |x| {
+                let words = format!("{}×", self.speed);
+                let spoken = format!("Speed {}, change it to {speed}", self.speed);
+                let id = self.control_id("speed");
+                x.child(
+                    kit::button(colors, id, words, Button::Quiet, true)
+                        .aria_label(spoken)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.order(Order::Speed(speed), cx);
+                        })),
+                )
+            })
+            .child(
+                kit::slider(
+                    colors,
+                    self.control_id("volume"),
+                    "Volume",
+                    loud,
+                    slide(volume, 1., 0.1),
+                    louder,
+                )
+                .w(px(72.))
+                .flex_none(),
+            )
+    }
+}
+
+impl Render for View {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let volume = playing(cx).volume;
+        let colors = self.host.colors(cx);
+        let problem = self.problem();
+        let plays = problem.is_none();
+        let lacks = self.look.lacks.clone().filter(|_| plays);
+        let lacks = lacks.map(|what| (Problem::Missing(what), false));
+        let words = problem.map(|problem| (problem, true)).or(lacks);
+        let words = words.map(|(words, problem)| {
+            let elsewhere = kit::button(
+                colors,
+                self.control_id("elsewhere"),
+                "Open with another app",
+                Button::Other,
+                true,
+            );
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_2()
+                .child(kit::status(
+                    colors,
+                    self.control_id("cannot"),
+                    words.to_string(),
+                    problem,
+                ))
+                .child(
+                    elsewhere
+                        .aria_label(format!("Open {} with another app", self.name))
+                        .on_click(cx.listener(|this, _, _, cx| this.open_elsewhere(cx))),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .max_w(px(ROOM.0))
+            .children((plays && self.kind.is_film).then(|| self.film(cx)))
+            .children(plays.then(|| self.controls(volume, cx)))
+            .children(words)
+    }
+}
+
+fn next_speed(now: f64) -> f64 {
+    let next = SPEEDS.into_iter().find(|speed| *speed > now);
+    next.unwrap_or(SPEEDS[0])
+}
+
+/// The largest size with this shape in the room for it. Small films stay small.
+fn room((wide, high): (f32, f32)) -> (f32, f32) {
+    let by = (ROOM.0 / wide.max(1.)).min(ROOM.1 / high.max(1.)).min(1.);
+    (wide.max(1.) * by, high.max(1.) * by)
+}
+
+fn drawable(frame: Frame) -> Option<Arc<RenderImage>> {
+    let picture = image::RgbaImage::from_raw(frame.wide, frame.high, frame.bytes)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
+}
+
+/// As people read a time.
+fn clock(seconds: f64) -> String {
+    let all = seconds.max(0.) as u64;
+    let (hours, minutes, seconds) = (all / 3_600, all / 60 % 60, all % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_read_as_people_write_them() {
+        assert_eq!(clock(0.4), "0:00");
+        assert_eq!(clock(72.9), "1:12");
+        assert_eq!(clock(3_725.), "1:02:05");
+        assert_eq!(clock(-1.), "0:00");
+    }
+
+    #[test]
+    fn speeds_go_round() {
+        let next = SPEEDS.map(next_speed);
+        assert_eq!(next, [1.25, 1.5, 2., 1.]);
+    }
+
+    #[test]
+    fn a_film_fits_and_keeps_its_shape() {
+        assert_eq!(room((1_280., 720.)), (640., 360.));
+        assert_eq!(room((720., 1_680.)), (180., 420.));
+        assert_eq!(room((320., 240.)), (320., 240.));
+    }
+}
