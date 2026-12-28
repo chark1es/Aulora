@@ -138,9 +138,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browsers: [chromium, firefox, chromium+firefox, chromium-picker, firefox-silent]
+        browsers: [chromium, firefox, chromium+firefox, chromium-picker, firefox-silent, firefox-share, chromium-share]
     runs-on: ubuntu-24.04
     timeout-minutes: 32
+    # These only measure, and the report names what is missing.
+    continue-on-error: ${{ endsWith(matrix.browsers, '-share') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

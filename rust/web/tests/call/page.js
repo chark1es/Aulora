@@ -4,6 +4,8 @@
 import init, { Call } from "/engine/call.js";
 
 const people = new Map();
+/** Those who use LiveKit's own client. */
+const theirs = new Map();
 const sounds = [];
 const devices = [];
 let audio;
@@ -54,6 +56,29 @@ if (media) {
       return stream;
     };
   }
+}
+
+/**
+ * Takes away what the engine does for a shared screen, to see what each of it is
+ * worth: `hint`, `keep`, `scale` and `steps`.
+ */
+let without = [];
+if (window.RTCPeerConnection) {
+  const add = RTCPeerConnection.prototype.addTransceiver;
+  RTCPeerConnection.prototype.addTransceiver = function (track, init) {
+    const encodings = init?.sendEncodings ?? [];
+    if (without.length && track.kind === "video" && encodings.length === 1) {
+      if (without.includes("hint")) track.contentHint = "";
+      if (without.includes("scale")) delete encodings[0].scaleResolutionDownBy;
+      if (without.includes("steps")) delete encodings[0].scalabilityMode;
+    }
+    return add.call(this, track, init);
+  };
+  const set = RTCRtpSender.prototype.setParameters;
+  RTCRtpSender.prototype.setParameters = function (parameters, ...rest) {
+    if (without.includes("keep")) delete parameters.degradationPreference;
+    return set.call(this, parameters, ...rest);
+  };
 }
 
 const later = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -436,6 +461,74 @@ const trial = {
     };
   },
 
+  /**
+   * A shared screen from its first picture on, at both ends: a new entry whenever
+   * the size or the reason for it changes, with the pictures and bits of that time.
+   */
+  async follows(name, who, milliseconds) {
+    const began = performance.now();
+    const spans = [];
+    let sender;
+    // Whoever sends several sizes is measured by the largest.
+    const read = async (from, type) => {
+      const all = from ? await stats(from, type) : [];
+      return all.sort((one, two) => (two.frameWidth ?? 0) - (one.frameWidth ?? 0))[0] ?? {};
+    };
+    while (performance.now() - began < milliseconds) {
+      const video = find(name).pictures.get(`${who} share`);
+      const track = video?.srcObject.getVideoTracks()[0];
+      const receiver = find(name)
+        .call.connections()[1]
+        ?.getReceivers()
+        .find((each) => each.track === track);
+      sender ??= theirs.get(who)?.sender() ?? (people.has(who) ? senderOf(find(who), "share") : null);
+      const [sends, gets] = [await read(sender, "outbound-rtp"), await read(receiver, "inbound-rtp")];
+      const now = {
+        at: Math.round(performance.now() - began),
+        sent: sends.frameWidth ? `${sends.frameWidth}x${sends.frameHeight}` : "nothing",
+        shown: video?.videoWidth ? `${video.videoWidth}x${video.videoHeight}` : "nothing",
+        why: sends.qualityLimitationReason ?? "not said",
+        pictures: gets.framesDecoded ?? 0,
+        bytes: sends.bytesSent ?? 0,
+      };
+      const last = spans.at(-1);
+      if (last && last.sent === now.sent && last.shown === now.shown && last.why === now.why) {
+        last.until = now;
+      } else {
+        spans.push({ ...now, until: now });
+      }
+      await later(100);
+    }
+    return spans.map(({ at, sent, shown, why, pictures, bytes, until }) => {
+      const seconds = Math.max(0.1, (until.at - at) / 1000);
+      const rate = ((until.pictures - pictures) / seconds).toFixed(1);
+      const kilobits = Math.round(((until.bytes - bytes) * 8) / 1000 / seconds);
+      return `${(at / 1000).toFixed(1)} s: sent ${sent}, shown ${shown}, ${rate}/s, ${kilobits} kbit/s, limited by ${why}`;
+    });
+  },
+
+  async lacks(what) {
+    without = what;
+  },
+
+  /** Shares a screen with LiveKit's own client, with nothing but its defaults. */
+  async lets_them_share(name, width, height) {
+    const { Room, Track } = await import("/livekit-client.mjs");
+    const { path, token, relays } = await (
+      await fetch(`/test/grant?name=${encodeURIComponent(name)}`)
+    ).json();
+    const room = new Room();
+    await room.connect(`${location.origin.replace("http", "ws")}${path}`, token, {
+      rtcConfig: { iceServers: relays },
+    });
+    const picture = paint("green", width, height);
+    const seat = { room, picture, sender: () => null };
+    theirs.set(name, seat);
+    const source = Track.Source.ScreenShare;
+    const { track } = await room.localParticipant.publishTrack(picture.track, { source });
+    seat.sender = () => track.sender;
+  },
+
   /** How the media goes: the kind of our end for each connection in use. */
   async routes(name) {
     const found = [];
@@ -526,6 +619,12 @@ const trial = {
   async clear() {
     stuck = false;
     blind = 0;
+    without = [];
+    for (const { room, picture } of theirs.values()) {
+      await room.disconnect();
+      picture.end();
+    }
+    theirs.clear();
     for (const person of people.values()) {
       person.call.leave();
       for (const made of person.made.values()) made.end();

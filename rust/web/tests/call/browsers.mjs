@@ -145,5 +145,8 @@ export const open = {
   firefox,
   /** The same on a computer without any sound output. The workflow sees to that. */
   "firefox-silent": firefox,
+  /** These only measure a shared screen. */
+  "firefox-share": firefox,
+  "chromium-share": chromium,
   safari,
 };

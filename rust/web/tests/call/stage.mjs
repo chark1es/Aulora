@@ -6,8 +6,9 @@ import { createHmac } from "node:crypto";
 import { openSync, readFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import { createRequire } from "node:module";
 import { networkInterfaces } from "node:os";
-import { extname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 
 const here = import.meta.dirname;
 export const PORT = 38500;
@@ -30,7 +31,12 @@ const POLICY = [
   "form-action 'none'",
   "frame-ancestors 'none'",
 ].join("; ");
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
+const TYPES = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".wasm": "application/wasm",
+};
 
 export const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -46,6 +52,12 @@ function address() {
   const own = all.find((each) => each.family === "IPv4" && !each.internal);
   if (!own) throw new Error("this machine has no address of its own");
   return own.address;
+}
+
+/** LiveKit's own client, as Aulora 1.x has it, to compare with. Bun decides where it is. */
+function livekitClient() {
+  const { resolve } = createRequire(join(here, "../../../../apps/web/package.json"));
+  return join(dirname(resolve("livekit-client")), "livekit-client.esm.mjs");
 }
 
 export class Stage {
@@ -241,9 +253,12 @@ export class Stage {
     }
     const path = url.pathname === "/" ? "/page.html" : url.pathname;
     const engine = path.match(/^\/engine\/([\w.]+)$/);
-    const file = engine ? join(this.dist, engine[1]) : join(here, path);
-    if (!engine && !["/page.html", "/page.js"].includes(path)) return reply.writeHead(404).end();
+    const theirs = path === "/livekit-client.mjs";
+    if (!engine && !theirs && !["/page.html", "/page.js"].includes(path)) {
+      return reply.writeHead(404).end();
+    }
     try {
+      const file = engine ? join(this.dist, engine[1]) : theirs ? livekitClient() : join(here, path);
       const body = readFileSync(file);
       reply.writeHead(200, {
         "content-type": TYPES[extname(file)] ?? "application/octet-stream",
@@ -251,7 +266,8 @@ export class Stage {
         "cache-control": "no-store",
       });
       reply.end(body);
-    } catch {
+    } catch (error) {
+      console.log(`${path} isn't there: ${error.message}`);
       reply.writeHead(404).end();
     }
   }
