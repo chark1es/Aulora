@@ -47,7 +47,13 @@ jobs:
         with:
           workspaces: rust
           key: deploy-v1
-      - run: python3 -B -m unittest -v test_release
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.23.4
+      - name: Releases of 2.x stay invisible to 1.x
+        run: |
+          git fetch -q --depth=1 origin '+refs/tags/v1.*:refs/tags/v1.*'
+          python3 -B -m unittest -v test_release test_old_installers
         working-directory: rust/deploy/release
       - run: cargo fmt -p aulora-operator -p aulora-backend -- --check
       - run: cargo clippy -p aulora-operator -p aulora-backend --all-targets --locked -- -D warnings
@@ -171,7 +177,7 @@ jobs:
           # change is based on: so a migration that was edited afterwards is found too.
           source=$PWD
           here=$(git rev-parse HEAD)
-          for ref in $(git -c versionsort.suffix=- tag --list 'v2.*' --merged HEAD --sort=-v:refname) "$BASE"; do
+          for ref in $(git -c versionsort.suffix=- tag --list 'aulora-[0-9]*' --merged HEAD --sort=-v:refname) "$BASE"; do
             commit=$(git rev-parse -q --verify "$ref^{commit}" || true)
             if [ -n "$commit" ] && [ "$commit" != "$here" ] &&
               git cat-file -e "$commit:rust/deploy/test/release.sh" 2>/dev/null; then

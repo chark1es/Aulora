@@ -21,7 +21,13 @@ nobody can write (steps 5 to 9).
   each section can break something.
 - **Bots that run inside the server stand still after the move.** 2.0 has no runner, and whether it will get
   one isn't decided. Run their programs elsewhere, or wait.
-- **Everybody needs the new app.** 1.x apps show that they have to be updated.
+- **Everybody needs the new app, but only after the move.** Then 1.x apps say so and lead there by themselves. In a
+  browser it is enough to reload. Don't send links before: the new app can't open your server until step 8. Tell
+  people beforehand:
+  - **Update the app now, to 1.9.2 or newer.** Older ones need two steps after the move.
+  - **Send what is unsent.** Drafts and waiting messages don't move. The app can export them.
+  - **Whoever has a workspace on another 1.x server** opens that one in a browser until it has moved too. The new app
+    can't.
 
 ## 1. Bring the old server to the last 1.x release
 
@@ -29,7 +35,8 @@ Only its export can become a real server. Make a backup, update as always, and s
 
 ## 2. Install 2.0 next to it, without starting it
 
-On the new machine, download `install.sh` (or `install.ps1`) from the release and run:
+On the new machine, download `install.sh` (or `install.ps1`) from [the newest release for servers][servers] and run it. What
+GitHub calls the latest release is always one of 1.x, so don't take it from there.
 
 ```sh
 sh install.sh --no-start
@@ -82,7 +89,7 @@ bridge prepare
 bridge drain         # no new calls. Messages still work
 bridge freeze        # from here on nobody can write
 docker compose stop bot-runner transcriber livekit
-bridge gate 2.0.0    # 1.x apps show that they have to be updated
+bridge gate 2.0.0    # apps say that this server is moving, and offer nothing yet
 bridge export        # note the digest that it prints
 bridge verify /backup/bridge/<time>
 ```
@@ -123,6 +130,7 @@ be broken. Sign in through a local address or an entry in your own `hosts` file.
 
 Let the public address lead to the new proxy, and the address that 1.x had for its API too. Put that one
 into `AULORA_LEGACY_ORIGIN` and `AULORA_LEGACY_HOSTS` if step 3 hasn't. It only tells old apps to update.
+**From now on 1.x apps lead people to the new one**, because this server says that it is a 2.x.
 
 `auloractl check` has to be free of `BROKEN` now.
 
@@ -131,7 +139,8 @@ goes wrong, repair the new one.
 
 ## 9. On the same evening
 
-- Send people the links to the new apps.
+- Tell people that they can go on: open the app, get the new one there, and sign in again. If an app doesn't manage
+  that, [all apps are here][apps].
 - `auloractl service install`, so that owners can update from the app.
 - `auloractl backup`, then `auloractl restore <name>`, which only tries it. Set `BACKUP_S3_ENDPOINT_URL` for a
   second copy somewhere else.
@@ -148,5 +157,7 @@ Keep the old server switched off and its machine as it is until nobody misses an
 export, the old volumes and the old backups. Leave the old API address in place for as long as 1.x apps
 may still be around.
 
+[apps]: https://github.com/chark1es/Aulora/releases/tag/apps-stable
+[servers]: https://github.com/chark1es/Aulora/releases/tag/server-stable
 [settings]: rust-redesign/import.md#settings-that-have-to-come-along
 [report]: rust-redesign/import.md#the-report

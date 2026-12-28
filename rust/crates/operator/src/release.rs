@@ -6,8 +6,8 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt};
 
-/// Where servers look for the newest version. Not under `releases/latest`: a later
-/// security release of 1.x can take that place, and has no such file.
+/// Where servers look for the newest version. Not under `releases/latest`: that is
+/// always a release of 1.x, because its servers and apps look there.
 pub const MANIFEST_URL: &str =
     "https://github.com/chark1es/Aulora/releases/download/server-stable/aulora-server.json";
 /// The images that every deployment needs.

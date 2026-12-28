@@ -8,18 +8,22 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 import release
 from release import Refused
 
 DATE = "2026-12-28T00:00:00Z"
+STORES = {name: f"https://example.com/{name}" for both in release.STORES.values() for name in both}
 
 
 def facts(**changes):
     parts = {name: {**part, "ready": True} for name, part in release.read_parts().items()}
     return {
-        "version": "2.0.0", "tag": "v2.0.0", "ref": "refs/tags/v2.0.0", "confirmed": "v2.0.0",
-        "on_main": True, "published": ["v1.9.1", "v2.0.0-rc.1"], "notes": True,
+        "version": "2.0.0", "tag": "aulora-2.0.0", "ref": "refs/tags/aulora-2.0.0",
+        "confirmed": "aulora-2.0.0", "strays": [], "stores": STORES,
+        "old_track": "alpha", "stores_serve_2": False,
+        "on_main": True, "published": ["aulora-2.0.0-rc.1"], "notes": True,
         "checks": dict.fromkeys(release.WORKFLOWS, "success"), "reviewers": [1], "keys": "key",
         "parts": parts, "last_1x": "1.9.2", **changes,
     }
@@ -35,9 +39,14 @@ class Plan(unittest.TestCase):
             ({"ref": "refs/heads/main"}, "not on a branch"),
             ({"confirmed": "yes"}, "typed out"),
             ({"on_main": False}, "isn't on main"),
-            ({"published": ["v2.0.1"]}, "only go up"),
-            ({"published": ["v2.0.0"]}, "nobody may change"),
-            ({"notes": False}, "release-notes-v2.0.0.md"),
+            ({"published": ["aulora-2.0.1"]}, "only go up"),
+            ({"published": ["aulora-2.0.0"]}, "nobody may change"),
+            ({"stores": {**STORES, "AULORA_ANDROID_TRACK": "alpha"}}, "android would get 2.x"),
+            ({"stores": {**STORES, "AULORA_IOS_PAGE": release.OLD_INVITATION + "/"}}, "ios would get"),
+            ({"notes": False}, "release-notes-aulora-2.0.0.md"),
+            ({"confirmed": "2.0.0"}, "typed out"),
+            ({"strays": ["v2.0.0"]}, "delete it first"),
+            ({"stores": {**STORES, "AULORA_IOS_GROUP": ""}}, "where ios gets 2.x: AULORA_IOS_GROUP"),
             ({"checks": {**checks, "rust-deploy.yml": "failure"}}, "rust-deploy.yml is failure"),
             ({"checks": {}}, "ci.yml is missing"),
             ({"reviewers": []}, "asks nobody"),
@@ -52,11 +61,26 @@ class Plan(unittest.TestCase):
             self.assertFalse(plan["publish"])
             self.assertTrue(word == "typed out" or word in "\n".join(why), word)
 
+    def test_the_owner_may_give_2x_the_old_channels(self):
+        stores = {**STORES, "AULORA_ANDROID_TRACK": "alpha", "AULORA_IOS_PAGE": release.OLD_INVITATION}
+        plan, _ = release.decide(facts(stores=stores, stores_serve_2=True))
+        self.assertTrue(plan["publish"])
+
     def test_a_preview_may_lack_parts(self):
-        rc = {"version": "2.0.0-rc.2", "tag": "v2.0.0-rc.2", "ref": "refs/tags/v2.0.0-rc.2",
-              "confirmed": "v2.0.0-rc.2", "parts": release.read_parts(), "last_1x": None}
+        tag = "aulora-2.0.0-rc.2"
+        rc = {"version": "2.0.0-rc.2", "tag": tag, "ref": f"refs/tags/{tag}", "confirmed": tag,
+              "parts": release.read_parts(), "last_1x": None, "stores": {}}
         plan, _ = release.decide(facts(**rc))
         self.assertEqual((plan["publish"], plan["prerelease"], plan["parts"]), (True, True, []))
+
+    def test_a_tag_that_begins_with_v_is_refused_at_once(self):
+        for tag in ("v2.0.0", "v2.0.0-rc.1", "v1.9.9"):
+            env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_REF": f"refs/tags/{tag}", "GITHUB_SHA": "c"}
+            with mock.patch.dict("os.environ", env), self.assertRaisesRegex(Refused, "begins with v"):
+                release.plan()
+        tags = ["v1.9.1", "v2.0.0-rc.1", "v3.0.0", "v2", "aulora-2.0.0", "aulora-2.0", "apps-stable"]
+        self.assertEqual(release.strays(tags), ["v2.0.0-rc.1", "v3.0.0"])
+        self.assertEqual(release.versions(tags), ["aulora-2.0.0"])
 
     def test_versions_sort(self):
         given = ["2.0.0-rc.2", "2.0.0-rc.10", "2.0.0", "2.0.1-rc.1", "2.0.1", "2.0.10", "2.1.0"]
@@ -155,24 +179,34 @@ class Files(unittest.TestCase):
                 (given / "parts" / name / file.format(version=version)).write_text("signed")
         return given
 
-    def assemble(self, version, ready, old="1.9.2"):
+    def assemble(self, version, ready):
         parts = {n: {**p, "ready": ready} for n, p in release.read_parts().items()}
         out = self.place / "out"
         about = {"version": version, "commit": "c" * 40, "date": DATE, "repo": "Me/Aulora",
-                 "notes": "What is new"}
-        release.assemble(self.given(version, parts), out, about, parts, old)
+                 "notes": "What is new", "stores": STORES}
+        release.assemble(self.given(version, parts), out, about, parts)
         return out
 
-    def test_a_release_has_everything_and_1x_servers_stay(self):
+    def test_a_release_has_everything(self):
         out = self.assemble("2.0.0", ready=True)
         server = json.loads((out / "aulora-server.json").read_text())
         self.assertEqual(server["images"]["server"], "ghcr.io/me/aulora-server@sha256:" + "ab" * 32)
         self.assertEqual(set(server), {"format", "version", "commit", "publishedAt", "notes", "images"})
-        latest = json.loads((out / "latest.json").read_text())
-        self.assertEqual(latest["version"], "2.0.0")
-        self.assertEqual(latest["workspace"], {"version": "1.9.2", "gitTag": "v1.9.2"})
-        self.assertEqual(len(latest["platforms"]), 4)
-        self.assertTrue(all(p["url"].startswith("https://") for p in latest["platforms"].values()))
+        apps = json.loads((out / "aulora-apps.json").read_text())
+        self.assertEqual(apps["version"], "2.0.0")
+        self.assertEqual(set(apps["platforms"]), {
+            "darwin-aarch64", "darwin-x86_64", "windows-x86_64", "linux-x86_64", "linux-x86_64-deb",
+        })
+        base = "https://github.com/Me/Aulora/releases/download/aulora-2.0.0/"
+        for entry in apps["platforms"].values():
+            self.assertTrue(entry["url"].startswith(base) and entry["signature"])
+            self.assertTrue((out / entry["url"].removeprefix(base)).is_file())
+        page = (out / "aulora-apps.md").read_text()
+        for name in re.findall(re.escape(base) + r"([^)]+)", page):
+            self.assertTrue((out / name).is_file(), name)
+        self.assertEqual(page.count(base), 5)
+        self.assertIn(STORES["AULORA_IOS_PAGE"], page)
+        self.assertIn(STORES["AULORA_ANDROID_PAGE"], page)
         release.sums(out, check=True)
         (out / "install.sh").write_text("another")
         with self.assertRaises(Refused):
@@ -192,19 +226,18 @@ class Files(unittest.TestCase):
         windows = (out / "install.ps1").read_text()
         self.assertRegex(windows, r"[0-9a-f]{64}  auloractl-windows-x86_64\.exe")
         subprocess.run(["sh", "-n", str(out / "install.sh")], check=True)
+        self.assertIn("/download/aulora-$version/$name", text)
+        self.assertIn("/download/aulora-$Version/$Name", windows)
 
     def test_a_preview_reaches_nobody_by_itself(self):
         out = self.assemble("2.0.0-rc.1", ready=True)
+        self.assertFalse((out / "aulora-apps.md").exists())
+        # 1.x looks for this name in whatever is the latest release.
         self.assertFalse((out / "latest.json").exists())
-        self.assertTrue((out / "preview.json").exists())
 
     def test_what_is_missing_stops_it(self):
         with self.assertRaisesRegex(Refused, "at once"):
             self.assemble("2.0.0", ready=False)
-
-    def test_without_the_last_1x_no_app_is_updated(self):
-        with self.assertRaisesRegex(Refused, "offered 2.0"):
-            self.assemble("2.0.0", ready=True, old=None)
 
     def crate(self, name, license, files):
         folder = self.place / name

@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Leave this empty for a dry run. To publish, type the tag, such as v2.0.0
+        description: Leave this empty for a dry run. To publish, type the tag, such as aulora-2.0.0
         type: string
         default: ''
 
@@ -48,13 +48,22 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: python3 -B -m unittest -v test_release
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.23.4
+      - run: python3 -B -m unittest -v test_release test_old_installers
         working-directory: rust/deploy/release
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           CONFIRMED: ${{ inputs.publish }}
           AULORA_RELEASE_KEYS: ${{ vars.AULORA_RELEASE_KEYS }}
+          AULORA_ANDROID_PAGE: ${{ vars.AULORA_ANDROID_PAGE }}
+          AULORA_ANDROID_TRACK: ${{ vars.AULORA_ANDROID_TRACK }}
+          AULORA_IOS_PAGE: ${{ vars.AULORA_IOS_PAGE }}
+          AULORA_IOS_GROUP: ${{ vars.AULORA_IOS_GROUP }}
+          PLAY_TRACK: ${{ vars.PLAY_TRACK }}
+          STORES_SERVE_2: ${{ vars.STORES_SERVE_2 }}
           TZ: UTC
         run: |
           git fetch -q origin main:refs/remotes/origin/main
@@ -244,6 +253,8 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       DATE: ${{ needs.plan.outputs.date }}
+      AULORA_ANDROID_PAGE: ${{ vars.AULORA_ANDROID_PAGE }}
+      AULORA_IOS_PAGE: ${{ vars.AULORA_IOS_PAGE }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -322,9 +333,19 @@ jobs:
           docker compose --profile '*' ps -a
           docker compose --profile '*' logs --no-color --tail=100
 
+  packages:
+    # Whether an installed 1.x app can replace itself with them.
+    needs: [plan, assemble]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.plan.outputs.parts), 'desktop') }}
+    uses: ./.github/workflows/rust-release-packages.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+
   publish:
-    needs: [plan, assemble, try]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.publish == 'true' }}
+    needs: [plan, assemble, try, packages]
+    if: >-
+      ${{ !cancelled() && !failure() && needs.plan.outputs.publish == 'true' && needs.try.result == 'success' &&
+      (needs.packages.result == 'success' || !contains(fromJSON(needs.plan.outputs.parts), 'desktop')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     # A person has to let this go on, and only here is the signing key.
@@ -349,7 +370,14 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: release-images, path: "${{ runner.temp }}" }
       - name: Look again, because the approval can come days later
+        id: before
         run: |
+          # Servers and apps of 1.x install what GitHub calls the latest release.
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          case $latest in
+            v1.*) echo "latest=$latest" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::GitHub calls $latest the latest release. That has to be one of 1.x"; exit 1 ;;
+          esac
           python3 -B rust/deploy/release/release.py sums "$RUNNER_TEMP/release" --check
           test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
           if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo true)" != true ]; then
@@ -432,20 +460,55 @@ jobs:
           # What GitHub gives back has to be what was approved.
           gh release download "$TAG" --dir "$RUNNER_TEMP/back"
           python3 -B "$GITHUB_WORKSPACE/rust/deploy/release/release.py" sums "$RUNNER_TEMP/back" --check
-          if [ "$PRERELEASE" = true ]; then
-            gh release edit "$TAG" --draft=false --prerelease --latest=false
-            exit
+          # Never the latest, a final one neither: 1.x would offer it to everybody.
+          gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest=false
+      - name: Tell the apps
+        if: needs.plan.outputs.prerelease == 'false'
+        run: |
+          # Built into 1.9.2 and into the page of our proxy, so never rename it:
+          # releases/download/apps-stable/latest.json and releases/tag/apps-stable
+          cd "$RUNNER_TEMP/release"
+          mkdir -p "$RUNNER_TEMP/feed"
+          cp aulora-apps.json "$RUNNER_TEMP/feed/latest.json"
+          if ! gh release view apps-stable > /dev/null 2>&1; then
+            gh release create apps-stable --latest=false --title 'Get Aulora 2' --target "$GITHUB_SHA" --notes-file aulora-apps.md
           fi
-          # `latest` is where the desktop apps of 1.x and 2.0 look, so it needs their feed.
-          test -s latest.json
-          gh release edit "$TAG" --draft=false --prerelease=false --latest
+          gh release upload apps-stable "$RUNNER_TEMP/feed/latest.json" --clobber
+          gh release edit apps-stable --latest=false --notes-file aulora-apps.md
+          # A 1.9.2 app leads people here as soon as its server reports 2.x. So servers hear
+          # of this release only once everything here can be fetched.
+          at=https://github.com/$GH_REPO/releases
+          for try in {1..24}; do
+            if curl -fsSL "$at/download/apps-stable/latest.json" -o "$RUNNER_TEMP/seen.json" &&
+              cmp -s "$RUNNER_TEMP/seen.json" aulora-apps.json; then break; fi
+            if [ "$try" = 24 ]; then echo '::error::Apps would find another feed than this one'; exit 1; fi
+            sleep 5
+          done
+          curl -fsSL -o /dev/null "$at/tag/apps-stable"
+          jq -r '.platforms[].url' aulora-apps.json | while read -r url; do
+            curl -fsSIL --retry 3 -o /dev/null "$url"
+          done
       - name: Tell the servers
         if: needs.plan.outputs.prerelease == 'false'
         run: |
-          # An address of their own, because `latest` can become another release of 1.x.
           cd "$RUNNER_TEMP/release"
+          about="[Aulora $VERSION](https://github.com/$GH_REPO/releases/tag/$TAG) is the newest version for servers. They look here by themselves."
           if ! gh release view server-stable > /dev/null 2>&1; then
-            gh release create server-stable --latest=false --title 'Update address of 2.x servers' --target "$GITHUB_SHA" \
-              --notes 'Servers of 2.x read here which version is the newest. Nobody has to download anything from this page.'
+            gh release create server-stable --latest=false --title 'Aulora 2 for servers' --target "$GITHUB_SHA" --notes "$about"
           fi
           gh release upload server-stable aulora-server.json.sig aulora-server.json --clobber
+          gh release edit server-stable --latest=false --notes "$about"
+      - name: 1.x still finds 1.x
+        if: always() && steps.before.outputs.latest
+        env:
+          BEFORE: ${{ steps.before.outputs.latest }}
+        run: |
+          now=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          case $now in
+            v1.*) echo "The latest release is $now" ;;
+            *)
+              gh release edit "$BEFORE" --latest
+              echo "::error::$now had become the latest release. It is $BEFORE again. Find out why"
+              exit 1
+              ;;
+          esac

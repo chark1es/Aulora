@@ -47,6 +47,16 @@ WORKFLOWS = (
     "rust-web.yml",
 )
 ENVIRONMENT = "rust-release"
+# Never "v": installers of 1.x take the highest tag vX.Y.Z, and its servers offer it.
+TAG = "aulora-"
+# Where the stores have 2.x, as variables of the repository. Until every server has
+# moved, a channel of 1.x would bring 2.x to people whose server can't talk to it.
+STORES = {
+    "android": ("AULORA_ANDROID_PAGE", "AULORA_ANDROID_TRACK"),
+    "ios": ("AULORA_IOS_PAGE", "AULORA_IOS_GROUP"),
+}
+# The invitation that is built into every 1.x app.
+OLD_INVITATION = "https://testflight.apple.com/join/YUp4ugyv"
 # What a program contains beside crates. Pictures that the import draws have text.
 ASSETS = {"aulora-backend": {"DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt"}}
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?")
@@ -83,6 +93,17 @@ def last_1x(source=None):
     return known[1] if known else None
 
 
+def versions(tags):
+    """Those of 2.x among all tags."""
+    return [t for t in tags if t.startswith(TAG) and VERSION.fullmatch(t.removeprefix(TAG))]
+
+
+def strays(tags):
+    """Tags that 1.x would take for its next version."""
+    numbers = ((tag, VERSION.fullmatch(tag[1:])) for tag in tags if tag.startswith("v"))
+    return sorted(tag for tag, number in numbers if number and int(number[1]) >= 2)
+
+
 def read_parts():
     return json.loads((HERE / "parts.json").read_text())
 
@@ -96,13 +117,18 @@ def decide(facts):
     why = []
     if number[0] < 2:
         why.append("1.x is released by its own workflow")
+    if facts["strays"]:
+        why.append(
+            f"the tag {', '.join(facts['strays'])} exists. Installers and servers of 1.x take it "
+            "for their next version, so delete it first"
+        )
     if facts["ref"] != f"refs/tags/{tag}":
         why.append(f"this isn't the tag {tag}. Start the workflow on it, not on a branch")
     if facts["confirmed"] != tag:
         why.append(f"publishing needs the tag typed out, and {tag} wasn't")
     if not facts["on_main"]:
         why.append("the commit isn't on main")
-    newer = [t for t in facts["published"] if t != tag and parse(t[1:]) >= number]
+    newer = [t for t in facts["published"] if t != tag and parse(t.removeprefix(TAG)) >= number]
     if newer:
         why.append(f"{', '.join(sorted(newer))} is out already, and versions only go up")
     if tag in facts["published"]:
@@ -128,6 +154,21 @@ def decide(facts):
         for name, part in parts.items():
             if not part["ready"]:
                 why.append(f"{name} isn't ready, and 2.0 goes out for everyone at once")
+        for name, settings in STORES.items():
+            empty = [setting for setting in settings if not facts["stores"].get(setting)]
+            if empty:
+                why.append(f"nobody has said where {name} gets 2.x: {', '.join(empty)} is empty")
+        shared = [
+            name for name, own, old in (
+                ("android", "AULORA_ANDROID_TRACK", facts["old_track"]),
+                ("ios", "AULORA_IOS_PAGE", OLD_INVITATION),
+            ) if old and facts["stores"].get(own, "").rstrip("/") == old
+        ]
+        if shared and not facts["stores_serve_2"]:
+            why.append(
+                f"{', '.join(shared)} would get 2.x in the channel of 1.x, also where the server hasn't "
+                "moved. If that is meant, set STORES_SERVE_2=true, which keeps 1.x builds away from it"
+            )
         if not facts["last_1x"]:
             why.append("RELEASE in the import names no last 1.x release, so nobody could move")
     publish = bool(facts["confirmed"])
@@ -162,7 +203,13 @@ def plan():
     repo, ref, commit = env["GITHUB_REPOSITORY"], env["GITHUB_REF"], env["GITHUB_SHA"]
     confirmed = env.get("CONFIRMED", "").strip()
     if ref.startswith("refs/tags/v"):
-        version = ref.removeprefix("refs/tags/v")
+        # Not even as a dry run, because the tag alone does the harm.
+        raise Refused(
+            f"{ref.removeprefix('refs/tags/')} begins with v, and 1.x takes such a tag for its next "
+            f"version. Delete it and make one such as {TAG}2.0.0"
+        )
+    if ref.startswith(f"refs/tags/{TAG}"):
+        version = ref.removeprefix(f"refs/tags/{TAG}")
     else:
         version = f"2.0.0-rehearsal.{env['GITHUB_RUN_NUMBER']}"
     checks = {}
@@ -176,11 +223,12 @@ def plan():
         if rule["type"] == "required_reviewers" and rule.get("reviewers")
     ]
     releases = gh(f"repos/{repo}/releases?per_page=100", [])
-    published = [
-        r["tag_name"] for r in releases
-        if not r["draft"] and r["tag_name"].startswith("v") and VERSION.fullmatch(r["tag_name"][1:])
-    ]
-    tag = f"v{version}"
+    published = versions(r["tag_name"] for r in releases if not r["draft"])
+    tags = git("ls-remote", "--tags", "--refs", "origin")
+    if tags is None:
+        raise Refused("the tags of the repository can't be read")
+    stores = {name: env.get(name, "").strip() for both in STORES.values() for name in both}
+    tag = TAG + version
     decided, why = decide({
         "version": version,
         "tag": tag,
@@ -188,6 +236,10 @@ def plan():
         "confirmed": confirmed,
         "on_main": git("merge-base", "--is-ancestor", commit, "origin/main") is not None,
         "published": published,
+        "strays": strays(re.findall(r"refs/tags/(\S+)", tags)),
+        "stores": stores,
+        "old_track": env.get("PLAY_TRACK", "").strip(),
+        "stores_serve_2": env.get("STORES_SERVE_2") == "true",
         "notes": (ROOT / f"docs/release-notes-{tag}.md").is_file(),
         "checks": checks,
         "reviewers": reviewers,
@@ -207,6 +259,9 @@ def plan():
         if why:
             out.write("It couldn't be published yet:\n\n")
             out.writelines(f"- {reason}\n" for reason in why)
+        # Whoever approves this has to see whom it reaches.
+        out.write("\n## Where phones get it\n\n")
+        out.writelines(f"- `{name}`: {value or 'empty'}\n" for name, value in stores.items())
     print(json.dumps(decided, indent=2))
 
 
@@ -387,10 +442,10 @@ def fill(source, version, programs):
     return text
 
 
-def feed(version, tag, notes, date, base, part, folder, old, assets):
-    """latest.json, by which the desktop apps of 1.x and 2.0 find their updates. Servers
-    of 1.x read it too. For them it goes on naming the last 1.x release: they can't
-    become 2.0 by updating, only by moving."""
+def feed(version, notes, date, base, part, folder):
+    """By this desktop apps of 2.x find their updates, and apps of 1.9.2 find 2.0 once
+    their server has moved. It never becomes a file latest.json of a release: there
+    every app and server of 1.x would find it."""
     platforms = {}
     for target, name in part["updates"].items():
         name = name.format(version=version)
@@ -403,14 +458,38 @@ def feed(version, tag, notes, date, base, part, folder, old, assets):
         "notes": notes,
         "pub_date": date,
         "platforms": platforms,
-        "workspace": {"version": old, "gitTag": f"v{old}"},
-        "assets": [{"name": name, "browser_download_url": f"{base}/{name}"} for name in assets],
     }
 
 
-def assemble(given, out, facts, parts, old):
+def page(version, base, release, parts, stores):
+    """What a person sees whom an app or a server of 1.x sent to 2.0."""
+    rows = [
+        (system, f"[Download]({base}/{name.format(version=version)})")
+        for system, name in parts["desktop"]["downloads"].items()
+    ]
+    rows += [
+        (system, f"[Get it here]({stores[STORES[name][0]]})")
+        for name, system in (("android", "Android"), ("ios", "iPhone and iPad"))
+    ]
+    return "\n".join([
+        "**Aulora 2 works only with servers that have moved to it.** If your app sent you here, yours "
+        "has. Open workspaces that haven't in a browser until they do.",
+        "",
+        "| System | |",
+        "| --- | --- |",
+        *(f"| {system} | {link} |" for system, link in rows),
+        "| Browser | Open the address of your workspace |",
+        "",
+        "Install it over the old app. Your workspaces stay, and you sign in again. Unsent messages "
+        "don't move, so export them in the old app first.",
+        "",
+        f"This is [Aulora {version}]({release}), which also has the checksums.",
+    ]) + "\n"
+
+
+def assemble(given, out, facts, parts):
     given, out = pathlib.Path(given), pathlib.Path(out)
-    version, tag, stable = facts["version"], f"v{facts['version']}", parse(facts["version"])[3]
+    version, tag, stable = facts["version"], TAG + facts["version"], parse(facts["version"])[3]
     if out.exists():
         raise Refused(f"{out} is there already")
     out.mkdir(parents=True)
@@ -449,7 +528,8 @@ def assemble(given, out, facts, parts, old):
     if stable and absent:
         raise Refused(f"{', '.join(absent)} isn't ready, and 2.0 goes out for everyone at once")
     digests = json.loads((given / "images/digests.json").read_text())
-    base = f"https://github.com/{facts['repo']}/releases/download/{tag}"
+    releases = f"https://github.com/{facts['repo']}/releases"
+    base = f"{releases}/download/{tag}"
     manifest = {
         "format": 1,
         "version": version,
@@ -463,19 +543,17 @@ def assemble(given, out, facts, parts, old):
     }
     (out / "aulora-server.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     if parts["desktop"]["ready"]:
-        if not old:
-            raise Refused("nobody knows the last 1.x release, so its servers would be offered 2.0")
-        assets = sorted(path.name for path in out.iterdir() if path.suffix != ".sig")
-        update = feed(version, tag, facts["notes"], facts["date"], base, parts["desktop"],
-                      given / "parts/desktop", old, assets)
-        # A preview must never reach the apps of everybody.
-        name = "latest.json" if stable else "preview.json"
-        (out / name).write_text(json.dumps(update, indent=2, ensure_ascii=False) + "\n")
-    (out / "RELEASE_NOTES.md").write_text(front(facts, tag, absent))
+        update = feed(version, facts["notes"], facts["date"], base, parts["desktop"],
+                      given / "parts/desktop")
+        (out / "aulora-apps.json").write_text(json.dumps(update, indent=2, ensure_ascii=False) + "\n")
+    if stable:
+        text = page(version, base, f"{releases}/tag/{tag}", parts, facts["stores"])
+        (out / "aulora-apps.md").write_text(text)
+    (out / "RELEASE_NOTES.md").write_text(front(facts, absent))
     sums(out)
 
 
-def front(facts, tag, absent):
+def front(facts, absent):
     lines = [facts["notes"].strip(), ""]
     if absent:
         lines += [f"**This is a preview.** It comes without: {', '.join(absent)}.", ""]
@@ -513,7 +591,7 @@ def main(args):
         case ["images", archives, out]:
             print(json.dumps(join_images(archives, out, env["VERSION"]), indent=2))
         case ["assemble", given, out]:
-            path = ROOT / f"docs/release-notes-v{env['VERSION']}.md"
+            path = ROOT / f"docs/release-notes-{TAG}{env['VERSION']}.md"
             notes = path.read_text() if path.is_file() else "A rehearsal of a release."
             facts = {
                 "version": env["VERSION"],
@@ -521,8 +599,9 @@ def main(args):
                 "date": env["DATE"],
                 "repo": env["GITHUB_REPOSITORY"],
                 "notes": notes,
+                "stores": {name: env.get(name, "") for both in STORES.values() for name in both},
             }
-            assemble(given, out, facts, read_parts(), last_1x())
+            assemble(given, out, facts, read_parts())
         case ["sums", folder]:
             sums(folder)
         case ["sums", folder, "--check"]:
