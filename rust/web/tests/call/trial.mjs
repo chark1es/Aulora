@@ -569,6 +569,27 @@ const scenarios = {
     return `${how}, and moved in ${took} ms`;
   },
 
+  /** The first offer has only the camera, and LiveKit has to know the share's codec all the same. */
+  async "a share beside a camera that was there first"(room) {
+    await room.enter(["a", "b"]);
+    const about = (name) => room.seats.get(name).about;
+    const [sharer, viewer] = about("b").chromium && !about("a").chromium ? ["b", "a"] : ["a", "b"];
+    await room.color(sharer);
+    await room.show(viewer, sharer, "camera", 640, 360);
+    await room.sees(viewer, sharer);
+    const shows = await room.seats.get(viewer).run("can_show", "video/vp9");
+    await room.call(sharer, "codecs", shows ? ["vp8", "vp9"] : ["vp8"]);
+    await room.color(sharer, "share", 1280, 720);
+    await room.show(viewer, sharer, "share", 1280, 720);
+    await room.sees(viewer, sharer, { source: "share", size: (width) => width >= 1280, most: 25_000 });
+    const wanted = shows && about(sharer).chromium ? "video/vp9" : "video/vp8";
+    const codec = (source) => room.do(viewer, "codec", room.id(sharer), source);
+    equal("the codec of the share", await codec("share"), wanted);
+    equal("the codec of the camera", await codec("camera"), "video/vp8");
+    await room.sees(viewer, sharer);
+    return `the share in ${wanted}`;
+  },
+
   async "mute, and a camera that goes off and on"(room) {
     await room.pair();
     await room.call("a", "mute", "microphone", true);

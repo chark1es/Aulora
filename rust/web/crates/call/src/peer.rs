@@ -310,17 +310,20 @@ pub fn sends() -> Vec<VideoCodec> {
     named(RtcRtpSender::get_capabilities("video"))
 }
 
-/// Offers nothing else. Safari would offer H.264 first, which the deployment doesn't
-/// allow.
+/// Offers this codec first. [`signal::codec_place`] says why the others follow.
 pub fn prefer(transceiver: &RtcRtpTransceiver, codec: VideoCodec) {
     let Some(known) = RtcRtpSender::get_capabilities("video") else {
         return;
     };
-    let codecs = known.get_codecs().filter(&mut |known, _, _| {
-        let kind = js::text(&known, "mimeType").to_ascii_lowercase();
-        signal::codec_named(&kind) == Some(codec)
-            || ["video/rtx", "video/red", "video/ulpfec"].contains(&kind.as_str())
-    });
+    let known = known.get_codecs();
+    let codecs = Array::new();
+    for place in 0..3 {
+        for one in known.iter() {
+            if signal::codec_place(&js::text(&one, "mimeType"), codec) == Some(place) {
+                codecs.push(&one);
+            }
+        }
+    }
     // A browser without this keeps its order, and the server chooses.
     let _ = transceiver
         .unchecked_ref::<Choosing>()

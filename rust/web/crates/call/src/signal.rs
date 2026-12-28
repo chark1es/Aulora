@@ -25,6 +25,25 @@ pub fn codec_named(kind: &str) -> Option<VideoCodec> {
     VideoCodec::USED.into_iter().find(is)
 }
 
+/// Where a codec stands in an offer that wants `first`, counted from 0. What isn't used here
+/// has no place: Safari would offer H.264, which the deployment doesn't allow.
+///
+/// An offer has to name the others too. LiveKit's own library takes the first offer with a
+/// picture as the list of all that will ever come, and reads later pictures by it. A share in
+/// VP9 would be lost after a camera in VP8, and so would one that moves to VP8.
+#[must_use]
+pub fn codec_place(kind: &str, first: VideoCodec) -> Option<u8> {
+    let repairs = ["video/rtx", "video/red", "video/ulpfec"];
+    match codec_named(kind) {
+        Some(codec) if codec == first => Some(0),
+        Some(_) => Some(1),
+        None => repairs
+            .iter()
+            .any(|name| kind.eq_ignore_ascii_case(name))
+            .then_some(2),
+    }
+}
+
 /// What a track shows or lets hear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -779,6 +798,17 @@ mod tests {
                 info
             })
         );
+    }
+
+    #[test]
+    fn an_offer_names_the_wanted_codec_first_and_every_other_one_too() {
+        let place = |kind| codec_place(kind, VideoCodec::Vp9);
+        assert_eq!(place("video/VP9"), Some(0));
+        assert_eq!(place("video/VP8"), Some(1));
+        assert_eq!(place("video/AV1"), Some(1));
+        assert_eq!(place("video/rtx"), Some(2));
+        assert_eq!(place("video/H264"), None);
+        assert_eq!(codec_place("video/VP8", VideoCodec::Vp8), Some(0));
     }
 
     #[test]
