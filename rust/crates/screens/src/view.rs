@@ -282,7 +282,9 @@ pub enum Sign {
 pub struct Face {
     /// An uploaded picture, by its account.
     pub picture: Option<(u64, Id)>,
-    /// White, until the picture is there or without one: two letters at most.
+    /// What a generated picture is made from: the ID of a person, or a workspace's seed.
+    pub seed: String,
+    /// White, for as long as there is no picture: two letters at most.
     pub letters: String,
     /// Behind the letters, `#rrggbb`.
     pub color: String,
@@ -308,6 +310,7 @@ impl Face {
             sum.wrapping_mul(31).wrapping_add(usize::from(byte))
         });
         Self {
+            seed: id.as_str().into(),
             letters: ends.flat_map(char::to_uppercase).take(2).collect(),
             color: Self::COLORS[sum % Self::COLORS.len()].into(),
             ..Self::default()
