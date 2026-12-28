@@ -170,8 +170,8 @@ impl Desk {
         }
     }
 
-    /// Asks the store whether something in these channels is written and not sent, once for
-    /// each time that the account's screen opens. Nothing if that isn't open.
+    /// Asks the store whether something in these channels is written and not sent: each time that
+    /// the account's screen opens, and when there are other channels. Nothing if it isn't open.
     fn look_for_words(&mut self, account: u64, channels: Option<Vec<Id>>) -> Option<Errand> {
         if self.asked == channels {
             return None;
@@ -300,8 +300,8 @@ impl Desks {
         self.desks.get(&account)?.ending.as_ref()
     }
 
-    /// Whether the store has something that is written and not sent. Nothing until that is
-    /// known.
+    /// Whether the store has something that is written and not sent, in the channels that are
+    /// known. Nothing until it has answered.
     pub fn has_unsent_words(&self, account: u64) -> Option<bool> {
         self.desks.get(&account)?.unsent
     }
@@ -797,9 +797,9 @@ impl Client {
             let me = &own.kept.user;
             let top = self.panes.open(&account).last();
             let may_leave = matches!(top, Some(Pane::Account | Pane::Own(account::Pane::Prove)));
-            // The list of channels isn't kept on the phone. Without it nobody knows where to look.
+            // Those that are here so far. The others are asked about once they come.
             let channels = own.lists.channels().map(|channel| channel.id.clone());
-            let channels = (may_leave && own.lists.name().is_some()).then(|| channels.collect());
+            let channels = may_leave.then(|| channels.collect());
             let desk = self.sections.setting.desk_mut(account);
             let looks = desk.and_then(|desk| desk.look_for_words(account, channels));
             self.rooms.errands.extend(looks);
