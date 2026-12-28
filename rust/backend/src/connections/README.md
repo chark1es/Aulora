@@ -113,6 +113,10 @@ Reading asks for the calendar list and events only. Writing is a second consent.
 - Series are stored as rules with their exceptions, and [`repeat.rs`](../calendar/repeat.rs) works
   out the times in the zone of the event. A rule with a part that it doesn't know (`BYHOUR`,
   `BYWEEKNO`, `BYYEARDAY`, `EXRULE`) shows its first time with `incomplete`.
+- Whoever may write to a calendar decides what is in it for everyone who shows it, so an answer never
+  grows with that. [`pick.rs`](../calendar/pick.rs) first chooses the earliest 2,000 times as numbers.
+  Only these are made into events, up to 4 MiB together, and the answer says `more` if some are
+  missing. All rules of one request share a limit of days to look at.
 - A notification only marks a calendar as due. Channels last a week and are replaced a day early.
 - Only single events can be changed, by an organizer or a guest whom the organizer lets. Create
   has an ID that Aulora chose. Update and delete name the version that the person saw.

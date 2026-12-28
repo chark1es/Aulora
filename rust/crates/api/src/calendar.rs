@@ -131,9 +131,10 @@ pub struct Events {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventList {
-    /// By start.
+    /// By start. The earliest ones, if there are more.
     pub events: Vec<Event>,
-    /// There were too many. Ask for a shorter range.
+    /// Some are missing, because there are too many or because they say too much. Tell the
+    /// person, and ask for a shorter range.
     pub more: bool,
     /// Nothing before this was read from Google.
     pub since: Option<i64>,

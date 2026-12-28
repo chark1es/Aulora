@@ -1,6 +1,7 @@
 //! Google Calendar through people's own accounts. See the README of
 //! `connections`.
 mod meetings;
+mod pick;
 mod push;
 mod repeat;
 mod sync;
