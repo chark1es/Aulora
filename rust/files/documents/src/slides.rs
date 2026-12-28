@@ -3,10 +3,11 @@
 
 use crate::{
     Edit, Expected, Outline, Paragraph, Plan, Refusal, TextChange,
+    draft::append,
     parts::Parts,
     text::{self, Item, Runs},
-    word::relocked,
-    xml::{Ns, Splices, Xml},
+    word::{first, relocked},
+    xml::{Ns, Splices, Xml, escape},
 };
 use std::collections::BTreeMap;
 
@@ -23,10 +24,16 @@ pub struct Slide {
 }
 
 /// A shape as found, before its text is judged.
-struct Found {
-    name: String,
-    title: bool,
-    paragraphs: Vec<Runs>,
+pub(crate) struct Found {
+    /// The shape's element.
+    pub node: usize,
+    pub name: String,
+    pub title: bool,
+    pub paragraphs: Vec<Runs>,
+    /// The paragraphs' elements.
+    pub nodes: Vec<usize>,
+    /// Why none of its text can be changed.
+    pub locked: Option<&'static str>,
 }
 
 fn item(xml: &Xml, node: usize, locked: Option<&'static str>) -> Option<Item> {
@@ -56,15 +63,21 @@ fn item(xml: &Xml, node: usize, locked: Option<&'static str>) -> Option<Item> {
 }
 
 /// The paragraphs of a `txBody`.
-fn body(xml: &Xml, node: usize, locked: Option<&'static str>, found: &mut Vec<Runs>) {
+fn body(
+    xml: &Xml,
+    node: usize,
+    locked: Option<&'static str>,
+    (found, nodes): (&mut Vec<Runs>, &mut Vec<usize>),
+) {
     for paragraph in xml.children(node).filter(|&n| xml.is(n, Ns::Drawing, "p")) {
         let items = xml.children(paragraph);
         let items = items.filter_map(|n| item(xml, n, locked));
         found.push(Runs(items.collect()));
+        nodes.push(paragraph);
     }
 }
 
-fn named(xml: &Xml, shape: usize, wrapper: &str) -> (String, bool) {
+pub(crate) fn named(xml: &Xml, shape: usize, wrapper: &str) -> (String, bool) {
     let properties = xml.child(shape, Ns::Slide, wrapper);
     let named = properties.and_then(|p| xml.child(p, Ns::Slide, "cNvPr"));
     let name = named.and_then(|n| xml.attribute(n, "name"));
@@ -85,9 +98,12 @@ fn shape(xml: &Xml, node: usize) -> Option<Found> {
         .filter(|&n| xml.is(n, Ns::Drawing, "spLocks"));
     let refused = locks.any(|l| matches!(xml.attribute(l, "noTextEdit"), Some("1" | "true")));
     let locked = refused.then_some("the shape's text is locked");
-    let mut paragraphs = Vec::new();
-    body(xml, text, locked, &mut paragraphs);
+    let (mut paragraphs, mut nodes) = (Vec::new(), Vec::new());
+    body(xml, text, locked, (&mut paragraphs, &mut nodes));
     Some(Found {
+        node,
+        nodes,
+        locked,
         name,
         title,
         paragraphs,
@@ -101,14 +117,17 @@ fn table(xml: &Xml, frame: usize) -> Option<Found> {
         .children(table)
         .filter(|&n| xml.is(n, Ns::Drawing, "tr"));
     let cells = rows.flat_map(|row| xml.children(row));
-    let mut paragraphs = Vec::new();
+    let (mut paragraphs, mut nodes) = (Vec::new(), Vec::new());
     for cell in cells.filter(|&n| xml.is(n, Ns::Drawing, "tc")) {
         if let Some(text) = xml.child(cell, Ns::Drawing, "txBody") {
-            body(xml, text, None, &mut paragraphs);
+            body(xml, text, None, (&mut paragraphs, &mut nodes));
         }
     }
     let (name, title) = named(xml, frame, "nvGraphicFramePr");
     Some(Found {
+        node: frame,
+        nodes,
+        locked: None,
         name,
         title,
         paragraphs,
@@ -116,7 +135,7 @@ fn table(xml: &Xml, frame: usize) -> Option<Found> {
 }
 
 /// Shapes in document order. A group's members count where the group stands.
-fn shapes(xml: &Xml) -> Result<Vec<Found>, Refusal> {
+pub(crate) fn shapes(xml: &Xml) -> Result<Vec<Found>, Refusal> {
     let tree = xml.path(0, Ns::Slide, &["cSld", "spTree"]);
     let tree = tree.filter(|_| xml.is(0, Ns::Slide, "sld"));
     let tree = tree.ok_or(Refusal("a slide has no shape tree"))?;
@@ -135,7 +154,7 @@ fn shapes(xml: &Xml) -> Result<Vec<Found>, Refusal> {
 }
 
 /// The slide parts in presentation order, and whether editing is restricted.
-fn order(parts: &Parts, main: usize) -> Result<(Vec<usize>, bool), Refusal> {
+pub(crate) fn order(parts: &Parts, main: usize) -> Result<(Vec<usize>, bool), Refusal> {
     let source = parts.text(main)?;
     let xml = Xml::parse(&source, parts)?;
     if !xml.is(0, Ns::Slide, "presentation") {
@@ -217,6 +236,25 @@ fn grouped(edits: &[Edit]) -> Result<Wanted<'_>, Refusal> {
     Ok(wanted)
 }
 
+/// Puts the first run into a paragraph, formatted as its end is.
+fn typed(xml: &Xml, paragraph: usize, text: &str, splices: &mut Splices) {
+    let p = xml.nodes[paragraph].prefix();
+    let end = xml.child(paragraph, Ns::Drawing, "endParaRPr");
+    let format = end.map(|end| {
+        let source = &xml.source[xml.nodes[end].span.clone()];
+        source.replace("endParaRPr", "rPr")
+    });
+    let format = format.unwrap_or_default();
+    let made = format!("<{p}r>{format}<{p}t>{}</{p}t></{p}r>", escape(text));
+    match end {
+        Some(end) => {
+            let at = xml.nodes[end].span.start;
+            splices.replace(at..at, made);
+        }
+        None => append(xml, paragraph, &made, splices),
+    }
+}
+
 /// Edit one slide part, noting in `expected` how it must then read.
 fn edited(
     parts: &Parts,
@@ -229,9 +267,14 @@ fn edited(
     let found = shapes(&xml)?;
     let mut splices = Splices::default();
     for (&(shape, paragraph), changes) in wanted {
-        let runs = found.get(shape).ok_or(Refusal("no such shape"))?;
-        let runs = runs.paragraphs.get(paragraph);
+        let shape_found = found.get(shape).ok_or(Refusal("no such shape"))?;
+        let runs = shape_found.paragraphs.get(paragraph);
         let runs = runs.ok_or(Refusal("no such paragraph"))?;
+        if let Some(text) = first(runs, shape_found.locked, changes)? {
+            typed(&xml, shape_found.nodes[paragraph], text, &mut splices);
+            expected.shapes[shape].paragraphs[paragraph].text = text.to_owned();
+            continue;
+        }
         let Some((rewrites, whole)) = runs.plan(changes)? else {
             continue;
         };

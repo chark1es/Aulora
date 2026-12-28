@@ -3,7 +3,7 @@
 
 use super::model::{
     self, Align, Block, CellModel, ListItem, Lists, ParagraphModel, RowModel, TableModel,
-    TextFormat, TextRun, WordModel,
+    TextFormat, WordModel,
 };
 use super::props::{self, Kind, NO_PREFIX};
 use super::tables::{self, SECTION, Table, removable};
@@ -12,7 +12,7 @@ use crate::{
     Expected, Plan, Refusal,
     draft::{Draft, append},
     parts::Parts,
-    text::Locked,
+    shown::Shown,
     word::{self, Body},
     xml::{Ns, Splices, Xml},
 };
@@ -491,104 +491,16 @@ fn renumber(blocks: &mut [Block], next: &mut (usize, usize)) {
     }
 }
 
-/// Stretches side by side that say the same are one.
-fn joined_runs(runs: impl Iterator<Item = TextRun>) -> Vec<TextRun> {
-    let mut found: Vec<TextRun> = Vec::new();
-    for run in runs.filter(|r| r.start < r.end) {
-        match found.last_mut().filter(|last| last.format == run.format) {
-            Some(last) => last.end = run.end,
-            None => found.push(run),
-        }
-    }
-    found
-}
-
-fn over(format: &TextFormat, set: &TextFormat, clear: bool) -> TextFormat {
-    let had = if clear {
-        TextFormat::default()
-    } else {
-        format.clone()
+/// Changes what a paragraph shows.
+fn reshown<T>(found: &mut ParagraphModel, change: impl FnOnce(&mut Shown) -> T) -> T {
+    let mut shown = Shown {
+        text: std::mem::take(&mut found.text),
+        locked: std::mem::take(&mut found.locked),
+        runs: std::mem::take(&mut found.runs),
     };
-    let color = set.color.as_ref().map(|c| c.to_ascii_uppercase());
-    TextFormat {
-        bold: set.bold.or(had.bold),
-        italic: set.italic.or(had.italic),
-        underline: set.underline.or(had.underline),
-        strike: set.strike.or(had.strike),
-        size: set.size.or(had.size),
-        color: color.or(had.color),
-        font: set.font.clone().or(had.font),
-    }
-}
-
-fn formatted(found: &mut ParagraphModel, range: &Range<usize>, set: &TextFormat, clear: bool) {
-    let cut = |run: &TextRun| {
-        let start = range.start.clamp(run.start, run.end);
-        let end = range.end.clamp(run.start, run.end);
-        let piece = |start, end, format: &TextFormat| TextRun {
-            start,
-            end,
-            format: format.clone(),
-        };
-        let inside = if start < end {
-            over(&run.format, set, clear)
-        } else {
-            run.format.clone()
-        };
-        [
-            piece(run.start, start, &run.format),
-            piece(start, end, &inside),
-            piece(end, run.end, &run.format),
-        ]
-    };
-    found.runs = joined_runs(found.runs.iter().flat_map(cut));
-}
-
-fn split(found: &mut ParagraphModel, at: usize) -> ParagraphModel {
-    let mut after = found.clone();
-    after.text = found.text.chars().skip(at).collect();
-    found.text = found.text.chars().take(at).collect();
-    let back = |n: usize| n.saturating_sub(at);
-    for run in &mut after.runs {
-        (run.start, run.end) = (back(run.start), back(run.end));
-    }
-    for locked in &mut after.locked {
-        (locked.start, locked.end) = (back(locked.start), back(locked.end));
-    }
-    for run in &mut found.runs {
-        (run.start, run.end) = (run.start.min(at), run.end.min(at));
-    }
-    for locked in &mut found.locked {
-        (locked.start, locked.end) = (locked.start.min(at), locked.end.min(at));
-    }
-    for paragraph in [found, &mut after] {
-        paragraph.runs.retain(|r| r.start < r.end);
-        paragraph.locked.retain(|l| l.start < l.end);
-    }
-    after
-}
-
-fn join(found: &mut ParagraphModel, next: ParagraphModel) {
-    let by = found.text.chars().count();
-    found.text += &next.text;
-    let moved = next.runs.into_iter().map(|run| TextRun {
-        start: run.start + by,
-        end: run.end + by,
-        format: run.format,
-    });
-    let runs = std::mem::take(&mut found.runs);
-    found.runs = joined_runs(runs.into_iter().chain(moved));
-    for locked in next.locked {
-        let (start, end) = (locked.start + by, locked.end + by);
-        match found.locked.last_mut() {
-            Some(last) if last.end == start && last.reason == locked.reason => last.end = end,
-            _ => found.locked.push(Locked {
-                start,
-                end,
-                reason: locked.reason,
-            }),
-        }
-    }
+    let made = change(&mut shown);
+    (found.text, found.locked, found.runs) = (shown.text, shown.locked, shown.runs);
+    made
 }
 
 /// An empty paragraph like another, or like none.
@@ -659,7 +571,9 @@ fn expect(model: &mut WordModel, edit: &WordEdit, followed: bool) -> Result<(), 
             ..
         } => {
             let found = paragraph(model, *index)?;
-            formatted(found, &(*start..*end), format, *clear);
+            reshown(found, |shown| {
+                shown.format(&(*start..*end), format, *clear);
+            });
         }
         WordEdit::FormatParagraph {
             paragraph: index,
@@ -690,7 +604,13 @@ fn expect(model: &mut WordModel, edit: &WordEdit, followed: bool) -> Result<(), 
         } => {
             let (blocks, place) = siblings(&mut model.blocks, *index).ok_or(NO_PARAGRAPH)?;
             if let Block::Paragraph(found) = &mut blocks[place] {
-                let after = split(found, *at);
+                let rest = reshown(found, |shown| shown.split(*at));
+                let after = ParagraphModel {
+                    text: rest.text,
+                    locked: rest.locked,
+                    runs: rest.runs,
+                    ..found.clone()
+                };
                 blocks.insert(place + 1, Block::Paragraph(after));
             }
         }
@@ -700,7 +620,12 @@ fn expect(model: &mut WordModel, edit: &WordEdit, followed: bool) -> Result<(), 
             let (blocks, place) = siblings(&mut model.blocks, *index).ok_or(NO_PARAGRAPH)?;
             let next = blocks.remove(place + 1);
             if let (Block::Paragraph(found), Block::Paragraph(next)) = (&mut blocks[place], next) {
-                join(found, next);
+                let next = Shown {
+                    text: next.text,
+                    locked: next.locked,
+                    runs: next.runs,
+                };
+                reshown(found, |shown| shown.join(next));
             }
         }
         WordEdit::RemoveParagraph {

@@ -5,10 +5,11 @@ mod common;
 mod fixtures;
 
 use aulora_documents::{
-    Align, Applied, CellContent, Edit, Format, ListItem, ListKind, TextFormat, WordEdit,
+    Align, Applied, CellContent, Edit, Format, Geometry, Line, ListItem, ListKind, Paint,
+    SlideEdit, TextFormat, WordEdit,
 };
 use common::*;
-use fixtures::{cases, deck, memo, part, stale, unzip, workbook, zip};
+use fixtures::{cases, deck, memo, part, show, stale, unzip, workbook, zip};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -59,6 +60,7 @@ fn write_cases() {
     stale_controls(&root);
     smoke(&root);
     structure(&root);
+    slides(&root);
 }
 
 fn spreadsheets(root: &std::path::Path) {
@@ -269,6 +271,121 @@ fn structure(root: &std::path::Path) {
             root,
             &name,
             "docx",
+            &bytes,
+            &done,
+            json!({ "expect": expect }),
+        );
+        bytes = done.bytes;
+    }
+}
+
+/// Structural edits of one presentation, each made on what the last one left,
+/// with what LibreOffice must show written down here.
+fn slides(root: &std::path::Path) {
+    let red = || Paint::Solid {
+        color: "CC0000".into(),
+    };
+    let was = Geometry {
+        x: 500_000,
+        y: 3_000_000,
+        width: 2_000_000,
+        height: 1_000_000,
+        ..Geometry::default()
+    };
+    let to = Geometry {
+        x: 900_000,
+        y: 3_600_000,
+        width: 1_800_000,
+        height: 720_000,
+        ..Geometry::default()
+    };
+    let steps = [
+        (
+            "place",
+            SlideEdit::PlaceShape {
+                slide: 0,
+                shape: 10,
+                seen: Some(was),
+                geometry: to,
+            },
+            json!([{"slides": 3},
+                   {"slide": 0, "shape": "Box", "box": [2500, 10000, 5000, 2000]}]),
+        ),
+        (
+            "style",
+            SlideEdit::StyleShape {
+                slide: 0,
+                shape: 10,
+                fill: Some(red()),
+                line: Some(Line {
+                    paint: Some(red()),
+                    width: Some(36_000),
+                }),
+            },
+            json!([{"slide": 0, "shape": "Box", "fill": 0xCC0000, "line": [0xCC0000, 100]}]),
+        ),
+        (
+            "format",
+            SlideEdit::FormatText {
+                slide: 0,
+                text: 0,
+                paragraph: 0,
+                seen: "Ridgeline review".into(),
+                start: 0,
+                end: 9,
+                format: TextFormat {
+                    italic: Some(true),
+                    size: Some(50),
+                    ..TextFormat::default()
+                },
+                clear: false,
+            },
+            json!([{"slide": 0, "text": "Ridgeline", "italic": true, "size": 25},
+                   {"slide": 0, "text": "review", "italic": false}]),
+        ),
+        (
+            "copy",
+            SlideEdit::DuplicateSlide { seen: 3, slide: 0 },
+            json!([{"slides": 4}, {"slide": 1, "text": "Ridgeline", "italic": true},
+                   {"slide": 2, "text": "Second"},
+                   {"slide": 1, "notes": "Say this."}]),
+        ),
+        (
+            "move",
+            SlideEdit::MoveSlide {
+                seen: 4,
+                from: 3,
+                to: 0,
+            },
+            json!([{"slides": 4}, {"slide": 0, "text": "Third"},
+                   {"slide": 1, "text": "Ridgeline"}]),
+        ),
+        (
+            "add",
+            SlideEdit::AddSlide {
+                seen: 4,
+                at: 1,
+                layout: 1,
+            },
+            json!([{"slides": 5}, {"slide": 2, "text": "Ridgeline"},
+                   {"slide": 0, "text": "Third"}]),
+        ),
+        (
+            "remove",
+            SlideEdit::RemoveSlide { seen: 5, slide: 2 },
+            json!([{"slides": 4}, {"slide": 2, "text": "Ridgeline"},
+                   {"slide": 3, "text": "Second"}]),
+        ),
+    ];
+    let mut bytes = show::show();
+    for (name, edit, looks) in steps {
+        let done = apply(Format::Pptx, &bytes, &[Edit::SlideStructure(edit)]).unwrap();
+        let expect = json!({"looks": looks, "text": "North"});
+        let name = format!("deck-{name}");
+        put(
+            root,
+            &name,
+            "pptx",
             &bytes,
             &done,
             json!({ "expect": expect }),

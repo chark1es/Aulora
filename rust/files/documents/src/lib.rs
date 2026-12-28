@@ -6,12 +6,14 @@
 mod check;
 #[cfg(test)]
 mod corpus;
+mod deck;
 mod draft;
 mod opc;
 mod package;
 mod parts;
 mod session;
 mod sheet;
+mod shown;
 mod slides;
 mod text;
 mod verify;
@@ -21,6 +23,10 @@ mod write;
 mod xml;
 
 pub use check::Format;
+pub use deck::{
+    DeckModel, Geometry, LayoutModel, Line, Paint, ShapeKind, ShapeModel, SlideEdit, SlideModel,
+    SlideParagraph,
+};
 pub use session::{Done, Session};
 pub use sheet::{Cell, CellContent, CellEdit, Sheet};
 pub use slides::{Shape, Slide};
@@ -92,6 +98,8 @@ pub enum Edit {
     /// A change to a Word document's structure or look. It must be the only
     /// edit in its call.
     WordStructure(WordEdit),
+    /// The same for a presentation.
+    SlideStructure(SlideEdit),
 }
 
 /// What a file holds that an edit can address.
@@ -133,6 +141,8 @@ pub(crate) struct Plan {
 pub(crate) enum Expected {
     Outline(Outline),
     Word(WordModel),
+    /// The model, and the slide of it that a layout filled in.
+    Deck(DeckModel, Option<usize>),
 }
 
 pub struct Document<'a> {
@@ -172,6 +182,15 @@ impl<'a> Document<'a> {
         wordml::read(&self.parts, self.main)
     }
 
+    /// A presentation as slides and shapes, for a client to show.
+    pub fn deck(&self) -> Result<DeckModel, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Pptx {
+            return Err(Refusal("not a presentation"));
+        }
+        deck::read(&self.parts, self.main)
+    }
+
     fn read_outline(&self) -> Result<Outline, Refusal> {
         match self.format {
             Format::Docx => word::outline(&self.parts, self.main),
@@ -199,6 +218,12 @@ impl<'a> Document<'a> {
                 wordml::plan(&self.parts, self.main, edit)?
             }
             Format::Docx => word::plan(&self.parts, self.main, edits)?,
+            Format::Pptx if edits.iter().any(|e| matches!(e, Edit::SlideStructure(_))) => {
+                let [Edit::SlideStructure(edit)] = edits else {
+                    return Err(ALONE);
+                };
+                deck::plan(&self.parts, self.main, edit)?
+            }
             Format::Pptx => slides::plan(&self.parts, self.main, edits)?,
             _ => sheet::plan(&self.parts, self.main, edits)?,
         };

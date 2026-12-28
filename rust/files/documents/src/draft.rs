@@ -124,9 +124,7 @@ impl<'p, 'a> Draft<'p, 'a> {
                 </Relationships>";
             self.put(&name, empty.to_owned());
         }
-        // The package's own say which class of the format it is in.
-        let strict = self.text("_rels/.rels")?.contains(parts::STRICT);
-        let base = if strict {
+        let base = if self.strict()? {
             parts::STRICT
         } else {
             parts::TRANSITIONAL
@@ -141,6 +139,11 @@ impl<'p, 'a> Draft<'p, 'a> {
             Ok(())
         })?;
         Ok(id)
+    }
+
+    /// Which class of the format the package is in, by its own relationships.
+    pub fn strict(&self) -> Result<bool, Refusal> {
+        Ok(self.text("_rels/.rels")?.contains(parts::STRICT))
     }
 
     /// Takes a relationship away.

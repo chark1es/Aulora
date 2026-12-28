@@ -349,6 +349,11 @@ def check(directory):
     wired(before, after)
     if "paragraphs" in case["expect"]:
         structure(parts, case["expect"])
+    elif "looks" in case["expect"]:
+        # What an edit of slides or shapes means is for LibreOffice to say.
+        for name, (_, new) in parts.items():
+            if name.endswith((".xml", ".rels")):
+                parse(new)
     elif case["kind"] == "xlsx":
         workbook_parts(after, parts, case["expect"], case["removed"])
     else:

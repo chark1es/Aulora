@@ -70,6 +70,13 @@ pub(crate) struct Attribute<'a> {
     pub span: Range<usize>,
 }
 
+impl Attribute<'_> {
+    /// Whether it is the element's own, of this name.
+    pub fn plain(&self, name: &str) -> bool {
+        self.ns == Ns::None && self.local == name
+    }
+}
+
 pub(crate) struct Node<'a> {
     pub ns: Ns,
     pub qname: &'a str,

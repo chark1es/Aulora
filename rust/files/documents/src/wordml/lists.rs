@@ -6,7 +6,6 @@ use super::props::NO_PREFIX;
 use crate::{
     Refusal,
     draft::{self, Draft},
-    parts,
     xml::{Ns, Splices, Xml},
 };
 
@@ -115,8 +114,7 @@ fn create(draft: &mut Draft, main: &str) -> Result<String, Refusal> {
     } else {
         plain
     };
-    let strict = draft.text("_rels/.rels")?.contains(parts::STRICT);
-    let space = if strict {
+    let space = if draft.strict()? {
         "http://purl.oclc.org/ooxml/wordprocessingml/main"
     } else {
         "http://schemas.openxmlformats.org/wordprocessingml/2006/main"

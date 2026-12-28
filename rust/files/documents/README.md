@@ -72,6 +72,36 @@ and otherwise starts one of its own.
 - A document whose markup uses no prefix for WordprocessingML, which no known
   writer makes.
 
+## PowerPoint
+
+`Document::deck` gives the slides in the order shown, with each one's layout,
+and every shape from back to front: its kind, geometry, fill, line and text. A
+placeholder that says nothing of where it is gets the place its layout or master
+gives it, marked `inherited`. A colour from the theme isn't told as a colour.
+
+| `SlideEdit` | Does |
+| --- | --- |
+| `MoveSlide`, `RemoveSlide` | The slide's section goes along, and a removed slide's notes |
+| `AddSlide` | An empty slide with a layout's placeholders, but for dates, footers and numbers |
+| `DuplicateSlide` | A copy with notes of its own that shares pictures and media |
+| `PlaceShape` | Position, size, rotation and flips, in EMU |
+| `StyleShape` | A solid fill or none, and the line's colour and width |
+| `FormatText`, `FormatParagraph`, `SplitParagraph`, `JoinParagraphs` | As Word's, with an indent level |
+
+Slides are named by their number, shapes by their ID, and text by the shape's
+`text` number and the paragraph's.
+
+### What PowerPoint edits refuse
+
+- A signed presentation or one with a modify password.
+- Copying a slide that holds a chart, diagram, comment or embedded object: the
+  copy would share it, and a change to one would change both.
+- Removing the only slide, or one that a custom show or another slide's link
+  needs.
+- Moving a shape inside a group, resizing a table, turning a table or chart, and
+  whatever a shape's locks forbid.
+- Formatting a field, or a slide where two shapes share an ID.
+
 ## Checks
 
 As for [the other edits](../README.md#independent-checks), in the same run.
@@ -85,5 +115,5 @@ body: what is written must pass the editor's own check.
 ## Not covered
 
 Word, Excel and PowerPoint have not opened any output. Headers, footers, notes,
-comments and text boxes can't be edited. Pictures can't be added or moved. New
-text can't hold a tab or a line break.
+comments and text boxes in Word, and slide notes, layouts and masters, can't be
+edited. Pictures can't be added. New text can't hold a tab or a line break.

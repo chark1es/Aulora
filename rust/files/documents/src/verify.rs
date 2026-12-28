@@ -68,6 +68,10 @@ pub(crate) fn check(
     let same = match &plan.expected {
         Expected::Outline(outline) => again.outline().map_err(|_| FAILED)? == *outline,
         Expected::Word(model) => again.word().map_err(|_| FAILED)? == *model,
+        Expected::Deck(model, fresh) => {
+            let found = again.deck().map_err(|_| FAILED)?;
+            model.matches(found, *fresh)
+        }
     };
     same.then_some(()).ok_or(FAILED)
 }

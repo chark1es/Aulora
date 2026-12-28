@@ -71,7 +71,67 @@ def tabled(document, wanted):
     return None
 
 
+def shapes(holder):
+    for index in range(holder.Count):
+        shape = holder.getByIndex(index)
+        yield shape
+        if shape.supportsService("com.sun.star.drawing.GroupShape"):
+            yield from shapes(shape)
+
+
+def worded(page):
+    """The runs of every shape's text on a page."""
+    for shape in shapes(page):
+        if hasattr(shape, "createEnumeration") and hasattr(shape, "String"):
+            for paragraph in elements(shape):
+                yield from portions(paragraph)
+
+
+def close(found, wanted, within=3):
+    return all(abs(a - b) <= within for a, b in zip(found, wanted))
+
+
+def shown(page, wanted):
+    """A shape by name: where it is and its colours, in hundredths of a
+    millimetre."""
+    match = [s for s in shapes(page) if s.Name == wanted["shape"]]
+    if not match:
+        return f"no shape {wanted['shape']!r}"
+    shape = match[0]
+    if "box" in wanted:
+        box = [shape.Position.X, shape.Position.Y, shape.Size.Width, shape.Size.Height]
+        if not close(box, wanted["box"]):
+            return f"{wanted['shape']!r} is at {box}, not {wanted['box']}"
+    if "fill" in wanted and shape.FillColor != wanted["fill"]:
+        return f"{wanted['shape']!r} is filled {shape.FillColor:06x}"
+    if "line" in wanted:
+        line = [shape.LineColor, shape.LineWidth]
+        if line[0] != wanted["line"][0] or abs(line[1] - wanted["line"][1]) > 3:
+            return f"{wanted['shape']!r} has the line {line}"
+    return None
+
+
+def slides(document, asked):
+    pages = document.DrawPages
+    for wanted in asked:
+        if "slides" in wanted:
+            if pages.Count != wanted["slides"]:
+                yield f"{pages.Count} slides, not {wanted['slides']}"
+            continue
+        page = pages.getByIndex(wanted["slide"])
+        if "shape" in wanted:
+            yield shown(page, wanted)
+        elif "notes" in wanted:
+            said = " ".join(p.String for p in worded(page.NotesPage))
+            yield None if wanted["notes"] in said else f"the notes say {said!r}"
+        else:
+            rest = {k: v for k, v in wanted.items() if k != "slide"}
+            yield written(list(worded(page)), rest)
+
+
 def problems(document, kind, asked):
+    if kind == "pptx":
+        return [said for said in slides(document, asked) if said]
     found = list(paragraphs(document.Text))
     runs = [p for paragraph in found for p in portions(paragraph)]
     said = []
