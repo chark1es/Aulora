@@ -1,8 +1,10 @@
 //! Copies and verifies, one bounded transaction at a time.
 use super::{
-    Options, Progress, check, plain, progress,
+    Options, Progress, check,
+    meter::Meter,
+    plain, progress,
     report::Report,
-    source::{Batch, Source},
+    source::{BATCH_ROWS, Batch, STORAGE, Source},
     tables::Plan,
     target::{Entry, Import, Missing, Note, Old, Outcome, Raw, Reference, Target, refused},
 };
@@ -318,6 +320,46 @@ impl Import for KeyVersions {
     }
 }
 
+/// Shows how far the stored files are. Every other table is quick. `position` files were
+/// done before.
+async fn stored_files(
+    source: &Source,
+    table: &str,
+    what: &str,
+    position: i64,
+) -> anyhow::Result<Option<Meter>> {
+    if table != STORAGE {
+        return Ok(None);
+    }
+    let mut before = 0;
+    if position > 0 {
+        let mut batches = source.batches(table, 0, BATCH_ROWS);
+        while let Some(batch) = batches.recv().await {
+            let lines = batch?.lines;
+            let done = lines.iter().filter(|(line, _)| (*line as i64) < position);
+            before += done.map(|(_, text)| listed_bytes(text)).sum::<u64>();
+        }
+    }
+    let total = source.manifest.storage.bytes;
+    Ok(Some(Meter::new(
+        format!("{what} the stored files"),
+        before,
+        total,
+    )))
+}
+
+/// The size of a stored file, from its line in the export.
+fn listed_bytes(text: &str) -> u64 {
+    let row: Option<Value> = serde_json::from_str(text).ok();
+    let size = row.and_then(|row| row["size"].as_f64());
+    size.unwrap_or_default() as u64
+}
+
+fn file_bytes(meter: &Option<Meter>, batch: &Batch) -> u64 {
+    let lines = batch.lines.iter().filter(|_| meter.is_some());
+    lines.map(|(_, text)| listed_bytes(text)).sum()
+}
+
 /// Reads one table for one feature, from its checkpoint to the end.
 async fn copy(
     pool: &PgPool,
@@ -348,6 +390,7 @@ async fn copy(
         let tx = pool.begin().await?;
         Ok(Target::new(tx, source.clone(), settings.clock.now()))
     };
+    let mut meter = stored_files(source, table, "copying", position).await?;
     let mut batches = source.batches(table, position.unsigned_abs(), entry.batch);
     while let Some(batch) = batches.recv().await {
         let batch = batch?;
@@ -355,18 +398,15 @@ async fn copy(
             continue;
         };
         let next = *last as i64 + 1;
+        let bytes = file_bytes(&meter, &batch);
         let mut to = target().await?;
         store(&mut to, entry, batch)
             .await
             .map_err(plain)
             .with_context(|| format!("{feature} couldn't import {table}"))?;
         commit(to, entry, Some(next), fuse).await?;
-        // Each of these can take a while, so say that something happens.
-        if entry.batch == 1 && next % 100 == 0 {
-            eprintln!(
-                "{feature}: {table}, {next} of {}",
-                source.manifest.rows(table)
-            );
+        if let Some(meter) = &mut meter {
+            meter.add(bytes);
         }
     }
     let mut to = target().await?;
@@ -736,11 +776,13 @@ async fn compare(
 ) -> anyhow::Result<()> {
     let (feature, table) = (entry.feature, entry.table);
     let mut to = Target::new(pool.begin().await?, source.clone(), settings.clock.now());
+    let mut meter = stored_files(source, table, "comparing", 0).await?;
     let mut batches = source.batches(table, 0, entry.batch);
     let mut seen = 0;
     while let Some(batch) = batches.recv().await {
         let batch = batch?;
         seen += batch.lines.len() as i64;
+        let bytes = file_bytes(&meter, &batch);
         // Any line that can't be read was rejected.
         let rows: Vec<(String, Raw)> = batch
             .lines
@@ -784,6 +826,9 @@ async fn compare(
             .await
             .map_err(plain)
             .with_context(|| format!("{feature} couldn't compare {table}"))?;
+        if let Some(meter) = &mut meter {
+            meter.add(bytes);
+        }
     }
     let recorded: i64 =
         sqlx::query_scalar("SELECT count(*) FROM import_rows WHERE feature = $1 AND source = $2")

@@ -3,6 +3,7 @@
 //! in one go.
 use super::{
     Options,
+    meter::{Counted, Meter},
     sealed::{sealed, version},
     source::{
         Archive, MANIFEST, Manifest, SNAPSHOT, STORAGE, Source, TableInfo, digest as digest_of, hex,
@@ -401,6 +402,11 @@ impl Scan {
     fn read(&mut self, path: &Path) -> anyhow::Result<()> {
         let expected = self.manifest.artifacts.snapshot.clone();
         let file = File::open(path).with_context(|| format!("can't open {}", path.display()))?;
+        let mut meter = Meter::new("checking the export", 0, expected.bytes);
+        let file = Counted {
+            from: file,
+            meter: &mut meter,
+        };
         let (bytes, digest) =
             digest_of(file).with_context(|| format!("can't read {}", path.display()))?;
         if (bytes, digest) != (expected.bytes, expected.sha256) {
@@ -566,10 +572,15 @@ impl Scan {
             self.problems
                 .add("the list of stored files doesn't match the manifest");
         }
+        let mut meter = Meter::new("checking the stored files", 0, total);
         for (id, (size, digest)) in stored {
             let found = match archive.object(id)? {
                 Some(object) => Some(
-                    digest_of(object).with_context(|| format!("stored file {id} can't be read"))?,
+                    digest_of(Counted {
+                        from: object,
+                        meter: &mut meter,
+                    })
+                    .with_context(|| format!("stored file {id} can't be read"))?,
                 ),
                 None => None,
             };
