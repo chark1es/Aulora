@@ -70,7 +70,8 @@ fn unsent() -> Failure {
 }
 
 impl Carrier {
-    /// For the account with this number. Nothing if there is none.
+    /// For the account with this number. Nothing if there is none. It can be made at any
+    /// time: what the account heard before is looked up here.
     pub fn new(accounts: &mut Accounts, number: u64, now: Clock) -> Option<(Self, Step)> {
         let account = accounts.account(number)?;
         let (boards, first) = Boards::new(account.kept.user.clone());
@@ -88,6 +89,8 @@ impl Carrier {
         if online {
             outs.push_back(this.boards.hear(&News::Link(Link::Online), clock));
         }
+        let account = accounts.account(number)?;
+        outs.push_back(this.boards.set_rights(account.lists.me(), clock));
         let step = this.carry(accounts, outs, now);
         Some((this, step))
     }

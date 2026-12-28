@@ -184,3 +184,19 @@ fn whoever_loses_the_workspace_loses_its_boards() {
     let boards = app.carrier.boards();
     assert!(boards.list().is_empty() && boards.fresh().is_gone());
 }
+
+#[test]
+fn boards_that_are_opened_late_know_what_was_said_before() {
+    let mut app = App::new();
+    // The first view opens long after the connection, and nobody says any of it again.
+    let number = app.accounts.all()[0].number;
+    let (carrier, step) = Carrier::new(&mut app.accounts, number, now()).unwrap();
+    app.carrier = carrier;
+    app.take(step);
+    assert!(app.carrier.boards().is_online());
+    app.call(|boards, now| boards.open(&id("b"), now));
+    app.arrives("board:b", 1, json!(snapshot()));
+    app.call(|boards, now| boards.step(&id("c1"), Moves::Right, now));
+    let moves = |frame: &Value| frame["name"] == "board.move_card";
+    assert!(app.frames.iter().any(moves), "{:?}", app.says);
+}
