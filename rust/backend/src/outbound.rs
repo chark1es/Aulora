@@ -1,9 +1,10 @@
 //! Requests that the server makes. Every feature sends them through
 //! [`State::outbound`](crate::State::outbound), so a test can answer them.
-use crate::address::is_public;
+use crate::address::{is_local, is_public};
 use axum::http::{HeaderMap, Method};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::{
+    collections::HashSet,
     fmt,
     net::{IpAddr, SocketAddr},
     pin::Pin,
@@ -29,6 +30,8 @@ pub struct Request {
     /// Goes only to an HTTPS address in the public Internet. Set it with
     /// [`Request::public`] when a person chose the address.
     pub public: bool,
+    /// Goes to a host that the operator listed. Set it with [`Request::listed`].
+    pub listed: bool,
 }
 
 impl Request {
@@ -41,7 +44,16 @@ impl Request {
             timeout: Duration::from_secs(10),
             max_reply: 1024 * 1024,
             public: false,
+            listed: false,
         }
+    }
+    /// For a host from a list of the operator, see [`Hosts`]. It may be in a
+    /// private network. Where clouds keep their credentials stays out of reach,
+    /// also through a name.
+    #[must_use]
+    pub fn listed(mut self) -> Self {
+        self.listed = true;
+        self
     }
     /// For an address that a person chose, such as a push endpoint. It can't
     /// lead into the network of the server, also not through its name.
@@ -62,6 +74,11 @@ impl Request {
     pub fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.headers.push((name, value.into()));
         self
+    }
+    /// Whether the text of the address already breaks the promise of the request.
+    fn leads_astray(&self) -> bool {
+        (self.public && public_url(&self.url).is_none())
+            || (self.listed && !url::Url::parse(&self.url).is_ok_and(|url| may_be_listed(&url)))
     }
 }
 
@@ -158,7 +175,7 @@ impl Outbound {
     }
 
     pub async fn send(&self, request: Request) -> Result<Reply, Unreachable> {
-        if request.public && public_url(&request.url).is_none() {
+        if request.leads_astray() {
             return Err(Unreachable);
         }
         let (timeout, max) = (request.timeout, request.max_reply);
@@ -171,7 +188,7 @@ impl Outbound {
     /// Like [`Outbound::send`], and says after a failure whether the request
     /// can be repeated without arriving twice.
     pub async fn deliver(&self, request: Request) -> Result<Reply, Undelivered> {
-        if request.public && public_url(&request.url).is_none() {
+        if request.leads_astray() {
             return Err(Undelivered::NotSent);
         }
         let (timeout, max) = (request.timeout, request.max_reply);
@@ -184,7 +201,7 @@ impl Outbound {
 
     /// [`Outbound::send`] with the reply's headers.
     pub async fn exchange(&self, request: Request) -> Result<(Reply, HeaderMap), Unreachable> {
-        if request.public && public_url(&request.url).is_none() {
+        if request.leads_astray() {
             return Err(Unreachable);
         }
         let (timeout, max) = (request.timeout, request.max_reply);
@@ -201,19 +218,106 @@ impl fmt::Debug for Outbound {
     }
 }
 
-/// Finds only public addresses. The check and the connection use the same
-/// answer, so a name can't change in between.
-struct PublicOnly;
+/// Hosts that the operator trusts by name, as `host` or `host:port`, separated
+/// by commas or spaces. They may use HTTP and an address in a private network.
+/// Without a port, only 80 and 443 count, so that listing one service doesn't
+/// open all of a machine.
+#[derive(Default)]
+pub(crate) struct Hosts(HashSet<(String, u16)>);
 
-impl Resolve for PublicOnly {
+/// A host as both a list and an address name it.
+fn plain(url: &url::Url) -> Option<String> {
+    let host = url.host_str()?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    Some(host.strip_suffix('.').unwrap_or(host).to_owned())
+}
+
+/// Whether the text of an address allows it to be on a list at all.
+fn may_be_listed(url: &url::Url) -> bool {
+    let fits = |ip: IpAddr| is_public(ip) || is_local(ip);
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && match url.host() {
+            Some(url::Host::Ipv4(ip)) => fits(ip.into()),
+            Some(url::Host::Ipv6(ip)) => fits(ip.into()),
+            Some(url::Host::Domain(_)) => true,
+            None => false,
+        }
+}
+
+impl Hosts {
+    /// Also returns the entries that aren't `host` or `host:port`.
+    pub fn parse(text: &str) -> (Self, Vec<&str>) {
+        let (mut hosts, mut invalid) = (HashSet::new(), Vec::new());
+        for entry in text.split(|c: char| c == ',' || c.is_whitespace()) {
+            if entry.is_empty() {
+                continue;
+            }
+            match Self::entry(entry) {
+                Some((host, Some(port))) => {
+                    hosts.insert((host, port));
+                }
+                Some((host, None)) => {
+                    hosts.extend([(host.clone(), 80), (host, 443)]);
+                }
+                None => invalid.push(entry),
+            }
+        }
+        (Self(hosts), invalid)
+    }
+
+    fn entry(entry: &str) -> Option<(String, Option<u16>)> {
+        // The colons of an IPv6 address are inside of its brackets.
+        let (host, port) = match entry.rsplit_once(':') {
+            Some((host, port)) if !port.ends_with(']') => (host, Some(port.parse().ok()?)),
+            _ => (entry, None),
+        };
+        let name = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
+        let bracketed = host.starts_with('[') && host.ends_with(']');
+        if !bracketed && !host.chars().all(name) {
+            return None;
+        }
+        let url = url::Url::parse(&format!("http://{host}/")).ok()?;
+        Some((plain(&url)?, port))
+    }
+
+    /// Whether a request may go there with [`Request::listed`].
+    pub fn list(&self, url: &url::Url) -> bool {
+        may_be_listed(url)
+            && plain(url)
+                .zip(url.port_or_known_default())
+                .is_some_and(|place| self.0.contains(&place))
+    }
+}
+
+/// Which addresses a name may lead to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    Any,
+    Public,
+    /// Public or private, but never where clouds keep their credentials.
+    Listed,
+}
+
+/// Finds only addresses that are allowed. The check and the connection use the
+/// same answer, so a name can't change in between.
+struct Within(Reach);
+
+impl Resolve for Within {
     fn resolve(&self, name: Name) -> Resolving {
+        let reach = self.0;
         Box::pin(async move {
             let found: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
                 .await?
-                .filter(|address| is_public(address.ip()))
+                .filter(|address| match reach {
+                    Reach::Any => true,
+                    Reach::Public => is_public(address.ip()),
+                    Reach::Listed => is_public(address.ip()) || is_local(address.ip()),
+                })
                 .collect();
             if found.is_empty() {
-                return Err("the name has no public address".into());
+                return Err("the name has no address that is allowed".into());
             }
             Ok(Box::new(found.into_iter()) as Addrs)
         })
@@ -233,21 +337,26 @@ impl HttpClient for Held {
 struct System {
     any: OnceLock<Option<reqwest::Client>>,
     public: OnceLock<Option<reqwest::Client>>,
+    listed: OnceLock<Option<reqwest::Client>>,
 }
 
 impl System {
-    fn client(&self, public: bool) -> Result<&reqwest::Client, Undelivered> {
-        let client = if public { &self.public } else { &self.any };
+    fn client(&self, reach: Reach) -> Result<&reqwest::Client, Undelivered> {
+        let client = match reach {
+            Reach::Any => &self.any,
+            Reach::Public => &self.public,
+            Reach::Listed => &self.listed,
+        };
         client
             .get_or_init(|| {
                 let mut builder = reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .user_agent("Aulora");
-                if public {
+                if reach != Reach::Any {
                     // A proxy would look the name up by itself.
                     builder = builder
                         .no_proxy()
-                        .dns_resolver(Arc::new(PublicOnly))
+                        .dns_resolver(Arc::new(Within(reach)))
                         .connect_timeout(Duration::from_secs(5));
                 }
                 builder
@@ -262,7 +371,11 @@ impl System {
     /// The one place where a request leaves. The other methods drop what their
     /// callers don't ask for.
     async fn round_trip(&self, request: Request) -> Result<(Reply, HeaderMap), Undelivered> {
-        let client = self.client(request.public)?;
+        let client = self.client(match (request.public, request.listed) {
+            (true, _) => Reach::Public,
+            (false, true) => Reach::Listed,
+            (false, false) => Reach::Any,
+        })?;
         let mut call = client.request(request.method, request.url);
         for (name, value) in request.headers {
             call = call.header(name, value);
@@ -354,7 +467,7 @@ mod tests {
         let Ok(name) = "localhost".parse::<Name>() else {
             panic!("the name is valid");
         };
-        assert!(PublicOnly.resolve(name).await.is_err());
+        assert!(Within(Reach::Public).resolve(name).await.is_err());
         let system = Outbound::system();
         let inside = Request::get("https://127.0.0.1/").public();
         let result = system.deliver(inside).await;
@@ -363,6 +476,59 @@ mod tests {
         assert_eq!(system.send(inside).await.err(), Some(Unreachable));
         let inside = Request::get("https://127.0.0.1/").public();
         assert_eq!(system.exchange(inside).await.err(), Some(Unreachable));
+    }
+
+    #[tokio::test]
+    async fn a_listed_host_can_be_on_this_machine_and_never_link_local() {
+        let Ok(name) = "localhost".parse::<Name>() else {
+            panic!("the name is valid");
+        };
+        assert!(Within(Reach::Listed).resolve(name).await.is_ok());
+        let system = Outbound::system();
+        for bad in [
+            "http://169.254.169.254/",
+            "http://[fd00:ec2::254]/",
+            "http://user@localhost/",
+            "ftp://localhost/",
+        ] {
+            let result = system.deliver(Request::get(bad).listed()).await;
+            assert_eq!(result.err(), Some(Undelivered::NotSent), "{bad}");
+            let result = system.exchange(Request::get(bad).listed()).await;
+            assert_eq!(result.err(), Some(Unreachable), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_list_names_hosts_exactly() {
+        let (hosts, invalid) =
+            Hosts::parse("llm.home:8080, 192.168.1.20 Push.Home.\n[fd00::1]:9000,169.254.169.254");
+        assert!(invalid.is_empty(), "{invalid:?}");
+        let listed = |text: &str| url::Url::parse(text).is_ok_and(|url| hosts.list(&url));
+        for good in [
+            "http://llm.home:8080/v1",
+            "https://LLM.home.:8080/v1",
+            "http://192.168.1.20/v1",
+            "https://192.168.1.20/v1",
+            "http://push.home/",
+            "http://[fd00::1]:9000/",
+        ] {
+            assert!(listed(good), "{good}");
+        }
+        for bad in [
+            "http://llm.home/v1",
+            "http://llm.home:8081/v1",
+            "http://a.llm.home:8080/v1",
+            "http://192.168.1.21/v1",
+            "http://user@llm.home:8080/v1",
+            // Also if someone lists it.
+            "http://169.254.169.254/",
+            "https://push.example.com/",
+        ] {
+            assert!(!listed(bad), "{bad}");
+        }
+        let (hosts, invalid) = Hosts::parse("a.home:1, http://b.home/, c:d,e:99999, ");
+        assert_eq!(invalid, ["http://b.home/", "c:d", "e:99999"]);
+        assert_eq!(hosts.0.len(), 1);
     }
 
     #[tokio::test]

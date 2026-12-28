@@ -23,6 +23,7 @@ thrown away.
    | `BETTER_AUTH_SECRET` | Opens the second factors. Remove it after the move |
    | `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
    | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if it isn't the old one, as far as the export can tell |
+   | `SUMMARY_ALLOWED_HOSTS` | `host:port` of a model in your own network that writes summaries. The report says if it is missing |
    | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
    After step 4, `auloractl import --old-env <the old .env>` can do this for you. It lists by name what is
@@ -157,14 +158,14 @@ impl Import for Reactions {
 
 Done: accounts, passwords, providers, second factors, sign-in and mail settings, the workspace, its
 settings and owners, members, roles, overrides, categories, channels, conversations, bots' accounts and
-permissions, bans, invites, the audit log and the key registry.
+permissions, bans, invites, the audit log, the key registry, scheduled calls, guest links, transcripts
+and their settings.
 
 | Feature | Still has to import |
 | --- | --- |
 | chat | `messages`, `threadParticipants`, `reactions`, `readStates`, `broadcastMentionJobs` |
 | files | `_storage`, `files`, the logo in `server`, the limits in `instanceSettings` |
 | people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs`, the push relay in `instanceSettings` |
-| meetings | `scheduledCalls`, `callGuestLinks`, `callGuestSessions`, `transcriptionSessions`, `transcriptSegments`, `transcriptionConfig` |
 | board | `kanbanBoards`, `kanbanCards`, `kanbanComments`, `kanbanActivity` |
 | github | `kanbanGithub` |
 | notes | `noteFolders`, `notePages`, `noteRevisions`, `noteTags` |

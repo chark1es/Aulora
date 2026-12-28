@@ -31,6 +31,7 @@ mod legacy;
 mod licensing;
 pub mod limit;
 mod mail;
+mod meetings;
 mod module;
 mod notes;
 mod notifications;
@@ -59,6 +60,9 @@ pub use files::{WORKER, WorkerHealth, document_worker, examine_workers};
 pub use http::COOKIE;
 pub use identity::{issue_setup_token, recover_factor, seed_owner};
 pub use jobs::{Run, run_next, spawn_workers};
+pub use meetings::{
+    MeetingCopy, MeetingInfo, MeetingMoment, MeetingWatch, TranscriberHealth, transcriber_health,
+};
 pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
 pub use outbound::{
     Delivering, Exchanging, HttpClient, Outbound, Reply, Request, Sending, Undelivered, Unreachable,
@@ -105,6 +109,7 @@ pub fn modules() -> Vec<Module> {
         identity::module(),
         import::module(),
         mail::module(),
+        meetings::module(),
         notifications::module(),
         people::module(),
         board::module(),

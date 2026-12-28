@@ -101,6 +101,55 @@ no moderators.
 - Relay sign-ins, with the same variables and limits.
 - No history of calls. An import brings none.
 
+## Meetings
+
+### Can surprise someone
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| An invitation of everyone's role let nobody in. | It invites every member. | People who chose it for a planned call | Look at planned calls that name this role |
+| A planned call in a private channel was in everyone's list. | Only people in the channel see it. | Members who aren't in the channel | Nothing |
+| Whoever was in the channel's call stayed when an invite-only meeting began there. | The first invited person who joins is asked. If they agree, the room is the meeting's, and people who aren't invited are put out and told why. Until then everything stays as it is. | People in the channel at that moment | Plan the meeting without a channel |
+| A setting in the app was enough to send summaries to a model in the own network, or over http. | The host must also be in `SUMMARY_ALLOWED_HOSTS`. Everything else has to be a public https address, also after its name was looked up. | Servers with a model at home. The import and the settings say so | Set `SUMMARY_ALLOWED_HOSTS=ollama:11434`, with the host and port of the service |
+| The key for summaries went to any address that was entered. | A new address needs the key again. | Whoever changes the settings | Enter the key once more |
+
+### Different
+
+| 1.x | 2.0 | Who notices |
+| --- | --- | --- |
+| Invited people needed `ViewScheduledCalls` to see their meeting. | An invitation is enough. | Invited people without that permission |
+| Someone who was turned away could ask again at once by leaving first. | They wait a minute either way. | People who knock |
+| Hidden meetings used up places in the list of past ones. | The list is always full. | People with many meetings |
+| Keeping your voice out of a transcript was only in the app. | The server refuses it too, also from an old app. | Nobody |
+| A lost answer to the transcriber ended that person's transcript. | The same lines again get the same answer. | People with a bad connection to the transcriber |
+| Someone in a timeout could ask for a summary. | They can only read. | People in a timeout |
+| A new summary that was stopped halfway hid the old one. | The old one stays. | Whoever asks for another summary |
+| Turning guests off left them in the call. | They are out at once. | Guests in a call |
+| The names of guests lost look-alike characters. | Only characters that change the text around them go. | Nobody |
+
+### New
+
+| What | Who may |
+| --- | --- |
+| Closing the door of a meeting, so that nobody new gets in without asking | Its hosts |
+| Silencing and removing people in the meeting's call while it runs, except administrators and people with a higher role. It is in the audit log | Its hosts |
+| Seeing why one was put out of a call, and whom to ask to be let in again | Whoever was put out |
+| Searching what was said in all transcripts | `ViewTranscripts` |
+| Exporting a transcript with its summary as Markdown | `ViewTranscripts` |
+| A notice when a meeting opens, when it is planned, changed or cancelled, and when someone knocks | Everyone it concerns, once notifications use it |
+| A copy of a meeting in one's own calendar | Everyone who sees the meeting, once a calendar is connected |
+
+### The same as 1.x
+
+- No repeating meetings. 1.x had none either.
+- Titles, descriptions, names of guests, what was said and summaries are sealed.
+- The limits for meetings, links, guests and transcripts, and all their permissions.
+- Whoever may read transcripts reads all of them.
+- The requests of the transcriber, the prompts for summaries, and their provider and addresses.
+- Transcripts are kept for 30 days unless the settings say otherwise.
+- An import brings meetings, guest links, transcripts and the settings. Links that people have sent go on
+  working. Waiting rooms and guests' visits stay behind, because every call has ended.
+
 ## Identity
 
 | 1.x | 2.0 | Who notices | What an operator can do |
