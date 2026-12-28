@@ -514,8 +514,25 @@ async fn nobody_can_make_phones_ring_without_an_end() {
     for _ in 0..10 {
         ring(&mira).await.unwrap();
     }
-    assert_eq!(code(ring(&mira).await), Code::RateLimited);
-    // Nothing is left of the call that wasn't started, and others can call.
+    // The call begins, she hears why nobody comes, and Theo can still join her.
+    let (call, generation) = world.start(&mira, "dm").await;
+    assert_eq!((call.status, call.unrung), (CallStatus::Active, true));
+    assert!(call.ringing.is_empty());
+    assert!(
+        !world.see(&theo, &call.id).await.unrung,
+        "it is her business"
+    );
+    let (joined, theirs) = world.join(&theo, &call.id).await;
+    assert_eq!(users(&joined), ["mira", "theo"]);
+    assert!(!world.see(&mira, &call.id).await.unrung);
+    for (person, generation) in [(&theo, theirs), (&mira, generation)] {
+        let call = call.id.clone();
+        world
+            .run(person, &LeaveCall { call, generation })
+            .await
+            .unwrap();
+    }
+    // It counts for each person by themselves.
     ring(&theo).await.unwrap();
     // A voice channel rings nobody.
     let (call, generation) = world.start(&mira, "voice").await;

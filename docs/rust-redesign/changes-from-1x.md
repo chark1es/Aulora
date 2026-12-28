@@ -75,7 +75,7 @@ These were checked because they may look like changes.
 | --- | --- | --- | --- |
 | The app sent a heartbeat every few seconds, and lost its seat after 45 without one. | LiveKit says who is there. A lost app keeps its seat for 75 seconds, because apps try to come back for a minute. | Others see someone who crashed for up to two minutes | Nothing |
 | Signing out left the call running. | It ends the seat, also when the session is ended from another device. | People who sign out during a call | Nothing |
-| One could make others' devices ring as often as one liked. | After 10 calls that ring at once, 3 more are allowed each minute. Calls in voice channels ring nobody and don't count. | People who call very often | Nothing |
+| One could make others' devices ring as often as one liked. | 10 calls in a row ring, and then 3 more each minute. Beyond that a call still starts and people can join it, but it rings nobody, and the person who started it is told so. Calls in voice channels ring nobody and don't count. | People who call very often | Nothing |
 | Whoever started a ringing call and opened it again had answered it. | It goes on ringing. | People whose app restarts while it rings | Nothing |
 | A conversation rang everyone in it. | It rings only those who could answer, so nobody in a timeout. | People in a timeout | Nothing |
 | Calls and camera had one token for 4 hours and screens another for an hour. | One token for ten minutes, for one device and one room. | Nobody. The app gets a new one for each connection | Nothing |
