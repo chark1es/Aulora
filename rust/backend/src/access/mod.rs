@@ -9,6 +9,7 @@
 mod account;
 mod audit;
 mod channels;
+mod codes;
 mod directs;
 mod invites;
 mod members;
@@ -32,6 +33,8 @@ pub(crate) use account::{
 #[allow(unused_imports)]
 pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
 #[allow(unused_imports)]
+pub(crate) use codes::CodeKey;
+#[allow(unused_imports)]
 pub(crate) use settings::{require_addon, set_logo};
 #[allow(unused_imports)]
 pub(crate) use store::{
@@ -50,6 +53,11 @@ pub fn module() -> Module {
             200,
             "access",
             include_str!("../../migrations/0200_access.sql"),
+        )
+        .migration(
+            201,
+            "invite codes",
+            include_str!("../../migrations/0201_invite_codes.sql"),
         )
         .stream::<stream::Workspace>()
         .stream::<stream::User>()
