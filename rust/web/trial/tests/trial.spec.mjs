@@ -1,6 +1,5 @@
-// The same checks for both renderers. Checks of the accessibility tree ask by
-// role and name. The others use only keys, the pointer and `auloraProbe`, so
-// that a renderer without a tree can still pass them.
+// What the web client has to keep doing in every browser: the accessibility
+// tree, keyboard use, composition, copying, text size and long lists.
 import { expect, test } from "@playwright/test";
 
 const MESSAGES = 10_000;
@@ -30,24 +29,41 @@ async function open(page, hash = "", theme = "dark") {
 }
 
 test("runs under the strict policy in both themes", async ({ page, browserName }) => {
-  await page.goto("about:blank");
-  const graphics = await page.evaluate(() => ({
-    webgl2: !!document.createElement("canvas").getContext("webgl2"),
-  }));
-  measure("webgl2", graphics.webgl2);
   for (const theme of ["dark", "light"]) {
     for (const hash of ["", "#chat", "#document"]) {
       const problems = await open(page, hash, theme);
-      if (!hash) measure("webgpu", await page.evaluate(async () => !!(await navigator.gpu?.requestAdapter())));
+      expect((await probe(page)).scheme.toLowerCase()).toBe(theme);
+      // Before the screenshot: in WebKit, Playwright adds a <style> element
+      // for each one, and the policy rightly refuses it.
+      expect(problems).toEqual([]);
+      page.removeAllListeners("console");
       await test.info().attach(`${browserName}-${theme}${hash.replace("#", "-")}`, {
         body: await page.screenshot(),
         contentType: "image/png",
       });
-      expect(problems).toEqual([]);
-      expect((await probe(page)).scheme.toLowerCase()).toBe(theme);
       await page.goto("about:blank");
     }
   }
+});
+
+test("the newest message is whole on screen, whatever changes its height", async ({ page }) => {
+  await open(page, "#chat");
+  const last = page.getByRole("list", { name: "Messages" }).getByRole("listitem").last();
+  const whole = async () => {
+    await expect(last).toHaveAttribute("aria-posinset", `${(await probe(page)).messages}`);
+    await expect(last).toBeInViewport({ ratio: 0.99 });
+  };
+  await page.evaluate(() => document.fonts.ready);
+  await whole();
+  // A phone's keyboard takes about this much.
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: size.width, height: Math.round(size.height * 0.6) });
+  await whole();
+  await page.setViewportSize({ width: Math.round(size.width * 0.8), height: size.height });
+  await whole();
+  await page.keyboard.type("One\u00a0more ".repeat(30));
+  await page.keyboard.press("Enter");
+  await whole();
 });
 
 test("tree: sign-in names, states and errors", async ({ page }) => {
@@ -259,7 +275,7 @@ test("text at 200% grows and stays usable", async ({ page }) => {
   await settled(page);
   const after = await page.screenshot();
   await test.info().attach("text-200", { body: after, contentType: "image/png" });
-  expect(before.equals(after), "the page ignores the reader's text size").toBe(false);
+  expect(before.equals(after), "the page ignores the text size").toBe(false);
   const fits = await page.evaluate(
     () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
   );
@@ -303,11 +319,63 @@ test("reduced motion stops transitions", async ({ page }) => {
   expect(moving).toBe(0);
 });
 
+/** How far the element is from its end. Rows below the view are all measured. */
+const fromEnd = (page, selector) =>
+  page.evaluate((selector) => {
+    const list = document.querySelector(selector);
+    return list.scrollHeight - list.scrollTop - list.clientHeight;
+  }, selector);
+
+/** Scrolls up the same way each time, then waits until everything rests. */
+async function scrollUp(page, selector, moved = async () => {}) {
+  if (phone(test.info())) {
+    const session = await page.context().newCDPSession(page);
+    for (let swipe = 0; swipe < 12; swipe++) {
+      const touch = (type, y) =>
+        session.send("Input.dispatchTouchEvent", {
+          type,
+          touchPoints: type === "touchEnd" ? [] : [{ x: 200, y }],
+        });
+      await touch("touchStart", 300);
+      for (let y = 330; y <= 600; y += 30) {
+        await touch("touchMove", y);
+        await page.waitForTimeout(8);
+      }
+      await touch("touchEnd");
+      await page.waitForTimeout(50);
+    }
+  } else {
+    await page.mouse.move(700, 400);
+    for (let i = 0; i < 150; i++) {
+      await page.mouse.wheel(0, -240);
+      await page.waitForTimeout(16);
+    }
+  }
+  await moved();
+  let before = -1;
+  let now = await fromEnd(page, selector);
+  while (now !== before) {
+    before = now;
+    await page.waitForTimeout(400);
+    now = await fromEnd(page, selector);
+  }
+  return now;
+}
+
 test("scrolls 10,000 messages", async ({ page, browserName }) => {
   test.skip(phone(test.info()) && browserName !== "chromium", "No scripted touch scrolling.");
+  // How far this browser on this machine goes in a page with nothing to do.
+  await page.goto("about:blank");
+  await page.setContent(
+    `<body style="margin:0"><div id="plain" style="height:100vh;overflow-y:scroll">
+      <div style="height:700000px"></div></div>`,
+  );
+  await page.evaluate(() => document.querySelector("#plain").scrollTo(0, 700_000));
+  const plain = await scrollUp(page, "#plain");
+  measure("scrollPlain", plain.toFixed(0));
+  expect(plain, "the machine delivers scrolling at all").toBeGreaterThan(2000);
+
   await open(page, "#chat");
-  const from = (await probe(page)).scrollTop;
-  expect(from).toBeGreaterThan(100_000);
   const session = browserName === "chromium" ? await page.context().newCDPSession(page) : null;
   if (session) await session.send("Performance.enable");
   const cost = async () =>
@@ -326,36 +394,34 @@ test("scrolls 10,000 messages", async ({ page, browserName }) => {
     };
     window.timer_ = requestAnimationFrame(tick);
   });
-  if (phone(test.info())) {
-    await session.send("Input.synthesizeScrollGesture", {
-      x: 200,
-      y: 450,
-      yDistance: 12_000,
-      speed: 4000,
-      gestureSourceType: "touch",
+  let frames = [];
+  let end = null;
+  const list = await scrollUp(page, ".timeline", async () => {
+    frames = await page.evaluate(() => {
+      cancelAnimationFrame(window.timer_);
+      return window.frames_.slice(1).sort((a, b) => a - b);
     });
-  } else {
-    await page.mouse.move(700, 400);
-    for (let i = 0; i < 150; i++) {
-      await page.mouse.wheel(0, -240);
-      await page.waitForTimeout(16);
-    }
-  }
-  const frames = await page.evaluate(() => {
-    cancelAnimationFrame(window.timer_);
-    return window.frames_.slice(1).sort((a, b) => a - b);
+    end = await cost();
   });
   const at = (q) => frames[Math.min(frames.length - 1, Math.floor(frames.length * q))].toFixed(1);
+  measure("scrollList", list.toFixed(0));
   measure("scrollP50", at(0.5));
   measure("scrollP95", at(0.95));
   measure("scrollMax", at(1));
-  const end = await cost();
   if (end) {
     const busy = (end.TaskDuration - start.TaskDuration) * 1000;
     measure("scrollTaskPerFrame", (busy / frames.length).toFixed(2));
     measure("heapMB", (end.JSHeapUsedSize / 1e6).toFixed(1));
   }
-  await expect.poll(async () => from - (await probe(page)).scrollTop).toBeGreaterThan(8000);
+  // The list may cost a little of a fling, but it must not stop one.
+  expect(list).toBeGreaterThan(plain * 0.8);
+  // It rests on drawn rows, not on a blank stretch.
+  const { x, y, width, height } = await page.locator(".timeline").boundingBox();
+  const row = await page.evaluate(
+    ([x, y]) => !!document.elementFromPoint(x, y)?.closest("[data-row]"),
+    [x + width / 2, y + height / 2],
+  );
+  expect(row).toBe(true);
 });
 
 test("starts", async ({ browser, baseURL }) => {

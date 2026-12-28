@@ -3,13 +3,19 @@
 //! Rows stay in normal flow and in order, so selection, find and reading order
 //! work as in any page. The space of the rows that aren't drawn is a margin on
 //! the next one that is.
+//!
+//! Rows are measured once they are drawn, and earlier rows then turn out
+//! taller or shorter than estimated. Correcting the scroll position for that
+//! while someone scrolls can stop the scroll in Safari. So the list absorbs
+//! the difference as slack above its first row, and settles it once the
+//! scrolling pauses.
 use crate::Heights;
 use leptos::{
     ev::KeyboardEvent,
     html::{Div, Li, Ol},
     prelude::*,
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
     Element, FocusOptions, HtmlElement, ResizeObserver, ResizeObserverEntry, ScrollIntoViewOptions,
@@ -20,6 +26,8 @@ use web_sys::{
 const OVERSCAN: f64 = 400.;
 /// This close to the end counts as reading the newest row.
 const NEAR_END: f64 = 4.;
+/// Scrolling has paused when no event came for this long.
+const PAUSE: Duration = Duration::from_millis(150);
 const ROW: &str = "data-row";
 
 type Callback = Closure<dyn FnMut(js_sys::Array)>;
@@ -31,6 +39,12 @@ struct Inner {
     first: i64,
     /// Follow the newest row.
     pinned: bool,
+    /// How much lower the rows are drawn than `heights` says.
+    slack: f64,
+    /// The last known scroll position. Only someone scrolling up gets above it.
+    last: f64,
+    /// Ends the present scroll, if there is one.
+    pause: Option<TimeoutHandle>,
     observer: Option<(ResizeObserver, Callback)>,
 }
 
@@ -66,6 +80,9 @@ impl Rows {
                 heights: Heights::new(count, estimate),
                 first: 0,
                 pinned: true,
+                slack: 0.,
+                last: 0.,
+                pause: None,
                 observer: None,
             }),
             shown: RwSignal::new(vec![]),
@@ -78,8 +95,7 @@ impl Rows {
 
     /// Adds rows after the newest one. The view moves only if it was there.
     pub fn append(&self, count: usize) {
-        self.inner.update_value(|i| i.heights.append(count));
-        self.settle();
+        self.keep_place(|inner| inner.heights.append(count));
     }
 
     /// Adds rows before the first one. What is on screen stays in place.
@@ -96,7 +112,7 @@ impl Rows {
         self.settle();
     }
 
-    pub fn scroll_top(&self) -> f64 {
+    fn position(&self) -> f64 {
         self.frame.get_untracked().map_or(0., |frame| {
             // web-sys rounds this to whole pixels, and the error adds up.
             js_sys::Reflect::get(&frame, &JsValue::from_str("scrollTop"))
@@ -106,44 +122,69 @@ impl Rows {
         })
     }
 
+    /// The last position that still scrolls down.
+    fn end(&self) -> f64 {
+        self.frame.get_untracked().map_or(0., |frame| {
+            f64::from(frame.scroll_height() - frame.client_height())
+        })
+    }
+
+    fn scroll_to(&self, position: f64) {
+        if (position - self.position()).abs() > 0.01
+            && let Some(frame) = self.frame.get_untracked()
+        {
+            frame.scroll_to_with_x_and_y(0., position);
+        }
+        let last = self.position();
+        self.inner.update_value(|i| i.last = last);
+    }
+
     /// Changes heights without moving the first visible row.
     fn keep_place(&self, change: impl FnOnce(&mut Inner)) {
-        let top = self.scroll_top();
-        let mut target = top;
+        let position = self.position();
+        let mut scrolling = false;
         self.inner.update_value(|inner| {
+            let top = position - inner.slack;
             let anchor = inner.heights.at(top);
             let row = inner.first + anchor as i64;
             let inside = top - inner.heights.top(anchor);
             change(inner);
             if let Some(index) = inner.index(row) {
-                target = inner.heights.top(index) + inside;
+                inner.slack = position - inner.heights.top(index) - inside;
             }
+            scrolling = inner.pause.is_some() && !inner.pinned;
         });
-        self.stretch();
-        if let Some(frame) = self.frame.get_untracked()
-            && (target - top).abs() > 0.01
-        {
-            frame.scroll_to_with_x_and_y(0., target);
+        if scrolling {
+            self.stretch();
+            self.draw();
+        } else {
+            self.settle();
         }
-        self.settle();
     }
 
     /// Gives the list its whole height now, because a scroll position beyond
     /// the present height would be cut off.
     fn stretch(&self) {
-        let total = self.inner.with_value(|i| i.heights.total());
+        let total = self.inner.with_value(|i| i.heights.total() + i.slack);
         if let Some(list) = self.list.get_untracked() {
             let list: &HtmlElement = &list;
             let _ = list.style().set_property("--height", &format!("{total}px"));
         }
     }
 
-    fn settle(&self) {
+    /// Turns the slack into a scroll position. Nothing on screen moves.
+    fn level(&self) {
+        let slack = self.inner.with_value(|i| i.slack);
+        let target = self.position() - slack;
+        self.inner.update_value(|i| i.slack = 0.);
         self.stretch();
-        if self.inner.with_value(|i| i.pinned)
-            && let Some(frame) = self.frame.get_untracked()
-        {
-            frame.scroll_to_with_x_and_y(0., f64::from(frame.scroll_height()));
+        self.scroll_to(target);
+    }
+
+    fn settle(&self) {
+        self.level();
+        if self.inner.with_value(|i| i.pinned) {
+            self.scroll_to(self.end());
         }
         self.draw();
     }
@@ -152,7 +193,7 @@ impl Rows {
         let Some(frame) = self.frame.get_untracked() else {
             return;
         };
-        let top = self.scroll_top();
+        let top = self.position() - self.inner.with_value(|i| i.slack);
         let bottom = top + f64::from(frame.client_height());
         let rows: Vec<i64> = self.inner.with_value(|inner| {
             if inner.heights.is_empty() {
@@ -187,22 +228,53 @@ impl Rows {
                 let Some(index) = inner.index(row) else {
                     return 0.;
                 };
+                // The first drawn row also carries the slack.
                 let end = before
                     .and_then(|r| inner.index(r))
-                    .map_or(0., |i| inner.heights.top(i + 1));
+                    .map_or(-inner.slack, |i| inner.heights.top(i + 1));
                 (inner.heights.top(index) - end).max(0.)
             })
         })
     }
 
     fn scrolled(&self) {
-        let Some(frame) = self.frame.get_untracked() else {
-            return;
-        };
-        let end = f64::from(frame.scroll_height() - frame.client_height());
-        let pinned = self.scroll_top() >= end - NEAR_END;
-        self.inner.update_value(|i| i.pinned = pinned);
+        let (position, end) = (self.position(), self.end());
+        let mut level = false;
+        self.inner.update_value(|i| {
+            // Rows that turn out taller move the end away without anyone
+            // scrolling, so only a move up stops following it.
+            if position >= end - NEAR_END {
+                i.pinned = true;
+            } else if position < i.last - 1. {
+                i.pinned = false;
+            }
+            i.last = position;
+            // The slack must be gone before the first row is reached.
+            level = i.slack != 0. && position.min(position - i.slack) < OVERSCAN;
+        });
+        self.pause_later();
+        if level {
+            self.level();
+        }
         self.draw();
+    }
+
+    fn pause_later(&self) {
+        let rows = *self;
+        let next = set_timeout_with_handle(
+            move || {
+                // The list can be gone by now.
+                if rows.inner.try_update_value(|i| i.pause = None).is_some() {
+                    rows.settle();
+                }
+            },
+            PAUSE,
+        );
+        self.inner.update_value(|i| {
+            if let Some(earlier) = std::mem::replace(&mut i.pause, next.ok()) {
+                earlier.clear();
+            }
+        });
     }
 
     fn resized(&self, entries: &js_sys::Array) {
@@ -259,6 +331,9 @@ impl Rows {
             if let Some((observer, _)) = i.observer.take() {
                 observer.disconnect();
             }
+            if let Some(pause) = i.pause.take() {
+                pause.clear();
+            }
         });
     }
 
@@ -295,7 +370,9 @@ impl Rows {
     /// Draws the row, then focuses it and brings it into view.
     pub fn focus(&self, row: i64) {
         self.active.set(Some(row));
-        self.draw();
+        // Following the newest row would pull the view away from this one.
+        self.inner.update_value(|i| i.pinned = row == i.end() - 1);
+        self.settle();
         let rows = *self;
         // The row exists in the page once the pending effects have run.
         request_animation_frame(move || {
@@ -312,6 +389,11 @@ impl Rows {
             let nearest = ScrollIntoViewOptions::new();
             nearest.set_block(ScrollLogicalPosition::Nearest);
             element.scroll_into_view_with_scroll_into_view_options(&nearest);
+            let (last, end) = (rows.position(), rows.end());
+            rows.inner.update_value(|i| {
+                i.last = last;
+                i.pinned = last >= end - NEAR_END;
+            });
         });
     }
 }
@@ -355,7 +437,13 @@ pub fn Timeline(
         }
     };
     view! {
-        <div class="timeline" node_ref=rows.frame on:scroll=move |_| rows.scrolled()>
+        // Firefox makes every scroller a tab stop. The rows already are one.
+        <div
+            class="timeline"
+            tabindex="-1"
+            node_ref=rows.frame
+            on:scroll=move |_| rows.scrolled()
+        >
             // Safari drops the role of a list without markers unless it is named.
             <ol
                 role="list"

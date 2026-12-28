@@ -2,7 +2,7 @@
 # and server builds and their lockfile. See the README.
 [workspace]
 resolver = "3"
-members = ["crates/*", "trial/state", "trial/leptos", "trial/gpui"]
+members = ["crates/*", "trial/state", "trial/leptos"]
 
 [workspace.package]
 version = "0.1.0"
