@@ -13,7 +13,8 @@ pub struct Edges {
 ///
 /// A keyboard can claim any height, even all of it, such as one that floats or
 /// draws over the app. Whatever it claims, `room` stays for the screen below the
-/// top bars, which is enough for its title and a text field.
+/// top bars. That has to be what the screen needs and no more: everything above the
+/// real room is behind the keyboard.
 pub fn padding(bars: Edges, keyboard: i32, height: i32, room: i32) -> Edges {
     let most = height - bars.top - room;
     Edges {
@@ -42,6 +43,23 @@ mod tests {
 
     /// 120 dp on the same screen.
     const ROOM: i32 = 315;
+
+    /// A phone of 360 dp, on its side, with an ordinary keyboard of 260 dp. In dp.
+    #[test]
+    fn a_small_phone_on_its_side_shows_the_whole_field() {
+        let bars = Edges {
+            top: 24,
+            bottom: 0,
+            ..BARS
+        };
+        let field = 56;
+        let left = padding(bars, 260, 360, field);
+        assert_eq!(left.bottom, 260);
+        assert!(360 - left.top - left.bottom >= field);
+        // With the room of a reply, 28 dp of it would be behind the keyboard, and with
+        // more room even the field.
+        assert_eq!(padding(bars, 260, 360, 104).bottom, 232);
+    }
 
     #[test]
     fn an_ordinary_keyboard_gets_what_it_asks_for() {

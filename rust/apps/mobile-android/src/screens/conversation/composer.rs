@@ -6,13 +6,10 @@ use aulora_ui_android::{Host, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
 use super::{CANCEL_BUTTON, CANCEL_EDIT_BUTTON, SAVE_BUTTON, SEND_BUTTON};
-use crate::{android::*, model::edit::Edit};
-
-/// The server rejects longer messages (`MAX_BODY` in aulora-protocol). Android
-/// counts UTF-16 units, so this is never the looser of the two. It covers what
-/// someone types, not the short quote that a reply adds. Editing a message that
-/// is already longer can't make it any longer.
-const MAX_BODY: jint = 4000;
+use crate::{
+    android::*,
+    model::{edit::Edit, length},
+};
 
 /// Text, several lines, capital letters at the start of a sentence.
 const MESSAGE_INPUT: jint = 0x1 | 0x2_0000 | 0x4000;
@@ -29,6 +26,8 @@ pub struct Composer {
     preview: Global<TextView<'static>>,
     editor: Global<LinearLayout<'static>>,
     edited: Global<EditText<'static>>,
+    /// What is wrong with the length, above whichever field is shown.
+    problem: Global<TextView<'static>>,
 }
 
 impl Composer {
@@ -43,6 +42,12 @@ impl Composer {
     ) -> Result<Self> {
         let style = &host.style;
         let context: &Context = host.activity.as_ref();
+        let color = style.palette.danger;
+        let problem = style.text(env, context, Size::Ui, color, &style.strong)?;
+        style.pad(env, problem.as_ref(), 4, 1)?;
+        announce_changes(env, problem.as_ref())?;
+        show_if(env, problem.as_ref(), false)?;
+        add(env, root, &problem, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         let compose = LinearLayout::new(env, context)?;
         compose.set_orientation(env, VERTICAL)?;
         let cancel = (CANCEL_BUTTON, "Cancel reply");
@@ -51,7 +56,7 @@ impl Composer {
         show_if(env, bar.as_ref(), reply.is_some())?;
         add(env, &compose, &bar, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         let field = style.field(env, context, "Message", draft, MESSAGE_INPUT, IME_OPTIONS)?;
-        limit(env, field.as_ref(), MAX_BODY)?;
+        limit(env, field.as_ref(), length::FIELD)?;
         let send = (SEND_BUTTON, "Send");
         field_bar(env, style, context, &compose, &field, send, click)?;
         add(env, root, &compose, MATCH_PARENT, WRAP_CONTENT, 0.)?;
@@ -62,6 +67,7 @@ impl Composer {
         let (bar_above, _) = cue(env, style, context, EDITING, cancel, click)?;
         add(env, &editor, &bar_above, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         let edited = style.field(env, context, "Edit message", "", MESSAGE_INPUT, IME_OPTIONS)?;
+        limit(env, edited.as_ref(), length::FIELD)?;
         let save = (SAVE_BUTTON, "Save");
         field_bar(env, style, context, &editor, &edited, save, click)?;
         show_if(env, editor.as_ref(), false)?;
@@ -73,6 +79,7 @@ impl Composer {
             preview: env.new_global_ref(&preview)?,
             editor: env.new_global_ref(&editor)?,
             edited: env.new_global_ref(&edited)?,
+            problem: env.new_global_ref(&problem)?,
         })
     }
 
@@ -88,6 +95,36 @@ impl Composer {
     /// Means nothing unless there is an edit.
     pub fn edited_text(&self, env: &mut Env) -> Result<String> {
         text_of(env, self.edited.as_ref())
+    }
+
+    /// Reports every change of either field. Only once the screen is the current one,
+    /// because setting the first text would be a change too.
+    pub fn watch(&self, env: &mut Env, host: &Host, screen: jint) -> Result<()> {
+        for field in [&self.field, &self.edited] {
+            let listener = SearchListener::new(env, host.id, screen)?;
+            let text: &TextView = field.as_ref();
+            text.add_text_changed_listener(env, &listener)?;
+        }
+        Ok(())
+    }
+
+    pub fn show_problem(&self, env: &mut Env, problem: Option<&str>) -> Result<()> {
+        if let Some(problem) = problem {
+            set_text(env, &self.problem, problem)?;
+        }
+        show_if(env, self.problem.as_ref(), problem.is_some())
+    }
+
+    fn shown_field(&self, editing: bool) -> &EditText<'static> {
+        if editing { &self.edited } else { &self.field }
+    }
+
+    pub fn cursor(&self, env: &mut Env, editing: bool) -> Result<Option<(jint, jint)>> {
+        cursor(env, self.shown_field(editing))
+    }
+
+    pub fn restore_cursor(&self, env: &mut Env, editing: bool, place: (jint, jint)) -> Result<()> {
+        restore_cursor(env, self.shown_field(editing), place)
     }
 
     pub fn clear(&self, env: &mut Env) -> Result<()> {
@@ -110,8 +147,6 @@ impl Composer {
 
     pub fn open_editor(&self, env: &mut Env, edit: &Edit) -> Result<()> {
         let field: &TextView = self.edited.as_ref();
-        // First, because Android also cuts text that is set from here.
-        limit(env, field, edit_limit(&edit.original))?;
         set_text(env, field, &edit.text)?;
         self.edited.set_selection(env, units(&edit.text))?;
         swap(
@@ -138,12 +173,6 @@ impl Composer {
         show_keyboard(env, host.activity.as_ref(), field)?;
         say(env, field, spoken)
     }
-}
-
-/// A reply's quote can take a sent message past the usual limit, so the editor
-/// always has room for the whole original.
-fn edit_limit(original: &str) -> jint {
-    MAX_BODY.max(units(original))
 }
 
 /// Adds `field` to `parent`, with its button beside it.
@@ -195,23 +224,4 @@ fn cue<'local>(
     name(env, cancel.as_ref(), label)?;
     add(env, &bar, &cancel, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
     Ok((bar, cue))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_editor_has_room_for_a_full_message_and_its_quote() {
-        let mut chat = aulora_chat::Chat::default();
-        chat.open(1);
-        chat.reply_to(0);
-        // Two UTF-16 units each, so this fills the message field exactly.
-        chat.edit("🗺".repeat(MAX_BODY as usize / 2));
-        assert!(chat.send());
-        let body = &chat.messages().last().unwrap().body;
-        assert!(units(body) > MAX_BODY);
-        assert_eq!(edit_limit(body), units(body));
-        assert_eq!(edit_limit("short"), MAX_BODY);
-    }
 }

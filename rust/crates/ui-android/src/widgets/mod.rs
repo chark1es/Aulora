@@ -115,6 +115,27 @@ pub fn show_keyboard(env: &mut Env, context: &Context, field: &View) -> Result<(
     Ok(())
 }
 
+/// Where the cursor is in a field that has the focus, or what is selected there. It is
+/// counted as Android counts, and the two are the same without a selection.
+pub fn cursor(env: &mut Env, field: &EditText) -> Result<Option<(jint, jint)>> {
+    let view: &View = field.as_ref();
+    if !view.is_focused(env)? {
+        return Ok(None);
+    }
+    let text: &TextView = field.as_ref();
+    let (start, end) = (text.get_selection_start(env)?, text.get_selection_end(env)?);
+    // Android says -1 without a cursor.
+    Ok((start >= 0 && end >= 0).then_some((start, end)))
+}
+
+/// Puts the focus and the cursor back. The text may have changed since.
+pub fn restore_cursor(env: &mut Env, field: &EditText, (start, end): (jint, jint)) -> Result<()> {
+    let view: &View = field.as_ref();
+    view.request_focus(env)?;
+    let length = units(&text_of(env, field.as_ref())?);
+    field.select(env, start.clamp(0, length), end.clamp(0, length))
+}
+
 /// The length of `text` as Android counts it.
 pub fn units(text: &str) -> jint {
     text.encode_utf16().count() as jint

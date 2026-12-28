@@ -35,6 +35,8 @@ pub struct Host {
     pub activity: Global<Activity<'static>>,
     pub style: Style,
     number: Cell<jint>,
+    /// Whether a keyboard covers part of the window.
+    keyboard: Cell<bool>,
     shown: RefCell<Option<Rc<dyn Screen>>>,
 }
 
@@ -56,6 +58,7 @@ impl Host {
             style: Style::load(env, activity)?,
             activity: env.new_global_ref(activity)?,
             number: Cell::new(0),
+            keyboard: Cell::new(false),
             shown: RefCell::default(),
         });
         HOSTS.with_borrow_mut(|hosts| hosts.insert(id, host.clone()));
@@ -87,6 +90,31 @@ impl Host {
         self.shown.replace(Some(screen.clone()));
         screen.fill(env, self)?;
         self.activity.set_content_view(env, screen.root())
+    }
+
+    pub(crate) fn set_keyboard(&self, open: bool) {
+        self.keyboard.set(open);
+    }
+
+    pub fn has_keyboard(&self) -> bool {
+        self.keyboard.get()
+    }
+
+    /// Whether Android opens the keyboard by itself once the window has the focus, for
+    /// an activity that takes over from one where it was open. Asking for it before then
+    /// does nothing.
+    pub fn open_keyboard_at_start(&self, env: &mut Env, open: bool) -> Result<()> {
+        // Values of `WindowManager.LayoutParams`.
+        const ADJUST_RESIZE: jint = 0x10;
+        const STATE_UNCHANGED: jint = 1;
+        const STATE_ALWAYS_VISIBLE: jint = 5;
+        let state = if open {
+            STATE_ALWAYS_VISIBLE
+        } else {
+            STATE_UNCHANGED
+        };
+        let window = self.activity.get_window(env)?;
+        window.set_soft_input_mode(env, ADJUST_RESIZE | state)
     }
 
     /// Lets go of the views. What they call back meanwhile finds no screen.

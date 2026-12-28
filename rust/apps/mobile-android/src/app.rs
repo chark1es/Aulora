@@ -3,7 +3,7 @@
 //! come and go, and rotation needs nothing kept, because all of it is here.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
@@ -11,7 +11,12 @@ use std::{
 
 use aulora_api::identity::Device;
 use aulora_ui_android::Host;
-use jni::{Env, errors::Result, refs::Global, sys::jlong};
+use jni::{
+    Env,
+    errors::Result,
+    refs::Global,
+    sys::{jint, jlong},
+};
 
 use crate::{
     android::*,
@@ -40,9 +45,14 @@ pub struct App {
     windows: RefCell<Vec<Rc<Window>>>,
     /// What the client described last.
     view: RefCell<Option<Described>>,
+    /// Where someone was typing, for an activity that takes over.
+    cursor: Cell<Option<Cursor>>,
     /// Tells about the network for as long as the process lives.
     _network: Option<Global<NetworkListener<'static>>>,
 }
+
+/// The field, the selection in it, and whether the keyboard was open.
+type Cursor = (Kind, (jint, jint), bool);
 
 struct Window {
     host: Rc<Host>,
@@ -97,6 +107,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         net,
         windows: RefCell::default(),
         view: RefCell::new(None),
+        cursor: Cell::new(None),
         _network: listen(env, context),
     });
     APP.set(Some(app.clone()));
@@ -202,6 +213,14 @@ impl App {
 
     pub fn remember(&self, typed: &Typed) {
         self.client.borrow_mut().remember(typed);
+    }
+
+    pub fn leave_cursor(&self, kind: Kind, cursor: (jint, jint), keyboard: bool) {
+        self.cursor.set(Some((kind, cursor, keyboard)));
+    }
+
+    pub fn take_cursor(&self) -> Option<Cursor> {
+        self.cursor.take()
     }
 
     pub fn act(self: &Rc<Self>, env: &mut Env, action: &Action, typed: &Typed) -> Result<()> {

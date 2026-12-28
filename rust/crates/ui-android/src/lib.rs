@@ -18,4 +18,4 @@ mod screen;
 pub mod widgets;
 
 pub use host::Host;
-pub use screen::{Base, Screen};
+pub use screen::{Base, FIELD_ROOM, Screen};

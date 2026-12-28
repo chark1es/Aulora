@@ -61,7 +61,10 @@ bind! { Activity => "android.app.Activity",
 }
 
 bind! { Window => "android.view.Window",
-    methods { fn set_decor_fits_system_windows(fits: jboolean) },
+    methods {
+        fn set_decor_fits_system_windows(fits: jboolean),
+        fn set_soft_input_mode(mode: jint),
+    },
 }
 
 bind! { WindowManager => "android.view.WindowManager",

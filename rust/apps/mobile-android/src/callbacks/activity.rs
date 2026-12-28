@@ -19,7 +19,7 @@ use crate::{
     android::{Activity, Bundle, Context, Intent, PrintWriter, SpikeActivity},
     model::{
         Model,
-        chat::ChatModel,
+        chat::{ChatModel, Typing},
         edit::Edit,
         saved::{Saved, Store, Thread},
     },
@@ -28,8 +28,9 @@ use crate::{
     voice,
 };
 
-/// An `am start --ei` extra: how many synthetic older messages to load. Launchers
-/// never send it.
+/// An `am start --ei` extra: how many synthetic older messages to load. Only a build for
+/// the device tests knows it.
+#[cfg(feature = "archive")]
 const ARCHIVE: &str = "archive";
 
 thread_local! {
@@ -59,6 +60,9 @@ pub fn on_create<'local>(
                 restore(env, &state, file)?
             };
             let mut chat = ChatModel::new(chat, edit);
+            if !state.is_null() {
+                chat.typing = restore_typing(env, &state)?;
+            }
             chat.load_archive(archive(env, &activity)?);
             let intent = activity.get_intent(env)?;
             let opens = state.is_null() && !intent.is_null() && voice::is_open(env, &intent)?;
@@ -94,6 +98,12 @@ pub fn on_new_intent<'local>(
     screens::show(env, &session.host, &session.state)
 }
 
+#[cfg(not(feature = "archive"))]
+fn archive(_: &mut Env, _: &Activity) -> Result<usize> {
+    Ok(0)
+}
+
+#[cfg(feature = "archive")]
 fn archive(env: &mut Env, activity: &Activity) -> Result<usize> {
     let intent = activity.get_intent(env)?;
     if intent.is_null() {
@@ -127,6 +137,10 @@ pub fn on_pause<'local>(
     id: jlong,
     _: SpikeActivity<'local>,
 ) -> Result<()> {
+    if let Some(session) = state::get(id) {
+        // Whoever comes back finds the keyboard as they left it.
+        session.host.open_keyboard_at_start(env, false)?;
+    }
     store(env, id)
 }
 
@@ -163,15 +177,20 @@ pub fn on_save_instance_state<'local>(
         return Ok(());
     };
     session.host.collect(env)?;
-    let (saved, edit, audio) = {
+    let (saved, edit, audio, typing) = {
         let model = session.state.model.borrow();
         let chat = &model.chat.chat;
         let edit = model.chat.edit.as_ref().map(|edit| edit.to_saved(chat));
-        (Saved::capture(chat), edit, model.audio)
+        (Saved::capture(chat), edit, model.audio, model.chat.typing)
     };
     write(env, &state, &saved)?;
     if let Some(edit) = edit {
         put_strings(env, &state, EDIT, &edit.each_ref().map(String::as_str))?;
+    }
+    if let Some(typing) = typing {
+        put_int(env, &state, CURSOR_START, typing.cursor.0)?;
+        put_int(env, &state, CURSOR_END, typing.cursor.1)?;
+        put_int(env, &state, KEYBOARD, typing.keyboard.into())?;
     }
     put_int(env, &state, AUDIO, audio.into())?;
     put_int(env, &state, UNREAD, session.state.unread().into())
@@ -240,6 +259,9 @@ const DRAFTS: &str = "drafts";
 const UNREAD: &str = "unread";
 const EDIT: &str = "edit";
 const AUDIO: &str = "audio";
+const CURSOR_START: &str = "cursor-start";
+const CURSOR_END: &str = "cursor-end";
+const KEYBOARD: &str = "keyboard";
 
 type Restored = (Store, aulora_chat::Chat, Option<Edit>, bool);
 
@@ -259,6 +281,16 @@ fn restore(env: &mut Env, state: &Bundle, file: Option<SessionFile>) -> Result<R
         .and_then(|saved| Edit::restore(&mut chat, saved));
     let audio = get_int(env, state, AUDIO, 0)? != 0;
     Ok((store, chat, edit, audio))
+}
+
+fn restore_typing(env: &mut Env, state: &Bundle) -> Result<Option<Typing>> {
+    let start = get_int(env, state, CURSOR_START, -1)?;
+    let end = get_int(env, state, CURSOR_END, -1)?;
+    let keyboard = get_int(env, state, KEYBOARD, 0)? != 0;
+    Ok((start >= 0 && end >= 0).then_some(Typing {
+        cursor: (start, end),
+        keyboard,
+    }))
 }
 
 fn write(env: &mut Env, bundle: &Bundle, saved: &Saved) -> Result<()> {

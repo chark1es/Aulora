@@ -63,15 +63,19 @@ impl<'local> Frame<'local> {
 }
 
 /// Keeps `root` clear of the system bars, the display cutout and the keyboard.
-pub fn fit(env: &mut Env, host: &Host, root: &View, insets: &WindowInsets) -> Result<()> {
+pub fn fit(
+    env: &mut Env,
+    host: &Host,
+    root: &View,
+    room: f32,
+    insets: &WindowInsets,
+) -> Result<()> {
     // Values of `WindowInsets.Type`: status, navigation and caption bars, the
     // keyboard, and the cutout.
     const BARS: jint = 0x1 | 0x2 | 0x4 | 0x80;
     const KEYBOARD: jint = 0x8;
-    /// What a screen always keeps, in dp: a text field, and a bar above it.
-    const ROOM: f32 = 120.;
-    /// The same with the title.
-    const ROOM_WITH_TITLE: f32 = 160.;
+    /// What the title takes, in dp.
+    const TITLE: f32 = 56.;
     let bars = insets.get_insets(env, BARS)?;
     let bars = Edges {
         left: bars.left(env)?,
@@ -80,18 +84,19 @@ pub fn fit(env: &mut Env, host: &Host, root: &View, insets: &WindowInsets) -> Re
         bottom: bars.bottom(env)?,
     };
     let keyboard = insets.get_insets(env, KEYBOARD)?.bottom(env)?;
+    host.set_keyboard(keyboard > bars.bottom);
     let height = host
         .activity
         .get_window_manager(env)?
         .get_current_window_metrics(env)?
         .get_bounds(env)?
         .height(env)?;
-    let edges = insets::padding(bars, keyboard, height, host.style.px(ROOM));
+    let edges = insets::padding(bars, keyboard, height, host.style.px(room));
     root.set_padding(env, edges.left, edges.top, edges.right, edges.bottom)?;
     let header = env
         .new_cast_local_ref::<ViewGroup>(root)?
         .get_child_at(env, 0)?;
-    let needed = host.style.px(ROOM_WITH_TITLE);
+    let needed = host.style.px(room + TITLE);
     let fits = insets::title_fits(edges, bars, height, needed);
     show_if(env, &header, fits)
 }

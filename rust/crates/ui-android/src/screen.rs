@@ -15,11 +15,20 @@ use crate::{
     widgets::{Back, Frame, empty_row},
 };
 
+/// A text field with its padding.
+pub const FIELD_ROOM: f32 = 56.;
+
 /// Android's callbacks, for the screen whose views they come from. The defaults suit
 /// a screen without the control in question.
 pub trait Screen {
     /// The whole screen, which moves with a back gesture.
     fn root(&self) -> &View<'static>;
+
+    /// What has to stay above a keyboard, in dp. If it changes, call
+    /// `request_apply_insets` on the root.
+    fn room(&self) -> f32 {
+        FIELD_ROOM
+    }
 
     /// Runs once this is the current screen, and before it is visible.
     fn fill(&self, _: &mut Env, _: &Host) -> Result<()> {

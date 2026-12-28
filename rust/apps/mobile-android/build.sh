@@ -130,7 +130,10 @@ fonts=$rust/crates/ui-gpui/assets/fonts
 cp "$fonts"/{dmsans-400.ttf,dmsans-600.ttf,spacegrotesk-600.ttf} \
     "$fonts"/{dmsans-OFL.txt,spacegrotesk-OFL.txt} "$root/assets/fonts/"
 
-compile --lib
+# The one difference to the app that ships: a hook that fills a conversation.
+features=()
+[[ ${2:-} = --device-tests ]] && features=(--features archive)
+compile --lib "${features[@]}"
 cp "$target/$triple/release/libaulora_mobile_android.so" "$root/$abi/"
 package aulora-spike aulora_mobile_android "$app/AndroidManifest.xml" "$app/res" \
     "$root/assets" "$target_api" with-androidx

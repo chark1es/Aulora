@@ -80,7 +80,7 @@ pub fn on_apply_window_insets<'local>(
 ) -> Result<WindowInsets<'local>> {
     match host::current(id, screen) {
         Some((host, shown)) => {
-            fit(env, &host, shown.root(), &insets)?;
+            fit(env, &host, shown.root(), shown.room(), &insets)?;
             WindowInsets::consumed(env)
         }
         None => Ok(insets),

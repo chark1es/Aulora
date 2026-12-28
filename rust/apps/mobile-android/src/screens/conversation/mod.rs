@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aulora_ui_android::{Base, Host, Screen, widgets::*};
+use aulora_ui_android::{Base, FIELD_ROOM, Host, Screen, widgets::*};
 use jni::{
     Env,
     errors::Result,
@@ -21,7 +21,14 @@ use self::{
     steps::Steps,
 };
 use super::{OFFLINE, rows, show};
-use crate::{android::*, model::chat::Saving, state::State};
+use crate::{
+    android::*,
+    model::{
+        chat::{Saving, Typing},
+        length,
+    },
+    state::State,
+};
 
 const SEND_BUTTON: jint = 100;
 const OLDER_BUTTON: jint = 101;
@@ -44,6 +51,7 @@ const SAVED: &str = "Message changed";
 const EDIT_CANCELLED: &str = "Edit cancelled";
 /// When an edit has to end before something else can start.
 const EDIT_FIRST: &str = "Save or cancel your edit first";
+const TOO_LONG: &str = "This is too long to send";
 const NOT_SAVED: &str = "Couldn’t change the message";
 const COPIED: &str = "Message copied";
 const NOT_COPIED: &str = "Couldn’t copy the message";
@@ -57,6 +65,8 @@ pub struct Conversation {
     steps: Option<Steps>,
     /// Until then, a tap may be the second half of a double tap on Save or Cancel.
     guarded_until: Cell<Option<Instant>>,
+    /// Whether the text is too long, which takes a line to say.
+    too_long: Cell<bool>,
 }
 
 impl Conversation {
@@ -101,12 +111,32 @@ impl Conversation {
             composer,
             steps,
             guarded_until: Cell::new(None),
+            too_long: Cell::new(false),
             base: Base::new(env, frame)?,
         })
     }
 
     fn editing(&self) -> bool {
         self.state.model.borrow().chat.edit.is_some()
+    }
+
+    /// Says so if the text in the field is too long, and whether it is.
+    fn check_length(&self, env: &mut Env) -> Result<bool> {
+        let original = {
+            let model = self.state.model.borrow();
+            model.chat.edit.as_ref().map(|edit| edit.original.clone())
+        };
+        let text = match original {
+            Some(_) => self.composer.edited_text(env)?,
+            None => self.composer.text(env)?,
+        };
+        let problem = length::problem(&text, original.as_deref());
+        self.composer.show_problem(env, problem.as_deref())?;
+        let too_long = problem.is_some();
+        if self.too_long.replace(too_long) != too_long {
+            self.base.root.request_apply_insets(env)?;
+        }
+        Ok(too_long)
     }
 
     /// Goes back to the editor if there is one, and says why. A tap can arrive
@@ -123,6 +153,10 @@ impl Conversation {
     fn send(&self, env: &mut Env, host: &Host) -> Result<()> {
         if self.is_busy(env, host)? {
             return Ok(());
+        }
+        if self.check_length(env)? {
+            self.composer.view().request_focus(env)?;
+            return say(env, self.composer.view(), TOO_LONG);
         }
         self.collect(env, host)?;
         let sent = self.state.model.borrow_mut().chat.send();
@@ -158,6 +192,7 @@ impl Conversation {
         // The preview and the keyboard are about to resize the list.
         self.list.hold(id);
         self.composer.show_reply(env, preview.as_deref())?;
+        self.base.root.request_apply_insets(env)?;
         self.composer.focus(env, host)?;
         say(env, self.composer.view(), &preview.unwrap_or_default())
     }
@@ -170,6 +205,7 @@ impl Conversation {
         // First, because the focused Cancel button is about to disappear.
         self.composer.view().request_focus(env)?;
         self.composer.show_reply(env, None)?;
+        self.base.root.request_apply_insets(env)?;
         say(env, self.composer.view(), REPLY_CANCELLED)
     }
 
@@ -193,10 +229,14 @@ impl Conversation {
         // The editor and the keyboard are about to resize the list.
         self.list.hold(id);
         self.composer.open_editor(env, &edit)?;
+        self.base.root.request_apply_insets(env)?;
         self.composer.keep_editing(env, host, EDITING)
     }
 
     fn save_edit(&self, env: &mut Env, host: &Host) -> Result<()> {
+        if self.editing() && self.check_length(env)? {
+            return self.composer.keep_editing(env, host, TOO_LONG);
+        }
         self.collect(env, host)?;
         let saving = self.state.model.borrow_mut().chat.save_edit();
         match saving {
@@ -225,6 +265,8 @@ impl Conversation {
     /// a message, is where Cancel was.
     fn end_edit(&self, env: &mut Env, spoken: &str) -> Result<()> {
         self.composer.close_editor(env)?;
+        self.check_length(env)?;
+        self.base.root.request_apply_insets(env)?;
         say(env, self.composer.view(), spoken)?;
         // The second tap starts within the first of these. Android reports it when
         // the finger lifts, which for a tap is within the second.
@@ -306,7 +348,37 @@ impl Screen for Conversation {
         &self.base.root
     }
 
+    /// The bar above the field says what a reply or an edit is about.
+    fn room(&self) -> f32 {
+        const BAR: f32 = 48.;
+        const LINE: f32 = 28.;
+        let has_bar = {
+            let chat = &self.state.model.borrow().chat;
+            chat.edit.is_some() || chat.chat.replying_to().is_some()
+        };
+        let mut room = FIELD_ROOM;
+        if has_bar {
+            room += BAR;
+        }
+        if self.too_long.get() {
+            room += LINE;
+        }
+        room
+    }
+
+    fn text_changed(&self, env: &mut Env, _: &Host, _: String) -> Result<()> {
+        self.check_length(env).map(drop)
+    }
+
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.composer.watch(env, host, self.number)?;
+        self.check_length(env)?;
+        let typing = self.state.model.borrow_mut().chat.typing.take();
+        if let Some(typing) = typing {
+            let editing = self.editing();
+            self.composer.restore_cursor(env, editing, typing.cursor)?;
+            host.open_keyboard_at_start(env, typing.keyboard)?;
+        }
         self.list.fill(env)?;
         let start = {
             let model = self.state.model.borrow();
@@ -320,7 +392,7 @@ impl Screen for Conversation {
         }
     }
 
-    fn collect(&self, env: &mut Env, _: &Host) -> Result<()> {
+    fn collect(&self, env: &mut Env, host: &Host) -> Result<()> {
         let draft = self.composer.text(env)?;
         let edited = if self.editing() {
             Some(self.composer.edited_text(env)?)
@@ -328,8 +400,14 @@ impl Screen for Conversation {
             None
         };
         let reading = self.list.reading(env, self.rows())?;
+        let cursor = self.composer.cursor(env, edited.is_some())?;
+        let typing = cursor.map(|cursor| Typing {
+            cursor,
+            keyboard: host.has_keyboard(),
+        });
         let mut model = self.state.model.borrow_mut();
         model.chat.typed(draft, edited);
+        model.chat.typing = typing;
         // A held row stays the one to go back to. The first row in view is the one
         // above it, and would move the page back a little every time.
         let first = reading.map(|position| model.chat.id(position));
