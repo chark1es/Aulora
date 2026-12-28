@@ -87,8 +87,14 @@ test("another account in the same browser sends nothing of the first", async ({
   await become(theo, nora);
   await stage(owner.context, "outage", { on: false });
 
+  // It says so first, and shows nothing of either account.
+  await expect(title(page)).toHaveText("Someone else is signed in now", { timeout: 45_000 });
+  await expect(page.getByText(nora.email)).toBeVisible();
+  await expect(page.getByText("Who is there?")).toHaveCount(0);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(heading(page)).toHaveText("Chat");
   await rail(page).getByRole("link", { name: "Settings" }).click();
-  await expect(view(page).getByText(nora.email)).toBeVisible({ timeout: 45_000 });
+  await expect(view(page).getByText(nora.email)).toBeVisible();
   await rail(page).getByRole("link", { name: /^Chat/ }).click();
   await page.waitForTimeout(3_000);
   expect(await bodies(owner, id)).toEqual([[owner.user, "Who is there?"]]);
@@ -120,4 +126,15 @@ test("every tab signs out and in together", async ({ member }) => {
     await rail(page).getByRole("link", { name: "Settings" }).click();
     await expect(view(page).getByText(nora.email)).toBeVisible();
   }
+});
+
+test("a tab says when another one has changed the account", async ({ member }) => {
+  const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
+  const first = await theo.open("/people");
+  await expect(heading(first)).toHaveText("People");
+  const second = await theo.open("/people");
+  // Without signing out first, as after a visit to a provider.
+  await become(theo, nora);
+  await second.evaluate(() => localStorage.setItem("aulora.signed-in", "another"));
+  await expect(title(first)).toHaveText("Someone else is signed in now", { timeout: 30_000 });
 });

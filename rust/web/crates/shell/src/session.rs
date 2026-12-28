@@ -5,7 +5,10 @@
 //! got meanwhile, and signing out isn't over until the server knows. Both are
 //! said through `localStorage`, which tells the other tabs about each change
 //! and outlives the page. It holds no name and no ID.
-use crate::{Shell, shell::Phase};
+use crate::{
+    Shell,
+    shell::{Phase, Storage},
+};
 use aulora_api::{
     Code,
     identity::{GetMe, path},
@@ -166,21 +169,49 @@ impl Shell {
         spawn_local(async move { shell.leave(local).await });
     }
 
-    /// Another tab has a new session, which is now this tab's too. Goes on if
-    /// it is the same person, and otherwise drops everything of the last one.
+    /// The cookie belongs to another account now. Everything of the last one
+    /// leaves the page. Its drafts and unsent messages stay stored for it.
+    pub(crate) fn someone_else(&self) {
+        if self.phase.get_untracked() == Phase::SomeoneElse {
+            return;
+        }
+        self.stays
+            .set(self.storage().get_untracked() == Storage::Ready);
+        self.newcomer.set(None);
+        self.phase.set(Phase::SomeoneElse);
+        self.live().sign_out();
+        self.close();
+        let shell = *self;
+        spawn_local(async move {
+            if let Ok(me) = shell.http().ask(&GetMe {}).await {
+                shell.newcomer.set(Some(me.email));
+            }
+        });
+    }
+
+    /// Goes on as whoever has the session.
+    pub(crate) fn go_on(&self) {
+        // Where the last person was is no business of this one.
+        self.go_home();
+        self.phase.set(Phase::Starting);
+        self.live().signed_in();
+    }
+
+    /// Another tab has a new session, which is now this tab's too.
     fn look_who(&self) {
         let shell = *self;
         spawn_local(async move {
             loop {
                 match shell.http().ask(&GetMe {}).await {
                     Ok(me) => {
-                        let user = shell.user().get_untracked();
-                        if user.as_ref() == Some(&me.user) {
-                            shell.live().retry();
-                        } else {
-                            shell.live().sign_out();
-                            shell.phase.set(Phase::Starting);
-                            shell.live().signed_in();
+                        match shell.user().get_untracked() {
+                            Some(user) if user == me.user => shell.live().retry(),
+                            Some(_) => shell.someone_else(),
+                            None if shell.phase.get_untracked() == Phase::SomeoneElse => {
+                                shell.newcomer.set(Some(me.email));
+                            }
+                            // Nobody was signed in here.
+                            None => shell.go_on(),
                         }
                         return;
                     }

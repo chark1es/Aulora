@@ -100,6 +100,11 @@ fn timeline(room: Room, actions: Actions) -> impl IntoView {
     };
     view! {
         <div class="messages">
+            <Show when=move || line.loaded.get() && room.behind.get()>
+                <p class="hint" role="status">
+                    "Newer messages may be missing. Aulora is asking for them."
+                </p>
+            </Show>
             <Show when=move || !line.loaded.get()>
                 <p class="hint" role="status">
                     "Loading…"

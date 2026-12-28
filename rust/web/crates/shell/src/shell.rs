@@ -1,5 +1,5 @@
 use crate::{Kept, View, worker::Worker};
-use aulora_api::{Code, Config, Id};
+use aulora_api::{Config, Id};
 use aulora_storage::{Account, Purged, Store, Window};
 use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
 use aulora_web_storage::{Local, Saving};
@@ -31,6 +31,9 @@ pub enum Phase {
     SignedOut,
     /// Someone has signed out, and the server doesn't know yet.
     Leaving,
+    /// This browser belongs to another account now, through another tab. It
+    /// goes on once the reader has seen that.
+    SomeoneElse,
     Open,
 }
 
@@ -58,6 +61,10 @@ pub struct Shell {
     pub(crate) leaving: StoredValue<bool>,
     /// The server can't be told yet that someone has signed out.
     pub(crate) stuck: RwSignal<bool>,
+    /// For [`Phase::SomeoneElse`]: the address of whoever is signed in now, and
+    /// whether the last account's unsent work is stored.
+    pub(crate) newcomer: RwSignal<Option<String>>,
+    pub(crate) stays: RwSignal<bool>,
     config: RwSignal<Option<Config>>,
     link: RwSignal<Link>,
     user: RwSignal<Option<Id>>,
@@ -90,6 +97,8 @@ impl Shell {
             phase: RwSignal::new(Phase::Starting),
             leaving: StoredValue::new(false),
             stuck: RwSignal::new(false),
+            newcomer: RwSignal::new(None),
+            stays: RwSignal::new(true),
             config: RwSignal::new(None),
             link: RwSignal::new(Link::Offline),
             user: RwSignal::new(None),
@@ -307,25 +316,19 @@ impl Shell {
                         // The account's stored data stays. An expired session
                         // must not cost anyone a draft.
                         self.close();
-                        self.phase.set(Phase::SignedOut);
+                        // That page ended the connection itself.
+                        if self.phase.get_untracked() != Phase::SomeoneElse {
+                            self.phase.set(Phase::SignedOut);
+                        }
                     }
-                    Link::Suspended => {
-                        // Someone signed in to another account in another tab.
-                        // Nothing of this one stays open under it.
-                        self.close();
-                        self.live().signed_in();
-                    }
+                    Link::Suspended => self.someone_else(),
                     Link::Offline | Link::Connecting => {}
                 }
             }
             News::Welcome { user, .. } if !self.leaving.get_value() => self.welcome(user.clone()),
-            // Only these two mean that access ended. A busy server also closes
-            // streams, and that must not cost anyone a draft.
-            News::Closed { stream, error }
-                if matches!(error.code, Code::Denied | Code::NotFound) =>
-            {
-                self.purge(&[stream.as_str()]);
-            }
+            // Access ended for certain. A server that is only busy says
+            // `Delayed`, and that must not cost anyone a draft.
+            News::Closed { stream, .. } => self.purge(&[stream.as_str()]),
             _ => {}
         }
     }

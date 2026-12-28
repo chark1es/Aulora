@@ -144,7 +144,7 @@ impl Index {
                 shelf::event(&local, &name, *seq, message.as_ref());
             }
             StreamUpdate::Ready | StreamUpdate::Closed(_) => ready.set(true),
-            StreamUpdate::Signal { .. } => {}
+            StreamUpdate::Signal { .. } | StreamUpdate::Delayed => {}
         });
         for _ in 0..PATIENCE {
             if done.get() {

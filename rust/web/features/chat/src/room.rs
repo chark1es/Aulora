@@ -39,6 +39,8 @@ pub struct Room {
     typists: RwSignal<Typists>,
     /// Moves on when someone stops typing without saying so.
     clock: RwSignal<i64>,
+    /// The server can't serve the channel now, so newer messages may exist.
+    pub behind: RwSignal<bool>,
     /// Access ended while this was open.
     pub closed: RwSignal<bool>,
     subscription: StoredValue<Option<Subscription>, LocalStorage>,
@@ -74,6 +76,7 @@ impl Room {
             read: RwSignal::new(0),
             typists: RwSignal::new(Typists::default()),
             clock: RwSignal::new(0),
+            behind: RwSignal::new(false),
             closed: RwSignal::new(false),
             subscription: StoredValue::new_local(None),
         };
@@ -195,6 +198,8 @@ impl Room {
                     self.watch_typists();
                 }
             }
+            StreamUpdate::Delayed => self.behind.set(true),
+            StreamUpdate::Ready => self.behind.set(false),
             StreamUpdate::Closed(_) => {
                 self.closed.set(true);
                 self.thread.set(None);

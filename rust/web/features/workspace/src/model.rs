@@ -437,11 +437,7 @@ impl Workspace {
                 _ => {}
             },
             // Not a member any more. `user:<id>` says so too.
-            StreamUpdate::Closed(failure)
-                if matches!(failure.code, Code::Denied | Code::NotFound) =>
-            {
-                self.outside();
-            }
+            StreamUpdate::Closed(_) => self.outside(),
             _ => {}
         }
     }

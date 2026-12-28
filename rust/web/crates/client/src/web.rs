@@ -183,6 +183,9 @@ pub enum StreamUpdate {
         kind: String,
         data: Value,
     },
+    /// The server can't serve the stream now, and is asked again. What is held
+    /// may be behind until `Ready`.
+    Delayed,
     /// Access ended. Purge what was held, here and in storage.
     Closed(Failure),
 }
@@ -314,7 +317,7 @@ impl Live {
     /// is sent any more, and nothing connects again until
     /// [`Live::signed_in`].
     pub fn sign_out(&self) {
-        self.act(|c, now| c.probed(Some(false), now));
+        self.act(|c, _| c.sign_out());
     }
 
     /// Doesn't wait for the next try, and checks a quiet connection.
@@ -561,7 +564,7 @@ impl Live {
             }
             // An operation from the outbox, which watches for its answers.
             News::Absent { .. } => {}
-            News::Delayed { .. } => {}
+            News::Delayed { stream, .. } => self.update(stream, &StreamUpdate::Delayed),
             News::Welcome { epoch, .. } => self.0.epoch.set(Some(*epoch)),
             News::Link(_) | News::OtherAccount { .. } => {}
         }

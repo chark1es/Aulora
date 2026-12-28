@@ -276,6 +276,7 @@ pub fn follow() {
                 "event"
             }
             StreamUpdate::Ready => "ready",
+            StreamUpdate::Delayed => "delayed",
             StreamUpdate::Signal { .. } => "signal",
             StreamUpdate::Closed(_) => "closed",
         };

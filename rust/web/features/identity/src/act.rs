@@ -68,8 +68,16 @@ where
 /// connection it waits for one.
 pub async fn act<C: Command>(shell: Shell, command: &C) -> Option<C::Output> {
     let live = shell.live();
-    let result = with_proof(|| live.run(command)).await;
-    result.map_err(|failure| shell.tell(failure.message)).ok()
+    match with_proof(|| live.run(command)).await {
+        Ok(output) => Some(output),
+        Err(failure) => {
+            // The page says by itself that nobody is signed in any more.
+            if failure.code != Code::SignInRequired {
+                shell.tell(failure.message);
+            }
+            None
+        }
+    }
 }
 
 /// For a click: runs the command, then `done` with its output.

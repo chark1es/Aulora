@@ -283,6 +283,7 @@ test("a busy server costs nobody a draft or an unsent message", async ({ owner, 
   await stage(owner.context, "say", refusal(`chat:${id}`, "unavailable"));
   await expect(waiting.getByRole("listitem")).toHaveCount(1);
   await expect(composer(page)).toHaveValue("one more");
+  await expect(view(page).getByText(/^Newer messages may be missing/)).toBeVisible();
   await stage(owner.context, "mute", { on: false });
   await page.reload();
   await expect(row(page, "waits in line")).toHaveCount(1);
