@@ -20,7 +20,7 @@ use self::vault::Vault;
 pub use self::{
     keys::PhoneKeys,
     trust::{AndroidTrust, report},
-    vault::replace,
+    vault::{Sealing, open, replace, seal, split},
 };
 use crate::{android::*, app::VERSION};
 

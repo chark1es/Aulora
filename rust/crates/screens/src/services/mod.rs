@@ -352,6 +352,7 @@ impl Client {
             is_here,
             call,
             allowed: self.notices_allowed(),
+            is_iphone: self.is_iphone,
         };
         let numbers = &mut self.numbers;
         let mut view = match pane {

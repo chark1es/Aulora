@@ -23,8 +23,8 @@ const EARLY: i64 = 10 * MINUTE;
 /// How long one can still lie on the screen. The next start or sign-out takes it away.
 const KEPT: i64 = 7 * DAY;
 
-/// An event without a length is worth a reminder for so long.
-const SHORTEST: i64 = 15 * MINUTE;
+/// How late one may be if it is to come when the event begins.
+const LATE: i64 = 5 * MINUTE;
 
 /// One that the system has, as the phone keeps it. It doesn't say what the event is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -107,8 +107,9 @@ impl Client {
             let words = entry.span.words(local(then, offset).0, offset);
             let said = (entry.title.as_str(), words.as_str());
             let mut notice = notices.later(&self.accounts, number, &route, said, at, now)?;
-            if let Span::Time(from, to) = entry.span {
-                notice.until = Some(to.max(from + SHORTEST) - server + now.unix);
+            // Afterwards it would look as if the event were still to come.
+            if let Span::Time(from, _) = entry.span {
+                notice.until = Some(from.max(then + LATE) - server + now.unix);
             }
             (at > now.unix).then_some((at, notice))
         });

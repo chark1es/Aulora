@@ -26,6 +26,7 @@ mod heap;
 mod model;
 mod net;
 mod notices;
+mod reminders;
 mod screens;
 mod sounds;
 mod state;

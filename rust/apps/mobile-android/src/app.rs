@@ -51,6 +51,7 @@ use crate::{
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
     notices::{self, Heard, Touch},
+    reminders::Reminders,
     sounds,
     ui::{self, Drawn},
 };
@@ -160,6 +161,7 @@ pub struct App {
     moves: RefCell<Vec<Hint>>,
     context: Global<Context<'static>>,
     notices: notices::Files,
+    reminders: Reminders,
     /// The threads of Google's that wait until everything about their push is done.
     pushes: RefCell<Vec<(Option<Id>, Sender<()>)>>,
     /// Tells about the network for as long as the process lives.
@@ -318,6 +320,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         _network: listen(env, &context),
         context: env.new_global_ref(&context)?,
         notices: own,
+        reminders: Reminders::new(folder),
         pushes: RefCell::default(),
     });
     APP.set(Some(app.clone()));
@@ -327,7 +330,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
 
 /// Left out of backups and device transfers. The app works without it, and then forgets
 /// its sign-ins.
-fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
+pub fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
     let path = context
         .get_no_backup_files_dir(env)
         .and_then(|folder| folder.get_absolute_path(env))
@@ -585,6 +588,7 @@ impl App {
                 env.exception_clear();
             }
         }
+        self.reminders.keep(env);
         self.timer.set(env, wake)
     }
 
@@ -1496,6 +1500,10 @@ impl App {
 
     pub fn context(&self) -> &Context<'static> {
         &self.context
+    }
+
+    pub fn reminders(&self) -> &Reminders {
+        &self.reminders
     }
 
     pub fn notice_files(&self) -> &notices::Files {

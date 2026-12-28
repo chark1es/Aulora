@@ -326,8 +326,8 @@ fn the_system_gets_reminders_before_the_app_ends() {
     assert_eq!(*at, NOW.unix + 50 * MINUTE);
     assert_eq!(notice.title, "Standup");
     assert_eq!(notice.body, "Today, 09:00 to 09:30");
-    // A phone that slept through all of it says nothing afterwards.
-    assert_eq!(notice.until, Some(NOW.unix + HOUR + 30 * MINUTE));
+    // A phone that slept says nothing once the event has begun.
+    assert_eq!(notice.until, Some(NOW.unix + HOUR));
     let id = notice.id.clone();
     let place = notice.place.clone();
     assert!(matches!(place, Place::Own { .. }));

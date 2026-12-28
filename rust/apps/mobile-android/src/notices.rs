@@ -23,6 +23,7 @@ use jni::{
 use crate::{
     android::*,
     app::{self, App},
+    reminders,
 };
 
 /// What Google said in a thread of its own, for the main one.
@@ -61,7 +62,6 @@ static WAITING: Mutex<Waiting> = Mutex::new(Waiting {
 
 const PERMISSION: &str = "android.permission.POST_NOTIFICATIONS";
 const NOTIFICATION_SERVICE: &str = "notification";
-const ALARM_SERVICE: &str = "alarm";
 /// The two of 1.x, so that whatever someone changed there still counts. An older relay names
 /// them too.
 const MESSAGES: &str = "default";
@@ -69,22 +69,11 @@ const CALLS: &str = "calls";
 const MENTIONS: &str = "mentions";
 /// Begins the action of an intent that a notice opens. Two intents with another action are two
 /// for Android.
-const OPEN: &str = "dev.spwnd.aulora.NOTICE ";
+pub const OPEN: &str = "dev.spwnd.aulora.NOTICE ";
 const EXTRA_ID: &str = "notice";
 const EXTRA_PLACE: &str = "place";
 /// Only with the button that answers a call.
 const EXTRA_ANSWER: &str = "answer";
-/// Comes after [`OPEN`] in the action of an alarm. Android tells two intents apart by that, and
-/// not by what comes along.
-const LATER: &str = "later ";
-/// Only with a notice that is shown at a moment: its words, and what it belongs to.
-const EXTRA_TITLE: &str = "title";
-const EXTRA_BODY: &str = "body";
-const EXTRA_GROUP: &str = "group";
-/// Such a one may be heard.
-const EXTRA_CUE: &str = "cue";
-/// When it is over, in Unix milliseconds.
-const EXTRA_UNTIL: &str = "until";
 const EXTRA_SERVER: &str = "serverId";
 const EXTRA_WAKE: &str = "messageId";
 /// The one notice for everything that the server couldn't be asked about.
@@ -97,16 +86,12 @@ const IMPORTANCE_DEFAULT: jint = 3;
 const IMPORTANCE_HIGH: jint = 4;
 const FLAG_IMMUTABLE: jint = 0x0400_0000;
 const FLAG_UPDATE_CURRENT: jint = 0x0800_0000;
-const FLAGS: jint = FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT;
+pub const FLAGS: jint = FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT;
 /// The sound goes on until the notice is gone, or someone has looked at it.
 const FLAG_INSISTENT: jint = 0x4;
 const GROUP_ALERT_SUMMARY: jint = 1;
 const TYPE_RINGTONE: jint = 1;
 const USAGE_NOTIFICATION_RINGTONE: jint = 6;
-/// Wakes the phone, by the clock that it shows.
-const RTC_WAKEUP: jint = 0;
-/// Android 12 and later take no shorter one.
-const WINDOW: i64 = 10 * 60_000;
 const SHOW_TIME_AND_DAY: jint = 0x1 | 0x2 | 0x10;
 
 /// From any thread. The main one takes it soon, and starts the app for it if it has to.
@@ -270,7 +255,7 @@ pub fn named(env: &mut Env, intent: &Intent) -> Result<Option<(String, Option<Pl
     )))
 }
 
-fn extra(env: &mut Env, intent: &Intent, name: &str) -> Result<Option<String>> {
+pub fn extra(env: &mut Env, intent: &Intent, name: &str) -> Result<Option<String>> {
     let name = env.new_string(name)?;
     let found = intent.get_char_sequence_extra(env, &name)?;
     if found.is_null() {
@@ -285,12 +270,8 @@ pub fn carry_out(env: &mut Env, app: &App, alert: Alert) -> Result<()> {
     match alert {
         Alert::Hide(id) => hide(env, context, &id),
         Alert::Show(notice) => show(env, context, &notice),
-        Alert::Later(at, notice) => show_later(env, context, at, &notice),
-        Alert::TakeBack(id) => {
-            let reminder = reminds(env, context, &id, &[])?;
-            alarms(env, context)?.cancel(env, &reminder)?;
-            hide(env, context, &id)
-        }
+        Alert::Later(at, notice) => reminders::give(env, context, app.reminders(), at, &notice),
+        Alert::TakeBack(id) => reminders::take_back(env, context, app.reminders(), &id),
         Alert::Done(wake, outcome) => {
             let said = if outcome == Outcome::Unreachable {
                 show_unknown(env, context)
@@ -362,7 +343,7 @@ fn find(env: &mut Env) -> Result<()> {
     Ok(())
 }
 
-fn hide(env: &mut Env, context: &Context, id: &str) -> Result<()> {
+pub fn hide(env: &mut Env, context: &Context, id: &str) -> Result<()> {
     let tag = env.new_string(id)?;
     manager(env, context)?.cancel(env, &tag, 0)
 }
@@ -418,7 +399,7 @@ fn opens<'local>(
 }
 
 /// An intent for one of our own classes. Two with another `id` are two for Android.
-fn leads<'local, T: Reference>(
+pub fn leads<'local, T: Reference>(
     env: &mut Env<'local>,
     context: &Context,
     id: &str,
@@ -436,88 +417,7 @@ fn leads<'local, T: Reference>(
     Ok(intent)
 }
 
-fn alarms<'local>(env: &mut Env<'local>, context: &Context) -> Result<AlarmManager<'local>> {
-    let name = env.new_string(ALARM_SERVICE)?;
-    let service = context.get_system_service(env, &name)?;
-    env.cast_local::<AlarmManager>(service)
-}
-
-/// What an alarm sends to [`show_due`]. One for the same notice replaces the one before.
-fn reminds<'local>(
-    env: &mut Env<'local>,
-    context: &Context,
-    id: &str,
-    extras: &[(&str, &str)],
-) -> Result<PendingIntent<'local>> {
-    let intent = leads::<NoticeReceiver>(env, context, &format!("{LATER}{id}"), extras)?;
-    PendingIntent::get_broadcast(env, context, 0, &intent, FLAGS)
-}
-
-/// Android shows nothing by itself at a moment. It wakes [`NoticeReceiver`], which does.
-fn show_later(env: &mut Env, context: &Context, at: i64, notice: &Notice) -> Result<()> {
-    let place = serde_json::to_string(&notice.place).unwrap_or_default();
-    let mut extras = vec![
-        (EXTRA_ID, notice.id.as_str()),
-        (EXTRA_PLACE, &place),
-        (EXTRA_TITLE, &notice.title),
-        (EXTRA_BODY, &notice.body),
-        (EXTRA_GROUP, &notice.group),
-    ];
-    if notice.cue.is_some() {
-        extras.push((EXTRA_CUE, "yes"));
-    }
-    let until = notice.until.map(|until| until.to_string());
-    extras.extend(until.iter().map(|until| (EXTRA_UNTIL, until.as_str())));
-    let reminder = reminds(env, context, &notice.id, &extras)?;
-    let alarms = alarms(env, context)?;
-    if since(31) {
-        // An exact one needs a permission now, which new installs don't have. Rather too early
-        // than too late: the words say when the event is.
-        alarms.set_window(env, RTC_WAKEUP, at - WINDOW, WINDOW, &reminder)
-    } else {
-        alarms.set_exact_and_allow_while_idle(env, RTC_WAKEUP, at, &reminder)
-    }
-}
-
-/// Shows what [`show_later`] put into this intent. False if it is from something else. Only this
-/// app can send one to its receiver.
-pub fn show_due(env: &mut Env, context: &Context, intent: &Intent) -> Result<bool> {
-    let action = intent.get_action(env)?;
-    if action.is_null() {
-        return Ok(false);
-    }
-    let action = action.try_to_string(env)?;
-    if !action.starts_with(&format!("{OPEN}{LATER}")) {
-        return Ok(false);
-    }
-    let until = extra(env, intent, EXTRA_UNTIL)?.and_then(|until| until.parse().ok());
-    // A phone that nobody touched can be very late.
-    if until.is_some_and(|until: i64| until <= app::unix()) {
-        return Ok(true);
-    }
-    let (Some((id, Some(place))), Some(title)) =
-        (named(env, intent)?, extra(env, intent, EXTRA_TITLE)?)
-    else {
-        return Ok(true);
-    };
-    let notice = Notice {
-        id,
-        // It only matters while the app runs, and the ID says it too.
-        account: 0,
-        kind: Kind::Own,
-        place,
-        title,
-        body: extra(env, intent, EXTRA_BODY)?.unwrap_or_default(),
-        when: None,
-        group: extra(env, intent, EXTRA_GROUP)?.unwrap_or_default(),
-        cue: extra(env, intent, EXTRA_CUE)?.map(|_| Cue::Mention),
-        until,
-    };
-    show(env, context, &notice)?;
-    Ok(true)
-}
-
-fn show(env: &mut Env, context: &Context, notice: &Notice) -> Result<()> {
+pub fn show(env: &mut Env, context: &Context, notice: &Notice) -> Result<()> {
     let manager = manager(env, context)?;
     let channel = channel(env, &manager, notice.kind)?;
     let place = serde_json::to_string(&notice.place).unwrap_or_default();

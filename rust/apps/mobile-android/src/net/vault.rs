@@ -41,7 +41,7 @@ const DECRYPT_MODE: jint = 2;
 /// One key in Android's key store, and what it is for. Something that was sealed for
 /// another purpose doesn't open.
 #[derive(Clone, Copy)]
-pub(super) struct Sealing<'a> {
+pub struct Sealing<'a> {
     pub key: &'a str,
     pub purpose: &'a [u8],
 }
@@ -158,7 +158,7 @@ fn join(nonce: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     Some([&[length], nonce, sealed].concat())
 }
 
-pub(super) fn split(data: &[u8]) -> Option<(&[u8], &[u8])> {
+pub fn split(data: &[u8]) -> Option<(&[u8], &[u8])> {
     let (length, rest) = data.split_first()?;
     rest.split_at_checked((*length).into())
 }
@@ -201,7 +201,7 @@ fn cipher<'local>(env: &mut Env<'local>) -> Result<Cipher<'local>> {
 }
 
 /// Makes the key if there is none.
-pub(super) fn seal(env: &mut Env, by: Sealing, data: &[u8]) -> Result<Vec<u8>> {
+pub fn seal(env: &mut Env, by: Sealing, data: &[u8]) -> Result<Vec<u8>> {
     let mut key = key(env, by.key)?;
     if key.is_null() {
         key = new_key(env, by.key)?.into();
@@ -220,12 +220,7 @@ pub(super) fn seal(env: &mut Env, by: Sealing, data: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Nothing if there is no key.
-pub(super) fn open(
-    env: &mut Env,
-    by: Sealing,
-    nonce: &[u8],
-    sealed: &[u8],
-) -> Result<Option<Vec<u8>>> {
+pub fn open(env: &mut Env, by: Sealing, nonce: &[u8], sealed: &[u8]) -> Result<Option<Vec<u8>>> {
     let key = key(env, by.key)?;
     if key.is_null() {
         return Ok(None);

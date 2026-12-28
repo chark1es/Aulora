@@ -369,12 +369,14 @@ The Android plugin would add a list of these libraries that only Google can read
 the checks refuse a package that has it.
 
 **Reminders of someone's own events** need no Google. The app gives them to Android as alarms, in
-[`notices.rs`](src/notices.rs), and all of them again at each start.
+[`reminders.rs`](src/reminders.rs), and all of them again at each start.
 
 - From Android 12 on they come in the ten minutes before their moment, because an exact alarm needs a permission that
   new installs don't have.
-- While the phone sleeps deeply, they wait until it wakes up. One whose event is over by then isn't shown.
-- After a restart of the phone or a "Force stop" there are none until someone opens Aulora.
+- While the phone sleeps deeply, they wait until it wakes up. One whose event has begun by then isn't shown.
+- After a restart of the phone, the same receiver sets them again as soon as someone has unlocked it. It needs neither
+  the rest of the app nor a network. They are in a file for that, sealed with a key from Android's key store.
+- After a "Force stop" there are none until someone opens Aulora. That is what Android means by it.
 
 **Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
 checks with the real server switch those services off first.

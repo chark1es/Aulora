@@ -31,6 +31,7 @@ pub(super) struct Seen<'a> {
     pub call: Option<&'a Call>,
     /// Whether the system shows notices.
     pub allowed: Allowed,
+    pub is_iphone: bool,
 }
 
 pub(super) fn listed(title: impl Into<String>, spot: Option<Spot>, list: List<'_>) -> View {

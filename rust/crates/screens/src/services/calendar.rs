@@ -608,6 +608,11 @@ impl Seen<'_> {
                 Aulora is closed. Open Aulora now and then, so that it knows of new ones. Its own \
                 meetings are announced on all of your devices.";
             list.row("where", "", words);
+            if !self.is_iphone {
+                let words = "A reminder can come up to ten minutes early, or late if nobody has \
+                    touched the phone for long.";
+                list.row("early", "", words);
+            }
             let is_off = matches!(self.allowed, Allowed::No | Allowed::NotAsked);
             if is_off && agenda.reminder().is_some() {
                 let words = "Without them, nothing can remind you";

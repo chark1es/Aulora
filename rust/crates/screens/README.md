@@ -381,7 +381,9 @@ It is in the same module too: the person's own events at Google and the meetings
 - **Reminders** are for the system, because nobody else shows them while the app is stopped. `Alert::Later` gives one
   for a moment and `Alert::TakeBack` takes it away, whenever the event, the settings for notices or the zone change. They
   reach about two days ahead, so a phone on which nobody opens Aulora for longer says nothing. An event that is
-  moved or deleted elsewhere is still announced at its old time if the app doesn't run before that. Meetings have none: the
+  moved or deleted elsewhere is still announced at its old time if the app doesn't run before that. Quiet hours count as
+  the clocks were when the reminder was given: after a change to summer or winter time they are an hour off until Aulora
+  runs again. Meetings have none: the
   server announces those.
 
 ## Notices

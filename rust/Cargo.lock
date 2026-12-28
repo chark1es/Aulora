@@ -1287,6 +1287,7 @@ dependencies = [
  "libc",
  "ndk-sys",
  "rustls",
+ "serde",
  "serde_json",
  "webrtc-sys",
  "zeroize",
