@@ -667,6 +667,13 @@ name = "aulora-chat"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-avatars"
+version = "0.1.0"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
 name = "aulora-client-board"
 version = "0.1.0"
 dependencies = [
@@ -792,6 +799,7 @@ dependencies = [
  "aulora-conversation",
  "aulora-desktop-notes",
  "aulora-feature",
+ "aulora-people",
  "aulora-preferences",
  "aulora-prose",
  "aulora-storage",
@@ -1063,6 +1071,18 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aulora-people"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-avatars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

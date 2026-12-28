@@ -671,6 +671,26 @@ fn a_bot_and_a_webhook_have_their_names_and_say_what_they_are(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_conversation_has_options_for_whoever_reads_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Hello")], 1, cx);
+    stage.name_everyone(cx);
+    assert!(!stage.page(cx).contains("Hide from list"));
+    stage.tab_to("Options of this conversation", cx);
+    stage.press("enter", cx);
+    stage.tab_to("Hide from list", cx);
+    stage.press("enter", cx);
+    stage.wait("the change", cx, |this, _| {
+        !this.left("access.hide_channel").is_empty()
+    });
+    let args = &stage.left("access.hide_channel")[0]["args"];
+    assert_eq!(*args, json!({"channel": "general", "hidden": true}));
+    // What had the keyboard is gone.
+    assert_eq!(stage.focused(cx), "Message");
+    assert!(!stage.page(cx).contains("Hide from list"));
+}
+
+#[gpui::test]
 fn everyone_who_reacted_can_be_seen(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     let reaction = |emoji: &str, count, users: &[&str]| Reaction {

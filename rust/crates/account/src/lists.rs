@@ -511,6 +511,12 @@ impl Lists {
         preference.is_some_and(|preference| preference.hidden)
     }
 
+    /// Whether this person keeps the conversation at the top.
+    pub fn is_pinned(&self, channel: &Id) -> bool {
+        let preference = self.preferences.get(channel);
+        preference.is_some_and(|preference| preference.pinned_at.is_some())
+    }
+
     /// The list in its order: channels without a category, each category, conversations,
     /// and what is hidden or archived at the end. Without the groups that are empty.
     pub fn groups(&self) -> Vec<Group> {
@@ -728,6 +734,7 @@ mod tests {
         let preference = |channel: &str, pinned: Option<i64>, hidden: bool| json!({"channel": channel, "pinnedAt": pinned, "hidden": hidden});
         lists.event("preference", &preference("d2", Some(5), false));
         assert_eq!(shown(&lists)[1..], ["Just you", "Theo, Ana"]);
+        assert!(lists.is_pinned(&id("d2")) && !lists.is_pinned(&id("d1")));
         lists.event("preference", &preference("d2", None, true));
         assert_eq!(
             shown(&lists)[1..],
