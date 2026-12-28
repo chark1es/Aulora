@@ -12,7 +12,7 @@ use crate::{
 use aulora_api::{Id, chat::Message};
 use aulora_client_chat::{Names, Unsent, rights::Rights, text::Unsendable, typing};
 use aulora_conversation::{
-    Change, Conversation, Key, Line, Place, Row, Say, Slot, nameable, named,
+    Change, Conversation, Key, Line, Place, Pressed, Row, Say, Slot, nameable, named,
 };
 use aulora_ui_gpui::{
     Field,
@@ -116,6 +116,9 @@ pub struct Lane {
     pointed: Option<Id>,
     /// The message to choose an emoji for.
     choosing: Option<Id>,
+    /// The file whose question has the keyboard, after someone has pressed Send.
+    asked: Option<u64>,
+    question: FocusHandle,
     editing: Option<Editing>,
     /// The next frame gives the keyboard to the field for editing.
     begins: bool,
@@ -242,6 +245,8 @@ impl Lane {
             stop: Cell::new(None),
             pointed: None,
             choosing: None,
+            asked: None,
+            question: cx.focus_handle(),
             editing: None,
             begins: false,
             ended: None,
@@ -347,6 +352,10 @@ impl Lane {
                 self.spoken = format!("{name}: {text}").into();
             }
             Say::Files(files) => self.files_known(files, cx),
+            // Another tab with the same conversation can be faster. Then nothing is left here.
+            Say::Send { channel, slot } if *channel == self.channel && *slot == self.slot() => {
+                self.send(cx);
+            }
             // It says which conversation only by who is in front.
             Say::Tell(problem) if self.looked.get().is_some() => {
                 self.problem = Some(problem.clone().into());
@@ -534,8 +543,10 @@ impl Lane {
             Some((id.clone(), SharedString::from(draft)))
         });
         let Some((message, draft)) = wanted else {
-            let over = self.editing.take();
-            self.ended = over.map(|over| over.field.focus_handle(cx));
+            // This can run again before the next frame, which gives the keyboard back.
+            if let Some(over) = self.editing.take() {
+                self.ended = Some(over.field.focus_handle(cx));
+            }
             return;
         };
         if let Some(editing) = &mut self.editing
@@ -770,6 +781,19 @@ impl Lane {
         })
     }
 
+    /// Someone presses Send. A question about a file comes first.
+    fn press_send(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let (number, channel, slot) = (self.number, self.channel.clone(), self.slot());
+        let pressed = self.people.update(cx, |people, cx| {
+            people.press_send(number, &channel, &slot, cx)
+        });
+        match pressed {
+            Pressed::Send => self.send(cx),
+            Pressed::Asks(file) => self.ask(file, w, cx),
+            Pressed::TakenBack => cx.notify(),
+        }
+    }
+
     fn send(&mut self, cx: &mut Context<Self>) {
         let (names, channel, number) = (self.names(None, cx), self.channel.clone(), self.number);
         let slot = self.slot();
@@ -794,7 +818,7 @@ impl Lane {
             && stroke.modifiers == Modifiers::default()
             && !event.is_held
         {
-            self.send(cx);
+            self.press_send(w, cx);
             cx.stop_propagation();
         }
     }
@@ -1033,10 +1057,12 @@ impl Lane {
             .flex_col()
             .w_full()
             .when(new_day, |x| {
-                x.child(rule(colors, day_name(day, today), false))
+                let id = self.id(&format!("day.{}", message.id));
+                x.child(rule(colors, id, day_name(day, today), false))
             })
             .when(fresh, |x| {
-                x.child(rule(colors, "New messages".into(), true))
+                let id = self.id(&format!("new.{}", message.id));
+                x.child(rule(colors, id, "New messages".into(), true))
             })
             .child(
                 kit::item(colors, id, spoken, &focus)
@@ -1310,7 +1336,12 @@ fn extras(message: &Message) -> Option<String> {
 }
 
 /// A line across the list with words in it.
-fn rule(colors: &'static aulora_tokens::Palette, words: String, new: bool) -> Div {
+fn rule(
+    colors: &'static aulora_tokens::Palette,
+    id: SharedString,
+    words: String,
+    new: bool,
+) -> Div {
     let color = kit::color(if new { colors.accent } else { colors.border });
     let line = || div().flex_1().h(px(1.)).bg(color);
     div()
@@ -1328,7 +1359,7 @@ fn rule(colors: &'static aulora_tokens::Palette, words: String, new: bool) -> Di
                 } else {
                     colors.text_muted
                 }))
-                .child(words),
+                .child(gpui::Text::new(id.into(), words.into())),
         )
         .child(line())
 }
@@ -1384,10 +1415,13 @@ impl Render for Lane {
             })
             .when(empty, |x| {
                 x.child(
-                    kit::text(match self.place {
-                        Place::Channel => "Nobody has written here yet.",
-                        Place::Thread(_) => "Nobody has replied yet.",
-                    })
+                    kit::paragraph(
+                        self.id("empty"),
+                        match self.place {
+                            Place::Channel => "Nobody has written here yet.",
+                            Place::Thread(_) => "Nobody has replied yet.",
+                        },
+                    )
                     .absolute()
                     .top_0()
                     .p_6(),
@@ -1417,7 +1451,10 @@ impl Render for Lane {
         let naming = self.naming.as_ref().filter(|_| writes);
         let choice = naming.map(Naming::spoken).unwrap_or_default();
         let writing = match refused {
-            Some(refusal) => kit::text(refusal).px_6().py_3().into_any_element(),
+            Some(refusal) => kit::paragraph(self.id("refusal"), refusal)
+                .px_6()
+                .py_3()
+                .into_any_element(),
             None => div()
                 .id(self.id("writing"))
                 .w_full()
@@ -1465,11 +1502,10 @@ impl Render for Lane {
             }))
             .children(self.edit_panel(w, cx))
             .child(
-                div()
-                    .h(kit::space(5))
-                    .flex_none()
-                    .px_6()
-                    .children(self.typists(cx).map(|line| kit::muted(colors, line))),
+                div().h(kit::space(5)).flex_none().px_6().children(
+                    self.typists(cx)
+                        .map(|line| kit::note(colors, self.id("typists"), line)),
+                ),
             )
             .child(writing)
             .child(kit::spoken(self.id("spoken"), self.spoken.clone()))
@@ -1537,7 +1573,7 @@ impl Lane {
                 .items_center()
                 .gap_2()
                 .pb_1()
-                .child(kit::muted(colors, words).truncate())
+                .child(kit::note(colors, self.id("quoting"), words).truncate())
                 .child(cancel),
         )
     }

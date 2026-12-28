@@ -188,6 +188,13 @@ impl Account {
         self.live.link() == Link::Online
     }
 
+    /// Under which new operations are made. Nothing without a connection. A part of an app that
+    /// begins later has missed [`News::Welcome`](aulora_api_client::News::Welcome), and finds
+    /// it here.
+    pub fn epoch(&self) -> Option<i64> {
+        self.live.epoch()
+    }
+
     /// Nothing while all is well.
     pub fn status(&self) -> Option<Status> {
         match (self.live.link(), self.refused) {
