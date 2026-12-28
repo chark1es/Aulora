@@ -8,5 +8,6 @@ mod outbox;
 mod platform;
 mod projection;
 mod search;
+mod settings;
 mod sign_out;
 mod tamper;

@@ -1,0 +1,582 @@
+//! Planned meetings: which ones there are, how someone gets in, and the form for them.
+
+use aulora_api::{
+    Id,
+    meetings::{
+        CreateMeeting, DEFAULT_LEAD, MAX_AHEAD_MS, MAX_DESCRIPTION, MAX_DURATION, MAX_LEAD,
+        MAX_PEOPLE, MAX_ROLES, MAX_TITLE, MIN_DURATION, Meeting, MeetingChange, MeetingStatus,
+        Meetings, UpdateMeeting, Waiting, WaitingChange, WaitingKind, WaitingState,
+    },
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+use crate::{
+    day::{Date, MINUTE, Moment, Offset, local, moment},
+    words::ahead,
+};
+
+/// The stream that has them.
+pub const STREAM: &str = "meetings";
+/// The server lets a start be so much in the past.
+const TOLERANCE: i64 = MINUTE;
+
+/// The meetings that are still to come or running, and who is at their doors.
+///
+/// A device can keep it, to show it without a connection.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Planned {
+    meetings: Vec<Meeting>,
+    own: Vec<Waiting>,
+    waiting: Vec<Waiting>,
+}
+
+fn take<T: DeserializeOwned>(data: &Value) -> Option<T> {
+    T::deserialize(data).ok()
+}
+
+impl Planned {
+    /// Takes the snapshot of [`STREAM`]. False if this app is too old to read it.
+    pub fn begin(&mut self, data: &Value) -> bool {
+        let Some(all) = take::<Meetings>(data) else {
+            return false;
+        };
+        self.meetings = all.meetings;
+        self.own = all.own;
+        self.waiting = all.waiting;
+        self.sort();
+        true
+    }
+
+    /// Takes one event of [`STREAM`]. False if it was about something else.
+    pub fn hear(&mut self, kind: &str, data: &Value) -> bool {
+        match kind {
+            "meetings" => return self.begin(data),
+            "meeting" => {
+                let Some(MeetingChange { id, meeting }) = take(data) else {
+                    return false;
+                };
+                self.meetings.retain(|one| one.id != id);
+                if meeting.is_none() {
+                    self.own.retain(|one| one.meeting != id);
+                    self.waiting.retain(|one| one.meeting != id);
+                }
+                self.meetings.extend(meeting);
+                self.sort();
+            }
+            "waiting" => {
+                let Some(change) = take::<WaitingChange>(data) else {
+                    return false;
+                };
+                self.own.retain(|one| one.meeting != change.meeting);
+                self.own.extend(change.own);
+                self.waiting.retain(|one| one.meeting != change.meeting);
+                self.waiting.extend(change.waiting);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn sort(&mut self) {
+        let order = |one: &Meeting| (one.starts_at, one.id.to_string());
+        self.meetings.sort_by_cached_key(order);
+    }
+
+    /// Everything that the server sent, by start.
+    pub fn all(&self) -> &[Meeting] {
+        &self.meetings
+    }
+
+    /// Those that aren't over, by start.
+    pub fn next(&self, now: i64) -> impl Iterator<Item = &Meeting> {
+        self.meetings.iter().filter(move |one| !is_over(one, now))
+    }
+
+    pub fn get(&self, meeting: &Id) -> Option<&Meeting> {
+        self.meetings.iter().find(|one| one.id == *meeting)
+    }
+
+    /// How the reader stands at its door.
+    pub fn own(&self, meeting: &Id) -> Option<&Waiting> {
+        self.own.iter().find(|one| one.meeting == *meeting)
+    }
+
+    pub fn door(&self, meeting: &Id, now: i64) -> Option<Door> {
+        Some(door(self.get(meeting)?, self.own(meeting), now))
+    }
+
+    /// Who waits for an answer or for the start, first come first. Only hosts see anyone.
+    pub fn waiting<'a>(&'a self, meeting: &'a Id, now: i64) -> impl Iterator<Item = &'a Waiting> {
+        self.waiting.iter().filter(move |one| {
+            one.meeting == *meeting && one.state == WaitingState::Waiting && one.expires_at > now
+        })
+    }
+
+    /// How many people want an answer from the reader, for the badge.
+    pub fn knocks(&self, now: i64) -> usize {
+        let knocks = self.waiting.iter().filter(|one| {
+            one.kind == WaitingKind::Knock
+                && one.state == WaitingState::Waiting
+                && one.expires_at > now
+        });
+        knocks.count()
+    }
+
+    /// When something here looks different without any news.
+    pub fn wake(&self, now: i64) -> Option<i64> {
+        let meetings = self.meetings.iter().filter(|one| !is_over(one, now));
+        let times = meetings.flat_map(|one| [one.opens_at, one.starts_at, one.ends_at]);
+        let doors = self.own.iter().chain(&self.waiting);
+        let times = times.chain(doors.map(|one| one.expires_at));
+        times.filter(|at| *at > now).min()
+    }
+}
+
+pub fn is_over(meeting: &Meeting, now: i64) -> bool {
+    let live = matches!(
+        meeting.status,
+        MeetingStatus::Scheduled | MeetingStatus::Open
+    );
+    !live || now >= meeting.ends_at
+}
+
+/// What someone can do about a meeting now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Door {
+    Join,
+    /// They may come, and it isn't open yet. They can wait, and get in by themselves.
+    Early {
+        opens_at: i64,
+    },
+    /// Someone waits for the start.
+    Waits {
+        opens_at: i64,
+    },
+    /// A host has to let them in.
+    Ask,
+    /// They asked, and nobody has answered yet.
+    Asked,
+    /// They can ask again after that.
+    Declined {
+        until: i64,
+    },
+    Over,
+    Cancelled,
+}
+
+/// As the server decides it.
+pub fn door(meeting: &Meeting, own: Option<&Waiting>, now: i64) -> Door {
+    if meeting.status == MeetingStatus::Cancelled {
+        return Door::Cancelled;
+    }
+    if is_over(meeting, now) {
+        return Door::Over;
+    }
+    let own = own.filter(|own| own.expires_at > now);
+    let state = own.map(|own| own.state);
+    let admitted = state == Some(WaitingState::Admitted);
+    let open = meeting.status == MeetingStatus::Open || now >= meeting.opens_at;
+    if meeting.invited || admitted {
+        let opens_at = meeting.opens_at;
+        return if open || meeting.early || admitted {
+            Door::Join
+        } else if state == Some(WaitingState::Waiting) {
+            Door::Waits { opens_at }
+        } else {
+            Door::Early { opens_at }
+        };
+    }
+    match own {
+        Some(own) if own.state == WaitingState::Declined => Door::Declined {
+            until: own.expires_at,
+        },
+        Some(_) => Door::Asked,
+        None => Door::Ask,
+    }
+}
+
+impl Door {
+    /// Someone waited here, and can go in now. The app joins for them.
+    pub fn opened(self, to: Self) -> bool {
+        matches!(self, Self::Waits { .. } | Self::Asked) && to == Self::Join
+    }
+
+    /// On the button. Nothing if there is nothing to press.
+    pub fn button(self) -> Option<&'static str> {
+        match self {
+            Self::Join => Some("Join"),
+            Self::Early { .. } => Some("Wait for it to open"),
+            Self::Waits { .. } | Self::Asked => Some("Stop waiting"),
+            Self::Ask => Some("Ask to join"),
+            Self::Declined { .. } | Self::Over | Self::Cancelled => None,
+        }
+    }
+
+    /// Beside it, in words.
+    pub fn words(self, meeting: &Meeting, now: i64) -> String {
+        match self {
+            Self::Join if meeting.call.is_some() => "Running now".into(),
+            Self::Join => match meeting.starts_at > now {
+                true => format!("Open, starts {}", ahead(meeting.starts_at, now)),
+                false => "Open, nobody is there yet".into(),
+            },
+            Self::Early { opens_at } => format!("Opens {}", ahead(opens_at, now)),
+            Self::Waits { opens_at } => {
+                format!("You’ll join when it opens, {}", ahead(opens_at, now))
+            }
+            Self::Ask if meeting.locked => "The door is closed. A host can let you in.".into(),
+            Self::Ask => "You aren’t invited. A host can let you in.".into(),
+            Self::Asked => "You asked to join. A host has to let you in.".into(),
+            Self::Declined { until } => {
+                let left = ahead(until, now);
+                format!("A host turned you away. You can ask again {left}.")
+            }
+            Self::Over => "This meeting is over".into(),
+            Self::Cancelled => "This meeting was cancelled".into(),
+        }
+    }
+}
+
+/// The question before others are put out of a channel's call.
+pub fn put_out(count: i64) -> String {
+    match count {
+        1 => "One person who isn’t invited is in this channel’s call. They’ll be removed if you \
+              start the meeting."
+            .into(),
+        _ => format!(
+            "{count} people who aren’t invited are in this channel’s call. They’ll be removed if \
+             you start the meeting."
+        ),
+    }
+}
+
+/// The form for a meeting. Days and times are the reader's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Form {
+    pub title: String,
+    pub description: String,
+    pub first: Date,
+    /// Minutes after midnight.
+    pub from: u16,
+    /// How long it lasts. Nothing leaves it open.
+    pub minutes: Option<i64>,
+    /// How many minutes before the start people can join.
+    pub lead: i64,
+    /// A voice channel or a conversation. Nothing is a room of its own.
+    pub channel: Option<Id>,
+    /// Only for a channel. A room of its own is always like that.
+    pub invite_only: bool,
+    pub people: Vec<Id>,
+    pub roles: Vec<Id>,
+}
+
+impl Form {
+    pub fn new(first: Date, from: u16) -> Self {
+        Self {
+            title: String::new(),
+            description: String::new(),
+            first,
+            from,
+            minutes: Some(30),
+            lead: DEFAULT_LEAD,
+            channel: None,
+            invite_only: false,
+            people: vec![],
+            roles: vec![],
+        }
+    }
+
+    pub fn of(meeting: &Meeting, offset: Offset) -> Self {
+        let (first, from) = local(meeting.starts_at, offset);
+        Self {
+            title: meeting.title.clone(),
+            description: meeting.description.clone(),
+            first,
+            from,
+            minutes: meeting.duration_minutes,
+            lead: meeting.lead_minutes,
+            channel: meeting.channel.clone(),
+            invite_only: meeting.invite_only,
+            people: meeting.people.clone(),
+            roles: meeting.roles.clone(),
+        }
+    }
+
+    /// Whether people are named one by one, and the others stay out.
+    pub fn names_people(&self) -> bool {
+        self.invite_only || self.channel.is_none()
+    }
+
+    fn starts_at(&self, offset: Offset) -> i64 {
+        moment(self.first, self.from, offset).first()
+    }
+
+    /// The clocks skip that time, so the meeting starts a bit later. Say so.
+    pub fn is_shifted(&self, offset: Offset) -> bool {
+        matches!(moment(self.first, self.from, offset), Moment::Skipped(_))
+    }
+
+    /// Without the start, because one that is in the past can stay as it is.
+    fn check(&self) -> Result<(), &'static str> {
+        let title = self.title.trim();
+        if title.is_empty() {
+            return Err("Give the meeting a title.");
+        }
+        if title.chars().count() > MAX_TITLE {
+            return Err("The title can have at most 120 characters.");
+        }
+        if title.chars().any(char::is_control) {
+            return Err("The title has characters that can’t be shown.");
+        }
+        let description = self.description.trim();
+        if description.chars().count() > MAX_DESCRIPTION {
+            return Err("The description can have at most 2,000 characters.");
+        }
+        if description.chars().any(|c| c.is_control() && c != '\n') {
+            return Err("The description has characters that can’t be shown.");
+        }
+        if !self
+            .minutes
+            .is_none_or(|minutes| (MIN_DURATION..=MAX_DURATION).contains(&minutes))
+        {
+            return Err("A meeting lasts from 5 minutes to a day.");
+        }
+        if !(0..=MAX_LEAD).contains(&self.lead) {
+            return Err("People can join at most two hours before the start.");
+        }
+        if self.names_people() {
+            if self.channel.is_none() && self.people.is_empty() && self.roles.is_empty() {
+                return Err("Invite at least one person or role.");
+            }
+            if self.people.len() > MAX_PEOPLE || self.roles.len() > MAX_ROLES {
+                return Err("That’s too many invitations. You can invite 200 people and 50 roles.");
+            }
+        }
+        Ok(())
+    }
+
+    fn check_start(at: i64, now: i64) -> Result<(), &'static str> {
+        if at < now - TOLERANCE {
+            return Err("The start has to be in the future.");
+        }
+        if at > now + MAX_AHEAD_MS {
+            return Err("The start has to be within a year.");
+        }
+        Ok(())
+    }
+
+    pub fn create(&self, now: i64, offset: Offset) -> Result<CreateMeeting, &'static str> {
+        self.check()?;
+        let starts_at = self.starts_at(offset);
+        Self::check_start(starts_at, now)?;
+        let named = self.names_people();
+        let list = |ids: &[Id]| if named { ids.to_vec() } else { vec![] };
+        Ok(CreateMeeting {
+            title: self.title.trim().into(),
+            description: self.description.trim().into(),
+            starts_at,
+            duration_minutes: self.minutes,
+            lead_minutes: Some(self.lead),
+            channel: self.channel.clone(),
+            people: list(&self.people),
+            roles: list(&self.roles),
+            invite_only: named,
+        })
+    }
+
+    /// Only what changed, so that nobody else's change is undone. Nothing if nothing did.
+    pub fn update(
+        &self,
+        meeting: &Meeting,
+        now: i64,
+        offset: Offset,
+    ) -> Result<Option<UpdateMeeting>, &'static str> {
+        self.check()?;
+        let was = Self::of(meeting, offset);
+        let moved = (self.first, self.from) != (was.first, was.from);
+        let starts_at = moved.then(|| self.starts_at(offset));
+        if let Some(at) = starts_at {
+            Self::check_start(at, now)?;
+        }
+        if self.minutes.is_none() && was.minutes.is_some() {
+            return Err("Say how long the meeting lasts.");
+        }
+        let text = |new: &str, old: &str| (new.trim() != old).then(|| new.trim().to_owned());
+        let list = |new: &[Id], old: &[Id]| {
+            let differ = new.len() != old.len() || new.iter().any(|id| !old.contains(id));
+            (self.names_people() && differ).then(|| new.to_vec())
+        };
+        let only = self.channel.is_some() && self.invite_only != was.invite_only;
+        let update = UpdateMeeting {
+            meeting: meeting.id.clone(),
+            title: text(&self.title, &was.title),
+            description: text(&self.description, &was.description),
+            starts_at,
+            duration_minutes: self.minutes.filter(|_| self.minutes != was.minutes),
+            lead_minutes: (self.lead != was.lead).then_some(self.lead),
+            people: list(&self.people, &was.people),
+            roles: list(&self.roles, &was.roles),
+            invite_only: only.then_some(self.invite_only),
+        };
+        let nothing = UpdateMeeting {
+            meeting: meeting.id.clone(),
+            title: None,
+            description: None,
+            starts_at: None,
+            duration_minutes: None,
+            lead_minutes: None,
+            people: None,
+            roles: None,
+            invite_only: None,
+        };
+        Ok((update != nothing).then_some(update))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        calendar::tests::{at, id, meeting},
+        day::tests::{date, utc},
+    };
+    use serde_json::json;
+
+    fn waiting(of: &Meeting, kind: WaitingKind, state: WaitingState, until: i64) -> Waiting {
+        Waiting {
+            meeting: of.id.clone(),
+            user: id("mira"),
+            kind,
+            state,
+            requested_at: 0,
+            expires_at: until,
+        }
+    }
+
+    #[test]
+    fn the_door_decides_as_the_server_does() {
+        let start = at("2027-06-24", 600);
+        let (opens_at, before) = (start - 5 * MINUTE, start - 60 * MINUTE);
+        let invited = meeting("Roadmap", start, 30);
+        assert_eq!(door(&invited, None, before), Door::Early { opens_at });
+        assert_eq!(door(&invited, None, opens_at), Door::Join);
+        assert_eq!(door(&invited, None, invited.ends_at), Door::Over);
+        let own = waiting(&invited, WaitingKind::Early, WaitingState::Waiting, start);
+        let waits = door(&invited, Some(&own), before);
+        assert_eq!(waits, Door::Waits { opens_at });
+        assert!(waits.opened(door(&invited, Some(&own), opens_at)));
+        assert!(!Door::Early { opens_at }.opened(Door::Join));
+
+        let mut early = invited.clone();
+        early.early = true;
+        assert_eq!(door(&early, None, before), Door::Join);
+
+        let mut stranger = invited.clone();
+        stranger.invited = false;
+        let door_of = |state, until, now| {
+            let own = waiting(&stranger, WaitingKind::Knock, state, until);
+            door(&stranger, Some(&own), now)
+        };
+        assert_eq!(door(&stranger, None, before), Door::Ask);
+        assert_eq!(door_of(WaitingState::Waiting, start, before), Door::Asked);
+        assert_eq!(door_of(WaitingState::Admitted, start, before), Door::Join);
+        let declined = door_of(WaitingState::Declined, start, before);
+        assert_eq!(declined, Door::Declined { until: start });
+        assert_eq!(declined.button(), None);
+        // What has expired counts no more.
+        assert_eq!(door_of(WaitingState::Declined, start, start), Door::Ask);
+
+        let mut cancelled = invited;
+        cancelled.status = MeetingStatus::Cancelled;
+        assert_eq!(door(&cancelled, None, start), Door::Cancelled);
+    }
+
+    #[test]
+    fn it_follows_the_stream() {
+        let start = at("2027-06-24", 600);
+        let (one, two) = (
+            meeting("one", start, 30),
+            meeting("two", start - 60 * MINUTE, 30),
+        );
+        let knock = waiting(&one, WaitingKind::Knock, WaitingState::Waiting, start);
+        let mut planned = Planned::default();
+        assert!(planned.begin(&json!({"meetings": [one, two], "own": [], "waiting": []})));
+        let names = |planned: &Planned, now| -> Vec<String> {
+            planned.next(now).map(|one| one.id.to_string()).collect()
+        };
+        assert_eq!(names(&planned, 0), ["two", "one"]);
+        assert_eq!(names(&planned, start), ["one"]);
+
+        let change = json!({"meeting": "one", "own": null, "waiting": [knock]});
+        assert!(planned.hear("waiting", &change));
+        assert_eq!(planned.knocks(start - 1), 1);
+        assert_eq!(planned.waiting(&id("one"), start - 1).count(), 1);
+        assert_eq!(planned.knocks(start), 0);
+        assert_eq!(planned.wake(start), Some(one.ends_at));
+
+        let mut moved = one.clone();
+        moved.title = "Later".into();
+        assert!(planned.hear("meeting", &json!({"id": "one", "meeting": moved})));
+        assert_eq!(planned.get(&id("one")).unwrap().title, "Later");
+        assert!(planned.hear("meeting", &json!({"id": "one", "meeting": null})));
+        assert_eq!(planned.get(&id("one")), None);
+        assert_eq!(planned.knocks(0), 0);
+        assert!(!planned.hear("lobby", &json!({})));
+        assert!(!planned.hear("meeting", &json!({"id": 7})));
+        assert_eq!(names(&planned, 0), ["two"]);
+    }
+
+    #[test]
+    fn a_new_meeting_is_checked_before_it_is_sent() {
+        let now = at("2027-06-24", 540);
+        let mut form = Form::new(date("2027-06-24"), 600);
+        assert!(form.create(now, &utc).unwrap_err().contains("title"));
+        form.title = " Roadmap ".into();
+        assert!(form.create(now, &utc).unwrap_err().contains("Invite"));
+        form.people = vec![id("mira")];
+        let created = form.create(now, &utc).unwrap();
+        assert_eq!(created.title, "Roadmap");
+        assert_eq!(created.starts_at, now + 60 * MINUTE);
+        assert!(created.invite_only);
+        // Whoever may join the channel may come, so nobody is on a list.
+        form.channel = Some(id("voice"));
+        let open = form.create(now, &utc).unwrap();
+        assert!(!open.invite_only && open.people.is_empty());
+        assert!(form.create(now + 62 * MINUTE, &utc).is_err());
+        form.minutes = Some(3);
+        assert!(form.create(now, &utc).is_err());
+    }
+
+    #[test]
+    fn a_change_sends_only_what_changed() {
+        let start = at("2027-06-24", 600);
+        let meeting = meeting("Roadmap", start, 30);
+        let mut form = Form::of(&meeting, &utc);
+        // It has begun, and can still get another title.
+        let now = start + 10 * MINUTE;
+        assert_eq!(form.update(&meeting, now, &utc), Ok(None));
+        form.title = "Plan".into();
+        form.people.push(id("eli"));
+        let update = form.update(&meeting, now, &utc).unwrap().unwrap();
+        assert_eq!(update.title.as_deref(), Some("Plan"));
+        assert_eq!(update.people.map(|people| people.len()), Some(2));
+        assert_eq!((update.starts_at, update.duration_minutes), (None, None));
+        form.from = 60;
+        assert!(form.update(&meeting, now, &utc).is_err());
+    }
+
+    #[test]
+    fn it_says_how_things_stand() {
+        let start = at("2027-06-24", 600);
+        let mut meeting = meeting("Roadmap", start, 30);
+        let words = |meeting: &Meeting, now| door(meeting, None, now).words(meeting, now);
+        assert_eq!(words(&meeting, start - 65 * MINUTE), "Opens in 1 h");
+        assert_eq!(words(&meeting, start - 3 * MINUTE), "Open, starts in 3 min");
+        meeting.call = Some(id("call"));
+        assert_eq!(words(&meeting, start), "Running now");
+        assert!(put_out(1).starts_with("One person"));
+        assert!(put_out(3).starts_with("3 people"));
+    }
+}

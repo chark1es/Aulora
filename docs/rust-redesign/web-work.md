@@ -115,6 +115,10 @@ the text with a box for each letter, for selecting, searching and screen readers
 the width that it has, and draws the space of the others from their sizes. An operator can turn this off. Then the page
 says why, and offers history and saving to disk.
 
+One viewer serves files and attachments, on messages and on cards: `PageSource` says which of the two it is. An
+attachment that isn't a PDF or is too large is refused, and then it can be saved to disk. If `PageText.missing` is
+true, the page says that some characters can't be shown (`client_files::pages::MISSING`).
+
 **4. History and conflicts.** Versions, latest first. Any that is kept can be opened, saved to disk, or made the
 current one again. A conflict shows both versions with author and time, and points to the desktop app, which
 resolves it.

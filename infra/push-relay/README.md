@@ -28,11 +28,11 @@ Authorization: Bearer <PUSH_RELAY_TOKEN>
 Content-Type: application/json
 
 {
-  "v": 1,
+  "v": 1 | 2,
   "serverId": "<opaque>",
   "channelId": "<opaque>",
   "messageId": "<opaque>",
-  "kind": "message" | "call",
+  "kind": "message" | "call" | "seen" | "ended",
   "platform": "ios" | "android" | "unifiedpush",
   "token": "<APNs/FCM token, or a UnifiedPush endpoint URL>"
 }
@@ -50,6 +50,12 @@ Responses:
 | 413 | `{"error":"payload-too-large"}` | Body exceeded 8 KiB |
 | 502 | `{"error":"delivery-failed","status":…}` | Provider rejected the wake |
 | 503 | `{"error":"provider-unavailable"}` | No provider configured for that platform |
+
+`seen` and `ended` need `"v": 2`. They tell an app of 2.0 that something it shows is over, because it
+was read elsewhere or a call stopped ringing. The phone shows and plays nothing for them, and the app
+asks its server what to take away. **On an iPhone this is a best effort:** Apple may delay or drop them.
+A server that gets a 400 for one sends no more of them for a day, so update the relay before or
+together with a 2.0 server.
 
 Only the six fields above (plus `v`) are accepted; unknown fields are
 rejected, so a caller cannot smuggle a payload through the relay. The
