@@ -150,6 +150,8 @@ impl People {
     pub fn start(folder: Option<PathBuf>, cx: &mut App) -> std::io::Result<Entity<Self>> {
         let (sender, happened) = async_channel::unbounded();
         let device = device();
+        // Fails only once the app is ending.
+        let tell = move |it| drop(sender.try_send(it));
         let setup = Setup {
             agent: format!("Aulora/{VERSION} ({})", device.platform),
             device,
@@ -159,8 +161,35 @@ impl People {
             keys: || VaultKeys(KeyStore),
             vault: KeyStore,
         };
-        // Fails only once the app is ending.
-        let desk = Desk::new(setup, move |it| drop(sender.try_send(it)))?;
+        Ok(Self::with_desk(Desk::new(setup, tell)?, happened, cx))
+    }
+
+    /// A test plays the network, the key store and the server.
+    #[cfg(test)]
+    pub fn played(cx: &mut App) -> Entity<Self> {
+        let (sender, happened) = async_channel::unbounded();
+        let desk = Desk::played(move |it| drop(sender.try_send(it)));
+        Self::with_desk(desk, happened, cx)
+    }
+
+    /// What would have gone to the network and the key store.
+    #[cfg(test)]
+    pub fn orders(&self) -> Vec<Do> {
+        self.desk.orders()
+    }
+
+    #[cfg(test)]
+    pub fn hear_of(&mut self, event: aulora_account::Event, cx: &mut Context<Self>) {
+        let step = self.desk.hear_of(event);
+        self.follow(step, cx);
+        cx.notify();
+    }
+
+    fn with_desk(
+        desk: Desk<VaultKeys<KeyStore>>,
+        happened: async_channel::Receiver<Happened>,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let (backs, came) = async_channel::unbounded();
         let people = cx.new(|_| Self {
             desk,
@@ -198,7 +227,7 @@ impl People {
             }
         })
         .detach();
-        Ok(people)
+        people
     }
 
     pub fn accounts(&self) -> &Accounts {

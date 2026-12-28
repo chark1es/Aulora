@@ -900,29 +900,4 @@ impl Render for ChatView {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use jiff::civil::date;
-
-    #[test]
-    fn a_day_has_the_shortest_name_that_is_clear() {
-        let today = date(2026, 12, 28);
-        for (day, name) in [
-            (today, "Today"),
-            (date(2026, 12, 27), "Yesterday"),
-            (date(2026, 12, 24), "Thursday, 24 December"),
-            (date(2025, 12, 28), "28 December 2025"),
-        ] {
-            assert_eq!(day_name(day, today), name);
-        }
-        let new_year = date(2027, 1, 1);
-        assert_eq!(day_name(date(2026, 12, 31), new_year), "Yesterday");
-    }
-
-    #[test]
-    fn a_message_that_is_too_long_says_by_how_much() {
-        assert_eq!(why(Unsendable::Empty), None);
-        assert!(why(Unsendable::TooLong(1)).unwrap().contains("one"));
-        assert!(why(Unsendable::TooLong(12)).unwrap().contains("12"));
-    }
-}
+mod tests;

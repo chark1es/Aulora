@@ -141,6 +141,31 @@ impl<K: KeyProvider + 'static> Desk<K> {
         Ok(this)
     }
 
+    /// For the tests of an app: no network and no key store, and stores in memory. The test
+    /// takes the [`Self::orders`], and plays the server with [`Self::hear_of`].
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn played(tell: impl Fn(Happened) + Send + Sync + 'static) -> Self {
+        let (accounts, first) = Accounts::new(Device::default(), chance());
+        Self {
+            accounts,
+            hands: Hands::Played(first.into()),
+            place: None,
+            tell: Arc::new(tell),
+            shelves: HashMap::new(),
+            owners: BTreeMap::new(),
+            revoking: BTreeMap::new(),
+        }
+    }
+
+    /// What would have been carried out since the last call.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn orders(&self) -> Vec<Do> {
+        match &self.hands {
+            Hands::Played(orders) => orders.take(),
+            Hands::Threads { .. } => vec![],
+        }
+    }
+
     pub fn accounts(&self) -> &Accounts {
         &self.accounts
     }
@@ -171,7 +196,8 @@ impl<K: KeyProvider + 'static> Desk<K> {
         }
     }
 
-    fn hear_of(&mut self, event: Event) -> Step {
+    /// Only tests call it from outside.
+    pub fn hear_of(&mut self, event: Event) -> Step {
         if let Event::Replied { ticket, reply, .. } = &event
             && let Some((_, store)) = self.revoking.remove(ticket)
         {

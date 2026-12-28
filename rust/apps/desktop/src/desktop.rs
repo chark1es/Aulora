@@ -437,12 +437,12 @@ impl Desktop {
                 return;
             }
         };
-        features::register(AccountFeature(people.clone()));
-        features::register(WorkspaceFeature(people.clone()));
         self.connect(people, cx);
     }
 
-    fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
+    pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
+        features::register(AccountFeature(people.clone()));
+        features::register(WorkspaceFeature(people.clone()));
         let desktop = Rc::downgrade(self);
         cx.observe(&people, move |_, cx| {
             if let Some(desktop) = desktop.upgrade() {
@@ -1274,7 +1274,7 @@ async fn copy(text: &str, cx: &mut AsyncApp) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use aulora_ui_gpui::features::{self, Feature, Host, Manifest, Screen};
     use aulora_workspace::Route;
@@ -1424,7 +1424,10 @@ mod tests {
         }
     }
 
-    fn windows(desktop: &Rc<Desktop>, cx: &mut TestAppContext) -> Vec<WindowHandle<Shell>> {
+    pub(crate) fn windows(
+        desktop: &Rc<Desktop>,
+        cx: &mut TestAppContext,
+    ) -> Vec<WindowHandle<Shell>> {
         cx.run_until_parked();
         let handles = desktop.windows.handles().into_iter();
         handles.map(|it| it.downcast().unwrap()).collect()
@@ -1511,7 +1514,7 @@ mod tests {
             assert!(windows(&desktop, cx).is_empty());
         }
     }
-    fn start(cx: &mut TestAppContext) -> (Rc<Desktop>, async_channel::Receiver<Event>) {
+    pub(crate) fn start(cx: &mut TestAppContext) -> (Rc<Desktop>, async_channel::Receiver<Event>) {
         session::reset();
         MANNER.set(Manner::default());
         cx.update(aulora_ui_gpui::init);
@@ -1532,7 +1535,7 @@ mod tests {
         type_in(window, text, cx);
         window
     }
-    fn type_in(window: WindowHandle<Shell>, text: &str, cx: &mut TestAppContext) {
+    pub(crate) fn type_in(window: WindowHandle<Shell>, text: &str, cx: &mut TestAppContext) {
         let mut view = VisualTestContext::from_window(window.into(), cx);
         view.simulate_input(text);
         view.run_until_parked();

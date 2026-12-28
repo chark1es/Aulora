@@ -40,4 +40,6 @@ windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_System_Li
 tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]
+aulora-account = { path = "../../crates/account", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }
+serde_json = "1"

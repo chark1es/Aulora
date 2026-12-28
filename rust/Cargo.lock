@@ -720,6 +720,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "rustls",
  "rustls-platform-verifier",
+ "serde_json",
  "tray-icon",
  "windows 0.62.2",
  "zbus 5.19.0",
