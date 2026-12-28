@@ -34,6 +34,7 @@ use crate::{
     Errand,
     asking::Ask,
     input::Held,
+    notes,
     paper::{self, At, Paper, Typing},
     people::time,
     prose::{self, Line},
@@ -86,6 +87,8 @@ pub(crate) struct Desk {
     pub services: Services,
     /// The form for a meeting, while someone fills it in or its draft waits.
     pub plan: Option<Plan>,
+    /// The first note of a meeting, on its way: the operation, and the meeting.
+    noting: Option<(Id, Id)>,
     /// The same for an event, and the day on which a new one begins.
     pub event: Option<Writing>,
     begins: Option<Date>,
@@ -124,6 +127,7 @@ impl Desk {
             me,
             services,
             plan: None,
+            noting: None,
             event: None,
             begins: None,
             reminds: true,
@@ -199,6 +203,7 @@ impl Desk {
             }
         }
         self.settle(account, &mut out);
+        self.settle_note(account, &mut out);
         out
     }
 
@@ -232,6 +237,30 @@ impl Desk {
                     plan.problem = Some(failure.message);
                 }
             }
+        }
+    }
+
+    pub fn makes_note(&self) -> bool {
+        self.noting.is_some()
+    }
+
+    /// Whether the note of a meeting is there. It opens if the person still looks at that meeting,
+    /// and otherwise its page has the way there.
+    fn settle_note(&mut self, account: u64, out: &mut Outcome) {
+        let op = self.noting.as_ref().map(|(op, _)| op.clone());
+        let Some(ended) = op.and_then(|op| self.services.ended(&op)) else {
+            return;
+        };
+        let meeting = self.noting.take().map(|(_, meeting)| meeting);
+        match ended {
+            Ok(answer) => {
+                let is_front = self.front == meeting.map(Pane::Meeting);
+                let note = serde_json::from_value::<Id>(answer).ok();
+                let note = note.filter(|_| is_front).map(notes::Pane::Note);
+                let note = note.map(|pane| (account, crate::Pane::Notes(pane)));
+                out.opens.extend(note);
+            }
+            Err(failure) => out.tells.push(failure.message),
         }
     }
 
@@ -851,6 +880,31 @@ impl Desks {
         plan.problem = sent.is_none().then(|| super::NO_CHANCE.to_owned());
         plan.sent = sent;
         out.join(desk.carried(account, step, now));
+        out
+    }
+
+    /// Makes the first note of a meeting. If somebody else was faster, the server says which one
+    /// that is.
+    pub fn make_note(
+        &mut self,
+        accounts: &mut Accounts,
+        account: u64,
+        meeting: &Id,
+        now: Now,
+    ) -> Outcome {
+        let desk = self.0.get_mut(&account);
+        let Some(desk) = desk.filter(|desk| desk.noting.is_none()) else {
+            return Outcome::default();
+        };
+        let (sent, step) = desk
+            .services
+            .note_of_meeting(accounts, meeting.clone(), now);
+        desk.noting = sent.map(|op| (op, meeting.clone()));
+        let is_sent = desk.makes_note();
+        let mut out = desk.carried(account, step, now);
+        if !is_sent {
+            out.tells.push(super::NO_CHANCE.to_owned());
+        }
         out
     }
 

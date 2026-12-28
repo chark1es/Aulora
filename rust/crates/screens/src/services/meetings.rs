@@ -3,18 +3,19 @@
 
 use aulora_api::{
     Code, Id,
+    access::Section,
     calendar::COPY_NOTICE,
     connections::{Access, Service},
     meetings::{Meeting, MeetingStatus, WaitingKind},
 };
 use aulora_client_connections::{
     day::{clock, local},
-    meeting::Door,
+    meeting::{Door, NOTE_FOR_ALL, Note},
     words::as_of,
 };
 
 use super::{
-    Act, Choose, Pane, Set, Text, may_plan, open,
+    Act, Choose, Pane, Set, Text, may_make_notes, may_plan, open,
     plan::{Plan, lasts, lead},
     profile,
     seen::{Seen, listed, unread},
@@ -23,9 +24,11 @@ use crate::{
     Numbers,
     asking::Ask,
     before::transcribed,
+    notes,
     paper::Paper,
     people::{choice, choice_state, face},
     rows::List,
+    sections::is_there,
     view::{Action, Button, Kind, Shape, Sign, Spot, View},
 };
 
@@ -210,6 +213,7 @@ impl Seen<'_> {
             list.heading("About");
             list.row("about", "", about);
         }
+        self.note(one, &mut list);
         self.at_door(one, &mut list);
         self.invited(one, &mut list);
         if is_live {
@@ -222,6 +226,30 @@ impl Seen<'_> {
         view.shape.buttons.extend(self.way_in(one, door));
         view.status = self.age();
         view
+    }
+
+    /// The way to its note, also once it is over. Whoever may see notes can read it without being
+    /// invited, and that stands there before the first word.
+    fn note(&self, one: &Meeting, list: &mut List<'_>) {
+        let sees = is_there(self.account, Section::Notes);
+        let Some(note) = Note::of(one, sees, may_make_notes(self.account)) else {
+            return;
+        };
+        let words = note.words();
+        match note {
+            Note::Open(id) => {
+                let to = notes::Act::Open(notes::Pane::Note(id));
+                let to = Action::Notes(self.account.number, to);
+                list.tap("note", words, "", to, "Open");
+            }
+            Note::Make if self.desk.makes_note() => {
+                list.row("note", words, "It is being made…");
+            }
+            Note::Make => {
+                let make = self.act(Act::MakeNote(one.id.clone()));
+                list.tap("note", words, NOTE_FOR_ALL, make, "Make");
+            }
+        }
     }
 
     fn place(&self, one: &Meeting, list: &mut List<'_>) {

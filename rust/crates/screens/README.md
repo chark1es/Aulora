@@ -349,6 +349,8 @@ also while no screen shows it. Its work goes to the store with everything else, 
   a time. It is a draft in the account's sealed store until the server has the meeting.
 - **Whoever waits at a door** goes in by themselves when it opens, but only while they look at the phone and have a
   connection. In another call they are told instead.
+- **Its note** is one of the workspace's, so whoever may see notes can read it, and that stands there before the first
+  one is made. It opens only if someone still looks at the meeting then.
 - **Nothing reminds of a meeting on the phone itself.** The server sends a notice when it opens, and that leads here.
 
 A `Call::question` can also be about a meeting whose channel is in use. `Call::goes_on` says that someone is still in a call,

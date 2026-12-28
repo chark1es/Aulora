@@ -139,6 +139,8 @@ pub enum Act {
     Cancel(Id),
     /// Puts a meeting into their own calendar, or takes it out.
     Copy(Id, bool),
+    /// Makes the first note of a meeting, and opens it.
+    MakeNote(Id),
     /// Opens the form for a new one, or the draft that is there.
     Plan,
     Change(Id),
@@ -248,14 +250,21 @@ pub(crate) fn open_connections(account: u64) -> Action {
 
 /// Whether this person can plan meetings here. The server decides it again.
 fn may_plan(account: &Account) -> bool {
+    let any = [Permission::ScheduleCalls, Permission::ManageScheduledCalls];
+    may(account, &any)
+}
+
+/// The same for notes.
+fn may_make_notes(account: &Account) -> bool {
+    may(account, &[Permission::CreateNotes])
+}
+
+/// Whether this person has one of these rights, or all there are.
+fn may(account: &Account, any: &[Permission]) -> bool {
     let me = account.lists.me();
     me.is_some_and(|me| {
-        let any = [
-            Permission::Administrator,
-            Permission::ScheduleCalls,
-            Permission::ManageScheduledCalls,
-        ];
-        me.owner || any.into_iter().any(|one| me.permissions.has(one))
+        let has = |one| me.permissions.has(one);
+        me.owner || has(Permission::Administrator) || any.iter().copied().any(has)
     })
 }
 
@@ -453,6 +462,8 @@ impl Client {
                 vec![]
             }
             Act::Change(meeting) => self.change_meeting(account, meeting),
+            Act::MakeNote(meeting) => self
+                .with_services(|desks, accounts| desks.make_note(accounts, account, meeting, now)),
             Act::Choose(choose) => {
                 self.choose_for_plan(account, choose);
                 vec![]
