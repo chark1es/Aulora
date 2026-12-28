@@ -627,6 +627,8 @@ fn the_part_that_the_player_waits_for_comes_next() {
     assert!(phone.client.track().is_none());
     let failed = Stage::Failed("The server is gone.".into());
     assert_eq!(phone.in_the_row(), (failed, Some("Try again")));
+    // A screen reader hears it, wherever it is in the list.
+    assert_eq!(status(&mut phone.client), "The server is gone.");
 }
 
 #[test]

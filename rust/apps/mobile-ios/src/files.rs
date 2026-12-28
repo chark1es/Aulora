@@ -20,7 +20,7 @@ use aulora_screens::{
     drive::Copied,
     files::{Chore, Fetched, Lost, Picked, Read},
     pictures::{Key, Pictures},
-    playing::Track,
+    playing::Came,
 };
 use aulora_storage::SqliteBackend;
 use aulora_ui_uikit::turn;
@@ -53,7 +53,7 @@ pub enum Done {
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
     /// A film or a sound for iOS's player, or why there is none.
-    Track(u64, u64, Result<Track, String>),
+    Track(u64, u64, Result<Came, String>),
     /// Someone has to be asked before this one leaves the app, and whether its place can be
     /// taken out.
     Holds(u64, u64, bool),

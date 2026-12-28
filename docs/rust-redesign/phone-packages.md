@@ -126,11 +126,31 @@ You need an iPhone, an Android phone, and one workspace on both. The film and th
 1. On each phone, film something for ten seconds with its own camera. Record your voice for ten seconds too, with Voice
    Memos on the iPhone and the recorder on the Android phone.
 2. Send all four into the same channel, and an MP3 as well.
-3. On **both** phones, tap each message, then **Open** and **Play**.
+3. On **both** phones, press **Play** in each message.
 
 - [ ] All five play on the iPhone, with picture and sound, and none lies on its side
 - [ ] The same on the Android phone
 - [ ] If one doesn't play, the app says what is missing, and **Save** still works. Note the phone and the file
+
+- [ ] A film of several minutes begins long before all of it is loaded, also after you move the line to its end
+
+*Music of another app*
+
+1. Play music in another app, and then a film or a sound in Aulora.
+
+- [ ] The music pauses, and goes on by itself after **Pause** and at the end
+- [ ] Pull out a headset, or turn it off: it is quiet at once
+- [ ] Have someone call you in Aulora: you hear the ringing, and not the film
+
+*Captions, full screen and screen readers*
+
+1. Turn captions on in the settings of each phone. Send a film with captions of its own (an MP4 with "timed text").
+2. Play it in the message, and then in full screen.
+3. Turn VoiceOver or TalkBack on, and play and pause both files of `design` with it.
+
+- [ ] The captions are there, in the size and the colors of the settings
+- [ ] The wide film turns the Android phone on its side, and turns back afterwards
+- [ ] Every control is found, says what it is, and the position can be moved
 
 *The silent iPhone*
 

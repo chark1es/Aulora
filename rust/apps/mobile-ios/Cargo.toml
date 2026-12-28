@@ -40,6 +40,8 @@ aulora-chat = { path = "../../crates/chat" }
 aulora-from-1x-phone = { path = "../../crates/from-1x-phone" }
 aulora-client-notices = { path = "../../crates/notices" }
 aulora-media = { path = "../../crates/media", default-features = false }
+aulora-media-kind = { path = "../../crates/media-kind" }
+aulora-player-apple = { path = "../../crates/player-apple" }
 aulora-screens = { path = "../../crates/screens" }
 aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
@@ -78,7 +80,6 @@ features = [
     "dispatch2",
     "AVAnimation",
     "AVAsset",
-    "AVAssetResourceLoader",
     "AVAudioProcessingSettings",
     "AVCaptureDevice",
     "AVCaptureInput",
@@ -89,7 +90,6 @@ features = [
     "AVMediaFormat",
     "AVPlayer",
     "AVPlayerItem",
-    "AVPlayerLayer",
     "AVQueuedSampleBufferRendering",
     "AVSampleBufferDisplayLayer",
     "AVSampleBufferVideoRenderer",
@@ -297,6 +297,7 @@ features = [
     "UISearchController",
     "UISearchTextField",
     "UISelectionFeedbackGenerator",
+    "UISlider",
     "UISpringLoadedInteractionSupporting",
     "UIStackView",
     "UISwipeGestureRecognizer",

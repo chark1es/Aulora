@@ -27,11 +27,13 @@ pub const QUOTE: jint = 1;
 pub const BODY: jint = 2;
 pub const PICTURE: jint = 3;
 pub const FILES: jint = 4;
-const CARDS: jint = 5;
-pub const REACTIONS: jint = 6;
-pub const REPLIES: jint = 7;
-pub const NOTES: jint = 8;
-pub const STATE: jint = 9;
+/// Films and sounds, with what plays them.
+const PLAYERS: jint = 5;
+const CARDS: jint = 6;
+pub const REACTIONS: jint = 7;
+pub const REPLIES: jint = 8;
+pub const NOTES: jint = 9;
+pub const STATE: jint = 10;
 
 // Values of public constants in the Android SDK.
 const GRAVITY_CENTER: jint = 0x11;
@@ -104,6 +106,10 @@ pub fn build<'local>(
     let files = style.text(env, context, Size::Ui, palette.text, &style.body)?;
     hide(env, &files)?;
     add(env, &column, &files, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+
+    let players = LinearLayout::new(env, context)?;
+    players.set_orientation(env, VERTICAL)?;
+    add(env, &column, &players, MATCH_PARENT, WRAP_CONTENT, 0.)?;
 
     let cards = LinearLayout::new(env, context)?;
     cards.set_orientation(env, VERTICAL)?;
@@ -271,6 +277,23 @@ pub fn show_replies(
     }
     show_if(env, view.as_ref(), words.is_some())?;
     allow_press(env, host, view.as_ref(), words.is_some())
+}
+
+/// The place for the players of this message, empty. Nothing if it has none.
+pub fn players<'local>(
+    env: &mut Env<'local>,
+    column: &ViewGroup,
+    wanted: bool,
+) -> Result<Option<LinearLayout<'local>>> {
+    let place = column.get_child_at(env, PLAYERS)?;
+    let place = env.cast_local::<LinearLayout>(place)?;
+    let all: &ViewGroup = place.as_ref();
+    if all.get_child_count(env)? > 0 {
+        // Those of the message that the row showed before.
+        all.remove_all_views(env)?;
+    }
+    show_if(env, place.as_ref(), wanted)?;
+    Ok(wanted.then_some(place))
 }
 
 /// What links to GitHub lead to, each on its own below the words.

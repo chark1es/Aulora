@@ -5,6 +5,7 @@ mod avatar;
 pub mod call;
 mod day;
 mod emoji;
+mod film;
 mod form;
 mod guard;
 mod list;
@@ -47,8 +48,8 @@ pub fn show(
     view: &view::View,
     is_small: bool,
 ) -> Result<()> {
-    let app = app.clone();
     host.show(env, |env, number| {
+        let app = app.clone();
         let screen: Rc<dyn Screen> = if let Some(room) = &view.shape.room {
             Rc::new(talk::Talk::new(env, host, app, view, room, number)?)
         } else if let Some((account, board)) = &view.shape.wall {
@@ -76,11 +77,16 @@ pub fn show(
             Rc::new(paper::PaperScreen::new(env, host, app, view, number)?)
         } else if view.shape.is_list {
             Rc::new(list::Rows::new(env, host, app, view, number)?)
+        } else if view.shape.is_film
+            && let Some(film) = film::Film::new(env, host, app.clone(), view, number)?
+        {
+            Rc::new(film)
         } else {
             Rc::new(form::Form::new(env, host, app, view, number)?)
         };
         Ok(screen)
-    })
+    })?;
+    film::turn(env, &host.activity, app, &view.shape)
 }
 
 /// Whether the open screen can go on with this shape. Buttons change in their place, because

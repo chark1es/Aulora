@@ -80,6 +80,7 @@ macro_rules! bind {
                 ViewTreeObserver => "android.view.ViewTreeObserver",
                 Window => "android.view.Window",
                 WindowInsets => "android.view.WindowInsets",
+                WindowInsetsController => "android.view.WindowInsetsController",
                 WindowManager => "android.view.WindowManager",
                 WindowMetrics => "android.view.WindowMetrics",
             },

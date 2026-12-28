@@ -148,7 +148,7 @@ const SERVER: &[(&str, Check)] = &[
     ("links: one fills in the server", server::follows_links),
     // It signs in elsewhere, so nothing may come after it.
     (
-        "playing: a film and a sound play, pause, and end with their screen",
+        "playing: a film and a sound play, pause, and end with their screen or their conversation",
         playing::stops_with_its_screen,
     ),
 ];
@@ -216,6 +216,11 @@ const FAULTS: &[(&str, Check, &str)] = &[
         "hide",
     ),
     ("no notice comes without its push", push::wakes, "pass on"),
+    (
+        "a sound whose conversation stays open goes on",
+        playing::stops_with_its_screen,
+        "leave",
+    ),
 ];
 
 /// The step that is left out now, and whether the check got there.

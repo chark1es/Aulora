@@ -15,7 +15,7 @@ use objc2_foundation::{NSInteger, NSString, NSUInteger};
 
 use crate::{
     account, boards, drive, meetings, notes,
-    phone::{App, Held, Kind, follow, hold},
+    phone::{App, Held, Kind, follow, hold, until},
     server, talk,
 };
 
@@ -273,4 +273,30 @@ fn what_plays_stops_with_its_screen() {
         assert!(!pause.comes(3.), "{file} still plays after its screen");
         app.go_back();
     }
+    // Both have their buttons in the message itself, and only one of them plays.
+    let button = |words: &str| app.element(Kind::Button, words);
+    button("Play Sunrise.mp4").tap();
+    let film = button("Play Sunrise.mp4");
+    until("the film begins in its message", || !film.is_there());
+    button("Play Waves.wav").tap();
+    let pause = button("Pause Waves.wav");
+    assert!(pause.comes(10.), "the sound doesn't play in its message");
+    assert!(film.comes(5.), "the film still plays beside the sound");
+    pause.tap();
+    let play = button("Play Waves.wav");
+    assert!(play.comes(5.), "the sound can't be paused in its message");
+    assert!(
+        !pause.comes(2.),
+        "the sound goes on by itself after a pause"
+    );
+    play.tap();
+    pause.wait();
+    // Whoever comes back finds nothing that plays.
+    app.go_back();
+    app.with_words("design").tap();
+    assert!(play.comes(10.), "the sound can't be played again");
+    assert!(
+        !pause.comes(2.),
+        "the sound still plays after its conversation"
+    );
 }

@@ -72,8 +72,14 @@ The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's 
 - **Films** from the photo library go as they are, without the place. Newer iPhones film in HEVC, which not every
   browser can play.
 
-Not there yet: PDFs in the app, and a stand-in for a picture
-that is still loading.
+- **Films and sounds** play in their message and on the file's own screen, with one `AVPlayer` that goes along. It asks
+  for the file through [`aulora-player-apple`](../../crates/player-apple/README.md), and waits there for parts that are
+  still on their way. A film has iOS's own controls: the full screen, the speed, and the captions as the settings of iOS have
+  them. A sound has a small bar of ours, with labels for VoiceOver.
+- **Other apps' sound** pauses while something plays here, and goes on about a second after ours has become quiet. iOS
+  pauses ours for a phone call and when a headset is pulled out, and the client does while a call rings or is on.
+
+Not there yet: PDFs in the app.
 
 # The demo
 

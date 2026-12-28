@@ -26,7 +26,7 @@ use aulora_screens::{
     drive::Copied,
     files::{Chore, Fetched, File as Shown, Lost, Picked, Read},
     pictures::{What, shrink},
-    playing::Track,
+    playing::Came,
     standing,
 };
 use aulora_storage::SqliteBackend;
@@ -105,7 +105,7 @@ pub enum Done {
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
     /// A film or a sound for Android's player, or why there is none.
-    Track(u64, u64, std::result::Result<Track, String>),
+    Track(u64, u64, std::result::Result<Came, String>),
     /// Someone has to be asked before this one leaves the app, and whether its place can be
     /// taken out.
     Holds(u64, u64, bool),

@@ -229,17 +229,24 @@ and nothing leaves the app before the answer.
 **Until a picture is there,** `standing::stand_in` makes a tiny one from `File::blurhash`, as a file that the system reads.
 Draw it as large as the real one.
 
-**Playing.** "Play" on the screen of a film or a sound loads it into a copy of its own. The file's bytes decide whether a
+**Playing.** A film or a sound plays in the row of its message, and on the file's own screen. It begins with the first
+parts and loads the rest meanwhile. The part that the player waits for comes next. The file's bytes decide whether a
 player gets it, by [`aulora-media-kind`](../media-kind/README.md), and not its name or what the server says.
 
-1. Hand `chores::Done::Track` to `loaded_track`.
-2. `Shape::plays` then names the file on its screen. Build the system's player there, with `Client::track()`, and let it
-   begin if `may_play()` says so.
-3. Look at `may_play()` after every call, and pause the player if it says no: during a call, behind another app, and below
-   another screen. It never goes on by itself.
-4. Call `cannot_play` if the system's player gives up. Drop the player with its screen. The copy goes by itself.
+1. `File::plays` in a row says how far it is. `Stage::press` is its button: Play, Stop or Try again. `Stage::words` is
+   what it says beside that.
+2. Hand `chores::Done::Track` to `loaded_track`. Each one asks for the next part.
+3. After every call, compare `Client::track()` with what the app's player has. Another one means another player, and
+   nothing means none. The player reads from `Track::coming`, in a thread of its own, and begins if `may_play()` says
+   so.
+4. `Stage::There` in a row and `Shape::plays` on a screen are where the controls stand. The same player goes on when
+   someone goes from one to the other. `Action::Watch` opens `Shape::is_film`, a film as large as the window.
+5. Pause it whenever `may_play()` says no: during a call, while one rings, behind another app and below another screen.
+   It never goes on by itself.
+6. Call `cannot_play` if the system's player gives up.
 
-There is one at most, because the client has room for one.
+There is one at most, because the client has room for one. The copy is a file without a name, so nobody finds it, and
+nothing is left of it after a crash.
 
 On a phone where a saved file is a file of its own, say so with `saved`. The screen of a film, a sound or a PDF then has
 "Open", and `Hint::OpenSaved` asks for another app that can show it. Android does this. An iPhone has the system's sheet,

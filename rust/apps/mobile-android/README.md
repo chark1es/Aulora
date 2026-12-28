@@ -78,6 +78,13 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
   it is complete. "Open" then hands a film, a sound or a PDF to an app that shows it, by what the server found in the
   file and never by its name.
 
+- **Films and sounds** play in their message and on the file's own screen, with `MediaPlayer`. It asks for the file in
+  threads of its own, through `FileSource`, and waits there for parts that are still on their way. A film also goes as
+  large as the window: a tap shows the controls, and a wide film turns the phone on its side. Captions in the file
+  (3GPP timed text) are shown in the look and the language of Android's settings, if they are on there. Android's player
+  finds no other kind in a file.
+- **Other apps' sound** pauses while something plays here, and goes on after a pause or the end. A phone call, a call
+  that rings and a headset that is pulled out pause ours. Android itself makes it less loud for a notification.
 - **Pictures.** The first one of a message stands in its row, in a place that has the right size before it has come. A
   file has a screen of its own, with the picture in large. Android's `ImageDecoder` reads them in the size in which they
   are shown. [`pictures`](../../crates/screens/src/pictures.rs) decides which are loaded and which leave the memory.
@@ -551,6 +558,7 @@ The list covers what Rust calls. Themes, manifests and libraries have to be look
 | `src/android` | Bindings for what only this app uses: audio and its service, trust, keys and the network |
 | `src/files.rs` | Opening what someone picked, and saving into Downloads |
 | `src/play.rs` | A film or a sound of a message, with Android's own player |
+| `src/ui/play.rs`, `src/ui/film.rs` | Its controls in a row or on a page, and the full screen of a film |
 | `src/callbacks` | What the activities, the network thread and the audio service report |
 | `src/state.rs` | What one activity shows, shared by its screens. Nothing in it refers to a view |
 | `src/model` | What the app knows and what each action does to it, without any Android types |

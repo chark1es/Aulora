@@ -1666,6 +1666,14 @@ impl App {
         Ok(())
     }
 
+    /// Android's player has given up in the middle.
+    pub fn cannot_play(self: &Rc<Self>, env: &mut Env) -> Result<()> {
+        self.run(env, |client, _| {
+            client.cannot_play();
+            vec![]
+        })
+    }
+
     /// What a player gets now, and whether it may play.
     pub fn track(&self) -> (Option<Track>, bool) {
         let client = self.client.borrow();

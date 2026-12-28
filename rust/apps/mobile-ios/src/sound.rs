@@ -84,7 +84,8 @@ pub fn prepare() {
 }
 
 /// For a film or a sound that someone plays: it can be heard although the phone is silent, as in
-/// every other app. Not during a call. [`prepare`] comes after it.
+/// every other app, which are quiet meanwhile. Not during a call. [`let_others`] and [`prepare`]
+/// come after it.
 pub fn for_playing() {
     // SAFETY: as in `prepare`.
     unsafe {
@@ -94,6 +95,22 @@ pub fn for_playing() {
             setCategory: AVAudioSessionCategoryPlayback,
             mode: AVAudioSessionModeDefault,
             options: 0_usize,
+            error: null_mut::<*mut NSError>(),
+        ];
+    }
+}
+
+/// This app is quiet for now, so whatever another one played goes on.
+pub fn let_others() {
+    /// AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation.
+    const NOTIFY: usize = 1;
+    // SAFETY: as in `prepare`. iOS refuses while something here still plays, which is fine.
+    unsafe {
+        let session: Retained<AnyObject> = msg_send![class!(AVAudioSession), sharedInstance];
+        let _: Bool = msg_send![
+            &*session,
+            setActive: false,
+            withOptions: NOTIFY,
             error: null_mut::<*mut NSError>(),
         ];
     }

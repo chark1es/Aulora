@@ -3,13 +3,14 @@
 use std::cell::{Cell, OnceCell, RefCell};
 
 use aulora_api::Id;
-use aulora_screens::chat::{Quote, Reaction, Room, Said, State, Text};
+use aulora_screens::chat::{Does, Quote, Reaction, Room, Said, State, Text};
 use aulora_screens::files::File;
 use aulora_screens::services::Card;
 use aulora_screens::text::{Look, Mark};
 use aulora_screens::view::{Action, Face, Typed};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::action;
+use aulora_ui_uikit::speech;
 use aulora_ui_uikit::theme::{
     Role, code, color, either, font, label, letter, slanted, string, strong,
 };
@@ -37,6 +38,7 @@ use crate::touches;
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
+const HINT: &str = "Shows what you can do";
 /// How large the picture beside a name is.
 const FACE: f64 = 28.;
 
@@ -60,6 +62,8 @@ struct Parts {
     /// What links to GitHub lead to.
     cards: Retained<UIStackView>,
     state: Retained<UILabel>,
+    /// The words of the message for VoiceOver, where it finds a player beside them.
+    spoken: Retained<Spoken>,
 }
 
 /// The parts that are buttons.
@@ -122,6 +126,41 @@ define_class!(
         }
     }
 );
+
+define_class!(
+    // SAFETY: UIView has no subclassing requirements, and no Drop here.
+    #[unsafe(super(UIView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AuloraSpoken"]
+    #[ivars = RefCell<Option<Action>>]
+    struct Spoken;
+
+    impl Spoken {
+        /// VoiceOver chooses it. A finger goes to the row below it.
+        #[unsafe(method(accessibilityActivate))]
+        fn chosen(&self) -> bool {
+            let choose = self.ivars().borrow().clone();
+            if let Some(choose) = &choose {
+                app::act(choose, &Typed::default());
+            }
+            choose.is_some()
+        }
+    }
+);
+
+impl Spoken {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(RefCell::default());
+        // SAFETY: UIView's plain initializer.
+        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+        this.setUserInteractionEnabled(false);
+        this.setIsAccessibilityElement(true, mtm);
+        // SAFETY: a constant on every iOS.
+        this.setAccessibilityTraits(unsafe { UIAccessibilityTraitButton }, mtm);
+        this.setAccessibilityHint(Some(&string(HINT)), mtm);
+        this
+    }
+}
 
 /// A moment as this phone writes it, in its language and with its clock.
 fn written(at: i64, day: NSDateFormatterStyle, time: NSDateFormatterStyle) -> Retained<NSString> {
@@ -271,6 +310,7 @@ impl Message {
             replies: UIStackView::new(mtm),
             cards: UIStackView::new(mtm),
             state: label(empty, small, 0, |p| p.text_muted, mtm),
+            spoken: Spoken::new(mtm),
         };
         parts.top.setAlignment(UIStackViewAlignment::Center);
         parts.top.setSpacing(f64::from(tokens::space(2)));
@@ -311,6 +351,16 @@ impl Message {
         column.setTranslatesAutoresizingMaskIntoConstraints(false);
         let content = self.contentView();
         content.addSubview(&column);
+        content.addSubview(&parts.spoken);
+        parts
+            .spoken
+            .setTranslatesAutoresizingMaskIntoConstraints(false);
+        // Above the player, so that a finger of someone with VoiceOver finds both.
+        let end = parts
+            .spoken
+            .bottomAnchor()
+            .constraintEqualToAnchor(&parts.files.topAnchor());
+        end.setPriority(750.);
         let (edge, gap) = (f64::from(tokens::space(4)), 6.);
         // It can give way while the table still guesses the row's height.
         let height = content
@@ -331,13 +381,30 @@ impl Message {
                 .trailingAnchor()
                 .constraintEqualToAnchor_constant(&content.trailingAnchor(), -edge),
             height,
+            end,
+            parts
+                .spoken
+                .topAnchor()
+                .constraintEqualToAnchor(&content.topAnchor()),
+            parts
+                .spoken
+                .leadingAnchor()
+                .constraintEqualToAnchor(&content.leadingAnchor()),
+            parts
+                .spoken
+                .trailingAnchor()
+                .constraintEqualToAnchor(&content.trailingAnchor()),
+            parts
+                .spoken
+                .heightAnchor()
+                .constraintGreaterThanOrEqualToConstant(TARGET / 2.),
         ];
         NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
         self.setSelectionStyle(UITableViewCellSelectionStyle::None);
         self.setIsAccessibilityElement(true, mtm);
         // SAFETY: a constant on every iOS.
         self.setAccessibilityTraits(unsafe { UIAccessibilityTraitButton }, mtm);
-        self.setAccessibilityHint(Some(ns_string!("Shows what you can do")), mtm);
+        self.setAccessibilityHint(Some(&string(HINT)), mtm);
         let is_first = self.ivars().parts.set(parts).is_ok();
         assert!(is_first, "a cell is built once");
     }
@@ -506,6 +573,29 @@ impl Message {
         self.paint();
     }
 
+    /// The row is one element for VoiceOver, unless something in it has controls.
+    fn show_spoken(&self, parts: &Parts, room: &Room, said: &Said, words: &NSString) {
+        let mtm = self.mtm();
+        let tiles = self.ivars().tiles.borrow();
+        let players = tiles.iter().flat_map(|shown| &shown.tiles);
+        let players: Vec<&UIView> = players.flat_map(Tile::parts).collect();
+        let has_players = !players.is_empty();
+        self.setIsAccessibilityElement(!has_players, mtm);
+        self.setAccessibilityLabel(Some(words).filter(|_| !has_players), mtm);
+        parts.spoken.setHidden(!has_players);
+        if !has_players {
+            parts.spoken.ivars().take();
+            return;
+        }
+        parts.spoken.setAccessibilityLabel(Some(words), mtm);
+        let choose = Action::Message(room.clone(), said.message.clone(), Does::Choose);
+        parts.spoken.ivars().replace(Some(choose));
+        let first: &UIView = &parts.spoken;
+        let mut all = vec![first];
+        all.extend(players);
+        speech::parts_are(self, &all);
+    }
+
     /// Sets everything each time, because the cell may have shown another message.
     pub fn show(&self, room: &Room, said: Option<&Said>) {
         let mtm: MainThreadMarker = self.mtm();
@@ -521,6 +611,9 @@ impl Message {
             for part in [&parts.body, &parts.going, &parts.notes, &parts.state] {
                 put(part, None);
             }
+            parts.spoken.setHidden(true);
+            parts.spoken.ivars().take();
+            self.setIsAccessibilityElement(true, mtm);
             self.setAccessibilityLabel(None, mtm);
             return;
         };
@@ -584,6 +677,6 @@ impl Message {
         self.setBackgroundColor(Some(&back));
         let spoken = said.spoken(time.as_deref());
         let spoken = day.map_or(spoken.clone(), |day| format!("{day}. {spoken}"));
-        self.setAccessibilityLabel(Some(&string(&spoken)), mtm);
+        self.show_spoken(parts, room, said, &string(&spoken));
     }
 }
