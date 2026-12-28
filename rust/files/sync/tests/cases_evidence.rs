@@ -121,27 +121,31 @@ both!(
     }
 );
 
-both!(a2_an_edit_first_listed_after_the_watch_is_owed, |shared| {
-    let world = World::single(shared).await;
-    let file = world.drive_file.clone();
-    world.when(Kind::Final, Side::Before, move |fake| {
-        let edit = fake.edit(&file, &pdf(X));
-        fake.hide(&edit);
-    });
-    world.push(U).await;
-    let edit = world.fake.revisions_of(&world.drive_file)[1].clone();
-    world.after_the_watch().await;
-    assert!(world.owed().await.is_empty(), "Drive never showed it");
-    world.fake.list_everything();
-    world.clock.advance(61 * MINUTE);
-    world.run().await;
-    assert!(owed_by_name(&world, &edit).await);
-    // It was there before U by its own time, so pushes go on.
-    let next = world.push("synthetic-U2").await;
-    let status = world.status().await;
-    assert_eq!((status.state, status.revision), (LinkState::Active, next));
-    world.check().await;
-});
+both!(
+    a2_an_edit_first_listed_after_the_watch_is_captured,
+    |shared| {
+        let world = World::single(shared).await;
+        let p = world.status().await.revision;
+        let file = world.drive_file.clone();
+        world.when(Kind::Final, Side::Before, move |fake| {
+            let edit = fake.edit(&file, &pdf(X));
+            fake.hide(&edit);
+        });
+        world.push(U).await;
+        let edit = world.fake.revisions_of(&world.drive_file)[1].clone();
+        world.after_the_watch().await;
+        assert!(world.owed().await.is_empty(), "Drive never showed it");
+        world.fake.list_everything();
+        world.clock.advance(61 * MINUTE);
+        world.run().await;
+        world.recovered(&edit, p, &["G7 ambiguous placement"]).await;
+        // It was there before U by its own time, so pushes go on.
+        let next = world.push("synthetic-U2").await;
+        let status = world.status().await;
+        assert_eq!((status.state, status.revision), (LinkState::Active, next));
+        world.check().await;
+    }
+);
 
 /// U is in no listing until the first complete one is over.
 async fn omitted_once(world: &World) {
@@ -330,9 +334,10 @@ both!(
 
 // E2 puts X below the pair by now, but it was our own write that went over it.
 both!(
-    r12_a_head_inside_one_of_our_pushes_is_owed_however_old,
+    r12_a_head_inside_one_of_our_pushes_is_captured_however_old,
     |shared| {
         let world = World::single(shared).await;
+        let p = world.status().await.revision;
         let file = world.drive_file.clone();
         world.when(Kind::Final, Side::Before, move |fake| {
             let edit = fake.edit(&file, &pdf(X));
@@ -346,11 +351,8 @@ both!(
         // A late entry shows the state at that change (A9).
         world.fake.report(&world.drive_file, &edit, version);
         world.sync().await;
-        assert!(
-            owed_by_name(&world, &edit).await,
-            "{:?}",
-            world.status().await
-        );
+        // Its version proves its place, so there is nothing to doubt.
+        world.recovered(&edit, p, &[]).await;
         assert_eq!(world.status().await.state, LinkState::Active);
         world.check().await;
     }
@@ -368,6 +370,12 @@ async fn listed_only(world: &World, time: &str) -> String {
     file.version = file.past.last().unwrap().1;
     state.logs.clear();
     old
+}
+
+/// Drive refuses the next pin, so nothing can be captured.
+fn no_pin(world: &World) {
+    let refused = Effect::Fail(Failure::Refused);
+    world.fake.fault(Kind::Pin, 0, refused);
 }
 
 // R23: nothing is unexplained here, and yet P is not head any more.
@@ -429,6 +437,7 @@ both!(
     |shared| {
         let world = World::single(shared).await;
         let extra = listed_only(&world, "2099-12-31T23:59:59.999Z").await;
+        no_pin(&world);
         let save = world.push(U).await;
         let status = world.status().await;
         assert_eq!(status.state, LinkState::Blocked, "{status:?}");
@@ -440,16 +449,65 @@ both!(
         let status = world.status().await;
         assert_eq!(status.state, LinkState::Blocked, "{status:?}");
         assert_ne!(status.revision, save);
+        assert_eq!(world.gaps_of(&extra).await, ["G3 pin denied or failed"]);
+        world.check().await;
     }
 );
 
+// With its bytes in the log nothing is lost by going over it (decision 2).
 both!(
-    r12_a_later_save_in_drive_lifts_the_block_and_leaves_it_owed,
+    r12_a_captured_revision_blocks_nothing_whatever_its_time,
+    |shared| {
+        let world = World::single(shared).await;
+        let p = world.status().await.revision;
+        let extra = listed_only(&world, "2099-12-31T23:59:59.999Z").await;
+        let save = world.push(U).await;
+        world
+            .recovered(&extra, p, &["G7 ambiguous placement"])
+            .await;
+        let status = world.status().await;
+        assert_eq!((status.state, status.revision), (LinkState::Active, save));
+        world.check().await;
+    }
+);
+
+// So is it once Drive has said again and again that the revision is gone, since a
+// head is never deleted.
+both!(r12_a_revision_that_is_gone_blocks_nothing, |shared| {
+    let world = World::single(shared).await;
+    let extra = listed_only(&world, "2099-12-31T23:59:59.999Z").await;
+    world.save(&pdf(U)).await;
+    world.engine.schedule().await.unwrap();
+    // The push stops, and a pull leaves it behind.
+    for _ in 0..2 {
+        world.engine.run_next("worker-a").await.unwrap();
+    }
+    assert_eq!(world.status().await.state, LinkState::Blocked);
+    world.fake.purge(&world.drive_file, &extra);
+    let start = world.clock.now();
+    world.run().await;
+    assert!(
+        world.clock.now() - start >= 11 * MINUTE,
+        "asked three times"
+    );
+    let gaps = world.gaps_of(&extra).await;
+    assert!(
+        gaps.contains(&"G2 Drive no longer has it".into()),
+        "{gaps:?}"
+    );
+    assert_eq!(world.status().await.state, LinkState::Active);
+    assert_eq!(world.fake.head_bytes(&world.drive_file), pdf(U));
+    world.check().await;
+});
+
+both!(
+    r12_a_later_save_in_drive_lifts_the_block_and_the_gap_stays,
     |shared| {
         let world = World::single(shared).await;
         world.push(U).await;
         let soon = rfc3339(world.clock.now() + MINUTE);
         let extra = listed_only(&world, &soon).await;
+        no_pin(&world);
         world.clock.advance(61 * MINUTE);
         world.sync().await;
         assert_eq!(world.status().await.state, LinkState::Blocked);
@@ -458,7 +516,8 @@ both!(
         let next = world.push("synthetic-U2").await;
         let status = world.status().await;
         assert_eq!((status.state, status.revision), (LinkState::Active, next));
-        assert!(owed_by_name(&world, &extra).await, "still owed");
+        assert!(!owed_by_name(&world, &extra).await, "it is no newer now");
+        assert_eq!(world.gaps_of(&extra).await, ["G3 pin denied or failed"]);
     }
 );
 
@@ -469,6 +528,7 @@ both!(
     |shared| {
         let world = World::single(shared).await;
         world.fake.state().changes_lag_ms = 30 * MINUTE;
+        no_pin(&world);
         let file = world.drive_file.clone();
         world.when(Kind::List, Side::Before, move |fake| {
             fake.touch(&file);
@@ -495,12 +555,15 @@ both!(
     r12_a_listed_revision_with_an_earlier_time_costs_one_pull,
     |shared| {
         let world = World::single(shared).await;
+        let p = world.status().await.revision;
         let extra = listed_only(&world, "2020-01-01T00:00:00.000Z").await;
         let save = world.push(U).await;
         let status = world.status().await;
         assert_eq!((status.state, status.revision), (LinkState::Active, save));
         assert_eq!(world.fake.calls(Kind::StartUpload), 2);
-        assert!(owed_by_name(&world, &extra).await);
+        world
+            .recovered(&extra, p, &["G7 ambiguous placement"])
+            .await;
     }
 );
 

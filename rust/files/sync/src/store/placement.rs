@@ -34,13 +34,16 @@ impl Placement {
 struct Push {
     operation: String,
     base: i64,
+    base_version: i64,
     span: Span,
     sent_seq: Option<i64>,
 }
 
+type PushRow = (String, i64, i64, Option<i64>, Option<i64>, Option<i64>);
+
 async fn pushes(db: &mut PgConnection, link: &str) -> Result<Vec<Push>, Error> {
-    let rows = sqlx::query_as::<_, (String, i64, Option<i64>, Option<i64>, Option<i64>)>(
-        "SELECT p.operation, p.base_revision, p.completed_version, p.first_sent_seq,
+    let rows = sqlx::query_as::<_, PushRow>(
+        "SELECT p.operation, p.base_revision, p.base_version, p.completed_version, p.first_sent_seq,
            (SELECT o.version FROM drive_windows w JOIN drive_observations o ON o.seq=w.precheck_seq
             WHERE w.operation=p.operation AND w.sent_at IS NOT NULL
             ORDER BY w.precheck_seq DESC LIMIT 1)
@@ -50,9 +53,10 @@ async fn pushes(db: &mut PgConnection, link: &str) -> Result<Vec<Push>, Error> {
     .bind(link)
     .fetch_all(db)
     .await?;
-    let push = |(operation, base, completed, sent_seq, checked)| Push {
+    let push = |(operation, base, base_version, completed, sent_seq, checked)| Push {
         operation,
         base,
+        base_version,
         span: Span { checked, completed },
         sent_seq,
     };
@@ -132,6 +136,24 @@ async fn chosen(
         let facts = json!({ "boundary": base });
         return Ok(Some((Some(operation), base, Place::Ambiguous, facts)));
     }
+    let (pair, confirmed): (i64, i64) =
+        sqlx::query_as("SELECT pair_revision,pair_version FROM drive_links WHERE id=$1")
+            .bind(link)
+            .fetch_one(&mut *db)
+            .await?;
+    // Head only below the pair, so nothing but a write of ours that landed at no
+    // proven version can have displaced it. It is owed for that push's sake (R12).
+    let open = |p: &&Push| {
+        p.span.completed.is_none()
+            && versions
+                .iter()
+                .all(|v| *v > p.base_version && *v < confirmed)
+    };
+    if let Some(push) = pushes.iter().filter(open).max_by_key(|p| p.base_version)
+        && !versions.is_empty()
+    {
+        return Ok(of(push, Place::Ambiguous, false));
+    }
     let before = |p: &&Push| p.sent_seq.is_some_and(|seq| seq < wanted.first_seq);
     let last = pushes.iter().rev().find(before);
     if let Some(push) = last.filter(|p| {
@@ -140,10 +162,6 @@ async fn chosen(
     }) {
         return Ok(of(push, Place::Ambiguous, false));
     }
-    let pair: i64 = sqlx::query_scalar("SELECT pair_revision FROM drive_links WHERE id=$1")
-        .bind(link)
-        .fetch_one(db)
-        .await?;
     let base = wanted.seen_over.unwrap_or(pair);
     let facts = json!({ "seen_over": base });
     Ok(Some((None, base, Place::Ambiguous, facts)))

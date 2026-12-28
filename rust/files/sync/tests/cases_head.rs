@@ -1,5 +1,5 @@
-//! Ex1–Ex4 and fixtures (d), (h), (i) and (l) as far as slice 3a goes: U is
-//! proven, and what needs step 4 is recorded as owed. Nothing is captured.
+//! Ex1–Ex4 and fixtures (a), (d), (e), (h), (i) and (l): U is proven and paired,
+//! and what it displaced is recovered where the evidence puts it.
 
 mod common;
 
@@ -9,84 +9,203 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 const U: &str = "synthetic-U";
 
-async fn interval(world: &World) -> String {
-    let owed = world
-        .texts("SELECT detail FROM drive_owed WHERE link_id=$1 AND kind='interval'")
-        .await;
-    owed.into_iter().next().unwrap_or_default()
-}
+const OMISSION: &str = "G7 baseline omission not excluded";
+const AMBIGUOUS: &str = "G7 ambiguous placement";
+const UNORDERED: &str = "G7 order unproven";
 
-/// U is proven and paired, and the candidates wait for step 4.
-async fn owes(world: &World, queued: i64, candidates: &[&String]) {
+/// U is proven and paired, and step 4 has nothing left to do.
+async fn paired(world: &World, queued: i64) {
     let status = world.status().await;
-    assert_eq!(status.state, LinkState::Blocked, "{status:?}");
-    assert_eq!(status.reasons, ["interval P–U not inspected"]);
-    let detail = interval(world).await;
-    for id in candidates {
-        assert!(detail.contains(id.as_str()), "{id} in {detail}");
-    }
-    let attributed = "SELECT attributed_to FROM drive_revisions
+    assert_eq!(status.state, LinkState::Active, "{status:?}");
+    assert!(status.owed.is_empty(), "{status:?}");
+    let attributed = "SELECT count(*) FROM drive_revisions
                       WHERE link_id=$1 AND imported IS NOT NULL AND attributed_to IS NOT NULL";
-    assert_eq!(world.texts(attributed).await.len(), 1);
+    assert_eq!(world.count(attributed).await, 1);
     let receipts = "SELECT count(*) FROM drive_imports WHERE link_id=$1 AND revision_id=";
-    assert!(world.count(&format!("{receipts}{queued}")).await == 1);
+    assert_eq!(world.count(&format!("{receipts}{queued}")).await, 1);
     world.check().await;
 }
 
-/// The other account's revision, by its content.
-fn revision_of(world: &World, text: &str) -> String {
-    let ids = world.fake.revisions_of(&world.drive_file);
-    ids.into_iter()
-        .find(|id| world.fake.bytes_of(&world.drive_file, id) == pdf(text))
-        .unwrap()
+async fn pair(world: &World) -> i64 {
+    world.status().await.revision
 }
 
-both!(ex1_a_window_revision_is_owed_and_u_is_paired, |shared| {
+both!(ex1_a_window_revision_is_captured_off_p, |shared| {
     let world = World::new(shared).await;
+    let p = pair(&world).await;
     world.edit_when(Kind::Final, Side::Before, "synthetic-B");
     let queued = world.push(U).await;
-    owes(&world, queued, &[&revision_of(&world, "synthetic-B")]).await;
-    // Nothing further is pushed until step 4 exists.
-    world.push("synthetic-U2").await;
-    assert_eq!(world.fake.calls(Kind::StartUpload), 1);
+    let b = world.revision_of("synthetic-B");
+    let capture = world.recovered(&b, p, &[OMISSION]).await;
+    assert_eq!((capture.base, capture.resolved), (p, false));
+    assert_eq!(capture.author.as_deref(), Some("writer-b"));
+    paired(&world, queued).await;
+    let pin = Some(("unattributed".into(), Some("acked-unproven".into())));
+    assert_eq!(world.pin_of(&b).await, pin);
+    assert_eq!(world.fake.pin_requests(&b), 1);
+    // Pushes go on from U, and what was captured stays.
+    let next = world.push("synthetic-U2").await;
+    assert_eq!(pair(&world).await, next);
+    world.recovered(&b, p, &[OMISSION]).await;
 });
 
-both!(ex1_variant_an_in_window_read_sees_b_before_u, |shared| {
+both!(an_interval_blocks_pushes_until_it_is_inspected, |shared| {
     let world = World::new(shared).await;
+    world.edit_when(Kind::Final, Side::Before, "synthetic-B");
+    world.save(&pdf(U)).await;
+    world.engine.schedule().await.unwrap();
+    world.engine.run_next("worker-a").await.unwrap();
+    let status = world.status().await;
+    assert_eq!(status.state, LinkState::Blocked, "{status:?}");
+    assert_eq!(status.reasons, ["interval P–U not inspected"]);
+    let b = world.revision_of("synthetic-B");
+    assert!(status.owed[0].2.contains(&b), "{status:?}");
+    let next = world.push("synthetic-U2").await;
+    assert_eq!(pair(&world).await, next, "it ended by itself");
+    world.check().await;
+});
+
+/// Another user writes before each of the first head reads made while the chunk
+/// is on its way.
+fn edit_in_flight(world: &World, texts: &'static [&'static str]) {
     world.fake.state().final_latency_ms = 4_000;
     let file = world.drive_file.clone();
-    // B lands just before the first read made while the chunk is on its way.
     world.fake.set_hook(move |fake, kind, side| {
         let flying = fake.state().final_in_flight;
-        let fresh = fake.revisions_of(&file).len() == 1;
-        if (kind, side) == (Kind::Head, Side::Before) && flying && fresh {
-            fake.edit(&file, &pdf("synthetic-B"));
+        let made = fake.revisions_of(&file).len() - 1;
+        if (kind, side) == (Kind::Head, Side::Before)
+            && flying
+            && let Some(text) = texts.get(made)
+        {
+            fake.edit(&file, &pdf(text));
         }
     });
+}
+
+both!(ex1_variant_i3_a_proven_member_has_no_gap, |shared| {
+    let world = World::new(shared).await;
+    let p = pair(&world).await;
+    edit_in_flight(&world, &["synthetic-B"]);
     let queued = world.push(U).await;
-    let b = revision_of(&world, "synthetic-B");
+    let b = world.revision_of("synthetic-B");
     let seen = "SELECT revision_id FROM drive_observations
                 WHERE link_id=$1 AND source='in_window'";
     assert!(world.texts(seen).await.contains(&b), "E2 places B after P");
-    owes(&world, queued, &[&b]).await;
+    world.recovered(&b, p, &[]).await;
+    assert!(world.gaps().await.is_empty());
+    paired(&world, queued).await;
+});
+
+/// Two edits in the window that no head read shows.
+async fn two_siblings(shared: bool, ties: bool) {
+    let world = World::new(shared).await;
+    let p = pair(&world).await;
+    world.fake.state().ties = ties;
+    let file = world.drive_file.clone();
+    world.when(Kind::Final, Side::Before, move |fake| {
+        fake.edit(&file, &pdf("synthetic-B1"));
+        fake.edit(&file, &pdf("synthetic-B2"));
+    });
+    let queued = world.push(U).await;
+    let mut branches = Vec::new();
+    for text in ["synthetic-B1", "synthetic-B2"] {
+        let b = world.revision_of(text);
+        world.recovered(&b, p, &[OMISSION, UNORDERED]).await;
+        branches.push(world.branch_of(&b).await);
+    }
+    assert_eq!(branches[0], branches[1], "one branch for the push");
+    let open = world.base.files.conflicts(&world.mira, &world.file).await;
+    assert_eq!(open.unwrap().len(), 2, "siblings");
+    paired(&world, queued).await;
+}
+
+both!(ex2_a_i4_members_without_an_order_are_siblings, |shared| {
+    two_siblings(shared, false).await;
+});
+
+both!(ex2_b_i6_a_tie_decides_nothing, |shared| {
+    two_siblings(shared, true).await;
 });
 
 both!(
-    ex2_h_a_later_client_time_does_not_exclude_a_candidate,
+    ex2_c_h_a_later_client_time_does_not_exclude_a_candidate,
     |shared| {
         let world = World::new(shared).await;
+        let p = pair(&world).await;
         let file = world.drive_file.clone();
         world.when(Kind::Final, Side::Before, move |fake| {
             fake.edit_timed(&file, &pdf("synthetic-B"), "2099-12-31T23:59:59.999Z");
         });
         let queued = world.push(U).await;
-        owes(&world, queued, &[&revision_of(&world, "synthetic-B")]).await;
+        let b = world.revision_of("synthetic-B");
+        world.recovered(&b, p, &[OMISSION]).await;
+        paired(&world, queued).await;
     }
 );
+
+both!(ex2_d_i5_a_proven_order_makes_a_chain, |shared| {
+    let world = World::new(shared).await;
+    let p = pair(&world).await;
+    edit_in_flight(&world, &["synthetic-B1", "synthetic-B2"]);
+    let queued = world.push(U).await;
+    let [b1, b2] = ["synthetic-B1", "synthetic-B2"].map(|t| world.revision_of(t));
+    let first = world.recovered(&b1, p, &[]).await;
+    world.recovered(&b2, first.revision, &[]).await;
+    let open = world.base.files.conflicts(&world.mira, &world.file).await;
+    assert_eq!(open.unwrap().len(), 1, "one branch, with B2 as its tip");
+    assert!(world.gaps().await.is_empty());
+    paired(&world, queued).await;
+});
+
+// Fixture (e): P₁ → B₁ → B₂ → U₁, the conflict left open, then P₂ = U₁ → B₃ → U₂.
+both!(e_consecutive_pushes_have_a_branch_each, |shared| {
+    let world = World::new(shared).await;
+    let p1 = pair(&world).await;
+    let file = world.drive_file.clone();
+    world.when(Kind::Final, Side::Before, move |fake| {
+        fake.edit(&file, &pdf("synthetic-B1"));
+        fake.edit(&file, &pdf("synthetic-B2"));
+    });
+    let p2 = world.push("synthetic-U1").await;
+    world.edit_when(Kind::Final, Side::Before, "synthetic-B3");
+    let u2 = world.push("synthetic-U2").await;
+    let [b1, b2, b3] =
+        ["synthetic-B1", "synthetic-B2", "synthetic-B3"].map(|t| world.revision_of(t));
+    world.recovered(&b1, p1, &[OMISSION, UNORDERED]).await;
+    world.recovered(&b2, p1, &[OMISSION, UNORDERED]).await;
+    world.recovered(&b3, p2, &[OMISSION]).await;
+    assert_ne!(world.branch_of(&b1).await, world.branch_of(&b3).await);
+    assert_eq!(pair(&world).await, u2);
+    world.check().await;
+});
+
+// Fixture (a): ten races on each drive type, each with a distinct edit.
+both!(a_ten_races_recover_ten_exact_revisions, |shared| {
+    let base = Base::new().await;
+    for seed in 1..=10 {
+        base.retire_all().await;
+        let shape = Shape {
+            shared,
+            seed,
+            ..Shape::default()
+        };
+        let world = World::shaped(base.clone(), shape).await;
+        let p = pair(&world).await;
+        let file = world.drive_file.clone();
+        world.when(Kind::Final, Side::Before, move |fake| {
+            fake.edit(&file, &pdf(&format!("synthetic-B-{seed}")));
+        });
+        let queued = world.push(&format!("synthetic-U-{seed}")).await;
+        let b = world.revision_of(&format!("synthetic-B-{seed}"));
+        world.recovered(&b, p, &[OMISSION]).await;
+        paired(&world, queued).await;
+    }
+});
 
 /// `P → B → U → C` with C committed before the first post-check.
 async fn later_head(shared: bool, b_time: Option<&'static str>) {
     let world = World::new(shared).await;
+    let p = pair(&world).await;
     let file = world.drive_file.clone();
     world.fake.set_hook(move |fake, kind, side| {
         match (kind, side, fake.revisions_of(&file).len()) {
@@ -99,17 +218,13 @@ async fn later_head(shared: bool, b_time: Option<&'static str>) {
         }
     });
     let queued = world.push(U).await;
-    let (b, c) = (
-        revision_of(&world, "synthetic-B"),
-        revision_of(&world, "synthetic-C"),
-    );
+    let [b, c] = ["synthetic-B", "synthetic-C"].map(|t| world.revision_of(t));
     let status = world.status().await;
     assert_eq!(status.drive_revision, c, "the pair moved on to C");
-    assert!(interval(&world).await.contains(&b));
-    assert!(
-        !interval(&world).await.contains(&c),
-        "C is h_a: excluded by E2"
-    );
+    // C is h_a: excluded by E2. Nothing puts B before U.
+    world.recovered(&b, p, &[AMBIGUOUS]).await;
+    assert_eq!(status.captures.len(), 1, "{status:?}");
+    assert_eq!(world.fake.pin_requests(&c), 0);
     // C is one ordinary import off U: no echo, no copy, no divergence.
     let head = world
         .base
@@ -121,24 +236,14 @@ async fn later_head(shared: bool, b_time: Option<&'static str>) {
     assert_eq!(head.parents, [queued]);
     assert_eq!(world.head_bytes().await, pdf("synthetic-C"));
     assert_eq!(world.fake.calls(Kind::StartUpload), 1);
-    assert!(
-        world
-            .base
-            .files
-            .conflicts(&world.mira, &world.file)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(status.state, LinkState::Blocked, "{status:?}");
-    world.check().await;
+    paired(&world, queued).await;
 }
 
 both!(ex3_d_a_later_head_is_imported_off_u, |shared| {
     later_head(shared, None).await;
 });
 
-both!(ex3_i8_a_member_later_by_time_is_still_owed, |shared| {
+both!(ex3_i8_a_member_later_by_time_is_still_captured, |shared| {
     later_head(shared, Some("2099-12-31T23:59:59.999Z")).await;
 });
 
@@ -158,9 +263,11 @@ both!(
         world.fake.edit(&world.drive_file, &pdf("synthetic-P2"));
         world.fake.hide(&x);
         world.sync().await;
+        let p = pair(&world).await;
         world.when(Kind::Final, Side::After, |fake| fake.state().hidden.clear());
         let queued = world.push(U).await;
-        owes(&world, queued, &[&x]).await;
+        world.recovered(&x, p, &[OMISSION]).await;
+        paired(&world, queued).await;
     }
 );
 
@@ -174,7 +281,8 @@ both!(
         world.fake.hide(&p);
         world.when(Kind::Final, Side::After, |fake| fake.state().hidden.clear());
         world.push(U).await;
-        assert!(world.owed().await.is_empty(), "{}", interval(&world).await);
+        let owed = "SELECT count(*) FROM drive_owed WHERE link_id=$1";
+        assert_eq!(world.count(owed).await, 0);
     }
 );
 
@@ -184,7 +292,7 @@ both!(i12_a_base_missing_after_the_commit_is_g7, |shared| {
     world.when(Kind::Final, Side::After, move |fake| fake.hide(&p));
     let queued = world.push(U).await;
     assert_eq!(world.gaps().await, ["G7 missing boundary"]);
-    owes(&world, queued, &[]).await;
+    paired(&world, queued).await;
 });
 
 both!(i13_no_stable_baseline_sends_no_final_chunk, |shared| {
@@ -234,7 +342,7 @@ both!(i14_an_unstable_listing_after_the_commit_is_g7, |shared| {
     assert_eq!(world.gaps().await, ["G7 unstable listing"]);
     let status = world.status().await;
     assert_eq!(status.drive_revision, world.fake.head_of(&world.drive_file));
-    owes(&world, queued, &[]).await;
+    paired(&world, queued).await;
 });
 
 both!(i15_an_expired_page_token_restarts_the_traversal, |shared| {
@@ -266,7 +374,10 @@ both!(i18_an_id_with_other_bytes_is_g7, |shared| {
     world.sync().await;
     let gaps = world.gaps().await;
     assert_eq!(gaps, [format!("G7 ID contradiction: {p}")]);
-    assert_eq!(world.status().await.state, LinkState::Blocked);
+    // The file was read once more. The gap is for good, and pushes go on.
+    let next = world.push("synthetic-U2").await;
+    let status = world.status().await;
+    assert_eq!((status.state, status.revision), (LinkState::Active, next));
 });
 
 both!(
@@ -278,6 +389,7 @@ both!(
         let gaps = world.gaps().await;
         assert_eq!(gaps.len(), 1);
         assert!(gaps[0].starts_with("G8 U identity ambiguous"), "{gaps:?}");
+        assert_eq!(world.fake.calls(Kind::Pin), 0, "the log has these bytes");
         world.check().await;
     }
 );

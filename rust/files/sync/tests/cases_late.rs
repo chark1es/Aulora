@@ -89,7 +89,7 @@ both!(l1_a_late_2xx_before_another_push_is_g8, |shared| {
         "{:?}",
         world.gaps().await
     );
-    assert_eq!(world.owed().await, ["revision", "inspection"]);
+    assert_eq!(world.owed().await, ["revision"], "U, until its review");
     assert_eq!(world.fake.calls(Kind::StartUpload), 1, "no second push");
     world.check().await;
 });
@@ -191,23 +191,24 @@ both!(
 );
 
 both!(
-    n_opus_stale_u1_displaces_b_which_stays_owed_past_the_watch,
+    n_opus_stale_u1_displaces_b_which_is_captured_off_its_boundary,
     |shared| {
         let (world, first) = inert_then_committed(shared).await;
+        let session = "SELECT boundary_revision::text FROM drive_sessions
+                       WHERE link_id=$1 ORDER BY created_at,id";
+        let boundary: i64 = world.texts(session).await[0].parse().unwrap();
         let b = world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
         world.fake.stale_send(&first, &pdf(U));
         world.fake.edit(&world.drive_file, &pdf("synthetic-C"));
         // Down for a while, then catch up and retire.
         world.after_the_watch().await;
         assert!(late_detected(&world.gaps().await), "U1 is G8");
-        let owed = world.status().await.owed;
-        let named = |r: &str| {
-            owed.iter()
-                .any(|(kind, to, _)| kind == "revision" && to == r)
-        };
-        assert!(named(&b), "{owed:?}");
+        assert_eq!(world.status().await.state, LinkState::Stopped);
+        world
+            .recovered(&b, boundary, &["G7 ambiguous placement"])
+            .await;
         let unretired = "SELECT count(*) FROM drive_sessions WHERE link_id=$1 AND NOT retired";
-        assert_eq!(world.count(unretired).await, 0, "B is owed without a watch");
+        assert_eq!(world.count(unretired).await, 0, "B outlives the watch");
         world.check().await;
     }
 );
@@ -233,10 +234,12 @@ both!(
             world.texts(note).await,
             ["possible late completion (retired session)"]
         );
-        assert_eq!(
-            world.owed().await,
-            ["revision", "retired_inspection", "retired_inspection"]
-        );
+        // One for each session with that digest, over once the file was listed.
+        let inspected = "SELECT count(*) FROM drive_owed WHERE link_id=$1
+                         AND kind='retired_inspection' AND inspected AND closed_at IS NOT NULL";
+        assert_eq!(world.count(inspected).await, 2);
+        assert!(world.owed().await.is_empty());
+        assert_eq!(world.fake.calls(Kind::Pin), 0, "the log has these bytes");
         assert_eq!(world.status().await.state, LinkState::Active);
         assert!(world.gaps().await.is_empty());
         let next = world.push("synthetic-U3").await;
@@ -268,12 +271,13 @@ both!(
     }
 );
 
-// Drive users displaced B themselves, and no pull saw it as head. It is owed by
-// name, and pushes go on.
+// Drive users displaced B themselves, and no pull saw it as head. Nothing says
+// whether U did, so it is captured, and pushes go on.
 both!(
-    n_a_coalesced_revision_is_owed_and_blocks_nothing,
+    n_a_coalesced_revision_is_captured_and_blocks_nothing,
     |shared| {
         let world = World::new(shared).await;
+        let p = world.status().await.revision;
         world.push(U).await;
         let b = world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
         world.fake.edit(&world.drive_file, &pdf("synthetic-C"));
@@ -282,12 +286,8 @@ both!(
         world.after_the_watch().await;
         let status = world.status().await;
         assert_eq!(status.state, LinkState::Active, "{status:?}");
-        let owed: Vec<_> = status
-            .owed
-            .iter()
-            .map(|(k, of, _)| (k.as_str(), of))
-            .collect();
-        assert_eq!(owed, [("revision", &b)]);
+        assert!(status.owed.is_empty(), "{status:?}");
+        world.recovered(&b, p, &["G7 ambiguous placement"]).await;
         let next = world.push("synthetic-U2").await;
         assert_eq!(world.status().await.revision, next);
         world.check().await;
