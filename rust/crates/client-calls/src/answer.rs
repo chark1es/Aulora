@@ -1,7 +1,10 @@
 //! Reads the answers that say with `type` what they are. The code that serde writes
 //! for those keeps everything once more in between, and with a whole call inside
 //! that is a large part of what a page loads for calls.
-use aulora_api::calls::{Entry, Granted};
+use aulora_api::{
+    calls::{Entry, Granted},
+    meetings::{Asked, MeetingEntry},
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -26,6 +29,43 @@ pub fn entry(answer: &Value) -> Option<Entry> {
         "full" => Entry::Full,
         "ended" => Entry::Ended,
         "off" => Entry::Off,
+        _ => return None,
+    })
+}
+
+/// What came of `meetings.join`. `None` if it can't be read.
+#[must_use]
+pub fn meeting_entry(answer: &Value) -> Option<MeetingEntry> {
+    Some(match answer.get("type")?.as_str()? {
+        "entered" => MeetingEntry::Entered {
+            entry: entry(answer.get("entry")?)?,
+        },
+        "notOpen" => MeetingEntry::NotOpen {
+            opens_at: part(answer, "opensAt")?,
+        },
+        "mustAsk" => MeetingEntry::MustAsk,
+        "inUse" => MeetingEntry::InUse {
+            claim: part(answer, "claim")?,
+            count: part(answer, "count")?,
+            people: part(answer, "people")?,
+        },
+        "occupied" => MeetingEntry::Occupied,
+        "ended" => MeetingEntry::Ended,
+        _ => return None,
+    })
+}
+
+/// What came of `meetings.ask`. `None` if it can't be read.
+#[must_use]
+pub fn asked(answer: &Value) -> Option<Asked> {
+    Some(match answer.get("type")?.as_str()? {
+        "join" => Asked::Join,
+        "waiting" => Asked::Waiting {
+            waiting: part(answer, "waiting")?,
+        },
+        "declined" => Asked::Declined {
+            retry_at: part(answer, "retryAt")?,
+        },
         _ => return None,
     })
 }

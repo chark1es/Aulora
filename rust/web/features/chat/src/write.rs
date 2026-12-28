@@ -1,6 +1,12 @@
 //! Writing: the composer with its draft, names to choose from, the message
 //! that is quoted, and what is still on its way.
-use crate::{actions::Actions, outbox::outbox, room::Room, when};
+use crate::{
+    actions::Actions,
+    outbox::outbox,
+    parcel::{Field, WaitingForFiles, Written},
+    room::Room,
+    when,
+};
 use aulora_api::{
     Id,
     access::{EVERYONE, Permission, Readers},
@@ -60,13 +66,15 @@ pub fn Writer(
     thread: Option<Id>,
     actions: Actions,
     node: NodeRef<Textarea>,
-    tray: Tray,
+    /// Of the next message. One that waits for its files has taken its own along.
+    tray: RwSignal<Tray>,
 ) -> impl IntoView {
     let shell = room.shell;
     let root = StoredValue::new(thread);
     let thread_id = move || root.get_value();
     let slot = thread_id().map(|id| id.to_string()).unwrap_or_default();
     let draft = Draft::new(shell, chat_stream(&room.id()), slot);
+    room.parcels.restore(room, thread_id().as_ref(), draft);
     let quoting = actions.quoting;
     let problem = RwSignal::new(None::<String>);
     let also = RwSignal::new(false);
@@ -158,32 +166,17 @@ pub fn Writer(
         }
     });
 
-    let waiting = tray.wish;
     let send = move |()| {
         let body = draft.text.with_untracked(|text| trimmed(text).to_owned());
-        let files = match untrack(move || tray.load()) {
-            Load::Ready(files) => files,
-            Load::Coming => {
-                waiting.set(true);
-                return;
-            }
-            // A second press takes it back. The effect below leads to the question.
-            Load::Asking => {
-                if waiting.get_untracked() {
-                    tray.take_back();
-                } else {
-                    waiting.set(true);
-                }
-                return;
-            }
-            Load::Stuck => {
-                problem.set(Some(STUCK.into()));
-                return;
-            }
-        };
+        let own = tray.get_untracked();
+        let load = untrack(|| own.load());
+        if load == Load::Stuck {
+            problem.set(Some(STUCK.into()));
+            return;
+        }
         match check(&body) {
             // Files need no words.
-            Err(Unsendable::Empty) if !files.is_empty() => {}
+            Err(Unsendable::Empty) if load != Load::Ready(vec![]) => {}
             Err(Unsendable::Empty) => return,
             Err(Unsendable::TooLong(over)) => {
                 problem.set(Some(format!("This is {over} characters too long.")));
@@ -200,20 +193,35 @@ pub fn Writer(
             body,
             thread: thread_id(),
             reply_to: quoting.with_untracked(|q| q.as_ref().map(|q| q.id.clone())),
-            attachments: files,
+            attachments: vec![],
         };
         let copies = also.get_untracked() && message.thread.is_some();
-        let sent = draft.with_source(|source| outbox().send(message, copies, source));
-        if let Err(text) = sent {
-            problem.set(Some(text));
-            return;
+        if let Load::Ready(files) = load {
+            let message = SendMessage {
+                attachments: files,
+                ..message
+            };
+            let sent = draft.with_source(|source| outbox().send(message, copies, source));
+            if let Err(text) = sent {
+                problem.set(Some(text));
+                return;
+            }
+            own.take();
+        } else {
+            // It waits on its own, and the next one can be written meanwhile.
+            let written = Written {
+                message,
+                also: copies,
+                quoting: quoting.get_untracked(),
+            };
+            room.parcels.wait(room, own, written);
+            tray.set(room.parcels.tray(room));
         }
         problem.set(None);
         naming.close();
         quoting.set(None);
         also.set(false);
         draft.text.set(String::new());
-        tray.take();
         if let Some(line) = room
             .thread
             .get_untracked()
@@ -224,36 +232,6 @@ pub fn Writer(
             room.main.newest();
         }
     };
-    // Leads to a question when it begins to hold the message up, and to the next
-    // one after an answer. Not at other times: someone can be in the text.
-    Effect::new(move |before: Option<(bool, usize)>| {
-        let (wish, questions) = (waiting.get(), tray.questions());
-        let (wished, asked) = before.unwrap_or_default();
-        if wish && questions > 0 && (!wished || asked == 0 || questions < asked) {
-            tray.focus_question();
-        } else if wish && asked > 0 && questions == 0 {
-            // Its buttons are gone, and the focus with them.
-            if let Some(area) = node.get_untracked() {
-                let _ = area.focus();
-            }
-        }
-        (wish, questions)
-    });
-    // Otherwise half a sentence could leave with the last answer or the last file.
-    Effect::new(move |before: Option<String>| {
-        let text = draft.text.get();
-        if before.is_some_and(|before| before != text) {
-            tray.take_back();
-        }
-        text
-    });
-    Effect::new(move |_| {
-        let load = tray.load();
-        if waiting.get() && !matches!(load, Load::Coming | Load::Asking) {
-            waiting.set(false);
-            untrack(|| send(()));
-        }
-    });
     let attaches = Memo::new(move |_| {
         let channel = room.channel();
         channel.is_some_and(|channel| channel.permissions.has(Permission::AttachFiles))
@@ -280,14 +258,22 @@ pub fn Writer(
         let names: Vec<String> = people.iter().map(|id| workspace().name(id)).collect();
         line(&names)
     };
+    let field = Field {
+        draft,
+        node,
+        tray,
+        quoting,
+        also,
+    };
     view! {
-        <Waiting room thread=thread_id() />
+        <Waiting room thread=thread_id() field />
+        <WaitingForFiles room thread=thread_id() field />
         <div
             class="write"
             on:focusin=move |_| ask_readers()
             on:paste=move |event| {
                 if attaches.get_untracked() {
-                    tray.pasted(&event);
+                    tray.get_untracked().pasted(&event);
                 }
             }
         >
@@ -312,21 +298,7 @@ pub fn Writer(
                 )
             }}
             <Suggestions naming />
-            {tray.draw()}
-            <Show when=move || waiting.get()>
-                <p class="hint" role="status">
-                    {move || {
-                        if tray.load() == Load::Asking {
-                            "It is sent once you have answered the question about a file. "
-                        } else {
-                            "It is sent as soon as the files have arrived. "
-                        }
-                    }}
-                    <button class="link" type="button" on:click=move |_| tray.take_back()>
-                        "Don't send it yet"
-                    </button>
-                </p>
-            </Show>
+            {move || tray.get().draw()}
             {move || match refusal.get() {
                 Some(refusal) => {
                     view! { <p class="refused">{refusal.message()}</p> }.into_any()
@@ -371,7 +343,7 @@ pub fn Writer(
                                 />
                             </Show>
                             <Show when=move || attaches.get()>
-                                <Pick tray />
+                                {move || view! { <Pick tray=tray.get() /> }}
                             </Show>
                         </div>
                         <Show when=move || thread_id().is_some()>
@@ -402,7 +374,12 @@ pub fn Writer(
 
 /// What the server hasn't confirmed yet, in order, below the messages.
 #[component]
-fn Waiting(room: Room, #[prop(optional_no_strip)] thread: Option<Id>) -> impl IntoView {
+fn Waiting(
+    room: Room,
+    #[prop(optional_no_strip)] thread: Option<Id>,
+    field: Field,
+) -> impl IntoView {
+    let field_is_empty = field.is_empty();
     let thread = StoredValue::new(thread);
     let own = Memo::new(move |_| {
         let channel = room.id();
@@ -419,6 +396,17 @@ fn Waiting(room: Room, #[prop(optional_no_strip)] thread: Option<Id>) -> impl In
         let failed = unsent.failed.clone();
         let is_failed = failed.is_some();
         let (again, gone) = (unsent.clone(), unsent.id.clone());
+        let words = StoredValue::new((unsent.id.clone(), unsent.message.body.clone()));
+        let has_words = !unsent.message.body.is_empty();
+        // Its files can be gone from the server, and then no other try helps.
+        let change = move |_| {
+            let (id, body) = words.get_value();
+            outbox().discard(&id);
+            field.draft.text.set(body);
+            if let Some(area) = field.node.get_untracked() {
+                let _ = area.focus();
+            }
+        };
         view! {
             <li class="unsent" class:failed=is_failed>
                 <p dir="auto">{unsent.message.body}</p>
@@ -440,6 +428,11 @@ fn Waiting(room: Room, #[prop(optional_no_strip)] thread: Option<Id>) -> impl In
                                 >
                                     "Try again"
                                 </button>
+                                <Show when=move || has_words && field_is_empty.get()>
+                                    <button class="button" type="button" on:click=change>
+                                        "Change it"
+                                    </button>
+                                </Show>
                                 <button
                                     class="button"
                                     type="button"

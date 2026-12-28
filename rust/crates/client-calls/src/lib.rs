@@ -7,18 +7,23 @@ use aulora_api::{
         Call, CallChange, CallKind, CallStatus, Calls, EndedBecause, Entry, Granted, Media,
         PutOutBecause, RING_MS, Rights,
     },
+    meetings::{Claim, MeetingEntry},
     transcripts::NOTICE_MS,
 };
 use std::collections::BTreeMap;
 
 mod answer;
+pub mod devices;
+pub mod focus;
 pub mod guest;
 pub mod invite;
+pub mod moderate;
+pub mod network;
 pub mod scribe;
 mod service;
 pub mod stage;
 pub mod transcript;
-pub use answer::{entry, granted};
+pub use answer::{asked, entry, granted, meeting_entry};
 pub use service::{Off, Service, stopped};
 
 /// How long before a call with one person in it ends the warning shows.
@@ -45,6 +50,14 @@ pub enum Target {
         kind: CallKind,
     },
     Call(Id),
+    /// A planned meeting, and the call that [`Meeting::call`] names now. The first
+    /// one who joins starts it.
+    ///
+    /// [`Meeting::call`]: aulora_api::meetings::Meeting::call
+    Meeting {
+        meeting: Id,
+        call: Option<Id>,
+    },
 }
 
 impl Target {
@@ -52,6 +65,7 @@ impl Target {
         match self {
             Self::Channel { id, .. } => call.channel.as_ref() == Some(id),
             Self::Call(id) => *id == call.id,
+            Self::Meeting { call: known, .. } => known.as_ref() == Some(&call.id),
         }
     }
 }
@@ -63,6 +77,15 @@ pub enum Effect {
         ask: u32,
         target: Target,
         takeover: bool,
+    },
+    /// The same for a [`Target::Meeting`]. The answer goes to
+    /// [`Session::entered_meeting`].
+    EnterMeeting {
+        ask: u32,
+        meeting: Id,
+        takeover: bool,
+        /// The person agreed that others are put out.
+        claim: Option<Claim>,
     },
     /// Connect to the call's present room. Each attempt needs its own grant.
     Connect(Line),
@@ -130,6 +153,14 @@ pub enum Notice {
     },
     /// The seat is gone and nobody has said why.
     Gone,
+    /// The meeting opens later. One can wait at its door.
+    NotOpen {
+        opens_at: i64,
+    },
+    /// A host has to let them in. One can ask at the door of the meeting.
+    MustAsk,
+    /// Another meeting is using the channel.
+    Occupied,
 }
 
 /// Something to ask the person first.
@@ -139,6 +170,23 @@ pub enum Question {
     Elsewhere { call: Id, channel: Option<Id> },
     /// Leave the present call for another one?
     Switch,
+    /// People who aren't invited to the meeting are in the call of its channel. Put
+    /// them out?
+    InUse {
+        claim: Claim,
+        /// With guests.
+        count: i64,
+        /// The members among them.
+        people: Vec<Id>,
+    },
+}
+
+/// What the server was asked for, or will be after a yes.
+#[derive(Clone)]
+struct Asking {
+    ask: u32,
+    target: Target,
+    takeover: bool,
 }
 
 struct Known {
@@ -183,8 +231,8 @@ pub struct Session {
     seat: Option<Seat>,
     lines: Line,
     asks: u32,
-    asking: Option<(u32, Target)>,
-    question: Option<(Question, Target)>,
+    asking: Option<Asking>,
+    question: Option<(Question, Asking)>,
     notice: Option<(Option<Id>, Notice)>,
     /// What the person wants to send. It outlives the call.
     media: Media,
@@ -289,6 +337,20 @@ impl Session {
         self.media.muted || self.media.deafened || held
     }
 
+    /// Whether the others hear this person now, if they say something. Only then may
+    /// their voice go into a transcript.
+    #[must_use]
+    pub fn is_heard(&self) -> bool {
+        let speaks = self.rights().speak && !self.is_silenced() && !self.is_quiet();
+        speaks && self.link() == Some(Link::Up)
+    }
+
+    /// The transcript that is being written of this call.
+    #[must_use]
+    pub fn transcript(&self) -> Option<&Id> {
+        self.call()?.transcript.as_ref()
+    }
+
     /// A moderator took the microphone away.
     #[must_use]
     pub fn is_silenced(&self) -> bool {
@@ -342,7 +404,7 @@ impl Session {
                     && !self
                         .asking
                         .as_ref()
-                        .is_some_and(|(_, target)| target.reaches(&known.call))
+                        .is_some_and(|asking| asking.target.reaches(&known.call))
             })
             .map(|known| &known.call)
     }
@@ -357,7 +419,7 @@ impl Session {
     // What the person does.
 
     pub fn join(&mut self, target: Target) -> Vec<Effect> {
-        let same = |(_, asked): &(u32, Target)| *asked == target;
+        let same = |asking: &Asking| asking.target == target;
         if self.asking.as_ref().is_some_and(same)
             || self.call().is_some_and(|call| target.reaches(call))
         {
@@ -365,14 +427,14 @@ impl Session {
         }
         self.notice = None;
         if self.seat.is_some() {
-            self.question = Some((Question::Switch, target));
+            self.question = Some((Question::Switch, self.later(target)));
             return vec![];
         }
         if let Some(question) = self.elsewhere() {
-            self.question = Some((question, target));
+            self.question = Some((question, self.later(target)));
             return vec![];
         }
-        self.ask(target, false)
+        self.ask(self.later(target), None)
     }
 
     /// The live call that another client of this account is in.
@@ -390,23 +452,45 @@ impl Session {
         })
     }
 
-    fn ask(&mut self, target: Target, takeover: bool) -> Vec<Effect> {
-        self.question = None;
-        self.asks += 1;
-        self.asking = Some((self.asks, target.clone()));
-        vec![Effect::Enter {
+    fn later(&self, target: Target) -> Asking {
+        Asking {
             ask: self.asks,
             target,
-            takeover,
+            takeover: false,
+        }
+    }
+
+    fn ask(&mut self, asking: Asking, claim: Option<Claim>) -> Vec<Effect> {
+        self.question = None;
+        self.asks += 1;
+        let ask = self.asks;
+        let asking = Asking { ask, ..asking };
+        let (target, takeover) = (asking.target.clone(), asking.takeover);
+        self.asking = Some(asking);
+        vec![match target {
+            Target::Meeting { meeting, .. } => Effect::EnterMeeting {
+                ask,
+                meeting,
+                takeover,
+                claim,
+            },
+            target => Effect::Enter {
+                ask,
+                target,
+                takeover,
+            },
         }]
     }
 
     /// Yes to the [`Question`].
     pub fn agree(&mut self) -> Vec<Effect> {
         match self.question.take() {
-            Some((question, target)) => {
-                self.ask(target, matches!(question, Question::Elsewhere { .. }))
+            Some((Question::Switch, asking)) => self.ask(asking, None),
+            Some((Question::Elsewhere { .. }, asking)) => {
+                let takeover = true;
+                self.ask(Asking { takeover, ..asking }, None)
             }
+            Some((Question::InUse { claim, .. }, asking)) => self.ask(asking, Some(claim)),
             None => vec![],
         }
     }
@@ -478,8 +562,8 @@ impl Session {
 
     /// `None` if the server gave no answer to use. The caller has said so then.
     pub fn entered(&mut self, ask: u32, answer: Option<Entry>, now: u64) -> Vec<Effect> {
-        let current = self.asking.take_if(|(asked, _)| *asked == ask);
-        let Some((_, target)) = current else {
+        let current = self.asking.take_if(|asking| asking.ask == ask);
+        let Some(asking) = current else {
             // The person moved on while the server was seating them.
             return match answer {
                 Some(Entry::Joined {
@@ -497,7 +581,7 @@ impl Session {
                 call, generation, ..
             }) => self.sit(*call, generation, now),
             Some(Entry::Elsewhere { call, channel }) => {
-                self.question = Some((Question::Elsewhere { call, channel }, target));
+                self.question = Some((Question::Elsewhere { call, channel }, asking));
                 vec![]
             }
             // The present call, if there is one, goes on.
@@ -545,6 +629,43 @@ impl Session {
             effects.extend(self.say_media());
         }
         effects
+    }
+
+    /// The same for [`Effect::EnterMeeting`].
+    pub fn entered_meeting(
+        &mut self,
+        ask: u32,
+        answer: Option<MeetingEntry>,
+        now: u64,
+    ) -> Vec<Effect> {
+        let answer = match answer {
+            Some(MeetingEntry::Entered { entry }) => return self.entered(ask, Some(entry), now),
+            None => return self.entered(ask, None, now),
+            Some(answer) => answer,
+        };
+        let Some(asking) = self.asking.take_if(|asking| asking.ask == ask) else {
+            return vec![];
+        };
+        let notice = match answer {
+            MeetingEntry::InUse {
+                claim,
+                count,
+                people,
+            } => {
+                let question = Question::InUse {
+                    claim,
+                    count,
+                    people,
+                };
+                self.question = Some((question, asking));
+                return vec![];
+            }
+            MeetingEntry::NotOpen { opens_at } => Notice::NotOpen { opens_at },
+            MeetingEntry::MustAsk => Notice::MustAsk,
+            MeetingEntry::Occupied => Notice::Occupied,
+            MeetingEntry::Ended | MeetingEntry::Entered { .. } => Notice::Ended,
+        };
+        self.note(None, notice)
     }
 
     /// What `calls.grant` said for a line. Only a grant leads to a connection.
@@ -845,6 +966,9 @@ impl Session {
             return vec![];
         };
         if seat.unseen_since.is_some_and(|at| now >= at + UNSEEN_MS) {
+            // It was only kept for the seat. Nobody may show who is in it any longer.
+            let call = seat.call.clone();
+            self.calls.remove(&call);
             return self.close(Some(Notice::Gone));
         }
         let mut effects = vec![];

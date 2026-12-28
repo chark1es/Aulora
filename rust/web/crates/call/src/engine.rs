@@ -1,10 +1,10 @@
 //! Does what the plan and the room say, one event after the other.
 use crate::{
-    call::{self, Mine, Page, Status, Track},
+    call::{Mine, Page, Status, Track},
     hearing::Hearing,
-    js,
+    js, layers,
     mail::{Event, Mail},
-    peer::{Accepted, Peer, configuration},
+    peer::{Accepted, Peer, configuration, sends},
     plan::{Do, Health, Over, Plan},
     room::{News, Room, Step},
     sdp,
@@ -13,6 +13,7 @@ use crate::{
     signal::{self, Join, Known, Relay, Response, Source},
     socket::Socket,
 };
+use aulora_api::calls::VideoCodec;
 use core::cell::RefCell;
 use js_sys::Array;
 use std::rc::Rc;
@@ -114,11 +115,17 @@ pub struct Engine {
     parts: Vec<(String, String)>,
     sending: Vec<Sending>,
     muted: Vec<Source>,
+    /// What everyone in the call can show.
+    codecs: Vec<VideoCodec>,
     playing: Vec<Playing>,
     hearing: Hearing,
     volumes: Vec<(String, f64)>,
     deaf: bool,
     speaker: String,
+    /// Of everybody.
+    loudness: f64,
+    /// Our camera leaves out its largest picture.
+    lowered: bool,
     browser: (&'static str, &'static str),
 }
 
@@ -174,11 +181,14 @@ impl Engine {
             parts: Vec::new(),
             sending: Vec::new(),
             muted: Vec::new(),
+            codecs: vec![VideoCodec::Vp8],
             playing: Vec::new(),
             hearing: Hearing::default(),
             volumes: Vec::new(),
             deaf: false,
             speaker: String::new(),
+            loudness: 1.0,
+            lowered: false,
             browser: js::browser(),
         }
     }
@@ -265,6 +275,10 @@ impl Engine {
                 let step = self.room.allow(identities);
                 self.carry(step);
             }
+            Event::Codecs(codecs) => {
+                self.codecs = codecs;
+                self.follow_codecs().await;
+            }
             Event::Show { who, source, size } => {
                 let step = self.room.show(&who, source, size);
                 self.carry(step);
@@ -282,6 +296,7 @@ impl Engine {
                     self.stop(source, Mine::Lost).await;
                 }
             }
+            Event::Reshaped => self.report(Source::Microphone, Mine::Off),
             Event::Volume { who, volume } => {
                 self.volumes.retain(|(other, _)| *other != who);
                 self.volumes.push((who, volume));
@@ -291,10 +306,28 @@ impl Engine {
                 self.deaf = deaf;
                 self.set_sound();
             }
+            Event::Loudness(loudness) => {
+                self.loudness = loudness.clamp(0.0, 1.0);
+                self.set_sound();
+            }
+            // Also back to the system's own, which has no name.
             Event::Speaker(id) => {
                 self.speaker = id;
                 for playing in &self.playing {
                     self.set_speaker(playing);
+                }
+            }
+            Event::Lower(lowered) => {
+                self.lowered = lowered;
+                let camera = |sending: &&mut Sending| sending.source == Source::Camera;
+                if let Some(sending) = self.sending.iter_mut().find(camera) {
+                    sending.lower(lowered, self.browser.0 == "firefox").await;
+                }
+            }
+            Event::Filter(filter) => {
+                let voice = |sending: &&Sending| sending.source == Source::Microphone;
+                if let Some(sending) = self.sending.iter().find(voice) {
+                    sending.shape(filter);
                 }
             }
             Event::Listen => {
@@ -351,8 +384,10 @@ impl Engine {
     }
 
     fn connect(&mut self, resume: bool) {
-        // A track that the server may or may not know of can't be sorted out.
+        // A track that the server may or may not know of can't be sorted out, and what the
+        // browser has closed can't go on.
         let resume = resume
+            && !self.has_closed()
             && !self
                 .sending
                 .iter()
@@ -452,7 +487,12 @@ impl Engine {
                 let step = self.room.update(members);
                 self.carry(step);
             }
-            Response::Published { cid, sid, info } => {
+            Response::Published {
+                cid,
+                sid,
+                codec,
+                info,
+            } => {
                 let muted = &self.muted;
                 let Some(sending) = self
                     .sending
@@ -465,6 +505,9 @@ impl Engine {
                 (sending.sid, sending.info) = (sid, info);
                 let quiet = !sending.is_on() || muted.contains(&sending.source);
                 let state = signal::mute(&sending.sid, quiet);
+                if let Some(codec) = codec {
+                    sending.settle(codec);
+                }
                 sending.keep_size().await;
                 self.post(&state);
                 return self.offer(false).await;
@@ -490,7 +533,7 @@ impl Engine {
             }
             Response::Wanted { sid, sizes } => {
                 if let Some(sending) = self.sending.iter_mut().find(|s| s.sid == sid) {
-                    sending.choose(&sizes, self.browser.0 == "firefox").await;
+                    sending.choose(sizes, self.browser.0 == "firefox").await;
                 }
             }
             Response::Speakers(speakers) => {
@@ -525,8 +568,18 @@ impl Engine {
         nothing()
     }
 
+    fn has_closed(&self) -> bool {
+        let mut peers = self.sender.iter().chain(&self.receiver);
+        peers.any(Peer::is_closed)
+    }
+
     async fn resumed(&mut self, relays: &[Relay]) -> Vec<Do> {
         self.fresh = false;
+        if self.has_closed() {
+            // Just now. The next try begins with new ones.
+            self.hangup();
+            return self.plan.closed(js::now());
+        }
         let configuration = configuration(&self.relays, relays, self.relay_only);
         for peer in self.sender.iter().chain(&self.receiver) {
             peer.configure(&configuration);
@@ -592,6 +645,7 @@ impl Engine {
                         sending.stage = Stage::Live;
                     }
                 }
+                self.follow_codecs().await;
                 self.publish();
             }
             Err(_) => return self.plan.broken(js::now()),
@@ -617,11 +671,38 @@ impl Engine {
         };
         let source = sending.source;
         let quiet = self.muted.contains(&source);
-        if let Ok(request) = sending.begin(sender, quiet) {
+        let share = layers::codec(&self.codecs, &sends(), js::is_chromium());
+        // A browser can name a codec and still refuse it for a share.
+        let begun = sending
+            .begin(sender, quiet, share)
+            .or_else(|_| sending.begin(sender, quiet, VideoCodec::Vp8));
+        if let Ok(request) = begun {
             self.post(&request);
         } else {
             self.sending.retain(|sending| sending.source != source);
             self.page.mine(source, Mine::Refused);
+        }
+    }
+
+    /// Moves a running share to VP8 when somebody comes who can't show what it is sent
+    /// in. It stays there, because each move stops the picture for a moment.
+    async fn follow_codecs(&mut self) {
+        let hears = self.socket.is_some() && !self.fresh;
+        let is_unseen = |sending: &Sending| {
+            sending.source == Source::Share
+                && sending.stage == Stage::Live
+                && sending.is_on()
+                && sending.codec != VideoCodec::Vp8
+                && !self.codecs.contains(&sending.codec)
+        };
+        let Some(at) = self.sending.iter().position(is_unseen).filter(|_| hears) else {
+            return;
+        };
+        let old = self.sending.remove(at);
+        // The next offer says that it is gone.
+        self.post(&signal::mute(&old.sid, true));
+        if let Some(capture) = old.again().await {
+            self.send(capture).await;
         }
     }
 
@@ -641,6 +722,11 @@ impl Engine {
         }
         if source.is_video() {
             self.page.own(source, sending.stream().as_ref());
+        } else if source == Source::Microphone {
+            self.page.voice(sending.stream().as_ref());
+            if sending.is_on() {
+                self.page.shaped(sending.is_shaped());
+            }
         }
         self.page.mine(
             source,
@@ -655,7 +741,7 @@ impl Engine {
     async fn send(&mut self, capture: Capture) {
         let source = capture.source;
         // Before anything can leave: a new microphone is as quiet as the last.
-        capture.track.set_enabled(!self.muted.contains(&source));
+        capture.enable(!self.muted.contains(&source));
         let size = (capture.width, capture.height);
         let known = self
             .sending
@@ -671,7 +757,9 @@ impl Engine {
                 self.post(&resize);
             }
         } else {
-            self.sending.push(Sending::new(capture, &self.mail));
+            let mut sending = Sending::new(capture, &self.mail);
+            sending.lowered = self.lowered && source == Source::Camera;
+            self.sending.push(sending);
         }
         self.report(source, Mine::Off);
         self.publish();
@@ -700,21 +788,23 @@ impl Engine {
             Some(Sight::Back) => Mine::On,
             Some(Sight::Blind) => Mine::Still,
             Some(Sight::Again) => {
-                if let Some((options, width, height, rate)) = sending.close().await {
+                if let Some((camera, width, height, rate)) = sending.close().await {
                     self.tickets += 1;
                     let ticket = self.tickets;
                     sending.awaits = Some(ticket);
                     let mail = Rc::clone(&self.mail);
                     spawn_local(async move {
-                        let track = call::opened(&options).await.ok();
-                        let capture = track.map(|track| Capture {
+                        // With the same background, or not at all.
+                        let filmed = camera.film().await.ok();
+                        let capture = filmed.map(|filmed| Capture {
                             source: Source::Camera,
-                            track,
+                            track: filmed.track,
                             width,
                             height,
                             rate,
                             ours: true,
-                            again: Some(options),
+                            again: Some(camera),
+                            shaper: filmed.shaper,
                         });
                         mail.push(Event::Again { ticket, capture });
                     });
@@ -787,9 +877,14 @@ impl Engine {
         let (keep, over) = core::mem::take(&mut self.playing)
             .into_iter()
             .partition(|playing: &Playing| room.owner(&playing.sid).is_some());
-        self.playing = over;
-        self.silence();
         self.playing = keep;
+        for old in over {
+            // A share that moved to another codec is here already.
+            let same = |new: &Playing| new.who == old.who && new.source == old.source;
+            if old.sound.is_none() && !self.playing.iter().any(same) {
+                self.page.picture(&old.who, old.source, None);
+            }
+        }
     }
 
     fn tell(&self, news: Vec<News>) {
@@ -843,7 +938,9 @@ impl Engine {
             source,
             sound,
         };
-        self.set_speaker(&playing);
+        if !self.speaker.is_empty() {
+            self.set_speaker(&playing);
+        }
         start(&playing, &self.mail, &mut self.hearing);
         self.playing.push(playing);
         self.set_sound();
@@ -862,7 +959,8 @@ impl Engine {
         for playing in &self.playing {
             if let Some(sound) = &playing.sound {
                 let chosen = self.volumes.iter().find(|(who, _)| *who == playing.who);
-                sound.set_volume(chosen.map_or(1.0, |(_, volume)| volume.clamp(0.0, 1.0)));
+                let own = chosen.map_or(1.0, |(_, volume)| volume.clamp(0.0, 1.0));
+                sound.set_volume(own * self.loudness);
                 sound.set_muted(self.deaf);
             }
         }
@@ -870,7 +968,6 @@ impl Engine {
 
     fn set_speaker(&self, playing: &Playing) {
         if let Some(sound) = &playing.sound
-            && !self.speaker.is_empty()
             && let Ok(chosen) = sound.unchecked_ref::<Speakers>().set_sink(&self.speaker)
         {
             // If the speaker is gone, the sound stays where it was.

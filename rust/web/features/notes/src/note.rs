@@ -135,7 +135,7 @@ pub fn note(shell: Shell, place: Place, id: Id) -> AnyView {
             .with(|note| note.as_ref().map(|note| note_title(&note.summary)))
     });
     Effect::new(move |_| {
-        title.track();
+        title.with(|_| ());
         page.gone.track();
         if place.visible.get() {
             shell.retitle();

@@ -4,7 +4,9 @@
 #![cfg(target_family = "wasm")]
 mod account;
 mod act;
+mod appearance;
 mod elsewhere;
+mod error_log;
 mod preferences;
 mod profile;
 mod security;
@@ -15,13 +17,14 @@ mod status;
 mod visits;
 pub use account::{Account, account};
 pub use act::{act, run, with_proof};
+pub use error_log::error_log;
 pub use preferences::{Group, Preferences};
 pub use server::{MailPage, SignInPage, unfinished};
 pub(crate) use sessions::NOTHING;
 pub use sessions::{moment, sign_out};
 pub use sign_in::{Recovery, sign_in};
 pub use status::StatusForm;
-pub use visits::{arrive, finish_visit};
+pub use visits::{Trip, arrive, finish_visit, origin as visit_origin, random as visit_random};
 
 use aulora_web_shell::{Part, Shell};
 use leptos::prelude::*;

@@ -2,7 +2,7 @@
 use crate::{Shell, session::pause};
 use js_sys::{Object, Reflect};
 use leptos::{prelude::*, task::spawn_local};
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
@@ -12,11 +12,19 @@ use web_sys::{
 
 const FIRST_SCREEN: Duration = Duration::from_secs(3);
 
+/// Hears what the worker says: its kind, and the message with everything in it.
+type Listener = Rc<dyn Fn(&str, &MessageEvent)>;
+
 #[derive(Clone, Copy)]
 pub struct Worker {
+    listeners: StoredValue<Vec<Listener>, LocalStorage>,
     registration: StoredValue<Option<ServiceWorkerRegistration>, LocalStorage>,
     ready: RwSignal<bool>,
     unshown: RwSignal<bool>,
+    /// Something goes on that a reload would end.
+    held: RwSignal<bool>,
+    /// Somebody asked for the newer client meanwhile.
+    wanted: RwSignal<bool>,
 }
 
 fn container() -> Option<ServiceWorkerContainer> {
@@ -42,10 +50,22 @@ fn forever(work: impl FnMut() + 'static) -> js_sys::Function {
 impl Worker {
     pub fn new() -> Self {
         Self {
+            listeners: StoredValue::new_local(vec![]),
             registration: StoredValue::new_local(None),
             ready: RwSignal::new(false),
             unshown: RwSignal::new(false),
+            held: RwSignal::new(false),
+            wanted: RwSignal::new(false),
         }
+    }
+
+    pub fn hear(&self, listener: impl Fn(&str, &MessageEvent) + 'static) {
+        self.listeners.update_value(|l| l.push(Rc::new(listener)));
+    }
+
+    /// Nothing before the browser has it, such as in the first seconds of a first visit.
+    pub fn registration(&self) -> Option<ServiceWorkerRegistration> {
+        self.registration.with_value(Clone::clone)
     }
 
     /// The browser refused a notification while the client wasn't in view.
@@ -74,10 +94,16 @@ impl Worker {
         let worker = *self;
         let heard = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
             let kind = Reflect::get(&event.data(), &"type".into()).ok();
-            match kind.and_then(|k| k.as_string()).as_deref() {
-                Some("wake") => shell.live().retry(),
-                Some("unshown") => worker.unshown.set(true),
+            let Some(kind) = kind.and_then(|k| k.as_string()) else {
+                return;
+            };
+            match kind.as_str() {
+                "wake" => shell.live().retry(),
+                "unshown" => worker.unshown.set(true),
                 _ => {}
+            }
+            for listener in worker.listeners.with_value(Clone::clone) {
+                listener(&kind, &event);
             }
         });
         let _ =
@@ -125,8 +151,39 @@ impl Worker {
         })));
     }
 
-    /// Switches to the newer client. Without one, asks the server again.
+    pub fn is_held(&self) -> bool {
+        self.held.get()
+    }
+
+    /// Whether the page reloads by itself once nothing holds it any more.
+    pub fn is_wanted(&self) -> bool {
+        self.wanted.get()
+    }
+
+    /// Nothing reloads the page from now on, or it may again. Whoever asked meanwhile gets
+    /// it then.
+    pub fn hold(&self, on: bool) {
+        if self.held.get_untracked() == on {
+            return;
+        }
+        self.held.set(on);
+        if !on && self.wanted.get_untracked() {
+            self.wanted.set(false);
+            self.switch();
+        }
+    }
+
+    /// Switches to the newer client, at once or when nothing holds it any more. Without
+    /// one, asks the server again.
     pub fn update(&self) {
+        if self.held.get_untracked() {
+            self.wanted.set(true);
+        } else {
+            self.switch();
+        }
+    }
+
+    fn switch(&self) {
         let registration = self.registration.with_value(Clone::clone);
         spawn_local(async move {
             let Some(registration) = registration else {

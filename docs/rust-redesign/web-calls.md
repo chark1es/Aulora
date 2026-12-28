@@ -13,8 +13,9 @@ code, only the trial of the engine exists. Where this disagrees with [the archit
 
 **Decided: our own. It has passed the trial that could have failed it.** It needs about 15 of LiveKit's message kinds: no
 data channels and no regions. 1.x encrypts media only as WebRTC always does, so there is nothing more to carry
-over. It sends VP8, and shows VP9 and AV1 from others where the browser can. The deployment pins LiveKit 1.14.1, so
-the protocol changes only when we change it. The risk is in reconnects and in differences between browsers.
+over. It sends cameras in VP8, and shared screens in VP9 from Chromium where everyone can show it. It shows AV1 from
+others where the browser can. The deployment pins LiveKit 1.14.1, so the protocol changes only when we change it. The risk is in
+reconnects and in differences between browsers.
 
 The trial is [its own workflow](../../.github/workflows/rust-web-call.yml) with
 [these scenarios](../../rust/web/tests/call/trial.mjs), each done three times against the real LiveKit, in
@@ -139,8 +140,12 @@ two machines in one room, battery, and a strict company network.
 
 - **The proxy** on `rust/server-packages` sends `/call/guest` to the signed-in client, and has no way to
   `/transcribe/`. Guests and transcripts can't work until `site.conf` has both.
-- **Codecs.** The desktop engine shares in VP9 or AV1 only if every client can show them, and asks for a list from
-  each. The server has no such list. Without one, a desktop has to share in VP8, or some browsers see nothing.
+- **Codecs,** done. Each client says what it can show when it enters, and every `Call` has the common list. A client
+  that says nothing, as 1.x does, counts as VP8 alone. A share from Chromium goes out in VP9 while everyone can show that, and
+  moves to VP8 when somebody comes who can't. It stays there until it ends. Phones can't: LiveKit builds their
+  engine without VP9. Firefox and Safari share in VP8, because small text got blurrier in Firefox's VP9, and
+  Safari wasn't measured. Cameras stay in VP8, which has several
+  sizes in every browser.
 - **`budget.mjs`** has to know the new parts. Now it counts every Wasm file that doesn't begin with `guest` as
   the first download.
 
@@ -155,12 +160,70 @@ turned on.
 | With step 3 | V10 | Choice of devices and resolution, echo cancellation, automatic gain, mirroring, join defaults | The browser's own constraints, and `Call.speaker` where a browser has it | M | No |
 | With step 5 | V08 | Resolution, rate and sound of a share | The engine has it | S | No |
 | 1 | V14 | Camera down and then off on a bad network, with undo | `getStats` every 3 seconds, in the engine | S | No |
-| 2 | V10 | Input gain, levels, noise gate, push-to-talk | An audio worklet of our own in Rust. `Call.send` takes its track | M | No |
+| 2 | V10 | Input gain, levels, noise gate, push-to-talk | An audio worklet of our own | M | No |
 | 3 | V15 | Picture in picture: a document where the browser has it, else a drawn video. Off, and closed at once, without `Workspace::pip_video_enabled` | A second window with the stage's styles, and a canvas for Safari and Firefox | M | No |
 | 4 | V11 | Enhanced noise suppression, RNNoise in 1.x | The worklet of 2, and a small network in plain Rust, about 100 kB. Its crate and weights go into the license inventory | M | **No runtime,** but it has learned weights. I read Q1 as allowing it. Please confirm |
-| 5 | V13 | Built-in and own backgrounds, blur: the drawing, the settings, the pictures | A canvas between camera and `Call.send`, tested with a made-up mask | M | No |
-| 6 | V13 | Finding the person in the picture | A segmentation model and what runs it. 1.x uses MediaPipe and a model of 250 kB | L | **Q1** |
+| 5 | V13 | Built-in and own backgrounds, blur: the drawing, the settings, the pictures | A thread beside the page with WebGL, tried with a drawn person before a green wall | M | No |
+| 6 | V13 | Finding the person in the picture | The model of 1.x, 250 kB, worked out by plain Rust in `rust/crates/person` | L | **No runtime,** decided on 28 December 2026 |
 | 7 | V12 | Voice isolation (Hush), with consent, download, cache and deletion | A model of 8.6 MB, a runtime of 6 MB and the worklet of 2 | L | **Q8, and then Q1** |
+
+**V10 is built** (28 December 2026). What differs from the table, and from 1.x:
+
+- The choices stay where 1.x kept them in the browser, `aulora.voiceSettings.v1`, with its names. Whatever
+  2.0 doesn't know of them stays there too.
+- The filter for level and gate is 50 lines of plain JavaScript beside the page, in the file that reads a voice for
+  the transcript. For arithmetic this small, a Wasm of its own would only cost time to load. The network of V11
+  needs one.
+- Only somebody who changes the level or the gate has a filter. In 1.x everybody had one, with a gate far below any
+  voice. A choice saved in 1.x holds, also that one.
+- If a browser can't run the filter, the microphone is sent as it is, and the dialog says so.
+- A device that isn't connected gives way to the system's own, and the dialog shows that.
+- The space bar talks only where it means nothing else. In 1.x it also took it from buttons, so nobody could press
+  one with it. There is a button to hold as well, for phones and for whoever can't hold a key.
+- **Still missing:** making the others louder than they are. 1.x went to 200 %, by playing them through Web Audio.
+  Here a browser's own player plays them, and it ends at 100 %.
+
+**V13 is written** (28 December 2026). What differs from 1.x:
+
+- **The camera's own picture never leaves the page.** What covers it hands out finished pictures only. Until the person
+  is found for the first time, all of a picture is covered; 1.x showed the room for that moment.
+- **If it can't run, or can't keep up, the camera goes off,** and its owner reads why. They can turn it on again and
+  show their room, which is their choice from then on. 1.x sent the plain camera when it couldn't start.
+- **It isn't on the page's own thread.** Chromium gives it a stream of pictures, which goes on while the page is
+  hidden. Safari has one since version 18, but only in the thread, so the camera's track goes there and the finished
+  one comes back. In Firefox, and in an older Safari, the page takes a picture 30 times a second, and a browser may
+  slow that down while nobody sees the page. A picture can get lost on that way: after 3 seconds without any, the
+  camera goes off and its owner reads why.
+- **The choices and the own picture** stay where 1.x kept them. Somebody who agreed to show their room while 2.0 had no
+  backgrounds is covered again.
+- **Guests have none,** because their page has no settings.
+
+**V08 is built.** The sizes and rates are those of 1.x, under its names. It begins with 15 pictures a second and not
+with 60, because the numbers of the trial are for text. Above 15, movement counts for more than sharp letters.
+
+**V14 is built.** LiveKit tells each client how good its own connection is, so the engine asks for no numbers of its
+own. After 9 seconds without a pause the largest picture is left out, and after 9 more the camera goes off. Undo
+holds for the rest of the call, as in 1.x, and so does turning the camera on again by hand.
+
+**The text during a call** (H08) stands beside the stage for whoever may read transcripts, and above it on narrow
+pages. It follows the end until somebody scrolls back. When the transcript ends, or its reader leaves the call,
+the page offers it to them. In 1.x that offer went away after 15 seconds. Here it stays until it is read or dismissed.
+
+**V15 is built.** Chrome and Edge open a window with a name, Mute, Leave and the way back, also by themselves when
+somebody goes to another tab and the browser is allowed to. Safari floats a video. It is the picture itself and not
+a drawn copy as in 1.x, so nothing has to be drawn 15 times a second, but it has no name over it. Without a camera
+it is a still with the name. Firefox lets no page open one, so there is no button. Both show a shared screen, or
+whoever spoke last.
+
+**V11 is built.** It is RNNoise through `nnnoiseless`, the same version and weights as on the desktop, and as good at
+it: [its numbers](../../rust/crates/media/internals.md#enhanced-noise-suppression) hold here too. It is a Wasm file of
+its own, which only somebody loads who chooses it, and it runs beside the page. Its licence comes with it, and it is in
+the [web client's inventory](../../rust/web/licenses/inventory.toml).
+
+- The browser's own suppression is off only while the network runs. If its file doesn't come within 10 seconds, or
+  something else fails, the microphone is opened with the browser's, and the dialog says that it isn't what was asked.
+- A voice comes 10 ms later with it.
+- Voice isolation (V12) isn't there. Whoever had it on in 1.x gets this, as 1.x did where it couldn't run.
 
 So only two really hang on Q1: finding the person (6), and Hush (7), which Q8 decides first. The transcriber's
 runtime is Q1 as well, but on the server.

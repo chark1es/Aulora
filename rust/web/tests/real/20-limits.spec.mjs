@@ -1,0 +1,208 @@
+// What happens at the edge of what a browser gives: without storage, with a full disk, after
+// weeks without the server, with an older client in an open page, and after many pages.
+import { composer, expect, heading, measure, row, stage, test, view, write } from "./people.mjs";
+
+test("a page that loses its server while it starts says so, and goes on by itself", async ({ owner }) => {
+  // The server says which version it is, and then no connection comes about.
+  await stage(owner.context, "outage", { on: true, only: "sync" });
+  const page = await owner.open("/people");
+  await expect(page.getByText("Can't reach the server. Aulora keeps trying.")).toBeVisible();
+  await stage(owner.context, "outage", { on: false });
+  await expect(heading(page)).toHaveText("People", { timeout: 60_000 });
+});
+
+/** The kinds of "no" that browsers have for a page's storage. */
+const REFUSALS = {
+  "a database that can't be opened": () => {
+    indexedDB.open = () => {
+      throw new DOMException("The operation is insecure", "SecurityError");
+    };
+  },
+  "neither a database nor local storage": () => {
+    const no = () => {
+      throw new DOMException("The operation is insecure", "SecurityError");
+    };
+    Object.defineProperty(window, "localStorage", { get: no });
+    Object.defineProperty(window, "sessionStorage", { get: no });
+    indexedDB.open = no;
+  },
+};
+for (const [name, refuse] of Object.entries(REFUSALS)) {
+  test(`${name} costs only what outlives the tab`, async ({ owner, newChannel }) => {
+    const id = await newChannel("no-storage");
+    await owner.context.addInitScript(refuse);
+    const page = await owner.open(`/chat/${id}`);
+    await expect(page.getByText(/^This tab can't keep unsent work/)).toBeVisible();
+    await write(page, "It still works");
+    await expect(row(page, "It still works")).toBeVisible();
+    await page.goto("/settings/appearance");
+    await view(page).getByRole("radio", { name: "Light" }).check();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  });
+}
+
+test("a full disk is said, costs nothing in the open page, and is mended by itself", async ({
+  owner,
+  newChannel,
+}) => {
+  const id = await newChannel("full-disk");
+  await owner.context.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (window.full) throw new DOMException("There is no room", "QuotaExceededError");
+      return put.apply(this, args);
+    };
+  });
+  const page = await owner.open(`/chat/${id}`);
+  await expect(composer(page)).toBeVisible();
+  await page.evaluate(() => (window.full = true));
+  const notice = page.getByText(/^This browser can't store your work right now/);
+  await composer(page).fill("half a thought");
+  await expect(notice).toBeVisible();
+  await page.evaluate(() => (window.full = false));
+  await expect(notice).toHaveCount(0, { timeout: 60_000 });
+  await page.reload();
+  await expect(composer(page)).toHaveValue("half a thought");
+});
+
+test("a draft outlasts weeks without the server", async ({ owner, newChannel }) => {
+  const [one, other] = [await newChannel("weeks"), await newChannel("weeks")];
+  await owner.context.addInitScript(() => {
+    const now = Date.now;
+    window.shift = 0;
+    Date.now = () => now() + window.shift;
+  });
+  const page = await owner.open(`/chat/${one}`);
+  await composer(page).fill("Written before the journey");
+  const go = async (id) => {
+    await page.evaluate((path) => {
+      const link = document.createElement("a");
+      link.href = path;
+      document.querySelector("[data-view]:not([inert])").append(link);
+      link.click();
+      link.remove();
+    }, `/chat/${id}`);
+    await expect(page).toHaveURL(new RegExp(id));
+  };
+  // The page of that channel goes, so that it has to read its draft again.
+  await page.goto(`/chat/${other}`);
+  await expect(composer(page)).toHaveValue("");
+  await stage(owner.context, "outage", { on: true });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  // Nothing that is stored can be read after two weeks, until the server says yes again.
+  await page.evaluate(() => (window.shift = 15 * 24 * 60 * 60 * 1000));
+  await go(one);
+  await expect(composer(page)).toHaveValue("");
+  await composer(page).fill("And after it");
+  await stage(owner.context, "outage", { on: false });
+  await expect(composer(page)).toHaveValue("Written before the journey\n\nAnd after it", { timeout: 30_000 });
+});
+
+test("many pages one after the other leave nothing behind", async ({ owner, newChannel, browserName }) => {
+  test.skip(browserName !== "chromium", "Only Chromium counts what a page holds.");
+  test.setTimeout(180_000);
+  for (const addon of ["kanban", "notes"]) await owner.run("access.set_addon", { addon, enabled: true });
+  const channels = [];
+  for (let n = 0; n < 8; n++) {
+    const id = await newChannel("round");
+    for (let m = 0; m < 5; m++) await owner.say(id, `Message ${m}`);
+    channels.push(id);
+  }
+  const board = await owner.run("board.create", { name: "Round" });
+  for (let n = 0; n < 20; n++) {
+    await owner.run("board.create_card", { board, column: "todo", title: `Card ${n}` });
+  }
+  const page = await owner.open("/chat");
+  const session = await page.context().newCDPSession(page);
+  await session.send("Performance.enable");
+  const places = [...channels.map((id) => `/chat/${id}`), `/board/${board}`, "/notes", "/people", "/settings", "/drive"];
+  const round = async () => {
+    for (const path of places) {
+      // Without loading the page again.
+      await page.evaluate((path) => {
+        const link = document.createElement("a");
+        link.href = path;
+        document.querySelector("[data-view]:not([inert])").append(link);
+        link.click();
+        link.remove();
+      }, path);
+      await expect(page).toHaveURL(new RegExp(`${path}$`));
+      await expect(heading(page)).not.toBeEmpty();
+      await expect(view(page).getByText("Loading…")).toHaveCount(0);
+    }
+  };
+  const held = async () => {
+    for (let n = 0; n < 3; n++) await session.send("HeapProfiler.collectGarbage");
+    const { metrics } = await session.send("Performance.getMetrics");
+    const of = (name) => metrics.find((one) => one.name === name).value;
+    return { nodes: of("Nodes"), listeners: of("JSEventListeners"), heap: of("JSHeapUsedSize") };
+  };
+  // Everything is loaded and as many views stay as may.
+  for (let n = 0; n < 2; n++) await round();
+  const before = await held();
+  for (let n = 0; n < 6; n++) await round();
+  const after = await held();
+  for (const [name, value] of Object.entries(after)) measure(`rounds-${name}`, `${before[name]} to ${value}`);
+  // 78 more views were opened. Each has hundreds of nodes, so a leak is far above this.
+  expect(after.nodes).toBeLessThan(before.nodes * 1.3 + 500);
+  expect(after.listeners).toBeLessThan(before.listeners * 1.3 + 200);
+  await owner.run("board.delete", { board });
+});
+
+test("a workspace with 300 channels opens, and one of them is found", async ({ owner }) => {
+  test.setTimeout(180_000);
+  const COUNT = 300;
+  const ids = [];
+  /** A few at a time, so that the server isn't what is measured. */
+  const each = async (work) => {
+    const left = Array.from({ length: COUNT }, (_, n) => n).values();
+    const some = async () => {
+      for (const n of left) await work(n);
+    };
+    await Promise.all(Array.from({ length: 12 }, some));
+  };
+  await each(async (n) => {
+    const name = `trail-${String(n).padStart(3, "0")}`;
+    ids[n] = await owner.run("access.create_channel", { kind: "text", name, private: false, members: [] });
+  });
+  const page = await owner.open("/chat");
+  const link = page.locator(`a[href="/chat/${ids[COUNT - 1]}"]`).first();
+  const begun = Date.now();
+  await page.reload();
+  await expect(link).toBeAttached({ timeout: 30_000 });
+  const took = Date.now() - begun;
+  measure("channels-300-open-ms", took);
+  expect(took).toBeLessThan(10_000);
+  await page.keyboard.press(
+    await page.getByRole("button", { name: /^Go to/ }).filter({ visible: true }).getAttribute("aria-keyshortcuts"),
+  );
+  const jump = page.getByRole("dialog", { name: "Go to" });
+  await jump.getByRole("combobox").fill("trail-299");
+  await expect(jump.getByRole("option", { selected: true })).toContainText("trail-299");
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText("trail-299");
+  // The other tests go on without them.
+  await each((n) => owner.run("access.archive_channel", { channel: ids[n], archived: true }));
+});
+
+test("a message whose file is gone gives its words back", async ({ owner, newChannel }) => {
+  const id = await newChannel("words");
+  const page = await owner.open(`/chat/${id}`);
+  await expect(composer(page)).toBeVisible();
+  const file = { name: "map.txt", mimeType: "text/plain", buffer: Buffer.from("Up") };
+  await view(page).getByLabel("Attach files").setInputFiles([file]);
+  await expect(view(page).getByText("Ready")).toBeVisible();
+  // The server refuses it for good, as it does once it has cleared a file that nobody took.
+  await stage(owner.context, "outage", { on: true, only: "sync" });
+  await write(page, "With a map that is gone");
+  const waits = view(page).getByRole("list", { name: "Not sent yet" });
+  await expect(waits).toContainText("With one file");
+  await owner.run("access.archive_channel", { channel: id, archived: true });
+  await stage(owner.context, "outage", { on: false });
+  const failed = waits.getByRole("listitem");
+  await expect(failed.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 30_000 });
+  await failed.getByRole("button", { name: "Change it" }).click();
+  await expect(waits).toHaveCount(0);
+  await owner.run("access.archive_channel", { channel: id, archived: false });
+  await expect(composer(page)).toHaveValue("With a map that is gone");
+});

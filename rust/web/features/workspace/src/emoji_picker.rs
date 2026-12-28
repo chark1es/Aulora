@@ -8,16 +8,16 @@ use aulora_client_emoji::{
     Key, Move, Picker, Row, Section, Support, Tone, find, shortcode, spoken,
 };
 use aulora_web_shell::{Shell, pause};
-use aulora_web_ui::{Dialog, For, fresh_id, icon, icons, once_drawn};
+use aulora_web_ui::{Dialog, For, Show, composes, fresh_id, icon, icons, once_drawn};
 use leptos::{
-    ev::{KeyboardEvent, MouseEvent},
+    ev::{KeyboardEvent, MouseEvent, PointerEvent},
     html,
     prelude::*,
     task::spawn_local,
 };
 use std::{cell::OnceCell, time::Duration};
 use wasm_bindgen::JsCast;
-use web_sys::{CanvasRenderingContext2d, Element, HtmlCanvasElement};
+use web_sys::{CanvasRenderingContext2d, Element, Event, HtmlCanvasElement, HtmlElement};
 
 const COLUMNS: usize = 8;
 /// Of one row, as in the styles.
@@ -28,6 +28,8 @@ const SHOWN: usize = 8;
 const BEYOND: usize = 4;
 /// The last letter of a word is typed by then.
 const SAID: Duration = Duration::from_millis(400);
+/// A finger that stays this long asks for something else than a tap.
+const RESTS: Duration = Duration::from_millis(500);
 /// A hand shows its tone best.
 const HAND: &str = "✋";
 
@@ -148,6 +150,8 @@ fn Choices(wish: Wish) -> impl IntoView {
     let inside = RwSignal::new(false);
     let first = RwSignal::new(0_usize);
     let said = RwSignal::new(String::new());
+    // Every skin tone of one emoji, and for two people two of them.
+    let offered = RwSignal::new(Vec::<String>::new());
     let round = StoredValue::new(0_u32);
     let frame = NodeRef::<html::Div>::new();
     let whole = NodeRef::<html::Div>::new();
@@ -209,6 +213,7 @@ fn Choices(wish: Wish) -> impl IntoView {
         picker.update_value(|picker| picker.set_query(&text));
         query.set(text);
         inside.set(false);
+        offered.set(vec![]);
         fill();
         first.set(0);
         once_drawn(move || scroll_to(0.));
@@ -222,9 +227,7 @@ fn Choices(wish: Wish) -> impl IntoView {
             }
         });
     };
-    let choose = move |own: usize| {
-        let text = picker.with_value(|picker| Some(picker.cells().get(own)?.text.clone()));
-        let Some(text) = text else { return };
+    let take = move |text: String| {
         emojis().used(&text);
         wish.open.set(false);
         // Closing the dialog gives the focus back first.
@@ -232,15 +235,46 @@ fn Choices(wish: Wish) -> impl IntoView {
             wish.choose.try_run(text);
         });
     };
+    let choose = move |own: usize| {
+        let text = picker.with_value(|picker| Some(picker.cells().get(own)?.text.clone()));
+        if let Some(text) = text {
+            take(text);
+        }
+    };
+    let offers = NodeRef::<html::Div>::new();
+    let offer = move |own: usize| {
+        let choices = picker.with_value(|picker| {
+            let cell = picker.cells().get(own);
+            cell.map(|cell| picker.choices(cell)).unwrap_or_default()
+        });
+        if choices.len() < 2 {
+            return;
+        }
+        offered.set(choices.into_iter().map(|choice| choice.text).collect());
+        once_drawn(move || {
+            let group = offers.try_get_untracked().flatten();
+            let first = group.and_then(|group| group.query_selector("button").ok().flatten());
+            if let Some(first) = first.and_then(|first| first.dyn_into::<HtmlElement>().ok()) {
+                let _ = first.focus();
+            }
+        });
+    };
     let searches = move || query.with(|query| !query.trim().is_empty());
     let active = Memo::new(move |_| at.get().filter(|_| inside.get() || searches()));
     let key = move |event: KeyboardEvent| {
-        if event.is_composing() {
+        if composes(&event) {
             return;
         }
         let within = inside.get_untracked();
         let far = event.ctrl_key() || event.meta_key();
         let key = match event.key().as_str() {
+            "F10" if event.shift_key() => {
+                event.prevent_default();
+                if let Some(own) = active.get_untracked() {
+                    offer(own);
+                }
+                return;
+            }
             "Enter" => {
                 event.prevent_default();
                 if let Some(own) = active.get_untracked() {
@@ -345,12 +379,49 @@ fn Choices(wish: Wish) -> impl IntoView {
         filled.track();
         picker.with_value(|picker| picker.place().map_or(0, |place| place.lines))
     };
+    let under = |event: &Event| -> Option<usize> {
+        let on = event.target()?.dyn_into::<Element>().ok()?;
+        let on = on.closest("[data-at]").ok()??;
+        on.get_attribute("data-at")?.parse().ok()
+    };
+    // A finger that rests asks for the skin tones. Not every phone has a menu for that.
+    let rests = StoredValue::new(0_u32);
+    let rested = StoredValue::new(false);
+    let lifted = move || rests.update_value(|rests| *rests = rests.wrapping_add(1));
+    let pressed = move |event: PointerEvent| {
+        lifted();
+        rested.set_value(false);
+        let Some(own) = under(&event).filter(|_| event.pointer_type() == "touch") else {
+            return;
+        };
+        let round = rests.get_value();
+        set_timeout(
+            move || {
+                if rests.try_get_value() == Some(round) {
+                    rested.set_value(true);
+                    offer(own);
+                }
+            },
+            RESTS,
+        );
+    };
     let clicked = move |event: MouseEvent| {
-        let on = event.target().and_then(|on| on.dyn_into::<Element>().ok());
-        let on = on.and_then(|on| on.closest("[data-at]").ok().flatten());
-        let own = on.and_then(|on| on.get_attribute("data-at"));
-        if let Some(own) = own.and_then(|own| own.parse().ok()) {
+        lifted();
+        // The finger has asked for something else.
+        if rested.get_value() {
+            return;
+        }
+        if let Some(own) = under(&event) {
             choose(own);
+        }
+    };
+    let asked = move |event: MouseEvent| {
+        event.prevent_default();
+        lifted();
+        rested.set_value(true);
+        // By a key it is the one that is marked, since the field has the focus.
+        if let Some(own) = under(&event).or_else(|| active.get_untracked()) {
+            offer(own);
         }
     };
 
@@ -415,6 +486,12 @@ fn Choices(wish: Wish) -> impl IntoView {
                 prop:value=move || query.get()
                 on:input=move |event| search(event_target_value(&event))
                 on:keydown=key
+                on:contextmenu=move |event| {
+                    // The field's own menu is for its text.
+                    if active.get_untracked().is_some() && event.button() != 2 {
+                        asked(event);
+                    }
+                }
             />
         </div>
     };
@@ -459,8 +536,42 @@ fn Choices(wish: Wish) -> impl IntoView {
             </div>
         }
     });
+    let back = move |_| {
+        offered.set(vec![]);
+        // The button is gone, and the focus with it.
+        let field = document().query_selector("dialog[open] input").ok();
+        if let Some(field) = field
+            .flatten()
+            .and_then(|field| field.dyn_into::<HtmlElement>().ok())
+        {
+            let _ = field.focus();
+        }
+    };
+    let choice = move |text: String| {
+        let name = spoken(&text);
+        let own = text.clone();
+        view! {
+            <button
+                class="icon-button"
+                type="button"
+                data-tip=name.clone()
+                aria-label=name
+                on:click=move |_| take(own.clone())
+            >
+                {text}
+            </button>
+        }
+    };
     view! {
         {head}
+        <Show when=move || offered.with(|offered| !offered.is_empty())>
+            <div class="emoji-strip" role="group" aria-label="With these skin tones" node_ref=offers>
+                {move || offered.get().into_iter().map(choice).collect_view()}
+                <button class="link" type="button" on:click=back>
+                    "All emojis"
+                </button>
+            </div>
+        </Show>
         <div
             class="emoji-grid"
             role="grid"
@@ -474,6 +585,16 @@ fn Choices(wish: Wish) -> impl IntoView {
             // The field keeps the focus.
             on:mousedown=move |event| event.prevent_default()
             on:click=clicked
+            on:contextmenu=asked
+            on:pointerdown=pressed
+            on:pointermove=move |event| {
+                // A finger that scrolls. One that rests trembles a little.
+                if event.movement_x().abs() + event.movement_y().abs() > 4 {
+                    lifted();
+                }
+            }
+            on:pointerup=move |_| lifted()
+            on:pointercancel=move |_| lifted()
         >
             <div
                 role="presentation"

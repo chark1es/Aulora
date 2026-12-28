@@ -5,53 +5,61 @@ use aulora_api::{
     people::{GetProfile, SetBio, SetName},
 };
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Show, TextArea, TextField};
+use aulora_web_ui::{Show, Text, TextArea, TextField};
 use leptos::{prelude::*, task::spawn_local};
 
 #[component]
 pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
-    let field = || RwSignal::new(String::new());
-    let (name, bio) = (field(), field());
-    let filled = StoredValue::new(false);
+    let (name, bio) = (Text::new(""), Text::new(""));
+    let asked = StoredValue::new(false);
     Effect::new(move |_| {
-        let me = account().me().get().filter(|_| !filled.get_value());
-        let Some(me) = me else { return };
-        filled.set_value(true);
-        name.set(me.name);
+        let Some(me) = account().me().get() else {
+            return;
+        };
+        name.follow(me.name);
+        if asked.get_value() {
+            return;
+        }
+        asked.set_value(true);
         let user = me.user;
         spawn_local(async move {
             let http = shell.http();
             // Someone who isn't a member yet has none.
             if let Ok(found) = http.ask(&GetProfile { user }).await {
-                bio.try_set(found.bio.unwrap_or_default());
+                bio.follow(found.bio.unwrap_or_default());
             }
         });
     });
     let saved = move || shell.say("Saved");
     let rename = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let name = name.get_untracked();
-        run(shell, SetName { name }, move |()| {
+        let typed = name.value.get_untracked();
+        let command = SetName {
+            name: typed.clone(),
+        };
+        run(shell, command, move |()| {
+            name.saved(typed);
             account().refresh();
             saved();
         });
     };
     let describe = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let bio = bio.get_untracked();
+        let bio = bio.value.get_untracked();
         run(shell, SetBio { bio }, move |()| saved());
     };
     view! {
         <section aria-labelledby="profile-title">
             <h2 id="profile-title">"What others see"</h2>
             <form class="inline" on:submit=rename>
-                <TextField label="Name" autocomplete="name" value=name />
+                <TextField label="Name" autocomplete="name" value=name.value />
                 <button class="button" type="submit">
                     "Save the name"
                 </button>
             </form>
+            {name.meanwhile()}
             <form on:submit=describe>
-                <TextArea label="About you" value=bio />
+                <TextArea label="About you" value=bio.value />
                 <button class="button" type="submit">
                     "Save the text"
                 </button>

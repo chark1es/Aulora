@@ -1,6 +1,48 @@
 //! The messages of LiveKit's signalling that a call needs, out of
 //! `livekit_rtc.proto` and `livekit_models.proto` of LiveKit 1.14.1.
 use crate::wire::{Value, Writer, fields};
+use aulora_api::calls::VideoCodec;
+
+/// As LiveKit and the browsers name it.
+#[must_use]
+pub fn codec_name(codec: VideoCodec) -> &'static str {
+    match codec {
+        VideoCodec::Vp8 => "vp8",
+        VideoCodec::Vp9 => "vp9",
+        VideoCodec::Av1 => "av1",
+        VideoCodec::Other => "other",
+    }
+}
+
+/// Reads a name such as `video/VP9`.
+#[must_use]
+pub fn codec_named(kind: &str) -> Option<VideoCodec> {
+    let (video, name) = kind.split_once('/')?;
+    if !video.eq_ignore_ascii_case("video") {
+        return None;
+    }
+    let is = |codec: &VideoCodec| name.eq_ignore_ascii_case(codec_name(*codec));
+    VideoCodec::USED.into_iter().find(is)
+}
+
+/// Where a codec stands in an offer that wants `first`, counted from 0. What isn't used here
+/// has no place: Safari would offer H.264, which the deployment doesn't allow.
+///
+/// An offer has to name the others too. LiveKit's own library takes the first offer with a
+/// picture as the list of all that will ever come, and reads later pictures by it. A share in
+/// VP9 would be lost after a camera in VP8, and so would one that moves to VP8.
+#[must_use]
+pub fn codec_place(kind: &str, first: VideoCodec) -> Option<u8> {
+    let repairs = ["video/rtx", "video/red", "video/ulpfec"];
+    match codec_named(kind) {
+        Some(codec) if codec == first => Some(0),
+        Some(_) => Some(1),
+        None => repairs
+            .iter()
+            .any(|name| kind.eq_ignore_ascii_case(name))
+            .then_some(2),
+    }
+}
 
 /// What a track shows or lets hear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +112,8 @@ pub struct NewTrack<'a> {
     pub muted: bool,
     pub width: u32,
     pub height: u32,
+    /// Of a picture.
+    pub codec: VideoCodec,
     pub layers: &'a [Layer],
 }
 
@@ -120,7 +164,9 @@ pub fn add_track(track: &NewTrack) -> Vec<u8> {
         .number(5, u64::from(track.height))
         .flag(6, track.muted)
         .number(8, track.source as u64);
-    let mut codec = Writer::default().text(1, "vp8").text(2, track.cid);
+    let mut codec = Writer::default()
+        .text(1, codec_name(track.codec))
+        .text(2, track.cid);
     for layer in track.layers {
         let layer = Writer::default()
             .number(1, u64::from(layer.quality))
@@ -289,6 +335,8 @@ pub enum Response {
     Published {
         cid: String,
         sid: String,
+        /// The codec that the server takes a picture in. It may not be ours.
+        codec: Option<VideoCodec>,
         info: Vec<u8>,
     },
     Leave(Leave),
@@ -357,6 +405,15 @@ fn read_track(bytes: &[u8]) -> Option<Option<Track>> {
     }
     // A track without a source isn't one of ours, and is left alone.
     Some(source.map(|source| Track { sid, source, muted }))
+}
+
+/// The first codec of a track. There is one, unless it is sent in two.
+fn read_codec(track: &[u8]) -> Option<Option<VideoCodec>> {
+    let fields = fields(track)?;
+    let Some((_, first)) = fields.iter().find(|(field, _)| *field == 13) else {
+        return Some(None);
+    };
+    Some(codec_named(&text(first.bytes(), 1)?))
 }
 
 fn read_member(bytes: &[u8]) -> Option<Member> {
@@ -529,6 +586,7 @@ pub fn read(bytes: &[u8]) -> Option<Response> {
             Response::Published {
                 cid: text(body, 1)?,
                 sid: text(info, 1)?,
+                codec: read_codec(info)?,
                 info: info.to_vec(),
             }
         }
@@ -736,9 +794,37 @@ mod tests {
             Some(Response::Published {
                 cid: "cid".into(),
                 sid: "TR_1".into(),
+                codec: None,
                 info
             })
         );
+    }
+
+    #[test]
+    fn an_offer_names_the_wanted_codec_first_and_every_other_one_too() {
+        let place = |kind| codec_place(kind, VideoCodec::Vp9);
+        assert_eq!(place("video/VP9"), Some(0));
+        assert_eq!(place("video/VP8"), Some(1));
+        assert_eq!(place("video/AV1"), Some(1));
+        assert_eq!(place("video/rtx"), Some(2));
+        assert_eq!(place("video/H264"), None);
+        assert_eq!(codec_place("video/VP8", VideoCodec::Vp8), Some(0));
+    }
+
+    #[test]
+    fn reads_which_codec_the_server_takes() {
+        let taken = |kind: &str| {
+            let codec = Writer::default().text(1, kind).done();
+            let info = Writer::default().text(1, "TR_1").bytes(13, &codec).done();
+            match response(6, Writer::default().text(1, "cid").bytes(2, &info)) {
+                Some(Response::Published { codec, .. }) => codec,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(taken("video/VP9"), Some(VideoCodec::Vp9));
+        assert_eq!(taken("video/vp8"), Some(VideoCodec::Vp8));
+        assert_eq!(taken("audio/opus"), None);
+        assert_eq!(taken("video/h264"), None);
     }
 
     #[test]
@@ -759,6 +845,7 @@ mod tests {
             muted: false,
             width: 1280,
             height: 720,
+            codec: VideoCodec::Vp8,
             layers: &layers,
         });
         let request = fields(&bytes).expect("a message");

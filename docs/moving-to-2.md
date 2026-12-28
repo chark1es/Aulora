@@ -83,7 +83,8 @@ browsers get no notifications, and people can't sign in. [This table][settings] 
 
 **Limits of your own count only if you take them over.** If the old server had `SEND_RATE_LIMIT` and
 `SEND_RATE_WINDOW_MS`, say yes to them too. Otherwise nobody can send more than 30 messages in 10 seconds,
-which bots notice first. "Good to know" names such differences, and what 2.0 no longer has.
+which bots notice first. Uploads have a limit too, `UPLOAD_RATE_LIMIT` with `UPLOAD_RATE_WINDOW_MS`. 2.0 lets everybody
+begin 300 at once and then 10 a second, and 1.x let them begin 30 a minute. "Good to know" names such differences, and what 2.0 no longer has.
 
 Then delete the copy.
 

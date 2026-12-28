@@ -1,13 +1,12 @@
 //! Texts of a card that someone changes: its title, the lines of its checklist,
 //! and its description. What was typed stays until it is saved.
 use crate::{
-    card::{NOTES, Unsaved, Whole, draft_place},
+    card::{Unsaved, Whole},
     tools::{Tool, form},
 };
 use aulora_client_board::{Change, Writing};
 use aulora_client_chat::document::{Tick, ticked};
-use aulora_web_shell::Draft;
-use aulora_web_ui::{Show, TextField, focus_when_drawn};
+use aulora_web_ui::{Show, TextField, composes, focus_when_drawn};
 use aulora_web_workspace::document;
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
 
@@ -77,12 +76,8 @@ pub fn LineForm(
 /// there after the page was closed.
 #[component]
 pub fn Description(whole: Whole) -> impl IntoView {
-    let place = whole.card.with_untracked(|card| {
-        let card = card.as_ref()?;
-        Some(draft_place(&card.board, &card.summary.id, NOTES))
-    });
-    let (stream, slot) = place.unwrap_or_default();
-    let draft = Draft::new(whole.open.shell, stream, slot);
+    // The words in a stored `Writing`.
+    let draft = whole.draft("notes", "Description of", Some("text"));
     let writing = RwSignal::new(Writing::restored(&draft.text.get_untracked()));
     Effect::new(move |_| {
         let kept = writing.with(|w| w.as_ref().map(Writing::stored).unwrap_or_default());
@@ -208,8 +203,7 @@ pub fn NotesForm(
         save();
     };
     let keys = move |event: KeyboardEvent| {
-        if event.key() == "Enter" && (event.ctrl_key() || event.meta_key()) && !event.is_composing()
-        {
+        if event.key() == "Enter" && (event.ctrl_key() || event.meta_key()) && !composes(&event) {
             event.prevent_default();
             save();
         }

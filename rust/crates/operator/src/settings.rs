@@ -667,16 +667,16 @@ pub const SETTINGS: &[Setting] = &[
     set(
         OBJECTS,
         "UPLOAD_RATE_LIMIT",
-        "30",
+        "300",
         SERVER,
-        "How many uploads somebody can begin in a burst.",
+        "How many uploads somebody can begin in a burst. If only the next one is set, 30.",
     ),
     set(
         OBJECTS,
         "UPLOAD_RATE_WINDOW_MS",
-        "60000",
+        "30000",
         SERVER,
-        "In how many milliseconds that many can begin again.",
+        "In how many milliseconds that many can begin again. If only the one before is set, 60000.",
     ),
     set(
         OBJECTS,

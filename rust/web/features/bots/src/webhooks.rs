@@ -7,7 +7,7 @@ use aulora_api::{
 };
 use aulora_client_settings::secret;
 use aulora_web_shell::{Place, Shell};
-use aulora_web_ui::{Dialog, Show, TextField};
+use aulora_web_ui::{Dialog, Show, TextField, empties};
 use aulora_web_workspace::{
     asked::{Asked, NO_CHANCE, Once, Pick, Sure, button, list, origin, random, row},
     places_with, workspace,
@@ -161,8 +161,9 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
             name: called.clone(),
             token: token.clone(),
         };
+        let empty = empties(name);
         page.found.then(command, move |id| {
-            name.try_set(String::new());
+            empty();
             page.give(called, &id, &token);
         });
     };

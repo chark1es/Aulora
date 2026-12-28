@@ -9,6 +9,7 @@ import {
   fresh,
   heading,
   mailed,
+  replace,
   row,
   stage,
   test,
@@ -330,6 +331,37 @@ test("a tab says when another one has changed the account", async ({ member }) =
   await become(theo, nora);
   await second.evaluate(() => localStorage.setItem("aulora.signed-in", "another"));
   await expect(title(first)).toHaveText("Someone else is signed in now", { timeout: 30_000 });
+});
+
+test.describe("while something asks for a proof", () => {
+  // The browser may keep what goes through a service worker from the test.
+  test.use({ serviceWorkers: "block" });
+
+  test("the question goes with the account that it was for", async ({ member }) => {
+    const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
+    const asked = [];
+    // As the server answers somebody who signed in long ago.
+    await theo.context.route("**/v2/auth/factor/enroll", async (route) => {
+      asked.push(route.request().method());
+      const json = { code: "confirm_required", message: "Confirm that it's you." };
+      await route.fulfill({ status: 403, json });
+    });
+    const page = await theo.open("/settings");
+    await view(page).getByRole("button", { name: "Set it up" }).click();
+    const question = page.getByRole("dialog", { name: "Confirm that it's you" });
+    await expect(question).toBeVisible();
+
+    await replace(theo, nora);
+    await expect(title(page)).toHaveText("Someone else is signed in now", { timeout: 30_000 });
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(heading(page)).toHaveText("Chat");
+    // An open question would be above the page, and let nobody through to it.
+    await rail(page).getByRole("link", { name: "Settings" }).click();
+    await expect(view(page).getByText(nora.email)).toBeVisible();
+    await expect(question).toHaveCount(0);
+    // What waited for it isn't done as somebody else.
+    expect(asked).toHaveLength(1);
+  });
 });
 
 test("a sign-in that was given up signs nobody in later", async ({ member, page, context }) => {

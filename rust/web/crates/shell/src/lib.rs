@@ -19,6 +19,8 @@ mod part;
 #[cfg(target_family = "wasm")]
 pub mod push;
 #[cfg(target_family = "wasm")]
+mod rescue;
+#[cfg(target_family = "wasm")]
 mod session;
 #[cfg(target_family = "wasm")]
 mod shared;
@@ -32,9 +34,12 @@ mod tips;
 mod worker;
 #[cfg(target_family = "wasm")]
 pub use {
-    draft::Draft,
+    draft::{Draft, Rewrite},
     frame::{Options, Section, run},
-    part::{Draw, Later, Loading, Part, later, later_in, on_first_use, piece},
+    part::{
+        Draw, Later, Loading, Part, later, later_in, on_first_use, overhead, overhead_when, piece,
+    },
+    rescue::clear_draft,
     session::pause,
     shared::Shared,
     shell::{Phase, Shell, Storage},
