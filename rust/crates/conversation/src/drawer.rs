@@ -1,7 +1,7 @@
 //! Everything that works on an account's store, for an app that keeps the store in a thread
 //! of its own. [`Talks`](crate::Talks) hands out jobs, and takes back what came of them.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use aulora_api::{
     Failure, Id,
@@ -45,6 +45,12 @@ pub(crate) enum Work {
     Keep(Id, Keep),
     /// Only reads what waits to be sent.
     Refresh,
+    /// The server takes this account, so what is stored can be read again.
+    Authorize,
+    /// Nobody may see this stream any more.
+    Purge(String),
+    /// Nor any other than this one.
+    Leave(String),
     Send {
         id: Id,
         message: Box<SendMessage>,
@@ -157,6 +163,25 @@ impl Drawer {
                 }
             }
             Work::Refresh => {
+                post.refresh(store);
+                vec![Came::Unsent(post.unsent().to_vec())]
+            }
+            Work::Authorize => {
+                // Without the disk it works all the same, and the next connection asks again.
+                let _ = store.authorize();
+                // Whatever couldn't be forgotten earlier stays hidden, and goes now.
+                let _ = store.purge(&[]);
+                post.refresh(store);
+                vec![Came::Unsent(post.unsent().to_vec())]
+            }
+            Work::Purge(stream) => {
+                // It is hidden in any case. The rest is tried again with the next connection.
+                let _ = store.purge(&[stream.as_str()]);
+                post.refresh(store);
+                vec![Came::Unsent(post.unsent().to_vec())]
+            }
+            Work::Leave(own) => {
+                let _ = store.retain(&BTreeSet::from([own.as_str()]));
                 post.refresh(store);
                 vec![Came::Unsent(post.unsent().to_vec())]
             }

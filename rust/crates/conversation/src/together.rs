@@ -539,3 +539,23 @@ fn the_search_finds_what_nobody_has_opened() {
     assert_eq!(search.messages, [old]);
     assert!(search.is_done && !search.is_busy);
 }
+
+#[test]
+fn lost_access_also_clears_what_isnt_open() {
+    let mut app = App::online();
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.write("c", "a thought");
+    app.call(|talks, accounts, now| talks.close(accounts, &id("c"), now));
+    let error = Failure {
+        code: Code::Denied,
+        message: "No.".into(),
+        retry_after_ms: None,
+    };
+    let stream = "chat:c".into();
+    app.hear(Server::Closed { stream, error });
+    app.restart();
+    app.open("c");
+    assert!(app.talk("c").messages().is_empty());
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "");
+}

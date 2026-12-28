@@ -17,6 +17,9 @@ use crate::{
     drawer::{Back, Came, Job, Said, Work},
 };
 
+/// The stream that everyone in a workspace can read.
+const WORKSPACE: &str = "workspace";
+
 /// What an app has to do after a call, all of it before the next one. Afterwards take
 /// [`Accounts::told`] too, as after every use of the accounts, and pass it on.
 #[derive(Debug, Default)]
@@ -249,6 +252,7 @@ impl Talks {
         match news {
             News::Welcome { epoch, .. } => {
                 self.epoch = Some(*epoch);
+                step.jobs.push(Job(Work::Authorize));
                 self.pump(now, step);
             }
             News::Link(link) if *link != Link::Online => {
@@ -265,11 +269,20 @@ impl Talks {
             News::Absent { op } => self.settled(accounts, op, Said::Absent, now, step),
             _ => {}
         }
-        if let News::Closed { stream, .. } = news
-            && let Some(channel) = stream.strip_prefix("chat:").and_then(Id::new)
-        {
-            self.search.forget(&channel);
-            step.says.push(Say::Found);
+        if let News::Closed { stream, .. } = news {
+            let channel = stream.strip_prefix("chat:").and_then(Id::new);
+            // Everything about the workspace goes with it. An open conversation has its own
+            // words to rescue first, and says itself what the store has to forget.
+            if stream == WORKSPACE {
+                step.jobs
+                    .push(Job(Work::Leave(format!("user:{}", self.me))));
+            } else if channel.as_ref().is_none_or(|id| self.get(id).is_none()) {
+                step.jobs.push(Job(Work::Purge(stream.clone())));
+            }
+            if let Some(channel) = channel {
+                self.search.forget(&channel);
+                step.says.push(Say::Found);
+            }
         }
         for channel in self.talks.keys().cloned().collect::<Vec<_>>() {
             let Some(talk) = self.talks.get_mut(&channel) else {
