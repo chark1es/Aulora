@@ -81,8 +81,9 @@ const waits = {
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
   // It needs the rules, which otherwise come after the first screen.
   for_you: ["For you, by its link", ["notices", "for_you"], 750_000],
-  // They show and change what is stored in this browser. The rules follow as on every page, and
-  // with them what is on the server.
+  // Without the rules (`notices`), because this page doesn't wait for them: it shows and changes
+  // everything that is stored in this browser before they come, and "the settings of this browser
+  // can be changed already" in 14-notices.spec.mjs holds that.
   notice_settings: ["Settings of notices", ["settings", "notice_settings"], 750_000],
 };
 

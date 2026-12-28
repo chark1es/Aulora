@@ -495,7 +495,7 @@ pub(crate) mod tests {
     use std::fmt::Debug;
 
     use super::*;
-    use crate::{Entry, Place, tests::world, waits::Kept};
+    use crate::{Entry, Place, Settings, book::Book, tests::world, waits::Kept};
 
     /// Reads it as the whole type, writes that again as a server does, and reads the short one.
     fn both<W: Serialize + DeserializeOwned, S: Read>(data: Value) -> (W, S) {
@@ -629,6 +629,66 @@ pub(crate) mod tests {
         let seen = json!({"entries": null, "until": 5});
         let kept = json!({"at": 5, "rows": [entry], "seen": [seen]});
         assert!(agree::<Kept>(&[kept, json!({})]) > 5);
+    }
+
+    /// Reads what is stored as this version does, and holds it to serde, which read it before.
+    fn stored<T: Read + DeserializeOwned + PartialEq + Debug>(text: &str) -> Option<T> {
+        let own = read::<T>(text);
+        assert_eq!(own, serde_json::from_str(text).ok(), "{text}");
+        own
+    }
+
+    /// Word for word what earlier builds of 2.0 wrote, with fields that are gone since.
+    #[test]
+    fn what_earlier_builds_stored_is_still_read() {
+        let first = r#"{"since":100,"cursor":7,"decided":[["message:a",101],["card:k",102]],
+            "shown":[{"id":"h/mira/message:a","place":{"type":"channel","channel":"c1",
+                "message":"a"},"at":101,"seq":4,"until":null}],
+            "items":[{"id":"card:k","kind":"card","place":{"type":"card","board":"b1","card":"k"},
+                "who":"theo","deed":"assigned","at":102,"late":false}],
+            "seen":[["card:k",103]]}"#;
+        let book: Book = stored(first).unwrap();
+        assert_eq!((book.since, book.cursor), (100, Some(7)));
+        assert!(book.is_decided("message:a", i64::MAX));
+        assert_eq!(book.decided.len(), 2);
+        assert_eq!((book.shown.len(), book.shown[0].seq), (1, 4));
+        // The next one had no `items`. The order of the fields says nothing.
+        let next = r#"{"seen":[["card:k",103]],"shown":[{"at":5,"place":{"card":"k","board":null,
+            "type":"card"},"id":"x"}],"decided":[],"cursor":null,"since":100}"#;
+        let book: Book = stored(next).unwrap();
+        assert_eq!((book.shown[0].seq, book.shown[0].until), (0, None));
+
+        // Its rows had no `name`.
+        let kept = r#"{"at":500,"rows":[{"id":"card:k","kind":"card","place":{"type":"card",
+            "board":"b1","card":"k"},"who":"theo","title":"Paint the signs","text":null,"at":400,
+            "when":null,"count":1,"new":true,"quiet":false,"canBeSeen":true,"mark":["e1",400]}],
+            "seen":[{"entries":["e1"],"until":450},{"entries":null,"until":460}]}"#;
+        let kept: Kept = stored(kept).unwrap();
+        assert_eq!((kept.at, kept.seen.len()), (Some(500), 2));
+        assert_eq!((kept.rows.len(), &kept.rows[0].name), (1, &None));
+        assert!(kept.rows[0].mark.is_some());
+
+        // The sounds of calls came later, and are on.
+        let own = r#"{"on":true,"content":"who","sounds":{"message":false,"mention":true,
+            "ring":true,"volume":25},"badge":false,"hours":{"on":true,"days":31,"from":1320,
+            "to":420},"pausedUntil":null,"callsRing":false}"#;
+        let own: Settings = stored(own).unwrap();
+        assert!(!own.sounds.message && own.sounds.joined && own.sounds.connected);
+        assert_eq!((own.sounds.volume, own.hours.days), (25, 31));
+        assert!(!own.badge && !own.calls_ring);
+    }
+
+    /// Nothing of ours is written like this. If it were, both would start anew.
+    #[test]
+    fn a_number_with_a_fraction_is_none_of_ours() {
+        assert_eq!(stored::<Book>(r#"{"since":100.0}"#), None);
+        assert_eq!(stored::<Kept>(r#"{"at":1e3}"#), None);
+        assert_eq!(stored::<Settings>(r#"{"sounds":{"volume":25.0}}"#), None);
+        assert_eq!(stored::<Settings>(r#"{"sounds":{"volume":256}}"#), None);
+        assert_eq!(stored::<Settings>("{"), None);
+        // A newer version can add what this one doesn't know.
+        let newer = r#"{"on":false,"later":{"many":[1,2.5,null]}}"#;
+        assert!(!stored::<Settings>(newer).unwrap().on);
     }
 
     #[test]
