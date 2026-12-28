@@ -78,6 +78,9 @@ fn a_workspace_gets_another_name_with_the_keyboard_alone(cx: &mut TestAppContext
     for name in ["Members", "Audit log", "Backups", "License"] {
         assert!(page.contains(name), "{name}");
     }
+    // Plain sentences reach a screen reader too.
+    let note = "Whoever sees one of these also needs the rights for it.";
+    assert!(page.contains(note), "{page}");
     stage.tab_to("Name", cx);
     type_in(stage.window, " Ltd", cx);
     let page = stage.page(cx);
@@ -146,7 +149,7 @@ fn whoever_loses_a_right_keeps_only_their_own_words(cx: &mut TestAppContext) {
     stage.hear(gone, cx);
     let page = stage.page(cx);
     assert!(page.contains("Copy what you still need."), "{page}");
-    assert!(page.contains("Ridgeline Ltd"));
-    assert!(page.contains("Your roles don’t allow this."));
-    assert!(!page.contains("Email domains"));
+    assert!(page.contains("Ridgeline Ltd"), "{page}");
+    assert!(page.contains("Your roles don’t allow this."), "{page}");
+    assert!(!page.contains("Email domains"), "{page}");
 }

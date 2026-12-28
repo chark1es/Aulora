@@ -619,7 +619,8 @@ impl View {
         }
         form.title(page.title());
         if let Some(why) = refused {
-            form.text(why.message());
+            // It can come in the middle of something, so screen readers say it at once.
+            form.status("closed", why.message(), false);
             return form.done();
         }
         if let Some(trouble) = trouble {
