@@ -1108,9 +1108,8 @@ fn a_draft_survives_the_end_of_the_app_and_leaves_with_the_connection() {
     phone.typed(&paper, 1, "one two");
     let state = phone.sheet(&paper).fields[1].state.clone().unwrap();
     assert!(state.0.contains("offline"), "{state:?}");
-    phone.client.hints();
-    phone.call(Client::pause);
-    assert_eq!(phone.client.hints(), [Hint::Rested]);
+    // They go to another app, and Android ends this one without a word.
+    phone.is_left();
 
     let mut phone = phone.restart();
     // The same screen, with the same text.
@@ -1125,6 +1124,46 @@ fn a_draft_survives_the_end_of_the_app_and_leaves_with_the_connection() {
     phone.pass(1_500);
     let calls = phone.left("notes.update");
     assert_eq!(calls.last().unwrap()["args"]["body"], "one two three");
+}
+
+/// A long note is written down less often while someone types.
+#[test]
+fn the_newest_words_of_a_long_note_are_there_after_leaving_the_app() {
+    let body = ["From the hut along the ridge, and down to the lake."; 500].join("\n\n");
+    let a = note("a", 1, &body);
+    let mut phone = Phone::with_notes(&[&a]);
+    phone.begin(&a);
+    let socket = phone.socket;
+    phone.call(|client, now| {
+        let closed = Event::Closed {
+            socket,
+            refused: None,
+        };
+        client.handle(closed, now)
+    });
+    let paper = paper("a");
+    phone.typed(&paper, 1, &format!("{body}First"));
+    phone.is_left();
+    // They come back, write on, and leave once more.
+    phone.call(|client, now| client.shown(true, now));
+    let newest = format!("{body}First and last");
+    phone.typed(&paper, 1, &newest);
+    phone.is_left();
+    let mut phone = phone.restart();
+    assert_eq!(phone.fills(&paper)[1].as_deref(), Some(&newest[..]));
+}
+
+/// The iPhone says it before it stops the app, and waits for the answer.
+#[test]
+fn a_pause_says_when_a_note_is_written_down() {
+    let a = note("a", 1, "one");
+    let mut phone = Phone::with_notes(&[&a]);
+    phone.begin(&a);
+    phone.typed(&paper("a"), 1, "one two");
+    phone.is_left();
+    phone.client.hints();
+    phone.call(Client::pause);
+    assert!(phone.client.hints().contains(&Hint::Rested));
 }
 
 /// What the questions before signing out and before deleting the account begin with.

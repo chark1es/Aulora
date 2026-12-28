@@ -840,8 +840,14 @@ impl Client {
         }
         self.follow_notice();
         let mut out = vec![];
-        if !shown && let Some(seen) = self.seen.take() {
-            out = self.leave(&seen, now);
+        if !shown {
+            // The system can end the app from now on, and Android says nothing before it does.
+            // Files and calls go on.
+            let outcome = self.sections.pause(&mut self.accounts, now);
+            out.extend(self.take(outcome));
+            if let Some(seen) = self.seen.take() {
+                out.extend(self.leave(&seen, now));
+            }
         }
         out.extend(self.run(now, |accounts| accounts.shown(shown, now)));
         out
@@ -1641,5 +1647,9 @@ fn signing_out(account: &Account, loss: account::Loss) -> Action {
     Action::Ask(account.number, Box::new(ask))
 }
 
+/// Made-up files of cameras, as the tests of the cleaner have them.
+#[cfg(test)]
+#[path = "../../client-clean/tests/files/mod.rs"]
+mod photos;
 #[cfg(test)]
 mod tests;

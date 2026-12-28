@@ -227,7 +227,7 @@ fn a_comment_is_kept_until_github_has_it() {
     assert_eq!(phone.title(), "Comment on maps#7");
     assert!(phone.sheet(&paper).buttons.is_empty());
     phone.put(&paper, 0, "Looks **good**");
-    phone.pass(400);
+    phone.is_left();
 
     // The system ends the app before it is sent.
     let mut phone = phone.again().with_github("active");
