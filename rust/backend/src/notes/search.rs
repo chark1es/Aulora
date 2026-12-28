@@ -15,7 +15,7 @@ use aulora_api::{
     notes::{NoteHit, SearchNotes, SearchPage},
 };
 use aulora_crypto::scope;
-use std::collections::HashSet;
+use std::{cmp::Reverse, collections::HashSet};
 
 /// Notes that one page opens, and the sealed bytes that it reads at most before
 /// it stops early.
@@ -160,7 +160,7 @@ impl Answer for SearchNotes {
             }
         }
         page.hits
-            .sort_by(|a, b| (b.score, b.updated_at).cmp(&(a.score, a.updated_at)));
+            .sort_by_key(|hit| Reverse((hit.score, hit.updated_at)));
         Ok(page)
     }
 }
