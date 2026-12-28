@@ -59,6 +59,8 @@ function launch() {
       AULORA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
       SETUP_TOKEN: "fixture-setup-token",
       AUTH_RATE_LIMIT_MAX: "100000",
+      AULORA_HOSTED_BOTS: "true",
+      BOT_RUNNER_TOKEN: "fixture-runner-token",
       OIDC_DISPLAY_NAME: "Trail SSO",
       OIDC_ISSUER: PROVIDER,
       OIDC_DISCOVERY_URL: `${PROVIDER}/.well-known/openid-configuration`,
@@ -245,7 +247,7 @@ const kinds = {
 };
 // As in rust/deploy/proxy/site.conf. GitHub and Google send people back to /oauth/.
 const served = (path) =>
-  ["/v2/", "/api/auth/", "/health/", "/oauth/"].some((start) => path.startsWith(start)) ||
+  ["/v2/", "/api/auth/", "/api/webhooks/", "/api/mcp", "/bots/", "/health/", "/oauth/"].some((start) => path.startsWith(start)) ||
   path === "/.well-known/aulora-v2.json";
 /** The server believes this only because the stage is a trusted proxy. Each
  * request seems to come from elsewhere, so that no test uses up a limit. */

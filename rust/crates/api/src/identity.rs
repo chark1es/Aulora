@@ -262,6 +262,23 @@ pub struct Setup {
     pub claimed: bool,
     /// Test mail has been accepted too, so others can join.
     pub complete: bool,
+    /// Once someone owns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<Welcome>,
+}
+
+/// What everybody may know about a workspace before they sign in, as in 1.x.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Welcome {
+    pub name: String,
+    /// Empty if nobody wrote one.
+    #[serde(default)]
+    pub description: String,
+    /// The generated icon is drawn from this.
+    pub icon_seed: String,
+    /// Whether there is an uploaded one, at [`LOGO`](crate::attachments::LOGO).
+    pub logo: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Claim {

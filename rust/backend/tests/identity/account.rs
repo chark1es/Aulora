@@ -18,12 +18,22 @@ async fn nobody_joins_before_there_is_an_owner_and_mail() {
     *world.net.mail_down.lock().unwrap() = true;
     world.test_mail(&owner).await.refused("conflict");
     let setup = world.get(path::SETUP).await.body;
-    assert_eq!(setup, json!({"claimed": true, "complete": false}));
+    assert_eq!(
+        (&setup["claimed"], &setup["complete"]),
+        (&json!(true), &json!(false))
+    );
     world.register(MIRA).await.refused("conflict");
     *world.net.mail_down.lock().unwrap() = false;
     world.test_mail(&owner).await.ok();
     let setup = world.get(path::SETUP).await.body;
-    assert_eq!(setup, json!({"claimed": true, "complete": true}));
+    assert_eq!(
+        (&setup["claimed"], &setup["complete"]),
+        (&json!(true), &json!(true))
+    );
+    // What the page for signing in shows, and nothing else about the workspace.
+    let shown = setup["workspace"].as_object().unwrap();
+    assert!(shown.keys().eq(["description", "iconSeed", "logo", "name"]));
+    assert!(shown["name"].is_string() && shown["logo"] == false);
     world.register(MIRA).await.ok();
     world.server.close().await;
 }

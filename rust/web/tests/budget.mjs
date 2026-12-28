@@ -21,15 +21,25 @@ const limits = [
   ["Guest page, Wasm", /^guest\./, 60_000],
   ["Fonts", /\.ttf$/, 120_000],
   ["Later: sign-in", /^part-sign_in\./, 30_000],
-  ["Later: people and invites", /^part-people\./, 33_000],
-  ["Later: settings", /^part-settings\./, 43_000],
+  // A person's page also says why they have each right, bans for a chosen time with a
+  // reason, and removes a lost second factor.
+  ["Later: people and invites", /^part-people\./, 37_000],
+  // With their groups and the list of other servers, which took 8 kB.
+  ["Later: settings", /^part-settings\./, 48_000],
+  ["Later: administration", /^part-admin\./, 47_000],
+  ["Later: invites, bans and the log", /^part-comings\./, 45_000],
+  ["Later: the server, for its owners", /^part-server\./, 51_500],
+  ["Later: webhooks, bots and tokens", /^part-bots\./, 23_000],
+  ["Later: one bot", /^part-bot\./, 65_500],
   ["Later: connected accounts", /^part-connections\./, 41_500],
   ["Later: the calendar", /^part-calendar\./, 70_000],
   ["Later: GitHub", /^part-github\./, 70_000],
   ["Later: GitHub under messages", /^part-github_cards\./, 25_000],
-  ["Later: administration", /^part-admin\./, 73_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
+  ["Later: calls", /^part-calls\./, 40_000],
+  ["With the first call: its engine", /^part-call\./, 38_000],
+  ["With the first call: its stage", /^part-stage\./, 18_000],
   ["Later: settings of a board", /^part-board_settings\./, 40_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
@@ -42,6 +52,12 @@ const waits = {
   // The card opens beside its board.
   card: ["One card, by its link", ["board", "card"], 750_000],
   connections: ["Connected accounts", ["settings", "connections"], USUAL],
+  // Its stage and the engine follow whoever joins.
+  stage: ["A call, by its link", ["calls", "stage", "call"], 750_000],
+  comings: ["Invites, bans and the log", ["comings"], USUAL],
+  server: ["The server, for its owners", ["server"], USUAL],
+  bots: ["Webhooks, bots and tokens", ["bots"], USUAL],
+  bot: ["One bot, by its link", ["bot"], USUAL],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
 };
 
@@ -68,6 +84,14 @@ const row = (name, bytes, limit) => {
 };
 console.log("| file | brotli | limit |\n|---|---|---|");
 for (const [name, pattern, limit] of limits) row(name, sum(like(pattern)), limit);
+// Large enough to be watched by itself, so that it doesn't hide what the others share.
+const around = new Set(["calls", "stage"]);
+const users = (chunk) =>
+  [...needs.values()].filter(({ part, others }) => part && others.includes(chunk));
+const ofCalls = [...needs].filter(
+  ([name, { part }]) => !part && users(name).every((user) => around.has(user.part)),
+);
+row("Later: what calls and their stage share", sum(ofCalls.map(([, { file }]) => file)), 62_000);
 console.log("\n| opened first | brotli, all together | limit |\n|---|---|---|");
 const counted = new Set(limits.flatMap(([, pattern]) => like(pattern)));
 for (const name of [...needs.values()].flatMap(({ part }) => part ?? [])) {
