@@ -2,8 +2,8 @@
  * Function builders every module uses instead of `_generated/server`.
  *
  * They add one check: while the 2.0 cutover freeze is on, mutations, actions and
- * HTTP routes are refused (see `freeze.ts`). `test/freeze.test.ts` fails when a
- * module imports a writing builder from `_generated/server` directly. The
+ * HTTP routes are refused (see `freeze.ts`). `test/freeze-coverage.test.ts` calls
+ * every function and route on a frozen server and fails on a new open one. The
  * `…WhileFrozen` builders skip the check and are only for work that stores
  * nothing: discovery, downloads and priming the key cache.
  */

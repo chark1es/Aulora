@@ -65,11 +65,35 @@ changes answer 503; session checks and token refresh continue so people can stil
 
 - The Convex WebSocket stays open because it also carries reads. A frozen server refuses
   every write on it. Media and bot sockets end when their containers stop.
-- Session rows can still expire during the freeze. Sessions are not imported.
+- A session check can still delete an expired session row or create a token signing key.
+  Neither is imported.
 - An upload address issued up to an hour before the freeze still accepts bytes. They have
   no `files` row and are counted in `storage.unreferenced`.
 - Future jobs are moved to `bridgeHeldJobs` with sealed arguments. The importer rebuilds
   jobs from their own records, such as `scheduledCalls`, and ignores this table.
+
+**Everything that can write or start work.** All of it enters through one of these:
+
+| Way in | Where it is refused |
+| --- | --- |
+| Public and internal mutations | `assertNotFrozen` in [`lib/freeze.ts`](../../packages/convex/convex/lib/freeze.ts), added to each by [`lib/functions.ts`](../../packages/convex/convex/lib/functions.ts) |
+| Public and internal actions | `assertActionAllowed` in `lib/functions.ts`, before the action runs |
+| HTTP routes: bots, MCP, webhooks, transcription, native sign-in, setup | The guarded `httpAction` in `lib/functions.ts` |
+| Better Auth routes, which write through the component | `createAuth` in [`auth.ts`](../../packages/convex/convex/auth.ts), which allows only the reads listed in `lib/freeze.ts` |
+| Crons and scheduled jobs | They call the functions above, so the same check refuses them |
+| Component functions | Only this app's own functions and routes can call them. Better Auth is the only component and has no crons |
+
+These stay open on purpose: the `bridge:` controls, `files:download`, `encryptionKeys:prime`,
+discovery, the OpenID redirect and the four session reads.
+
+[`freeze-coverage.test.ts`](../../packages/convex/test/freeze-coverage.test.ts) finds every
+function, route, auth endpoint and cron at run time and calls the functions and routes on a
+frozen server. A new one without the check fails it, and so does a second component.
+
+An action that was already running when the freeze began can finish a request it has already
+sent. Its later writes are refused. `bridge freeze` waits for running jobs first, so this
+only concerns an action a client started in that moment. The admin key, the dashboard and
+direct database access are not covered.
 
 The error text contains “temporarily unavailable” on purpose. Released 1.x clients read
 that as an outage and keep the message in their local queue, where it can be exported.

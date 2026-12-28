@@ -53,18 +53,17 @@ export function frozenResponse(): Response {
   });
 }
 
-const FROZEN_AUTH_READS = [
-  "/get-session",
-  "/convex/token",
-  "/convex/jwks",
-  "/convex/.well-known/openid-configuration",
-] as const;
+const FROZEN_AUTH_READS: ReadonlySet<string> = new Set([
+  "/api/auth/get-session",
+  "/api/auth/convex/token",
+  "/api/auth/convex/jwks",
+  "/api/auth/convex/.well-known/openid-configuration",
+]);
 
 /** Session checks a signed-in reader needs; sign-in and account changes stop. */
 export function authReadAllowedWhileFrozen(request: Request): boolean {
   if (request.method === "OPTIONS") {
     return true;
   }
-  const { pathname } = new URL(request.url);
-  return request.method === "GET" && FROZEN_AUTH_READS.some((path) => pathname.endsWith(path));
+  return request.method === "GET" && FROZEN_AUTH_READS.has(new URL(request.url).pathname);
 }
