@@ -16,7 +16,7 @@ use aulora_api::{
     attachments::{Attachment, Place},
 };
 use aulora_web_shell::{Part, Shell, piece};
-use aulora_web_ui::fresh_id;
+use aulora_web_ui::{follow, fresh_id};
 use leptos::{
     prelude::*,
     task::{spawn_local, tick},
@@ -77,12 +77,11 @@ pub fn begin(shell: Shell, parts: Parts) {
     };
     KNOWN.set(Some(known));
     let user = shell.account();
-    let user = Memo::new(move |_| user.get());
-    Effect::new(move |_| {
-        user.track();
+    let forget = move || {
         known.found.set(BTreeMap::new());
         known.wanted.set_value(BTreeSet::new());
-    });
+    };
+    follow(move || user.get(), forget);
     // A file that misses its place would open instead of this page.
     for name in ["dragover", "drop"] {
         let _ = window_event_listener_untyped(name, |event| {

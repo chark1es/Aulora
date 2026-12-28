@@ -200,6 +200,30 @@ withBoard("a full column says so, and a lost right takes the moves away", async 
   await owner.run("access.set_addon", { addon: "kanban", enabled: true });
 });
 
+withBoard("the list of boards follows what somebody may see", async ({
+  owner,
+  member,
+  trail,
+  forbid,
+}) => {
+  expect(trail.id).toBeTruthy();
+  const theo = await member("Theo Park");
+  // Bit 30 is `ViewKanban`.
+  await forbid(30n, theo);
+  const page = await theo.open("/board");
+  const none = view(page).getByText("You can't see any boards.");
+  const board = view(page).getByRole("link", { name: "Trail work" });
+  await expect(none).toBeVisible();
+  const permissions = String(1n << 30n);
+  const role = await owner.run("access.create_role", { name: "Trail guests", permissions });
+  await owner.run("access.assign_role", { user: theo.user, role });
+  await expect(board).toBeVisible();
+  await expect(none).toHaveCount(0);
+  await owner.run("access.delete_role", { role });
+  await expect(none).toBeVisible();
+  await expect(board).toHaveCount(0);
+});
+
 withBoard("a refused move goes back", async ({ owner, trail }) => {
   const page = await owner.open(`/board/${trail.id}`);
   await expect(move(page, "Buy tar")).toBeVisible();

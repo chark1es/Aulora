@@ -56,7 +56,7 @@ pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
     let title =
         Memo::new(move |_| call().map_or_else(|| "Call".to_owned(), |c| text::title(desk, &c)));
     on_change(move || {
-        title.track();
+        title.with(|_| ());
         if visible.get() {
             shell.retitle();
         }

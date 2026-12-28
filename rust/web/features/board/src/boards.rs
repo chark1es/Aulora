@@ -9,7 +9,7 @@ use aulora_client_board::received;
 use aulora_web_client::StreamUpdate;
 use aulora_web_identity::run;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, empty, icons};
+use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, empty, follow, icons};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::prelude::*;
 use serde::Deserialize;
@@ -20,12 +20,11 @@ pub fn boards(shell: Shell) -> AnyView {
     let closed = RwSignal::new(false);
     let subscription = StoredValue::new_local(None);
     // Another role can show or hide boards, and then the list starts again.
-    let rights = Memo::new(move |_| {
+    let rights = move || {
         let me = workspace().me();
         me.with(|me| me.as_ref().map(|me| (me.permissions, me.roles.clone())))
-    });
-    Effect::new(move |_| {
-        rights.track();
+    };
+    follow(rights, move || {
         closed.set(false);
         subscription.set_value(Some(shell.live().subscribe("boards", move |update| {
             if list.is_disposed() {

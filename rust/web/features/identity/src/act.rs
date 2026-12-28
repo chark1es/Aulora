@@ -6,7 +6,7 @@ use aulora_api::{
 };
 use aulora_web_client::new_id;
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Dialog, TextField, set_back};
+use aulora_web_ui::{Dialog, TextField, follow, set_back};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
@@ -39,11 +39,7 @@ pub(crate) fn begin(shell: Shell) {
     });
     // What waits for a proof was wanted by this account, and not by the next.
     let account = shell.account();
-    let account = Memo::new(move |_| account.get());
-    Effect::new(move |_| {
-        account.track();
-        prover.open.set(false);
-    });
+    follow(move || account.get(), move || prover.open.set(false));
 }
 
 /// Whether the reader has proven again who they are.

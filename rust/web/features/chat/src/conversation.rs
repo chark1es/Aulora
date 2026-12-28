@@ -34,7 +34,7 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
             .unwrap_or_default()
     });
     Effect::new(move |_| {
-        title.track();
+        title.with(|_| ());
         if place.visible.get() {
             shell.retitle();
         }
