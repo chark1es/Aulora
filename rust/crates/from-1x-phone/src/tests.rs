@@ -1,0 +1,508 @@
+use super::*;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+
+/// A phone for one test.
+struct Phone(PathBuf);
+
+impl Phone {
+    fn new(test: &str) -> Self {
+        let name = format!("aulora-1x-phone-{test}-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn ours(&self) -> PathBuf {
+        self.0.join("ours")
+    }
+
+    fn hand_over(&self, store: &Store) -> io::Result<Found> {
+        hand_over(store, &self.0.join("theirs"), &self.ours())
+    }
+
+    /// What 1.9.2 writes by itself.
+    fn leave(&self, name: &str, text: &str) {
+        let folder = self.0.join("theirs/migration/v1");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(name), text).unwrap();
+    }
+
+    /// As 1.x leaves it on Android. The connection is 1.x while it still runs.
+    fn android(&self, entries: &[(&str, &str)]) -> (Store, Connection) {
+        let folder = self.0.join("databases");
+        fs::create_dir_all(&folder).unwrap();
+        let store = Connection::open(folder.join("RKStorage")).unwrap();
+        store
+            .execute_batch(
+                "CREATE TABLE catalystLocalStorage (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            )
+            .unwrap();
+        for (key, value) in entries {
+            store
+                .execute(
+                    "INSERT INTO catalystLocalStorage VALUES (?1, ?2)",
+                    [key, value],
+                )
+                .unwrap();
+        }
+        (Store::of_android(&folder), store)
+    }
+
+    fn iphone(&self, entries: &[(&str, &str)]) -> Store {
+        let folder = self.0.join("support/RCTAsyncLocalStorage_V1");
+        fs::create_dir_all(&folder).unwrap();
+        let mut manifest = serde_json::Map::new();
+        for (key, value) in entries {
+            let kept = if value.encode_utf16().count() > 1024 {
+                fs::write(folder.join(iphone::name(key)), value).unwrap();
+                Value::Null
+            } else {
+                Value::from(*value)
+            };
+            manifest.insert((*key).to_owned(), kept);
+        }
+        fs::write(
+            folder.join("manifest.json"),
+            Value::from(manifest).to_string(),
+        )
+        .unwrap();
+        Store::of_iphone(&self.0.join("support"))
+    }
+
+    fn file(&self, name: &str) -> Value {
+        let text = fs::read_to_string(self.ours().join("migration/v1").join(name)).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Whether any file on it has these words.
+    fn has(&self, words: &str) -> bool {
+        fn look(folder: &Path, words: &[u8]) -> bool {
+            fs::read_dir(folder).unwrap().any(|entry| {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    return look(&path, words);
+                }
+                let bytes = fs::read(path).unwrap();
+                bytes.windows(words.len()).any(|some| some == words)
+            })
+        }
+        look(&self.0, words.as_bytes())
+    }
+}
+
+impl Drop for Phone {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const TOKEN: &str = "made-up-token";
+
+/// What someone has in 1.9.1, with a value that needs a file of its own on an iPhone.
+fn everything() -> Vec<(String, String)> {
+    let long = "Slate and nails. ".repeat(200_000);
+    let profiles = json!([
+        {"id": "p1", "baseUrl": "https://a.example.com", "name": "Acme"},
+        {"id": "p2", "baseUrl": "https://b.example.com", "name": "Boats"},
+        {"id": "p3", "name": "No address"}, 7]);
+    let outbox = json!([
+        {"id": "q1", "channelId": "c1", "text": long, "mentionUserIds": [], "createdAt": 1_700_000_000_000_i64,
+            "attempts": 0, "nextAttemptAt": 0, "status": "pending", "threadRootId": "m1",
+            "attachments": [{"fileId": "f1", "name": "plan.pdf", "mime": "application/pdf", "size": 7}, {"name": "x"}]},
+        {"id": "q2", "channelId": "c1", "text": "Too long", "attempts": 1, "status": "failed",
+            "failureReason": "The server refused it."},
+        {"id": "q3", "channelId": "c1", "text": "Given up", "attempts": 5, "status": "failed"},
+        {"id": "q4", "channelId": "c1", "text": "  ", "status": "pending"},
+        {"text": "without a number"}]);
+    let own = |key: &str, value: String| (key.to_owned(), value);
+    vec![
+        own("aulora.profiles.v1", profiles.to_string()),
+        own("aulora.activeProfile.v1", "p2".into()),
+        own(
+            "aulora/outbox/https%3A%2F%2Fapi.example.com/mira",
+            outbox.to_string(),
+        ),
+        own(
+            "aulora/draft/https%3A%2F%2Fapi.example.com%2F/mira/thread%3Am2",
+            "At the boat house".into(),
+        ),
+        own(
+            "aulora/draft/https%3A%2F%2Fapi.example.com%2F/mira/c%C3%B6",
+            "Tiles".into(),
+        ),
+        own("aulora/draft/%zz/mira/c1", "Whose is it?".into()),
+        own(
+            "aulora/outbox/https%3A%2F%2Fapi.example.org/theo",
+            "[{\"text\":\"Hal".into(),
+        ),
+        own("aulora.auth.cookie", format!("session={TOKEN}")),
+        own("aulora.auth.token:https://a.example.com", TOKEN.repeat(200)),
+        own("aulora.soundSettings.v1", "{\"volume\":1}".into()),
+    ]
+}
+
+fn borrowed(all: &[(String, String)]) -> Vec<(&str, &str)> {
+    all.iter().map(|(key, value)| (&**key, &**value)).collect()
+}
+
+fn check(phone: &Phone) {
+    let profiles = phone.file("profiles.json");
+    assert_eq!(
+        profiles,
+        json!({"format": "aulora-profile-handoff", "version": 1,
+            "activeAddress": "https://b.example.com", "profiles": [
+                {"address": "https://a.example.com", "name": "Acme"},
+                {"address": "https://b.example.com", "name": "Boats"}]})
+    );
+    let recovery = phone.file("recovery.json");
+    assert_eq!(recovery["format"], "aulora-recovery-snapshot");
+    let accounts = recovery["accounts"].as_array().unwrap();
+    let of = |user: Value| {
+        let found = accounts.iter().find(|account| account["userId"] == user);
+        found.unwrap()["items"].as_array().unwrap()
+    };
+    assert_eq!(accounts.len(), 3);
+    let mira = of(json!("mira"));
+    let states = |id: &str| {
+        let item = mira.iter().find(|item| item["id"] == id);
+        item.map(|item| item["state"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(states("q1").as_deref(), Some("uncertain"));
+    assert_eq!(states("q2").as_deref(), Some("rejected"));
+    assert_eq!(states("q3").as_deref(), Some("uncertain"));
+    assert_eq!((states("q4"), mira.len()), (None, 5));
+    let long = mira.iter().find(|item| item["id"] == "q1").unwrap();
+    assert_eq!(long["text"].as_str().unwrap().len(), 17 * 200_000);
+    assert_eq!(
+        (&long["threadRootId"], &long["createdAt"]),
+        (&json!("m1"), &json!(1_700_000_000_000_i64))
+    );
+    assert_eq!(long["attachments"].as_array().unwrap().len(), 1);
+    let reply = mira
+        .iter()
+        .find(|item| item["id"] == "draft:thread:m2")
+        .unwrap();
+    assert_eq!(
+        (&reply["channelId"], &reply["threadRootId"]),
+        (&Value::Null, &json!("m2"))
+    );
+    assert!(
+        mira.iter()
+            .any(|item| item["channelId"] == "cö" && item["text"] == "Tiles")
+    );
+    // Nobody can say what these are, and nobody loses them.
+    assert_eq!(of(json!("theo"))[0]["text"], "[{\"text\":\"Hal");
+    assert_eq!(of(Value::Null)[0]["text"], "Whose is it?");
+    let folder = phone.ours().join("migration/v1");
+    for file in ["profiles.json", "recovery.json"] {
+        let text = fs::read_to_string(folder.join(file)).unwrap();
+        assert!(!text.contains(TOKEN), "{file}");
+        assert!(!folder.join(format!("{file}.new")).exists());
+    }
+}
+
+#[test]
+fn an_android_phone_hands_over_what_1_9_1_kept() {
+    let phone = Phone::new("android");
+    let all = everything();
+    let (store, running) = phone.android(&borrowed(&all));
+    // It was ended before SQLite had tidied up.
+    running.pragma_update(None, "journal_mode", "wal").unwrap();
+    running
+        .execute(
+            "UPDATE catalystLocalStorage SET value = value || ' ' WHERE key = 'aulora.auth.cookie'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(phone.hand_over(&store).unwrap(), Found::HandedOver);
+    check(&phone);
+    assert!(store.trace().is_some());
+    drop(running);
+
+    assert!(phone.has(TOKEN));
+    assert!(forget_sign_ins(&store).unwrap());
+    assert!(!phone.has(TOKEN), "a token is still on the phone");
+    // Everything else is, so the same files come from it.
+    fs::remove_dir_all(phone.ours()).unwrap();
+    assert_eq!(phone.hand_over(&store).unwrap(), Found::HandedOver);
+    check(&phone);
+    assert!(phone.has("volume"));
+    assert!(forget_sign_ins(&store).unwrap());
+}
+
+#[test]
+fn an_older_token_leaves_no_trace_either() {
+    let phone = Phone::new("traces");
+    let long = format!("{TOKEN}{}", "x".repeat(20_000));
+    let (store, running) = phone.android(&[("aulora.auth.cookie", &long)]);
+    running
+        .execute("UPDATE catalystLocalStorage SET value = 'short'", [])
+        .unwrap();
+    drop(running);
+    assert!(phone.has(TOKEN), "the test shows nothing without this");
+    assert!(forget_sign_ins(&store).unwrap());
+    assert!(!phone.has(TOKEN));
+}
+
+#[test]
+fn an_iphone_hands_over_what_1_9_1_kept() {
+    let phone = Phone::new("iphone");
+    let all = everything();
+    let store = phone.iphone(&borrowed(&all));
+    assert_eq!(phone.hand_over(&store).unwrap(), Found::HandedOver);
+    check(&phone);
+    assert!(store.trace().is_some());
+
+    assert!(phone.has(TOKEN));
+    assert!(forget_sign_ins(&store).unwrap());
+    assert!(!phone.has(TOKEN), "a token is still on the phone");
+    fs::remove_dir_all(phone.ours()).unwrap();
+    assert_eq!(phone.hand_over(&store).unwrap(), Found::HandedOver);
+    check(&phone);
+    assert!(phone.has("volume"));
+    assert!(forget_sign_ins(&store).unwrap());
+}
+
+#[test]
+fn the_files_are_named_as_1x_names_them() {
+    assert_eq!(iphone::name("hello"), "5d41402abc4b2a76b9719d911017c592");
+}
+
+#[test]
+fn what_1_9_2_left_counts_where_the_store_says_less() {
+    let phone = Phone::new("less");
+    phone.leave("profiles.json", "{\"half");
+    phone.leave("profiles.json.new", "{\"kept\":true}");
+    phone.leave("recovery.json", "{\"kept\":true}");
+    let store = phone.iphone(&[
+        ("aulora.profiles.v1", "[{\"id\":"),
+        ("aulora.auth.cookie", "x"),
+    ]);
+    assert_eq!(phone.hand_over(&store).unwrap(), Found::HandedOver);
+    let ours = phone.ours().join("migration/v1");
+    let text = |name: &str| fs::read_to_string(ours.join(name)).unwrap();
+    assert_eq!(text("profiles.json"), "{\"half");
+    assert_eq!(text("profiles.json.new"), "{\"kept\":true}");
+    assert_eq!(phone.file("recovery.json"), json!({"kept": true}));
+    // The store is newer, because 1.9.2 can have ended before it wrote its files.
+    let outbox = "[{\"id\":\"q1\",\"text\":\"Newer\"}]";
+    let store = phone.iphone(&[("aulora/outbox/https%3A%2F%2Fa.example.com/mira", outbox)]);
+    phone.hand_over(&store).unwrap();
+    assert_eq!(
+        phone.file("recovery.json")["accounts"][0]["items"][0]["text"],
+        "Newer"
+    );
+    // 1.x's own files are as they were, also once ours are gone.
+    tidy_up(&phone.ours()).unwrap();
+    tidy_up(&phone.ours()).unwrap();
+    assert!(!ours.exists());
+    let theirs = phone.0.join("theirs/migration/v1/recovery.json");
+    assert_eq!(fs::read_to_string(theirs).unwrap(), "{\"kept\":true}");
+}
+
+#[test]
+fn a_phone_without_1x_gets_nothing() {
+    let phone = Phone::new("nothing");
+    for store in [Store::of_android(&phone.0), Store::of_iphone(&phone.0)] {
+        assert_eq!(phone.hand_over(&store).unwrap(), Found::Nothing);
+        assert_eq!(store.trace(), None);
+        assert!(forget_sign_ins(&store).unwrap());
+    }
+}
+
+#[test]
+fn a_store_that_nobody_can_read_is_told_from_one_that_is_locked() {
+    let phone = Phone::new("damage");
+    let android = Store::of_android(&phone.0);
+    fs::write(
+        phone.0.join("RKStorage"),
+        format!("no database {TOKEN}").repeat(100),
+    )
+    .unwrap();
+    assert_eq!(phone.hand_over(&android).unwrap(), Found::Damaged);
+    let iphone = phone.iphone(&[]);
+    let manifest = phone
+        .0
+        .join("support/RCTAsyncLocalStorage_V1/manifest.json");
+    fs::write(&manifest, format!("{{\"aulora.auth.cookie\":\"{TOKEN}")).unwrap();
+    assert_eq!(phone.hand_over(&iphone).unwrap(), Found::Damaged);
+    // Nobody has seen what is in there, so it stays.
+    for store in [&android, &iphone] {
+        assert!(!forget_sign_ins(store).unwrap());
+    }
+    assert!(phone.0.join("RKStorage").exists() && manifest.exists());
+
+    // It is there and can't be read now. A folder in its place says the same on every system.
+    let locked = phone.iphone(&[]);
+    fs::remove_file(&manifest).unwrap();
+    fs::create_dir_all(&manifest).unwrap();
+    let _ = fs::remove_dir_all(phone.ours());
+    assert!(phone.hand_over(&locked).is_err());
+    assert!(!phone.ours().exists());
+}
+
+#[test]
+fn an_update_from_1_9_1_offers_everything_and_ends_without_a_token() {
+    let phone = Phone::new("whole");
+    let all = everything();
+    let (store, running) = phone.android(&borrowed(&all));
+    drop(running);
+    let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
+    let past = find(&store, &theirs, &ours).unwrap().past;
+    let names: Vec<_> = past.workspaces().iter().map(|one| &*one.name).collect();
+    assert_eq!(names, ["Boats", "Acme"]);
+    assert!(!past.is_unlisted() && !past.is_unreadable());
+    let keys: Vec<String> = past.work().map(|work| work.key.clone()).collect();
+    assert_eq!(keys.len(), 7);
+
+    // The store is read only once, and what is done with stays done with.
+    let mut past = find(&store, &theirs, &ours).unwrap().past;
+    past.done(&keys[0]).unwrap();
+    assert_eq!(find(&store, &theirs, &ours).unwrap().past.work().count(), 6);
+    assert!(phone.has(TOKEN));
+    // They have seen them all.
+    leave(&store, &ours, false).unwrap();
+    assert!(!phone.has(TOKEN));
+    let mut past = find(&store, &theirs, &ours).unwrap().past;
+    assert_eq!(past.work().count(), 6);
+    for key in &keys {
+        past.done(key).unwrap();
+    }
+    leave(&store, &ours, true).unwrap();
+    leave(&store, &ours, true).unwrap();
+    assert!(!ours.join("migration").exists());
+    let past = find(&store, &theirs, &ours).unwrap().past;
+    assert_eq!((past.work().count(), past.workspaces().len()), (0, 2));
+}
+
+#[test]
+fn someone_new_hears_nothing_of_1x_and_a_damaged_store_says_so() {
+    let phone = Phone::new("new");
+    let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
+    let store = Store::of_iphone(&phone.0);
+    let past = find(&store, &theirs, &ours).unwrap().past;
+    assert!(!past.is_unlisted() && !past.is_unreadable());
+    assert_eq!((past.work().count(), past.workspaces().len()), (0, 0));
+
+    let phone = Phone::new("broken");
+    let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
+    let store = phone.iphone(&[]);
+    let manifest = phone
+        .0
+        .join("support/RCTAsyncLocalStorage_V1/manifest.json");
+    fs::write(&manifest, "{\"half").unwrap();
+    for _ in 0..2 {
+        let past = find(&store, &theirs, &ours).unwrap().past;
+        assert!(past.is_unlisted() && past.is_unreadable());
+    }
+    leave(&store, &ours, false).unwrap();
+    assert!(find(&store, &theirs, &ours).unwrap().past.is_unreadable());
+    leave(&store, &ours, true).unwrap();
+    assert!(!find(&store, &theirs, &ours).unwrap().past.is_unreadable());
+    assert!(manifest.exists());
+}
+
+#[test]
+fn a_locked_phone_is_asked_again() {
+    let phone = Phone::new("locked");
+    let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
+    let store = phone.iphone(&[]);
+    let manifest = phone
+        .0
+        .join("support/RCTAsyncLocalStorage_V1/manifest.json");
+    fs::remove_file(&manifest).unwrap();
+    fs::create_dir_all(&manifest).unwrap();
+    assert!(find(&store, &theirs, &ours).is_err());
+    fs::remove_dir(&manifest).unwrap();
+    let outbox = "[{\"id\":\"q1\",\"text\":\"Slate\"}]";
+    let store = phone.iphone(&[("aulora/outbox/https%3A%2F%2Fa.example.com/mira", outbox)]);
+    assert_eq!(find(&store, &theirs, &ours).unwrap().past.work().count(), 1);
+}
+
+#[test]
+fn whoever_hid_their_room_keeps_it_hidden() {
+    let chosen = |voice: Option<Value>| {
+        let mut entries = vec![(
+            SOUNDS.to_owned(),
+            json!({"volume": 0.5, "other": 1,
+            "events": {"mention": false, "later": true}})
+            .to_string(),
+        )];
+        entries.extend(voice.map(|voice| (VOICE.to_owned(), voice.to_string())));
+        let text = choices::file(&entries).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let effect = |voice: Option<Value>| chosen(voice)["voice"]["backgroundEffect"].clone();
+    let own = json!({"backgroundEffect": "image", "backgroundImage": "custom",
+        "inputDeviceId": "made-up", "joinMuted": true});
+    let file = chosen(Some(own));
+    assert_eq!(
+        (&file["format"], &file["version"]),
+        (&json!("aulora-choices-handoff"), &json!(1))
+    );
+    // No ID of a device, and not the picture that stays behind.
+    assert_eq!(
+        file["voice"],
+        json!({"backgroundEffect": "blur", "joinMuted": true})
+    );
+    assert_eq!(
+        file["sounds"],
+        json!({"volume": 0.5, "events": {"mention": false}})
+    );
+    let theirs = json!({"backgroundEffect": "image", "backgroundImage": "forest"});
+    assert_eq!(chosen(Some(theirs.clone()))["voice"], theirs);
+    // Whoever never touched it isn't asked for anything.
+    assert_eq!(effect(None), "none");
+    assert_eq!(effect(Some(json!({"joinMuted": true}))), "none");
+    for odd in ["{\"backgroundEffect\":\"bl", "7"] {
+        assert_eq!(choices::file(&vec![(VOICE.into(), odd.into())]), None);
+    }
+}
+
+#[test]
+fn the_choices_come_at_every_start_until_somebody_has_them() {
+    let phone = Phone::new("choices");
+    let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
+    let choices = |store: &Store| find(store, &theirs, &ours).unwrap().choices;
+    let store = phone.iphone(&[(VOICE, "{\"backgroundEffect\":\"blur\"}")]);
+    let first = choices(&store).unwrap();
+    assert!(first.contains("blur"));
+    // The messages of 1.x are over long before that.
+    leave(&store, &ours, true).unwrap();
+    assert_eq!(choices(&store), Some(first));
+    took_choices(&ours).unwrap();
+    took_choices(&ours).unwrap();
+    assert_eq!(choices(&store), None);
+}
+
+#[test]
+fn choices_that_nobody_can_read_are_told_from_none() {
+    let choices = |phone: &Phone, store: &Store| {
+        let left = find(store, &phone.0.join("theirs"), &phone.ours());
+        left.unwrap().choices
+    };
+    let phone = Phone::new("no-choices");
+    assert_eq!(choices(&phone, &Store::of_iphone(&phone.0)), None);
+    // Only 1.x's own file is there.
+    let phone = Phone::new("their-choices");
+    phone.leave("choices.json", "{\"kept\":true}");
+    let found = choices(&phone, &Store::of_iphone(&phone.0));
+    assert_eq!(found.as_deref(), Some("{\"kept\":true}"));
+    // The store is damaged, or what is in it.
+    let phone = Phone::new("odd-choices");
+    let store = phone.iphone(&[(VOICE, "{\"backgr")]);
+    assert_eq!(choices(&phone, &store).as_deref(), Some(""));
+    // A longer value has a file of its own, and that one is gone.
+    let phone = Phone::new("gone-choices");
+    let long = json!({"backgroundEffect": "blur", "other": "x".repeat(2000)}).to_string();
+    let store = phone.iphone(&[(VOICE, &long)]);
+    let folder = phone.0.join("support/RCTAsyncLocalStorage_V1");
+    fs::remove_file(folder.join(iphone::name(VOICE))).unwrap();
+    assert_eq!(choices(&phone, &store).as_deref(), Some(""));
+    let phone = Phone::new("lost-choices");
+    let store = Store::of_android(&phone.0);
+    fs::write(phone.0.join("RKStorage"), "no database".repeat(100)).unwrap();
+    assert_eq!(choices(&phone, &store).as_deref(), Some(""));
+}

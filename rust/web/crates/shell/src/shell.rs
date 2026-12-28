@@ -59,6 +59,8 @@ pub struct Shell {
     checking: StoredValue<bool>,
     pub(crate) phase: Shared<Phase>,
     pub(crate) leaving: StoredValue<bool>,
+    /// This page waits for what the server says about deleting the account.
+    pub(crate) deleting: StoredValue<bool>,
     /// The server can't be told yet that someone has signed out.
     pub(crate) stuck: RwSignal<bool>,
     /// For [`Phase::SomeoneElse`]: the address of whoever is signed in now, and
@@ -68,6 +70,8 @@ pub struct Shell {
     config: Shared<Option<Config>>,
     link: Shared<Link>,
     user: Shared<Option<Id>>,
+    /// Whose place the address is, after their session has ended.
+    last: StoredValue<Option<Id>>,
     storage: Shared<Storage>,
     /// `None` when the address means nothing here.
     route: Shared<Option<Route>>,
@@ -101,12 +105,14 @@ impl Shell {
             checking: StoredValue::new(false),
             phase: Shared::new(Phase::Starting),
             leaving: StoredValue::new(false),
+            deleting: StoredValue::new(false),
             stuck: RwSignal::new(false),
             newcomer: RwSignal::new(None),
             stays: RwSignal::new(true),
             config: Shared::new(None),
             link: Shared::new(Link::Offline),
             user,
+            last: StoredValue::new(None),
             storage,
             route: Shared::new(None),
             kept: Shared::new(Kept::default()),
@@ -342,6 +348,7 @@ impl Shell {
                 match link {
                     _ if self.leaving.get_value() => self.close(),
                     Link::Online => self.phase.set(Phase::Open),
+                    Link::SignedOut if self.ends_deletion() => {}
                     Link::SignedOut => {
                         // The account's stored data stays. An expired session
                         // must not cost anyone a draft.
@@ -355,7 +362,10 @@ impl Shell {
                     Link::Offline | Link::Connecting => {}
                 }
             }
-            News::Welcome { user, .. } if !self.leaving.get_value() => self.welcome(user.clone()),
+            News::Welcome { user, .. } if !self.leaving.get_value() => {
+                self.is_still_there();
+                self.welcome(user.clone());
+            }
             // Access ended for certain. A server that is only busy says
             // `Delayed`, and that must not cost anyone a draft.
             News::Closed { stream, .. } => self.purge(&[stream.as_str()]),
@@ -389,12 +399,18 @@ impl Shell {
     }
 
     pub(crate) fn go_home(&self) {
+        self.last.set_value(None);
         self.replace(&Route::Home);
     }
 
     /// Drops every view and all that they held in memory.
     pub(crate) fn close(&self) {
         self.kept.update(Kept::clear);
+        // No view does this any more, and it can be the name of a channel.
+        document().set_title("Aulora");
+        if let Some(user) = self.user.get_untracked() {
+            self.last.set_value(Some(user));
+        }
         self.user.set(None);
         self.local.set_value(None);
         self.storage.set(Storage::Opening);
@@ -412,6 +428,13 @@ impl Shell {
             // Someone else, through another tab. Nothing of the last one may
             // be shown or sent now, least of all from their outbox.
             self.close();
+        }
+        // Whoever signs in again goes on where they were. For anybody else that is no place
+        // to begin.
+        let last = self.last.get_value();
+        self.last.set_value(None);
+        if last.is_some_and(|last| last != user) {
+            self.go_home();
         }
         self.user.set(Some(user.clone()));
         self.show(self.route.get_untracked());
@@ -650,7 +673,12 @@ pub(crate) fn heading_focused() -> bool {
 /// Names the page after its heading.
 fn entitle() {
     if let Some(text) = heading().and_then(|h| h.text_content()) {
-        document().set_title(&format!("{} · Aulora", text.trim()));
+        let title = match text.trim() {
+            // A page that waits for the server has no name of its own yet.
+            "Aulora" => "Aulora".to_owned(),
+            name => format!("{name} · Aulora"),
+        };
+        document().set_title(&title);
     }
 }
 

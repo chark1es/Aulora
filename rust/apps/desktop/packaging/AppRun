@@ -1,0 +1,45 @@
+#!/bin/sh
+# Starts the app in an AppImage.
+#
+# A 1.x AppImage that has just replaced itself starts this one, and hands down its own
+# environment. That names libraries, themes and modules inside of the old image, which is
+# about to go. So whatever points into an image is taken out. The app finds its own
+# libraries by itself, and programs that it opens get the environment of the system.
+here=$(dirname "$(readlink -f "$0")")
+
+set -f
+found=
+for name in PATH LD_LIBRARY_PATH LD_PRELOAD XDG_DATA_DIRS XDG_CONFIG_DIRS PYTHONPATH PYTHONHOME \
+  PERLLIB QT_PLUGIN_PATH GSETTINGS_SCHEMA_DIR GST_PLUGIN_PATH GST_PLUGIN_PATH_1_0 \
+  GST_PLUGIN_SYSTEM_PATH GST_PLUGIN_SYSTEM_PATH_1_0 GST_PLUGIN_SCANNER GST_PLUGIN_SCANNER_1_0 \
+  GST_PTP_HELPER GST_PTP_HELPER_1_0 GTK_PATH GTK_EXE_PREFIX GTK_DATA_PREFIX GTK_IM_MODULE_FILE \
+  GDK_PIXBUF_MODULE_FILE GDK_PIXBUF_MODULEDIR GIO_MODULE_DIR GIO_EXTRA_MODULES GI_TYPELIB_PATH \
+  WEBKIT_EXEC_PATH FONTCONFIG_FILE FONTCONFIG_PATH; do
+  eval "value=\${$name-}"
+  case $value in
+    */.mount_* | */appimage_extracted_* | */squashfs-root/*) ;;
+    *) continue ;;
+  esac
+  found=1
+  kept=
+  before=$IFS
+  IFS=:
+  for part in $value; do
+    case $part in
+      '' | */.mount_* | */appimage_extracted_* | */squashfs-root/*) ;;
+      *) kept=${kept:+$kept:}$part ;;
+    esac
+  done
+  IFS=$before
+  if [ -n "$kept" ]; then
+    export "$name=$kept"
+  else
+    unset "$name"
+  fi
+done
+set +f
+# 1.x chose a theme for its own windows. Programs that the app opens shouldn't get it.
+if [ -n "$found" ]; then unset GTK_THEME; fi
+if [ -z "${PATH-}" ]; then export PATH=/usr/local/bin:/usr/bin:/bin; fi
+
+exec "$here/usr/bin/aulora-desktop" "$@"
