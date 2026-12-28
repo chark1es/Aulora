@@ -84,7 +84,7 @@ jobs:
           key: core-v1
       - run: cargo fmt --all --check
       - run: cargo clippy --locked -p aulora-media --no-default-features --all-targets -- -D warnings
-      - run: cargo test --locked -p aulora-media --no-default-features
+      - run: cargo test --locked --no-fail-fast -p aulora-media --no-default-features
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-deny@0.22.3
@@ -120,7 +120,7 @@ jobs:
           echo "CC=clang-21" >> "$GITHUB_ENV"
           echo "CXX=clang++-21" >> "$GITHUB_ENV"
           sudo apt-get update
-          sudo apt-get install -y build-essential clang-21 pkg-config libasound2-dev libglib2.0-dev libpulse-dev libva-dev libdrm-dev xvfb x11-apps
+          sudo apt-get install -y build-essential clang-21 pkg-config libasound2-dev libglib2.0-dev libpulse-dev libva-dev libdrm-dev xvfb x11-apps openbox
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -134,13 +134,21 @@ jobs:
           directory=$(python webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc" ${WEBRTC_BUILD:+"$WEBRTC_BUILD"})
           echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --no-fail-fast --workspace
       - name: Capture a real X11 screen and window
         if: runner.os == 'Linux'
         run: |
+          # libwebrtc lists windows by what a window manager writes on them.
+          xvfb-run -a -s "-screen 0 1280x720x24" bash -c '
+            openbox & sleep 1
+            xclock -geometry 400x300 & sleep 2
+            cargo test --locked --no-fail-fast -p aulora-media x11_ -- --ignored --test-threads=1'
+      - name: Open the picker without a window manager
+        if: runner.os == 'Linux' && !cancelled()
+        run: |
           xvfb-run -a -s "-screen 0 1280x720x24" bash -c '
             xclock -geometry 400x300 & sleep 2
-            cargo test --locked -p aulora-media x11_ -- --ignored'
+            cargo test --locked --no-fail-fast -p aulora-media bare_server -- --ignored'
 
   phones:
     # Compiles the foreground sound of the phones. Nothing runs here.
@@ -202,7 +210,7 @@ jobs:
           echo "CC=clang-21" >> "$GITHUB_ENV"
           echo "CXX=clang++-21" >> "$GITHUB_ENV"
           sudo apt-get update
-          sudo apt-get install -y build-essential clang-21 pkg-config libasound2-dev libglib2.0-dev libpulse-dev libva-dev libdrm-dev
+          sudo apt-get install -y build-essential clang-21 pkg-config libasound2-dev libglib2.0-dev libpulse-dev libva-dev libdrm-dev tcpdump
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -218,34 +226,100 @@ jobs:
       - run: cargo build --locked -p aulora-m0e
       - name: Start LiveKit
         run: |
+          # libwebrtc leaves the loopback interface out, so media needs the
+          # address of a real one.
+          address=$(ip -4 route get 1.1.1.1 | sed -nE 's/.* src ([0-9.]+).*/\1/p')
+          test -n "$address"
+          mkdir -p "$RUNNER_TEMP/m0e"
           docker run -d --name m0e-livekit --network host \
             -v "$PWD/../../m0e/livekit.yaml:/livekit.yaml:ro" \
             livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c \
-            --config /livekit.yaml
+            --config /livekit.yaml --node-ip "$address"
           for _ in {1..30}; do
             if curl -fsS http://127.0.0.1:7880/ >/dev/null; then exit 0; fi
             sleep 1
           done
           docker logs m0e-livekit
           exit 1
+      - name: Record the machine's network
+        run: bash ../../m0e/network.sh | tee "$RUNNER_TEMP/m0e/network-before.txt"
       - name: Call, share, reconnect, take over, remove and refuse
+        env:
+          M0E_LOG_FILE: ${{ runner.temp }}/m0e/sdk-direct.log
         run: target/debug/aulora-m0e smoke --container m0e-livekit
+      - name: Ask TURN for an address
+        env:
+          M0E_LOG_FILE: ${{ runner.temp }}/m0e/sdk-turn.log
+        run: target/debug/aulora-m0e turn
       - name: The same through forced TURN
-        run: target/debug/aulora-m0e smoke --path relay
+        env:
+          M0E_LOG_FILE: ${{ runner.temp }}/m0e/sdk-relay.log
+        run: |
+          # The headers of the first packets show where a relayed one gets lost.
+          sudo tcpdump -Z root -U -i any -nn -s 128 -c 3000 -w "$RUNNER_TEMP/m0e/relay.pcap" \
+            'udp and (port 3478 or port 7882 or portrange 30000-40000)' >/dev/null 2>&1 &
+          sleep 1
+          target/debug/aulora-m0e smoke --path relay
+      - name: Show what the network did to the relayed call
+        # Also when it passed, to compare a runner that works with one that doesn't.
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/m0e" || exit 0
+          sudo pkill -INT tcpdump || true
+          bash "$GITHUB_WORKSPACE/rust/m0e/network.sh" > network-after.txt
+          echo "::group::What changed in the network's counters"
+          diff network-before.txt network-after.txt || true
+          echo "::endgroup::"
+          echo "::group::Candidate pairs"
+          docker logs m0e-livekit 2>&1 | grep 'ICE candidate pair stats' | tail -n 4 || true
+          echo "::endgroup::"
+          echo "::group::The relay's first packets"
+          sudo tcpdump -nn -r relay.pcap 2>/dev/null | head -n 100 || true
+          echo "::endgroup::"
       - name: Run a short benchmark of each kind
         run: |
           pid=$(docker inspect -f '{{.State.Pid}}' m0e-livekit)
-          for case in "2 audio direct" "2 video direct" "2 video relay"; do
-            read -r participants media path <<<"$case"
-            target/debug/aulora-m0e bench --participants "$participants" --media "$media" \
-              --path "$path" --seconds 15 --sfu-pid "$pid" --sfu-cores "$(nproc)" \
+          for case in "audio direct" "video direct" "video relay"; do
+            read -r media path <<<"$case"
+            target/debug/aulora-m0e bench --participants 2 --media "$media" \
+              --path "$path" --seconds 30 --sfu-pid "$pid" --sfu-cores "$(nproc)" \
               --out "$RUNNER_TEMP/m0e"
           done
+          # Four participants in two halves, as if from two machines.
+          half() {
+            target/debug/aulora-m0e bench --participants 4 --media video --path direct \
+              --seconds 30 --call halves --here 2 --out "$RUNNER_TEMP/m0e" "$@"
+          }
+          half --first 2 &
+          half --first 0 --sfu-pid "$pid" --sfu-cores "$(nproc)"
+          wait $!
           target/debug/aulora-m0e worksheet --out "$RUNNER_TEMP/m0e" \
             --server-per-hour 0 --egress-per-gib 0 | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Show the server's log
+      - name: Show what LiveKit and the SDK logged
+        # The artifact has all of it. Here session descriptions are cut and
+        # libwebrtc only warns, or they would hide the rest.
         if: failure()
-        run: docker logs --tail 200 m0e-livekit
+        run: |
+          mkdir -p "$RUNNER_TEMP/m0e"
+          cd "$RUNNER_TEMP/m0e"
+          docker logs m0e-livekit 2>&1 | sed -E \
+            -e 's/eyJ[A-Za-z0-9._-]+/[token]/g' \
+            -e 's/("?(credential|password)"?: ?)"[^"]*"/\1"[secret]"/g' > livekit.log
+          for log in livekit.log sdk-*.log; do
+            if [ ! -f "$log" ]; then continue; fi
+            echo "::group::$log"
+            sed -E 's/"?sdp"?: "[^"]*"/sdp cut/g' "$log" \
+              | grep -vE ' DEBUG libwebrtc ' | cut -c1-300 | tail -n 150 || true
+            echo "::endgroup::"
+          done
+          echo "::group::How far connections got"
+          grep -hiE '\bturn\b|pion' livekit.log | cut -c1-400 | tail -n 60 || true
+          for log in sdk-turn.log sdk-relay.log; do
+            if [ ! -f "$log" ]; then continue; fi
+            grep -E 'libwebrtc \((turn_port|connection|p2p_transport_channel|port)\.cc' "$log" \
+              | cut -c1-300 | head -n 80 || true
+          done
+          echo "::endgroup::"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

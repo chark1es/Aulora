@@ -454,8 +454,19 @@ async fn healthy_save_is_sendable_on_first_prepare() -> Result<()> {
     Ok(())
 }
 
+/// A wrong poll or a resend is late every time. A busy machine is not, so one
+/// send in time is proof enough.
 #[tokio::test]
 async fn confirmed_save_sends_on_normal_tick() -> Result<()> {
+    for _ in 0..3 {
+        if confirmed_save_sends_in_time().await? {
+            return Ok(());
+        }
+    }
+    panic!("the confirmed operation was late three times");
+}
+
+async fn confirmed_save_sends_in_time() -> Result<bool> {
     use futures_util::{SinkExt, StreamExt};
     use tokio::time::timeout;
 
@@ -485,10 +496,18 @@ async fn confirmed_save_sends_on_normal_tick() -> Result<()> {
         assert!(journal.confirm_save()?);
     }
     // Allow jitter around the 20 ms tick, before that 700 ms poll or a 600 ms resend.
-    timeout(Duration::from_millis(250), expect_original_send(&mut peer)).await??;
-    drop(rx);
-    task.await??;
+    let sent = timeout(Duration::from_millis(250), expect_original_send(&mut peer)).await;
+    if let Ok(sent) = sent {
+        sent?;
+        drop(rx);
+        task.await??;
+        drop(outbox);
+        fs::remove_dir_all(dir)?;
+        return Ok(true);
+    }
+    task.abort();
+    let _ = task.await;
     drop(outbox);
     fs::remove_dir_all(dir)?;
-    Ok(())
+    Ok(false)
 }

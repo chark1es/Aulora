@@ -422,6 +422,8 @@ async fn a_socket_follows_resumes_and_starts_over_after_a_gap() {
         socket.subscribe("list:a", cursor).await;
         assert_eq!(socket.next().await, first, "{cursor:?}");
     }
+    socket.send(&Client::Ping).await;
+    assert_eq!(socket.next().await, Some(Server::Pong));
     socket.subscribe("nothing:a", None).await;
     let Some(Server::Closed { error, .. }) = socket.next().await else {
         panic!()

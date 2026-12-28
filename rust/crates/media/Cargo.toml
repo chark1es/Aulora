@@ -17,7 +17,7 @@ default = ["livekit", "devices"]
 livekit = ["dep:livekit", "dep:livekit-signaling", "dep:libwebrtc"]
 # Real microphones, speakers, cameras and screens. Desktop only: on phones the
 # system routes the audio and camera capture is deferred (audit M06).
-devices = ["livekit", "dep:cpal", "dep:nokhwa", "dep:zune-jpeg", "dep:libpulse-binding", "dep:libpulse-simple-binding", "dep:wasapi", "dep:windows-core", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-audio-types", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-screen-capture-kit", "dep:block2", "dep:dispatch2"]
+devices = ["livekit", "dep:cpal", "dep:nokhwa", "dep:zune-jpeg", "dep:libloading", "dep:libpulse-binding", "dep:libpulse-simple-binding", "dep:wasapi", "dep:windows-core", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-audio-types", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-screen-capture-kit", "dep:block2", "dep:dispatch2"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -43,6 +43,7 @@ zune-jpeg = { version = "0.5", optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 # Names, switching and hot-plug as in the desktop's own sound settings.
 cpal = { version = "0.18", features = ["pulseaudio"], optional = true }
+libloading = { version = "0.8", optional = true }
 libpulse-binding = { version = "2.30", optional = true }
 libpulse-simple-binding = { version = "2.29", optional = true }
 

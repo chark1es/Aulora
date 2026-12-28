@@ -1,4 +1,5 @@
 use aulora_backend::{Settings, modules, spawn_workers, start};
+use std::net::SocketAddr;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -13,9 +14,12 @@ async fn main() -> anyhow::Result<()> {
     let address = std::env::var("AULORA_LISTEN").unwrap_or_else(|_| "127.0.0.1:38200".into());
     let listener = tokio::net::TcpListener::bind(&address).await?;
     println!("listening on {address}");
-    axum::serve(listener, router)
-        .with_graceful_shutdown(stopped())
-        .await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(stopped())
+    .await?;
     pool.close().await;
     Ok(())
 }

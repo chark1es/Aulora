@@ -3,12 +3,26 @@ name: Rust desktop shell
 on:
   push:
     branches: [main]
+    # The excluded folders are Cargo workspaces of their own with their own
+    # workflows. Nothing in this workspace reads them.
     paths:
       - "rust/**"
+      - "!rust/files/**"
+      - "!rust/web/**"
+      - "!rust/crates/media/**"
+      - "!rust/m0e/**"
+      - "!rust/BACKLOG.md"
       - ".github/workflows/rust-shell.yml"
   pull_request:
+    # The excluded folders are Cargo workspaces of their own with their own
+    # workflows. Nothing in this workspace reads them.
     paths:
       - "rust/**"
+      - "!rust/files/**"
+      - "!rust/web/**"
+      - "!rust/crates/media/**"
+      - "!rust/m0e/**"
+      - "!rust/BACKLOG.md"
       - ".github/workflows/rust-shell.yml"
   merge_group:
   workflow_dispatch:
@@ -44,7 +58,8 @@ jobs:
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
 
   quick:
-    # The fastest full answer: format, lints and every Linux test.
+    # The fastest full answer: format, lints and every Linux test. The slower jobs
+    # wait for it, so that code that doesn't compile takes one runner and not six.
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
@@ -75,7 +90,6 @@ jobs:
         run: |
           cargo xtask license-drift
           cargo deny check licenses
-          sha256sum Cargo.lock deny.toml licenses/inventory.toml | diff - <(tail -n 3 evidence/m0a/licenses.txt)
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -85,6 +99,8 @@ jobs:
           M0B_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
           AULORA_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
         run: |
+          # Docker Hub answers with an error now and then.
+          for wait in 5 20 60 0; do docker pull -q postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f && break; sleep "$wait"; done
           docker run -d --name m0b-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
           trap 'docker rm -f m0b-pg' EXIT
           python -m pip install -r m0b/requirements.txt
@@ -93,14 +109,14 @@ jobs:
             sleep 1
           done
           cargo build --workspace --all-targets --locked
-          cargo test --workspace --all-targets --locked
+          cargo test --workspace --all-targets --locked --no-fail-fast
           docker exec m0b-pg createdb -U postgres recovery
           DATABASE_URL="${DATABASE_URL%/*}/recovery" python -B m0b/recovery.py
           docker exec m0b-pg createdb -U postgres faults
           DATABASE_URL="${DATABASE_URL%/*}/faults" python -B m0b/faults.py
 
   shell:
-    needs: changes
+    needs: [changes, quick]
     if: needs.changes.outputs.relevant == 'true'
     timeout-minutes: 45
     strategy:
@@ -159,7 +175,7 @@ jobs:
           mapfile -d '' -t sources < <(find "$out/java" -name '*.java' -print0)
           javac --release 17 -Xlint:all -classpath "$platform" -d "$out/classes" "${sources[@]}"
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --all-targets --locked
+      - run: cargo test --workspace --all-targets --locked --no-fail-fast
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -193,7 +209,7 @@ jobs:
   benchmark:
     # Stale after any app, crate or server change until the series is recorded
     # again, once per milestone. Kept apart so that it can't hide a failing test.
-    needs: changes
+    needs: [changes, quick]
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -224,6 +240,8 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
         run: |
+          # Docker Hub answers with an error now and then.
+          for wait in 5 20 60 0; do docker pull -q postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f && break; sleep "$wait"; done
           docker run -d --name m0b-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
           trap 'docker rm -f m0b-pg' EXIT
           python -m pip install -r m0b/requirements.txt
@@ -271,7 +289,7 @@ jobs:
           if-no-files-found: warn
 
   identity:
-    needs: changes
+    needs: [changes, quick]
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -303,8 +321,9 @@ jobs:
           if-no-files-found: error
 
   identity-archive:
-    # Like `benchmark`: stale after a change to the importer, the server slice or
-    # the lockfile, until the recording is made again. `identity` always compares.
+    # Like `benchmark`: stale after a change to the importer, the server slice, the
+    # lockfile or the inventory, until the recordings are made again. `identity` always
+    # compares, and `quick` always checks the licences themselves.
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
@@ -317,3 +336,8 @@ jobs:
       - name: Verify the recorded Identity-100 comparison
         working-directory: rust
         run: python3 -B m0c/run.py --verify
+      - name: Verify the recorded licence result
+        if: always()
+        working-directory: rust
+        shell: bash
+        run: sha256sum Cargo.lock deny.toml licenses/inventory.toml | diff - <(tail -n 3 evidence/m0a/licenses.txt)

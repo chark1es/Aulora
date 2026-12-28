@@ -2,8 +2,8 @@ import { assessOwnerPassword, isValidEmail } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, query } from "./_generated/server";
 import { getMinPasswordLength } from "./lib/env";
+import { action, query } from "./lib/functions";
 import { requestIp } from "./lib/rateLimit";
 import { type SetupClaimFailure, setupClaimError } from "./lib/setupToken";
 

@@ -1,7 +1,6 @@
 import { hasPermission, Permission } from "@aulora/core";
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
-import { type MutationCtx, mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { requireAuth } from "./lib/auth";
 import { assertMayParticipate } from "./lib/bans";
@@ -30,6 +29,7 @@ import {
   requireChannelAccess,
   requireChannelMember,
 } from "./lib/channels";
+import { type MutationCtx, mutation, query } from "./lib/functions";
 import { adjustInstanceCounters } from "./lib/instance";
 import { overwriteValidator, validateOverrides } from "./lib/overrides";
 import { clampPageSize } from "./lib/pagination";

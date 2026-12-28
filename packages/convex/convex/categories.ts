@@ -1,9 +1,9 @@
 import { Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
-import { mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { requireAuth } from "./lib/auth";
+import { mutation, query } from "./lib/functions";
 import { overwriteValidator, validateOverrides } from "./lib/overrides";
 import { requireMember, requireWorkspacePermission } from "./lib/permissions";
 

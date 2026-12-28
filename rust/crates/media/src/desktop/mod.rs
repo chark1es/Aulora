@@ -4,6 +4,8 @@ mod audio;
 mod camera;
 mod screen;
 mod system_audio;
+#[cfg(target_os = "linux")]
+mod x11;
 
 use std::sync::Arc;
 

@@ -149,17 +149,71 @@ room:
     - mime: video/vp9
     - mime: video/av1
     - mime: video/rtx
+turn:
+  # Only if the server's media address is private, as on a home or office network.
+  # LiveKit's TURN refuses private addresses, so a relayed call would get an address
+  # but no media. List that one address, never a whole network: the relay could then
+  # reach other machines.
+  allow_restricted_peer_cidrs: ["192.168.1.20/32"]
 ```
 
 The list replaces LiveKit's own, so leaving out `video/rtx` would also turn off the
 repair of lost video. [m0e's configuration](../../m0e/livekit.yaml) uses the same
 values, and CI's live call depends on them.
 
+## Enhanced noise suppression
+
+It is RNNoise, as in 1.x, with the same place in the chain: before the noise gate,
+and instead of the standard suppressor. nnnoiseless wants 48 kHz frames of 480
+samples in the range of 16-bit integers, and its first frame is a fade-in, which we
+replace with silence.
+
+These numbers come from a port of nnnoiseless 0.5.2 to numpy, which matches the
+library's own reference recording, and from the WebAssembly module that 1.x ships.
+Both got the same samples. CI tests the *hiss* rows for the pauses in the crate
+itself. *Flat* noise reaches 24 kHz. *Hiss* falls off from about 5 kHz.
+
+| Noise | Level | In the pauses of a voice, 2.0 and 1.x | Seconds to lose 20 dB if nobody speaks, 2.0 without its warm-up and 1.x |
+| --- | --- | --- | --- |
+| Flat | -60 dBFS | -40 and -38 dB | 3 and 2 |
+| Flat | -50 dBFS | -34 and -34 dB | over 15 and 6 |
+| Flat | -40 dBFS | -31 and -31 dB | 14 and over 15 |
+| Hiss | -60 dBFS | -41 and -39 dB | 2 and 2 |
+| Hiss | -50 dBFS | -29 and -29 dB | 11 and 3 |
+| Hiss | -40 dBFS | -28 and -27 dB | 2 and 6 |
+
+- The voice, at -26 dBFS, changes by 0.2 dB at most.
+- The network needs a voice, or some seconds, to tell steady hiss from sound that
+  matters. Until then it removes only a few dB. Once someone has spoken, hiss stays
+  about 40 dB down, and the noise gate then closes on it.
+- Without help both versions start slowly. Which one is faster differs from noise to
+  noise.
+- 2.0 therefore warms the network up once, with half a second of overtones made in
+  code, and every new suppressor starts from a copy. Nothing of it is heard. CI
+  checks that hiss is down 20 dB by the second second when nobody speaks, and that a
+  voice comes through from its first frame.
+
+## Logs
+
+A client installs its logger as `logging::Quiet(logger)`, which passes only
+warnings and errors from libwebrtc. A program has one logger and chooses it itself,
+so the engine can't do this alone.
+
 ## Behavior worth knowing
 
+- On X11 the engine replaces Xlib's error handler, which ends the process, unless
+  the app has set one. libwebrtc lets errors reach it, for example when a window
+  closes while the picker lists windows. Without a window manager the picker returns
+  an error with a reason.
 - After a lost connection the SDK repairs what it can. When it gives up, the
   engine asks the server for a new grant, at once and then after 1, 2, 4 and 8
   seconds, for a minute. It never goes back in with a token it already had.
+- A join that the server doesn't answer within 20 seconds ends as `Unreachable`.
+  If the seat still arrives later, the engine gives it back.
+- One attempt to connect lasts 20 seconds at most, and so does asking for a new
+  grant. A failed one shows as `Problem::Connection` in the view until the call is
+  live. The phase stays `Connecting` or `Reconnecting`, because the engine goes on
+  trying. After a minute it stops with `Notice::ConnectionLost`.
 - Muting stops the track. Push-to-talk sends silence between words, which costs
   almost nothing and starts without a delay.
 - Three poor samples in a row (about nine seconds) halve the camera, and three

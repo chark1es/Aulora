@@ -96,6 +96,7 @@ jobs:
           fetch https://github.com/livekit/rust-sdks.git sdk "$SDK_COMMIT"
           cd "$SCRIPTS"
           fetch https://chromium.googlesource.com/chromium/tools/depot_tools.git depot_tools "$DEPOT_TOOLS_COMMIT"
+          # The address in LiveKit's .gclient. It now redirects to livekit/libwebrtc.
           fetch https://github.com/webrtc-sdk/webrtc.git src "$WEBRTC_COMMIT"
           printf '\ntarget_os = ["%s"]\n' "${{ matrix.target.system }}" >> .gclient
       # The scripts skip this when `src` exists, which is how it is pinned.

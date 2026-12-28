@@ -9,7 +9,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use futures_util::{FutureExt, StreamExt, future::BoxFuture};
@@ -17,8 +17,12 @@ use libwebrtc::{
     audio_frame::AudioFrame,
     audio_source::{AudioSourceOptions, RtcAudioSource, native::NativeAudioSource},
     audio_stream::native::NativeAudioStream,
+    data_channel::DataChannelInit,
     native::{apm::AudioProcessingModule, yuv_helper},
-    peer_connection_factory::IceTransportsType,
+    peer_connection::OfferOptions,
+    peer_connection_factory::{
+        IceServer, IceTransportsType, PeerConnectionFactory, RtcConfiguration,
+    },
     stats::RtcStats,
     video_frame::{BoxVideoFrame, I420Buffer, VideoFormatType, VideoFrame, VideoRotation},
     video_source::{RtcVideoSource, VideoResolution, native::NativeVideoSource},
@@ -27,17 +31,19 @@ use libwebrtc::{
 use livekit::{
     // The room's events use the protocol's reasons, not the prelude's.
     DisconnectReason,
-    options::{AudioEncoding, TrackPublishOptions, VideoCodec, VideoEncoding, VideoPreset},
+    options::{
+        AudioEncoding, FecProtection, TrackPublishOptions, VideoCodec, VideoEncoding, VideoPreset,
+    },
     prelude::*,
     rtc_engine::EngineError,
 };
-use livekit_signaling::SignalError;
+use livekit_signaling::{SignalClient, SignalError, SignalOptions};
 use tokio::{sync::mpsc::UnboundedSender, task::AbortHandle};
 
 use crate::{
     audio::{AudioSink, Processing, RATE, VoiceProcessor},
     control::{self, Grant, SeatIdentity},
-    quality::{LinkSample, StreamStats},
+    quality::{EncodedLayer, LinkSample, StreamStats},
     session::LinkEvent,
     transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
     video::{
@@ -110,6 +116,70 @@ impl Transport for LiveKitTransport {
             Ok(joined as Arc<dyn Connection>)
         })
     }
+}
+
+/// Asks the media server's TURN relay for an address, as a call through it does
+/// first, and returns that address. It takes a real allocation with the
+/// credentials that the server hands out, not only an open port. Nothing is sent
+/// through the relay, so a call can still fail behind it.
+pub async fn check_relay(url: &str, token: &str) -> Result<String, String> {
+    let options = SignalOptions::default();
+    let (signal, join, _events) = SignalClient::connect(url, token, options, None)
+        .await
+        // The text can hold the token's URL.
+        .map_err(|_| "the media server didn't let us in")?;
+    let mut config = RtcConfiguration::default();
+    config.ice_transport_type = IceTransportsType::Relay;
+    for server in join.ice_servers {
+        config.ice_servers.push(IceServer {
+            urls: server.urls,
+            username: server.username,
+            password: server.credential,
+        });
+    }
+    let address = allocate(config).await;
+    signal.close().await;
+    address
+}
+
+async fn allocate(config: RtcConfiguration) -> Result<String, String> {
+    let words = |error: libwebrtc::RtcError| error.to_string();
+    let connection = PeerConnectionFactory::default()
+        .create_peer_connection(config)
+        .map_err(words)?;
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let failed = tell.clone();
+    connection.on_ice_candidate(Some(Box::new(move |found| {
+        let _ = tell.send(Ok(found.candidate()));
+    })));
+    connection.on_ice_candidate_error(Some(Box::new(move |error| {
+        let _ = failed.send(Err(format!("{} {}", error.error_code, error.error_text)));
+    })));
+    let _channel = connection
+        .create_data_channel("check", DataChannelInit::default())
+        .map_err(|error| error.to_string())?;
+    let offer = connection
+        .create_offer(OfferOptions::default())
+        .await
+        .map_err(words)?;
+    connection
+        .set_local_description(offer)
+        .await
+        .map_err(words)?;
+    // One server can refuse while another still answers.
+    let mut reason = "TURN didn't answer".to_owned();
+    let found = tokio::time::timeout(CONNECT_TIMEOUT, async {
+        while let Some(answer) = told.recv().await {
+            match answer {
+                Ok(address) => return Some(address),
+                Err(error) => reason = format!("TURN refused: {error}"),
+            }
+        }
+        None
+    })
+    .await;
+    connection.close();
+    found.ok().flatten().ok_or(reason)
 }
 
 /// Keeps the reason but never the text, which can hold the token's URL.
@@ -476,6 +546,9 @@ impl Connection for Joined {
                         })
                         .collect(),
                 ),
+                // It can't protect simulcast, and the SDK warns about it for
+                // every camera. Lost packets are sent again instead.
+                fec: FecProtection::DISABLED,
                 ..TrackPublishOptions::default()
             };
             self.publish(Source::Camera, LocalTrack::Video(track), options)
@@ -615,7 +688,11 @@ impl Connection for Joined {
 }
 
 fn summarise<'a>(stats: impl Iterator<Item = &'a RtcStats>) -> LinkSample {
-    let mut sample = LinkSample::default();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let mut sample = LinkSample {
+        at_ms: now.map_or(0, |since| since.as_millis() as u64),
+        ..LinkSample::default()
+    };
     for entry in stats {
         match entry {
             RtcStats::InboundRtp(stream) => {
@@ -632,6 +709,14 @@ fn summarise<'a>(stats: impl Iterator<Item = &'a RtcStats>) -> LinkSample {
                 if trip > 0.0 {
                     sample.round_trip_ms = Some(sample.round_trip_ms.unwrap_or(0.0).max(trip));
                 }
+            }
+            RtcStats::OutboundRtp(stream) if stream.stream.kind == "video" => {
+                let repeated = stream.outbound.retransmitted_bytes_sent;
+                sample.video.push(EncodedLayer {
+                    width: stream.outbound.frame_width,
+                    height: stream.outbound.frame_height,
+                    bytes: stream.sent.bytes_sent.saturating_sub(repeated),
+                });
             }
             // Everything on the wire, with headers, repairs and signalling.
             RtcStats::Transport(transport) => {

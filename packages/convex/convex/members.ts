@@ -2,12 +2,12 @@ import { EVERYONE_ROLE_ID, isBotUserId, Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
-import { internalMutation, mutation, query } from "./_generated/server";
 import { accountNames } from "./lib/accountNames";
 import { writeAudit } from "./lib/audit";
 import { requireAuth } from "./lib/auth";
 import { pruneExpiredBans } from "./lib/bans";
 import { assertNotBot } from "./lib/botAuth";
+import { internalMutation, mutation, query } from "./lib/functions";
 import { adjustMemberCount } from "./lib/memberCount";
 import {
   addMemberRoleLink,

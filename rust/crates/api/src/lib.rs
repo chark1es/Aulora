@@ -68,6 +68,9 @@ pub enum Code {
     SignInRequired,
     /// Signed in, and not allowed.
     Denied,
+    /// Signed in, but this needs a recent proof that it's really them. Ask for
+    /// the password or second factor, then send it again.
+    ConfirmRequired,
     /// Missing, or hidden from this account. The two are never told apart.
     NotFound,
     /// It lost to another change, or the operation ID was used for something else.
@@ -144,6 +147,8 @@ mod tests {
             serde_json::from_str::<Client>(&text).unwrap(),
             Client::Command(call)
         );
+        let ping = serde_json::to_string(&Client::Ping).unwrap();
+        assert_eq!(ping, r#"{"type":"ping"}"#);
         let extra = r#"{"type":"subscribe","stream":"a","cursor":null,"admin":true}"#;
         assert!(serde_json::from_str::<Client>(extra).is_err());
     }

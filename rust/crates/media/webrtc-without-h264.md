@@ -8,7 +8,7 @@ stays LiveKit's archive until the owner decides.
 ## What brings them in
 
 One GN argument, `rtc_use_h264`. In WebRTC's
-[`modules/video_coding/BUILD.gn`](https://github.com/webrtc-sdk/webrtc/blob/a6e44487fb2a1bf9d6e741fe25cb21d21d478215/modules/video_coding/BUILD.gn#L473)
+[`modules/video_coding/BUILD.gn`](https://github.com/livekit/libwebrtc/blob/a6e44487fb2a1bf9d6e741fe25cb21d21d478215/modules/video_coding/BUILD.gn#L473)
 it is the only condition on the H.264 target's dependencies on
 `//third_party/ffmpeg` and `//third_party/openh264`.
 

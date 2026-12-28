@@ -1,9 +1,9 @@
 import { Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
-import { mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { requireAuth } from "./lib/auth";
 import { assertMayParticipate } from "./lib/bans";
+import { mutation, query } from "./lib/functions";
 import { requireWorkspacePermission } from "./lib/permissions";
 import {
   effectiveModelState,

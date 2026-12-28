@@ -3,6 +3,7 @@
 
 mod bench;
 mod control;
+mod logging;
 mod party;
 mod smoke;
 mod usage;
@@ -13,13 +14,16 @@ use bench::{Bench, Case, Rates, Seat};
 
 const USAGE: &str = "\
 aulora-m0e smoke [--path direct|relay] [--container NAME]
+aulora-m0e turn
 aulora-m0e bench --participants N --media audio|video --path direct|relay --seconds N
                  [--sfu-pid PID] [--sfu-cores N] [--interface NAME] --out DIR
+                 [--call NAME --first N --here N]
 aulora-m0e join --call NAME --name NAME --media audio|video --seconds N --out DIR
                 [--devices real|synthetic] [--path direct|relay] [--index N] [--participants N]
 aulora-m0e worksheet --out DIR --server-per-hour N --egress-per-gib N
                      [--ingress-per-gib N] [--currency NAME]
-The server is LIVEKIT_URL with LIVEKIT_API_KEY and LIVEKIT_API_SECRET.";
+The server is LIVEKIT_URL with LIVEKIT_API_KEY and LIVEKIT_API_SECRET.
+M0E_LOG_FILE names a file for what the SDK logs.";
 
 struct Options(HashMap<String, String>);
 
@@ -86,9 +90,15 @@ async fn run() -> Result<(), String> {
             let relay = options.choice("path", "direct", "relay")?;
             smoke::run(relay, options.0.get("container").cloned()).await
         }
+        "turn" => smoke::turn().await,
         "bench" => {
+            let case = options.case()?;
+            let first = options.get("first", Some(0))?;
             bench::run(Bench {
-                case: options.case()?,
+                call: options.0.get("call").cloned(),
+                first,
+                here: options.get("here", Some(case.participants.saturating_sub(first)))?,
+                case,
                 sfu_pid: options
                     .0
                     .contains_key("sfu-pid")
@@ -128,7 +138,11 @@ async fn run() -> Result<(), String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
+    let result = match logging::start() {
+        Ok(()) => run().await,
+        Err(error) => Err(error),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

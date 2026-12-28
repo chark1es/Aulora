@@ -105,7 +105,7 @@ fn default_monitor() -> Result<String, String> {
         .connect(None, FlagSet::NOFLAGS, None)
         .map_err(|error| format!("the sound server can't be reached: {error}"))?;
     let deadline = Instant::now() + LOOKUP;
-    let mut turn = |mainloop: &mut Mainloop| -> Result<(), String> {
+    let turn = |mainloop: &mut Mainloop| -> Result<(), String> {
         if Instant::now() > deadline {
             return Err("the sound server didn't answer in time".into());
         }

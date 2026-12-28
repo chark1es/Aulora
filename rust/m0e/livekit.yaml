@@ -1,5 +1,7 @@
-# The LiveKit server of the M0e checks. The credentials are public test values
-# for a container that only the machine itself can reach.
+# The LiveKit server of the M0e checks. The credentials are public test values.
+# Only the machine itself can reach its signalling port. Media uses the machine's
+# own address, because clients leave the loopback interface out: start it with
+# `--node-ip <address>`, as .github/workflows/rust-media.yml does.
 port: 7880
 bind_addresses: ["127.0.0.1"]
 keys:
@@ -7,13 +9,17 @@ keys:
 rtc:
   tcp_port: 7881
   udp_port: 7882
-  node_ip: 127.0.0.1
   use_external_ip: false
-  enable_loopback_candidate: true
 turn:
   enabled: true
   udp_port: 3478
   tls_port: 0
+  # LiveKit's relay refuses private addresses unless they are listed, and the
+  # machine of a check has no other. A public server must not have this.
+  allow_restricted_peer_cidrs:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
 # Off by default in LiveKit. Without it a removed member can come back for as
 # long as their last token lives. Keep it above the ten minutes of a token.
 token_revocation:
@@ -32,4 +38,6 @@ room:
     - mime: video/av1
     - mime: video/rtx
 logging:
-  level: info
+  level: debug
+  # What TURN and ICE do, short of a line for every packet.
+  pion_level: debug

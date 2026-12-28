@@ -1,10 +1,10 @@
 import { Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { mutation, query } from "./_generated/server";
 import { requireAuth } from "./lib/auth";
 import { broadcastJoinedAt, mentionsViewer } from "./lib/broadcastMentions";
 import { requireChannelAccess, requireChannelAccessFromContext } from "./lib/channels";
+import { mutation, query } from "./lib/functions";
 import {
   categoryOverridesById,
   loadPermissionContext,

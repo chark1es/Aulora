@@ -504,7 +504,8 @@ url = "https://github.com/chark1es/Aulora/releases/download/webrtc-a6e4448-witho
 [libwebrtc-without-h264.source]
 # livekit/rust-sdks at the tag webrtc-a6e4448: the build scripts and patches.
 sdk = "ae1248c55a7c42d5f0abc403f87a3b35e1ef3bb6"
-# webrtc-sdk/webrtc. Upstream names a branch, which has moved on since.
+# webrtc-sdk/webrtc, since renamed to livekit/libwebrtc. Upstream names a branch,
+# which has moved on since.
 webrtc = "a6e44487fb2a1bf9d6e741fe25cb21d21d478215"
 depot_tools = "f16280dcfa3b87960a46ddd57f019f0f6a66c683"
 
