@@ -1806,6 +1806,8 @@ mod tests {
         while let Some(folder) = folders.pop() {
             // These also run in the containers of `setup`, `backup` and the import.
             let operations = folder.ends_with("operations") || folder.ends_with("import");
+            // Full of words of Google's that look like names. So nothing there may read a setting.
+            let google = folder.ends_with("files/live");
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
@@ -1820,6 +1822,12 @@ mod tests {
                 let text = std::fs::read_to_string(&path).unwrap();
                 let text = text.replace("\r\n", "\n");
                 let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+                if google {
+                    if text.to_lowercase().contains("env") {
+                        wrong.insert(format!("{} reads a setting", path.display()));
+                    }
+                    continue;
+                }
                 for name in text.split('"') {
                     // One that ends in `_` is only the beginning of a name.
                     let shouted = name.contains('_')
