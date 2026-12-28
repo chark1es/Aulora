@@ -13,6 +13,8 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
 - **A voice on its way into a transcript** is in [`scribe`](src/scribe.rs): when a client may send what the person
   says, when it needs a connection, and when it comes back. It says what to do, and whoever runs it does it. The
   desktop has the same [rules](../media/README.md#the-voice-for-the-transcript) in its engine.
+- **Reading transcripts** is in [`transcript`](src/transcript.rs): the list, the lines of one as turns, and what can be
+  done about a summary.
 - **Whoever invites guests** finds the rest in [`invite`](src/invite.rs): the code and address of a link, how long it
   can last, whether it still works, and who waits to be let in.
 - **The stage** in [`stage`](src/stage.rs) keeps everyone in the order in which they came, with a share or whatever

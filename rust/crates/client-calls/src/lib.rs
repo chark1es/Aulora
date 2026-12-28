@@ -18,6 +18,7 @@ pub mod invite;
 pub mod scribe;
 mod service;
 pub mod stage;
+pub mod transcript;
 pub use answer::{entry, granted, meeting_entry};
 pub use service::{Off, Service, stopped};
 
