@@ -98,7 +98,10 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("threadParticipants", Parts(&["chat"])),
     ("reactions", Parts(&["chat"])),
     ("readStates", Parts(&["chat"])),
-    ("broadcastMentionJobs", Parts(&["chat"])),
+    (
+        "broadcastMentionJobs",
+        Behind("each message says by itself that it calls everyone"),
+    ),
     ("files", Parts(&["files"])),
     ("typing", Behind("it lasts for seconds")),
     // People.
@@ -286,10 +289,10 @@ mod tests {
             }
         }
         assert_eq!(plan.steps.len() + plan.missing.len(), planned().count());
-        // Identity, access and the import itself have nothing left to do.
+        // Identity, access, chat and the import itself have nothing left to do.
         for (feature, table) in &plan.missing {
             assert!(
-                !["identity", "access", "import"].contains(feature),
+                !["identity", "access", "chat", "import"].contains(feature),
                 "{table}"
             );
         }

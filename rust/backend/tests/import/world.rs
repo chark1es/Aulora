@@ -59,11 +59,6 @@ stubs! {
     Activity = "admin", "licenseActivity";
     UsageMonths = "admin", "licenseUsageMonths";
     Profiles = "people", "members";
-    Messages = "chat", "messages";
-    Participants = "chat", "threadParticipants";
-    Reactions = "chat", "reactions";
-    ReadStates = "chat", "readStates";
-    Broadcasts = "chat", "broadcastMentionJobs";
     Files = "files", "files";
     UserNotes = "people", "userNotes";
     Devices = "people", "devices";

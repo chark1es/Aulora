@@ -74,7 +74,7 @@ async fn a_whole_workspace_moves_and_every_row_is_accounted_for() {
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
     assert_eq!(report.of_kind("changed").count(), 0, "{report}");
-    assert_eq!(report.compared.len(), 4);
+    assert_eq!(report.compared.len(), 5);
 
     // Nobody is signed in, and nothing waits to be sent.
     for table in [
