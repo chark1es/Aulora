@@ -18,7 +18,7 @@ use aulora_api::{
     identity::Device,
 };
 use aulora_api_client::{Origin, Reply, Secret};
-use aulora_client_chat::Names;
+use aulora_client_chat::{Names, outbox::Posting};
 use aulora_storage::{Account, MemoryBackend, Options, Store, VaultKeys};
 use serde_json::{Value, json};
 
@@ -174,7 +174,7 @@ impl App {
                     let frame: Value = serde_json::from_str(&text).unwrap();
                     let about_chat = |key: &str| {
                         let text = frame[key].as_str().unwrap_or_default();
-                        let ours = ["chat:", "chat.", "attachments."];
+                        let ours = ["chat:", "chat.", "attachments.", "boards."];
                         ours.iter().any(|start| text.starts_with(start))
                     };
                     if about_chat("stream") || about_chat("name") {
@@ -707,6 +707,49 @@ fn lost_access_also_clears_what_isnt_open() {
     app.open("c");
     assert!(app.talk("c").messages().is_empty());
     assert_eq!(app.talk("c").draft(&Slot::Channel), "");
+}
+
+#[test]
+fn a_change_of_another_feature_survives_a_restart_too() {
+    let mut app = App::new();
+    let posting = |op: &str| Posting {
+        id: id(op),
+        stream: "board:b1".into(),
+        name: "boards.rename".into(),
+        args: json!({"name": "Launch"}),
+        draft: None,
+    };
+    app.call(|talks, _, now| talks.post(posting("p1"), now));
+    let result = Ok(());
+    assert!(app.says.contains(&Say::Written {
+        id: id("p1"),
+        result
+    }));
+    app.restart();
+    assert_eq!(app.talks.posted()[0].id, id("p1"));
+    assert!(app.talks.unsent().is_empty(), "it is no message");
+    app.welcome(START);
+    assert_eq!(app.left("boards.rename"), ["p1"]);
+    // Messages don't wait for it, and the next one of its stream does.
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.send("c", "o1", "hello");
+    app.call(|talks, _, now| talks.post(posting("p2"), now));
+    assert_eq!(app.left("chat.send"), ["o1"]);
+    assert_eq!(app.left("boards.rename"), ["p1"]);
+    let op = id("p1");
+    let error = Failure {
+        code: Code::Denied,
+        message: "Not yours.".into(),
+        retry_after_ms: None,
+    };
+    app.hear(Server::Failed { op, error });
+    let posted = app.talks.posted();
+    assert_eq!(posted[0].failed.as_deref(), Some("Not yours."));
+    assert_eq!(app.left("boards.rename"), ["p1", "p2"]);
+    app.done("p2", Value::Null);
+    app.call(|talks, accounts, now| talks.discard(accounts, id("p1"), now));
+    assert!(app.talks.posted().is_empty());
 }
 
 // Files.
