@@ -68,8 +68,7 @@ or with real accounts at Google, GitHub or Apple yet.**
 After the fixes from the reviews, the benchmarks are [recorded once](execution.md#merging-and-review).
 
 **Google Calendar** can also answer invitations, change a series or some of its times, and show when
-others are busy. So far the server and the desktop have this, and the phones and the web follow. None of it
-has met the real Google yet.
+others are busy, on all clients. None of it has met the real Google yet.
 
 **Don't connect Drive sync to anyone's real files before a live test.** Known gaps are in
 [the backlog](../../rust/BACKLOG.md#drive-sync-m0d-slices-3a-3b-and-4) and in
