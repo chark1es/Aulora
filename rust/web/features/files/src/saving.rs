@@ -78,10 +78,11 @@ async fn carry(shell: Shell, work: Work) -> Result<Saved, Option<String>> {
             continue;
         };
         let answer = send(shell, &work).await;
-        match saving.answered(
-            answer.as_ref().map(Clone::clone).map_err(Some),
-            live.clock(),
-        ) {
+        let answer = match &answer {
+            Ok(saved) => Ok(saved.clone()),
+            Err(failure) => Err(Some(failure)),
+        };
+        match saving.answered(answer, live.clock()) {
             Outcome::Saved { saved } => return Ok(saved),
             Outcome::Later(_) => {}
             // The page asks for that by itself.
