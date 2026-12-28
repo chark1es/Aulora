@@ -119,6 +119,15 @@ pub fn within(all: &[Range<u64>], start: u64, end: u64) -> bool {
         .is_some_and(|one| one.start <= start && end <= one.end)
 }
 
+/// Makes it blank, and looks at what it told.
+pub async fn hide(source: &mut Source, part: &Part, edits: &mut Edits) -> Result<(), Why> {
+    // With its name, because that can already say what is in it.
+    if !source.is_blank(part.body, part.end - part.body).await? {
+        source.listen(part.start..part.end).await?;
+    }
+    blank(part, edits)
+}
+
 pub fn blank(part: &Part, edits: &mut Edits) -> Result<(), Why> {
     edits.write(part.start + 4, b"free")?;
     edits.zeros(part.body..part.end)
@@ -206,11 +215,16 @@ pub async fn pieces(source: &mut Source, sound: bool) -> Result<Vec<Piece>, Why>
             }
             // Media data that is found in another way.
             b"imda" => return Err(Why::Unsupported),
-            _ => blank(part, &mut edits)?,
+            _ => hide(source, part, &mut edits).await?,
         }
     }
     if !shown {
         return Err(Why::Damaged);
+    }
+    if end < source.size {
+        // Some phones write there when it was, and with what.
+        source.tells.camera = true;
+        source.listen(end..source.size).await?;
     }
     edits.pieces(end)
 }

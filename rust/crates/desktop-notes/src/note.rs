@@ -1,0 +1,994 @@
+//! One note in a tab: reading it, writing in it, and what others do to it meanwhile.
+
+use std::{ops::Range, rc::Rc};
+
+use aulora_api::{Id, notes::ArchiveNote};
+use aulora_client_chat::document::Tick;
+use aulora_client_notes::{Mark, mark};
+use aulora_notebook::{
+    Act, Against, Age, Doing, Notebook, Now, Out, Page, Saving, Say, State, words,
+};
+use aulora_prose::{OnTick, Prose};
+use aulora_tokens::Palette;
+use aulora_ui_gpui::{
+    Field,
+    features::{Host, Place},
+    kit::{self, Kind},
+};
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
+    PromptButton, PromptLevel, SharedString, Stateful, Subscription, WeakEntity, Window, div,
+    prelude::*,
+};
+
+use crate::{compare::Compare, home, model::Model, moment, named, route_to};
+
+/// The buttons above the text, with their names and keys.
+const MARKS: [(Mark, &str, &str); 7] = [
+    (Mark::Bold, "Bold", "B"),
+    (Mark::Italic, "Italic", "I"),
+    (Mark::Code, "Code", ""),
+    (Mark::Heading, "Heading", ""),
+    (Mark::List, "List", ""),
+    (Mark::Ticks, "To-do list", ""),
+    (Mark::Quote, "Quote", ""),
+];
+
+/// What is beside the note.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    Details,
+    History,
+}
+
+/// Where the keyboard goes with the next frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Enter {
+    Text,
+    Side,
+    Reading,
+}
+
+pub(crate) struct NoteView {
+    pub host: Host,
+    pub model: Entity<Model>,
+    pub id: Id,
+    pub prose: Prose,
+    title: Field,
+    body: Field,
+    /// The version of the page that the fields have.
+    shown: Option<u64>,
+    /// Counts what someone typed here.
+    typed: u64,
+    preview: bool,
+    pub side: Option<Side>,
+    /// The panel itself, for the keyboard.
+    pub side_focus: FocusHandle,
+    conflict: Compare,
+    compare: Compare,
+    /// What was asked of the server last, and why it didn't work.
+    act: Option<u64>,
+    problem: Option<String>,
+    named: SharedString,
+    enters: Option<Enter>,
+    /// What someone wrote here is becoming a note of its own.
+    moving: bool,
+    /// The next frame goes to this note, or to the library.
+    goes: Option<Option<Id>>,
+    _follows: [Subscription; 5],
+}
+
+impl NoteView {
+    pub fn new(host: Host, model: Entity<Model>, id: Id, cx: &mut Context<Self>) -> Self {
+        let own = |name: &str| host.control_id(&format!("note.{name}"));
+        let title = Field::line(own("field.title"), "Title", cx);
+        let body = Field::editor(own("field.text"), "Text, with Markdown", cx);
+        let prose = Prose::new(own("text"), "Text of the note", cx);
+        let conflict = Compare::new(own("conflict"), "What their version changes", cx);
+        let compare = Compare::new(own("compared"), "What differs", cx);
+        let closing = model.clone();
+        let follows = [
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&model, |this, _, say: &Say, cx| this.hear(say, cx)),
+            title.observe(cx, Self::field_changed),
+            body.observe(cx, Self::field_changed),
+            cx.on_release(move |this, cx| {
+                let note = this.id.clone();
+                closing.update(cx, |model, cx| {
+                    model.with(cx, |book, now| book.close(&note, now));
+                });
+            }),
+        ];
+        let mut this = Self {
+            host,
+            model,
+            id,
+            prose,
+            title,
+            body,
+            shown: None,
+            typed: 0,
+            preview: false,
+            side: None,
+            side_focus: cx.focus_handle(),
+            conflict,
+            compare,
+            act: None,
+            problem: None,
+            named: SharedString::default(),
+            enters: None,
+            moving: false,
+            goes: None,
+            _follows: follows,
+        };
+        this.with(cx, |book, note, now| book.open(note, now));
+        this.sync(cx);
+        this
+    }
+
+    pub fn book<'a>(&self, cx: &'a App) -> Option<&'a Notebook> {
+        self.model.read(cx).book()
+    }
+
+    pub fn page<'a>(&self, cx: &'a App) -> Option<&'a Page> {
+        self.book(cx)?.page(&self.id)
+    }
+
+    pub fn now(&self, cx: &App) -> Now {
+        self.model.read(cx).now(cx)
+    }
+
+    /// Lets this note do something.
+    pub fn with(
+        &mut self,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut Notebook, &Id, Now) -> Out,
+    ) {
+        let note = &self.id;
+        self.model.update(cx, |model, cx| {
+            model.with(cx, |book, now| call(book, note, now));
+        });
+    }
+
+    /// The same for something that the server has to do. If it doesn't, the reason shows here.
+    pub fn act(
+        &mut self,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut Notebook, &Id, Now) -> (u64, Out),
+    ) {
+        self.problem = None;
+        let note = &self.id;
+        self.act = self.model.update(cx, |model, cx| {
+            model.act(cx, |book, now| call(book, note, now))
+        });
+        cx.notify();
+    }
+
+    /// Not zero while something here is nowhere else, and another number after each change.
+    pub fn at_risk(&self, cx: &App) -> u64 {
+        let page = self.page(cx);
+        let lost = page.is_some_and(|page| page.is_unsaved() && page.is_refused_here());
+        if lost { self.typed.max(1) } else { 0 }
+    }
+
+    fn hear(&mut self, say: &Say, cx: &mut Context<Self>) {
+        match say {
+            Say::Note(note) if *note == self.id => self.sync(cx),
+            // Its folder or a name of a tag can be another one.
+            Say::Library => {}
+            Say::Restored(note) if *note == self.id => {
+                self.close_side(cx);
+                self.host
+                    .announce("This version is the note’s text again", cx);
+            }
+            Say::Tell { note, why } if *note == self.id => self.problem = Some(why.clone()),
+            Say::Acted { act, result } if self.act == Some(*act) => {
+                self.act = None;
+                self.problem = result.as_ref().err().cloned();
+            }
+            // It came of what someone wrote here, if that is gone now.
+            Say::Created(note) => {
+                let written = self.page(cx).is_some_and(Page::is_unsaved);
+                if std::mem::take(&mut self.moving) && !written {
+                    self.goes = Some(Some(note.clone()));
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Takes over what the page has now.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.clone();
+        let Some(page) = model.read(cx).book().and_then(|book| book.page(&self.id)) else {
+            // Access has ended. Nothing may stay in the fields.
+            self.prose.set("");
+            self.shown = None;
+            self.title.set_value("", cx);
+            self.body.set_value("", cx);
+            return self.name_tab("Note".into(), cx);
+        };
+        let title = page.title().to_owned();
+        let (version, there) = (page.version(), page.note().is_some());
+        // While someone types, nobody sees it, and reading a long text takes time.
+        if !page.is_writing() || self.preview || page.is_gone() {
+            self.prose.set(page.body());
+        }
+        let composing = self.title.is_composing(cx) || self.body.is_composing(cx);
+        let new = self.shown != Some(version) && !composing;
+        let body = new.then(|| page.body().to_owned());
+        let conflict = page.conflict();
+        let people = page.note().map(|note| note.summary.last_editor.clone());
+        let history = page.history();
+        let actors = history.and_then(|history| history.entries());
+        let actors = actors
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.actor.clone());
+        let people: Vec<Id> = people.into_iter().chain(actors).collect();
+        let compared = history.and_then(|history| history.compared()).cloned();
+        self.conflict.set(conflict.as_ref());
+        self.compare.set(compared.as_ref());
+        if let Some(body) = body {
+            self.shown = Some(version);
+            let old = self.body.value(cx);
+            let chosen = self.body.selection(cx).unwrap_or_default();
+            let chosen = follow(&old, &body, chosen);
+            self.body.set_value_at(body, chosen, cx);
+            let old = self.title.value(cx);
+            let chosen = self.title.selection(cx).unwrap_or_default();
+            let chosen = follow(&old, &title, chosen);
+            self.title.set_value_at(title.clone(), chosen, cx);
+        }
+        self.model.update(cx, |model, cx| model.meet(people, cx));
+        let title = if there || !title.is_empty() {
+            named(&title, "note")
+        } else {
+            "Note".into()
+        };
+        self.name_tab(title.into(), cx);
+    }
+
+    fn name_tab(&mut self, title: SharedString, cx: &mut Context<Self>) {
+        if title != self.named {
+            self.named = title.clone();
+            let host = self.host.clone();
+            // The shell can be what is changing.
+            cx.defer(move |cx| host.set_title(title, cx));
+        }
+    }
+
+    /// Someone typed, or only the caret moved.
+    fn field_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.page(cx).filter(|page| page.is_writing()) else {
+            return;
+        };
+        if self.shown != Some(page.version()) {
+            // The fields don't have yet what somebody else wrote.
+            return self.sync(cx);
+        }
+        let (title, body) = (self.title.value(cx), self.body.value(cx));
+        let titled = (page.title() != &*title).then(|| title.to_string());
+        let worded = (page.body() != &*body).then(|| body.to_string());
+        if titled.is_none() && worded.is_none() {
+            return;
+        }
+        self.typed += 1;
+        if let Some(title) = titled {
+            self.with(cx, |book, note, now| book.typed_title(note, title, now));
+        }
+        if let Some(body) = worded {
+            self.with(cx, |book, note, now| book.typed_body(note, body, now));
+        }
+    }
+
+    fn begin(&mut self, cx: &mut Context<Self>) {
+        self.preview = false;
+        self.problem = None;
+        self.with(cx, |book, note, now| book.begin_writing(note, now));
+        self.enters = Some(Enter::Text);
+    }
+
+    fn end(&mut self, cx: &mut Context<Self>) {
+        self.with(cx, |book, note, now| book.end_writing(note, now));
+        self.enters = Some(Enter::Reading);
+    }
+
+    fn mark(&mut self, sign: Mark, w: &mut Window, cx: &mut Context<Self>) {
+        // Not in the middle of a composition.
+        let Some(chosen) = self.body.selection(cx) else {
+            return;
+        };
+        let text = self.body.value(cx);
+        let edit = mark(&text, chosen.start, chosen.end, sign);
+        let (from, to) = edit.select;
+        self.body
+            .replace_and_select(edit.start..edit.end, &edit.with, from..to, w, cx);
+        w.focus(&self.body.focus_handle(cx), cx);
+    }
+
+    /// Puts what someone wrote into a note of its own.
+    fn move_out(&mut self, cx: &mut Context<Self>) {
+        self.moving = true;
+        self.with(cx, |book, note, now| book.as_new(note, now));
+    }
+
+    fn copy(&self, cx: &mut App) {
+        if let Some(page) = self.page(cx) {
+            let text = format!("{}\n\n{}", page.title(), page.body());
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.host.announce("Copied", cx);
+        }
+    }
+
+    pub fn open_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.side = Some(side);
+        self.enters = Some(Enter::Side);
+        if side == Side::History {
+            self.with(cx, |book, note, now| book.look_back(note, now));
+        }
+        cx.notify();
+    }
+
+    /// Its history goes with it, and so does the version that shows in the place of the text.
+    pub fn close_side(&mut self, cx: &mut Context<Self>) {
+        self.with(cx, |book, note, now| book.look_away(note, now));
+        if self.side.take().is_some() {
+            self.enters = Some(Enter::Reading);
+        }
+    }
+
+    /// Asks first, and then does it.
+    pub fn ask(
+        &self,
+        (question, detail, yes): (&str, &str, &str),
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let answers = [
+            PromptButton::cancel("Cancel"),
+            PromptButton::new(yes.to_owned()),
+        ];
+        let answer = w.prompt(PromptLevel::Warning, question, Some(detail), &answers, cx);
+        cx.spawn(async move |this, cx| {
+            if matches!(answer.await, Ok(1)) {
+                let _ = this.update(cx, then);
+            }
+        })
+        .detach();
+    }
+
+    pub fn control(&self, name: &str) -> SharedString {
+        self.host.control_id(&format!("note.{name}"))
+    }
+
+    pub fn button(
+        &self,
+        name: &str,
+        words: impl Into<SharedString>,
+        kind: Kind,
+        cx: &Context<Self>,
+        does: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let colors = self.host.colors(cx);
+        kit::button(colors, self.control(name), words, kind, true)
+            .on_click(cx.listener(move |this, _, w, cx| does(this, w, cx)))
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let writing = self.page(cx).is_some_and(Page::is_writing) && !self.preview;
+        let only_secondary = stroke.modifiers.secondary(cx)
+            && !(stroke.modifiers.shift || stroke.modifiers.alt)
+            && stroke.modifiers.number_of_modifiers() == 1;
+        match stroke.key.as_str() {
+            "escape" if !stroke.modifiers.modified() && self.side.is_some() => {
+                self.close_side(cx);
+            }
+            "s" if only_secondary => {
+                self.with(cx, |book, note, now| book.save(note, now));
+            }
+            "b" if only_secondary && writing => self.mark(Mark::Bold, w, cx),
+            "i" if only_secondary && writing => self.mark(Mark::Italic, w, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    // What it looks like.
+
+    /// The folder, who changed it last and when.
+    fn about(&self, book: &Notebook, cx: &App) -> Option<String> {
+        let page = book.page(&self.id)?;
+        let summary = book.summary(&self.id);
+        let note = summary.or(page.note().map(|note| &note.summary))?;
+        let shelves = book.shelves();
+        let folder = note.folder.as_ref();
+        let folder = folder.and_then(|id| shelves?.folder(id));
+        let folder = folder.map_or("Without a folder".into(), |own| named(&own.name, "folder"));
+        let editor = self.model.read(cx).called(&note.last_editor, cx);
+        let time = moment(note.updated_at);
+        let archived = if note.archived { "Archived · " } else { "" };
+        Some(format!(
+            "{archived}{folder} · Last changed by {editor}, {time}"
+        ))
+    }
+
+    fn notices(&self, book: &Notebook, page: &Page, cx: &App) -> Vec<Stateful<Div>> {
+        let colors = self.host.colors(cx);
+        let mut all = vec![];
+        let mut say = |key: &str, words: String, problem: bool| {
+            all.push(kit::status(colors, self.control(key), words, problem));
+        };
+        let saving = book.saving(&self.id, self.now(cx));
+        if let Some(words) = words::saving(&saving) {
+            let calm = matches!(
+                saving,
+                Saving::Saved | Saving::Waiting | Saving::Sending | Saving::Offline
+            );
+            say("saving", words, !calm);
+        }
+        if book.is_behind(&self.id) {
+            let words = "Somebody has changed this note since. The new version isn’t here yet.";
+            say("behind", words.into(), false);
+        } else if let Age::Since(at) = book.age() {
+            say(
+                "age",
+                format!("This note is as it was on {}.", moment(at)),
+                false,
+            );
+        }
+        let damaged = page.note().is_some_and(|note| note.summary.damaged);
+        if damaged {
+            say("damaged", words::DAMAGED.into(), true);
+        }
+        if let Some(why) = page.problem() {
+            say("load", why.to_owned(), true);
+        }
+        if let Some(why) = &self.problem {
+            say("problem", why.clone(), true);
+        }
+        all
+    }
+
+    fn head(&self, book: &Notebook, page: &Page, w: &Window, cx: &Context<Self>) -> Div {
+        let colors = self.host.colors(cx);
+        let writing = page.is_writing();
+        let there = page.note().is_some_and(|note| !note.summary.damaged) && !page.is_gone();
+        let edits = book.may(Doing::Edit, self.now(cx)).is_ok();
+        let quiet = Kind::Quiet;
+        let back = self.button("back", "All notes", quiet, cx, |this, _, cx| {
+            this.goes = Some(None);
+            cx.notify();
+        });
+        let title = if writing {
+            div().child(self.title.show_bare(colors, w, cx))
+        } else {
+            div().child(kit::title(self.control("title"), self.named.clone()))
+        };
+        let mut buttons = vec![];
+        if writing {
+            let words = if self.preview { "Write" } else { "Preview" };
+            buttons.push(
+                self.button("preview", words, Kind::Other, cx, |this, _, cx| {
+                    this.preview = !this.preview;
+                    let next = if this.preview {
+                        Enter::Reading
+                    } else {
+                        Enter::Text
+                    };
+                    this.enters = Some(next);
+                    this.sync(cx);
+                    cx.notify();
+                }),
+            );
+            buttons.push(self.button("done", "Done", Kind::Main, cx, |this, _, cx| {
+                this.end(cx);
+            }));
+        } else if there && edits {
+            buttons.push(self.button("edit", "Edit", Kind::Main, cx, |this, _, cx| {
+                this.begin(cx);
+            }));
+        }
+        if page.note().is_some() {
+            for (side, key, words) in [
+                (Side::Details, "details", "Details"),
+                (Side::History, "history", "History"),
+            ] {
+                let open = self.side == Some(side);
+                let button = self.button(key, words, Kind::Other, cx, move |this, _, cx| {
+                    if this.side == Some(side) {
+                        this.close_side(cx);
+                        cx.notify();
+                    } else {
+                        this.open_side(side, cx);
+                    }
+                });
+                buttons.push(button.aria_expanded(open));
+            }
+        }
+        let about = self.about(book, cx);
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .w_full()
+            .px_6()
+            .py_3()
+            .border_b_1()
+            .border_color(kit::color(colors.border))
+            .child(back)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(title.flex_1().min_w(kit::space(40)))
+                    .children(buttons),
+            )
+            .children(about.map(|about| kit::note(colors, self.control("about"), about)))
+            .children(self.notices(book, page, cx))
+    }
+
+    /// Somebody changed the same part. Nothing is lost whatever someone chooses.
+    fn choice(&self, cx: &Context<Self>) -> AnyElement {
+        let colors = self.host.colors(cx);
+        let words = "Someone else has changed this meanwhile. This is what would change here \
+                     with their version:";
+        let keep = "Theirs stays in the history of the note.";
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap_2()
+            .py_3()
+            .bg(kit::color(colors.surface_1))
+            .child(
+                div()
+                    .px_6()
+                    .child(kit::paragraph(self.control("conflict.about"), words)),
+            )
+            .child(
+                div()
+                    .h(kit::space(48))
+                    .w_full()
+                    .child(self.conflict.show(&self.host, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .px_6()
+                    .child(
+                        self.button("mine", "Keep mine", Kind::Main, cx, |this, _, cx| {
+                            this.with(cx, |book, note, now| book.keep_mine(note, now));
+                            this.enters = Some(Enter::Text);
+                        })
+                        .aria_description(keep),
+                    )
+                    .child(
+                        self.button("theirs", "Take theirs", Kind::Other, cx, |this, w, cx| {
+                            let ask = (
+                                "Take their version?",
+                                "What you wrote here since the last save is lost.",
+                                "Take theirs",
+                            );
+                            this.ask(ask, w, cx, |this, cx| {
+                                this.with(cx, |book, note, now| book.take_theirs(note, now));
+                                this.enters = Some(Enter::Text);
+                            });
+                        }),
+                    )
+                    .child(self.button(
+                        "both",
+                        "Make a new note of mine",
+                        Kind::Other,
+                        cx,
+                        |this, _, cx| this.move_out(cx),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// Somebody deleted it while someone was writing here.
+    fn left_over(&self, page: &Page, cx: &Context<Self>) -> AnyElement {
+        let colors = self.host.colors(cx);
+        let words = if page.is_unsaved() {
+            "Someone has deleted this note. This is what you wrote, and it wasn’t saved."
+        } else {
+            "This note doesn’t exist any more."
+        };
+        let own = page.is_unsaved().then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(self.button(
+                    "again",
+                    "Make a new note of it",
+                    Kind::Main,
+                    cx,
+                    |this, _, cx| this.move_out(cx),
+                ))
+                .child(
+                    self.button("copy", "Copy it", Kind::Other, cx, |this, _, cx| {
+                        this.copy(cx);
+                    }),
+                )
+                .child(
+                    self.button("discard", "Discard it", Kind::Other, cx, |this, w, cx| {
+                        let ask = (
+                            "Discard what you wrote?",
+                            "Nothing brings it back.",
+                            "Discard",
+                        );
+                        this.ask(ask, w, cx, |this, cx| {
+                            this.with(cx, |book, note, now| book.discard(note, now));
+                        });
+                    }),
+                )
+        });
+        let text = page.is_unsaved().then(|| {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.prose.show(&self.host, None, cx))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_6()
+                    .child(kit::status(colors, self.control("gone"), words, true))
+                    .children(own),
+            )
+            .children(text)
+            .into_any_element()
+    }
+
+    fn tools(&self, cx: &Context<Self>) -> Div {
+        let mac = cfg!(target_os = "macos");
+        let buttons = MARKS.map(|(sign, words, key)| {
+            let name = format!("mark.{}", words.to_lowercase().replace(' ', "-"));
+            let button = self.button(&name, words, Kind::Quiet, cx, move |this, w, cx| {
+                this.mark(sign, w, cx);
+            });
+            let keys = if mac { "Command+" } else { "Control+" };
+            button.when(!key.is_empty(), |x| {
+                x.aria_keyshortcuts(format!("{keys}{key}"))
+            })
+        });
+        div()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .px_6()
+            .pt_2()
+            .children(buttons)
+    }
+
+    /// The field, with as many lines as there is room for.
+    fn editor(
+        &self,
+        colors: &'static Palette,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let line = kit::space(11) * 0.5;
+        let room = w.viewport_size().height - kit::space(100);
+        let rows = (room / line).floor().max(6.) as usize;
+        self.body.set_rows(rows, cx);
+        div()
+            .id(self.control("editor"))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .px_6()
+            .py_2()
+            .child(self.body.show_bare(colors, w, cx))
+    }
+
+    fn reading(&self, book: &Notebook, page: &Page, cx: &Context<Self>) -> AnyElement {
+        let colors = self.host.colors(cx);
+        if page.note().is_none() {
+            let words = if book.is_online() {
+                "Loading…"
+            } else {
+                "This note isn’t on this computer. It opens once you’re connected."
+            };
+            return div()
+                .track_focus(self.prose.focus_handle())
+                .p_6()
+                .child(kit::status(colors, self.control("loading"), words, false))
+                .into_any_element();
+        }
+        if self.prose.is_empty() {
+            return div()
+                .track_focus(self.prose.focus_handle())
+                .p_6()
+                .child(kit::note(
+                    colors,
+                    self.control("empty"),
+                    "This note is empty.",
+                ))
+                .into_any_element();
+        }
+        let this: WeakEntity<Self> = cx.weak_entity();
+        let tick: OnTick = Rc::new(move |tick: Tick, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.problem = None;
+                this.with(cx, |book, note, now| book.tick_box(note, tick, now));
+            });
+        });
+        let edits = book.may(Doing::Edit, self.now(cx)).is_ok() && !page.is_gone();
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(self.prose.show(&self.host, edits.then_some(tick), cx))
+            .into_any_element()
+    }
+
+    /// A version from the history, in the place of the text.
+    fn earlier(&self, page: &Page, cx: &Context<Self>) -> Option<AnyElement> {
+        let history = page.history()?;
+        let (number, against) = history.picked()?;
+        let colors = self.host.colors(cx);
+        let compared = history.compared();
+        let same = compared.is_some_and(|compared| compared.is_same());
+        let title = compared.and_then(|compared| compared.title.as_ref());
+        let title = title.map(|(old, new)| format!("Title: “{old}” became “{new}”"));
+        let words = match against {
+            Against::Before => "What this change did",
+            Against::Now => "From this version to the note as it is now",
+        };
+        let (other, turn) = match against {
+            Against::Before => (Against::Now, "Compare with now"),
+            Against::Now => (Against::Before, "Compare with the one before"),
+        };
+        let state = match (history.problem(), compared, same) {
+            (Some(why), ..) => Some((why.to_owned(), true)),
+            (None, None, _) => Some(("Loading…".into(), false)),
+            (None, Some(_), true) => Some(("Nothing differs.".into(), false)),
+            (None, Some(compared), false) if compared.rows.is_empty() && title.is_none() => {
+                Some(("Only its folder or its tags differ.".into(), false))
+            }
+            _ => None,
+        };
+        let may = self.book(cx)?.may(Doing::Edit, self.now(cx)).is_ok();
+        let restore = (may && history.version().is_some()).then(|| {
+            self.button(
+                "restore",
+                "Bring this version back",
+                Kind::Main,
+                cx,
+                |this, w, cx| {
+                    let ask = (
+                        "Bring this version back?",
+                        "The note gets this title and text again. What it has now stays in the \
+                         history.",
+                        "Bring it back",
+                    );
+                    this.ask(ask, w, cx, |this, cx| {
+                        this.act(cx, |book, note, now| book.restore(note, now));
+                    });
+                },
+            )
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .px_6()
+                        .py_3()
+                        .child(kit::section(self.control("compared.title"), words))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(self.button(
+                                    "turn",
+                                    turn,
+                                    Kind::Other,
+                                    cx,
+                                    move |this, _, cx| {
+                                        this.with(cx, |book, note, now| {
+                                            book.compare(note, number, other, now)
+                                        });
+                                    },
+                                ))
+                                .children(restore),
+                        )
+                        .children(
+                            title.map(|title| kit::paragraph(self.control("compared.name"), title)),
+                        )
+                        .children(state.map(|(words, problem)| {
+                            kit::status(colors, self.control("compared.state"), words, problem)
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.compare.show(&self.host, cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn enter(&mut self, to: Enter, w: &mut Window, cx: &mut Context<Self>) {
+        let writing = self.page(cx).is_some_and(Page::is_writing) && !self.preview;
+        let focus = match to {
+            Enter::Side => self.side_focus.clone(),
+            Enter::Text | Enter::Reading if writing => self.body.focus_handle(cx),
+            Enter::Text | Enter::Reading => self.prose.focus_handle().clone(),
+        };
+        w.focus(&focus, cx);
+    }
+
+    /// For the buttons of the panel at the side.
+    pub fn archive(&mut self, archived: bool, cx: &mut Context<Self>) {
+        self.act(cx, |book, note, now| {
+            let note = note.clone();
+            book.act(Act::from(ArchiveNote { note, archived }), now)
+        });
+    }
+}
+
+/// Where a caret or a selection goes when the text around it becomes another one: it keeps its
+/// distance to the end if what changed is before it, and else to the start. What somebody
+/// else puts right beside a selection isn't part of it, or the next letter would delete it.
+fn follow(old: &str, new: &str, chosen: Range<usize>) -> Range<usize> {
+    let same = |(a, b): &(u8, u8)| a == b;
+    let before = old.bytes().zip(new.bytes()).take_while(same).count();
+    let from_end = |at: usize| {
+        let after = old.len() - at.min(old.len());
+        new.len().saturating_sub(after).max(before)
+    };
+    let end = if chosen.end <= before {
+        chosen.end
+    } else {
+        from_end(chosen.end)
+    };
+    let start = if chosen.is_empty() {
+        end
+    } else if chosen.start < before {
+        chosen.start
+    } else {
+        from_end(chosen.start)
+    };
+    start.min(end)..end
+}
+
+impl Focusable for NoteView {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        let writing = self.page(cx).is_some_and(Page::is_writing) && !self.preview;
+        if writing {
+            self.body.focus_handle(cx)
+        } else {
+            self.prose.focus_handle().clone()
+        }
+    }
+}
+
+impl Render for NoteView {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(to) = self.goes.take() {
+            let route = to.as_ref().map_or_else(home, route_to);
+            if let Some(route) = route {
+                self.host.open(&route, Place::Here, w, cx);
+            }
+        }
+        if let Some(to) = self.enters.take() {
+            self.enter(to, w, cx);
+        }
+        let colors = self.host.colors(cx);
+        let writing = self.page(cx).is_some_and(Page::is_writing) && !self.preview;
+        let editor = writing.then(|| self.editor(colors, w, cx).into_any_element());
+        let whole = div()
+            .id(self.control("note"))
+            .flex()
+            .size_full()
+            .bg(kit::color(colors.chat))
+            .on_key_down(cx.listener(Self::key));
+        let book = self.book(cx);
+        let book = book.filter(|book| book.state() != State::Hidden);
+        let Some((book, page)) = book.and_then(|book| Some((book, book.page(&self.id)?))) else {
+            // The same as for a note that doesn't exist.
+            let words = "This note doesn’t exist, or you can’t open it any more.";
+            return whole.child(
+                kit::page(self.control("hidden"), "Note")
+                    .track_focus(self.prose.focus_handle())
+                    .child(kit::column().child(kit::paragraph(self.control("hidden.why"), words))),
+            );
+        };
+        let main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.head(book, page, w, cx));
+        let main = if page.is_gone() {
+            main.child(self.left_over(page, cx))
+        } else if let Some(earlier) = self.earlier(page, cx) {
+            main.child(earlier)
+        } else {
+            let choice = page.is_contested().then(|| self.choice(cx));
+            let main = main.children(choice);
+            match editor {
+                Some(editor) => main.child(self.tools(cx)).child(editor),
+                None => main.child(self.reading(book, page, cx)),
+            }
+        };
+        let side = self.side.map(|side| self.side(side, book, page, cx));
+        whole.child(main).children(side)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::follow;
+
+    #[test]
+    fn a_caret_stays_with_its_words_when_others_write() {
+        let old = "one two three";
+        for (new, caret, wanted) in [
+            // Before the caret, behind it, and around it.
+            ("one and two three", 8, 12),
+            ("one two three four", 7, 7),
+            ("one 2 three", 7, 5),
+            ("", 7, 0),
+            (old, 13, 13),
+        ] {
+            assert_eq!(follow(old, new, caret..caret), wanted..wanted, "{new}");
+        }
+    }
+
+    #[test]
+    fn a_selection_never_takes_in_what_others_write_beside_it() {
+        let old = "one two three";
+        for new in [
+            old,
+            "one and two three",
+            "one two and three",
+            "none two three",
+            "one two three four",
+        ] {
+            assert_eq!(&new[follow(old, new, 4..7)], "two", "{new}");
+        }
+        // It is gone, so only its place is left.
+        assert_eq!(follow(old, "one  three", 4..7), 4..4);
+    }
+}

@@ -288,6 +288,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-notes"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-storage"
 version = "0.1.0"
 dependencies = [
@@ -323,6 +332,7 @@ dependencies = [
  "aulora-web-calls",
  "aulora-web-chat",
  "aulora-web-identity",
+ "aulora-web-notes",
  "aulora-web-shell",
  "aulora-web-workspace",
  "leptos",
@@ -505,6 +515,24 @@ dependencies = [
  "qrcodegen",
  "serde",
  "serde_json",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "aulora-web-notes"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-client-chat",
+ "aulora-client-notes",
+ "aulora-web-client",
+ "aulora-web-identity",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "aulora-web-workspace",
+ "leptos",
+ "serde",
  "wasm-bindgen",
  "web-sys",
 ]

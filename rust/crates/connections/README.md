@@ -1,0 +1,58 @@
+# GitHub, the calendar and meetings in a native app
+
+`Services` holds what one account has at GitHub and Google Calendar, and its planned meetings: what was read
+and how old it is, what is on its way, drafts, and a visit to the browser. It is for the desktop, iOS and Android.
+It has no thread, clock, network, file or view. The rules and the words are those of
+[`aulora-client-connections`](../client-connections/README.md).
+
+## Driving it
+
+Make one `Services` for each account that is signed in, with how the browser comes back to this app, and keep it for
+as long as the account is there. Reminders and doors work only then. Each call returns a `Step`:
+
+| In a step | What to do |
+| --- | --- |
+| `dos` | Carry them out, as those of `Accounts`. `Do::Browse` opens the system's browser |
+| `jobs` | Give each to `Cabinet::run`, in the store's thread and in this order. Its answer goes to `back` |
+| `orders` | Pass them to the account's outbox, which is `Talks` |
+| `says` | Tell the views |
+| `wake` | Call `tick` after so many milliseconds. It replaces the last one |
+
+Tell it what happens:
+
+1. Everything that `Accounts::told` says goes to `told`, also what is about another account. `Told::Returned` names
+   none, and only the visit tells whose it is.
+   `concerns` says beforehand whether something matters here, which most of it doesn't.
+2. After an `Order::Post`, say with `written` whether the device has the command.
+3. Whenever the outbox is different, and once after a start, give all of `Talks::posted` to `outbox`.
+
+## What a view does
+
+- **It calls `open_…` when it appears.** What is younger than a minute isn't read again. Several windows share
+  everything. A failure doesn't ask again by itself, except when the connection comes back, so offer the person
+  another try with `again`.
+- **It shows what is there and says how old it is.** `Loaded` and `List` have `at`, `problem` and `is_loading` beside
+  the content. `is_online` says whether anything new can come. What the person may no longer see is gone from there.
+- **It never says that something is done which isn't.** `letters` has every comment and every change of an event,
+  until GitHub or Google has it. `Standing` tells how far it is, and why it was refused.
+- **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON.
+- **It asks before `agree`,** with the name of the account, from `connect::confirm`.
+
+A meeting is planned and changed with `plan` and `replan`. They return an ID: keep the form and its draft until
+`ended` says what came of it.
+
+`Say::Enter` means that a door opened for someone who waits on this device. Join the meeting for them, with
+`aulora-client-calls`.
+
+## What a device keeps
+
+The connections, the queue of GitHub, the calendar around today with the last two ranges that someone looked at, the
+meetings, drafts and an open visit. All of it is in the sealed store, in the person's own stream. It goes when the
+person disconnects, uses another account, leaves the workspace or signs out. Drafts stay until someone signs out.
+
+Repositories, issues and pull requests are only in memory. The server doesn't keep them either.
+
+## Tests
+
+`cargo test -p aulora-connections` goes the whole way with real accounts and a real store in memory. CI runs it in the
+`Rust desktop shell` workflow.

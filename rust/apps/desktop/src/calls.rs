@@ -104,7 +104,7 @@ pub struct Calling {
     /// Whose names were asked for.
     met: HashSet<(u64, Id)>,
     /// Why the server didn't do the last thing about someone else.
-    refused: Option<&'static str>,
+    refused: Option<SharedString>,
     file: Option<PathBuf>,
     _follows: Subscription,
 }
@@ -213,11 +213,13 @@ impl Calling {
         let refused = self
             .people
             .update(cx, |people, _| people.calls_mut().take_refused(number));
-        if let Some(code) = refused {
-            self.refused = Some(match code {
-                Code::Denied => "You may not do that to them.",
-                Code::NotFound => "They aren’t in the call any more.",
-                _ => "The server couldn’t do that. Try again.",
+        if let Some(failure) = refused {
+            self.refused = Some(match failure.code {
+                Code::Denied => "You may not do that.".into(),
+                Code::NotFound => "That isn’t in the call any more.".into(),
+                // Such as that there is no speech model yet.
+                Code::Conflict if !failure.message.is_empty() => failure.message.into(),
+                _ => "The server couldn’t do that. Try again.".into(),
             });
         }
     }

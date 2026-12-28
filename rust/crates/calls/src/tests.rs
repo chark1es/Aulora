@@ -371,14 +371,14 @@ fn a_call_rings_without_an_engine_until_someone_reacts_or_the_time_is_over() {
     assert!(ids(&stage, 1_000).is_empty(), "at once");
     assert_eq!(stage.calls.take_refused(number), None);
     let error = Failure {
-        code: Code::Unavailable,
+        code: Code::Denied,
         message: String::new(),
         retry_after_ms: None,
     };
     let op = id(&op);
     stage.hear(stage.sockets[0], Server::Failed { op, error });
-    let refused = stage.calls.take_refused(number);
-    assert_eq!(refused, Some(Code::Unavailable));
+    let refused = stage.calls.take_refused(number).unwrap();
+    assert_eq!(refused.code, Code::Denied);
     assert_eq!(stage.calls.take_refused(number), None, "said once");
     // Something else about it changes, and it stays quiet.
     stage.event(3, json!({"id": "c2", "call": ringing(2)}));
