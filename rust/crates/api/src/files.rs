@@ -657,6 +657,10 @@ pub struct GoogleTab {
 /// **Keep what was typed until the answer is `Saved`.** Without an answer, or after
 /// `unavailable`, send the same request with the same `save` again. The server then finds
 /// out whether the change is in before it sends anything.
+///
+/// For a spreadsheet the editor's help has to say once: "If you and somebody in Google
+/// Sheets change the same cell within the same second, only one of the two stays. The other
+/// is in Google's version history." No answer can tell that it happened.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EditGoogle {
