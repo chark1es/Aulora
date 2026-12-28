@@ -14,7 +14,6 @@ use std::{pin::Pin, sync::Arc};
 pub(crate) type Asked<'a, T, E = Error> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Whoever implements `Grants` makes them.
 pub(crate) enum TokenError {
     /// The person or Google ended it. Every link of the grant stops.
     Revoked,
@@ -43,14 +42,12 @@ pub(crate) trait Grants: Send + Sync + 'static {
 
 /// Connects the package that keeps the tokens, once, before the first request. Without
 /// it nothing can be linked, and the rest of the files works.
-#[allow(dead_code)] // The connections package calls this.
 pub(crate) fn use_grants(state: &State, grants: Arc<dyn Grants>) {
     let _ = state.files().grants.set(grants);
 }
 
 /// The user picked these files in Drive, perhaps again. Those whose link has stopped
 /// go on. New ones wait for [`api::Link`].
-#[allow(dead_code)] // As above.
 pub(crate) async fn picked(
     ctx: &mut Ctx,
     user: &Id,
@@ -68,7 +65,6 @@ pub(crate) async fn picked(
 
 /// The user disconnects, and was shown the links in `reviewed`. Refused if there are
 /// others by now. The links stop with the caller's commit.
-#[allow(dead_code)] // As above.
 pub(crate) async fn disconnecting(ctx: &mut Ctx, user: &Id, reviewed: &[String]) -> Result<()> {
     let now = ctx.now;
     aulora_files::tx::gate(ctx.db()).await.map_err(from_log)?;

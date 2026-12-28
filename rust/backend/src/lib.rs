@@ -434,6 +434,7 @@ async fn build(
         connections: people::Connections::default(),
         held,
     }));
+    connections::seams::join_drive(&state);
     let router = modules
         .into_iter()
         .filter_map(|m| m.routes)
