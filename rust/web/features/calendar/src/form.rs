@@ -3,7 +3,7 @@
 use crate::face::Face;
 use aulora_api::{
     Code, Id,
-    calendar::{Create, Delete, Event, GetWrite, Update, Write, Written},
+    calendar::{Create, Delete, Event, GetWrite, Update as Rewrite, Write, Written},
     connections::Access,
 };
 use aulora_client_connections::{
@@ -203,7 +203,7 @@ impl Desk {
             let write = match rough.of.clone() {
                 None => act(shell, &Create { calendar, draft }).await,
                 Some((event, version)) => {
-                    let update = Update {
+                    let update = Rewrite {
                         calendar,
                         event,
                         version,
@@ -499,8 +499,8 @@ fn form(desk: Desk) -> AnyView {
                     label="Whole days"
                     checked=whole
                     on_change=Callback::new(move |on: bool| {
- edit(&|rough| rough.form.times.take_whole(on))
-})
+                        edit(&|rough| rough.form.times.take_whole(on));
+                    })
                 />
                 <div class="facts">
                     {moment(

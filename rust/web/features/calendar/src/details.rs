@@ -5,8 +5,9 @@ use aulora_client_connections::{
     calendar::{Change, Entry, Key, Span, answer},
     words::length,
 };
+use aulora_web_client::Section;
 use aulora_web_connections::offset;
-use aulora_web_shell::{Route, Section};
+use aulora_web_shell::Route;
 use aulora_web_ui::{Dialog, Show, once_drawn};
 use leptos::{html, prelude::*};
 

@@ -178,11 +178,12 @@ fn hours(face: Face, begin: Callback<(Date, u16)>) -> AnyView {
     let labels = labels.collect_view();
     let timed = move |one: Shown| {
         let long = one.to.saturating_sub(one.from).max(SHORTEST);
+        let (top, height) = (part(one.from), part(long.min(FULL - one.from.min(FULL))));
         let (column, columns) = (one.column, one.columns);
         view! {
             <li
-                style:top=part(one.from)
-                style:height=part(long.min(FULL - one.from.min(FULL)))
+                style:top=top
+                style:height=height
                 style:left=format!("calc(100% * {column} / {columns})")
                 style:width=format!("calc(100% / {columns})")
             >
