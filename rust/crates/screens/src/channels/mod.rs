@@ -14,7 +14,9 @@ use aulora_api::{
         CreateCategory, CreateChannel, DeleteCategory, MoveChannel, Permission,
         RemoveChannelMember, SetPrivate, channel_link,
     },
+    notifications::Mute,
 };
+use aulora_client_notices::{Chosen, Edit, Same, Scope};
 use aulora_people::{Of, Offer, blocked, offers};
 use aulora_settings::{Field, Page, Settings, Why};
 use serde::{Deserialize, Serialize};
@@ -80,6 +82,8 @@ pub enum Act {
     Open(Pane),
     Do(Id, Offer),
     CopyLink(Id),
+    /// Whether something from this channel makes itself heard.
+    Mute(Id, Quiet),
     // About the channel that someone is making.
     Kind(ChannelKind),
     In(Option<Id>),
@@ -101,6 +105,24 @@ pub enum Act {
     /// Puts this colour into the field.
     Color(Id, String),
 }
+
+/// For how long nothing from a channel makes itself heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quiet {
+    Off,
+    /// In milliseconds.
+    For(i64),
+    /// Until someone switches it on again.
+    Ever,
+}
+
+const HOUR: i64 = 60 * 60 * 1000;
+/// The same ones as on the desktop.
+const QUIET: [(&str, Quiet); 3] = [
+    ("For an hour", Quiet::For(HOUR)),
+    ("For 8 hours", Quiet::For(8 * HOUR)),
+    ("Until I change it", Quiet::Ever),
+];
 
 pub(crate) fn action(account: u64, act: Act) -> Action {
     Action::Channels(account, act)
@@ -243,7 +265,7 @@ fn menu(
     numbers: &mut Numbers,
     desk: &Desk,
     settings: &Settings,
-    id: &Id,
+    (id, notices): (&Id, Option<Chosen>),
     now: Now,
 ) -> View {
     let Some(channel) = account.lists.channel(id) else {
@@ -252,6 +274,10 @@ fn menu(
     let number = account.number;
     let title = account.lists.title(channel);
     let mut list = List::new(account, numbers, format!("menu {id}"));
+    // Nothing is known of them before the server has said it.
+    if let Some(chosen) = notices {
+        mute(number, id, &chosen, people::time(account, now), &mut list);
+    }
     for offer in offers(account, id, people::time(account, now)) {
         let label = offer.label(channel.kind);
         let does = Act::Do(id.clone(), offer);
@@ -285,6 +311,34 @@ fn menu(
         .filter(|topic| !topic.trim().is_empty());
     view.busy = desk.people.is_acting(id);
     view
+}
+
+/// Switches the notices of one channel off, or on again.
+fn mute(number: u64, id: &Id, chosen: &Chosen, now: i64, list: &mut List<'_>) {
+    let saving = if chosen.saving { "Saving…" } else { "" };
+    let holds = match chosen.mute {
+        Same::Yes(Some(mute)) if mute.applies(now) => Some(mute),
+        _ => None,
+    };
+    if let Some(mute) = holds {
+        let on = action(number, Act::Mute(id.clone(), Quiet::Off));
+        let row = list.tap("mute", "Unmute", saving, on, "Unmute");
+        if let Mute::Until(at) = mute {
+            row.at = Some(at);
+        }
+        return;
+    }
+    let options = QUIET.iter().map(|(label, quiet)| {
+        let then = Act::Mute(id.clone(), *quiet);
+        Choice::new(*label, false, action(number, then))
+    });
+    let pick = Pick {
+        title: "Mute".to_owned(),
+        text: Some("Nothing from here makes a sound or shows a notice.".to_owned()),
+        options: options.collect(),
+    };
+    let pick = Action::Pick(number, Box::new(pick));
+    list.tap("mute", "Mute", saving, pick, "Choose for how long");
 }
 
 fn manage(account: &Account, numbers: &mut Numbers, settings: &Settings, now: Now) -> View {
@@ -636,11 +690,18 @@ impl Client {
     ) -> Option<View> {
         let now = self.now;
         let own = self.accounts.account(account)?;
+        let notices = match pane {
+            Pane::Menu(id) => self.notice_choices(account).and_then(|choices| {
+                let scope = Scope::Channel(id.clone());
+                choices.of(&own.lists, &scope, people::time(own, now))
+            }),
+            _ => None,
+        };
         let desk = self.sections.people.of(account)?;
         let settings = self.sections.setting.of(account)?;
         let numbers = &mut self.numbers;
         let mut view = match pane {
-            Pane::Menu(id) => menu(own, numbers, desk, settings, id, now),
+            Pane::Menu(id) => menu(own, numbers, desk, settings, (id, notices), now),
             Pane::Manage => manage(own, numbers, settings, now),
             Pane::New => making(own, numbers, desk, settings, now),
             Pane::NewCategory => making_category(own, numbers, settings, now),
@@ -654,6 +715,19 @@ impl Client {
         };
         view.status = notice.or(view.status);
         Some(view)
+    }
+
+    fn mute(&mut self, account: u64, channel: &Id, quiet: Quiet, now: Now) -> Vec<Do> {
+        let Some(own) = self.accounts.account(account) else {
+            return vec![];
+        };
+        let mute = match quiet {
+            Quiet::Off => None,
+            Quiet::Ever => Some(Mute::Forever),
+            Quiet::For(time) => Some(Mute::Until(people::time(own, now) + time)),
+        };
+        let edit = Edit::Mute(Scope::Channel(channel.clone()), mute);
+        self.choose_notices(account, &edit, now)
     }
 
     /// Changes something on this page.
@@ -686,6 +760,10 @@ impl Client {
                     self.hints.push(Hint::Copy(link));
                 }
                 vec![]
+            }
+            Act::Mute(channel, quiet) => {
+                self.panes.cut_in(&account, is_menu);
+                self.mute(account, channel, *quiet, now)
             }
             Act::Kind(kind) => self.make(account, now, |new| new.kind = *kind),
             Act::In(category) => self.make(account, now, |new| new.category.clone_from(category)),

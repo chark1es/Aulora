@@ -147,7 +147,8 @@ only draws `transcriber`, and offers these:
   `Problem::BackgroundUnavailable`. Say what that means and ask. After a yes, set `background_shown`, keep it with the
   other settings, and turn the camera on again. Leave `background_effect` as it is, for the day when effects arrive.
 - **What 1.9.2 left:** `Settings::from_1x` reads the choices for calls from `migration/v1/choices.json`, if that
-  file is there. If it can't be read, that counts as a hidden background.
+  file is there. If it can't be read, that counts as a hidden background. `aulora-from-1x` reads the file on a
+  computer, so there it is `Settings::from_1x_voice` with the part for calls.
 - **Cameras and shareable screens** come from `hosts.camera.devices()` and
   `hosts.share.sources()`. Call both on a blocking thread, since they can take
   seconds. macOS needs `hosts.share.permission(true)` first, and `open_settings` if

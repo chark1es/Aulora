@@ -10,10 +10,11 @@ use aulora_account::{Accounts, Do, Now, Told};
 use aulora_api::{Id, calls::DeclineCall, notifications::PushTarget};
 use aulora_api_client::News;
 use aulora_client_notices::{
-    Badge, Choices, Cue, Edit, Inbox, Kind, Notice, Notices, Outcome, Place, Settings, Step,
-    View as Front,
+    Badge, Choices, Cue, Edit, Inbox, Kind, Notice, Notices, Outcome, Place, Settings, Sounds,
+    Step, View as Front,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub use crate::reach::Allowed;
 use crate::{
@@ -66,6 +67,8 @@ struct Memory {
     /// Someone doesn't want to be asked about notices in the list of channels.
     later: bool,
     known: Known,
+    /// The sounds of 1.x were looked at. That happens once.
+    has_sounds_of_1x: bool,
 }
 
 /// Something that someone touched before the accounts were here.
@@ -92,6 +95,10 @@ pub(crate) struct Alerts {
     rings: Vec<Rang>,
     reach: Reach,
     later: bool,
+    /// As in [`Memory`].
+    has_sounds_of_1x: bool,
+    /// The same when the app started, so it is on the disk.
+    had_sounds_of_1x: bool,
     kept: Memory,
     out: Vec<Alert>,
     front: Vec<Front>,
@@ -137,6 +144,8 @@ impl Client {
             rings: vec![],
             reach: Reach::new(kept.known.clone()),
             later: kept.later,
+            has_sounds_of_1x: kept.has_sounds_of_1x,
+            had_sounds_of_1x: kept.has_sounds_of_1x,
             kept,
             out: vec![],
             front: vec![],
@@ -281,6 +290,36 @@ impl Client {
             notices.set(accounts, settings, now)
         });
         self.after(out, now)
+    }
+
+    /// Takes the sounds that someone chose in 1.x, from the text of its `choices.json`. Call it
+    /// at every start after [`Client::use_notices`], until [`Client::has_sounds_of_1x`]. It
+    /// counts once, and never replaces something that was chosen here.
+    pub fn sounds_from_1x(&mut self, text: &str, now: Now) -> Vec<Do> {
+        let Ok(choices) = serde_json::from_str::<Value>(text) else {
+            return vec![];
+        };
+        if choices["format"] != "aulora-choices-handoff" || choices["version"] != 1 {
+            return vec![];
+        }
+        let Some(alerts) = self.alerts.as_mut().filter(|own| !own.has_sounds_of_1x) else {
+            return vec![];
+        };
+        // Also if there was nothing to take, so that nobody looks again.
+        alerts.has_sounds_of_1x = true;
+        let mut settings = alerts.notices.settings().clone();
+        if settings.sounds == Sounds::default() {
+            settings.sounds = Sounds::of_1x(&choices["sounds"]).unwrap_or_default();
+        }
+        self.set_notices(settings, now)
+    }
+
+    /// Whether [`Client::sounds_from_1x`] is done, and what came of it is on the disk. The app
+    /// can end right after a choice, so only what was there at the start counts: this is true
+    /// from the next start on.
+    pub fn has_sounds_of_1x(&self) -> bool {
+        let alerts = self.alerts.as_ref();
+        alerts.is_some_and(|own| own.had_sounds_of_1x)
     }
 
     /// What is chosen on the server of this account.
@@ -630,6 +669,7 @@ impl Client {
             settings: alerts.notices.settings().clone(),
             later: alerts.later,
             known: alerts.reach.known.clone(),
+            has_sounds_of_1x: alerts.has_sounds_of_1x,
         };
         if memory != alerts.kept {
             if let Ok(text) = serde_json::to_string(&memory) {

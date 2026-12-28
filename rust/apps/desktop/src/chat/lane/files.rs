@@ -344,7 +344,7 @@ impl Lane {
             About::Here(about) => {
                 let open = pictures.iter().position(|picture| picture == id);
                 let open = open.map(|at| (message.id.clone(), pictures.clone(), at));
-                self.file(about, open, here, cx)
+                self.file(about, &message.id, open, here, cx)
             }
         });
         files.collect()
@@ -368,6 +368,7 @@ impl Lane {
     fn file(
         &self,
         about: &Attachment,
+        message: &Id,
         open: Option<(Id, Vec<Id>, usize)>,
         here: bool,
         cx: &Context<Self>,
@@ -375,6 +376,7 @@ impl Lane {
         let colors = self.host.colors(cx);
         let people = self.people.read(cx);
         let name = clean(about.name.as_deref().unwrap_or_default());
+        let player = self.player(about, &name, message, here, cx);
         let status = people.saving(self.number, &about.id).map(saving);
         let busy = matches!(
             people.saving(self.number, &about.id),
@@ -413,6 +415,7 @@ impl Lane {
                         kit::status(colors, id, words, problem)
                     })),
             )
+            .children(player)
     }
 
     /// A picture, or the room for it, so that the row is as high before it is there.

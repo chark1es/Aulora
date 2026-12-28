@@ -8,6 +8,8 @@ use std::{
 };
 use toml::Value;
 
+mod test_only;
+
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
     row.get(key)
         .and_then(Value::as_str)
@@ -26,34 +28,46 @@ fn packages<'a>(file: &'a Value, table: &str) -> BTreeMap<(&'a str, &'a str, &'a
     result
 }
 fn main() {
-    // Only the license-drift command is accepted and paths are fixed.
+    // Only these two commands are accepted and paths are fixed.
     // nosemgrep: rust.lang.security.args.args
     let args: Vec<_> = std::env::args().skip(1).collect();
-    assert!(
-        args.is_empty() || args == ["license-drift"],
-        "usage: cargo xtask license-drift"
-    );
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    match args.first().map_or("license-drift", String::as_str) {
+        "license-drift" if args.len() < 2 => license_drift(root),
+        "test-only" if args.len() < 2 => {
+            let metadata = metadata(root, &[]);
+            let mut packages = metadata["packages"].as_array().unwrap().iter();
+            let gpui = packages.find(|package| package["name"] == "gpui").unwrap();
+            let manifest = Path::new(gpui["manifest_path"].as_str().unwrap());
+            println!("{}", test_only::check(root, manifest.parent().unwrap()));
+        }
+        _ => panic!("usage: cargo xtask license-drift | test-only"),
+    }
+}
+
+fn metadata(root: &Path, features: &[&str]) -> serde_json::Value {
+    let output = Command::new("cargo")
+        .current_dir(root)
+        .args(["metadata", "--locked", "--format-version=1"])
+        .args(features)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn license_drift(root: &Path) {
     let read = |file: &str| {
         toml::from_str::<Value>(&fs::read_to_string(root.join(file)).unwrap())
             .unwrap_or_else(|e| panic!("{file}: {e}"))
     };
     let inventory = read("licenses/inventory.toml");
     let lock = read("Cargo.lock");
-    let metadata = |features: &[&str]| -> serde_json::Value {
-        let output = Command::new("cargo")
-            .current_dir(root)
-            .args(["metadata", "--locked", "--format-version=1"])
-            .args(features)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(&output.stdout).unwrap()
-    };
+    let metadata = |features: &[&str]| metadata(root, features);
     let (usual, with_calls) = split(&lock, &metadata(&[]));
     let package_count = verify_packages(&inventory, &usual, &metadata(&[]), true);
     // Only the feature `calls` of the desktop brings these. The engine has reviewed them.

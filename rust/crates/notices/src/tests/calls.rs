@@ -1,6 +1,7 @@
 //! Calls and meetings.
 
 use aulora_account::fixtures::id;
+use aulora_api::{notifications::Dnd, people::Choice};
 use serde_json::json;
 
 use super::world::{App, MINUTE, START, call, meeting};
@@ -52,6 +53,32 @@ fn whoever_declines_a_call_didnt_miss_it() {
     app.hang_up("l");
     assert_eq!(app.shown.len(), 2);
     assert_eq!(app.badge().0, 0);
+}
+
+#[test]
+fn how_loud_a_call_rings_can_change_while_it_does() {
+    let mut app = App::start();
+    let number = app.number();
+    let loud = |app: &App| app.notices.ringtone(number, app.now());
+    assert_eq!(loud(&app), Some(70));
+    app.set(|own| own.sounds.volume = 40);
+    assert_eq!(loud(&app), Some(40));
+    app.set(|own| own.sounds.ring = false);
+    assert_eq!(loud(&app), None);
+    app.set(|own| own.sounds.ring = true);
+    let pause = app.now().unix + MINUTE as i64;
+    // Calls come through a pause, unless someone chose otherwise.
+    app.set(|own| own.paused_until = Some(pause));
+    assert_eq!(loud(&app), Some(40));
+    app.set(|own| own.calls_ring = false);
+    assert_eq!(loud(&app), None);
+    app.pass(MINUTE);
+    assert_eq!(loud(&app), Some(40));
+    app.choose(Edit::Status(Choice::Dnd));
+    assert_eq!(loud(&app), Some(40));
+    app.choose(Edit::Dnd(Dnd::Everything));
+    assert_eq!(loud(&app), None);
+    assert_eq!(app.notices.ringtone(number + 1, app.now()), None);
 }
 
 #[test]

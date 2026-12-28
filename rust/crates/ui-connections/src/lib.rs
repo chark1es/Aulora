@@ -91,7 +91,7 @@ pub fn meeting_of(account: u64, call: &Id, cx: &App) -> Option<(Id, SharedString
     let kept = &cx.try_global::<Kept>()?.0;
     let mut models = kept.iter().map(|model| model.read(cx));
     let model = models.find(|model| model.access().number() == account)?;
-    let mut all = model.services(cx)?.meetings().all().iter();
+    let mut all = model.services(cx)?.meetings().planned().all().iter();
     let meeting = all.find(|meeting| meeting.call.as_ref() == Some(call))?;
     Some((meeting.id.clone(), meeting.title.clone().into()))
 }

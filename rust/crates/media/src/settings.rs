@@ -146,11 +146,20 @@ impl Settings {
     pub fn from_1x(choices: &str) -> Self {
         let file: Value = serde_json::from_str(choices).unwrap_or_default();
         let is_known = file["format"] == "aulora-choices-handoff" && file["version"] == 1;
-        let voice = match file.get("voice").filter(|_| is_known) {
+        match file.get("voice").filter(|_| is_known) {
             // Nobody has changed anything about calls.
-            Some(Value::Null) => return Self::default(),
-            Some(Value::Object(voice)) => voice,
-            _ => return Self::unreadable(),
+            Some(Value::Null) => Self::default(),
+            Some(voice) => Self::from_1x_voice(&voice.to_string()),
+            None => Self::unreadable(),
+        }
+    }
+
+    /// Only the part `voice` of that file, for whoever has read the rest. Give it an empty text
+    /// if the file is there and can't be read.
+    #[must_use]
+    pub fn from_1x_voice(voice: &str) -> Self {
+        let Ok(Value::Object(map)) = serde_json::from_str(voice) else {
+            return Self::unreadable();
         };
         let mut settings = Self {
             input_device_id: None,
@@ -158,10 +167,10 @@ impl Settings {
             camera_device_id: None,
             // Only this version can have asked.
             background_shown: false,
-            ..Self::from_json(&Value::Object(voice.clone()).to_string())
+            ..Self::from_json(voice)
         };
         // 1.9.2 always says it.
-        if !voice.contains_key("backgroundEffect") {
+        if !map.contains_key("backgroundEffect") {
             settings.background_effect = BackgroundEffect::Blur;
         }
         settings
@@ -371,6 +380,14 @@ mod tests {
             known(r#", "voice": {"backgroundEffect": ["blur"]}"#),
         ] {
             assert_eq!(effect(&file), BackgroundEffect::Blur, "{file}");
+        }
+        for voice in ["", "null", r#"{"joinMuted": true}"#] {
+            let settings = Settings::from_1x_voice(voice);
+            assert_eq!(
+                settings.background_effect,
+                BackgroundEffect::Blur,
+                "{voice}"
+            );
         }
         // These say clearly that nothing was hidden.
         for file in [
