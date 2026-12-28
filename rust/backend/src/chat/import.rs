@@ -270,8 +270,15 @@ impl Import for Messages {
     async fn part(to: &mut Target, part: Part) -> Result<()> {
         // Every join here is between sets of about the same size. If Postgres takes one
         // of them for tiny, it compares each row with each other one, for hours.
-        // Compiling a plan never pays off either, and wrong costs could ask for it.
-        for setting in ["SET LOCAL enable_nestloop = off", "SET LOCAL jit = off"] {
+        // A merge does the same within a channel: Postgres knows that these rows are
+        // sorted by channel, joins by that alone, and only then looks at the IDs. So only
+        // joins by hash are left. Compiling a plan never pays off either, and wrong costs
+        // could ask for it.
+        for setting in [
+            "SET LOCAL enable_nestloop = off",
+            "SET LOCAL enable_mergejoin = off",
+            "SET LOCAL jit = off",
+        ] {
             sqlx::query(setting).execute(to.db()).await?;
         }
         // Each statement is planned anew: a plan from when the tables were small would
