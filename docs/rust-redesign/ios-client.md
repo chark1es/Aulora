@@ -114,7 +114,8 @@ these Macs, so [`bucket.mjs`](../../rust/apps/mobile-ios/device/bucket.mjs) keep
 
 **Conversations** have their checks in [`talk.rs`](../../rust/apps/mobile-ios/device/talk.rs): answering, an emoji found by
 its name, a photo from the library, the search and its way back, and a server without calls. Apple's audit then looks at
-each of those screens. That it can find something at all, it shows on the probe, which has two faults on purpose.
+each of those screens. That it can find something at all, it shows on the probe, which has two faults on purpose. One check runs with
+the largest letters and keeps pictures of four screens, for people to look at.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends
