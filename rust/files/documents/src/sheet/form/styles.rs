@@ -387,3 +387,10 @@ pub(crate) fn merged(had: &CellFormat, set: &CellFormat) -> CellFormat {
         wrap: set.wrap.or(had.wrap),
     }
 }
+
+/// The styles part's name, if there is one.
+pub(crate) fn name(draft: &Draft, main: &str) -> Result<Option<String>, Refusal> {
+    let mut links = draft.links(main)?.into_iter();
+    let link = links.find(|l| l.kind == "styles");
+    Ok(link.and_then(|l| l.target).filter(|t| draft.has(t)))
+}
