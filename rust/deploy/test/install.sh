@@ -4,6 +4,7 @@
 trap logs ERR
 
 step 'a dry run changes nothing'
+announce first
 answers > "$work/answers"
 ctl install --yes --dry-run --answers "$work/answers" | tee "$work/plan"
 [ ! -e "$site/.env" ] || fail 'the dry run wrote settings'
@@ -19,7 +20,7 @@ code=0
 ctl install --yes --answers "$work/answers" --set SMTP_HOST=nowhere.invalid \
   > "$work/output" 2> "$work/errors" || code=$?
 cat "$work/output" "$work/errors"
-token=$(sed -n 's/^    \([^ ]\{20,\}\)$/\1/p' "$work/output")
+token=$(setup_token)
 [ -n "$token" ] || fail 'no setup token'
 [ "$code" = 3 ] || fail "expected exit code 3, got $code"
 grep -q "couldn't be reached" "$work/errors"

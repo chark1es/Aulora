@@ -16,21 +16,13 @@ sql "UPDATE workspace SET name = 'before the update'"
 token=$(session)
 
 step 'a release with a changed byte is refused'
-bash "$here/release.sh" "$to" next next
-cp "$work/release.json" "$work/good.json"
+announce next
 sed -i 's/A rehearsal/A rehearsaI/' "$work/release.json"
 if ctl update --yes 2> "$work/errors"; then fail 'it took an altered release'; fi
 grep -q "isn't signed" "$work/errors"
-cp "$work/good.json" "$work/release.json"
-
-step 'nobody can sign a release without digests'
-sed "s/@sha256:[0-9a-f]*/:latest/" "$work/good.json" > "$work/loose.json"
-if AULORA_RELEASE_PRIVATE_KEY=$PRIVATE_KEY "$ctl" release sign "$work/loose.json"; then
-  fail 'it signed a release by tag'
-fi
 
 step 'a version that never gets well is undone, with its migration'
-bash "$here/release.sh" "$to" broken next
+announce broken
 if ctl update --yes 2> "$work/errors"; then fail 'a broken version was accepted'; fi
 cat "$work/errors"
 grep -q "$from runs again with all its data" "$work/errors"
@@ -40,7 +32,7 @@ grep -q "$from runs again with all its data" "$work/errors"
 client alive "$token" || fail 'the way back ended sessions'
 
 step 'an update that loses its power halfway is finished'
-bash "$here/release.sh" "$to" next next
+announce next
 # In a session of its own, so that its children die with it.
 setsid "$ctl" update --yes --dir "$site" > "$work/update.log" 2>&1 &
 running=$!

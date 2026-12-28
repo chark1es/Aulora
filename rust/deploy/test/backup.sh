@@ -9,14 +9,17 @@ address() {
   docker inspect -f '{{(index .NetworkSettings.Networks "aulora_data").IPAddress}}' "$(compose ps -q minio)"
 }
 object() {
-  curl -sS --aws-sigv4 'aws:amz:us-east-1:s3' --user "$(setting S3_ACCESS_KEY || true):$(setting S3_SECRET_KEY)" "$@"
+  curl -sS --aws-sigv4 'aws:amz:us-east-1:s3' --user "aulora:$(setting S3_SECRET_KEY)" "$@"
 }
 url() { echo "http://$(address):9000/aulora/$1"; }
 trial() { operator restore "$1" > "$work/report"; }
 in_backups() { compose run --rm -T --entrypoint sh backup -c "$1"; }
 newest() { ctl backup list | grep -v 'off site' | tail -n 1; }
-# The installer leaves this one at its default.
-grep -q '^S3_ACCESS_KEY=' "$site/.env" || echo 'S3_ACCESS_KEY=aulora' >> "$site/.env"
+step 'a clean installation with an owner and a second factor'
+answers > "$work/answers"
+clean_install
+python3 -I "$here/owner.py" $api "$(setup_token)" > /dev/null
+python3 -I "$here/client.py" $api enroll > "$work/factor"
 
 step 'two files that the database names, and one that it does not'
 printf 'first file' > "$work/one"

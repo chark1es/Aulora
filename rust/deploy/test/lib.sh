@@ -4,7 +4,8 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=${WORK:?the folder of this run}
-ctl=${AULORACTL:?the built auloractl}
+share=${SHARE:?what the build job handed on}
+ctl=$share/auloractl
 site=$work/site
 relay=aulora-test-mail
 
@@ -49,6 +50,12 @@ has() { grep "$@" > /dev/null; }
 get() { curl -sS --max-time 20 "$@"; }
 status() { get -o /dev/null -w '%{http_code}' "$@"; }
 
+# Puts one of the signed releases where the installation looks for news.
+announce() {
+  cp "$share/$1.json" "$work/release.json"
+  cp "$share/$1.json.sig" "$work/release.json.sig"
+}
+
 # A relay that keeps what it gets. The server reaches it by name, because it
 # joins the network that the server is in.
 mail_start() {
@@ -70,10 +77,22 @@ AULORA_EMAIL_FROM='Aulora <aulora@example.com>'
 SMTP_HOST=mail
 SMTP_PORT=1025
 SMTP_TLS=none
-AULORA_RELEASE_PUBLIC_KEY=${PUBLIC_KEY:-}
+AULORA_RELEASE_PUBLIC_KEY=$(cat "$share/public-key")
 AULORA_UPDATE_MANIFEST_URL=file://$work/release.json
 ANSWERS
 }
+
+# Answers in $work/answers become a running installation, more options for the
+# installer follow. The relay can only join once the first start made the network.
+clean_install() {
+  announce first
+  mail_start
+  ctl install --yes --no-start --answers "$work/answers" "$@"
+  compose up -d server
+  mail_join
+  ctl install --yes | tee "$work/output"
+}
+setup_token() { sed -n 's/^    \([^ ]\{20,\}\)$/\1/p' "$work/output"; }
 
 logs() {
   compose ps -a || true

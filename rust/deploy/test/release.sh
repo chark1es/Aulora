@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Announces a signed release of images in the job's own registry.
-#   release.sh <version> <tag of server> <tag of tools and proxy>
-. "$(dirname "$0")/lib.sh"
-version=$1 server=$2 others=$3
+# Pushes the images to the run's registry and signs three releases of them:
+# `first`, `next`, and `broken`, whose server never answers. Only the build job
+# runs this. The private key is made here and ends with this script.
+set -euo pipefail
+ctl=${AULORACTL:?} share=${SHARE:?} registry=${REGISTRY:?}
 
 digest() {
   docker push -q "$registry/$1:$2" >/dev/null
   docker image inspect -f '{{join .RepoDigests "\n"}}' "$registry/$1:$2" |
-    grep -m1 "^$registry/$1@sha256:"
+    sed -n "\#^$registry/$1@sha256:#{p;q;}"
 }
-registry=${REGISTRY:?the registry of this run}
-SERVER=$(digest aulora-server "$server") TOOLS=$(digest aulora-tools "$others") \
-  PROXY=$(digest aulora-proxy "$others") VERSION=$version python3 -I - > "$work/release.json" <<'PY'
+# release <name> <version> <tag of server> <tag of tools and proxy>
+release() {
+  local server tools proxy
+  server=$(digest aulora-server "$3")
+  tools=$(digest aulora-tools "$4")
+  proxy=$(digest aulora-proxy "$4")
+  VERSION=$2 SERVER=$server TOOLS=$tools PROXY=$proxy python3 -I - > "$share/$1.json" <<'PY'
 import json, os
 print(json.dumps({
     "format": 1,
@@ -22,4 +27,27 @@ print(json.dumps({
     "images": {name: os.environ[name.upper()] for name in ("server", "tools", "proxy")},
 }))
 PY
-AULORA_RELEASE_PRIVATE_KEY=${PRIVATE_KEY:?} "$ctl" release sign "$work/release.json"
+  AULORA_RELEASE_PRIVATE_KEY=$private "$ctl" release sign "$share/$1.json"
+}
+
+keys=$("$ctl" release new-key)
+private=$(sed -n 's/^AULORA_RELEASE_PRIVATE_KEY=//p' <<<"$keys")
+# So that not even a mistake below could print it.
+echo "::add-mask::$private"
+sed -n 's/^AULORA_RELEASE_PUBLIC_KEY=//p' <<<"$keys" > "$share/public-key"
+
+release first "${FROM:?}" first first
+release next "${TO:?}" next next
+release broken "$TO" broken next
+
+# Nobody can sign a release that names an image without its digest.
+loose=$(mktemp)
+sed 's/@sha256:[0-9a-f]*/:latest/' "$share/next.json" > "$loose"
+if AULORA_RELEASE_PRIVATE_KEY=$private "$ctl" release sign "$loose"; then
+  echo 'FAILED: it signed a release by tag' >&2
+  exit 1
+fi
+if grep -rqF -- "$private" "$share" --include='*.json' --include='*.sig' --include=public-key; then
+  echo 'FAILED: the private key is among the files that are handed on' >&2
+  exit 1
+fi

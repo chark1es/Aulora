@@ -10,7 +10,6 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
   -subj '/CN=team.example.com' -addext 'subjectAltName=DNS:team.example.com,DNS:convex.example.com' \
   -keyout key.pem -out chain.pem 2>/dev/null
 cd - > /dev/null
-mail_start
 answers > "$work/answers"
 cat >> "$work/answers" <<'SETTINGS'
 AULORA_HTTP_BIND=127.0.0.1:8080
@@ -20,11 +19,7 @@ AULORA_OUTER_PROXIES=203.0.113.7
 LIVEKIT_FIND_ADDRESS=false
 NODE_IP=127.0.0.1
 SETTINGS
-# The first start makes the network that the relay joins.
-ctl install --yes --no-start --answers "$work/answers" --cert "$work/chain.pem" --key "$work/key.pem" --calls
-compose up -d server
-mail_join
-ctl install --yes
+clean_install --cert "$work/chain.pem" --key "$work/key.pem" --calls
 
 ask() {
   curl -sS --max-time 20 --cacert "$work/chain.pem" --resolve team.example.com:8443:127.0.0.1 \

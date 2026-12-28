@@ -120,11 +120,11 @@ jobs:
           if ($LASTEXITCODE -eq 0) { exit 1 }
           exit 0
 
-  stack:
-    # The real images and Compose files, from a clean installation to a restore.
+  build:
+    # The programs and images of two versions, once for all the jobs below.
     needs: quick
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       REGISTRY: 127.0.0.1:5000
       FROM: 2.0.0-ci.1
@@ -142,19 +142,12 @@ jobs:
         working-directory: rust
         run: |
           cargo build -p aulora-operator --locked
-          mkdir -p "$RUNNER_TEMP/work"
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "AULORACTL=$PWD/target/debug/auloractl" >> "$GITHUB_ENV"
-          # A key for this run only.
-          target/debug/auloractl release new-key > "$RUNNER_TEMP/keys"
-          private=$(sed -n 's/^AULORA_RELEASE_PRIVATE_KEY=//p' "$RUNNER_TEMP/keys")
-          echo "::add-mask::$private"
-          echo "PRIVATE_KEY=$private" >> "$GITHUB_ENV"
-          sed -n 's/^AULORA_RELEASE_PUBLIC_KEY=/PUBLIC_KEY=/p' "$RUNNER_TEMP/keys" >> "$GITHUB_ENV"
-      - name: Build the images of two versions
+          mkdir -p "$RUNNER_TEMP/share/registry"
+          cp target/debug/auloractl "$RUNNER_TEMP/share/auloractl"
+          echo "SHARE=$RUNNER_TEMP/share" >> "$GITHUB_ENV"
+          echo "AULORACTL=$RUNNER_TEMP/share/auloractl" >> "$GITHUB_ENV"
+      - name: Build the images
         run: |
-          docker run -d --name registry -p 127.0.0.1:5000:5000 \
-            registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
           build() {
             for target in server tools proxy; do
               docker build -q -f rust/deploy/Dockerfile --target "$target" \
@@ -168,28 +161,75 @@ jobs:
           printf 'FROM %s\nENTRYPOINT ["/aulora", "health"]\n' "$REGISTRY/aulora-server:next" |
             docker build -q -t "$REGISTRY/aulora-server:broken" -
           docker image ls "$REGISTRY/*"
-      - name: Install
+      - name: Push and sign them
         run: |
-          bash rust/deploy/test/release.sh "$FROM" first first
-          bash rust/deploy/test/install.sh
-      - name: The guard of second factors
-        run: bash rust/deploy/test/roles.sh
-      - name: Update, interrupt, roll back
-        run: bash rust/deploy/test/update.sh
-      - name: Back up, damage, restore
-        run: bash rust/deploy/test/backup.sh
-      - name: TLS, old addresses and calls
+          docker run -d --name registry -p 127.0.0.1:5000:5000 -v "$SHARE/registry:/var/lib/registry" \
+            registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 "http://$REGISTRY/v2/"
+          bash rust/deploy/test/release.sh
+          docker stop registry
+          # The registry's own files, so that the images keep their digests.
+          sudo tar -C "$SHARE" -cf "$RUNNER_TEMP/stack.tar" .
+          sudo chown "$(id -u)" "$RUNNER_TEMP/stack.tar"
+          ls -lh "$RUNNER_TEMP/stack.tar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deploy-stack
+          path: ${{ runner.temp }}/stack.tar
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  stack:
+    # The real images and Compose files. Each part has an installation of its own.
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: install, second factors, update, roll back
+            scripts: install roles update
+          - part: back up, damage, restore
+            scripts: backup
+          - part: TLS, old addresses, calls
+            scripts: tls
+    name: stack (${{ matrix.part }})
+    env:
+      FROM: 2.0.0-ci.1
+      TO: 2.0.0-ci.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deploy-stack
+          path: ${{ runner.temp }}
+      - name: Start the registry of this run
         run: |
-          (cd "$WORK/site" && docker compose --profile '*' down --volumes)
-          docker rm -f aulora-test-mail aulora-test-store
-          mkdir "$WORK/tls"
-          export WORK=$WORK/tls
-          bash rust/deploy/test/release.sh "$FROM" first first
-          bash rust/deploy/test/tls.sh
+          mkdir -p "$RUNNER_TEMP/share" "$RUNNER_TEMP/work"
+          sudo tar -C "$RUNNER_TEMP/share" -xf "$RUNNER_TEMP/stack.tar"
+          rm -f -- "${RUNNER_TEMP:?}/stack.tar"
+          echo "SHARE=$RUNNER_TEMP/share" >> "$GITHUB_ENV"
+          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
+          docker run -d --name registry -p 127.0.0.1:5000:5000 \
+            -v "$RUNNER_TEMP/share/registry:/var/lib/registry:ro" \
+            registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:5000/v2/
+      - name: Run the tests
+        env:
+          SCRIPTS: ${{ matrix.scripts }}
+        run: |
+          for script in $SCRIPTS; do
+            echo "::group::$script"
+            bash "rust/deploy/test/$script.sh"
+            echo "::endgroup::"
+          done
       - name: Show what happened
         if: failure()
         run: |
-          for site in "$WORK/site" "$WORK/tls/site"; do
-            [ -d "$site" ] || continue
-            (cd "$site" && docker compose --profile '*' ps -a && docker compose --profile '*' logs --no-color --tail=150)
-          done
+          cd "$WORK/site"
+          docker compose --profile '*' ps -a
+          docker compose --profile '*' logs --no-color --tail=150
