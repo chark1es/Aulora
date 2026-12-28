@@ -4,17 +4,21 @@
 //! **For other features.** Call [`record`] when a member shows presence or
 //! sends a message. Never ask whether there is a license before you let
 //! someone do something.
+mod import;
 mod proof;
 mod refresh;
 mod report;
 
-use crate::{Address, Answer, Caller, Ctx, Error, Handle, Module, Result, State, View, http::Body};
+use crate::{
+    Address, Answer, Caller, Ctx, Error, Handle, Happening, MessageHook, Module, Result, State,
+    View, http::Body,
+};
 use crate::{access, administration, identity, limit, trouble};
 use aulora_api::{
     Id,
     licensing::{GetLicense, License, LicenseState, RemoveKey, SetKey, Verified, path},
 };
-use aulora_crypto::Context;
+use aulora_crypto::{Context, scope};
 use axum::{Json, Router, extract::State as Shared, routing::post};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -115,8 +119,10 @@ struct Row {
     problem: Option<String>,
 }
 
+const KEY: &str = "license-key";
+
 fn key_context() -> Context {
-    Context::new("license-key")
+    Context::new(KEY)
 }
 
 async fn load(state: &State, db: &mut PgConnection) -> Result<Row> {
@@ -239,32 +245,44 @@ fn month(ms: i64) -> String {
 /// in, shows presence or sends a message, in the same transaction.
 ///
 /// It does nothing for bots, for people who aren't members, and without a
-/// license that is billed by activity. Usually it only reads two rows. An
-/// outage of the licensing server doesn't stop it before the paid term ends.
+/// license that is billed by activity. It writes one row for each person and
+/// month, and otherwise only looks at three. It waits for nobody else, and no
+/// stored value makes it fail. An outage of the licensing server doesn't stop
+/// it before the paid term ends.
 pub(crate) async fn record(db: &mut PgConnection, user: &Id, now: i64) -> Result<()> {
     sqlx::query(
-        "WITH added AS (
-            INSERT INTO license_activity (license_id, month, user_id, at)
-            SELECT l.verdict->>'licenseId', $2, m.user_id, $3
-            FROM license l JOIN members m ON m.user_id = $1 AND m.bot_grants IS NULL
-            WHERE l.verdict->>'state' = 'active' AND l.verdict->>'billingModel' = $4
-            AND l.verdict->>'licenseId' IS NOT NULL AND (l.verdict->>'expiresAt')::bigint > $3
-            AND NOT EXISTS (SELECT 1 FROM license_activity a
-                WHERE a.license_id = l.verdict->>'licenseId' AND a.month = $2
-                AND a.user_id = m.user_id)
-            ON CONFLICT DO NOTHING RETURNING license_id
-         )
-         INSERT INTO license_months (id, license_id, month, created_at)
-         SELECT $5, license_id, $2, $3 FROM added ON CONFLICT DO NOTHING",
+        "INSERT INTO license_activity (license_id, month, user_id, at)
+         SELECT l.verdict->>'licenseId', $2, m.user_id, $3
+         FROM license l JOIN members m ON m.user_id = $1 AND m.bot_grants IS NULL
+         WHERE l.verdict->>'state' = 'active' AND l.verdict->>'billingModel' = $4
+         AND l.verdict->>'licenseId' IS NOT NULL AND l.verdict->'expiresAt' > to_jsonb($3::bigint)
+         AND NOT EXISTS (SELECT 1 FROM license_activity a
+            WHERE a.license_id = l.verdict->>'licenseId' AND a.month = $2
+            AND a.user_id = m.user_id)
+         ON CONFLICT DO NOTHING",
     )
     .bind(user.as_str())
     .bind(month(now))
     .bind(now)
     .bind(BILLED)
-    .bind(crate::new_id(now).as_str())
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// Whoever sends a message is active, also without a request in between.
+struct Senders;
+impl MessageHook for Senders {
+    async fn on(ctx: &mut Ctx, what: &Happening<'_>) -> Result<()> {
+        // The server writes a line about a pin, and nobody sent that.
+        if let Happening::Posted(message) = what
+            && message.system.is_none()
+        {
+            let now = ctx.now;
+            record(ctx.db(), &message.author, now).await?;
+        }
+        Ok(())
+    }
 }
 
 /// [`record`] for a request that must go on whatever happens here. Never use
@@ -380,11 +398,18 @@ impl Answer for GetLicense {
 }
 
 pub fn module() -> Module {
-    Module::new()
+    let module = Module::new()
         .migration(
             1510,
             "licensing",
             include_str!("../../migrations/1510_licensing.sql"),
+        )
+        .sealed("license", "key_sealed", KEY, "''")
+        .sealed(
+            "license_report_keys",
+            "sealed",
+            scope::LICENSE_REPORT_KEY,
+            "license_id",
         )
         .kept("license")
         .query::<GetLicense>()
@@ -393,11 +418,13 @@ pub fn module() -> Module {
         .job::<refresh::Refresh>()
         .job::<refresh::Now>()
         .job::<report::Report>()
+        .message_hook::<Senders>()
         .routes(
             Router::new()
                 .route(path::KEY, post(set_key))
                 .route(path::VERIFY, post(verify)),
-        )
+        );
+    import::importers(module)
 }
 
 #[cfg(test)]

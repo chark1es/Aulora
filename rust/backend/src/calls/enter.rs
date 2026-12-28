@@ -1,7 +1,7 @@
 //! Starting, answering and joining, which all end in one seat.
 use super::{
     room_name,
-    store::{self, Leaving, Row, Seat},
+    store::{self, Leaving, Row, Seat, Who},
     stream, watch,
     watch::CallMoment,
 };
@@ -12,29 +12,57 @@ use crate::{
 use aulora_api::{
     Id,
     access::ChannelKind,
-    calls::{CallKind, CallStatus, Entry, JoinCall, Media, Rights, StartCall, identity},
+    calls::{CallKind, CallStatus, Entry, JoinCall, Media, Rights, StartCall, VideoCodec},
 };
 use std::collections::HashSet;
 
 const TRIES: usize = 5;
 
 /// Who enters, and with what.
-struct Arriving {
-    user: Id,
-    client: Id,
-    session: Id,
+pub(super) struct Arriving {
+    /// The account, or a guest's session.
+    pub user: Id,
+    pub client: Id,
+    /// The sign-in, which a guest doesn't have.
+    pub session: Option<Id>,
+    /// Sealed, and only for a guest.
+    pub guest_name: Option<String>,
     /// The most people that a call may have.
-    room_for: usize,
+    pub room_for: usize,
+    pub decodes: Vec<VideoCodec>,
 }
 
-enum Arrival {
+impl Arriving {
+    fn who(&self) -> Who<'_> {
+        match self.guest_name {
+            Some(_) => Who::Guest(&self.user),
+            None => Who::Member(&self.user),
+        }
+    }
+}
+
+/// A call that doesn't exist yet.
+pub(super) struct Opening<'a> {
+    pub id: Id,
+    pub channel: Option<&'a Id>,
+    pub kind: CallKind,
+    /// Whom to ring, if anyone. `Some(None)` is everyone in the conversation.
+    pub ring: Option<Option<&'a [Id]>>,
+}
+
+pub(super) enum Arrival {
     Welcome(Arriving),
     /// Another client has the seat.
     Elsewhere(Entry),
 }
 
 /// Reads the caller's seat, once nobody else can enter on their behalf.
-async fn arrive(ctx: &mut Ctx, client: &Id, takeover: bool) -> Result<Arrival> {
+pub(super) async fn arrive(
+    ctx: &mut Ctx,
+    client: &Id,
+    takeover: bool,
+    decodes: &[VideoCodec],
+) -> Result<Arrival> {
     let (user, session) = {
         let caller = ctx.caller()?;
         (caller.user.clone(), caller.session.clone())
@@ -54,8 +82,10 @@ async fn arrive(ctx: &mut Ctx, client: &Id, takeover: bool) -> Result<Arrival> {
     Ok(Arrival::Welcome(Arriving {
         user,
         client: client.clone(),
-        session,
+        session: Some(session),
+        guest_name: None,
         room_for: settings.max_call_participants as usize,
+        decodes: decodes.to_vec(),
     }))
 }
 
@@ -102,8 +132,7 @@ async fn sit(
     let mut media = Media::default();
     if let Some(here) = here {
         let room = call.room.clone();
-        let old = identity(&here.user, here.generation);
-        store::evict(ctx, &room, &old, Leaving::Free).await?;
+        store::evict(ctx, &room, &here.identity(), Leaving::Free).await?;
         if here.client == who.client {
             media = here.media;
         } else if call.sharer.as_ref() == Some(&who.user) {
@@ -115,7 +144,7 @@ async fn sit(
         call: call.id.clone(),
         user: who.user.clone(),
         client: who.client.clone(),
-        session: Some(who.session.to_string()),
+        session: who.session.as_ref().map(Id::to_string),
         generation: call.last_seat,
         joined_at: here.map_or(ctx.now, |seat| seat.joined_at),
         media,
@@ -124,6 +153,10 @@ async fn sit(
         missing_since: Some(ctx.now),
         reported_at: None,
         renew_at: None,
+        key: here.map_or_else(|| ctx.new_id(), |seat| seat.key.clone()),
+        guest_name: who.guest_name.clone(),
+        // Also on the same client, which may be a newer one by now.
+        decodes: who.decodes.clone(),
     };
     store::put_seat(ctx.db(), &seat).await?;
     if here.is_none() {
@@ -133,20 +166,31 @@ async fn sit(
 }
 
 /// Enters an existing call. `None` if it has ended.
-async fn join(ctx: &mut Ctx, id: &Id, who: &Arriving) -> Result<Option<Entry>> {
+pub(super) async fn join(ctx: &mut Ctx, id: &Id, who: &Arriving) -> Result<Option<Entry>> {
     let (state, now) = (ctx.state.clone(), ctx.now);
     let (call, old) = lock_both(ctx, id, who).await?;
     let Some(mut call) = call.filter(|call| !call.over()) else {
         return Ok(None);
     };
     // Everything that can refuse comes before the first change.
-    let rights = store::rights(&state, ctx.db(), &call, &who.user, now).await?;
+    let rights = store::rights(&state, ctx.db(), &call, who.who(), now).await?;
     let seats = store::seats(ctx.db(), &[&call.id]).await?;
     let here = seats.iter().find(|seat| seat.user == who.user);
     if here.is_none() && seats.len() >= who.room_for {
         return Ok(Some(Entry::Full));
     }
     move_out(ctx, who, old).await?;
+    if here.is_none() {
+        // Somebody has let them in again.
+        sqlx::query(
+            "UPDATE call_limits SET displaced = false
+             WHERE call_id = $1 AND user_id = $2 AND displaced",
+        )
+        .bind(call.id.as_str())
+        .bind(who.user.as_str())
+        .execute(ctx.db())
+        .await?;
+    }
     let generation = sit(ctx, &mut call, who, here, rights).await?;
     let rung = ["ringing", "quiet", "declined", "missed"];
     let was_ringing = store::ringing(ctx.db(), &[&call.id]).await?;
@@ -174,10 +218,10 @@ async fn entered(
     generation: i64,
     created: bool,
 ) -> Result<Entry> {
-    let now = ctx.now;
-    let call = stream::one(ctx.db(), call, &who.user, now).await?;
+    let (state, now) = (ctx.state.clone(), ctx.now);
+    let call = stream::one(&state, ctx.db(), call, &who.user, now).await?;
     Ok(Entry::Joined {
-        call,
+        call: Box::new(call),
         generation,
         created,
     })
@@ -196,7 +240,7 @@ async fn ring(ctx: &mut Ctx, call: &Row, asked: Option<&[Id]>) -> Result<Vec<Id>
         if user == call.initiator || asked.as_ref().is_some_and(|ids| !ids.contains(&user)) {
             continue;
         }
-        match store::rights(&state, ctx.db(), call, &user, now).await {
+        match store::rights(&state, ctx.db(), call, Who::Member(&user), now).await {
             Ok(_) => rung.push(user),
             Err(Error::Failure(_)) => {}
             Err(e) => return Err(e),
@@ -212,15 +256,14 @@ async fn ring(ctx: &mut Ctx, call: &Row, asked: Option<&[Id]>) -> Result<Vec<Id>
     Ok(rung)
 }
 
-/// Starts the call of a channel that has none. `None` if someone else was faster.
-async fn create(
+/// Starts a call where there is none. `None` if someone else was faster.
+pub(super) async fn create(
     ctx: &mut Ctx,
-    start: &StartCall,
+    opening: &Opening<'_>,
     who: &Arriving,
-    direct: bool,
 ) -> Result<Option<Entry>> {
-    let (state, now, id) = (ctx.state.clone(), ctx.now, ctx.new_id());
-    let room = room_name(ctx.db(), &id, 1).await?;
+    let (state, now, id) = (ctx.state.clone(), ctx.now, &opening.id);
+    let room = room_name(ctx.db(), id, 1).await?;
     // Waits for another start in this channel to commit, and then does nothing.
     let created = sqlx::query(
         "INSERT INTO calls (id, channel_id, kind, status, initiator, started_at, room, checked_at)
@@ -228,8 +271,8 @@ async fn create(
          ON CONFLICT (channel_id) WHERE status <> 'ended' DO NOTHING",
     )
     .bind(id.as_str())
-    .bind(start.channel.as_str())
-    .bind(store::kind_name(start.kind))
+    .bind(opening.channel.map(Id::as_str))
+    .bind(store::kind_name(opening.kind))
     .bind(who.user.as_str())
     .bind(now)
     .bind(room)
@@ -238,14 +281,14 @@ async fn create(
     if created.rows_affected() == 0 {
         return Ok(None);
     }
-    let (call, old) = lock_both(ctx, &id, who).await?;
+    let (call, old) = lock_both(ctx, id, who).await?;
     let mut call = call.ok_or_else(Error::not_found)?;
-    let rights = store::rights(&state, ctx.db(), &call, &who.user, now).await?;
+    let rights = store::rights(&state, ctx.db(), &call, who.who(), now).await?;
     move_out(ctx, who, old).await?;
     watch::tell(ctx, &call, CallMoment::Started).await?;
     let generation = sit(ctx, &mut call, who, None, rights).await?;
-    if direct {
-        let rung = ring(ctx, &call, start.ring.as_deref()).await?;
+    if let Some(asked) = opening.ring {
+        let rung = ring(ctx, &call, asked).await?;
         if !rung.is_empty() {
             call.status = CallStatus::Ringing;
             watch::tell(ctx, &call, CallMoment::Ringing(rung)).await?;
@@ -256,7 +299,7 @@ async fn create(
     Ok(Some(entered(ctx, call, who, generation, true).await?))
 }
 
-async fn is_off(ctx: &mut Ctx, kind: CallKind) -> Result<bool> {
+pub(super) async fn is_off(ctx: &mut Ctx, kind: CallKind) -> Result<bool> {
     let settings = access::settings(ctx.db()).await?;
     Ok(!store::available(&ctx.state, &settings, kind))
 }
@@ -276,20 +319,22 @@ impl Handle for StartCall {
         if is_off(ctx, self.kind).await? {
             return Ok(Entry::Off);
         }
-        let who = match arrive(ctx, &self.client, self.takeover).await? {
+        let who = match arrive(ctx, &self.client, self.takeover, &self.decodes).await? {
             Arrival::Welcome(who) => who,
             Arrival::Elsewhere(entry) => return Ok(entry),
         };
         for _ in 0..TRIES {
-            let live: Option<String> = sqlx::query_scalar(
-                "SELECT id FROM calls WHERE channel_id = $1 AND status <> 'ended'",
-            )
-            .bind(self.channel.as_str())
-            .fetch_optional(ctx.db())
-            .await?;
-            let entry = match live {
-                Some(id) => join(ctx, &crate::stored_id(id)?, &who).await?,
-                None => create(ctx, &self, &who, direct).await?,
+            let entry = match store::live_in(ctx.db(), &self.channel).await? {
+                Some(id) => join(ctx, &id, &who).await?,
+                None => {
+                    let opening = Opening {
+                        id: ctx.new_id(),
+                        channel: Some(&self.channel),
+                        kind: self.kind,
+                        ring: direct.then_some(self.ring.as_deref()),
+                    };
+                    create(ctx, &opening, &who).await?
+                }
             };
             if let Some(entry) = entry {
                 return Ok(entry);
@@ -301,17 +346,14 @@ impl Handle for StartCall {
 
 impl Handle for JoinCall {
     async fn run(self, ctx: &mut Ctx) -> Result<Entry> {
-        let (user, now) = (ctx.user()?, ctx.now);
-        let call = store::find(ctx.db(), &self.call).await?;
-        let call = call.ok_or_else(Error::not_found)?;
-        access::require(ctx.db(), &user, Permission::Connect, &call.scope(), now).await?;
+        let (call, _) = store::reach(ctx, &self.call).await?;
         if call.over() {
             return Ok(Entry::Ended);
         }
         if is_off(ctx, call.kind).await? {
             return Ok(Entry::Off);
         }
-        let who = match arrive(ctx, &self.client, self.takeover).await? {
+        let who = match arrive(ctx, &self.client, self.takeover, &self.decodes).await? {
             Arrival::Welcome(who) => who,
             Arrival::Elsewhere(entry) => return Ok(entry),
         };

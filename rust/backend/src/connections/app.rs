@@ -16,6 +16,7 @@ use crate::{
     identity::{Params, confirmed, cookie_name, digest, secret, send_back, valid_tx, visit_cookie},
     limit, stored_id,
 };
+use anyhow::Context;
 use aulora_api::{
     connections::{
         GetSetup, RemoveGithubApp, Service, Setup, SetupLevel, Source, StartApp, Started, path,
@@ -28,13 +29,14 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, header},
     response::{Html, IntoResponse, Response},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 pub(super) const REGISTERED: &str = "/oauth/github/app";
 const WEBHOOK: &str = "/v2/github/webhook";
-const SEALED: &str = "connection.app";
+pub(super) const SEALED: &str = "connection.app";
 /// GitHub gives an hour for the whole way.
 const VISIT_MS: i64 = 60 * MINUTE_MS;
 /// The longest name that GitHub takes. The owner can change it there.
@@ -260,6 +262,18 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+const STYLE: &str = "body{font:1rem/1.5 system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem}\
+                     button{font:inherit;padding:.5rem 1rem}";
+
+/// Allows the page its form and exactly this style.
+fn policy() -> String {
+    format!(
+        "default-src 'none'; style-src 'sha256-{}'; form-action https://github.com; \
+         frame-ancestors 'none'; base-uri 'none'",
+        STANDARD.encode(digest(STYLE))
+    )
+}
+
 /// GitHub wants a form, so this is the one page that the server writes itself.
 /// It has no script.
 fn page(origin: &str, organization: Option<&str>, visit: &str) -> String {
@@ -271,8 +285,7 @@ fn page(origin: &str, organization: Option<&str>, visit: &str) -> String {
     format!(
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width\"><title>Register a GitHub App</title>\
-         <style>body{{font:1rem/1.5 system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem}}\
-         button{{font:inherit;padding:.5rem 1rem}}</style>\
+         <style>{STYLE}</style>\
          <h1>Register a GitHub App</h1>\
          <p>GitHub shows you the app once more. It can read and comment on issues and pull \
          requests, only in repositories that their owners choose, and only for people who \
@@ -316,16 +329,13 @@ pub(super) async fn go(
     let headers = response.headers_mut();
     let cookie = visit_cookie(&visit, &browser, VISIT_MS / 1000);
     headers.insert(header::SET_COOKIE, cookie);
-    let fixed: [(HeaderName, &'static str); 4] = [
+    let policy = HeaderValue::from_str(&policy()).context("the policy is no header")?;
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    let fixed: [(HeaderName, &'static str); 3] = [
         (header::CACHE_CONTROL, "no-store"),
         // GitHub sees which server it is, and not the ticket in the address.
         (header::REFERRER_POLICY, "strict-origin"),
         (header::X_FRAME_OPTIONS, "DENY"),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; style-src 'unsafe-inline'; form-action https://github.com; \
-             frame-ancestors 'none'; base-uri 'none'",
-        ),
     ];
     for (name, value) in fixed {
         headers.insert(name, HeaderValue::from_static(value));

@@ -21,26 +21,27 @@ cat "$work/vault.log"
 [ "$(stat -c %a "$site/vault-unseal.json")" = 600 ]
 for secret in VAULT_TOKEN AULORA_KEK_WRAPPED AULORA_ENCRYPTION_KEY; do
   [ -n "$(setting $secret)" ] || fail "$secret is missing"
-  if grep -qF "$(setting $secret)" "$work/vault.log"; then fail "it showed $secret"; fi
+  if grep -qF -- "$(setting $secret)" "$work/vault.log"; then fail "it showed $secret"; fi
 done
-compose up -d
 server_ready || fail 'it did not start with both keys'
-[ "$(active)" = '1 local' ] || fail 'the new key was used before it was asked for'
-aulora rotate-key
-compose restart server
-server_ready
 [ "$(active)" = '2 vault' ]
 aulora doctor > "$work/doctor"
 cat "$work/doctor"
 has 'active version 2 from vault' < "$work/doctor"
 has 'older version 1 from local' < "$work/doctor"
 
-step 'old data opens with the old key, and new data gets the new one'
+step 'old data opens, new data gets the new key, and then the old data does too'
 proxy_ready
 token=$(session) || fail 'the second factor from before is unreadable'
 python3 -I "$here/client.py" $api new-codes "$token"
-[ "$(sealed_with totp_secret)" = 1 ]
 [ "$(sealed_with backup_codes)" = 2 ]
+moved() { [ "$(sealed_with totp_secret)" = 2 ]; }
+wait_for 150 'the old secret under the new key' moved
+python3 -I "$here/client.py" $api alive "$token"
+# Receipts keep the old key in use for a month, so nobody can take it away now.
+ctl key status | has 'version 1: still needed'
+if ctl key remove 1 --yes; then fail 'it removed a key that is in use'; fi
+setting AULORA_RETIRED_KEYS | has local
 
 step "the server's token can only decrypt"
 as_server() {
@@ -62,6 +63,15 @@ ctl backup
 new=$(ctl backup list | grep -v 'off site' | tail -n 1)
 operator restore "$new" > "$work/report" || { cat "$work/report"; fail 'the new backup'; }
 
+step 'one that was replaced, as by an update, is opened again'
+closed() { compose exec -T vault vault status > /dev/null 2>&1 && return 1 || [ $? = 2 ]; }
+compose up -d --force-recreate vault
+wait_for 30 'the new Vault' closed
+ctl check > "$work/check" || true
+grep -q '^warning *vault: it is closed' "$work/check" || { cat "$work/check"; fail 'nobody says so'; }
+ctl install --yes
+if closed; then fail 'it stayed closed'; fi
+
 step 'a restart seals it, and the server waits'
 compose restart vault
 compose restart server
@@ -80,6 +90,11 @@ get $api/v2/config | has '"code":"unavailable"'
 [ "$(compose logs --no-color --since "$started" server | grep -c 'Vault is sealed')" = 1 ] ||
   fail 'it says so at every try'
 
+step 'the check knows that the address is right, and what the server waits for'
+if ctl check > "$work/check"; then fail 'the check saw nothing wrong'; fi
+cat "$work/check"
+grep -q "public address: it leads here, and the server isn't ready: .*Vault is sealed" "$work/check"
+
 step 'meanwhile the doctor says what is wrong, and backups go on'
 if aulora doctor > "$work/doctor"; then fail 'the doctor saw nothing wrong'; fi
 has "active version 2 from vault can't be used: Vault is sealed" < "$work/doctor"
@@ -93,7 +108,7 @@ if ctl vault unseal; then fail 'it opened without a key'; fi
 wrong=$(head -c 32 /dev/zero | base64)
 if ctl vault unseal --ask <<<"$wrong"; then fail 'a wrong key opened it'; fi
 ctl vault unseal --ask <<<"$unseal" > "$work/vault.log"
-if grep -qF "$unseal" "$work/vault.log"; then fail 'it showed the key'; fi
+if grep -qF -- "$unseal" "$work/vault.log"; then fail 'it showed the key'; fi
 server_ready || fail 'the server did not come back'
 [ "$(since)" = "$started" ] || fail 'the server had to be restarted'
 ctl vault unseal | has 'open already'

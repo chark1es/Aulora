@@ -16,7 +16,7 @@ use aulora_api::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-const LETTER: &str = "github.comment";
+pub(super) const LETTER: &str = "github.comment";
 /// GitHub's own limit.
 const MAX_BODY: usize = 65_536;
 /// Clocks differ, and `since` looks at GitHub's.
@@ -62,9 +62,29 @@ impl Handle for SendComment {
         .bind(now)
         .execute(ctx.db())
         .await?;
-        ctx.enqueue(&Post { id: id.clone() }, None, now).await?;
+        ctx.enqueue(&Post { id: id.clone() }, Some(id.as_str()), now)
+            .await?;
         Ok(id)
     }
+}
+
+/// Sends what waited while the addon was off. Its week starts now. If a job for one
+/// is just ending, it runs once more.
+pub(super) async fn again(ctx: &mut Ctx) -> Result<()> {
+    let now = ctx.now;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "UPDATE github_comments SET created_at = $1 WHERE letter IS NOT NULL RETURNING id",
+    )
+    .bind(now)
+    .fetch_all(ctx.db())
+    .await?;
+    for id in ids {
+        let job = Post {
+            id: stored_id(id.clone())?,
+        };
+        ctx.enqueue(&job, Some(&id), now).await?;
+    }
+    Ok(())
 }
 
 impl Answer for GetSent {
@@ -148,7 +168,9 @@ impl Job for Post {
                 self.end(run, &user, "failed", None, message).await
             }
             // Nothing was sent this time.
-            Err(trouble @ (Trouble::Resting(_) | Trouble::Unavailable)) if !last => {
+            Err(trouble @ (Trouble::Resting(_) | Trouble::Unavailable | Trouble::SwitchedOff))
+                if !last || matches!(trouble, Trouble::SwitchedOff) =>
+            {
                 if !uncertain {
                     sqlx::query(
                         "UPDATE github_comments SET state = 'queued', sending_since = NULL
@@ -157,6 +179,10 @@ impl Job for Post {
                     .bind(self.id.as_str())
                     .execute(state.pool())
                     .await?;
+                }
+                // Then `again` sends it.
+                if matches!(trouble, Trouble::SwitchedOff) {
+                    return Ok(());
                 }
                 Err(trouble.into())
             }

@@ -11,17 +11,24 @@ mod grants;
 mod host;
 mod keep;
 mod list;
+mod live;
+mod native;
+mod pages;
+mod picked;
 mod restore;
 mod rights;
+mod search;
 mod stream;
 #[cfg(test)]
 mod tests;
 
 use edit::Editor;
 pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
-pub(crate) use grants::{Asked, Grants, TokenError, disconnecting, picked, use_grants};
-#[allow(unused_imports)] // For the installer's restore.
-pub(crate) use restore::{Checked, mark_restored, verify_restore};
+pub(crate) use grants::{
+    Asked, Grants, TokenError, disconnecting, picked, switched_on, use_grants,
+};
+pub use pages::{PAGE_WORKER, examine_pages, page_worker};
+pub(crate) use restore::{Checked, mark_restored, measure, verify_restore};
 
 use crate::{
     Error, Inner, Module, Result, Settings, State,
@@ -70,16 +77,41 @@ pub fn module() -> Module {
             "edits on the server",
             include_str!("../../migrations/1311_file_edits.sql"),
         )
+        .migration(
+            1312,
+            "google documents",
+            include_str!("../../migrations/1312_google_files.sql"),
+        )
+        .migration(
+            1313,
+            "edits of google documents",
+            include_str!("../../migrations/1313_google_edits.sql"),
+        )
+        // The bytes of versions and what Drive's sync remembers are sealed with the
+        // log's own keys. Those are sealed here, so nothing else has to change.
+        .sealed("file_keys", "sealed", LOG_KEY, "version::text")
+        .sealed("files", "name", host::NAME, "id")
+        .sealed("drive_copies", "name", host::COPY, "''")
+        .sealed("google_files", "name", native::NAME, "id")
+        .sealed(
+            "google_edits",
+            "answer",
+            live::ANSWER,
+            "google_id || ':' || save_id",
+        )
         .command::<api::Rename>()
         .command::<api::Move>()
         .command::<api::Share>()
         .command::<api::Delete>()
         .command::<api::Undelete>()
+        .command::<api::RemoveGoogle>()
         .query::<api::List>()
+        .query::<api::Search>()
         .query::<api::Open>()
         .query::<api::History>()
         .query::<api::Conflicts>()
         .query::<api::Content>()
+        .query::<api::GetGoogleFiles>()
         .query::<api::GetTerms>()
         .query::<api::PreviewDisconnect>()
         .query::<api::GetNotices>()
@@ -98,6 +130,8 @@ pub fn module() -> Module {
 pub(crate) struct Cache {
     log: OnceCell<Log>,
     sync: OnceCell<drive::Syncing>,
+    /// The same adapter as in `sync`, so that both share its quota.
+    google: OnceLock<Arc<aulora_google_drive::GoogleDrive>>,
     grants: OnceLock<Arc<dyn Grants>>,
     editors: OnceLock<Vec<Arc<dyn Editor>>>,
     changes: OnceLock<Arc<Semaphore>>,
@@ -105,6 +139,11 @@ pub(crate) struct Cache {
     /// What is being done to a file right now, by name.
     turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     views: Mutex<VecDeque<Seen>>,
+    /// Google documents as somebody saw them.
+    docs: Mutex<VecDeque<live::KeptDoc>>,
+    windows: Mutex<VecDeque<live::KeptWindow>>,
+    decks: Mutex<VecDeque<live::KeptDeck>>,
+    pages: OnceLock<Arc<pages::Desk>>,
 }
 
 /// A version, and how its name says that it is shown.
@@ -254,6 +293,7 @@ fn fault(fault: Fault) -> StoreError {
         Fault::Exists => StoreError::Exists,
         Fault::TooLarge => StoreError::TooLarge,
         Fault::Failed => StoreError::Failed("no answer or a refusal".into()),
+        Fault::Held => StoreError::Failed("a copy only reads".into()),
     }
 }
 
@@ -288,8 +328,10 @@ impl Clock for Now {
 /// digests, and never changes.
 struct Keys(BTreeMap<u32, Zeroizing<[u8; 32]>>);
 
+const LOG_KEY: &str = "file.log.key";
+
 fn key_context(version: i32) -> Context {
-    Context::new("file.log.key").record(version.to_string())
+    Context::new(LOG_KEY).record(version.to_string())
 }
 
 impl Keys {

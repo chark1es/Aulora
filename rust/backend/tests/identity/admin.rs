@@ -56,6 +56,55 @@ async fn a_printed_token_ends_after_a_day_or_a_newer_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rejected_claims_are_logged_without_what_was_tried() {
+    let Some(world) = World::unclaimed(&[("SETUP_TOKEN", "")]).await else {
+        return;
+    };
+    let state = &world.server.state;
+    let entry = |reason: &str| {
+        let metadata = json!({"reason": reason, "address": "127.0.0.1"});
+        (None, None, metadata)
+    };
+    let log = || world.log("setup.claim.rejected");
+    let guess = "synthetic-guess";
+    world.claim(guess).await.refused("invalid");
+    let token = issue_setup_token(state, false).await.unwrap().unwrap();
+    world.claim(guess).await.refused("invalid");
+    world.server.advance(DAY);
+    world.claim(&token).await.refused("invalid");
+    let logged = log().await;
+    assert_eq!(logged.len(), 3);
+    for reason in ["missing", "invalid", "expired"] {
+        assert!(logged.contains(&entry(reason)), "{logged:?}");
+    }
+
+    // A flood gets a bounded number of rows, and the last one counts the rest.
+    world.server.advance(DAY);
+    let token = issue_setup_token(state, true).await.unwrap().unwrap();
+    for _ in 0..50 {
+        world.claim(guess).await;
+    }
+    let flood = log().await.split_off(3);
+    assert_eq!(flood.len(), 20);
+    let of = |reason: &str| flood.iter().filter(|row| row.2["reason"] == reason).count();
+    assert_eq!((of("invalid"), of("rate_limited")), (10, 10));
+    assert_eq!(flood[19].2["more"], 30);
+    // What was tried is nowhere in the log, and neither is a digest of it.
+    let leaked = format!(
+        "audit_log l WHERE to_jsonb(l)::text LIKE '%{guess}%' OR to_jsonb(l)::text LIKE '%{token}%'
+            OR to_jsonb(l)::text LIKE '%' || encode(sha256('{guess}'), 'hex') || '%'"
+    );
+    assert_eq!(world.count(&leaked).await, 0);
+
+    // The right token is no rejection, and neither is a try once there is an owner.
+    world.claim(&token).await.ok();
+    world.server.advance(MINUTE);
+    world.claim(guess).await.refused("conflict");
+    assert_eq!(log().await.len(), 23);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_automated_setup_seeds_the_owner_once() {
     let seed = [("OWNER_EMAIL", OWNER), ("OWNER_PASSWORD", PASSWORD)];
     let Some(world) = World::unclaimed(&seed).await else {

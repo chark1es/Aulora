@@ -9,17 +9,17 @@ use super::{
     watch::{self, CallInfo, CallMoment},
 };
 use crate::{
-    Ctx, Error, Result, State,
-    access::{self, Permission, Scope},
+    Ctx, Env, Error, Result, State,
+    access::{self, Member, Permission, Scope},
     administration, stored_id,
 };
 use aulora_api::{
     Code, Id,
     access::Settings,
-    calls::{CallKind, CallStatus, EndedBecause, Media, RING_MS, Rights, identity},
+    calls::{CallKind, CallStatus, EndedBecause, Media, RING_MS, Rights, VideoCodec},
 };
 use serde_json::json;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row as _, postgres::PgRow};
 
 /// With each change of rights LiveKit revokes the tokens that are older than a
 /// minute. Told once more after this time, it refuses all from before a change.
@@ -45,30 +45,13 @@ pub(super) struct Row {
     pub ended: Option<(i64, EndedBecause)>,
     /// Since when the apps are asked whether they are still connected.
     pub asked: Option<i64>,
+    /// Being written now.
+    pub transcript: Option<Id>,
 }
-
-type RawRow = (
-    String,
-    Option<String>,
-    String,
-    String,
-    String,
-    i64,
-    i64,
-    String,
-    i64,
-    i64,
-    Option<String>,
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
-    Option<String>,
-    Option<i64>,
-);
 
 const ROW: &str = "SELECT id, channel_id, kind, status, initiator, started_at, version, room,
     room_generation, last_seat, sharer, alone_since, alone_deadline, ended_at, ended_because,
-    asked_at
+    asked_at, transcript
     FROM calls";
 
 fn unknown(what: &str) -> Error {
@@ -99,26 +82,8 @@ fn reason_name(because: EndedBecause) -> &'static str {
     }
 }
 
-fn row(raw: RawRow) -> Result<Row> {
-    let (
-        id,
-        channel,
-        kind,
-        status,
-        initiator,
-        started_at,
-        version,
-        room,
-        room_generation,
-        last_seat,
-        sharer,
-        alone_since,
-        alone_deadline,
-        ended_at,
-        ended_because,
-        asked,
-    ) = raw;
-    let because = match ended_because.as_deref() {
+fn row(raw: PgRow) -> Result<Row> {
+    let because = match raw.try_get::<Option<&str>, _>("ended_because")? {
         None => None,
         Some("finished") => Some(EndedBecause::Finished),
         Some("alone") => Some(EndedBecause::Alone),
@@ -126,31 +91,43 @@ fn row(raw: RawRow) -> Result<Row> {
         Some("lost") => Some(EndedBecause::Lost),
         Some(_) => return Err(unknown("reason")),
     };
+    let since: Option<i64> = raw.try_get("alone_since")?;
+    let ended_at: Option<i64> = raw.try_get("ended_at")?;
     Ok(Row {
-        id: stored_id(id)?,
-        channel: channel.map(stored_id).transpose()?,
-        kind: match kind.as_str() {
+        id: id(&raw, "id")?,
+        channel: maybe_id(&raw, "channel_id")?,
+        kind: match raw.try_get::<&str, _>("kind")? {
             "voice" => CallKind::Voice,
             "video" => CallKind::Video,
             _ => return Err(unknown("kind of call")),
         },
-        status: match status.as_str() {
+        status: match raw.try_get::<&str, _>("status")? {
             "ringing" => CallStatus::Ringing,
             "active" => CallStatus::Active,
             "ended" => CallStatus::Ended,
             _ => return Err(unknown("state of a call")),
         },
-        initiator: stored_id(initiator)?,
-        started_at,
-        version,
-        room,
-        room_generation,
-        last_seat,
-        sharer: sharer.map(stored_id).transpose()?,
-        alone: alone_since.zip(alone_deadline),
+        initiator: id(&raw, "initiator")?,
+        started_at: raw.try_get("started_at")?,
+        version: raw.try_get("version")?,
+        room: raw.try_get("room")?,
+        room_generation: raw.try_get("room_generation")?,
+        last_seat: raw.try_get("last_seat")?,
+        sharer: maybe_id(&raw, "sharer")?,
+        alone: since.zip(raw.try_get("alone_deadline")?),
         ended: ended_at.zip(because),
-        asked,
+        asked: raw.try_get("asked_at")?,
+        transcript: maybe_id(&raw, "transcript")?,
     })
+}
+
+fn id(raw: &PgRow, column: &str) -> Result<Id> {
+    stored_id(raw.try_get(column)?)
+}
+
+fn maybe_id(raw: &PgRow, column: &str) -> Result<Option<Id>> {
+    let value: Option<String> = raw.try_get(column)?;
+    value.map(stored_id).transpose()
 }
 
 impl Row {
@@ -184,7 +161,7 @@ impl Row {
 
 /// Reads a call without locking it, to learn where it is.
 pub(super) async fn find(db: &mut PgConnection, id: &Id) -> Result<Option<Row>> {
-    sqlx::query_as::<_, RawRow>(&format!("{ROW} WHERE id = $1"))
+    sqlx::query(&format!("{ROW} WHERE id = $1"))
         .bind(id.as_str())
         .fetch_optional(db)
         .await?
@@ -192,15 +169,38 @@ pub(super) async fn find(db: &mut PgConnection, id: &Id) -> Result<Option<Row>> 
         .transpose()
 }
 
+/// The live call of a channel.
+pub(super) async fn live_in(db: &mut PgConnection, channel: &Id) -> Result<Option<Id>> {
+    let id: Option<String> =
+        sqlx::query_scalar("SELECT id FROM calls WHERE channel_id = $1 AND status <> 'ended'")
+            .bind(channel.as_str())
+            .fetch_optional(db)
+            .await?;
+    id.map(stored_id).transpose()
+}
+
+/// Finds a call for a member who may be in it as far as their permissions go. One
+/// that they can't see doesn't exist. Take it before any other lock.
+pub(super) async fn reach(ctx: &mut Ctx, id: &Id) -> Result<(Row, Member)> {
+    let (state, user, now) = (ctx.state.clone(), ctx.user()?, ctx.now);
+    let call = find(ctx.db(), id).await?.ok_or_else(Error::not_found)?;
+    let scope = call.scope();
+    let member = access::require(ctx.db(), &user, Permission::Connect, &scope, now).await?;
+    if call.channel.is_none() && !call.over() {
+        watch::admitted(&state, ctx.db(), &call, &user, now).await?;
+    }
+    Ok((call, member))
+}
+
 pub(super) async fn live(db: &mut PgConnection) -> Result<Vec<Row>> {
     let sql = format!("{ROW} WHERE status <> 'ended' ORDER BY started_at, id");
-    let rows = sqlx::query_as::<_, RawRow>(&sql).fetch_all(db).await?;
+    let rows = sqlx::query(&sql).fetch_all(db).await?;
     rows.into_iter().map(row).collect()
 }
 
 pub(super) async fn named(db: &mut PgConnection, ids: &[Id]) -> Result<Vec<Row>> {
     let ids: Vec<&str> = ids.iter().map(Id::as_str).collect();
-    let rows = sqlx::query_as::<_, RawRow>(&format!("{ROW} WHERE id = ANY($1)"))
+    let rows = sqlx::query(&format!("{ROW} WHERE id = ANY($1)"))
         .bind(ids)
         .fetch_all(db)
         .await?;
@@ -208,7 +208,7 @@ pub(super) async fn named(db: &mut PgConnection, ids: &[Id]) -> Result<Vec<Row>>
 }
 
 pub(super) async fn lock(db: &mut PgConnection, id: &Id) -> Result<Option<Row>> {
-    sqlx::query_as::<_, RawRow>(&format!("{ROW} WHERE id = $1 FOR UPDATE"))
+    sqlx::query(&format!("{ROW} WHERE id = $1 FOR UPDATE"))
         .bind(id.as_str())
         .fetch_optional(db)
         .await?
@@ -238,76 +238,117 @@ pub(super) struct Seat {
     pub missing_since: Option<i64>,
     pub reported_at: Option<i64>,
     pub renew_at: Option<i64>,
+    pub key: Id,
+    /// Sealed. Whoever has one is a guest.
+    pub guest_name: Option<String>,
+    /// What the client said that it can show.
+    pub decodes: Vec<VideoCodec>,
 }
 
-type RawSeat = (
-    String,
-    String,
-    String,
-    Option<String>,
-    i64,
-    i64,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
-);
+impl Seat {
+    /// Who this seat is in LiveKit. Not the account: guests see it too.
+    pub fn identity(&self) -> String {
+        format!("{}#{}", self.key, self.generation)
+    }
+    pub fn is_guest(&self) -> bool {
+        self.guest_name.is_some()
+    }
+}
 
 const SEAT: &str = "SELECT call_id, user_id, client, session_id, generation, joined_at, muted,
     deafened, camera, sharing, may_speak, may_use_camera, may_share, missing_since,
-    reported_at, renew_at FROM call_seats";
+    reported_at, renew_at, key, guest_name, decodes FROM call_seats";
 
-fn seat(raw: RawSeat) -> Result<Seat> {
-    let (
-        call,
-        user,
-        client,
-        session,
-        generation,
-        joined_at,
-        muted,
-        deafened,
-        camera,
-        sharing,
-        may_speak,
-        may_use_camera,
-        may_share,
-        missing_since,
-        reported_at,
-        renew_at,
-    ) = raw;
+fn seat(raw: PgRow) -> Result<Seat> {
     Ok(Seat {
-        call: stored_id(call)?,
-        user: stored_id(user)?,
-        client: stored_id(client)?,
-        session,
-        generation,
-        joined_at,
+        call: id(&raw, "call_id")?,
+        user: id(&raw, "user_id")?,
+        client: id(&raw, "client")?,
+        session: raw.try_get("session_id")?,
+        generation: raw.try_get("generation")?,
+        joined_at: raw.try_get("joined_at")?,
         media: Media {
-            muted,
-            deafened,
-            camera,
-            sharing,
+            muted: raw.try_get("muted")?,
+            deafened: raw.try_get("deafened")?,
+            camera: raw.try_get("camera")?,
+            sharing: raw.try_get("sharing")?,
         },
         rights: Rights {
-            speak: may_speak,
-            camera: may_use_camera,
-            share: may_share,
+            speak: raw.try_get("may_speak")?,
+            camera: raw.try_get("may_use_camera")?,
+            share: raw.try_get("may_share")?,
         },
-        missing_since,
-        reported_at,
-        renew_at,
+        missing_since: raw.try_get("missing_since")?,
+        reported_at: raw.try_get("reported_at")?,
+        renew_at: raw.try_get("renew_at")?,
+        key: id(&raw, "key")?,
+        guest_name: raw.try_get("guest_name")?,
+        decodes: codecs(&raw.try_get::<Vec<String>, _>("decodes")?),
     })
 }
 
+/// As they are stored: only those that a call can use, and each once.
+pub(crate) fn codec_names(codecs: &[VideoCodec]) -> Vec<&'static str> {
+    VideoCodec::USED
+        .into_iter()
+        .filter(|codec| codecs.contains(codec))
+        .filter_map(codec_name)
+        .collect()
+}
+
+fn codec_name(codec: VideoCodec) -> Option<&'static str> {
+    match codec {
+        VideoCodec::Vp8 => Some("vp8"),
+        VideoCodec::Vp9 => Some("vp9"),
+        VideoCodec::Av1 => Some("av1"),
+        VideoCodec::Other => None,
+    }
+}
+
+pub(crate) fn codecs(names: &[String]) -> Vec<VideoCodec> {
+    let is_stored = |codec: &VideoCodec| {
+        codec_name(*codec).is_some_and(|name| names.iter().any(|stored| stored == name))
+    };
+    VideoCodec::USED.into_iter().filter(is_stored).collect()
+}
+
+/// What LiveKit lets through, as `LIVEKIT_VIDEO_CODECS` says to both. Whoever has a
+/// LiveKit of their own says it there too. VP8 is always allowed, and every other
+/// codec that a call can use if the setting is empty.
+pub(super) fn allowed(env: &Env) -> Vec<VideoCodec> {
+    let setting = env.get("LIVEKIT_VIDEO_CODECS").unwrap_or_default();
+    if setting.trim().is_empty() {
+        return VideoCodec::USED.to_vec();
+    }
+    let mut names = vec!["vp8".to_owned()];
+    for part in setting.split(',') {
+        // `mime: video/vp9`, as LiveKit's own list has it, or only `vp9`.
+        let name = part.trim().to_ascii_lowercase();
+        let name = name.strip_prefix("mime:").unwrap_or(&name).trim();
+        names.push(name.strip_prefix("video/").unwrap_or(name).to_owned());
+    }
+    codecs(&names)
+}
+
+/// What all of these can show, of what is allowed. VP8 is what everybody can, also
+/// whoever didn't say.
+pub(super) fn common<'a>(
+    allowed: &[VideoCodec],
+    seats: impl IntoIterator<Item = &'a Seat>,
+) -> Vec<VideoCodec> {
+    let mut seats = seats.into_iter().peekable();
+    if seats.peek().is_none() {
+        return vec![VideoCodec::Vp8];
+    }
+    let mut common = allowed.to_vec();
+    for seat in seats {
+        common.retain(|codec| *codec == VideoCodec::Vp8 || seat.decodes.contains(codec));
+    }
+    common
+}
+
 pub(super) async fn seat_of(db: &mut PgConnection, user: &Id) -> Result<Option<Seat>> {
-    sqlx::query_as::<_, RawSeat>(&format!("{SEAT} WHERE user_id = $1"))
+    sqlx::query(&format!("{SEAT} WHERE user_id = $1"))
         .bind(user.as_str())
         .fetch_optional(db)
         .await?
@@ -319,10 +360,7 @@ pub(super) async fn seat_of(db: &mut PgConnection, user: &Id) -> Result<Option<S
 pub(super) async fn seats(db: &mut PgConnection, calls: &[&Id]) -> Result<Vec<Seat>> {
     let ids: Vec<&str> = calls.iter().map(|id| id.as_str()).collect();
     let sql = format!("{SEAT} WHERE call_id = ANY($1) ORDER BY joined_at, generation");
-    let rows = sqlx::query_as::<_, RawSeat>(&sql)
-        .bind(ids)
-        .fetch_all(db)
-        .await?;
+    let rows = sqlx::query(&sql).bind(ids).fetch_all(db).await?;
     rows.into_iter().map(seat).collect()
 }
 
@@ -331,12 +369,14 @@ pub(super) async fn put_seat(db: &mut PgConnection, seat: &Seat) -> Result<()> {
     sqlx::query(
         "INSERT INTO call_seats (call_id, user_id, client, session_id, generation, joined_at,
             muted, deafened, camera, sharing, may_speak, may_use_camera, may_share, missing_since,
-            reported_at, renew_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+            reported_at, renew_at, key, guest_name, decodes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+            $19)
          ON CONFLICT (user_id) DO UPDATE SET call_id = $1, client = $3, session_id = $4,
             generation = $5, joined_at = $6, muted = $7, deafened = $8, camera = $9,
             sharing = $10, may_speak = $11, may_use_camera = $12, may_share = $13,
-            missing_since = $14, reported_at = $15, renew_at = $16",
+            missing_since = $14, reported_at = $15, renew_at = $16,
+            key = $17, guest_name = $18, decodes = $19",
     )
     .bind(seat.call.as_str())
     .bind(seat.user.as_str())
@@ -354,6 +394,9 @@ pub(super) async fn put_seat(db: &mut PgConnection, seat: &Seat) -> Result<()> {
     .bind(seat.missing_since)
     .bind(seat.reported_at)
     .bind(seat.renew_at)
+    .bind(seat.key.as_str())
+    .bind(&seat.guest_name)
+    .bind(codec_names(&seat.decodes))
     .execute(db)
     .await?;
     Ok(())
@@ -434,10 +477,18 @@ pub(super) async fn rights(
     state: &State,
     db: &mut PgConnection,
     call: &Row,
-    user: &Id,
+    who: Who<'_>,
     now: i64,
 ) -> Result<Rights> {
-    let member = access::allowed(db, user, Permission::Connect, &call.scope(), now).await?;
+    let user = who.id();
+    let member = match who {
+        Who::Member(user) => {
+            let scope = call.scope();
+            Some(access::allowed(db, user, Permission::Connect, &scope, now).await?)
+        }
+        // A guest has no account and no permissions, only a host's word.
+        Who::Guest(_) => None,
+    };
     let settings = access::settings(db).await?;
     if !available(state, &settings, call.kind) {
         return Err(Error::denied());
@@ -449,12 +500,44 @@ pub(super) async fn rights(
             "A moderator removed you from this call.",
         ));
     }
+    let Some(member) = member else {
+        watch::guest_admitted(state, db, call, user, now).await?;
+        return Ok(Rights {
+            speak: !silenced,
+            camera: settings.video_enabled,
+            // As in 1.x.
+            share: false,
+        });
+    };
     watch::admitted(state, db, call, user, now).await?;
     Ok(Rights {
         speak: member.has(Permission::Speak) && !silenced,
         camera: member.has(Permission::UseVideo) && settings.video_enabled,
         share: member.has(Permission::Stream) && settings.screen_share_enabled,
     })
+}
+
+/// Someone who is in a call, or wants to be.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Who<'a> {
+    Member(&'a Id),
+    /// Their session. A member's ID never means a guest.
+    Guest(&'a Id),
+}
+
+impl<'a> Who<'a> {
+    pub fn id(self) -> &'a Id {
+        match self {
+            Self::Member(id) | Self::Guest(id) => id,
+        }
+    }
+    pub fn of(seat: &'a Seat) -> Self {
+        if seat.is_guest() {
+            Self::Guest(&seat.user)
+        } else {
+            Self::Member(&seat.user)
+        }
+    }
 }
 
 /// Why a seat ends.
@@ -514,7 +597,7 @@ pub(super) async fn vacate(
         .execute(ctx.db())
         .await?;
     let room = call.room.clone();
-    evict(ctx, &room, &identity(&seat.user, seat.generation), leaving).await?;
+    evict(ctx, &room, &seat.identity(), leaving).await?;
     if call.sharer.as_ref() == Some(&seat.user) {
         call.sharer = None;
     }
@@ -575,6 +658,7 @@ pub(super) async fn end(ctx: &mut Ctx, call: &mut Row, because: EndedBecause) ->
     call.status = CallStatus::Ended;
     call.ended = Some((now, because));
     call.sharer = None;
+    call.transcript = None;
     if because != EndedBecause::Alone {
         // Otherwise the notice can say how long the wait was.
         call.alone = None;
@@ -645,7 +729,7 @@ pub(super) async fn save(ctx: &mut Ctx, call: &mut Row) -> Result<()> {
     sqlx::query(
         "UPDATE calls SET status = $2, version = $3, room = $4, room_generation = $5,
             last_seat = $6, sharer = $7, alone_since = $8, alone_deadline = $9, ended_at = $10,
-            ended_because = $11, asked_at = $12 WHERE id = $1",
+            ended_because = $11, asked_at = $12, transcript = $13 WHERE id = $1",
     )
     .bind(call.id.as_str())
     .bind(status_name(call.status))
@@ -659,6 +743,7 @@ pub(super) async fn save(ctx: &mut Ctx, call: &mut Row) -> Result<()> {
     .bind(call.ended.map(|(at, _)| at))
     .bind(call.ended.map(|(_, because)| reason_name(because)))
     .bind(call.asked)
+    .bind(call.transcript.as_ref().map(Id::as_str))
     .execute(ctx.db())
     .await?;
     ctx.emit(CALLS, "call", json!({"id": call.id}));
@@ -673,4 +758,23 @@ pub(super) async fn remind(ctx: &mut Ctx, call: &Row) -> Result<()> {
         call: call.id.clone(),
     };
     ctx.enqueue(&job, Some(call.id.as_str()), due).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use VideoCodec::{Av1, Vp8, Vp9};
+
+    #[test]
+    fn the_setting_is_read_as_livekit_reads_it() {
+        let read = |text: &str| allowed(&Env::new([("LIVEKIT_VIDEO_CODECS", text)]));
+        assert_eq!(allowed(&Env::new([("LIVEKIT_URL", "")])), [Vp8, Vp9, Av1]);
+        assert_eq!(read(" "), [Vp8, Vp9, Av1]);
+        assert_eq!(read("mime: video/vp8, mime: video/av1"), [Vp8, Av1]);
+        assert_eq!(read("mime: video/vp8"), [Vp8]);
+        assert_eq!(read("VP8,vp9"), [Vp8, Vp9]);
+        // Not every client can show it, whatever LiveKit would let through.
+        assert_eq!(read("mime: video/vp8, mime: video/h264"), [Vp8]);
+        assert_eq!(read("vp9"), [Vp8, Vp9], "a camera needs VP8");
+    }
 }

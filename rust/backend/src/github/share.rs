@@ -8,16 +8,17 @@ use super::{
     read::{Live, Reader, item, one},
 };
 use crate::{
-    Ctx, Error, Result,
+    Ctx, Error, Result, access,
     connections::{Trouble, open, seal},
     new_id,
 };
 use aulora_api::{
     Id,
+    access::Addon,
     github::{GetPreview, MAX_LINKS, Preview, Resolve, Resolved, Shared},
 };
 
-const PREVIEW: &str = "github.preview";
+pub(super) const PREVIEW: &str = "github.preview";
 const PREVIEW_MS: i64 = 10 * 60 * 1000;
 
 /// The current state of a link, for this reader.
@@ -86,6 +87,7 @@ impl Live for GetPreview {
 #[allow(dead_code)] // The board and chat packages call it.
 pub(crate) async fn shared(ctx: &mut Ctx, preview: &Id) -> Result<Shared> {
     let (user, now) = (ctx.user()?, ctx.now);
+    access::require_addon(ctx.db(), Addon::Github).await?;
     let sealed: Option<String> = sqlx::query_scalar(
         "DELETE FROM github_previews WHERE id = $1 AND user_id = $2 AND expires_at > $3
          RETURNING shared",

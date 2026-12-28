@@ -1,0 +1,106 @@
+name: Rust import scale
+
+# How long the messages of a large history take to find their places, and how much
+# memory. Two sizes show whether the time grows faster than the history. It runs only
+# when that step changes, or by hand.
+on:
+  pull_request:
+    paths:
+      - "rust/backend/src/chat/import.rs"
+      - "rust/backend/src/import/run.rs"
+      - "rust/backend/src/import/target.rs"
+      - "rust/backend/migrations/0400_chat.sql"
+      - "rust/backend/migrations/0401_message_imports.sql"
+      - "rust/backend/migrations/0402_message_imports_written.sql"
+      - "rust/backend/tests/import/scale.rs"
+      - ".github/workflows/rust-import-scale.yml"
+  workflow_dispatch:
+    inputs:
+      messages:
+        description: How many messages, from the smallest history to the largest
+        default: "1000000,5000000"
+
+concurrency:
+  group: rust-import-scale-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  messages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: import-scale-v1
+      - run: cargo test --locked -p aulora-backend --test import --no-run
+      - name: Start Postgres and watch its memory
+        run: |
+          # Docker Hub answers with an error now and then.
+          for wait in 5 20 60 0; do docker pull -q postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f && break; sleep "$wait"; done
+          # The defaults of Postgres, as an operator has them, and two extensions that only
+          # observe: what each statement cost, and the plan of each that took 10 seconds.
+          docker run -d --name scale-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f \
+            -c shared_preload_libraries=pg_stat_statements,auto_explain -c pg_stat_statements.track=all \
+            -c auto_explain.log_min_duration=10s -c auto_explain.log_analyze=on -c auto_explain.log_timing=off
+          for _ in {1..30}; do
+            if docker exec scale-pg pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          docker exec scale-pg psql -U postgres -c 'CREATE EXTENSION pg_stat_statements'
+          # Memory of its own, without the shared cache: the most that all processes of
+          # Postgres had together.
+          cat > "$RUNNER_TEMP/watch.sh" <<'EOF'
+          most=0
+          echo 0 > "$1"
+          while sleep 0.2; do
+            # A process can end between the two reads.
+            now=$( (grep -ls '^Name:[[:space:]]*postgres$' /proc/[0-9]*/status || true) | (xargs -r cat 2>/dev/null || true) | awk '/^RssAnon:/ { kib += $2 } END { print kib + 0 }')
+            if [ "${now:-0}" -gt "$most" ]; then most=$now; echo "$most" > "$1"; fi
+          done
+          EOF
+          nohup bash "$RUNNER_TEMP/watch.sh" "$RUNNER_TEMP/peak" > /dev/null 2>&1 &
+      - name: Measure how the messages find their places
+        # Less than the job has, so that the report below always gets its turn.
+        timeout-minutes: 45
+        env:
+          AULORA_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
+          AULORA_SCALE_MESSAGES: ${{ inputs.messages || '1000000,5000000' }}
+        run: |
+          set -o pipefail
+          cargo test --locked -p aulora-backend --test import -- --ignored --exact scale::the_time_grows_with_the_history_and_no_faster --nocapture 2>&1 | tee "$RUNNER_TEMP/scale.txt"
+      - name: Report, also after a failure, the limit or a cancellation
+        if: always()
+        run: |
+          query() { timeout 20 docker exec scale-pg psql -U postgres -c "$1" || true; }
+          peak=$(( $(cat "$RUNNER_TEMP/peak" 2>/dev/null || echo 0) / 1024 ))
+          {
+            echo '```'
+            grep -o 'scale: .*' "$RUNNER_TEMP/scale.txt" || echo 'scale: nothing was measured'
+            echo "scale: Postgres needed at most $peak MiB of its own memory"
+            nproc | sed 's/$/ processors/'
+            free -m | sed -n 2p
+            echo
+            echo 'Still running. A statement goes on for a while after its client is gone.'
+            query "SELECT datname, backend_type, date_trunc('second', clock_timestamp() - query_start) AS since, wait_event, left(regexp_replace(query, '\s+', ' ', 'g'), 300) AS statement FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid() AND backend_type IN ('client backend', 'autovacuum worker') ORDER BY query_start"
+            echo 'Slowest statements. Each history has a database of its own.'
+            query "SELECT dbid, (total_exec_time / 1000)::numeric(10, 1) AS seconds, calls, (max_exec_time / 1000)::numeric(10, 1) AS longest, rows, temp_blks_written / 128 AS temp_mib, (wal_bytes / 1048576)::bigint AS log_mib, left(regexp_replace(query, '\s+', ' ', 'g'), 160) AS statement FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 30"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo 'Plans of statements that took more than 10 seconds'
+          docker logs scale-pg 2>&1 | grep -A 80 'plan:' | cut -c1-200 | head -n 600 || true
+          docker rm -f scale-pg > /dev/null 2>&1 || true
+          if [ "$peak" -gt 512 ]; then
+            echo "::error::Postgres needed $peak MiB of its own memory, and 512 are the limit"
+            exit 1
+          fi

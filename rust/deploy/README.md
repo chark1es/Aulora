@@ -10,10 +10,15 @@ auloractl install --yes --answers my.env   # without questions
 auloractl install --dry-run         # what it would do
 ```
 
-It asks for the public address, the first owner's address and a mail relay. It makes up every
-password and key. It ends with a test mail, and until a relay has accepted one nobody but the owner
+It asks for the public address, the first owner's address and a mail relay. Whoever types a password
+there gets the owner's account at once. Without one, the installer prints a token, and the account is made
+in the app. It makes up every other password and key. It ends with a test mail, and until a relay has accepted one nobody but the owner
 can join (exit code 3). Run it again to repair an installation or finish the setup: it keeps the
 settings that are there. [SETTINGS.md](SETTINGS.md) lists every setting.
+
+Every value arrives as it was given, also with `$`, `#`, quotes and spaces. In a file for `--answers`, put
+one with spaces or `#` into single quotes. A variable that your shell has exported is no answer: only
+`.env` counts.
 
 **Copy `AULORA_ENCRYPTION_KEY` from `.env` to another machine.** No backup can be read without it, and
 backups don't contain it.
@@ -29,6 +34,7 @@ backups don't contain it.
 | `certificate` | Runs before each start and at a renewal: gives the proxy and the relay their own copies |
 | `backup` | Makes the nightly backup and those that owners ask for |
 | `livekit`, `coturn`, `vault` | Optional: `--calls`, `--relay` and `auloractl vault setup` |
+| `transcriber` | Optional: `auloractl transcriber on` |
 
 Images are pinned by digest. A signed release names those of our own.
 
@@ -43,13 +49,28 @@ if it owns its tables, or if the database has other migrations than its own.
   `auloractl reload-certificate` with the same options, for example as certbot's deploy hook. The proxy
   and the relay take it over without ending a call. The key stays readable for you alone: each of the
   two gets a copy that only its own account can read, in a volume that only root can enter.
+  `auloractl` never makes a certificate. With an authority of your own, let yours be valid for
+  825 days at most, because iPhones refuse a longer one.
 - **Another proxy has it** (Caddy, Traefik, a tunnel): send it to `127.0.0.1:8080` with WebSockets, and
   put its address into `AULORA_OUTER_PROXIES` as the bundled proxy sees it. That is usually the first
   address of the `front` network, `172.31.238.1`. Without it everyone shares one rate limit.
 - **Coming from 1.x:** put the host names of the old Convex addresses into `AULORA_LEGACY_HOSTS` and the
   one that apps used for the API into `AULORA_LEGACY_ORIGIN`. Keep their DNS and certificates. They only
-  tell old apps to update. If the old address had a port, such as `:3210`, publish it for the proxy in
-  `compose.override.yaml`.
+  tell old apps to update. **Never put the server's own name there.** If both had one name and the API
+  another port, as 1.x has it by default, `AULORA_LEGACY_HOSTS` stays empty. A port of the old address, such as
+  `:3210`, has to lead to the proxy. Publish it in `compose.override.yaml`, with `8443` instead of `8080` if
+  the bundled proxy has the certificate:
+
+  ```yaml
+  services:
+    proxy:
+      ports: ["3210:8080"]
+  ```
+
+  Also copy `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` from the old server's `.env`.
+  Browsers know the server by that key, and with another one everyone's browser notifications end
+  without a word. The installer refuses to go on without the pair. If the old server had none, add
+  `--new-push-keys`.
 
 Calls need 7881/tcp and 7882/udp open, and a relay 3478 for both protocols. With a
 certificate of the server's own, the relay also speaks TLS on 5349/tcp, which gets people out of the
@@ -62,22 +83,52 @@ app only when it looks by itself, up to 30 seconds later.
 **In a private network** (at home, in an office, over a VPN), LiveKit can't find its address by asking
 the Internet. Set `NODE_IP` to this machine's own address there, such as `192.168.1.20`, before
 `auloractl install --relay`. The relay refuses every private address, so that nobody can use it to look
-around the network. `NODE_IP` is the only exception, and never a range. `TURN_URLS` must name an address
+around the network. `NODE_IP` is the only exception, and never a range. If the server's name leads to a
+private address and `NODE_IP` is missing, `auloractl install` and `auloractl check` say so. `TURN_URLS` must name an address
 that the apps can reach. `auloractl check` sends
 data through the relay to LiveKit and back.
 
+**Codecs.** Cameras use VP8, and shares may use VP9 or AV1. H.264 is left out, because not every app can
+show it. `auloractl install --set LIVEKIT_VIDEO_CODECS=vp8,vp9` changes the list, and `aulora doctor` asks
+LiveKit what it really allows, also one of your own.
+
+## Transcripts of calls
+
+`auloractl transcriber on` starts the program that turns voices into text, and `auloractl transcriber off`
+removes it again. It is off by default. An owner then turns transcripts on in the app and downloads the
+model there, about 650 MB. It needs up to 2 GB of memory, which `TRANSCRIBER_MEMORY_LIMIT` limits, and no
+graphics card.
+
+- Clients send each voice to `/transcribe/ws`. Nothing else of the program can be reached from outside,
+  and what it hears it tells the server inside the deployment, where the proxy refuses `/transcription/`.
+- Sound is never stored. Transcripts stay readable after `off`, and the model stays in the volume
+  `transcriber`.
+- `doctor` asks it how it is while the addon is on, and says if its reports don't arrive.
+- **Summaries** are written by a service that an owner enters in the app. One in your own network has to be
+  in `SUMMARY_ALLOWED_HOSTS`, as `host:port`. One on this machine is `host.docker.internal:<port>`, and has to
+  listen on more than `127.0.0.1`. Nobody can allow the addresses where clouds keep their credentials.
+- It is the program of 1.x. Which one 2.0 will use isn't decided. Only the service `transcriber` in the
+  Compose files knows it, so another one is exchanged there. `AULORA_TRANSCRIBER_IMAGE` tries another image
+  that speaks the same protocol.
+- On Coolify, setting `TRANSCRIBER_TOKEN` turns it on.
+
+## Bots
+
+This server runs no bots itself, and there is no bot runner in this deployment. Whether 2.0 will have one
+isn't decided. Bots that run elsewhere work with their token. **Bots that ran inside a 1.x server move
+with their code and settings, and stand still.** The report of the import names each of them. To go on,
+run the program elsewhere. `AULORA_HOSTED_BOTS` and `BOT_RUNNER_TOKEN` are for tests with a runner of your
+own.
+
 ## Moving from Aulora 1
 
-[The guide](../../docs/rust-redesign/import.md) says what to export, which old settings to bring, and
-what changes for people. On the new machine:
+[Moving your server](../../docs/moving-to-2.md) leads through it, step by step. What the commands do:
 
-```sh
-auloractl install --no-start --answers my.env      # with the old secrets and sign-in settings
-auloractl import /path/to/export --digest <sha256>
-auloractl import /path/to/export --verify
-auloractl install                                  # starts it. Look at it before you send anyone there
-```
-
+- `import --old-env` compares the push keys, addresses, mail, sign-in, encryption keys, a storage or
+  LiveKit somewhere else, and the clients for GitHub and Google. It lists by name what is missing here or
+  different, never shows a value, and copies nothing without a question. Encryption keys can only change
+  before anything has run here. Settings that an owner saved in the old app aren't in that file, and the
+  import brings those by itself. A value with a `$` it leaves to you, because Compose may have replaced it.
 - `import` keeps the server and the backups stopped and shows the export to the importer read-only. If it
   is interrupted, run the same command again.
 - No server starts on an import that isn't finished and verified. `install`, `check` and `update` say so
@@ -97,10 +148,12 @@ auloractl rollback
 
 1. The release's signature and the images' digests are checked, and the images are fetched.
 2. The proxy tells visitors to wait, the server stops, and a backup is made.
-3. The new version migrates the database and starts. If it isn't ready within three minutes, the old
-   version **and its database** come back by themselves. Nobody could write in between, so nothing is
-   lost.
-4. Then visitors get in again.
+3. The new version migrates the database and starts **on trial**: it answers only health checks, runs
+   no jobs and sends nothing. If it isn't well within three minutes, and stays so for some seconds, the
+   old version **and its database** come back by themselves. Nobody could write in between, so nothing
+   is lost, and nothing was sent twice.
+4. Then it is accepted: it starts its work and lets people in, without a restart. From here on
+   `auloractl resume` only finishes the update and never goes back.
 
 **Migrations only go forward.** `rollback` after an accepted update costs nothing if the version didn't
 change the database. If it did, the only way back is the backup from step 2, and what people wrote
@@ -119,6 +172,8 @@ dump holds names, addresses and password hashes, so treat it as private.
 auloractl backup
 auloractl restore <name>              # a trial: restores a copy, checks it, removes it
 auloractl restore <name> --replace    # the real thing
+auloractl restore --undo              # back to the data from before it
+auloractl restore --forget            # give that up, so that deleted files go
 auloractl go-live
 ```
 
@@ -128,30 +183,74 @@ auloractl go-live
   `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else.
 - A restored server sends **no mail, push, webhook or licence report** until `go-live`. The same is true
   of any copy of the database at another address. Jobs that were waiting stay put (`aulora jobs dead`),
-  and everyone signs in again. Its backups stay on its own machine, so that it can't push the real
+  and everyone signs in again. It shows files, and stores and deletes none. Its backups stay on its own machine, so that it can't push the real
   server's backups out of the second store.
-- The replaced database stays as `aulora_before_…` until
-  `docker compose run --rm operator restore forget`.
+- **The replaced database is kept** as the way back. `auloractl restore --undo` exchanges the two again,
+  and `auloractl restore --forget` gives it up. Both databases use the same storage, so **until then no
+  file is deleted from it, also not after the usual 30 days**. `doctor` and the owners' overview say so
+  from the first day, and owners get a mail after 14 days and then each week. What a failed update left
+  behind holds up nothing, and `--forget` removes it too.
+- **Files that are lost are named, and stop a restore.** The server keeps the data that it had. `--force`
+  goes on without them, for good: their versions then say that they are lost, and older ones can be
+  brought back. The same goes for `--undo` and for `auloractl rollback --restore-backup`.
+- **A storage limit counts right after a restore.** Files from after the backup take up space without
+  belonging to anyone, so they count as deleted ones. If those are more than the limit, nobody can upload
+  until `--forget`, or until an owner raises the limit.
 - **On a new machine:** install with the old `.env`, then `auloractl backup fetch <name>` and restore.
 
 ## When something is wrong
 
-`auloractl check` looks at this machine, the settings and the public address, and runs `aulora doctor`
+`auloractl check` looks at this machine, the settings and the public address, names services that still run
+with older settings, and runs `aulora doctor`
 in the server: database, roles, keys, jobs, storage, mail, push relay, LiveKit, relay and backups. Each
 line says what to do. `docker compose exec server /aulora help` lists the rest, such as `jobs`,
-`setup-token`, `recover-factor` and `rotate-key`.
+`setup-token`, `recover-factor`, `rotate-key` and `keys`.
+
+**Mail.** `auloractl install` ends with a real letter, and so does `auloractl test-mail <address>`. `doctor`,
+and the owners' overview once a day and after each change, sign in at the relay and name the sender, and
+send nothing. They also say if real letters fail. Only a letter shows whether it arrives.
 
 ## Coolify
 
 [compose.coolify.yaml](compose.coolify.yaml) says at its top what to set. Coolify makes the passwords.
 With `AULORA_COOLIFY_URL`, `AULORA_COOLIFY_API_TOKEN` and `AULORA_COOLIFY_APPLICATION_UUID`, owners can
 update from the app: it makes a backup, then sets the commit and image digests of the signed release and
-deploys. Coolify itself doesn't stop the server before the backup or go back by itself.
+deploys. Coolify doesn't stop the server before the backup. It has no trial either: a new version
+starts its work and lets people in at once, and nothing brings the old one back by itself.
+
+## Changing the root key
+
+1. Put the old key into `AULORA_RETIRED_KEYS`, for example `{"1":{"AULORA_ENCRYPTION_KEY":"<old key>"}}`.
+   Then set the new one in `AULORA_ENCRYPTION_KEY`, and `AULORA_ENCRYPTION_KEY_VERSION` to a number that
+   was never used. `auloractl vault setup` does all of this for Vault.
+2. `docker compose up -d`, on every machine that runs a server. Nothing changes yet.
+3. `docker compose exec server /aulora rotate-key`. New data has the new key within a minute.
+
+From then on the server seals everything again in the background, while people work: every sealed column
+and every uploaded file. Owners see the progress in the overview, and `auloractl key status` prints it. A
+restart or another server goes on where it stopped. Two things take time:
+
+- **A month** for the receipts of commands, which name the key that made them.
+- **Uploaded files** are stored again, and the old objects stay for seven days like deleted ones. The server
+  goes on in portions, so that these take at most half of the storage limit. Without a limit it is 5 GiB, or
+  half of what is stored if that is more. Expect weeks for a large bucket.
+
+**The old key can go** once the server has looked through the whole database and found nothing of it.
+`auloractl key remove 1` then says which backups still need the key, saves it to `old-key-1.json`, and takes
+it out of `.env`. With Coolify, run `aulora remove-key 1` in the server and take it out of the variables by
+hand.
+
+> **Every backup from before still needs the old key.** Without it nobody can open them, and nobody can help.
+> Keep `old-key-1.json` on another machine for as long as you keep one of those backups. To restore one, put
+> the file's content into `AULORA_RETIRED_KEYS` first.
+
+If some values can't be opened, the overview says how many, and the old key stays in use.
 
 ## The bundled Vault
 
-`auloractl vault setup` makes a root key that only Vault can open, under a new key version. The old key
-stays for old data. Move `vault-unseal.json` to another machine, because whoever has it and `.env` has
+`auloractl vault setup` makes a root key that only Vault can open, under a new key version, and lets the
+server use it. The old key stays [until nothing needs it](#changing-the-root-key). Move
+`vault-unseal.json` to another machine, because whoever has it and `.env` has
 the key. After a restart, Vault stays closed until `auloractl vault unseal`. The server waits for it: it
 answers everything with 503, says why at `/health/ready` and in `doctor`, and serves within seconds once
 Vault is open. The same goes for any key manager that can't be reached. If it refuses the token or
@@ -159,12 +258,46 @@ doesn't know the key, the server ends and says so. If only an older key version 
 serves what it can, keeps trying, and reads that version's data as soon as the key is there. Backups need
 no key and go on.
 
+## Memory and processor
+
+Each service has a limit for memory, which is where one that went wrong stops. It isn't what a service
+needs, so together they may be more than the machine has. [SETTINGS.md](SETTINGS.md#memory-and-processor) has
+a setting for each.
+
+| Service | Memory | Why |
+| --- | --- | --- |
+| `server` | 2 GB | Half is for the processes that read documents, which look at this limit. The other half holds four large files that are saved at once (4 × 100 MB, plain and sealed), four password checks (4 × 51 MB) and 150 MB for the rest, which is just enough. Sixteen slow downloads of 100 MB at the same time need more: set 4 GB |
+| `postgres` | 1 GB | 128 MB of shared buffers, 36 connections with some megabytes each, 256 MB of shared memory. What is left is its cache |
+| `minio` | 1 GB | It takes its own share from this limit |
+| `livekit` | 1 GB | It forwards and doesn't encode. Large calls need a processor before they need memory |
+| `backup` | 512 MB | It copies in pieces of 1 MB, beside one `pg_dump` |
+| `operator`, `setup` | 2 GB | A restore reads files of 100 MB, and the import whole tables |
+| `proxy`, `coturn` | 256 MB | They pass everything on as it comes |
+| `vault` | 512 MB | |
+| `transcriber` | 2 GB | Its model takes up to 1.5 GB |
+
+**Processors** are shared by weight, and only when there aren't enough: calls first (2048), then people
+(1024), storage (512), transcripts (256) and backups (128). A fixed limit would leave processors idle, so
+there is none for the server, Postgres, the storage and LiveKit. The small services get one processor, because
+Docker refuses more than a machine has.
+
+**These numbers are calculated.** `test/limits.sh` measures them under load when
+[the workflow](../../.github/workflows/rust-deploy.yml) is started by hand. Compare its table with the limits
+before 2.0.
+
+`aulora doctor` and the owners' overview say when the server came close to its limit, lost a process to it, or
+waited for a processor. `auloractl check` says the same of every other service, and names those that ended and
+were started again. The kernel counts from the start of a container.
+
 ## Publishing a release
 
+[Releasing 2.0](../../docs/rust-redesign/releasing-2.md) explains the workflow. Whoever builds images of
+their own signs a manifest with a key of their own, and gives servers its public half in
+`AULORA_RELEASE_PUBLIC_KEY`:
+
 ```sh
-auloractl release new-key                       # once. The public half goes into the build
-docker build -f rust/deploy/Dockerfile --target server \
-  --build-arg AULORA_VERSION=2.0.0 --build-arg AULORA_RELEASE_KEYS=<public key> rust
+auloractl release new-key
+docker build -f rust/deploy/Dockerfile --target server --build-arg AULORA_VERSION=2.0.0 rust
 AULORA_RELEASE_PRIVATE_KEY=… auloractl release sign aulora-server.json
 ```
 
@@ -180,6 +313,16 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
   lock `hashtextextended('aulora.backup', 0)` meanwhile. Never write a key twice.
 - **Everything that leaves the server** goes through `state.outbound()` or the mail module, or checks
   `state.held()`.
+- **A new address** needs a place in [site.conf](proxy/site.conf) unless it begins with `/v2/` or `/api/`.
+  Otherwise visitors get the client's page there. A test compares it with every route of the server.
+- **The web client** is the output of `rust/web/crates/bundle`. It replaces `index.html` and `guest.html` in
+  `/srv/aulora` of the proxy's image and puts its
+  files beside them. `/call/guest` always shows `guest.html`, with a stricter policy, no referrer and no copy
+  in any cache. If `headers.json` of the bundle changes, change `page.conf`, `files.conf` or `site.conf` too:
+  `test/web.py` compares them with the real bundler, also after a change of that alone.
+- **After an update**, files with a digest in their name are other files. An open tab has its own ones from the
+  service worker until somebody switches to the new version. Without one it gets a 404 that nothing
+  remembers, and the client then says that the page has to be reloaded.
 - **A new setting** goes into [settings.rs](../crates/operator/src/settings.rs), the Compose files and
   SETTINGS.md. Tests compare them with the server's source.
 
@@ -188,4 +331,5 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
 [rust-deploy.yml](../../.github/workflows/rust-deploy.yml) builds two versions of the images once and
 signs them with a key that ends with that job. Then three jobs run `test/` on the real stack, each
 with an installation of its own: install, the guard of second factors, update, a broken version, an
-interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; TLS, the old addresses and calls.
+interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; an owner with
+an awkward password, a rehearsed move from 1.x, TLS, the old addresses, calls and the transcriber.

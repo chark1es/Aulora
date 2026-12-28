@@ -56,6 +56,15 @@ struct State {
     down: bool,
     /// Has `token_revocation` off, as LiveKit has by default.
     forgetful: bool,
+    /// What tests call an identity, such as `mira#1`.
+    names: BTreeMap<String, String>,
+}
+
+impl State {
+    fn name(&self, identity: &str) -> String {
+        let name = self.names.get(identity).cloned();
+        name.unwrap_or_else(|| identity.into())
+    }
 }
 
 #[derive(Default)]
@@ -120,10 +129,18 @@ impl LiveKit {
         true
     }
 
+    /// Real identities say nothing about the person, so tests name them.
+    pub fn name(&self, token: &str, name: String) {
+        let identity = claims(token)["sub"].as_str().unwrap().to_owned();
+        self.state().names.insert(identity, name);
+    }
+
     /// Someone's app crashed, or their network is gone.
-    pub fn lose(&self, identity: &str) {
-        for people in self.state().rooms.values_mut() {
-            people.remove(identity);
+    pub fn lose(&self, name: &str) {
+        let mut state = self.state();
+        let State { rooms, names, .. } = &mut *state;
+        for people in rooms.values_mut() {
+            people.retain(|identity, _| names.get(identity).is_none_or(|known| known != name));
         }
     }
 
@@ -150,18 +167,18 @@ impl LiveKit {
     /// Everyone in any room.
     pub fn people(&self) -> Vec<String> {
         let state = self.state();
-        state
-            .rooms
-            .values()
-            .flat_map(BTreeMap::keys)
-            .cloned()
-            .collect()
+        let identities = state.rooms.values().flat_map(BTreeMap::keys);
+        let mut names: Vec<String> = identities.map(|identity| state.name(identity)).collect();
+        names.sort();
+        names
     }
     /// What someone may publish, if they are connected.
-    pub fn sources(&self, identity: &str) -> Option<Value> {
+    pub fn sources(&self, name: &str) -> Option<Value> {
         let state = self.state();
-        let mut found = state.rooms.values().filter_map(|room| room.get(identity));
-        found.next().map(|p| p["can_publish_sources"].clone())
+        let mut found = state.rooms.values().flatten();
+        found
+            .find(|(identity, _)| state.name(identity) == name)
+            .map(|(_, permission)| permission["can_publish_sources"].clone())
     }
     pub fn count(&self, method: &str) -> usize {
         let state = self.state();

@@ -10,6 +10,7 @@ use lettre::{
     transport::smtp::{
         authentication::{Credentials, DEFAULT_MECHANISMS},
         client::{AsyncSmtpConnection, Tls, TlsParameters},
+        commands::Mail,
         extension::ClientId,
     },
 };
@@ -28,6 +29,7 @@ pub(super) enum Undelivered {
     Encryption,
     SignIn,
     Refused,
+    Sender,
     Later,
     Held,
 }
@@ -42,6 +44,7 @@ impl Undelivered {
             }
             Self::SignIn => "The mail relay refused the username or password.",
             Self::Refused => "The mail relay refused the sender or the recipient.",
+            Self::Sender => "The mail relay refuses the sender address.",
             Self::Later => "The mail relay can't take mail right now.",
             Self::Held => "This is a restored copy, so it sends no mail until it goes live.",
         }
@@ -146,8 +149,9 @@ pub(crate) enum Seen {
     Unasked,
 }
 
-/// Connects as for a letter and sends none. Without `sign_in` the relay only
-/// greets, because some take frequent sign-ins for an attack.
+/// Connects as for a letter, names the sender and stops there, so nothing is sent.
+/// Without `sign_in` a relay that wants one only greets, because some take frequent
+/// sign-ins for an attack.
 pub(super) async fn reach(config: &Config, host: &str, sign_in: bool) -> Result<Seen, Undelivered> {
     let Relay::Smtp {
         host: relay,
@@ -189,6 +193,16 @@ pub(super) async fn reach(config: &Config, host: &str, sign_in: bool) -> Result<
                 Seen::SignedIn
             }
         };
+        if seen != Seen::Greets {
+            // One that takes the sign-in can still refuse whom the letters are from.
+            let from = config.sender.address.parse();
+            let from = from.map_err(|_| Undelivered::Letter)?;
+            let named = open.command(Mail::new(Some(from), Vec::new())).await;
+            named.map_err(|e| match reason(&e) {
+                Undelivered::Refused => Undelivered::Sender,
+                other => other,
+            })?;
+        }
         let ready = open.test_connected().await;
         // However it says goodbye, the relay works. Letters don't care either.
         open.abort().await;
@@ -221,5 +235,62 @@ fn reason(e: &lettre::transport::smtp::Error) -> Undelivered {
         // The client itself gives up when STARTTLS is required and missing.
         None if e.is_client() => Undelivered::Encryption,
         None => Undelivered::Connection,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::mime::Sender;
+    use super::*;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    /// Greets everybody and answers so to a sender. It wants to hear nothing else.
+    async fn relay(answer: &'static str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            stream.write_all(b"220 relay\r\n").await.unwrap();
+            let mut line = String::new();
+            while stream.read_line(&mut line).await.is_ok_and(|read| read > 0) {
+                let reply = match line.get(..4) {
+                    Some("MAIL") => answer,
+                    Some("RCPT" | "DATA") => panic!("it would send something"),
+                    _ => "250 ok",
+                };
+                let sent = stream.write_all(format!("{reply}\r\n").as_bytes()).await;
+                if sent.is_err() {
+                    return;
+                }
+                line.clear();
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn a_look_at_the_relay_names_the_sender_and_sends_nothing() {
+        for (answer, seen) in [
+            ("250 ok", Ok(Seen::Answers)),
+            ("550 not yours", Err(Undelivered::Sender)),
+            ("530 sign in first", Err(Undelivered::SignIn)),
+            ("451 later", Err(Undelivered::Later)),
+        ] {
+            let config = Config {
+                sender: Sender::parse("Aulora <aulora@team.example>").unwrap(),
+                relay: Relay::Smtp {
+                    host: "127.0.0.1".into(),
+                    port: relay(answer).await,
+                    tls: Encryption::None,
+                    credentials: None,
+                },
+                revision: None,
+            };
+            assert_eq!(reach(&config, "team.example", true).await, seen, "{answer}");
+        }
     }
 }

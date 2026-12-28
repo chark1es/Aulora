@@ -1,10 +1,15 @@
 //! Against a real Postgres. Backups and restores need its tools, so
 //! `deploy/test` runs them in the real containers.
-use super::{backup, database, host, jobs, restore::sealed_versions};
+use super::{
+    backup, database, host, jobs, may_delete_objects, replaced_since, restore::sealed_versions,
+    why_it_matters,
+};
 use crate::support::{Fixture, KEY, call, server_with};
 use crate::{
-    Clock, Ctx, Env, HttpClient, Outbound, Reply, Request, Result, Sending, Settings, State,
-    access, execute, installation,
+    Clock, Ctx, Env, HttpClient, Module, Outbound, Reply, Request, Result, Sending, Settings,
+    State, access,
+    attachments::NoBackup,
+    execute, installation,
     keys::{self, Away},
     modules, start, start_serving,
     view::query,
@@ -28,7 +33,11 @@ use std::{
 };
 
 async fn claimed() -> Option<Fixture> {
-    let server = server_with(modules(), |_| {}).await?;
+    claimed_with(modules()).await
+}
+
+async fn claimed_with(modules: Vec<Module>) -> Option<Fixture> {
+    let server = server_with(modules, |_| {}).await?;
     let owner = Id::new("owner").unwrap();
     server.sign_in("owner").await;
     let mut ctx = Ctx::begin(&server.state, None).await.unwrap();
@@ -236,6 +245,90 @@ async fn a_sealed_vault_is_waited_for_and_a_wrong_token_is_not() {
     let error = start(again.clone(), settings.clone(), modules()).await;
     assert!(error.err().unwrap().is::<Away>());
     again.close().await;
+    pool.close().await;
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_database_keeps_every_object() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let state = place.begin("https://team.example").await.unwrap();
+    assert!(may_delete_objects(&state).await.unwrap());
+    assert_eq!(replaced_since(state.pool()).await.unwrap(), None);
+    let old = format!("db_{}_before_20261228t030000z", place.suffix);
+    let admin = async |sql: String| sqlx::raw_sql(&sql).execute(&place.admin).await.unwrap();
+    admin(format!("CREATE DATABASE {old}")).await;
+    assert!(!may_delete_objects(&state).await.unwrap());
+    // Every cleanup asks here, so none of them has to know.
+    assert!(NoBackup::hold(&state).await.unwrap().is_none());
+    let since = replaced_since(state.pool()).await.unwrap();
+    assert_eq!(since, Some(1_798_426_800_000));
+    admin(format!("DROP DATABASE {old}")).await;
+    assert!(may_delete_objects(&state).await.unwrap());
+    let lock = NoBackup::hold(&state).await.unwrap().unwrap();
+    lock.release().await;
+    // What another installation in the same Postgres keeps is no concern of this one.
+    let other = format!("other_{}_before_20261228t030000z", place.suffix);
+    admin(format!("CREATE DATABASE {other}")).await;
+    assert!(may_delete_objects(&state).await.unwrap());
+    admin(format!("DROP DATABASE {other}")).await;
+    let day = 24 * 60 * 60 * 1000;
+    let text = why_it_matters(0, 15 * day);
+    assert!(
+        text.contains("15 days ago") && text.contains("--forget"),
+        "{text}"
+    );
+    state.pool().close().await;
+
+    // A copy at another address may share the real server's storage.
+    let copy = place.begin("https://copy.example").await.unwrap();
+    assert!(copy.held().is_some());
+    assert!(!may_delete_objects(&copy).await.unwrap());
+    copy.pool().close().await;
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_on_trial_does_nothing_until_it_is_accepted() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let pool = place.connect().await;
+    installation::set_trial(&pool, Some(1)).await.unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+    let status = async |path: &str| {
+        let reply = reqwest::get(format!("http://{address}{path}")).await.ok()?;
+        Some(reply.status().as_u16())
+    };
+    let waiting = async || {
+        let count = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM jobs");
+        count.fetch_one(&place.server).await.unwrap()
+    };
+    let meanwhile = async {
+        while status("/health/ready").await.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(status("/health/ready").await, Some(202));
+        assert_eq!(status("/health/live").await, Some(200));
+        for path in ["/v2/config", "/v2/setup", "/.well-known/aulora.json"] {
+            assert_eq!(status(path).await, Some(503), "{path}");
+        }
+        assert_eq!(waiting().await, 0, "not even the regular jobs");
+        installation::set_trial(&place.server, None).await.unwrap();
+    };
+    let settings = place.settings("https://team.example");
+    let serving = start_serving(&pool, &settings, modules, &address);
+    let (started, ()) = tokio::join!(serving, meanwhile);
+    let (router, _, listener) = started.unwrap().unwrap();
+    assert!(waiting().await > 0);
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    assert_eq!(status("/health/ready").await, Some(200));
+    assert_eq!(status("/v2/config").await, Some(200));
     pool.close().await;
     place.remove().await;
 }
@@ -502,7 +595,12 @@ async fn dead_jobs_can_be_seen_and_tried_again() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_finds_every_file_and_key_by_itself() {
-    let Some(server) = claimed().await else {
+    let things = Module::new()
+        .sealed("things", "body", "test.thing", "key")
+        .sealed("things", "extra", "test.thing", "key");
+    let mut all = modules();
+    all.push(things);
+    let Some(server) = claimed_with(all).await else {
         return;
     };
     let pool = server.state.pool();

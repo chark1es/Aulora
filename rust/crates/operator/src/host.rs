@@ -1,9 +1,10 @@
 //! The machine: Docker, the network and the folder of an installation. Tests
 //! replace all of it with [`Machine`].
-use crate::env_file::EnvFile;
+use crate::{env_file::EnvFile, settings::SETTINGS};
 use anyhow::{Context, anyhow, bail, ensure};
 use std::{
     io::Write,
+    net::{IpAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, SystemTime},
@@ -19,10 +20,39 @@ pub trait Machine {
     fn show(&self, args: &[&str]) -> anyhow::Result<()>;
     /// Follows redirects over HTTPS only.
     fn fetch(&self, url: &str) -> anyhow::Result<Vec<u8>>;
+    /// Asks as an app would: it follows no redirect, and every answer counts.
+    /// The error says in plain words why none came.
+    fn ask(&self, url: &str) -> anyhow::Result<Reply>;
+    /// Where a name leads, and nothing if it leads nowhere.
+    fn addresses(&self, host: &str) -> Vec<IpAddr>;
     fn say(&self, text: &str);
     fn pause(&self, time: Duration);
     /// Milliseconds since 1970.
     fn now(&self) -> i64;
+}
+
+/// What an address answered.
+#[derive(Clone, Debug, Default)]
+pub struct Reply {
+    pub status: u16,
+    /// Where a redirect points.
+    pub location: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// Fetches images. One lost connection among gigabytes is no reason to give up,
+/// and Docker keeps the layers that it has already.
+pub fn download(machine: &dyn Machine, args: &[&str]) -> anyhow::Result<()> {
+    for seconds in [5, 20] {
+        if machine.show(args).is_ok() {
+            return Ok(());
+        }
+        machine.say(&format!(
+            "The download failed. Trying again in {seconds} seconds"
+        ));
+        machine.pause(Duration::from_secs(seconds));
+    }
+    machine.show(args)
 }
 
 pub struct Host {
@@ -39,10 +69,65 @@ impl Host {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new("docker");
         command.args(args);
+        // Compose prefers a variable of this shell to the one in `.env`. An
+        // exported AWS_REGION would then decide for the server, and only until
+        // someone starts it from elsewhere.
+        for setting in SETTINGS {
+            command.env_remove(setting.name);
+        }
         if self.folder.is_dir() {
             command.current_dir(&self.folder);
         }
         command
+    }
+}
+
+fn on_a_runtime<T>(work: impl Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?
+        .block_on(work)
+}
+
+/// The body, if it isn't too large.
+async fn body_of(mut reply: reqwest::Response, url: &str) -> anyhow::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = reply.chunk().await? {
+        body.extend_from_slice(&chunk);
+        ensure!(body.len() <= MAX_DOWNLOAD, "the file at {url} is too large");
+    }
+    Ok(body)
+}
+
+/// Why no answer came. The libraries say it only in the text of a cause.
+fn silence(error: &reqwest::Error) -> String {
+    let mut causes = Vec::new();
+    let mut next = std::error::Error::source(error);
+    while let Some(cause) = next {
+        causes.push(cause.to_string());
+        next = cause.source();
+    }
+    why_silent(error.is_timeout(), &causes)
+}
+
+fn why_silent(late: bool, causes: &[String]) -> String {
+    let all = causes.join(": ").to_lowercase();
+    let last = causes.last().map_or("", String::as_str);
+    if all.contains("dns error") || all.contains("failed to lookup") {
+        "its name isn't in DNS, or not yet everywhere".into()
+    } else if all.contains("certificate") {
+        format!("its certificate isn't accepted: {last}")
+    } else if all.contains("tls") || all.contains("handshake") || all.contains("corrupt message") {
+        format!("no encrypted connection comes about: {last}. Does the port speak HTTPS?")
+    } else if late {
+        "nothing answers in time. A firewall may drop the connection".into()
+    } else if all.contains("refused") {
+        "the connection is refused, so nothing listens there. Is the proxy running, and does the \
+         port lead to it?"
+            .into()
+    } else {
+        format!("no connection comes about: {last}")
     }
 }
 
@@ -102,24 +187,38 @@ impl Machine for Host {
             url.starts_with("https://"),
             "{url} must start with https://"
         );
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()?;
-        runtime.block_on(async {
+        on_a_runtime(async {
             let client = reqwest::Client::builder()
                 .https_only(true)
                 .timeout(Duration::from_secs(30))
                 .user_agent("Aulora")
                 .build()?;
-            let mut reply = client.get(url).send().await?.error_for_status()?;
-            let mut body = Vec::new();
-            while let Some(chunk) = reply.chunk().await? {
-                body.extend_from_slice(&chunk);
-                ensure!(body.len() <= MAX_DOWNLOAD, "the file at {url} is too large");
-            }
-            Ok(body)
+            let reply = client.get(url).send().await?.error_for_status()?;
+            body_of(reply, url).await
         })
+    }
+
+    fn ask(&self, url: &str) -> anyhow::Result<Reply> {
+        on_a_runtime(async {
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(20))
+                .user_agent("Aulora")
+                .build()?;
+            let reply = client.get(url).send().await;
+            let reply = reply.map_err(|e| anyhow!(silence(&e)))?;
+            let location = reply.headers().get(reqwest::header::LOCATION);
+            Ok(Reply {
+                status: reply.status().as_u16(),
+                location: location.and_then(|to| to.to_str().ok()).map(str::to_owned),
+                body: body_of(reply, url).await?,
+            })
+        })
+    }
+
+    fn addresses(&self, host: &str) -> Vec<IpAddr> {
+        let found = (host, 443).to_socket_addrs();
+        found.map_or_else(|_| Vec::new(), |all| all.map(|one| one.ip()).collect())
     }
 
     fn say(&self, text: &str) {
@@ -202,16 +301,13 @@ impl Drop for Lock {
     }
 }
 
-/// Reads one answer from the terminal.
+/// Reads one answer from the terminal, without spaces around it.
 pub fn ask(question: &str, default: Option<&str>) -> anyhow::Result<String> {
-    let mut out = std::io::stdout();
-    match default {
-        Some(default) if !default.is_empty() => write!(out, "{question} [{default}]: ")?,
-        _ => write!(out, "{question}: ")?,
-    }
-    out.flush()?;
-    let mut line = String::new();
-    ensure!(std::io::stdin().read_line(&mut line)? > 0, "no answer");
+    let question = match default {
+        Some(default) if !default.is_empty() => format!("{question} [{default}]"),
+        _ => question.to_owned(),
+    };
+    let line = read_line(&question)?;
     let line = line.trim();
     Ok(if line.is_empty() {
         default.unwrap_or_default().to_owned()
@@ -220,7 +316,17 @@ pub fn ask(question: &str, default: Option<&str>) -> anyhow::Result<String> {
     })
 }
 
-/// Reads a password without showing it, where the terminal can do that.
+fn read_line(question: &str) -> anyhow::Result<String> {
+    let mut out = std::io::stdout();
+    write!(out, "{question}: ")?;
+    out.flush()?;
+    let mut line = String::new();
+    ensure!(std::io::stdin().read_line(&mut line)? > 0, "no answer");
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// Reads a password without showing it, where the terminal can do that. Spaces
+/// around it stay, because they can belong to it.
 pub fn ask_secret(question: &str) -> anyhow::Result<String> {
     let quiet = |on: bool| {
         cfg!(unix)
@@ -236,7 +342,7 @@ pub fn ask_secret(question: &str) -> anyhow::Result<String> {
     } else {
         format!("{question} (it will be visible)")
     };
-    let answer = ask(&label, None);
+    let answer = read_line(&label);
     if hidden {
         quiet(false);
         println!();
@@ -258,6 +364,8 @@ pub mod fake {
         pub clock: Cell<i64>,
         answer: Answer,
         pub pages: RefCell<std::collections::BTreeMap<String, Vec<u8>>>,
+        pub replies: RefCell<std::collections::BTreeMap<String, Reply>>,
+        pub names: RefCell<std::collections::BTreeMap<String, Vec<IpAddr>>>,
     }
 
     impl Fake {
@@ -269,6 +377,8 @@ pub mod fake {
                 clock: Cell::new(1_800_000_000_000),
                 answer: Box::new(answer),
                 pages: RefCell::default(),
+                replies: RefCell::default(),
+                names: RefCell::default(),
             }
         }
         pub fn count(&self, part: &str) -> usize {
@@ -300,6 +410,13 @@ pub mod fake {
         fn fetch(&self, url: &str) -> anyhow::Result<Vec<u8>> {
             let pages = self.pages.borrow();
             pages.get(url).cloned().context("no such page")
+        }
+        fn ask(&self, url: &str) -> anyhow::Result<Reply> {
+            let replies = self.replies.borrow();
+            replies.get(url).cloned().context("nothing answers in time")
+        }
+        fn addresses(&self, host: &str) -> Vec<IpAddr> {
+            self.names.borrow().get(host).cloned().unwrap_or_default()
         }
         fn say(&self, text: &str) {
             self.said.borrow_mut().push(text.into());
@@ -337,7 +454,48 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::Temporary;
+    use super::{Host, fake::Temporary, why_silent};
+
+    #[test]
+    fn settings_come_from_the_file_and_not_from_the_shell() {
+        let command = Host::new(".").command(&["info"]);
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .filter_map(|(name, _)| name.to_str())
+            .collect();
+        for name in ["SMTP_PASSWORD", "AWS_REGION", "COMPOSE_PROFILES"] {
+            assert!(removed.contains(&name), "{name}");
+        }
+        assert!(!removed.contains(&"DOCKER_HOST") && !removed.contains(&"PATH"));
+    }
+
+    #[test]
+    fn silence_has_a_reason() {
+        let why = |late, causes: &[&str]| {
+            let causes: Vec<String> = causes.iter().map(|&cause| cause.into()).collect();
+            why_silent(late, &causes)
+        };
+        let lookup = [
+            "client error (Connect)",
+            "dns error",
+            "Name or service not known",
+        ];
+        assert!(why(false, &lookup).contains("DNS"));
+        let expired = [
+            "client error (Connect)",
+            "invalid peer certificate: Expired",
+        ];
+        assert!(why(false, &expired).contains("Expired"));
+        let plain = [
+            "client error (Connect)",
+            "received corrupt message of type InvalidContentType",
+        ];
+        assert!(why(false, &plain).contains("speak HTTPS"));
+        let refused = ["tcp connect error", "Connection refused (os error 111)"];
+        assert!(why(false, &refused).contains("nothing listens"));
+        assert!(why(true, &["operation timed out"]).contains("firewall"));
+    }
 
     #[test]
     fn a_lock_ends_even_if_a_starting_process_has_a_copy_of_it() {

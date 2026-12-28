@@ -124,6 +124,19 @@ pub struct Opened {
     /// `None` if they are lost.
     pub url: Option<String>,
     pub links: Vec<Id>,
+    /// Set if Google wrote it as a copy of a document.
+    #[serde(default)]
+    pub copy_of: Option<CopyOf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyOf {
+    /// How old the document was when it was fetched last, and when that was.
+    pub modified_at: i64,
+    pub fetched_at: i64,
+    /// The document, if it is in the caller's own list. Then [`RefreshCopy`] can fetch it.
+    pub google: Option<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -384,6 +397,9 @@ pub enum Shelf {
     /// One's own, and those shared with one by name.
     Mine,
     Channel(Id),
+    /// All that one may read: one's own, those shared with one, and those of every channel
+    /// that one sees. It has no stream of its own. Ask again when one of the others changes.
+    Recent,
     /// Those one deleted, or could, while they can still be brought back.
     Deleted,
 }
@@ -394,6 +410,18 @@ pub struct Page {
     pub next: Option<String>,
 }
 query!(List, "files.list", Page);
+
+/// Files with all of these words in their name, among those of [`Shelf::Recent`]. The
+/// server looks at some thousand names for each page, so a page can be short or empty and
+/// still have a next one.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Search {
+    pub text: String,
+    #[serde(default)]
+    pub after: Option<String>,
+}
+query!(Search, "files.search", Page);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -430,6 +458,55 @@ query!(Content, "files.content", String);
 /// Where the bytes are, for a token.
 pub const CONTENT: &str = "/v2/files/content";
 
+/// The pages of a PDF, drawn by the server, for a client that can't draw them itself.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetPages {
+    pub file: Id,
+    pub revision: i64,
+}
+action!(GetPages, "/v2/files/pages", Pages);
+
+/// The widest picture of a page, in pixels.
+pub const MOST_WIDE: u32 = 2048;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pages {
+    /// Width and height of each, in points. Both are 0 for a page that can't be read.
+    pub sizes: Vec<(f32, f32)>,
+    /// `{url}/{page}/{width}` is a picture of one page, counted from zero, at least that
+    /// many pixels wide. Only a page that is much higher than wide can come smaller. It is
+    /// a WebP or a JPEG.
+    ///
+    /// The address works for a few minutes without a session, as those of files do. Ask
+    /// for a new one when a picture is refused.
+    pub url: String,
+}
+
+/// What a page says and where, to select, search and read aloud.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetPageText {
+    pub file: Id,
+    pub revision: i64,
+    /// From zero.
+    pub page: u32,
+}
+action!(GetPageText, "/v2/files/page-text", PageText);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageText {
+    /// In the order in which the page draws it.
+    pub text: String,
+    /// For each `char`: left, top, right and bottom in points from the page's top left
+    /// corner. All 0 for a space or a line end that isn't drawn.
+    pub boxes: Vec<[f32; 4]>,
+    /// False if the page has more letters than are given.
+    pub complete: bool,
+}
+
 // --- Google Drive ---
 
 /// What to show before a file is linked, in these words and in full.
@@ -446,7 +523,359 @@ pub struct Terms {
     pub id: String,
 }
 
-/// Keeps a file that was picked in Drive the same here and there.
+/// What the caller has picked in Google's picker, latest first. Nobody else can ask for
+/// it, and a pick ends after a day. Connecting again opens the picker again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetPicked {}
+action!(GetPicked, "/v2/files/drive/picked", Vec<Picked>);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Picked {
+    pub connection: Id,
+    pub drive_file: String,
+    /// When it has to be picked again.
+    pub until: i64,
+    /// `None` if Drive didn't answer for it just now.
+    pub seen: Option<PickedFile>,
+    /// The file here that it is linked to already, if the caller may read that one.
+    pub linked: Option<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedFile {
+    /// `None` if Drive no longer says.
+    pub name: Option<String>,
+    pub can: PickedUse,
+    /// Why not more than that.
+    pub why: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickedUse {
+    /// [`Link`] keeps both the same, and [`Import`] makes a copy.
+    Link,
+    /// Only [`Import`].
+    Copy,
+    /// A Google Doc, Sheet or Slides file, which stays in Drive: [`AddGoogle`].
+    Google,
+    Nothing,
+}
+
+/// Copies a file that was picked in Drive into a new file here, with the name that it has
+/// there. Afterwards the two have nothing to do with each other. What isn't text, a
+/// picture, an Office file or a PDF is refused.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Import {
+    /// The caller's own connection to Google Drive.
+    pub connection: Id,
+    pub drive_file: String,
+    /// As in [`Create`].
+    pub file: Id,
+    pub once: Once,
+    pub place: FilePlace,
+    #[serde(default)]
+    pub people: Vec<Person>,
+}
+action!(Import, "/v2/files/drive/import", Saved);
+
+// --- Google Docs, Sheets and Slides ---
+//
+// They stay in Drive, and nothing here ever writes to one. Each person has a list of their
+// own, with their own access to Google: nobody else sees that a document is in it.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoogleKind {
+    Document,
+    Spreadsheet,
+    Presentation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleFile {
+    pub id: Id,
+    /// As of the last look. `None` if it can't be opened any more.
+    pub name: Option<String>,
+    pub kind: GoogleKind,
+    /// When it last changed, as of the last look.
+    pub modified_at: i64,
+    pub added_at: i64,
+    /// False once the connection has ended. Picking it again brings it back.
+    pub connected: bool,
+}
+
+/// Puts a document that was picked into the caller's list. Again gives the same one.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AddGoogle {
+    pub connection: Id,
+    pub drive_file: String,
+}
+action!(AddGoogle, "/v2/files/google/add", GoogleFile);
+
+/// The caller's list, those that changed last first. It doesn't ask Google.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetGoogleFiles {}
+query!(GetGoogleFiles, "files.google", Vec<GoogleFile>);
+
+/// Takes it off the list. The document and its copies stay.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoveGoogle {
+    pub google: Id,
+}
+command!(RemoveGoogle, "files.removeGoogle", ());
+
+/// Asks Google how it stands now.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenGoogle {
+    pub google: Id,
+}
+action!(OpenGoogle, "/v2/files/google/open", OpenedGoogle);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedGoogle {
+    pub file: GoogleFile,
+    pub trashed: bool,
+    /// What a copy can be. Empty if its owner allows none, and then there is no view either.
+    pub formats: Vec<Format>,
+    /// Files here that Google wrote from it, latest first.
+    pub copies: Vec<Id>,
+}
+
+/// What a Google document holds right now, one tab at a time and one part after another. It
+/// is the model of an Office file, so the same editor shows it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadGoogle {
+    pub google: Id,
+    /// The first one without it. A sheet of a spreadsheet is named by its title.
+    #[serde(default)]
+    pub tab: Option<String>,
+    /// The cells to read of a sheet, such as `A1:Z200`, at most 50,000. Ask for more as
+    /// somebody scrolls.
+    #[serde(default)]
+    pub range: Option<String>,
+    /// From the answer to the first part, for the others. If an answer has another one,
+    /// the document has changed: start again with part 0.
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub part: usize,
+}
+action!(ReadGoogle, "/v2/files/google/read", GoogleContent);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleContent {
+    /// Google's name for what was read. An edit says it.
+    pub revision: String,
+    /// What the person may do in Google counts, and whether everything in this tab can be
+    /// told for certain.
+    pub can_edit: bool,
+    pub tabs: Vec<GoogleTab>,
+    /// The one that is shown.
+    pub tab: String,
+    pub parts: usize,
+    pub content: Holds,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleTab {
+    pub id: String,
+    pub title: String,
+    /// 0 for one that is inside no other. Those inside a tab follow it.
+    pub level: u32,
+    /// Of a sheet: how many rows and columns it has.
+    #[serde(default)]
+    pub size: Option<(u32, u32)>,
+}
+
+/// Changes a Google document in Google, in the name and with the rights of whoever asks.
+///
+/// **Keep what was typed until the answer is `Saved`.** Without an answer, or after
+/// `unavailable`, send the same request with the same `save` again. The server then finds
+/// out whether the change is in before it sends anything.
+///
+/// For a spreadsheet the editor's help has to say once: "If you and somebody in Google
+/// Sheets change the same cell within the same second, only one of the two stays. The other
+/// is in Google's version history." No answer can tell that it happened.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EditGoogle {
+    pub google: Id,
+    pub once: Once,
+    /// The revision that the change counts places in, from [`GoogleContent`].
+    #[serde(default)]
+    pub revision: Option<String>,
+    pub change: GoogleChange,
+}
+action!(EditGoogle, "/v2/files/google/edit", EditedGoogle);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "do",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum GoogleChange {
+    /// At most 100 steps. All are made, or none.
+    Edit {
+        /// Of a Google Doc. Steps of a spreadsheet name their sheet.
+        #[serde(default)]
+        tab: Option<String>,
+        edits: Edits,
+    },
+    /// Of a Google Doc, as the next two: an empty tab behind this one, or in front of all.
+    AddTab {
+        title: String,
+        #[serde(default)]
+        after: Option<String>,
+    },
+    /// `seen` is what it was called.
+    RenameTab {
+        tab: String,
+        seen: String,
+        title: String,
+    },
+    RemoveTab {
+        tab: String,
+        seen: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum EditedGoogle {
+    /// It is in the document.
+    Saved {
+        /// The document's by now. `None` if it couldn't be read again.
+        revision: Option<String>,
+        /// The tab reads differently than after this change alone: read it again.
+        merged: bool,
+        /// Whether the result was compared at all.
+        checked: bool,
+        /// Paragraphs or cells of this change that hold something else now, because
+        /// somebody wrote at the same time. **Show each with what the person wanted**, so
+        /// that they can look and put it back. Nothing is put back by itself.
+        review: Vec<Review>,
+    },
+    /// Nothing was changed, because the document is another one by now. Read it again, show
+    /// that beside what was typed, and make the change again there.
+    Moved {
+        revision: Option<String>,
+        why: String,
+    },
+    /// Google never answered, and somebody has written since. Nobody can say whether the
+    /// change is in, and it isn't sent again by itself. Show the document beside what was
+    /// typed and let the person decide.
+    Unsure { revision: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    /// What it should read.
+    pub yours: String,
+    /// Where it is and what it reads now, if it can be found.
+    pub at: Option<Place>,
+    pub now: Option<String>,
+}
+
+/// Named as the edits of its kind name it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "in", rename_all = "snake_case")]
+pub enum Place {
+    Paragraph {
+        index: usize,
+    },
+    Cell {
+        sheet: String,
+        cell: String,
+    },
+    /// On a slide.
+    Text {
+        slide: usize,
+        text: usize,
+        paragraph: usize,
+    },
+}
+
+/// What it holds, by way of a copy that isn't kept. Google writes that as an Office file,
+/// so it can look different than in Google. Nothing can be changed in it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ViewGoogle {
+    pub google: Id,
+    /// From the answer to the first part, for the others. If the next answer has another
+    /// one, the document has changed: start again with part 0.
+    #[serde(default)]
+    pub modified_at: Option<i64>,
+    #[serde(default)]
+    pub part: usize,
+}
+action!(ViewGoogle, "/v2/files/google/view", GoogleView);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleView {
+    pub modified_at: i64,
+    pub parts: usize,
+    pub content: Holds,
+}
+
+/// Has Google write a copy into a new file here. Whoever may read that file reads what the
+/// document held at that moment, whatever their access in Google is.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyGoogle {
+    pub google: Id,
+    /// One of [`OpenedGoogle::formats`].
+    pub format: Format,
+    /// As in [`Create`].
+    pub file: Id,
+    pub once: Once,
+    pub place: FilePlace,
+    #[serde(default)]
+    pub people: Vec<Person>,
+}
+action!(CopyGoogle, "/v2/files/google/copy", Saved);
+
+/// Fetches a copy again, as a new version of the same file. If somebody has changed the
+/// copy since, nothing is overwritten: [`Saved::conflict`] says what to decide.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RefreshCopy {
+    pub file: Id,
+    pub once: Once,
+}
+action!(RefreshCopy, "/v2/files/google/refresh", Refreshed);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum Refreshed {
+    /// The document is as it was.
+    Unchanged {
+        modified_at: i64,
+    },
+    Saved {
+        saved: Saved,
+    },
+}
+
+/// Keeps a file that was picked in Drive the same here and there. The pick must not have
+/// ended, see [`GetPicked`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Link {
