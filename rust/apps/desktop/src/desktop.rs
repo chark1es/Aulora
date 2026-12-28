@@ -21,6 +21,7 @@ use aulora_client_notices::Badge;
 use aulora_client_update::{Done, Phase};
 use aulora_conversation::Say;
 use aulora_desktop_board::BoardFeature;
+use aulora_desktop_people::Model as Known;
 use aulora_drive_gpui::DriveFeature;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
@@ -28,17 +29,17 @@ use aulora_ui_gpui::{
     Shell, ThemeChosen, Which, Work, bind_menu_keys,
     diagnostics::{Level, record},
     dock_menu, features, menu_bar,
-    profile::{Profile, Server},
+    profile::{Pictures, Profile, Server},
     settings::{Saved, Settings, System},
 };
 use aulora_workspace::Link;
 use gpui::{
     AnyWindowHandle, App, AppContext, AsyncApp, ClipboardItem, Entity, EntityId, Focusable,
-    PromptButton, PromptLevel, SharedString, Window, WindowHandle,
+    PromptButton, PromptLevel, SharedString, Subscription, Window, WindowHandle,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     time::Duration,
@@ -59,6 +60,8 @@ pub struct Desktop {
     calling: OnceCell<Entity<Calling>>,
     /// The servers that the windows show.
     servers: RefCell<Option<Profile>>,
+    /// The people of each server, for the pictures in the frame.
+    faces: RefCell<BTreeMap<SharedString, (Entity<Known>, Subscription)>>,
     /// The last window's shell after it closed to the background. It keeps
     /// the call and everything typed for the window that comes next.
     parked: RefCell<Option<Entity<Shell>>>,
@@ -306,6 +309,7 @@ impl Desktop {
             people: OnceCell::new(),
             calling: OnceCell::new(),
             servers: RefCell::default(),
+            faces: RefCell::default(),
             parked: RefCell::default(),
             refused: RefCell::default(),
             later: Cell::default(),
@@ -629,6 +633,7 @@ impl Desktop {
                 desktop.go_on(cx);
             }
         };
+        aulora_desktop_people::register(rescue.clone(), cx);
         aulora_desktop_notes::register(rescue, cx);
         let desktop = Rc::downgrade(self);
         let mut kept: Vec<u64> = vec![];
@@ -817,7 +822,8 @@ impl Desktop {
             let online = online.map(|account| account.kept.origin.clone()).collect();
             updating.update(cx, |it, cx| it.follow(online, cx));
         }
-        let profile = people.read(cx).profile();
+        let mut profile = people.read(cx).profile();
+        self.add_pictures(&people, &mut profile, cx);
         for server in &profile.servers {
             // Sends what an earlier start couldn't save, and loads nothing else.
             aulora_desktop_notes::attend(&server.id, cx);
@@ -861,6 +867,43 @@ impl Desktop {
             self.notices.borrow_mut().extend(said);
             self.go_on(cx);
         }
+    }
+
+    /// The logo of each workspace, and the picture of whoever is signed in there.
+    fn add_pictures(self: &Rc<Self>, people: &Entity<People>, profile: &mut Profile, cx: &mut App) {
+        let mut faces = self.faces.take();
+        faces.retain(|id, _| profile.servers.iter().any(|server| server.id == *id));
+        for server in &profile.servers {
+            let account = people.read(cx).account(&server.id);
+            let Some((number, me)) = account.map(|it| (it.number, it.kept.user.clone())) else {
+                continue;
+            };
+            let known = faces.get(&server.id).map(|(known, _)| known.clone());
+            // Whoever signed in again has another number.
+            let known = known.filter(|known| known.read(cx).number() == number);
+            let known = known.or_else(|| {
+                let access = aulora_feature::account(&server.id, cx)?;
+                let known = Known::of(&access, cx);
+                let desktop = Rc::downgrade(self);
+                let follows = cx.observe(&known, move |_, cx| {
+                    if let Some(desktop) = desktop.upgrade() {
+                        desktop.follow_people(cx);
+                    }
+                });
+                let view = people.entity_id();
+                known.update(cx, |known, cx| known.frame(view, me.clone(), cx));
+                faces.insert(server.id.clone(), (known.clone(), follows));
+                Some(known)
+            });
+            let Some(known) = known else { continue };
+            let known = known.read(cx);
+            let pictures = Pictures {
+                logo: known.logo(cx),
+                face: Some(known.drawing(&me)),
+            };
+            profile.pictures.insert(server.id.clone(), pictures);
+        }
+        self.faces.replace(faces);
     }
 
     /// Puts the page for signing in over the window, or takes it away.
@@ -1273,9 +1316,15 @@ impl Desktop {
             // Only something that is still on its way has other words.
             let only_busy = asked.loss.busy && !asked.loss.work && !asked.loss.drafts;
             (question, leave) = if only_busy {
-                ("Restart Aulora before everything has arrived?", "Restart anyway")
+                (
+                    "Restart Aulora before everything has arrived?",
+                    "Restart anyway",
+                )
             } else {
-                ("Restart Aulora without saving your changes?", "Discard and restart")
+                (
+                    "Restart Aulora without saving your changes?",
+                    "Discard and restart",
+                )
             };
         }
         let handle = window.window_handle();

@@ -13,6 +13,8 @@ mod notes;
 mod notices;
 mod past;
 mod people;
+#[cfg(test)]
+mod people_tests;
 mod saving;
 #[cfg(test)]
 mod services;
