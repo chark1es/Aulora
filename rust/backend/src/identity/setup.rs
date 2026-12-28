@@ -1,7 +1,7 @@
 //! The first owner. Until someone claims the server with the setup token, and
 //! until a relay has accepted a test mail, nobody else can make an account.
 use super::{
-    Client, accounts, digest, limited, password, secret,
+    Client, accounts, digest, limited, limited_from, password, secret,
     sessions::{self, Proof},
     settings,
 };
