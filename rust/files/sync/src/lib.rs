@@ -21,7 +21,7 @@ pub use engine::{
     Affected, Capture, CopyStatus, Delivery, Engine, GapNote, Ids, Inbox, LinkStatus, Notice,
     Outcome, Pick, Pins, Planted, Repicked, Setup, Time, Unreached, end_grants, grants_stop,
 };
-pub use store::{JobKind, LinkState};
+pub use store::{JobKind, LinkState, waiting_since};
 
 #[cfg(feature = "standalone")]
 use sqlx::PgPool;
