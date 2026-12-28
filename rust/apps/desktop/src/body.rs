@@ -5,6 +5,7 @@ use aulora_client_chat::{
     Names,
     markup::{self, Block, Span},
 };
+use aulora_conversation::named;
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{features::Host, kit};
 use gpui::{
@@ -31,13 +32,8 @@ pub fn words(message: &Message, lists: Option<&Lists>) -> String {
     let Some(body) = &message.body else {
         return "The server can’t open this message any more.".into();
     };
-    let people = message.mentions.users.iter();
-    let people = people.filter_map(|user| Some((user.clone(), lists?.called(user).to_owned())));
-    let names = Names {
-        people: people.collect(),
-        ..Names::default()
-    };
-    plain(body, &names)
+    let names = lists.map(|lists| named(lists, &message.mentions));
+    plain(body, &names.unwrap_or_default())
 }
 
 /// A paragraph as one text, with what differs in it.

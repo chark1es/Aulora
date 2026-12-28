@@ -30,8 +30,10 @@ pub struct FindView {
     field: Field,
     /// The phrase that the field and the search both had last.
     known: SharedString,
+    /// The account whose search this tab shows.
+    opened: Option<u64>,
     zone: TimeZone,
-    _follows: [Subscription; 2],
+    _follows: [Subscription; 3],
 }
 
 /// How many there are, in words. `more` if these aren't all.
@@ -77,12 +79,19 @@ impl FindView {
                     cx.notify();
                 }
             }),
+            cx.on_release(|this, cx| {
+                if let Some(number) = this.opened {
+                    this.people
+                        .update(cx, |people, cx| people.close_search(number, cx));
+                }
+            }),
         ];
         Self {
             people,
             host,
             field,
             known: SharedString::default(),
+            opened: None,
             zone: TimeZone::system(),
             _follows: follows,
         }
@@ -100,6 +109,22 @@ impl FindView {
     /// The window's own field, or another tab, can have asked for something else.
     fn follow(&mut self, cx: &mut Context<Self>) {
         let number = self.number(cx);
+        // Someone who signed in again has another account number.
+        if number != self.opened {
+            let old = std::mem::replace(&mut self.opened, number);
+            let model = self.people.clone();
+            // The accounts can be what is speaking right now.
+            cx.defer(move |cx| {
+                model.update(cx, |people, cx| {
+                    if let Some(old) = old {
+                        people.close_search(old, cx);
+                    }
+                    if let Some(number) = number {
+                        people.open_search(number, cx);
+                    }
+                });
+            });
+        }
         let people = self.people.read(cx);
         let Some((phrase, _)) = number.and_then(|number| people.found(number)) else {
             return;

@@ -242,8 +242,8 @@ impl Stage {
     }
 
     /// The server says where a message is that a tab goes to.
-    fn locate(&mut self, message: Message, root: Option<Message>, cx: &mut TestAppContext) {
-        let first = root.clone().unwrap_or(message.clone());
+    fn locate(&mut self, message: Message, root: Message, cx: &mut TestAppContext) {
+        let first = root.clone();
         let next = super::tests::message(first.seq + 1, "theo", "See you there");
         let window = Messages {
             messages: vec![first, next],
@@ -252,7 +252,7 @@ impl Stage {
         };
         let located = Located {
             message,
-            root,
+            root: Some(root),
             window,
         };
         let located = serde_json::to_value(located).unwrap();
@@ -612,11 +612,12 @@ fn a_message_is_found_from_anywhere_and_opens_in_its_place(cx: &mut TestAppConte
     }
     assert!(result(&stage.focused(cx)));
     stage.press("enter", cx);
-    stage.locate(old, None, cx);
+    // The channel was open a moment ago, and all of it is here.
+    stage.wait("the message", cx, |this, cx| {
+        let there = this.focused(cx);
+        there.starts_with("Theo Park, ") && there.contains("The tiles are ready")
+    });
     assert!(stage.page(cx).contains("See you there"));
-    let there = stage.focused(cx);
-    assert!(there.starts_with("Theo Park, "), "{there}");
-    assert!(there.contains("The tiles are ready"), "{there}");
 
     stage.tab_to("Copy the link to this message", cx);
     stage.press("enter", cx);
@@ -658,7 +659,7 @@ fn a_link_to_a_reply_opens_its_thread(cx: &mut TestAppContext) {
     let server = stage.server(cx);
     let link = format!("aulora://open/{server}/chat/channel/general?at=m9");
     cx.update(|cx| stage.desktop.follow(&link, cx));
-    stage.locate(reply.clone(), Some(root.clone()), cx);
+    stage.locate(reply.clone(), root.clone(), cx);
     let thread = ThreadView {
         root,
         replies: Messages {

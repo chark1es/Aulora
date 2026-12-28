@@ -9,7 +9,9 @@ use crate::{
 };
 use aulora_api::{Id, chat::Message};
 use aulora_client_chat::{Names, Unsent, rights::Rights, text::Unsendable, typing};
-use aulora_conversation::{Change, Conversation, Key, Line, Place, Row, Say, Slot};
+use aulora_conversation::{
+    Change, Conversation, Key, Line, Place, Row, Say, Slot, nameable, named,
+};
 use aulora_ui_gpui::{
     Field,
     features::Host,
@@ -298,17 +300,6 @@ impl Lane {
         name.to_owned().into()
     }
 
-    /// The name that someone writes after `@`, also one's own.
-    fn tag(&self, user: &Id, cx: &App) -> Option<String> {
-        let people = self.people.read(cx);
-        let account = people.accounts().account(self.number)?;
-        if account.kept.user == *user {
-            return people.me(self.number).map(|me| me.name.clone());
-        }
-        let name = account.lists.called(user);
-        (name != "…").then(|| name.to_owned())
-    }
-
     // What changed in the conversation.
 
     fn hear(&mut self, heard: &Heard, cx: &mut Context<Self>) {
@@ -452,7 +443,9 @@ impl Lane {
     fn suggest(&mut self, cx: &mut Context<Self>) {
         let mut naming = self.unfinished(cx);
         if let Some(naming) = &mut naming {
-            naming.look(&self.names(cx));
+            // Until it is known who can read this, a name could be somebody's who can't.
+            let readers = self.talk(cx).and_then(Conversation::readers);
+            naming.look(&self.names(Some(readers.unwrap_or_default()), cx));
         }
         let open = naming.as_ref().is_some_and(Naming::is_open);
         self.composer.lend_arrows(open, cx);
@@ -733,33 +726,15 @@ impl Lane {
         self.with(cx, |talk, now| talk.go_to(message, now));
     }
 
-    /// Whom and what someone can name here.
-    fn names(&self, cx: &App) -> Names {
-        let Some(account) = self.people.read(cx).accounts().account(self.number) else {
-            return Names::default();
-        };
-        let lists = &account.lists;
-        let readers = self.talk(cx).and_then(Conversation::readers);
-        let people = readers
-            .into_iter()
-            .flatten()
-            .filter_map(|user| Some((user.clone(), self.tag(user, cx)?)));
-        // Conversations have no name of their own.
-        let channels = lists.groups().into_iter().flat_map(|group| group.channels);
-        let channels = channels.filter_map(|one| {
-            let name = lists.channel(&one.id)?.name.clone()?;
-            Some((one.id, name))
-        });
-        let all = self
-            .rights(cx)
-            .is_some_and(|rights| rights.mention_everyone(self.place != Place::Channel));
-        Names {
-            people: people.collect(),
-            channels: channels.collect(),
-            everyone: all,
-            here: all,
-            ..Names::default()
-        }
+    /// Whom and what someone can name here. See [`nameable`].
+    fn names(&self, readers: Option<&[Id]>, cx: &App) -> Names {
+        let account = self.people.read(cx).accounts().account(self.number);
+        let in_thread = self.place != Place::Channel;
+        let rights = self.rights(cx);
+        let everyone = rights.is_some_and(|rights| rights.mention_everyone(in_thread));
+        account
+            .map(|account| nameable(&account.lists, readers, everyone))
+            .unwrap_or_default()
     }
 
     fn rights<'a>(&self, cx: &'a App) -> Option<Rights<'a>> {
@@ -774,7 +749,7 @@ impl Lane {
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
-        let (names, channel, number) = (self.names(cx), self.channel.clone(), self.number);
+        let (names, channel, number) = (self.names(None, cx), self.channel.clone(), self.number);
         let slot = self.slot();
         self.moves = true;
         let sent = self.people.update(cx, |people, cx| {
@@ -938,28 +913,11 @@ impl Lane {
 
     // Drawing.
 
-    /// What the names in a message stand for, from what it says itself.
     fn named_in(&self, message: &Message, cx: &App) -> Names {
         let account = self.people.read(cx).accounts().account(self.number);
-        let Some(lists) = account.map(|account| &account.lists) else {
-            return Names::default();
-        };
-        let mentions = &message.mentions;
-        let people = mentions
-            .users
-            .iter()
-            .filter_map(|user| Some((user.clone(), self.tag(user, cx)?)));
-        let channels = mentions.channels.iter().filter_map(|id| {
-            let name = lists.channel(id)?.name.clone()?;
-            Some((id.clone(), name))
-        });
-        Names {
-            people: people.collect(),
-            channels: channels.collect(),
-            everyone: mentions.everyone,
-            here: mentions.here,
-            ..Names::default()
-        }
+        account
+            .map(|account| named(&account.lists, &message.mentions))
+            .unwrap_or_default()
     }
 
     fn local(&self, at: i64) -> (Date, SharedString) {
@@ -1436,7 +1394,7 @@ impl Render for Lane {
             });
         let writes = self.composer.focus_handle(cx).is_focused(w);
         let naming = self.naming.as_ref().filter(|_| writes);
-        let choice = naming.map_or(String::new(), Naming::spoken);
+        let choice = naming.map(Naming::spoken).unwrap_or_default();
         let writing = match refused {
             Some(refusal) => kit::text(refusal).px_6().py_3().into_any_element(),
             None => div()
@@ -1506,10 +1464,16 @@ impl Lane {
             return None;
         }
         let each = naming.found.iter().enumerate();
-        let each = each.map(|(at, (name, about))| {
+        let each = each.map(|(at, offer)| {
             let id = self.id(&format!("name.{at}"));
-            kit::choice(colors, id, name.clone(), *about, at == naming.chosen)
-                .on_click(cx.listener(move |this, _, w, cx| this.take_name(at, w, cx)))
+            kit::choice(
+                colors,
+                id,
+                offer.name.clone(),
+                offer.kind.clone(),
+                at == naming.chosen,
+            )
+            .on_click(cx.listener(move |this, _, w, cx| this.take_name(at, w, cx)))
         });
         let each: Vec<_> = each.collect();
         Some(kit::choices(colors, self.id("names"), "Names").children(each))

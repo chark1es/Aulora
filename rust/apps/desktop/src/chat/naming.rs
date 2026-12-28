@@ -1,41 +1,16 @@
 //! The names to choose from while someone writes `@` or `#`.
 use aulora_client_chat::{
     Names,
-    mentions::{Token, complete, suggest, token},
+    mentions::{Offer, Token, complete, offers, token},
 };
 use std::ops::Range;
-
-/// How many are shown at most.
-const MOST: usize = 8;
-
-/// A name, and what it stands for.
-pub(super) type Choice = (String, &'static str);
 
 /// What someone is naming right now, and what it can be.
 pub(super) struct Naming {
     token: Token,
-    pub found: Vec<Choice>,
+    pub found: Vec<Offer>,
     pub chosen: usize,
     closed: bool,
-}
-
-/// What can stand after this mark.
-fn choices(names: &Names, mark: char) -> Vec<Choice> {
-    if mark == '#' {
-        let channels = names.channels.iter();
-        return channels
-            .map(|(_, name)| (name.clone(), "channel"))
-            .collect();
-    }
-    let people = names.people.iter();
-    let mut all: Vec<Choice> = people.map(|(_, name)| (name.clone(), "person")).collect();
-    if names.everyone {
-        all.push(("everyone".into(), "all who can read this"));
-    }
-    if names.here {
-        all.push(("here".into(), "all who are online"));
-    }
-    all
 }
 
 impl Naming {
@@ -65,10 +40,7 @@ impl Naming {
     /// stays chosen then.
     pub fn look(&mut self, names: &Names) {
         let before = self.found.get(self.chosen).cloned();
-        let all = choices(names, self.token.mark);
-        let fitting = all.iter().map(|(name, _)| name.as_str());
-        let best = suggest(&self.token.query, fitting, MOST);
-        self.found = best.into_iter().map(|at| all[at].clone()).collect();
+        self.found = offers(names, &self.token);
         let still = before.and_then(|before| self.found.iter().position(|one| *one == before));
         self.chosen = still.unwrap_or(0);
     }
@@ -81,7 +53,7 @@ impl Naming {
 
     /// Which part of the text a name replaces, and with what. The caret goes behind it.
     pub fn fill(&self, text: &str, at: usize) -> Option<(Range<usize>, String)> {
-        let (name, _) = self.found.get(at)?;
+        let name = &self.found.get(at)?.name;
         let Token { mark, start, query } = &self.token;
         let end = start + mark.len_utf8() + query.len();
         // The text can have changed since.
@@ -97,10 +69,11 @@ impl Naming {
     /// The choice, for screen readers.
     pub fn spoken(&self) -> String {
         let choice = self.found.get(self.chosen).filter(|_| self.is_open());
-        choice.map_or(String::new(), |(name, about)| {
+        let spoken = choice.map(|Offer { name, kind }| {
             let (at, count) = (self.chosen + 1, self.found.len());
-            format!("{name}, {about}, {at} of {count}")
-        })
+            format!("{name}, {kind}, {at} of {count}")
+        });
+        spoken.unwrap_or_default()
     }
 }
 
@@ -131,15 +104,10 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_offers_what_can_stand_behind_it() {
+    fn names_are_offered_only_where_the_caret_is_behind_a_mark() {
         let names = names(&["Theo Park", "Thea Holm", "Mira"]);
-        let found = |text: &str| -> Vec<String> {
-            let found = open(text, &names).found.into_iter();
-            found.map(|(name, _)| name).collect()
-        };
-        assert_eq!(found("hi @th"), ["Thea Holm", "Theo Park"]);
-        assert_eq!(found("@every"), ["everyone"]);
-        assert_eq!(found("see #th"), ["theory"]);
+        assert_eq!(open("hi @th", &names).spoken(), "Thea Holm, person, 1 of 2");
+        assert_eq!(open("see #th", &names).spoken(), "theory, channel, 1 of 1");
         assert!(Naming::at("hi", Some(2), None).is_none());
         // Text is selected, or an input method is at work.
         assert!(Naming::at("@th", None, None).is_none());

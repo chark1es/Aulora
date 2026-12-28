@@ -7,6 +7,7 @@ mod motion;
 mod people;
 mod session;
 mod sign_in;
+mod spare;
 mod tray;
 mod trust;
 mod window;

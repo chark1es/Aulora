@@ -1,13 +1,12 @@
 //! Everyone who is signed in, as one model that all windows share. `aulora-account` decides
 //! and does the work. This turns it into what the shell shows.
-use crate::trust::SystemTrust;
+use crate::{spare, trust::SystemTrust};
 use aulora_account::{
     Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Status, Step, Told, Trouble, explain,
     read,
 };
 use aulora_api::{
     Id,
-    access::Permission,
     identity::{Device, GetMe, Me},
 };
 use aulora_api_client::News;
@@ -24,7 +23,6 @@ use aulora_ui_gpui::{
 };
 use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WindowId};
 use std::{
-    cmp::Reverse,
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
@@ -70,9 +68,11 @@ impl SecretVault for KeyStore {
 const UNOPENED: &str = "What Aulora has kept of one of your servers on this computer can’t be \
     opened. It stays there, and until it can be opened again nothing new is kept.";
 
-/// How often the index of the search looks for what is new. The first time is late enough
-/// that the app has settled.
-const READ_AHEAD: Duration = Duration::from_secs(30);
+/// How long the app is left alone before it fills the index of the search. What someone
+/// looks at comes first after a start.
+const SETTLE: Duration = Duration::from_secs(10);
+/// Between two looks for what is new in it, and at whether the computer can spare it.
+const AGAIN: Duration = Duration::from_secs(60);
 
 pub struct People {
     desk: Desk<VaultKeys<KeyStore>>,
@@ -88,6 +88,8 @@ pub struct People {
     arrived: Option<(WindowId, SharedString)>,
     /// To say once.
     said: Vec<String>,
+    /// This computer has data and battery to spare. Not known at first.
+    spare: bool,
     talking: BTreeMap<u64, Talking>,
     /// What came of work on a store, in its order.
     backs: async_channel::Sender<(u64, Vec<Back>)>,
@@ -105,8 +107,10 @@ struct Talking {
     wake: Option<Task<()>>,
     /// What someone looks for. Every tab with the results shows the same ones.
     phrase: SharedString,
-    /// Fills the index of the search now and then.
-    _reads: Task<()>,
+    /// How many tabs show the results.
+    searches: usize,
+    /// Whether the index is being filled slowly, and the channels that it was given.
+    ahead: Option<(bool, Vec<(Id, Option<i64>)>)>,
 }
 
 /// Something for the tabs that show a conversation of this account.
@@ -213,6 +217,7 @@ impl People {
             lifted: vec![],
             arrived: None,
             said: vec![],
+            spare: false,
             talking: BTreeMap::new(),
             backs,
         });
@@ -226,6 +231,27 @@ impl People {
                     cx.notify();
                 });
                 if taken.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        let this = people.downgrade();
+        cx.spawn(async move |cx| {
+            let mut pause = SETTLE;
+            loop {
+                cx.background_executor().timer(pause).await;
+                pause = AGAIN;
+                let asks = cx.background_executor().spawn(async { spare::is_spare() });
+                let spare = asks.await;
+                let looked = this.update(cx, |this, cx| {
+                    this.spare = spare;
+                    let numbers: Vec<_> = this.talking.keys().copied().collect();
+                    for number in numbers {
+                        this.look_ahead(number, cx);
+                    }
+                });
+                if looked.is_err() {
                     return;
                 }
             }
@@ -373,15 +399,6 @@ impl People {
                 continue;
             }
             let (talks, first) = Talks::new(number, me);
-            let reads = cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(READ_AHEAD).await;
-                    let there = this.update(cx, |this, cx| this.read_ahead(number, cx));
-                    if there.is_err() {
-                        return;
-                    }
-                }
-            });
             let talking = Talking {
                 talks,
                 drawer: Arc::default(),
@@ -389,7 +406,8 @@ impl People {
                 threads: BTreeMap::new(),
                 wake: None,
                 phrase: SharedString::default(),
-                _reads: reads,
+                searches: 0,
+                ahead: None,
             };
             self.talking.insert(number, talking);
             self.talk(number, cx, |_, _, _| first);
@@ -520,42 +538,60 @@ impl People {
         self.talk(number, cx, |talks, _, now| talks.discard(failed, now));
     }
 
-    /// What this person may read, with the last message of each, the busiest first.
-    fn readable(&self, number: u64) -> Vec<(Id, Option<i64>)> {
-        let Some(account) = self.accounts().account(number) else {
-            return vec![];
+    /// Fills the index of the search. While someone searches that is quick, whatever it costs.
+    /// Otherwise it is slow, and only if this computer has data and battery to spare.
+    fn look_ahead(&mut self, number: u64, cx: &mut Context<Self>) {
+        let account = self.accounts().account(number);
+        let online = account.filter(|account| account.is_online());
+        let channels = online.map(Account::readable).unwrap_or_default();
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
         };
-        let needed = [Permission::ViewChannel, Permission::ReadHistory];
-        let channels = account.lists.channels();
-        let channels = channels.filter(|it| needed.iter().all(|one| it.permissions.has(*one)));
-        let last = |id: &Id| account.unread(id).and_then(|unread| unread.last_at);
-        let mut all: Vec<_> = channels
-            .map(|channel| (channel.id.clone(), last(&channel.id)))
-            .collect();
-        all.sort_by_key(|(_, last)| Reverse(*last));
-        all
+        let slow = talking.searches == 0 || talking.phrase.is_empty();
+        if channels.is_empty() || slow && !self.spare {
+            if talking.ahead.take().is_some() {
+                self.talk(number, cx, |talks, accounts, now| talks.rest(accounts, now));
+            }
+            return;
+        }
+        let next = Some((slow, channels.clone()));
+        if talking.ahead != next {
+            talking.ahead = next;
+            self.talk(number, cx, |talks, accounts, now| {
+                talks.read_ahead(accounts, channels, slow, now)
+            });
+        }
     }
 
-    /// Takes in what the search doesn't know yet, in the background. Nothing happens offline.
-    fn read_ahead(&mut self, number: u64, cx: &mut Context<Self>) {
-        let channels = self.readable(number);
-        self.talk(number, cx, |talks, accounts, now| {
-            talks.read_ahead(accounts, channels, now)
-        });
+    /// A tab shows what came of the search. Call [`Self::close_search`] when it is gone.
+    pub fn open_search(&mut self, number: u64, cx: &mut Context<Self>) {
+        if let Some(talking) = self.talking.get_mut(&number) {
+            talking.searches += 1;
+            self.look_ahead(number, cx);
+        }
+    }
+
+    /// What was found stays, for whoever comes back from a result.
+    pub fn close_search(&mut self, number: u64, cx: &mut Context<Self>) {
+        if let Some(talking) = self.talking.get_mut(&number) {
+            talking.searches = talking.searches.saturating_sub(1);
+            self.look_ahead(number, cx);
+        }
     }
 
     /// Looks for messages with all of these words, in everything that this person may read.
     pub fn look_for(&mut self, number: u64, words: &str, cx: &mut Context<Self>) {
+        let account = self.accounts().account(number);
+        let channels = account.map(Account::readable).unwrap_or_default();
+        let channels = channels.into_iter().map(|(id, _)| id).collect();
         let Some(talking) = self.talking.get_mut(&number) else {
             return;
         };
         talking.phrase = words.trim().to_owned().into();
-        let channels = self.readable(number).into_iter();
-        let channels = channels.map(|(id, _)| id).collect();
         self.talk(number, cx, |talks, _, now| {
             talks.look_for(words, channels, now)
         });
-        self.read_ahead(number, cx);
+        self.look_ahead(number, cx);
     }
 
     pub fn more_results(&mut self, number: u64, cx: &mut Context<Self>) {
@@ -648,6 +684,10 @@ impl People {
                     Some((ticket, out)) => (Some(ticket), out),
                     None => (None, vec![]),
                 };
+                // The index stops with the connection.
+                if let Some(talking) = self.talking.get_mut(&number) {
+                    talking.ahead = None;
+                }
                 let (ticket, step) = self.desk.ask(asks);
                 self.asked.extend(ticket.map(|ticket| (ticket, number)));
                 self.follow(step, cx);

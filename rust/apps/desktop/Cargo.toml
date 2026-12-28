@@ -30,13 +30,14 @@ zeroize = "1"
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
 
-# Whether the system asks for less motion, and the question before it quits.
+# Whether the system asks for less motion or saves power, and the question before it quits.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Shutdown", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Networking_Connectivity", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Shutdown", "Win32_UI_WindowsAndMessaging"] }
 tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]
