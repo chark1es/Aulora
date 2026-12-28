@@ -125,7 +125,19 @@ async fn a_long_history_goes_on_with_the_channel_where_it_stopped() {
     world.close().await;
 }
 
-/// The statement that has been running longest, as another connection sees it.
+/// What the import makes for itself is missing until the export has been checked, and with
+/// many messages that takes a while. Any other fault is one.
+fn made_later<T: Default>(found: Result<T, sqlx::Error>) -> T {
+    match found {
+        Ok(found) => found,
+        // Postgres has no such table or sequence.
+        Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("42P01") => T::default(),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// The statement that has been running longest, as another connection sees it. Those of
+/// [`Seen`] say nothing about the import.
 struct Running {
     pid: i32,
     started: String,
@@ -139,6 +151,7 @@ async fn running(world: &World) -> Option<Running> {
             extract(epoch FROM clock_timestamp() - query_start)::float8, query
          FROM pg_stat_activity WHERE datname = current_database() AND state = 'active'
             AND backend_type = 'client backend' AND pid <> pg_backend_pid()
+            AND query NOT LIKE '%pg_ls_waldir%' AND query NOT LIKE '%/* seen */%'
          ORDER BY query_start LIMIT 1",
     )
     .fetch_optional(&world.pool)
@@ -208,7 +221,11 @@ async fn stuck(world: &World, slow: Duration, limit: Duration) -> String {
         tokio::time::sleep((limit / 10).min(Duration::from_secs(5))).await;
         let now = running(world).await;
         let started = now.as_ref().map(|now| now.started.clone());
-        let mark = (number(world, written).await, started.unwrap_or_default());
+        let count: Result<i64, _> = sqlx::query_scalar(written)
+            .persistent(false)
+            .fetch_one(&world.pool)
+            .await;
+        let mark = (made_later(count), started.unwrap_or_default());
         if mark != last {
             last = mark;
             since = Instant::now();
@@ -275,6 +292,23 @@ async fn a_statement_that_hangs_is_stopped_and_shows_its_plan() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(running(&world).await.is_none(), "it still runs");
+    world.close().await;
+}
+
+/// As while a large export is checked, before the import has made its tables.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_watchers_can_begin_before_the_import_has_written_anything() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let mut seen = Seen::new();
+    let why = tokio::select! {
+        why = stuck(&world, SLOW, Duration::from_secs(2)) => why,
+        () = seen.watch(&world, 1) => unreachable!("it never ends"),
+    };
+    // What the watchers ask themselves doesn't count as progress.
+    assert_eq!(why, "no statement ran for 2s");
+    assert!(seen.begun.is_none() && seen.most.database > 0);
     world.close().await;
 }
 
@@ -454,15 +488,14 @@ impl Seen {
     }
 
     async fn look(&mut self, world: &World, messages: u32) {
-        // The table is missing until the export has been checked.
-        let step: Option<(i64, bool)> = sqlx::query_as(
-            "SELECT position, finished FROM import_steps
+        let step: Result<Option<(i64, bool)>, _> = sqlx::query_as(
+            "SELECT /* seen */ position, finished FROM import_steps
              WHERE feature = 'chat' AND source = 'messages'",
         )
         .persistent(false)
         .fetch_optional(&world.pool)
-        .await
-        .unwrap_or_default();
+        .await;
+        let step = made_later(step);
         let now = Some(self.start.elapsed());
         if let Some((position, finished)) = step {
             self.begun = self.begun.or(now);
