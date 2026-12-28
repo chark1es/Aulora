@@ -1,0 +1,80 @@
+//! What a form and a list have in common: when one is still the same screen, and the bar
+//! above it.
+use aulora_screens::view::{Action, Button, Shape, Typed, View};
+use aulora_ui_uikit::callback::action;
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2_foundation::NSArray;
+use objc2_ui_kit::{UIBarButtonItem, UINavigationItem, UIViewController};
+
+use crate::app;
+use crate::form::Form;
+use crate::list::List;
+
+/// Where a screen is, which decides how someone leaves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// On everything. The step before isn't below it, so it has a button of its own.
+    Cover,
+    /// The first of a stack. The list of workspaces is another stack.
+    First,
+    /// UIKit has the button and the swipe.
+    Above,
+}
+
+pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<UIViewController> {
+    if view.shape.is_list {
+        Retained::into_super(Retained::into_super(List::new(view, place, mtm)))
+    } else {
+        Retained::into_super(Form::new(view, place, mtm))
+    }
+}
+
+/// Lets a screen show `view`. False if that is another screen, which has to be built.
+pub fn show(screen: &UIViewController, view: &View) -> bool {
+    if let Some(form) = screen.downcast_ref::<Form>() {
+        form.show(view)
+    } else if let Some(list) = screen.downcast_ref::<List>() {
+        list.show(view)
+    } else {
+        false
+    }
+}
+
+/// Whether someone is still at the same screen, perhaps with other words. What they typed
+/// stays then, and nothing is read out again.
+pub fn is_same(old: &Shape, new: &Shape, place: Place) -> bool {
+    let title_counts = place == Place::Cover || (!new.is_list && new.fields.is_empty());
+    old.is_list == new.is_list
+        && old.spot == new.spot
+        && old.fields == new.fields
+        && (!title_counts || old.title == new.title)
+}
+
+/// The buttons in the bar. A list has its own there, and a form below its fields.
+pub fn dress(item: &UINavigationItem, shape: &Shape, place: Place, mtm: MainThreadMarker) {
+    let tap = |action: Action| move || app::act(&action, &Typed::default());
+    let button = |title: &str, symbol: Option<&str>, run: Action| {
+        let action = action(title, symbol, tap(run), mtm);
+        UIBarButtonItem::initWithPrimaryAction(mtm.alloc(), Some(&action))
+    };
+    // The arrow turns around by itself in Arabic and Hebrew.
+    let arrow = Some("chevron.backward");
+    let back = match place {
+        _ if !shape.goes_back => None,
+        Place::Cover => Some(button("Back", arrow, Action::Back)),
+        Place::First => Some(button("Workspaces", arrow, Action::Switch)),
+        Place::Above => None,
+    };
+    item.setLeftBarButtonItem(back.as_deref());
+    if !shape.is_list {
+        return;
+    }
+    // The first screen has the way to the workspaces on its other side.
+    let twice = |own: &&Button| place == Place::First && own.action == Action::Switch;
+    let buttons = shape.buttons.iter().filter(|own| !twice(own));
+    let items: Vec<_> = buttons
+        .map(|own| button(&own.label, None, own.action.clone()))
+        .collect();
+    item.setRightBarButtonItems(Some(&NSArray::from_retained_slice(&items)));
+}

@@ -37,7 +37,11 @@ fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
 fn nothing_has_a_side_or_a_size_of_its_own() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    for folder in ["src", "../../apps/mobile-ios/src"] {
+    for folder in [
+        "src",
+        "../../apps/mobile-ios/src",
+        "../../apps/mobile-ios/demo",
+    ] {
         let before = files.len();
         sources(&here.join(folder), &mut files);
         assert!(files.len() > before, "{folder} is empty");

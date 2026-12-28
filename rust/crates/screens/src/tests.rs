@@ -394,7 +394,9 @@ fn signing_out_forgets_the_account_even_if_the_server_is_away() {
     let (mut client, out) = one_account();
     let number = client.accounts.all()[0].number;
     let socket = socket(&out);
+    assert!(client.has(number));
     let out = client.act(&Action::SignOut(number), &Typed::default(), NOW);
+    assert!(!client.has(number));
     assert!(matches!(out[0], Do::Close { socket: closed } if closed == socket));
     assert!(saved(&out).accounts.is_empty());
     let (ticket, _) = only(&out, "/v2/auth/sign-out");

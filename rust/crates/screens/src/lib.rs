@@ -205,6 +205,11 @@ impl Client {
         self.run(|accounts| accounts.shown(shown, now))
     }
 
+    /// Whether someone is still signed in to this account.
+    pub fn has(&self, account: u64) -> bool {
+        self.accounts.account(account).is_some()
+    }
+
     /// The network came, or went.
     pub fn network(&mut self, there: bool, now: Now) -> Vec<Do> {
         self.run(|accounts| accounts.network(there, now))

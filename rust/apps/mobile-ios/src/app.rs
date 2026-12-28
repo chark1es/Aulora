@@ -1,146 +1,275 @@
-//! Process entry, the scene, and the one shared chat state.
-use std::cell::RefCell;
+//! The app while its process lives, on the main thread. It passes what happened to the
+//! client of `aulora-screens`, carries out what that decides, and has the scene draw what it
+//! describes. iOS can take the window away and give another one, and nothing is lost,
+//! because all of it is here.
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use aulora_chat::Chat;
-use objc2::rc::Retained;
-use objc2::runtime::NSObjectProtocol;
-use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class};
-use objc2_foundation::{NSArray, NSString};
-use objc2_ui_kit::{
-    UIApplication, UIApplicationDelegate, UINavigationController, UIResponder, UIScene,
-    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIViewController, UIWindow,
-    UIWindowScene, UIWindowSceneDelegate,
+use aulora_account::{Chance, Do, Now, thread::Net};
+use aulora_api::identity::Device;
+use aulora_screens::{
+    Client,
+    view::{Action, Kind, Typed},
 };
+use aulora_ui_uikit::turn;
+use objc2::{ClassType, MainThreadMarker};
+use objc2_foundation::{
+    NSSearchPathDirectory, NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString,
+};
+use objc2_ui_kit::{UIApplication, UIDevice, UIWindowScene};
 
-use aulora_ui_uikit::theme::{self, color};
+use crate::scene::{self, Window};
+use crate::{keychain::Keychain, trust::AppleTrust, vault::Vault, visit::Visit};
 
-use crate::{chat::ChatController, directory::DirectoryController, session};
+/// The version that a server's minimum is compared with.
+pub const VERSION: &str = "2.0.0";
+
+const AUTHORITY: &str = "This phone doesn’t know who issued the server’s certificate, so nothing \
+    was sent. If your organization has its own certificate authority, install its profile in \
+    Settings, turn it on under General, About, Certificate Trust Settings, then try again.";
 
 thread_local! {
-    /// Lives on the main thread, outside the scene, so drafts survive iOS
-    /// disconnecting a backgrounded scene. `session` keeps a copy on disk.
-    static CHAT: RefCell<Chat> = RefCell::new(Chat::default());
+    static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
 }
 
-/// Runs `f` on the shared state. UIKit can call back synchronously, so never
-/// call UIKit from inside `f`.
-pub fn with_chat<T>(f: impl FnOnce(&mut Chat) -> T) -> T {
-    CHAT.with_borrow_mut(f)
+pub struct App {
+    /// Never borrowed across a call to UIKit.
+    client: RefCell<Client>,
+    net: Net,
+    window: RefCell<Option<Rc<Window>>>,
+    /// The sheet for signing in with a provider, with its number.
+    visit: RefCell<Option<(u64, Visit)>>,
+    visits: Cell<u64>,
 }
 
-/// Makes `index` the selected conversation if it isn't already.
-pub fn select(index: usize) -> bool {
-    with_chat(|chat| {
-        if chat.selected() == Some(index) {
-            return true;
-        }
-        chat.back();
-        chat.open(index)
-    })
-}
-
-pub fn run() {
+pub fn main() {
     let mtm = MainThreadMarker::new().expect("main runs on the main thread");
-    // Info.plist names the scene delegate, so register the class before UIKit
+    // Info.plist names the scene's delegate, so the class has to be there before UIKit
     // looks it up.
-    let _ = SceneDelegate::class();
-    let delegate = NSString::from_class(AppDelegate::class());
+    scene::register();
+    let delegate = NSString::from_class(scene::AppDelegate::class());
     UIApplication::main(None, Some(&delegate), mtm);
 }
 
-define_class!(
-    // SAFETY: UIResponder has no subclassing requirements, and no Drop here.
-    #[unsafe(super(UIResponder))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "AuloraAppDelegate"]
-    struct AppDelegate;
-
-    unsafe impl NSObjectProtocol for AppDelegate {}
-    unsafe impl UIApplicationDelegate for AppDelegate {}
-);
-
-#[derive(Default)]
-struct SceneIvars {
-    /// Never hold a borrow across a UIKit call.
-    window: RefCell<Option<Retained<UIWindow>>>,
+fn random<const N: usize>() -> Option<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes)
 }
 
-define_class!(
-    // SAFETY: UIResponder has no subclassing requirements, and no Drop here.
-    #[unsafe(super(UIResponder))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "AuloraSceneDelegate"]
-    #[ivars = SceneIvars]
-    struct SceneDelegate;
+const CHANCE: Chance = Chance {
+    unit: || {
+        random().map_or(0.5, |bytes| {
+            f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
+        })
+    },
+    bytes: random,
+};
 
-    impl SceneDelegate {
-        // UIKit creates this object, so the ivars are set in `init`.
-        #[unsafe(method_id(init))]
-        fn init(this: objc2::rc::Allocated<Self>) -> Retained<Self> {
-            let this = this.set_ivars(SceneIvars::default());
-            // SAFETY: UIResponder's designated initializer.
-            unsafe { objc2::msg_send![super(this), init] }
-        }
-    }
-
-    unsafe impl NSObjectProtocol for SceneDelegate {}
-
-    unsafe impl UISceneDelegate for SceneDelegate {
-        #[unsafe(method(scene:willConnectToSession:options:))]
-        fn connect(&self, scene: &UIScene, _: &UISceneSession, _: &UISceneConnectionOptions) {
-            if let Some(scene) = scene.downcast_ref::<UIWindowScene>() {
-                session::restore();
-                let window = window(scene, self.mtm());
-                self.ivars().window.replace(Some(window));
-            }
-        }
-
-        #[unsafe(method(sceneDidEnterBackground:))]
-        fn entered_background(&self, _: &UIScene) {
-            let window = self.ivars().window.borrow().clone();
-            let chat = window
-                .and_then(|window| window.rootViewController())
-                .and_then(|root| root.downcast::<UINavigationController>().ok())
-                .and_then(|navigation| navigation.topViewController())
-                .and_then(|top| top.downcast::<ChatController>().ok());
-            if let Some(chat) = chat {
-                chat.capture_composition();
-            }
-            session::save();
-        }
-    }
-
-    unsafe impl UIWindowSceneDelegate for SceneDelegate {}
-);
-
-/// A navigation stack with the Ember Loam bar.
-pub fn navigation(
-    root: &UIViewController,
-    mtm: MainThreadMarker,
-) -> Retained<UINavigationController> {
-    let navigation = UINavigationController::initWithRootViewController(mtm.alloc(), root);
-    theme::paint(&navigation.navigationBar(), mtm);
-    navigation
+/// Milliseconds that go on while the phone sleeps. `Instant` stands still then.
+fn ticks() -> u64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a clock that every iOS has, and a valid place for the answer.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+    time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000
 }
 
-fn window(scene: &UIWindowScene, mtm: MainThreadMarker) -> Retained<UIWindow> {
-    let directory = DirectoryController::new(mtm);
-    let navigation = navigation(&directory, mtm);
+fn now() -> Now {
+    let unix = SystemTime::now().duration_since(UNIX_EPOCH);
+    Now {
+        ticks: ticks(),
+        unix: unix.map_or(0, |since| since.as_millis() as i64),
+    }
+}
 
-    // Return to the open conversation when iOS reconnects the scene.
-    if let Some(index) = with_chat(|chat| chat.selected()) {
-        let stack: [Retained<UIViewController>; 2] = [
-            Retained::into_super(Retained::into_super(directory)),
-            Retained::into_super(ChatController::new(index, String::new(), None, mtm)),
-        ];
-        navigation.setViewControllers_animated(&NSArray::from_retained_slice(&stack), false);
+/// iOS deletes this folder with the app, which the vault relies on.
+fn own_folder() -> PathBuf {
+    let folders = NSSearchPathForDirectoriesInDomains(
+        NSSearchPathDirectory::ApplicationSupportDirectory,
+        NSSearchPathDomainMask::UserDomainMask,
+        true,
+    );
+    let folder = folders.firstObject().map(|path| path.to_string());
+    folder.map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
+/// The app, if it has started.
+pub fn running() -> Option<Rc<App>> {
+    APP.with_borrow(Clone::clone)
+}
+
+/// The app, which starts with its first window.
+pub fn start(mtm: MainThreadMarker) -> Rc<App> {
+    if let Some(app) = running() {
+        return app;
+    }
+    let mark = own_folder().join("signed-in");
+    let net = Net::start(
+        VERSION,
+        format!("Aulora/{VERSION} (iOS)"),
+        move || Vault::new(Keychain, mark),
+        AppleTrust::new,
+        || {
+            turn::wake(news);
+            true
+        },
+    )
+    // Without this thread the app can do nothing, so a crash that iOS reports is better.
+    .expect("the network's thread starts");
+    let device = Device {
+        // iOS only tells the kind of device. People see it in the list of their sessions.
+        name: UIDevice::currentDevice(mtm).model().to_string(),
+        platform: "ios".into(),
+    };
+    let (client, first) = Client::new(device, CHANCE, AUTHORITY);
+    let app = Rc::new(App {
+        client: RefCell::new(client),
+        net,
+        window: RefCell::new(None),
+        visit: RefCell::new(None),
+        visits: Cell::new(0),
+    });
+    APP.set(Some(app.clone()));
+    app.carry_out(first);
+    app
+}
+
+/// The network's thread has something to say.
+fn news() {
+    let Some(app) = running() else { return };
+    let events = app.net.events();
+    app.run(|client, now| {
+        let mut todo = Vec::new();
+        for event in events {
+            todo.extend(client.handle(event, now));
+        }
+        todo
+    });
+}
+
+/// Draws again what couldn't be drawn during a transition.
+pub fn draw() {
+    if let Some(app) = running() {
+        app.draw();
+    }
+}
+
+/// UIKit went back by itself.
+pub fn settled(workspace: u64, screens: usize) {
+    if let Some(app) = running() {
+        app.run(|client, _| {
+            client.settle(workspace, screens);
+            Vec::new()
+        });
+    }
+}
+
+/// Someone tapped something. `typed` is what the fields of its form hold.
+pub fn act(action: &Action, typed: &Typed) {
+    if let Some(app) = running() {
+        // Whoever can tap doesn't look at the sheet any more.
+        app.end_visit();
+        app.run(|client, now| client.act(action, typed, now));
+    }
+}
+
+/// What was typed before, for a field that may show it again.
+pub fn typed(kind: Kind) -> String {
+    let app = running();
+    app.map_or_else(String::new, |app| app.client.borrow().typed(kind).into())
+}
+
+/// The sheet of a visit has closed, with the address that it ended at if someone got so far.
+fn visited(number: u64, address: Option<String>) {
+    let Some(app) = running() else { return };
+    let current = app.visit.borrow().as_ref().map(|(own, _)| *own);
+    // It can belong to an earlier attempt, and then says nothing about this one.
+    if current != Some(number) {
+        return;
+    }
+    let ended = app.visit.take();
+    app.run(|client, now| match address {
+        Some(address) => client.returned(address, now),
+        None => client.act(&Action::Back, &Typed::default(), now),
+    });
+    drop(ended);
+}
+
+impl App {
+    /// Lets the client decide, does what it says, and draws the outcome.
+    fn run(&self, decide: impl FnOnce(&mut Client, Now) -> Vec<Do>) {
+        let todo = decide(&mut self.client.borrow_mut(), now());
+        self.carry_out(todo);
+        self.draw();
     }
 
-    let window = UIWindow::initWithWindowScene(mtm.alloc(), scene);
-    window.setBackgroundColor(Some(&color(|p| p.bg)));
-    // SAFETY: any color is a valid tint.
-    unsafe { window.setTintColor(Some(&color(|p| p.accent))) };
-    window.setRootViewController(Some(&navigation));
-    window.makeKeyAndVisible();
-    window
+    fn carry_out(&self, todo: Vec<Do>) {
+        for one in todo {
+            match one {
+                Do::Browse(page) => self.browse(&page),
+                order => self.net.order(order),
+            }
+        }
+    }
+
+    fn browse(&self, page: &str) {
+        self.end_visit();
+        let number = self.visits.get() + 1;
+        self.visits.set(number);
+        let window = self.window.borrow().clone();
+        let visit = window.and_then(|window| {
+            let done = move |address| visited(number, address);
+            Visit::open(page, window.window(), done)
+        });
+        match visit {
+            Some(visit) => {
+                self.visit.replace(Some((number, visit)));
+            }
+            None => self.client.borrow_mut().no_browser(),
+        }
+    }
+
+    fn end_visit(&self) {
+        // Taken first, so that nothing it still says counts.
+        let visit = self.visit.take();
+        if let Some((_, visit)) = visit {
+            visit.cancel();
+        }
+    }
+
+    fn draw(&self) {
+        let open = self.client.borrow_mut().open();
+        let window = self.window.borrow().clone();
+        // Until the sign-ins are here, which takes an instant, the window stays empty.
+        if let (Some(open), Some(window)) = (open, window) {
+            window.draw(open, |account| self.client.borrow().has(account));
+        }
+    }
+
+    /// The app has a window, which shows everything as it was.
+    pub fn connect(&self, scene: &UIWindowScene, mtm: MainThreadMarker) {
+        let window = Rc::new(Window::new(scene, mtm));
+        self.window.replace(Some(window));
+        self.draw();
+    }
+
+    pub fn disconnect(&self) {
+        self.end_visit();
+        drop(self.window.take());
+    }
+
+    pub fn shown(&self, shown: bool) {
+        if !shown {
+            let window = self.window.borrow().clone();
+            if let Some(typed) = window.and_then(|window| window.typed()) {
+                self.client.borrow_mut().remember(&typed);
+            }
+        }
+        self.run(|client, now| client.shown(shown, now));
+    }
 }

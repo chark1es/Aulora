@@ -106,5 +106,8 @@ signature with made-up entitlements.
   `MinimumOSVersion` in [Info.plist](../../rust/apps/mobile-ios/ios/Info.plist). 1.x runs on 16.4 and later, so
   this leaves out the iPhone 8, 8 Plus and X, and everyone who doesn't update. iOS 17 runs on the same phones as
   18, so it is no way in between. 16.4 would mean downloading that system for a check before each release.
+- **Still missing from slices 2 and 3:** unread counts, a file with where someone was for the next start,
+  hearing at once that the network is back, and the fonts. A list loads all its rows again when one changes,
+  which may move VoiceOver's focus.
 - **iPad.** 1.x runs there, stretched. The proposal is the same for 2.0, and a layout with two columns later.
 - **Fonts.** DM Sans and Space Grotesk come with slice 2, scaled by the person's text size.

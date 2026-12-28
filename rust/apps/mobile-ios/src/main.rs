@@ -1,22 +1,7 @@
-//! Aulora for iOS. UIKit through objc2, over the shared offline chat state.
-#[cfg(target_os = "ios")]
-mod app;
-#[cfg(target_os = "ios")]
-mod chat;
-#[cfg(target_os = "ios")]
-mod copy;
-#[cfg(target_os = "ios")]
-mod directory;
-#[cfg(target_os = "ios")]
-mod edit;
-#[cfg(target_os = "ios")]
-mod header;
-#[cfg(target_os = "ios")]
-mod session;
-
+//! Aulora for iOS. The library has everything, so that the checks can use its parts.
 #[cfg(target_os = "ios")]
 fn main() {
-    app::run();
+    aulora_mobile_ios::app::main();
 }
 
 /// Keeps `cargo build --workspace` working on hosts without the iOS SDK.
