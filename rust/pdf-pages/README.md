@@ -14,7 +14,8 @@ let text = pages.text(0)?;                             // letters, and where eac
 | --- | --- |
 | [`pages.rs`](src/pages.rs) | The app's side: one open file, its limits, and what went wrong |
 | [`process`](src/process/mod.rs) | Starting and ending the process on each system |
-| [`worker.rs`](src/worker.rs), [`pdfium.rs`](src/pdfium.rs) | The process's side, and the 30 functions of PDFium that it calls |
+| [`worker.rs`](src/worker.rs), [`pdfium.rs`](src/pdfium.rs) | The process's side, and the 44 functions of PDFium that it calls |
+| [`fields.rs`](src/pdfium/fields.rs) | What is written in fields, and where in the text of the page it belongs |
 | [`guard`](src/guard/mod.rs) | What the process gives up before it sees a file |
 | [`trial.rs`](src/bin/trial.rs), [`synthetic.rs`](src/synthetic.rs) | The measurement, and the harmless and hostile files for it |
 
@@ -32,8 +33,14 @@ let text = pages.text(0)?;                             // letters, and where eac
   page needs it. If letters are missing all the same, `Text::missing` says so, and a viewer has to say
   it too. It isn't noticed if every missing letter stands alone in its own piece of text: PDFium then leaves them out.
 - **Fields of forms** show what is stored in the file. PDFium draws them only through its functions for filling in
-  forms, so those run too, with nothing to call: no scripts, no addresses, no clock. What a field says isn't part of the
-  page's text yet, so it can't be selected or read aloud. The build has no JavaScript and no XFA. Links do nothing.
+  forms, so those run too, with nothing to call: no scripts, no addresses, no clock. The build has no JavaScript and no XFA.
+  Links do nothing.
+- **What fields say is part of the page's text,** so it can be selected, searched and read aloud. It stands behind the
+  words to its left, or else before those to its right, or else behind those above. A box to tick is ☑ or ☐, and
+  a list gives what is chosen in it. Text typed on the page without a form counts too. Hidden fields and passwords are
+  left out, and the words on buttons aren't given. PDFium says where a field is, but not where its letters are, so each one gets
+  the same part of the field. It is the value stored in the file: a file can show something else, as it can with any text.
+  `Text::missing` doesn't notice letters that are missing in a field.
 
 ## What keeps the process in
 
@@ -76,7 +83,7 @@ unpacks nothing with another checksum.
 the case that PDFium has a flaw or is one. Keep a copy of the pinned archives with our releases, so that nobody
 can take them away. Build it ourselves if the project stops, its statements are missing, or we need a setting.
 
-The app doesn't use the crate `pdfium-render`, which the architecture names: 30 functions are less than it brings
+The app doesn't use the crate `pdfium-render`, which the architecture names: 44 functions are less than it brings
 along, and the process has to decide what is loaded before it closes itself.
 
 ## What the trial has to show
