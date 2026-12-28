@@ -284,27 +284,31 @@ Each service has a limit for memory, which is where one that went wrong stops. I
 needs, so together they may be more than the machine has. [SETTINGS.md](SETTINGS.md#memory-and-processor) has
 a setting for each.
 
-| Service | Memory | Why |
-| --- | --- | --- |
-| `server` | 2 GB | Half is for the processes that read documents, which look at this limit. The other half holds four large files that are saved at once (4 × 100 MB, plain and sealed), four password checks (4 × 51 MB) and 150 MB for the rest, which is just enough. More saves wait in line. A download takes about 2 MB, however large its file is |
-| `postgres` | 1 GB | 128 MB of shared buffers, 36 connections with some megabytes each, 256 MB of shared memory. What is left is its cache |
-| `minio` | 1 GB | It takes its own share from this limit |
-| `livekit` | 1 GB | It forwards and doesn't encode. Large calls need a processor before they need memory |
-| `backup` | 512 MB | The nightly ones. It copies in pieces of 1 MB, beside one `pg_dump` |
-| `operator`, `setup` | 2 GB | A restore reads files of 100 MB, and the import whole tables. `auloractl backup` runs here too |
-| `proxy`, `coturn` | 256 MB | They pass everything on as it comes |
-| `vault` | 512 MB | |
-| `transcriber` | 2 GB | Its model takes up to 1.5 GB |
+| Service | Memory | Measured | Why |
+| --- | --- | ---: | --- |
+| `server` | 2 GB | 1,033 MB | Half is for the processes that read documents, which look at this limit. The rest is 300 MB when nothing happens, twice the size of each file that is being saved, at most four at once, and 51 MB for each of at most four password checks. More of them wait in line. A download takes about 2 MB, however large its file is. Four files of 100 MB with four password checks are 1,300 MB, so 2 GB isn't enough if large documents are read in the same moment. Where that happens, set 4 GB |
+| `postgres` | 1 GB | 175 MB | 128 MB of shared buffers, 36 connections with some megabytes each, 256 MB of shared memory. What is left is its cache |
+| `minio` | 1 GB | 380 MB | It takes its own share from this limit |
+| `livekit` | 1 GB | 36 MB, without a call | It forwards and doesn't encode. Large calls need a processor before they need memory |
+| `backup` | 512 MB | not at work | The nightly ones. It copies in pieces of 1 MB, beside one `pg_dump` |
+| `operator`, `setup` | 2 GB | 25 MB for a backup | A restore reads files of 100 MB, and the import whole tables. `auloractl backup` runs here too |
+| `proxy`, `coturn` | 256 MB | 33 MB for the proxy | They pass everything on as it comes |
+| `vault` | 512 MB | | |
+| `transcriber` | 2 GB | | Its model takes up to 1.5 GB |
 
 **Processors** are shared by weight, and only when there aren't enough: calls first (2048), then people
 (1024), storage (512), transcripts (256) and backups (128). A fixed limit would leave processors idle, so
 there is none for the server, Postgres, the storage and LiveKit. The small services get one processor, because
 Docker refuses more than a machine has.
 
-**These numbers are calculated.** `test/limits.sh` measures them under load when
-[the workflow](../../.github/workflows/rust-deploy.yml) is started by hand. Compare its table with the limits
-before 2.0. It counts what the kernel can't give back by itself, names the step in which each service needed the
-most, and has what is only kept of files beside it.
+**What was measured** is the most that each service needed in CI on 28 December 2026: 50 first visits, 40
+sign-ins, four uploads and four saves of 90 MB, sixteen downloads of 90 MB, twelve small documents, and a backup.
+The server needed the most during the saves. Large documents, calls, a restore, the import and transcripts weren't
+part of it, so what the table says of those is calculated. It is what the kernel can't give back by itself. The
+bundled storage also had 623 MB of files in memory, which it may lose at any time.
+
+`test/limits.sh` does this again when [the workflow](../../.github/workflows/rust-deploy.yml) is started by hand.
+Its table also names the step in which each service needed the most.
 
 `aulora doctor` and the owners' overview say when the server came close to its limit, lost a process to it, or
 waited for a processor. `auloractl check` says the same of every other service, and names those that ended and
