@@ -204,7 +204,12 @@ fn a_role_gets_a_colour_that_can_be_read() {
     phone.press("guest");
     let paper = Paper::Setting(Page::Role(id("guest")), vec![Field::Color]);
     phone.put(&paper, 0, "#ffff00");
-    assert!(phone.row("guest").detail.contains("Hard to read in light"));
+    assert!(
+        phone
+            .row("guest")
+            .detail
+            .contains("In light, names get a darker shade")
+    );
     phone.press("Teal");
     assert_eq!(phone.row("Teal").check, Some(true));
     let fill = phone.sheet(&paper).fields.remove(0).fill.unwrap();
