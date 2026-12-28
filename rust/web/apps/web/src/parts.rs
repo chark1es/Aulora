@@ -89,9 +89,6 @@ part!(planning, draw_planning, PLANNING, |_, _| {
 });
 part!(links, draw_links, LINKS, |_, _| aulora_web_meetings::links(
 ));
-/// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
-pub const SETTINGS: aulora_web_identity::Preferences =
-    aulora_web_identity::Preferences { groups: &[] };
 part!(calls, draw_calls, CALLS, |shell, _| {
     aulora_web_calls::everywhere(shell, DEVICES, SMALL)
 });
