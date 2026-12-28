@@ -151,11 +151,14 @@ const TRIAL: &[(&str, Check)] = &[
 
 /// Fails the check, with what was expected.
 macro_rules! ensure {
-    ($condition:expr, $($message:tt)+) => {
-        if !$condition {
+    ($condition:expr, $($message:tt)+) => {{
+        // By itself, because a comparison with something that isn't a number doesn't hold either,
+        // and Clippy doesn't want that to depend on a `!` before it.
+        let holds: bool = $condition;
+        if !holds {
             return Err(format!($($message)+));
         }
-    };
+    }};
 }
 use ensure;
 
