@@ -464,6 +464,9 @@ services:
       context: ../..
       dockerfile: infra/docker/backup/backup.Dockerfile
     image: ${AULORA_IMAGE_REGISTRY:-ghcr.io/chark1es}/aulora-backup:${AULORA_IMAGE_TAG:-1.9.1}
+    # The bootstrap gives the volume to the runner, then drops to aulora without
+    # capabilities before any backup work.
+    user: "0:0"
     profiles: ["backups"]
     restart: unless-stopped
     env_file:
@@ -650,6 +653,10 @@ services:
       - "--denied-peer-ip=::1"
       - "--denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
       - "--denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+      # Two relayed members reach each other at the external address below, which
+      # coturn turns into its own address in the Docker network. Allow that one
+      # address, or the rules above refuse every call where both are relayed.
+      - "--allowed-peer-ip=$$(hostname -i | cut -d' ' -f1 | grep . || echo 127.0.0.1)"
       - "--external-ip=$$(detect-external-ip)"
     ports:
       - "${TURN_PORT:-3478}:3478/udp"

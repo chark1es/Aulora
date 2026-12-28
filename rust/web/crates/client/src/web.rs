@@ -1,9 +1,12 @@
 //! Carries out what [`Connection`] decides, in a page.
-use crate::{Connection, Effect, Fetch, Link, News, Reply};
-use aulora_api::{Code, Command, Failure, Id, QUERY, Query, SYNC, Server, identity::GetMe};
-use aulora_api_client::Reader;
+use crate::{Connection, Effect, Fetch, Link, News, Reply, decode};
+use aulora_api::{Call, Code, Command, Failure, Id, QUERY, Query, SYNC, Server, identity::GetMe};
+use aulora_api_client::{
+    Reader,
+    sign_in::{Method, Request},
+};
 use futures_channel::oneshot;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -18,6 +21,8 @@ use web_sys::{
 };
 
 const REQUEST_LIMIT: u32 = 20_000;
+/// The server tries a mail relay for up to 45 seconds, for example.
+const CALL_LIMIT: u32 = 60_000;
 
 fn window() -> Window {
     web_sys::window().expect("the client runs in a page")
@@ -44,13 +49,19 @@ impl Http {
         }
     }
 
-    async fn send(&self, method: &str, path: &str, body: Option<&str>) -> Option<Reply> {
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        limit: u32,
+    ) -> Option<Reply> {
         let options = RequestInit::new();
         options.set_method(method);
         options.set_credentials(self.credentials);
         options.set_redirect(RequestRedirect::Error);
         options.set_cache(RequestCache::NoStore);
-        options.set_signal(Some(&AbortSignal::timeout_with_u32(REQUEST_LIMIT)));
+        options.set_signal(Some(&AbortSignal::timeout_with_u32(limit)));
         if let Some(body) = body {
             let headers = Headers::new().ok()?;
             headers.set("content-type", "application/json").ok()?;
@@ -67,30 +78,64 @@ impl Http {
     }
 
     pub async fn post(&self, path: &str, body: &str) -> Option<Reply> {
-        self.send("POST", path, Some(body)).await
+        self.send("POST", path, Some(body), REQUEST_LIMIT).await
     }
 
     /// A read that needs no stream.
     pub async fn ask<Q: Query>(&self, query: &Q) -> Result<Q::Output, Failure> {
         let body = serde_json::to_string(query).map_err(|_| unreadable())?;
         let path = format!("{QUERY}/{}", Q::NAME);
-        let Some(reply) = self.post(&path, &body).await else {
-            return Err(failure(
-                Code::Unavailable,
-                "The server can't be reached. Try again.",
-            ));
-        };
-        if reply.status == 200 {
-            read(&reply.body)
-        } else {
-            Err(serde_json::from_str(&reply.body).unwrap_or_else(|_| unreadable()))
+        answered(self.post(&path, &body).await)
+    }
+
+    /// Carries out a request of the shared sign-in rules.
+    pub async fn carry(&self, request: &Request) -> Option<Reply> {
+        match (&request.method, &request.body) {
+            (Method::Get, _) => self.send("GET", request.path, None, REQUEST_LIMIT).await,
+            (Method::Post, body) => {
+                let body = body.as_ref().map_or("{}", |body| body.expose());
+                self.send("POST", request.path, Some(body), CALL_LIMIT)
+                    .await
+            }
         }
+    }
+
+    /// The same for a caller that only wants to know why it failed.
+    pub async fn finish(&self, request: &Request) -> Result<(), Failure> {
+        answered(self.carry(request).await)
+    }
+
+    /// For routes that carry a password, a code or a token. None of these is a
+    /// command, because the server keeps a receipt of each command.
+    pub async fn call<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T, Failure> {
+        let body = serde_json::to_string(body).map_err(|_| unreadable())?;
+        answered(self.send("POST", path, Some(&body), CALL_LIMIT).await)
+    }
+
+    /// Public facts, such as how one can sign in here.
+    pub async fn read<T: DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
+        answered(self.send("GET", path, None, REQUEST_LIMIT).await)
     }
 }
 
 impl Fetch for Http {
     async fn get(&self, path: &str) -> Option<Reply> {
-        self.send("GET", path, None).await
+        self.send("GET", path, None, REQUEST_LIMIT).await
+    }
+}
+
+fn answered<T: DeserializeOwned>(reply: Option<Reply>) -> Result<T, Failure> {
+    match reply {
+        Some(reply) if reply.status == 200 => decode(reply.body.as_bytes()).ok_or_else(unreadable),
+        Some(reply) => Err(decode(reply.body.as_bytes()).unwrap_or_else(unreadable)),
+        None => Err(failure(
+            Code::Unavailable,
+            "The server can't be reached. Try again.",
+        )),
     }
 }
 
@@ -106,10 +151,6 @@ fn unreadable() -> Failure {
     failure(Code::Unavailable, "The answer couldn't be read. Try again.")
 }
 
-fn read<T: DeserializeOwned>(text: &str) -> Result<T, Failure> {
-    serde_json::from_str(text).map_err(|_| unreadable())
-}
-
 /// A new operation ID.
 pub fn new_id() -> Id {
     let id = window().crypto().map(|c| c.random_uuid()).ok();
@@ -118,9 +159,12 @@ pub fn new_id() -> Id {
 
 /// What a stream's subscriber gets, in order.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Update {
-    /// Replaces everything held.
-    Snapshot(Value),
+pub enum StreamUpdate {
+    /// Replaces everything held, up to and with event `head`.
+    Snapshot {
+        head: i64,
+        data: Value,
+    },
     /// `data` is missing when this account may not see the event.
     Event {
         seq: i64,
@@ -132,11 +176,14 @@ pub enum Update {
         kind: String,
         data: Value,
     },
+    /// The server can't serve the stream now, and is asked again. What is held
+    /// may be behind until `Ready`.
+    Delayed,
     /// Access ended. Purge what was held, here and in storage.
     Closed(Failure),
 }
 
-type Listener = Rc<dyn Fn(&Update)>;
+type Listener = Rc<dyn Fn(&StreamUpdate)>;
 type Watcher = Rc<dyn Fn(&News)>;
 type Answer = oneshot::Sender<Result<Value, Failure>>;
 
@@ -189,6 +236,7 @@ struct Inner {
     watchers: RefCell<Vec<Watcher>>,
     answers: RefCell<BTreeMap<Id, Answer>>,
     next: Cell<u64>,
+    epoch: Cell<Option<i64>>,
 }
 
 /// The page's one connection. A clone is the same connection.
@@ -242,6 +290,7 @@ impl Live {
             watchers: RefCell::default(),
             answers: RefCell::default(),
             next: Cell::new(0),
+            epoch: Cell::new(None),
         }));
         // The page has one of these for its whole life, so its listeners stay.
         let returned = live.clone();
@@ -273,6 +322,13 @@ impl Live {
         self.act(|c, now| c.signed_in(now));
     }
 
+    /// Ends the connection here and now, without the server. Nothing that waits
+    /// is sent any more, and nothing connects again until
+    /// [`Live::signed_in`].
+    pub fn sign_out(&self) {
+        self.act(|c, _| c.sign_out());
+    }
+
     /// Doesn't wait for the next try, and checks a quiet connection.
     pub fn retry(&self) {
         self.act(|c, now| c.nudge(now));
@@ -287,8 +343,51 @@ impl Live {
         self.0.watchers.borrow_mut().push(Rc::new(watcher));
     }
 
-    /// Follows a stream. Views of the same stream share one subscription.
-    pub fn subscribe(&self, stream: &str, listener: impl Fn(&Update) + 'static) -> Subscription {
+    /// Which epoch to bind stored operations to. Nothing unless online.
+    pub fn epoch(&self) -> Option<i64> {
+        self.0.epoch.get().filter(|_| self.link() == Link::Online)
+    }
+
+    /// Milliseconds that never go back, for pauses.
+    pub fn clock(&self) -> u64 {
+        now()
+    }
+
+    /// The server's time in Unix milliseconds, for what the server dates.
+    pub fn server_time(&self) -> i64 {
+        let now = now();
+        let time = self.0.connection.borrow().server_time(now);
+        time.unwrap_or_else(|| js_sys::Date::now() as i64)
+    }
+
+    /// Whether someone is at this page. Only a change is sent.
+    pub fn activity(&self, active: bool) {
+        self.act(|c, _| c.activity(active));
+    }
+
+    /// Whether some view follows this stream now.
+    pub fn follows(&self, stream: &str) -> bool {
+        self.0.listeners.borrow().contains_key(stream)
+    }
+
+    /// Follows a stream from its state now. Views of the same stream share one
+    /// subscription.
+    pub fn subscribe(
+        &self,
+        stream: &str,
+        listener: impl Fn(&StreamUpdate) + 'static,
+    ) -> Subscription {
+        self.subscribe_from(stream, None, listener)
+    }
+
+    /// Follows a stream from the last event that the caller has. An event can
+    /// come again if another view follows the same stream.
+    pub fn subscribe_from(
+        &self,
+        stream: &str,
+        from: Option<i64>,
+        listener: impl Fn(&StreamUpdate) + 'static,
+    ) -> Subscription {
         let id = self.0.next.get();
         self.0.next.set(id + 1);
         self.0
@@ -299,7 +398,7 @@ impl Live {
             .push((id, Rc::new(listener)));
         let mut reader = None;
         self.act(|c, _| {
-            let (new, effects) = c.subscribe(stream, None);
+            let (new, effects) = c.subscribe(stream, from);
             reader = Some(new);
             effects
         });
@@ -321,7 +420,7 @@ impl Live {
     pub async fn run<C: Command>(&self, command: &C) -> Result<C::Output, Failure> {
         let args = serde_json::to_value(command).map_err(|_| unreadable())?;
         let output = self.send(new_id(), C::NAME, args).await?;
-        serde_json::from_value(output).map_err(|_| unreadable())
+        C::Output::deserialize(&output).map_err(|_| unreadable())
     }
 
     /// For the outbox, which has its own IDs.
@@ -330,6 +429,24 @@ impl Live {
         self.0.answers.borrow_mut().insert(op.clone(), answer);
         self.act(|c, now| c.command(op, name, args, now));
         answered.await.unwrap_or_else(|_| Err(unreadable()))
+    }
+
+    /// Sends a stored operation once and as it is, or asks what became of it.
+    /// The answer comes to [`Live::watch`]. Returns whether it left. It doesn't
+    /// while offline, or while too many others have no answer. Later ones must
+    /// wait then too, or they would come first.
+    pub fn transmit(&self, call: Call, check: bool) -> bool {
+        let mut left = false;
+        self.act(|c, now| {
+            let effects = if check {
+                c.check(call, now)
+            } else {
+                c.transmit(call, now)
+            };
+            left = !effects.is_empty();
+            effects
+        });
+        left
     }
 
     /// Lets the connection decide, then does what it says. What a listener
@@ -430,8 +547,9 @@ impl Live {
         match &news {
             News::Done { op, output } => self.answer(op, Ok(output.clone())),
             News::Failed { op, error } => self.answer(op, Err(error.clone())),
-            News::Snapshot { stream, data, .. } => {
-                self.update(stream, &Update::Snapshot(data.clone()));
+            News::Snapshot { stream, head, data } => {
+                let (head, data) = (*head, data.clone());
+                self.update(stream, &StreamUpdate::Snapshot { head, data });
             }
             News::Event {
                 stream,
@@ -440,21 +558,21 @@ impl Live {
                 data,
             } => {
                 let (seq, kind, data) = (*seq, kind.clone(), data.clone());
-                self.update(stream, &Update::Event { seq, kind, data });
+                self.update(stream, &StreamUpdate::Event { seq, kind, data });
             }
-            News::Ready { stream } => self.update(stream, &Update::Ready),
+            News::Ready { stream } => self.update(stream, &StreamUpdate::Ready),
             News::Signal { stream, kind, data } => {
                 let (kind, data) = (kind.clone(), data.clone());
-                self.update(stream, &Update::Signal { kind, data });
+                self.update(stream, &StreamUpdate::Signal { kind, data });
             }
             News::Closed { stream, error } => {
-                self.update(stream, &Update::Closed(error.clone()));
+                self.update(stream, &StreamUpdate::Closed(error.clone()));
             }
             // An operation from the outbox, which watches for its answers.
             News::Absent { .. } => {}
-            // The views keep what they show, and the rest comes by itself.
-            News::Delayed { .. } => {}
-            News::Link(_) | News::Welcome { .. } | News::OtherAccount { .. } => {}
+            News::Delayed { stream, .. } => self.update(stream, &StreamUpdate::Delayed),
+            News::Welcome { epoch, .. } => self.0.epoch.set(Some(*epoch)),
+            News::Link(_) | News::OtherAccount { .. } => {}
         }
         let watchers = self.0.watchers.borrow().clone();
         for watcher in watchers {
@@ -469,7 +587,7 @@ impl Live {
         }
     }
 
-    fn update(&self, stream: &str, update: &Update) {
+    fn update(&self, stream: &str, update: &StreamUpdate) {
         let listeners = self.0.listeners.borrow().get(stream).cloned();
         for (_, listener) in listeners.unwrap_or_default() {
             listener(update);

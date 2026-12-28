@@ -3,7 +3,7 @@
 
 mod common;
 
-use aulora_sync::LinkState;
+use aulora_drive_sync::LinkState;
 use common::*;
 
 const U: &str = "synthetic-U";
@@ -35,7 +35,7 @@ async fn went_on_without(world: &World, revision: &str) {
     assert!(status.captures.is_empty(), "{status:?}");
     assert_eq!(status.state, LinkState::Active, "{status:?}");
     assert!(status.owed.is_empty(), "{status:?}");
-    let named = |r: &&aulora_sync::GapNote| r.revision.as_deref() == Some(revision);
+    let named = |r: &&aulora_drive_sync::GapNote| r.revision.as_deref() == Some(revision);
     assert_eq!(status.gaps.iter().filter(named).count(), 1, "{status:?}");
     world.fake.state().faults.clear();
     let next = world.push("synthetic-U2").await;
@@ -101,7 +101,7 @@ async fn unverified(shared: bool, effect: Effect) {
     keep_failing(&world, Kind::Media, effect);
     world.run().await;
     assert_eq!(world.gaps_of(&b).await, ["G6 byte verification failed"]);
-    let log = "SELECT count(*) FROM revisions v JOIN drive_links l USING (file_id)
+    let log = "SELECT count(*) FROM file_revisions v JOIN drive_links l USING (file_id)
                WHERE l.id=$1 AND v.save_id LIKE 'capture:%'";
     assert_eq!(world.count(log).await, 0, "no unverified byte is published");
     went_on_without(&world, &b).await;
@@ -416,7 +416,7 @@ both!(
 
 /// The revisions whose bytes an inspection or a branch keeps.
 async fn held_for_gaps(world: &World) -> i64 {
-    let held = "SELECT count(*) FROM holds h JOIN revisions v ON v.id=h.revision_id
+    let held = "SELECT count(*) FROM file_holds h JOIN file_revisions v ON v.id=h.revision_id
                 JOIN drive_links l USING (file_id) WHERE l.id=$1 AND h.reason='open_gap'";
     world.count(held).await
 }

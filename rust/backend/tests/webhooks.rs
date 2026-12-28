@@ -1,0 +1,397 @@
+//! Incoming webhooks through their commands and their public address.
+mod support;
+
+use aulora_api::{Code, Command, Id, Query, access::*, chat::*, webhooks::*};
+use aulora_backend::{Result, execute, modules, query};
+use serde_json::{Value, json};
+use support::{Fixture, ORIGIN, call, server_with};
+
+fn id(name: &str) -> Id {
+    Id::new(name).unwrap()
+}
+
+fn code<T: std::fmt::Debug>(result: Result<T>) -> Code {
+    result.unwrap_err().code()
+}
+
+fn secret() -> String {
+    let random: String = (0..43)
+        .map(|_| char::from(b'a' + rand::random_range(0..26u8)))
+        .collect();
+    format!("{TOKEN_PREFIX}{random}")
+}
+
+async fn sql(server: &Fixture, text: &str) {
+    sqlx::raw_sql(text)
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+}
+
+async fn count(server: &Fixture, text: &str) -> i64 {
+    sqlx::query_scalar(text)
+        .fetch_one(server.state.pool())
+        .await
+        .unwrap()
+}
+
+/// `admin` manages webhooks, `mira` doesn't. `secret` belongs to `owner`.
+async fn workspace() -> Option<Fixture> {
+    let server = server_with(modules(), |_| {}).await?;
+    for name in ["owner", "admin", "mira", "stranger"] {
+        server.sign_in(name).await;
+    }
+    let everyone = Permissions::of(&[Permission::ViewChannel, Permission::ReadHistory]).bits();
+    let hooks = Permissions::of(&[Permission::ManageWebhooks]).bits();
+    sql(
+        &server,
+        &format!(
+            "UPDATE workspace SET id = 'w', claimed_at = 1;
+             INSERT INTO roles (id, name, position, permissions) VALUES
+                ('everyone', 'everyone', 0, {everyone}), ('hooks', 'hooks', 1, {hooks});
+             INSERT INTO members (user_id, owner, joined_at) VALUES
+                ('owner', true, 1), ('admin', false, 2), ('mira', false, 3);
+             INSERT INTO member_roles VALUES ('admin', 'hooks');
+             INSERT INTO channels (id, kind, private, archived, dm_key, created_at) VALUES
+                ('general', 'text', false, false, NULL, 1),
+                ('news', 'announcement', false, false, NULL, 1),
+                ('voice', 'voice', false, false, NULL, 1),
+                ('old', 'text', false, true, NULL, 1),
+                ('secret', 'text', true, false, NULL, 1),
+                ('direct', 'dm', false, false, 'dm:admin:mira', 1);
+             INSERT INTO channel_members VALUES ('secret', 'owner', 1),
+                ('direct', 'admin', 1), ('direct', 'mira', 1);"
+        ),
+    )
+    .await;
+    Some(server)
+}
+
+async fn run<C: Command>(server: &Fixture, user: &str, command: C) -> Result<C::Output> {
+    let (caller, _) = server.sign_in(user).await;
+    let op = format!("op-{}", rand::random::<u64>());
+    let output = execute(&server.state, &caller, &call(&op, server.now(), &command)).await?;
+    Ok(serde_json::from_value(output)?)
+}
+
+async fn ask<Q: Query>(server: &Fixture, user: &str, question: Q) -> Result<Q::Output> {
+    let (caller, _) = server.sign_in(user).await;
+    let args = serde_json::to_value(question)?;
+    let output = query(&server.state, &caller, Q::NAME, args).await?;
+    Ok(serde_json::from_value(output)?)
+}
+
+fn create(channel: &str, name: &str, token: &str) -> CreateWebhook {
+    CreateWebhook {
+        channel: id(channel),
+        name: name.into(),
+        token: token.into(),
+    }
+}
+
+/// The path of the address that a person copies.
+fn at(webhook: &Id, token: &str) -> String {
+    let address = address(ORIGIN, webhook, token);
+    address.strip_prefix(ORIGIN).unwrap().to_owned()
+}
+
+async fn post(server: &Fixture, path: &str, body: String) -> (u16, Value) {
+    let url = format!("http://{}{path}", server.address);
+    let request = reqwest::Client::new().post(url).body(body);
+    let reply = request.send().await.unwrap();
+    let status = reply.status().as_u16();
+    let text = reply.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+async fn say(server: &Fixture, path: &str, text: &str) -> (u16, Value) {
+    post(server, path, json!({"content": text}).to_string()).await
+}
+
+async fn history(server: &Fixture, channel: &str) -> Vec<Message> {
+    let question = History {
+        channel: id(channel),
+        from: Anchor::Newest,
+        limit: None,
+    };
+    ask(server, "owner", question).await.unwrap().messages
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_whoever_manages_a_channels_webhooks_can_touch_them() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let hook = run(&server, "admin", create("general", " CI ", &secret()))
+        .await
+        .unwrap();
+    let hidden = run(&server, "owner", create("secret", "Plans", &secret()))
+        .await
+        .unwrap();
+    let update = |webhook: &Id, channel: Option<&str>| UpdateWebhook {
+        webhook: webhook.clone(),
+        name: Some("x".into()),
+        channel: channel.map(id),
+    };
+    let rotate = |webhook: &Id| SetWebhookToken {
+        webhook: webhook.clone(),
+        token: secret(),
+    };
+    let delete = |webhook: &Id| DeleteWebhook {
+        webhook: webhook.clone(),
+    };
+    for (user, webhook, expected) in [
+        ("mira", &hook, Code::Denied),
+        ("stranger", &hook, Code::NotFound),
+        ("admin", &hidden, Code::NotFound),
+    ] {
+        let refused = [
+            run(&server, user, update(webhook, None)).await,
+            run(&server, user, rotate(webhook)).await,
+            run(&server, user, delete(webhook)).await,
+        ];
+        for refused in refused {
+            assert_eq!(code(refused), expected, "{user}");
+        }
+    }
+    let list = async |user: &'static str| ask(&server, user, Webhooks {}).await;
+    assert_eq!(code(list("mira").await), Code::Denied);
+    let mine = list("admin").await.unwrap();
+    assert_eq!((mine.len(), mine[0].name.as_str()), (1, "CI"));
+    assert_eq!(mine[0].user.as_str(), format!("webhook_{hook}"));
+    assert_eq!(list("owner").await.unwrap().len(), 2);
+
+    for (channel, name, expected) in [
+        ("voice", "x", Code::Invalid),
+        ("direct", "x", Code::Invalid),
+        ("old", "x", Code::Conflict),
+        ("secret", "x", Code::NotFound),
+        ("missing", "x", Code::NotFound),
+        ("general", " ", Code::Invalid),
+        ("general", "x\ny", Code::Invalid),
+    ] {
+        let refused = run(&server, "admin", create(channel, name, &secret())).await;
+        assert_eq!(code(refused), expected, "{channel} {name:?}");
+    }
+    let weak = run(&server, "admin", create("general", "x", "awh_short")).await;
+    assert_eq!(code(weak), Code::Invalid);
+    // Moving asks for the right in the other channel too.
+    let refused = run(&server, "admin", update(&hook, Some("secret"))).await;
+    assert_eq!(code(refused), Code::NotFound);
+    for (channel, expected) in [("old", Code::Conflict), ("voice", Code::Invalid)] {
+        let refused = run(&server, "admin", update(&hook, Some(channel))).await;
+        assert_eq!(code(refused), expected);
+    }
+    for _ in 1..MAX_PER_CHANNEL {
+        run(&server, "admin", create("general", "x", &secret()))
+            .await
+            .unwrap();
+    }
+    let news = |name: &str| create("news", name, &secret());
+    let (one, two) = tokio::join!(
+        run(&server, "admin", create("general", "x", &secret())),
+        run(&server, "admin", news("elsewhere"))
+    );
+    assert_eq!(code(one), Code::Conflict);
+    let refused = run(&server, "admin", update(&two.unwrap(), Some("general"))).await;
+    assert_eq!(code(refused), Code::Conflict);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_posts_texts_and_names_nobody() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let token = secret();
+    let hook = run(&server, "admin", create("general", "CI", &token))
+        .await
+        .unwrap();
+    let path = at(&hook, &token);
+    assert_eq!(path, format!("/api/webhooks/{hook}/{token}"));
+    let (status, body) = say(&server, &path, " @everyone the build is red ").await;
+    assert_eq!(status, 200);
+    let slack = json!({"text": "from Slack", "username": "x"}).to_string();
+    assert_eq!(post(&server, &path, slack).await.0, 200);
+    let messages = history(&server, "general").await;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(json!(messages[0].id), body["id"]);
+    let first = &messages[0];
+    assert_eq!(first.body.as_deref(), Some("@everyone the build is red"));
+    assert_eq!(first.author.as_str(), format!("webhook_{hook}"));
+    assert_eq!(first.mentions, Mentions::default());
+    let names = ask(&server, "mira", WebhookNames {}).await.unwrap();
+    assert_eq!(
+        (names[0].name.as_str(), &names[0].user),
+        ("CI", &first.author)
+    );
+    // People moderate it like any other message.
+    let delete = Delete {
+        message: first.id.clone(),
+    };
+    run(&server, "owner", delete).await.unwrap();
+    let outsider = ask(&server, "stranger", WebhookNames {}).await;
+    assert_eq!(code(outsider), Code::Denied);
+
+    let unknown = (404, json!({"error": "unknown_webhook"}));
+    for wrong in [
+        at(&hook, &secret()),
+        at(&id("other"), &token),
+        at(&hook, "x"),
+    ] {
+        assert_eq!(say(&server, &wrong, "x").await, unknown, "{wrong}");
+    }
+    let long = json!({"content": "x".repeat(MAX_BODY + 1)}).to_string();
+    let huge = json!({"content": "x", "pad": "x".repeat(MAX_BODY_BYTES)}).to_string();
+    for (body, status, name) in [
+        ("{".to_owned(), 400, "invalid_json"),
+        ("{}".to_owned(), 400, "invalid_payload"),
+        (json!({"content": " "}).to_string(), 400, "invalid_payload"),
+        (long, 400, "content_too_long"),
+        (huge, 413, "payload_too_large"),
+    ] {
+        let refused = post(&server, &path, body).await;
+        assert_eq!(refused, (status, json!({"error": name})));
+    }
+    assert_eq!(history(&server, "general").await.len(), 2);
+    for table in ["webhooks", "audit_log", "receipts", "messages"] {
+        for hidden in [token.as_str(), "from Slack"] {
+            let found = format!("SELECT count(*) FROM {table} t WHERE t::text LIKE '%{hidden}%'");
+            assert_eq!(count(&server, &found).await, 0, "{table}");
+        }
+    }
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_works_until_it_is_changed_or_deleted() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let (first, second) = (secret(), secret());
+    let hook = run(&server, "admin", create("general", "CI", &first))
+        .await
+        .unwrap();
+    let rotate = SetWebhookToken {
+        webhook: hook.clone(),
+        token: second.clone(),
+    };
+    // The answer got lost, and the client asks again.
+    let (admin, _) = server.sign_in("admin").await;
+    let rotate = call("rotate", server.now(), &rotate);
+    for _ in 0..2 {
+        execute(&server.state, &admin, &rotate).await.unwrap();
+    }
+    assert_eq!(say(&server, &at(&hook, &first), "x").await.0, 404);
+    let path = at(&hook, &second);
+    assert_eq!(say(&server, &path, "one").await.0, 200);
+    let taken = run(&server, "admin", create("news", "x", &second)).await;
+    assert_eq!(code(taken), Code::Conflict);
+
+    let update = UpdateWebhook {
+        webhook: hook.clone(),
+        name: Some("Builds".into()),
+        channel: Some(id("news")),
+    };
+    run(&server, "admin", update).await.unwrap();
+    assert_eq!(say(&server, &path, "two").await.0, 200);
+    assert_eq!(history(&server, "general").await.len(), 1);
+    assert_eq!(history(&server, "news").await.len(), 1);
+    let listed = ask(&server, "admin", Webhooks {}).await.unwrap().remove(0);
+    assert_eq!(listed.name, "Builds");
+    assert_eq!(listed.last_used_at, Some(server.now()));
+
+    let closed = (409, json!({"error": "channel_unavailable"}));
+    sql(
+        &server,
+        "UPDATE channels SET archived = true WHERE id = 'news'",
+    )
+    .await;
+    assert_eq!(say(&server, &path, "x").await, closed);
+    sql(&server, "DELETE FROM channels WHERE id = 'news'").await;
+    assert_eq!(say(&server, &path, "x").await, closed);
+
+    let other = secret();
+    let hook = run(&server, "admin", create("general", "Gone", &other))
+        .await
+        .unwrap();
+    let path = at(&hook, &other);
+    assert_eq!(say(&server, &path, "last words").await.0, 200);
+    run(&server, "admin", DeleteWebhook { webhook: hook })
+        .await
+        .unwrap();
+    assert_eq!(say(&server, &path, "x").await.0, 404);
+    let messages = history(&server, "general").await;
+    let author = &messages.last().unwrap().author;
+    let names = ask(&server, "mira", WebhookNames {}).await.unwrap();
+    let name = names.iter().find(|name| name.user == *author).unwrap();
+    assert_eq!(name.name, "Gone");
+    let actions = "SELECT count(DISTINCT action) FROM audit_log WHERE action LIKE 'webhook.%'";
+    assert_eq!(count(&server, actions).await, 4);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_webhook_has_its_own_limit() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let mut paths = Vec::new();
+    for name in ["busy", "calm"] {
+        let token = secret();
+        let hook = run(&server, "admin", create("general", name, &token))
+            .await
+            .unwrap();
+        paths.push(at(&hook, &token));
+    }
+    // All at once, so none can slip past the count.
+    let mut tasks = tokio::task::JoinSet::new();
+    for n in 0..40 {
+        let url = format!("http://{}{}", server.address, paths[0]);
+        let body = json!({"content": n.to_string()}).to_string();
+        tasks.spawn(async move {
+            let request = reqwest::Client::new().post(url).body(body);
+            let reply = request.send().await.unwrap();
+            let wait = reply.headers().get("retry-after").cloned();
+            (reply.status().as_u16(), wait.is_some())
+        });
+    }
+    let mut sent = 0;
+    while let Some(reply) = tasks.join_next().await {
+        match reply.unwrap() {
+            (200, false) => sent += 1,
+            (429, true) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(sent, 30);
+    assert_eq!(history(&server, "general").await.len(), 30);
+    assert_eq!(say(&server, &paths[1], "x").await.0, 200);
+    server.advance(1_000);
+    assert_eq!(say(&server, &paths[0], "x").await.0, 200);
+    server.close().await;
+}
+
+/// The address of 1.x has the row's ID and a secret of which 1.x stored the
+/// SHA-256 in hexadecimal digits. With both, the same address goes on working.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_from_1x_goes_on_working() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let token = secret();
+    sql(
+        &server,
+        &format!(
+            "INSERT INTO users (id, created_at, disabled_at) VALUES ('webhook_k57', 5, 5);
+             INSERT INTO webhooks (id, user_id, channel_id, name, token_hash, token_hint,
+                created_by, created_at)
+             VALUES ('k57', 'webhook_k57', 'general', 'Old',
+                decode(encode(sha256('{token}'::bytea), 'hex'), 'hex'), '1x1x', 'admin', 5)"
+        ),
+    )
+    .await;
+    let path = format!("/api/webhooks/k57/{token}");
+    assert_eq!(say(&server, &path, "still here").await.0, 200);
+    server.close().await;
+}

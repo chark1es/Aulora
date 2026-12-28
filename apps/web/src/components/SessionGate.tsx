@@ -38,6 +38,7 @@ import {
 import { ChatSessionShell, type ChatSessionShellRecovery } from "./chat/ChatSessionShell";
 import { MembershipGate } from "./MembershipGate";
 import { QueryErrorBoundary } from "./QueryErrorBoundary";
+import { ServerMoveNotice } from "./ServerMoveNotice";
 import { SignInScreen } from "./SignInScreen";
 
 // First-run claim only: a fresh instance sees it once, so keep it out of the
@@ -367,6 +368,7 @@ function SignedInShell({
   return (
     <>
       <ClientVersionNotice recommendedVersion={recommendedClientVersion} />
+      <ServerMoveNotice />
       <QueryErrorBoundary
         client={client}
         onReconnect={onRetry}

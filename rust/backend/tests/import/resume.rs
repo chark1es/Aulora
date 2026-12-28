@@ -128,6 +128,7 @@ async fn a_database_that_a_server_has_used_is_refused() {
     let error = world.import(&real(&digest)).await.unwrap_err().to_string();
     assert!(error.contains("isn't empty"), "{error}");
     assert!(error.contains("encryption_keys"), "{error}");
+    assert!(error.contains("installation"), "{error}");
     assert_eq!(world.count("imports").await, 0);
     world.close().await;
 }
@@ -153,6 +154,7 @@ async fn a_rehearsal_never_becomes_the_real_server() {
     assert!(error.contains("AULORA_OPEN_REHEARSAL"), "{error}");
     world.set("AULORA_OPEN_REHEARSAL", "1");
     let server = world.serve().await.unwrap();
+    assert!(server.state.held().unwrap().contains("rehearsal"));
     // It runs no jobs, so it can't write to anyone.
     assert!(!aulora_backend::import::open(&server.state).await.unwrap());
     world.close().await;

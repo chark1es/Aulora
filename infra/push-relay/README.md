@@ -46,6 +46,7 @@ Responses:
 | 400 | `{"error":"bad-request", …}` | Malformed body / unknown platform / extra fields |
 | 401 | `{"error":"unauthorized"}` | Missing or wrong bearer token |
 | 404/405 | `{"error":"not-found"}` / `method-not-allowed` | Wrong path or method |
+| 410 | `{"error":"endpoint-refused", …}` | The relay doesn't send to this UnifiedPush endpoint. The answer never says why |
 | 413 | `{"error":"payload-too-large"}` | Body exceeded 8 KiB |
 | 502 | `{"error":"delivery-failed","status":…}` | Provider rejected the wake |
 | 503 | `{"error":"provider-unavailable"}` | No provider configured for that platform |
@@ -67,11 +68,37 @@ enables when its settings are complete.
 | `FCM_PROJECT_ID`, `FCM_SERVICE_ACCOUNT_JSON` or `FCM_SERVICE_ACCOUNT_PATH` | Android via FCM HTTP v1 with automatic OAuth token renewal |
 | `FCM_ACCESS_TOKEN` | Short-lived Android token for testing |
 | `UNIFIEDPUSH_ENABLED=1` | Accept UnifiedPush endpoints (no Google/Apple) |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` | Hosts that may use `http` or a private address, see below |
 
 No credential has a default and none is committed. A service-account path must
 exist inside the relay container; inline JSON works without a volume mount.
 `PUSH_RELAY_URL` and
 `PUSH_RELAY_TOKEN` are also read by the Convex action that routes wakeups.
+
+## Where UnifiedPush wakes may go
+
+A UnifiedPush endpoint is a URL that a member's app registered. So that nobody can point the
+relay at its own network, it sends a wake only if
+
+- the URL is `https`, and
+- the name resolves to public addresses only. Private, loopback, link-local, multicast and other
+  special addresses are refused, in IPv4, IPv6 and IPv4 inside IPv6.
+
+It connects to the addresses it checked, doesn't follow redirects, gives up after 10 seconds and
+never reads the answer's body.
+
+**A UnifiedPush server on your home network** needs an entry in `UNIFIEDPUSH_ALLOWED_HOSTS`. Up to
+release 1.9.1 it worked without one. List hosts as the endpoint URL names them, separated by commas:
+
+```sh
+UNIFIEDPUSH_ALLOWED_HOSTS=ntfy.home.lan:8080,192.168.1.20
+```
+
+A listed host may use `http` and private or loopback addresses. Without a port, only 80 and 443
+are allowed. Link-local addresses stay refused. Every member can make the relay send a wake to a
+listed host, so list only the push server. The relay logs entries it can't read when it starts.
+
+APNs and FCM always use the fixed hosts of Apple and Google.
 
 ## Compose profile
 
@@ -88,7 +115,7 @@ fail on a deployment without mobile push.
 ## Development
 
 ```powershell
-node --test "test/**/*.test.mjs"   # 8 tests, no credentials needed
+node --test "test/**/*.test.mjs"   # no credentials needed
 node src/server.mjs                # start (requires PUSH_RELAY_TOKEN)
 ```
 

@@ -22,6 +22,8 @@ let copy = session.export(Flatten::default(), Limits::default())?;
 Pages, text, annotations and marks serialize with `serde`, so a client on the
 other side of a process or a network can use them.
 
+`blank()` gives a new PDF of one empty A4 page.
+
 ## Undo
 
 Marks that aren't saved are a list in the `Session`. Each edit names an undo

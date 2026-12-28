@@ -62,6 +62,10 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("emailSettings", Parts(&["identity"])),
     ("encryptionKeys", Parts(&["import"])),
     ("backups", Parts(&["admin"])),
+    (
+        "backupRunner",
+        Behind("when the old stack's backup runner last checked in"),
+    ),
     ("licenseReportKeys", Parts(&["admin"])),
     ("licenseActivity", Parts(&["admin"])),
     ("licenseUsageMonths", Parts(&["admin"])),

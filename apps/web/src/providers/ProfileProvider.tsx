@@ -3,8 +3,10 @@ import {
   activateProfileInStore,
   activeProfileOf,
   addProfileToStore,
+  observeProfileStore,
   type ProfileStore,
   readProfileSnapshot,
+  recordDebugFailure,
   removeProfileFromStore,
   type ServerProfile,
   type WellKnown,
@@ -19,6 +21,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { isDesktop } from "../lib/desktop";
 import { setActiveServerBaseUrl } from "../lib/public-origin";
 
 export interface ProfileContextValue {
@@ -35,6 +38,33 @@ export interface ProfileContextValue {
 
 const ProfileContext = createContext<ProfileContextValue | null>(null);
 
+/** Loaded on desktop only, so a browser never downloads it. Never rejects. */
+function loadHandoff() {
+  return import("../lib/desktop-handoff").catch((error: unknown) => {
+    recordDebugFailure("handoff.load", error);
+    return undefined;
+  });
+}
+
+/** On desktop, every profile change also refreshes what a 2.0 client will read. */
+function withDesktopHandoff(store: ProfileStore): ProfileStore {
+  if (!isDesktop()) return store;
+  return observeProfileStore(store, async () => {
+    await (await loadHandoff())?.writeProfileHandoff(store);
+  });
+}
+
+function startDesktopHandoff(store: ProfileStore): (() => void) | undefined {
+  if (!isDesktop()) return undefined;
+  const controller = new AbortController();
+  void loadHandoff().then((handoff) => {
+    handoff?.startHandoff(store, controller.signal);
+  });
+  return () => {
+    controller.abort();
+  };
+}
+
 export interface ProfileProviderProps {
   /** Injectable for tests; defaults to the browser localStorage store. */
   readonly store?: ProfileStore;
@@ -42,7 +72,7 @@ export interface ProfileProviderProps {
 }
 
 export function ProfileProvider({ store, children }: ProfileProviderProps) {
-  const profileStore = useMemo(() => store ?? webLocalStorageStore(), [store]);
+  const profileStore = useMemo(() => withDesktopHandoff(store ?? webLocalStorageStore()), [store]);
   const [profiles, setProfiles] = useState<readonly ServerProfile[]>([]);
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
   const [ready, setReady] = useState(false);
@@ -68,6 +98,8 @@ export function ProfileProvider({ store, children }: ProfileProviderProps) {
       controller.abort();
     };
   }, [profileStore]);
+
+  useEffect(() => startDesktopHandoff(profileStore), [profileStore]);
 
   const addProfile = useCallback(
     async (baseUrl: string, wellKnown: WellKnown) => {

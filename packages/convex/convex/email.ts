@@ -5,9 +5,9 @@ import { type EmailConfig, parseEmailConfig, sendEmail } from "./lib/email";
 import {
   type ActionCtx,
   action,
-  internalAction,
   internalMutation,
   internalQuery,
+  jobAction,
   mutation,
   query,
 } from "./lib/functions";
@@ -151,7 +151,7 @@ function siteUrl(): string {
 }
 
 /** Sends the single-use invite link. Scheduled by `invites.create` for an `email` invite. */
-export const sendInvite = internalAction({
+export const sendInvite = jobAction("email:sendInvite")({
   args: {
     inviteId: v.id("invites"),
     to: v.string(),
@@ -186,7 +186,7 @@ export const sendInvite = internalAction({
 });
 
 /** Sends the one-time code that lets an allowlisted account prove its address. */
-export const sendJoinCode = internalAction({
+export const sendJoinCode = jobAction("email:sendJoinCode")({
   args: { to: v.string(), code: v.string(), workspaceName: v.string() },
   handler: async (ctx, args) => {
     const message = joinCodeEmail({

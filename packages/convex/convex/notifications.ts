@@ -11,6 +11,7 @@ import {
   internalAction,
   internalMutation,
   internalQuery,
+  jobAction,
   mutation,
   query,
 } from "./lib/functions";
@@ -423,7 +424,7 @@ export interface DispatchResult {
  * Sends content-free Web Push wakes to the users a call is ringing. Scheduled
  * by `calls.start`; no-ops when VAPID is not configured.
  */
-export const dispatchCallRinging = internalAction({
+export const dispatchCallRinging = jobAction("notifications:dispatchCallRinging")({
   args: { callId: v.id("calls") },
   handler: async (ctx, args): Promise<DispatchResult> => {
     const config: VapidConfig | null = vapidConfigFromEnv();
@@ -466,7 +467,7 @@ export const callChannelId = internalQuery({
  * carries the call id (there is no message), which the app resolves through
  * `calls.incoming`; scheduled alongside Web Push by `calls.start`.
  */
-export const dispatchMobileCallRinging = internalAction({
+export const dispatchMobileCallRinging = jobAction("notifications:dispatchMobileCallRinging")({
   args: { callId: v.id("calls") },
   handler: async (ctx, args): Promise<DispatchResult> => {
     const config: PushRelayConfig | null = pushRelayConfigFromEnv();
@@ -646,7 +647,7 @@ export const pruneDeliveryClaims = internalMutation({
   },
 });
 
-export const dispatchForMessage = internalAction({
+export const dispatchForMessage = jobAction("notifications:dispatchForMessage")({
   args: { messageId: v.id("messages"), cursor: v.optional(v.string()) },
   handler: async (ctx, args): Promise<DispatchResult> => {
     const vapid: VapidConfig | null = vapidConfigFromEnv();

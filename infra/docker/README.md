@@ -34,9 +34,13 @@ Copy-Item .env.example .env
 docker compose pull
 docker compose up -d --no-build
 
-# 3. Wait for first-run setup to finish, then copy the one-time setup token
-#    from its logs. Re-run step 4 with SETUP_TOKEN_ROTATE=true if you lost it.
-docker compose wait setup
+# 3. `up` returns after first-run setup, which wrote new secrets to .env. Hand
+#    them to the services that started before that. Until then the mail gateway
+#    refuses every mail.
+docker compose up -d --no-deps --force-recreate smtp-gateway bot-runner transcriber
+
+#    Then copy the one-time setup token from setup's logs. Re-run step 4 with
+#    SETUP_TOKEN_ROTATE=true if you lost it.
 docker compose logs --tail=100 setup | grep "setup token"
 
 # 4. Optional: re-run setup explicitly at any time (idempotent). Before the
@@ -165,7 +169,8 @@ and keeps its `build:` section. The default tag is the release in the checkout;
 `./deploy.sh` (and the staged updater behind `update.sh`) choose the source:
 
 - HEAD is exactly the tag `v<version>`, or `--pull-images`: pull the published
-  images and build nothing. If the pull fails, it warns and builds locally.
+  images and build nothing. A failed pull is repeated twice, after 5 and 15 seconds.
+  If it still fails, the script says so and builds locally. Both installers do the same.
 - Anything else, or `--build`: build from source and tag the images `local`
   (`AULORA_IMAGE_TAG=local`), so a checkout of `main` never silently runs an
   older published release.
@@ -468,8 +473,9 @@ Compose starts a short root bootstrap to assign the discovery directory, setup
 state directory and their existing output files to the image's `aulora` user,
 UID/GID 10001. It then drops to that user, removes all capabilities and prevents
 privilege escalation before running deployment or initialization. The image
-defaults to `aulora` when run directly. After building it, check volume access
-and the worker's privileges:
+defaults to `aulora` when run directly. The backup runner starts the same way to
+take over its volume. After building the setup image, check volume access and
+the worker's privileges:
 
 ```sh
 bash infra/docker/setup/test/volume-permissions.sh aulora-setup:local
@@ -642,6 +648,10 @@ completion verification with a documented timeout and visible failure. Test
 interrupted retries, skipped-version upgrades, concurrent writes and a second
 setup run after completion.
 
-Docker Compose **>= 2.24** is required by the deployment and staged updater
-for service-scoped `docker compose config --images convex-backend`. Both paths
-check the installed plugin version before Compose operations.
+Docker Compose **>= 2.24** is required by the deployment and staged updater. Both
+paths check the installed plugin version before Compose operations. To read the
+image of one service, use `update/service-image.sh <service>`. `docker compose
+config --images <service>` also lists the images of its dependencies.
+CI runs both against the real Compose file with the oldest supported and newer
+versions (`update/test/compose-versions.sh`), and installs a whole update
+(`update/test/update-live.sh`).

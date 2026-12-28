@@ -1,7 +1,7 @@
 //! Requests that the server makes. Every feature sends them through
 //! [`State::outbound`](crate::State::outbound), so a test can answer them.
 use crate::address::is_public;
-use axum::http::Method;
+use axum::http::{HeaderMap, Method};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::{
     fmt,
@@ -13,6 +13,8 @@ use std::{
 
 pub type Sending<'a> = Pin<Box<dyn Future<Output = Result<Reply, Unreachable>> + Send + 'a>>;
 pub type Delivering<'a> = Pin<Box<dyn Future<Output = Result<Reply, Undelivered>> + Send + 'a>>;
+pub type Exchanging<'a> =
+    Pin<Box<dyn Future<Output = Result<(Reply, HeaderMap), Unreachable>> + Send + 'a>>;
 
 /// Can hold secrets in every field, so it has no `Debug`.
 pub struct Request {
@@ -98,6 +100,13 @@ pub trait HttpClient: Send + Sync {
     fn deliver(&self, request: Request) -> Delivering<'_> {
         Box::pin(async move { self.send(request).await.map_err(|_| Undelivered::Unknown) })
     }
+
+    /// [`HttpClient::send`] with the reply's headers, for services that put
+    /// limits, pages and versions there.
+    fn exchange(&self, request: Request) -> Exchanging<'_> {
+        let sending = self.send(request);
+        Box::pin(async move { Ok((sending.await?, HeaderMap::new())) })
+    }
 }
 
 /// An HTTPS address outside of the server's own network, as far as its text
@@ -143,6 +152,11 @@ impl Outbound {
         Self(Arc::new(System::default()))
     }
 
+    /// Reaches nothing. A restored copy gets this one.
+    pub(crate) fn held() -> Self {
+        Self(Arc::new(Held))
+    }
+
     pub async fn send(&self, request: Request) -> Result<Reply, Unreachable> {
         if request.public && public_url(&request.url).is_none() {
             return Err(Unreachable);
@@ -165,6 +179,18 @@ impl Outbound {
             Ok(Ok(reply)) if reply.body.len() <= max => Ok(reply),
             Ok(Err(e)) => Err(e),
             _ => Err(Undelivered::Unknown),
+        }
+    }
+
+    /// [`Outbound::send`] with the reply's headers.
+    pub async fn exchange(&self, request: Request) -> Result<(Reply, HeaderMap), Unreachable> {
+        if request.public && public_url(&request.url).is_none() {
+            return Err(Unreachable);
+        }
+        let (timeout, max) = (request.timeout, request.max_reply);
+        match tokio::time::timeout(timeout, self.0.exchange(request)).await {
+            Ok(Ok(answer)) if answer.0.body.len() <= max => Ok(answer),
+            _ => Err(Unreachable),
         }
     }
 }
@@ -191,6 +217,14 @@ impl Resolve for PublicOnly {
             }
             Ok(Box::new(found.into_iter()) as Addrs)
         })
+    }
+}
+
+struct Held;
+
+impl HttpClient for Held {
+    fn send(&self, _: Request) -> Sending<'_> {
+        Box::pin(async { Err(Unreachable) })
     }
 }
 
@@ -225,7 +259,9 @@ impl System {
             .ok_or(Undelivered::NotSent)
     }
 
-    async fn exchange(&self, request: Request) -> Result<Reply, Undelivered> {
+    /// The one place where a request leaves. The other methods drop what their
+    /// callers don't ask for.
+    async fn round_trip(&self, request: Request) -> Result<(Reply, HeaderMap), Undelivered> {
         let client = self.client(request.public)?;
         let mut call = client.request(request.method, request.url);
         for (name, value) in request.headers {
@@ -246,6 +282,7 @@ impl System {
             .get("location")
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
+        let headers = reply.headers().clone();
         let mut body = Vec::new();
         while let Some(chunk) = reply.chunk().await.map_err(|_| Undelivered::Unknown)? {
             if body.len() + chunk.len() > request.max_reply {
@@ -253,21 +290,26 @@ impl System {
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(Reply {
+        let reply = Reply {
             status: reply.status().as_u16(),
             location,
             body,
-        })
+        };
+        Ok((reply, headers))
     }
 }
 
 impl HttpClient for System {
     fn send(&self, request: Request) -> Sending<'_> {
-        Box::pin(async move { self.exchange(request).await.map_err(|_| Unreachable) })
+        Box::pin(async move { Ok(self.exchange(request).await?.0) })
     }
 
     fn deliver(&self, request: Request) -> Delivering<'_> {
-        Box::pin(self.exchange(request))
+        Box::pin(async move { Ok(self.round_trip(request).await?.0) })
+    }
+
+    fn exchange(&self, request: Request) -> Exchanging<'_> {
+        Box::pin(async move { self.round_trip(request).await.map_err(|_| Unreachable) })
     }
 }
 
@@ -317,6 +359,70 @@ mod tests {
         let inside = Request::get("https://127.0.0.1/").public();
         let result = system.deliver(inside).await;
         assert_eq!(result.err(), Some(Undelivered::NotSent));
+        let inside = Request::get("https://127.0.0.1/").public();
+        assert_eq!(system.send(inside).await.err(), Some(Unreachable));
+        let inside = Request::get("https://127.0.0.1/").public();
+        assert_eq!(system.exchange(inside).await.err(), Some(Unreachable));
+    }
+
+    /// Everything else goes through [`Outbound`], which a restored copy replaces. So a
+    /// file belongs here only if it asks `State::held` first, or if only an operator
+    /// or an owner starts it. Say which.
+    #[test]
+    fn only_these_files_connect_by_themselves() {
+        const KNOWN: [(&str, &str); 9] = [
+            ("files/drive.rs", "asks held()"),
+            (
+                "files/engines/guard.rs",
+                "tries whether a worker is closed in",
+            ),
+            ("lib.rs", "the client that a copy replaces"),
+            ("mail/send.rs", "asks held() before a letter"),
+            ("operations/cli.rs", "the health check of this machine"),
+            ("operations/doctor.rs", "somebody asked, or it isn't a copy"),
+            ("operations/relay.rs", "for doctor"),
+            ("operations/store.rs", "for doctor, backups and restores"),
+            ("outbound.rs", "this file"),
+        ];
+        const SIGNS: [&str; 10] = [
+            "reqwest::Client",
+            "reqwest::get",
+            "TcpStream::connect",
+            "TcpSocket",
+            "UdpSocket::bind",
+            "UnixStream::connect",
+            "connect_async(",
+            "AsyncSmtp",
+            "GoogleDrive::new(",
+            "Outbound::system()",
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut folders, mut found) = (vec![root.clone()], Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.ends_with("tests") || path.ends_with("tests.rs") {
+                    continue;
+                }
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|extension| extension != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .replace("\r\n", "\n");
+                let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                if SIGNS.iter().any(|sign| text.contains(sign)) {
+                    let name = path.strip_prefix(&root).unwrap().to_str().unwrap();
+                    found.push(name.replace('\\', "/"));
+                }
+            }
+        }
+        found.sort();
+        assert_eq!(found, KNOWN.map(|(file, _)| file));
     }
 
     #[tokio::test]

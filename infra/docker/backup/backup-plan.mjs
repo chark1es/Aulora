@@ -26,8 +26,8 @@ export function objectPrefix(ts) {
   return `backups/${ts}`;
 }
 
-/** Seconds until the next `hourUtc:00` UTC, always strictly in the future. */
-export function nextRunDelay(now, hourUtc) {
+/** The next `hourUtc:00` UTC in milliseconds, always strictly in the future. */
+export function nextRunAt(now, hourUtc) {
   const hour = Number(hourUtc);
   if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
     throw new RangeError(`invalid BACKUP_HOUR_UTC: ${hourUtc}`);
@@ -37,7 +37,7 @@ export function nextRunDelay(now, hourUtc) {
   if (next <= now) {
     next += 24 * 60 * 60 * 1000;
   }
-  return Math.floor((next - now) / 1000);
+  return next;
 }
 
 /**
@@ -86,6 +86,10 @@ export function recordArgs(env) {
   if (env.MESSAGE) {
     payload.message = env.MESSAGE;
   }
+  // Only a server that handed out a request gets this, so it knows the field.
+  if (env.REQUEST_ID) {
+    payload.requestId = env.REQUEST_ID;
+  }
   return JSON.stringify(payload);
 }
 
@@ -113,14 +117,12 @@ function main(argv, env) {
       return dbNameFor(args[0] ?? "aulora");
     case "prefix":
       return objectPrefix(args[0] ?? timestamp());
-    case "delay":
-      return String(nextRunDelay(Date.now(), args[0] ?? "3"));
     case "record":
       return recordArgs(env);
     case "prune":
       return pruneDirectory(args[0] ?? "/backup", args[1] ?? "7").join(" ");
     default:
-      process.stderr.write("backup-plan.mjs: expected timestamp|db|prefix|delay|record|prune\n");
+      process.stderr.write("backup-plan.mjs: expected timestamp|db|prefix|record|prune\n");
       process.exit(2);
   }
 }
