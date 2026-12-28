@@ -3,8 +3,8 @@
 //! pictures in `aulora-web-call`.
 //!
 //! All of it is a part of the client that comes after the first screen. Only
-//! [`begin`], [`above`], [`rail_end`] and [`occupants`] belong to the first screen, so nothing else
-//! here may be reached from there.
+//! [`begin`], [`above`], [`rail_end`], [`occupants`] and what other features ask belong to
+//! the first screen, so nothing else here may be reached from there.
 #![cfg(target_family = "wasm")]
 mod bar;
 mod desk;
@@ -32,10 +32,10 @@ pub use small::small;
 pub use stage::stage;
 
 use aulora_api::Id;
-use aulora_client_calls::{Off, Target, devices::ROOM_SHOWS};
-use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, overhead, piece};
+use aulora_client_calls::devices::ROOM_SHOWS;
+use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, overhead, overhead_when, piece};
 use aulora_web_ui::Dialog;
-use leptos::prelude::*;
+use leptos::{prelude::*, task::spawn_local};
 
 /// `stage` is the part that draws [`stage`](stage()). It is for whoever is in a
 /// call, so it comes with the engine.
@@ -65,7 +65,20 @@ impl View for Calls {
 /// the channel that is open. A server without calls gets it too: it says so, and it
 /// can have calls a moment later.
 pub fn above(shell: Shell, part: Part) -> AnyView {
-    overhead(shell, part, |place| {
+    let wish = rooms::own().wish;
+    // Whoever wants to join doesn't wait until it comes by itself.
+    let wanted = Memo::new(move |_| wish.with(Option::is_some));
+    Effect::new(move |_| {
+        if wanted.get() {
+            spawn_local(async move {
+                if part().await.is_none() {
+                    wish.set(None);
+                    shell.tell(MISSING);
+                }
+            });
+        }
+    });
+    overhead_when(shell, part, wanted.into(), |place| {
         matches!(place, Route::Channel(_) | Route::Call(_))
     })
 }
@@ -77,30 +90,33 @@ pub fn rail_end(shell: Shell, part: Part) -> AnyView {
     })
 }
 
-// For the parts of other features. Like everything here, it belongs to a part.
+/// Said when something for calls couldn't be loaded.
+pub(crate) const MISSING: &str =
+    "The part of Aulora for calls couldn't be loaded. Check your connection and try again.";
+
+// For the parts of other features. They don't need the part for calls.
 
 /// Joins a planned meeting, and starts its call if this is the first person. `call` is
 /// the one that the meeting names now. Everything that can be said or asked about it
 /// is shown above every view.
 pub fn join_meeting(meeting: Id, call: Option<Id>) {
-    desk::desk().join(Target::Meeting { meeting, call });
+    rooms::own().wish.set(Some((meeting, call)));
 }
 
 /// The call that this person is in. Tracks it.
 pub fn present() -> Option<Id> {
-    desk::desk()
-        .read(|session| session.call().map(|call| call.id.clone()))
-        .flatten()
+    rooms::own().present.get()
 }
 
 /// Whether this person is about to be in a call. Tracks it.
 pub fn is_joining() -> bool {
-    join::is_busy(desk::desk())
+    let own = rooms::own();
+    own.joining.get() || own.wish.with(Option::is_some)
 }
 
 /// Why nobody can join a call, once that is certain. Tracks it.
 pub fn no_calls() -> Option<&'static str> {
-    desk::desk().off().map(Off::sentence)
+    rooms::own().off.get()
 }
 
 /// What [`above`] draws. Reach it only from its part. `devices` is the part that draws
