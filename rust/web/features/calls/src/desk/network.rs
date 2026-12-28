@@ -10,7 +10,7 @@ use leptos::prelude::*;
 
 impl Desk {
     /// About once a second.
-    pub(super) fn watch_network(self, now: u64) {
+    pub(super) fn watch_network_now(self, now: u64) {
         let state = self
             .session
             .with_value(|session| session.as_ref().map(|s| (s.link(), s.media().camera)));
@@ -55,8 +55,12 @@ impl Desk {
         self.saving.set(Some(step));
     }
 
-    /// Puts the camera back as it was, for the rest of this call.
     pub fn undo_saving(self) {
+        self.inside(|inside| (inside.undo_saving)(self));
+    }
+
+    /// Puts the camera back as it was, for the rest of this call.
+    pub(super) fn undo_saving_now(self) {
         self.saving.set(None);
         let undone = self.network.try_update_value(Network::undo);
         let Some(step) = undone.flatten() else { return };

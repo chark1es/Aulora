@@ -126,8 +126,12 @@ impl Desk {
         self.open_camera();
     }
 
-    /// Also for a new line, while the camera is on. Every way to it goes through here.
     pub(super) fn open_camera(self) {
+        self.inside(|inside| (inside.camera)(self));
+    }
+
+    /// Also for a new line, while the camera is on. Every way to it goes through here.
+    pub(super) fn open_camera_now(self) {
         self.filming.update_value(|turn| *turn += 1);
         let turn = self.filming.get_value();
         let chosen = self.devices.get_untracked();
@@ -210,10 +214,14 @@ impl Desk {
 
     pub fn share(self, on: bool) {
         self.picture.set(None);
-        if !on {
+        if on {
+            self.inside(|inside| (inside.share)(self));
+        } else {
             self.end_share();
-            return;
         }
+    }
+
+    pub(super) fn share_now(self) {
         let chosen = self.devices.get_untracked();
         let wanted = constraints(&chosen.share());
         let rate = chosen.share_rate();

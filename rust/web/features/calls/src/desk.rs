@@ -194,11 +194,41 @@ thread_local! {
     static DESK: Cell<Option<Desk>> = const { Cell::new(None) };
 }
 
+/// What only somebody in a call needs. It comes with the engine, which is there before anybody
+/// gets a seat. So whoever never joins one doesn't load it.
+#[derive(Clone, Copy)]
+pub struct Inside {
+    connect: fn(Desk, Number),
+    microphone: fn(Desk),
+    camera: fn(Desk),
+    share: fn(Desk),
+    writer: fn(Desk),
+    network: fn(Desk, u64),
+    undo_saving: fn(Desk),
+}
+
+/// Reach it only from the part of the engine.
+pub const INSIDE: Inside = Inside {
+    connect: Desk::connect_now,
+    microphone: Desk::fit_microphone_now,
+    camera: Desk::open_camera_now,
+    share: Desk::share_now,
+    writer: Desk::fit_writer_now,
+    network: Desk::watch_network_now,
+    undo_saving: Desk::undo_saving_now,
+};
+
 /// Once, before anything is drawn. The rest begins when it is needed.
 pub fn begin(shell: Shell, facts: Facts, engine: Engine, voice: Voices, covers: Covers) {
     let owner = Owner::current().expect("a page that is being built");
     rooms::begin(facts);
     ROOT.set(Some((shell, owner, facts, engine, voice, covers)));
+}
+
+/// For what is only drawn beside the bar or on the page of a call, which have begun it. What
+/// begins it would otherwise be in every part.
+pub(crate) fn begun() -> Option<Desk> {
+    DESK.get()
 }
 
 pub(crate) fn desk() -> Desk {
@@ -378,6 +408,13 @@ impl Desk {
         desk
     }
 
+    /// Does something for whoever is in a call. Before the first one there is nothing to do.
+    fn inside(self, run: impl FnOnce(Inside)) {
+        if let Some(kit) = self.kit.get_value() {
+            run(kit.inside);
+        }
+    }
+
     fn clear(self) {
         self.round.update_value(|round| *round += 1);
         // The first round only begins. In every other one somebody else may be here.
@@ -507,7 +544,7 @@ impl Desk {
             .try_update_value(|session| session.as_mut().map(|session| session.tick(now)));
         let effects = effects.flatten().unwrap_or_default();
         self.clock.set(now);
-        self.watch_network(now);
+        self.inside(|inside| (inside.network)(self, now));
         if !effects.is_empty() {
             self.act(|_, _| effects);
         }
@@ -633,9 +670,13 @@ impl Desk {
         }
     }
 
+    fn fit_microphone(self) {
+        self.inside(|inside| (inside.microphone)(self));
+    }
+
     /// Opens the microphone once somebody is to be heard, and not for someone
     /// who joined muted. From then on it stays open, so that unmuting is quick.
-    fn fit_microphone(self) {
+    fn fit_microphone_now(self) {
         let wanted = self.session.with_value(|session| {
             let session = session.as_ref()?;
             let (number, ..) = session.line()?;
@@ -722,7 +763,7 @@ impl Desk {
                     session.entered_meeting(ask, answer, now)
                 });
             }
-            Step::Connect(number) => self.connect(number),
+            Step::Connect(number) => self.inside(|inside| (inside.connect)(self, number)),
             Step::Disconnect(number) => {
                 self.with_line(number, |connection| connection.line.leave());
                 self.drop_pictures(number);
@@ -828,7 +869,7 @@ impl Desk {
             .with_value(|session| session.as_ref().map(Session::client))
     }
 
-    fn connect(self, number: Number) {
+    fn connect_now(self, number: Number) {
         let kit = self.kit.get_value();
         let place = self
             .session

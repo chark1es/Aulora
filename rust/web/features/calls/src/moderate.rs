@@ -2,7 +2,7 @@
 //! about others: one dialog for all of them, and the questions before it. It is a part of
 //! its own, because most people never do.
 use crate::{
-    desk::{Desk, desk, on_change},
+    desk::{Desk, begun, on_change},
     person::Manage,
     text,
 };
@@ -13,8 +13,7 @@ use leptos::prelude::*;
 
 /// For the page that has a [`Manage`] in its context.
 pub fn moderate() -> AnyView {
-    let desk = desk();
-    let Some(manage) = use_context::<Manage>() else {
+    let (Some(desk), Some(manage)) = (begun(), use_context::<Manage>()) else {
         return ().into_any();
     };
     view! {

@@ -23,7 +23,7 @@ mod tone;
 
 pub use aulora_client_calls::moderate::Powers;
 pub use aulora_web_call::{Covering, Filter, MakeCover, UNCOVERED, cover};
-pub use desk::{Facts, Place as Room, begin};
+pub use desk::{Facts, INSIDE, Inside, Place as Room, begin};
 pub use devices::devices;
 pub use line::{Covers, Engine, Kit, Line, MakeWriter, Opening, Voices, engine, voice};
 pub use moderate::moderate;

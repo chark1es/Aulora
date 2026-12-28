@@ -61,9 +61,13 @@ impl Clerk for AtDesk {
 }
 
 impl Desk {
+    pub(super) fn fit_writer(self) {
+        self.inside(|inside| (inside.writer)(self));
+    }
+
     /// Says what is to be written now. There is nothing to say before the first call
     /// with a transcript.
-    pub(super) fn fit_writer(self) {
+    pub(super) fn fit_writer_now(self) {
         let state = self.session.with_value(|session| {
             let session = session.as_ref()?;
             Some((session.transcript().cloned(), session.is_heard()))

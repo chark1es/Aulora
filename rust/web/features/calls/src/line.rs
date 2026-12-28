@@ -1,4 +1,5 @@
 //! One connection to a call, behind an interface that a test can fill too.
+use crate::desk::{INSIDE, Inside};
 use aulora_api::calls::VideoCodec;
 use aulora_client_calls::devices::Filter;
 use aulora_web_call::{Call, Clerk, Covering, MakeCover, Page, Source, Voice, Writer};
@@ -43,6 +44,8 @@ pub trait Line {
 pub struct Kit {
     /// Makes a connection for a listener.
     pub line: fn(Rc<dyn Page>) -> Rc<dyn Line>,
+    /// What a call does with it.
+    pub inside: Inside,
 }
 /// Loads it. `None` if that failed. Asking again tries again.
 pub type Engine = fn() -> Pin<Box<dyn Future<Output = Option<Kit>>>>;
@@ -146,5 +149,6 @@ pub fn voice() -> MakeWriter {
 pub fn engine() -> Kit {
     Kit {
         line: |page| Rc::new(Real(Rc::new(Call::new(page, false)))),
+        inside: INSIDE,
     }
 }

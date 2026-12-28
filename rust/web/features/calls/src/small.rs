@@ -4,7 +4,7 @@
 //!
 //! It is a part of its own, and what it draws in the bar is its button.
 use crate::{
-    desk::{Desk, Picture, desk, on_change},
+    desk::{Desk, Picture, begun, on_change},
     text,
 };
 use aulora_client_calls::{
@@ -464,7 +464,9 @@ pub fn small() -> AnyView {
     if windows().is_none() && !floats_video() {
         return ().into_any();
     }
-    let desk = desk();
+    let Some(desk) = begun() else {
+        return ().into_any();
+    };
     let focus = StoredValue::new(Focus::default());
     let shown = Memo::new(move |_| {
         let voices = desk.voices.get();

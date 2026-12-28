@@ -7,7 +7,8 @@ use aulora_web_call::{
     Voice, Writer, codec_name,
 };
 use aulora_web_calls::{
-    Covers, Engine, Facts, Filter, Kit, Line, MakeWriter, Opening, Powers, Room, Voices, everywhere,
+    Covers, Engine, Facts, Filter, INSIDE, Kit, Line, MakeWriter, Opening, Powers, Room, Voices,
+    everywhere,
 };
 use aulora_web_shell::{Draw, Part, Shell, pause};
 use js_sys::{Array, Reflect};
@@ -185,6 +186,7 @@ const KIT: Kit = Kit {
         });
         Rc::new(Fake(heard))
     },
+    inside: INSIDE,
 };
 
 /// Stands for somebody who speaks without a pause.
