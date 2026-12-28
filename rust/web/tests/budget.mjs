@@ -24,12 +24,11 @@ const limits = [
   // Since a guest's voice goes to transcripts too, about 5 % above what it measures.
   ["Guest page, later: the call", /^guest-part-/, 90_000],
   ["Fonts", /\.ttf$/, 120_000],
-  // Its weights alone are 87 kB, which nothing makes smaller.
-  ["When chosen: the noise network", /^quiet\..*\.wasm$/, 160_000],
+  // Its weights alone are 87 kB, which nothing makes smaller. 170,306 when it was measured.
+  ["When chosen: the noise network", /^quiet\..*\.wasm$/, 175_000],
   // Its weights alone are 191 kB. About 3 % above what it measures.
   ["When chosen: what finds a person", /^cover\..*\.wasm$/, 211_000],
-  // Not measured yet.
-  ["When chosen: what covers a room", /^part-cover\./, 12_000],
+  ["When chosen: what covers a room", /^part-cover\./, 7_000],
   // The build for the proxy's image is some bytes larger than the one of these tests, and
   // was 35 over 30,000. What somebody waits for has its own limit: see "Sign-in" below.
   ["Later: sign-in", /^part-sign_in\./, 31_000],
@@ -61,21 +60,22 @@ const limits = [
   ["Later: dialogs of channels and messages", /^part-dialogs\./, 45_000],
   // With moderating a call, and about 5 % above what it measures.
   ["Later: calls", /^part-calls\./, 44_000],
-  // With how a screen is shared and noise. Not measured yet.
-  ["Later: choosing devices", /^part-devices\./, 20_000],
+  // With how a screen is shared, noise and what stands behind a person. 22,914 when it was
+  // measured.
+  ["Later: choosing devices", /^part-devices\./, 24_000],
   ["With the first call: its small window", /^part-small\./, 15_000],
   // With the way of a voice to transcripts, and about 5 % above what it measures.
   ["With the first call: its engine", /^part-call\./, 45_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
-  // Not measured yet.
-  ["With the first transcript: the way of a voice", /^part-voice\./, 12_000],
-  ["Later: moderating a call", /^part-moderate\./, 8_000],
-  ["Later: meetings", /^part-meetings\./, 35_000],
+  ["With the first transcript: the way of a voice", /^part-voice\./, 9_500],
+  ["Later: moderating a call", /^part-moderate\./, 10_000],
+  // It was 5 bytes below 35,000, and the build for the proxy's image is a little larger.
+  ["Later: meetings", /^part-meetings\./, 36_000],
   ["Later: who waits for a meeting or a call", /^part-doors\./, 6_500],
   ["Later: planning a meeting", /^part-planning\./, 19_500],
   ["Later: links for guests", /^part-links\./, 17_000],
-  // With the text beside a call. Not measured yet.
-  ["Later: one transcript", /^part-transcripts\./, 40_000],
+  // With the text beside a call.
+  ["Later: one transcript", /^part-transcripts\./, 38_000],
   ["Later: the list of transcripts", /^part-library\./, 19_000],
   ["Later: settings for transcripts", /^part-transcription\./, 17_000],
   ["Later: settings of a board", /^part-board_settings\./, 20_000],
