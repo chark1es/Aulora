@@ -3,6 +3,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use aulora_api::attachments::{Discard, Finish, GetLimits, Place};
+use aulora_storage::DraftSave;
 use gpui::TestAppContext;
 use serde_json::json;
 
@@ -355,8 +356,10 @@ impl Access {
     fn store_draft(&self, stream: &str, slot: &str, text: &str, cx: &mut TestAppContext) -> u64 {
         let (stream, slot, text) = (stream.to_owned(), slot.to_owned(), text.to_owned());
         self.stored(cx, move |store| {
-            store.save_draft(&stream, &slot, 0, &text).unwrap();
-            store.draft(&stream, &slot).unwrap().revision
+            match store.save_draft(&stream, &slot, 0, &text).unwrap() {
+                DraftSave::Saved(revision) => revision,
+                DraftSave::Conflict(other) => panic!("{other:?} was there"),
+            }
         })
     }
 
