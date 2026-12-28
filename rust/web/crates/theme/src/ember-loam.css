@@ -55,6 +55,28 @@ a.button { display: inline-grid; place-items: center; color: var(--text); text-d
   color: var(--text-muted); font-size: 0.75rem;
 }
 
+/* The page's hidden drawing. Icons point into it, and take the color of the text. */
+.sprite { position: absolute; }
+.icon { flex: none; width: 1rem; height: 1rem; vertical-align: -0.125rem; }
+.icon-button {
+  flex: none; display: inline-grid; place-items: center; width: 2.25rem; height: 2.25rem; padding: 0;
+  border: 1px solid transparent; border-radius: 0.375rem; background: none; color: var(--text-muted); cursor: pointer;
+}
+.icon-button:hover, .icon-button[aria-pressed="true"], .icon-button[aria-expanded="true"] {
+  background: var(--surface-3); color: var(--text);
+}
+.icon-button .icon { width: 1.125rem; height: 1.125rem; }
+.button > .icon { margin-right: 0.375rem; }
+.tip {
+  position: fixed; margin: 0; z-index: 8; max-width: 16rem; padding: 0.25rem 0.5rem; line-height: 1.25rem;
+  border: 1px solid var(--control); border-radius: 0.375rem; background: var(--surface-3); color: var(--text);
+  font-size: 0.75rem; font-weight: 600;
+}
+.tip.beside { transform: translateY(-50%); }
+.tip:empty { display: none; }
+.empty { display: grid; justify-items: center; gap: 0.5rem; padding: 2rem 1rem; color: var(--text-muted); text-align: center; }
+.empty .icon { width: 2rem; height: 2rem; }
+
 .field { display: grid; gap: 0.25rem; }
 .field label { font-size: 0.875rem; font-weight: 500; }
 .field input, .field select, .field textarea {
@@ -123,22 +145,27 @@ dialog::backdrop { background: var(--scrim); }
   /* The shell sets this while an on-screen keyboard covers part of the page. */
   height: var(--viewport, 100dvh); display: grid;
   grid-template:
-    "rail notices notices" auto "rail pane view" minmax(0, 1fr) / 6rem auto minmax(0, 1fr);
+    "rail notices notices" auto "rail pane view" minmax(0, 1fr) / 4rem auto minmax(0, 1fr);
 }
 .pane {
   grid-area: pane; width: 16rem; min-height: 0; overflow-y: auto;
   border-right: 1px solid var(--border); background: var(--surface-1);
 }
 .pane[hidden], .rail li[hidden], .narrow { display: none; }
-.rail { grid-area: rail; overflow-y: auto; padding: 0.75rem 0.25rem; background: var(--rail); }
-.rail ul { display: flex; flex-direction: column; gap: 0.25rem; }
+.rail { grid-area: rail; overflow-y: auto; padding: 0.75rem 0.625rem; background: var(--rail); }
+.rail ul { min-height: 100%; display: flex; flex-direction: column; gap: 0.5rem; }
+/* What is about oneself and the server stands at the end. */
+.rail .apart { margin-top: auto; }
 .rail a {
-  display: flex; align-items: center; justify-content: center; gap: 0.25rem;
-  min-height: 2.75rem; padding: 0.25rem; border-radius: 0.5rem;
-  color: var(--rail-text); font-size: 0.875rem; text-align: center; text-decoration: none;
+  position: relative; display: grid; place-items: center; align-content: center;
+  height: 2.75rem; border-radius: 0.5rem; color: var(--rail-text); text-decoration: none;
 }
 .rail a:hover, .rail a[aria-current="page"] { background: var(--surface-3); color: var(--text); }
-.rail a[aria-current="page"] { font-weight: 600; box-shadow: inset 0.125rem 0 var(--text); }
+.rail a[aria-current="page"] { box-shadow: inset 0.125rem 0 var(--text); }
+.rail .icon { width: 1.25rem; height: 1.25rem; }
+.rail .label { display: none; }
+.rail .badge { position: absolute; top: 0; right: 0; box-shadow: 0 0 0 0.125rem var(--rail); }
+.rail .badge.dot { top: 0.375rem; right: 0.375rem; }
 .badge {
   min-width: 1.25rem; padding: 0 0.25rem; border-radius: 1rem;
   background: var(--accent); color: var(--on-accent); font-size: 0.75rem; font-weight: 700;
@@ -419,6 +446,10 @@ dialog::backdrop { background: var(--scrim); }
   .told { top: 0.5rem; bottom: auto; }
   .rail ul { flex-direction: row; overflow-x: auto; }
   .rail li { flex: 1 0 auto; }
+  .rail .apart { margin-top: 0; }
+  /* A finger brings no tips, so the names stand below. */
+  .rail a { height: 3.25rem; min-width: 3.5rem; gap: 0.125rem; padding: 0 0.25rem; }
+  .rail .label { display: block; font-size: 0.6875rem; line-height: 1rem; }
   .rail a[aria-current="page"] { box-shadow: inset 0 0.125rem var(--text); }
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .directory { max-height: 25dvh; border-bottom: 1px solid var(--border); }

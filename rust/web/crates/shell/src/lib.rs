@@ -23,6 +23,8 @@ mod shell;
 #[cfg(target_family = "wasm")]
 mod theme;
 #[cfg(target_family = "wasm")]
+mod tips;
+#[cfg(target_family = "wasm")]
 mod worker;
 #[cfg(target_family = "wasm")]
 pub use {

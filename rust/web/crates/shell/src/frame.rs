@@ -1,6 +1,9 @@
-use crate::{Part, Place, Shell, Storage, ThemePicker, View, part::load_all, shell::Phase};
+use crate::{
+    Part, Place, Shell, Storage, ThemePicker, View, part::load_all, shell::Phase, tips::tips,
+};
 use aulora_web_client::{Gate, Link, OLD_SERVER, Owner, Route};
 use aulora_web_storage::Saving;
+use aulora_web_ui::{Icon, icon, icons};
 use leptos::prelude::*;
 use std::time::Duration;
 
@@ -83,6 +86,7 @@ fn frame(
         }}
         {told(shell)}
         <p class="quiet" role="status">{move || announcement.get()}</p>
+        {tips()}
     }
 }
 
@@ -334,6 +338,24 @@ fn places(shell: Shell) -> Vec<RailPlace> {
         .collect()
 }
 
+/// A new feature gets its icon here.
+fn glyph(feature: &str) -> Icon {
+    match feature {
+        "chat" => icons::CHAT,
+        "calls" => icons::HEADPHONES,
+        "meetings" => icons::VIDEO,
+        "board" => icons::BOARD,
+        "notes" => icons::NOTES,
+        "github" => icons::GITHUB,
+        "calendar" => icons::CALENDAR,
+        "drive" => icons::FOLDER,
+        "people" => icons::PEOPLE,
+        "settings" => icons::SETTINGS,
+        "admin" => icons::SHIELD,
+        _ => icons::MORE,
+    }
+}
+
 fn rail(shell: Shell) -> impl IntoView {
     let route = shell.route();
     let feature = Memo::new(move |_| route.with(|r| r.as_ref().map(Route::feature)));
@@ -344,17 +366,24 @@ fn rail(shell: Shell) -> impl IntoView {
                     .into_iter()
                     .map(|RailPlace { label, home, name, badge, shown }| {
                         // One name, because spoken pieces get spaces between them.
-                        let spoken = move || badge.get().describe().map(|b| format!("{label}, {b}"));
+                        let spoken = move || match badge.get().describe() {
+                            Some(waiting) => format!("{label}, {waiting}"),
+                            None => label.to_owned(),
+                        };
                         view! {
-                            <li hidden=move || !shown.get()>
+                            <li class:apart={name == "settings"} hidden=move || !shown.get()>
                                 <a
                                     href=home.to_string()
                                     aria-label=spoken
+                                    data-tip=label
                                     aria-current=move || {
                                         (feature.get() == Some(name)).then_some("page")
                                     }
                                 >
-                                    {label}
+                                    {icon(glyph(name))}
+                                    <span class="label" aria-hidden="true">
+                                        {label}
+                                    </span>
                                     <span
                                         class="badge"
                                         aria-hidden="true"

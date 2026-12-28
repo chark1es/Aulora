@@ -47,6 +47,31 @@ test("someone without rights finds no administration", async ({ owner, member })
   await expect(page.getByText("Your roles don't allow this.")).toBeVisible();
 });
 
+test("the rail has icons, and says what they mean", async ({ owner }) => {
+  const page = await owner.open("/chat");
+  const rail = page.getByRole("navigation", { name: "Aulora" });
+  const people = rail.getByRole("link", { name: "People" });
+  // The drawing is in the page itself, and this icon has found it.
+  const drawn = await people.locator("svg.icon use").evaluate((one) => one.getBBox().width);
+  expect(drawn).toBeGreaterThan(8);
+  if (phone()) return expect(people.getByText("People")).toBeVisible();
+  const tip = page.locator(".tip");
+  await expect(tip).toBeHidden();
+  await people.hover();
+  await expect(tip).toHaveText("People");
+  await expect(tip).toBeVisible();
+  // It can be reached with the mouse, and Escape takes it away.
+  await tip.hover();
+  await page.keyboard.press("Escape");
+  await expect(tip).toBeHidden();
+  await people.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(tip).toHaveText("People");
+  await page.keyboard.press("Tab");
+  await expect(tip).not.toHaveText("People");
+});
+
 test("a role is made and given to someone", async ({ owner, member }) => {
   const theo = await member("Theo Park");
   const page = await owner.open("/admin/roles");

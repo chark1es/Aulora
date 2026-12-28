@@ -121,6 +121,17 @@ The server's rights decide what is offered. When it takes a channel away, the op
 messages, search index, drafts and unsent messages leave the store at once. A stream that ends because
 the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
 
+## Icons and tips
+
+[`aulora_web_ui::icons`](crates/theme/src/icons.rs) names every icon, and `icon(icons::HASH)` draws one in the size
+and color of the text beside it. Most are the desktop's files, and the rest are in [`crates/theme/icons`](crates/theme/icons/shield.svg).
+The page has all of them in one hidden drawing, so an icon costs a view only its name. A new one is a file and a line
+in that list.
+
+Screen readers skip icons. A button that shows only one is an `IconButton`, whose label is read out and is its tip. Any
+other control gets a tip with `data-tip`, besides its own label. `empty(icon, text)` stands in for a list without
+anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by the name of the feature.
+
 ## Signing in
 
 [`aulora-api-client`](../crates/api-client/README.md) decides each step.

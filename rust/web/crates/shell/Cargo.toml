@@ -8,6 +8,7 @@ publish.workspace = true
 aulora-web-client.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+aulora-web-ui.workspace = true
 aulora-api.workspace = true
 aulora-storage.workspace = true
 aulora-web-storage.workspace = true
@@ -22,18 +23,21 @@ features = [
     "BeforeUnloadEvent",
     "CssStyleDeclaration",
     "Document",
+    "DomRect",
     "Element",
     "Event",
     "EventTarget",
     "History",
     "HtmlAnchorElement",
     "HtmlElement",
+    "KeyboardEvent",
     "Location",
     "MessageEvent",
     "MouseEvent",
     "Navigator",
     "Notification",
     "NotificationPermission",
+    "PointerEvent",
     "PushManager",
     "PushSubscription",
     "PushSubscriptionJson",
