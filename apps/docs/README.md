@@ -38,6 +38,44 @@ The site uses the app's own design system, so it can't drift from the clients:
   contents, a breadcrumb and large title, the opening paragraph as a summary,
   and blockquotes rendered as notes.
 
+## Guides for Aulora 2.0
+
+They are in `content-2/`, and `lib/guides-2.mjs` lists them. **Until 2.0 is released they
+aren't on the website:** a normal build doesn't read them, and what it writes is the same
+as without them. They are built only with
+
+```sh
+AULORA_DOCS_2=1 bun run --cwd apps/docs build
+```
+
+Then they are in `dist/docs/2/`, in the search, and both versions lead to each other in the
+list of pages.
+
+**At the release,** let `publishes2` in `lib/guides-2.mjs` return `true`, and change its test.
+Everything else stays as it is, so the guides of 1.x go on where they are.
+
+| Guide | For | |
+| --- | --- | --- |
+| Overview, First steps, Conversations, Calls, Meetings, Boards | Everyone | Written |
+| Notes | Everyone | Planned: folders, tags, history, two people at once |
+| Files and Google Drive | Everyone | Planned: who can read what, versions, editing, linking to Drive |
+| Notifications and quiet times | Everyone | Planned: what tells you, "For you", quiet hours, a closed browser |
+| On a phone | Everyone | Planned: what is different there, calls in the background, battery |
+| Keyboard and screen reader | Everyone | Planned: shortcuts of the browser and the desktop app, what is read out |
+| Install a server | Operators | Planned |
+| Update, and go back | Operators | Planned |
+| Backups, and restoring one | Operators | Planned |
+| Move from Aulora 1 | Operators | Planned, with a part for everyone else |
+| Google and GitHub | Operators | Planned |
+| Notifications for phones | Operators | Planned |
+
+How they are written:
+
+- Only what the code does. What isn't in 2.0 yet is left out, and not promised.
+- In the words of the app, in bold where it is a button.
+- Short, with "If it doesn't work" at the end. The test asks for it.
+- A list item is one line, however long, because the renderer ends it there.
+
 ## Editing
 
 - Docs pages live in `content/*.md`. Their order, labels, and sidebar groups
