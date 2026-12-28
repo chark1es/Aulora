@@ -14,7 +14,7 @@ mod input;
 mod layout;
 mod lookup;
 mod menus;
-pub use menus::{CallState, MenuState, RunCommand, dock_menu, menu_bar, menu_keys};
+pub use menus::{CallState, MenuState, RunCommand, bind_menu_keys, dock_menu, menu_bar};
 mod navigation;
 mod notes;
 mod overlay;

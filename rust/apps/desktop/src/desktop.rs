@@ -4,9 +4,9 @@ use crate::{Event, motion, open, tray, window::Windows};
 use async_channel::Sender;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run};
 use aulora_ui_gpui::{
-    CallState, CloseRequested, MenuState, QuitRequested, RunCommand, Shell,
+    CallState, CloseRequested, MenuState, QuitRequested, RunCommand, Shell, bind_menu_keys,
     diagnostics::{Level, record},
-    dock_menu, menu_bar, menu_keys,
+    dock_menu, menu_bar,
     settings::{Saved, Settings, System},
 };
 use aulora_workspace::Link;
@@ -28,6 +28,8 @@ pub struct Desktop {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     tray: RefCell<Option<tray::Tray>>,
     menus: Cell<Option<MenuState>>,
+    /// The changed shortcuts that the menu items show now.
+    menu_keys: RefCell<Option<String>>,
     /// A question about closing is on screen, so don't ask it twice.
     asking: Rc<Cell<bool>>,
     /// Quit was chosen without a window, and the question needs one.
@@ -132,6 +134,7 @@ impl Desktop {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             tray: RefCell::default(),
             menus: Cell::default(),
+            menu_keys: RefCell::default(),
             asking: Rc::default(),
             quitting: Cell::default(),
             events,
@@ -453,8 +456,10 @@ impl Desktop {
     }
 
     fn set_menus(&self, state: MenuState, cx: &mut App) {
-        let keys = menu_keys(Settings::get(cx).keymap(), state.call.active);
-        cx.bind_keys(keys);
+        let keys = Some(Settings::get(cx).saved().keys);
+        if self.menu_keys.replace(keys.clone()) != keys {
+            bind_menu_keys(cx);
+        }
         cx.set_menus(menu_bar(state));
         cx.set_dock_menu(dock_menu(state.call));
     }
