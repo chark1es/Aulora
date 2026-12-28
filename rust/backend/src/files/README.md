@@ -83,7 +83,8 @@ the library that draws them. Other clients ask the server for both.
 
 ## Pages of a PDF
 
-[`pages.rs`](pages.rs) draws them for the web, iOS and Android, so that none of them has to bring a renderer.
+[`pages.rs`](pages.rs) draws them for the web, iOS and Android, so that none of them has to bring a renderer. `of` says
+of what: a version of a file, or a PDF that a message or a card carries. Notes carry no files.
 
 | Request | Answer |
 | --- | --- |
@@ -102,13 +103,18 @@ the library that draws them. Other clients ask the server for both.
   is deleted. So nothing has to be sealed, limited in the bucket, or deleted with the file. A page costs 30 to 80 ms, and
   a map of 100,000 lines half a second.
 - **Access** is checked for each request, also if the picture is still in memory, and once more after drawing.
-  The address ends after five minutes and with the session, as for downloads.
+  The address ends after five minutes and with the session, as for downloads. For an attachment the rights are those of
+  its download: whoever reads the channel or the board, and once its last message is deleted only its uploader. Every
+  server hears of that at once and drops its pages. Guests of a call read no attachments, and so no pages.
 - Text comes as WebP without any loss, and scans and photographs as JPEG.
 
 `PDF_PREVIEWS=false` turns it off. `aulora doctor` draws an empty page and says whether that works, and what
 keeps the process in.
 
-**Not here:** fonts that a file names and doesn't bring, forms to fill in, links, and files with a password.
+**Fonts.** One for Chinese, Japanese and Korean is in the image, for files that name such a font without bringing it. If
+characters are missing all the same, `PageText::missing` says so, and the viewer has to say it beside the page.
+
+**Not here:** filling in forms, whose fields are drawn as they are, links, and files with a password.
 Word, Excel and PowerPoint: the engines say what is in a file, and not where it goes on a page.
 
 ## Seams for other packages

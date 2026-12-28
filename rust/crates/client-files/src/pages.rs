@@ -1,9 +1,6 @@
 //! The pages of a PDF that the server draws: where each is in a long column, which are in
 //! view, and which pictures to load for that.
-use aulora_api::{
-    Id,
-    files::{GetPageText, GetPages, MOST_WIDE, Pages},
-};
+use aulora_api::files::{GetPageText, GetPages, MOST_WIDE, PageSource, Pages};
 use std::ops::Range;
 
 /// An address is given up this long after it came. The server's own ends a little later.
@@ -14,11 +11,13 @@ const WIDTHS: [u32; 7] = [160, 320, 640, 960, 1280, 1600, MOST_WIDE];
 /// What stands for a page that can't be read, in points: a sheet of A4.
 const BLANK: (f32, f32) = (595.0, 842.0);
 
-/// One version of a PDF.
+/// Say this beside a page if [`PageText::missing`](aulora_api::files::PageText::missing).
+pub const MISSING: &str = "Some characters on this page can't be shown.";
+
+/// One PDF: a version of a file, or what a message or a card carries.
 #[derive(Clone, Debug)]
 pub struct Column {
-    file: Id,
-    revision: i64,
+    of: PageSource,
     pages: Pages,
     since: i64,
     asked: bool,
@@ -34,15 +33,14 @@ pub struct Picture {
 }
 
 /// The first question about a PDF.
-pub fn ask(file: Id, revision: i64) -> GetPages {
-    GetPages { file, revision }
+pub fn ask(of: PageSource) -> GetPages {
+    GetPages { of }
 }
 
 impl Column {
-    pub fn new(file: Id, revision: i64, pages: Pages, now: i64) -> Self {
+    pub fn new(of: PageSource, pages: Pages, now: i64) -> Self {
         Self {
-            file,
-            revision,
+            of,
             pages,
             since: now,
             asked: false,
@@ -133,7 +131,7 @@ impl Column {
             return None;
         }
         self.asked = true;
-        Some(ask(self.file.clone(), self.revision))
+        Some(ask(self.of.clone()))
     }
 
     /// The answer to [`renew`](Self::renew), or `None` if there was none.
@@ -147,8 +145,7 @@ impl Column {
     /// Asks what a page says, to select, search and read aloud.
     pub fn text(&self, page: u32) -> GetPageText {
         GetPageText {
-            file: self.file.clone(),
-            revision: self.revision,
+            of: self.of.clone(),
             page,
         }
     }
@@ -157,13 +154,20 @@ impl Column {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aulora_api::Id;
+
+    fn source() -> PageSource {
+        PageSource::Attachment {
+            attachment: Id::new("a").unwrap(),
+        }
+    }
 
     fn column(sizes: &[(f32, f32)]) -> Column {
         let pages = Pages {
             sizes: sizes.to_vec(),
             url: "/v2/files/content/t".into(),
         };
-        Column::new(Id::new("f").unwrap(), 3, pages, 0)
+        Column::new(source(), pages, 0)
     }
 
     #[test]
@@ -201,7 +205,7 @@ mod tests {
         let mut column = column(&[(10.0, 10.0)]);
         assert!(column.renew(false, FRESH_MS - 1).is_none());
         assert!(column.pictures(0..1, 100, FRESH_MS).is_empty());
-        assert_eq!(column.renew(false, FRESH_MS).unwrap().revision, 3);
+        assert_eq!(column.renew(false, FRESH_MS).unwrap().of, source());
         assert!(column.renew(true, FRESH_MS).is_none());
         // Without an answer it is asked for again.
         column.renewed(None, FRESH_MS);

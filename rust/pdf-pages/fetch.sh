@@ -1,16 +1,27 @@
 #!/usr/bin/env bash
-# fetch.sh <system> <folder>: PDFium for linux-x64, mac-arm64, win-x64 and the like, in
-# the version that is pinned here. Nothing is unpacked before its checksum is right.
+# fetch.sh <system> <folder>: PDFium for linux-x64, mac-arm64, win-x64 and the like, and the
+# font for Chinese, Japanese and Korean, in the versions that are pinned here. Nothing is
+# used before its checksum is right.
 set -euo pipefail
 release="chromium/8230"
+# Android 8.1.0_r7, whose fonts are under the Apache licence 2.0.
+android="5fdb80059e6cb1ffb3590ac3415c9072c1a8b17c"
 here=$(cd "$(dirname "$0")" && pwd)
-name="pdfium-$1.tgz"
-expected=$(awk -v name="$name" '$2 == name { print $1 }' "$here/pdfium.sha256")
-[[ -n "$expected" ]] || { echo "no checksum for $name" >&2; exit 1; }
+
+# get <name> <address>
+get() {
+  local expected sum
+  expected=$(awk -v name="$1" '$2 == name { print $1 }' "$here/pdfium.sha256")
+  [[ -n "$expected" ]] || { echo "no checksum for $1" >&2; exit 1; }
+  curl -fsSL --retry 5 --retry-all-errors -o "$1" "$2"
+  if command -v sha256sum > /dev/null; then sum=$(sha256sum < "$1"); else sum=$(shasum -a 256 < "$1"); fi
+  [[ "${sum%% *}" == "$expected" ]] || { echo "$1 has another checksum" >&2; exit 1; }
+}
+
 mkdir -p "$2"
 cd "$2"
-curl -fsSL --retry 5 --retry-all-errors -o "$name" \
-  "https://github.com/bblanchon/pdfium-binaries/releases/download/${release/\//%2F}/$name"
-if command -v sha256sum > /dev/null; then sum=$(sha256sum < "$name"); else sum=$(shasum -a 256 < "$name"); fi
-[[ "${sum%% *}" == "$expected" ]] || { echo "$name has another checksum" >&2; exit 1; }
-tar -xzf "$name"
+get "pdfium-$1.tgz" \
+  "https://github.com/bblanchon/pdfium-binaries/releases/download/${release/\//%2F}/pdfium-$1.tgz"
+tar -xzf "pdfium-$1.tgz"
+get DroidSansFallback.ttf \
+  "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/$android/data/fonts/DroidSansFallback.ttf"

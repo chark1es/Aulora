@@ -1,25 +1,24 @@
 //! Pages of a PDF as pictures and text, for clients without a renderer of their own.
 //!
 //! PDFium draws them. It is C++ and reads files from strangers, so it never runs in this
-//! process: each open version has a process of its own, which gives up everything but its
+//! process: each open PDF has a process of its own, which gives up everything but its
 //! two pipes before it gets the file. See [`rust/pdf-pages`](aulora_pdf_pages). The
 //! server believes nothing that comes back, and makes the pictures from bare pixels.
 use super::{
+    MAX_FILE,
     act::{Act, version},
     busy,
     engines::{self, WorkerHealth},
-    from_log, hold,
-    host::actor,
-    log,
+    from_log, hold, log,
 };
 use crate::{
     Caller, Error, Result, State,
-    attachments::{link, serve},
+    attachments::{link, pdf, serve},
     hub::Wake,
 };
 use aulora_api::{
     Code, Id,
-    files::{self as api, MOST_WIDE, PageText, Pages},
+    files::{self as api, MOST_WIDE, PageSource, PageText, Pages},
 };
 use aulora_files::Actor;
 use aulora_pdf_pages::{Area, Fault, Limits, MOST_SIDE, Pages as Open, Setup, Size};
@@ -52,6 +51,7 @@ use tokio::sync::{
 pub const PAGE_WORKER: &str = "page-worker";
 /// Where the server's image has PDFium, unless `PDFIUM_LIBRARY` says otherwise.
 const LIBRARY: &str = "/usr/lib/aulora/libpdfium.so";
+const FONT: &str = "DroidSansFallback.ttf";
 /// Pictures come in these widths, so that the same few are asked for again and again.
 const WIDTHS: [u32; 7] = [160, 320, 640, 960, 1280, 1600, MOST_WIDE];
 /// Of one picture.
@@ -65,6 +65,8 @@ const QUALITY: u8 = 85;
 /// For all pictures that are kept in memory together, and how long.
 const KEPT: usize = 32 * 1024 * 1024;
 const KEPT_MS: i64 = 5 * 60 * 1000;
+/// What an address of pages begins with. One of a file's bytes begins with something else.
+const TICKET: &str = "pages:";
 /// How long a process waits for the next page of its file.
 const IDLE: Duration = Duration::from_secs(60);
 /// How long a request waits for a process that draws something else.
@@ -80,12 +82,33 @@ pub fn page_worker() -> ExitCode {
     }
 }
 
-/// A version of a file.
-type Version = (Id, i64);
+/// Who asks, and with which session.
+struct Reader {
+    user: Id,
+    session: Id,
+}
 
-/// A place for one process, and the version that it has open.
+impl Reader {
+    fn of(caller: &Caller) -> Self {
+        Self {
+            user: caller.user.clone(),
+            session: caller.session.clone(),
+        }
+    }
+
+    /// For the log, which proves the session each time.
+    fn actor(&self) -> Actor {
+        let session = self.session.as_str().as_bytes().to_vec();
+        Actor::new(self.user.as_str(), session, 0)
+    }
+}
+
+/// One picture: of what, which page, and how wide.
+type Sheet = (PageSource, u32, u32);
+
+/// A place for one process, and the PDF that it has open.
 struct Slot<P = Open> {
-    open: Option<(Version, P)>,
+    open: Option<(PageSource, P)>,
     /// Counts every use, to tell later whether there was another.
     used: u64,
 }
@@ -100,7 +123,7 @@ impl<P> Default for Slot<P> {
 }
 
 struct Kept {
-    of: (Version, u32, u32),
+    of: Sheet,
     until: i64,
     picture: Picture,
 }
@@ -115,6 +138,8 @@ struct Picture {
 pub(super) struct Desk {
     program: PathBuf,
     library: PathBuf,
+    /// For Chinese, Japanese and Korean without a font of their own. It is beside PDFium.
+    font: Option<PathBuf>,
     slots: Vec<Arc<Turn<Slot>>>,
     /// The operator doesn't want any pages drawn.
     off: bool,
@@ -122,7 +147,7 @@ pub(super) struct Desk {
     /// neither kept nor given out again.
     ends: AtomicU64,
     /// What each slot had open last, and when, with the oldest first. Only to choose one.
-    order: Mutex<Vec<(usize, Option<Version>)>>,
+    order: Mutex<Vec<(usize, Option<PageSource>)>>,
     kept: Mutex<VecDeque<Kept>>,
 }
 
@@ -134,11 +159,14 @@ impl Desk {
             let program = path("DOCUMENT_WORKER").or_else(|| std::env::current_exe().ok());
             // Two on any machine with 2 GB, and one on a smaller one.
             let slots = if engines::half() >= 1000 { 2 } else { 1 };
+            let library = path("PDFIUM_LIBRARY").unwrap_or_else(|| LIBRARY.into());
+            let font = Some(library.with_file_name(FONT)).filter(|font| font.is_file());
             let desk = Arc::new(Self {
                 off: env.get("PDF_PREVIEWS") == Some("false"),
                 ends: AtomicU64::new(0),
                 program: program.unwrap_or_else(|| "aulora".into()),
-                library: path("PDFIUM_LIBRARY").unwrap_or_else(|| LIBRARY.into()),
+                library,
+                font,
                 slots: (0..slots).map(|_| Arc::default()).collect(),
                 order: Mutex::new((0..slots).map(|at| (at, None)).collect()),
                 kept: Mutex::default(),
@@ -149,33 +177,46 @@ impl Desk {
     }
 
     /// Lets go of everything as soon as anybody's access changes, on whichever server that
-    /// happened, or a file is deleted. That is rare, and a page is drawn again quickly.
+    /// happened, or a file is deleted. That is rare, and a page is drawn again quickly. A
+    /// message is deleted more often, and then only its own attachments go.
     fn listen(self: &Arc<Self>, mut news: Receiver<Arc<Wake>>) {
         let desk = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {
                 match news.recv().await {
-                    Ok(wake) if !matches!(*wake, Wake::Access(_) | Wake::Resync) => continue,
+                    Ok(wake) => match &*wake {
+                        Wake::Released(gone) => {
+                            let Some(desk) = desk.upgrade() else { return };
+                            desk.forget(|of| match of {
+                                PageSource::Attachment { attachment } => gone.contains(attachment),
+                                PageSource::File { .. } => false,
+                            });
+                            continue;
+                        }
+                        Wake::Access(_) | Wake::Resync => {}
+                        Wake::Stream(_) | Wake::Signal { .. } => continue,
+                    },
                     Err(RecvError::Closed) => return,
-                    // Also if something was missed.
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    // Something was missed.
+                    Err(RecvError::Lagged(_)) => {}
                 }
                 let Some(desk) = desk.upgrade() else { return };
-                desk.forget();
+                desk.forget(|_| true);
             }
         });
     }
 
-    fn forget(&self) {
+    /// Lets go of what `gone` says.
+    fn forget(&self, gone: impl Fn(&PageSource) -> bool) {
         {
             let mut kept = hold(&self.kept);
             self.ends.fetch_add(1, Relaxed);
-            kept.clear();
+            kept.retain(|one| !gone(&one.of.0));
         }
         for slot in &self.slots {
             // One that draws right now sees the new number when it is done.
             if let Ok(mut slot) = slot.clone().try_lock_owned()
-                && let Some(open) = slot.open.take()
+                && let Some(open) = slot.open.take_if(|(of, _)| gone(of))
             {
                 // This waits for the process to end.
                 tokio::task::spawn_blocking(move || drop(open));
@@ -183,13 +224,11 @@ impl Desk {
         }
     }
 
-    /// The process that has this version open, or else the one that was used longest ago.
+    /// The process that has this one open, or else the one that was used longest ago.
     /// If all are drawing, whichever is done first.
-    async fn slot(&self, version: &Version) -> Result<OwnedMutexGuard<Slot>> {
+    async fn slot(&self, of: &PageSource) -> Result<OwnedMutexGuard<Slot>> {
         let order = hold(&self.order).clone();
-        let known = order
-            .iter()
-            .find(|(_, last)| last.as_ref() == Some(version));
+        let known = order.iter().find(|(_, last)| last.as_ref() == Some(of));
         let choice: Vec<usize> = match known {
             Some((at, _)) => vec![*at],
             None => order.iter().map(|(at, _)| *at).collect(),
@@ -203,7 +242,7 @@ impl Desk {
         let ((at, slot), ..) = waited.map_err(|_| busy())?;
         let mut order = hold(&self.order);
         order.retain(|(other, _)| *other != at);
-        order.push((at, Some(version.clone())));
+        order.push((at, Some(of.clone())));
         Ok(slot)
     }
 
@@ -214,6 +253,7 @@ impl Desk {
             worker: self.program.clone(),
             argument: Some(PAGE_WORKER),
             library: self.library.clone(),
+            fallback: self.font.clone(),
             limits: Limits {
                 memory: MEMORY + file,
                 ..Limits::default()
@@ -221,7 +261,7 @@ impl Desk {
         }
     }
 
-    fn known(&self, of: &(Version, u32, u32), now: i64) -> Option<Picture> {
+    fn known(&self, of: &Sheet, now: i64) -> Option<Picture> {
         let mut kept = hold(&self.kept);
         kept.retain(|one| one.until > now);
         let found = kept.iter().find(|one| one.of == *of);
@@ -229,7 +269,7 @@ impl Desk {
     }
 
     /// `ends` is the number from before access was checked.
-    fn keep(&self, of: (Version, u32, u32), ends: u64, now: i64, picture: Picture) {
+    fn keep(&self, of: Sheet, ends: u64, now: i64, picture: Picture) {
         let mut kept = hold(&self.kept);
         if self.ends.load(Relaxed) != ends {
             return;
@@ -330,9 +370,17 @@ fn missing() -> Error {
     Error::new(Code::Unavailable, why)
 }
 
-/// Whether they may read this version right now, and whether it has pages at all.
-async fn check(state: &State, actor: &Actor, (file, revision): &Version) -> Result<()> {
-    let known = log(state).await?.revision(actor, file.as_str(), *revision);
+/// Whether they may read it right now, and whether it has pages at all.
+async fn check(state: &State, reader: &Reader, of: &PageSource) -> Result<()> {
+    let (file, revision) = match of {
+        PageSource::File { file, revision } => (file, *revision),
+        PageSource::Attachment { attachment } => {
+            let Reader { user, session } = reader;
+            return pdf::check(state, user, session, attachment, MAX_FILE as u64).await;
+        }
+    };
+    let actor = reader.actor();
+    let known = log(state).await?.revision(&actor, file.as_str(), revision);
     known.await.map_err(from_log)?;
     let format: String = sqlx::query_scalar("SELECT format FROM files WHERE id = $1")
         .bind(file.as_str())
@@ -344,22 +392,34 @@ async fn check(state: &State, actor: &Actor, (file, revision): &Version) -> Resu
     }
 }
 
+async fn load(state: &State, reader: &Reader, of: &PageSource) -> Result<Vec<u8>> {
+    match of {
+        PageSource::File { file, revision } => {
+            version(state, &reader.actor(), file, *revision).await
+        }
+        PageSource::Attachment { attachment } => {
+            let Reader { user, session } = reader;
+            pdf::bytes(state, user, session, attachment, MAX_FILE as u64).await
+        }
+    }
+}
+
 /// The same after the work, which can take a while. If access has ended in the meantime,
-/// nothing of the file stays behind.
-async fn again(state: &State, actor: &Actor, of: &Version) -> Result<()> {
-    let still = check(state, actor, of).await;
+/// nothing of it stays behind.
+async fn again(state: &State, reader: &Reader, of: &PageSource) -> Result<()> {
+    let still = check(state, reader, of).await;
     if still.is_err() {
-        Desk::of(state).forget();
+        Desk::of(state).forget(|known| known == of);
     }
     still
 }
 
-/// Does something with an open version, on a thread where that may take its time. The
+/// Does something with an open PDF, on a thread where that may take its time. The
 /// caller has checked access.
 async fn with<T: Send + 'static>(
     state: &State,
-    actor: &Actor,
-    of: &Version,
+    reader: &Reader,
+    of: &PageSource,
     work: impl FnOnce(&mut Open) -> Result<T, Fault> + Send + 'static,
 ) -> Result<T> {
     let desk = Desk::of(state);
@@ -374,7 +434,7 @@ async fn with<T: Send + 'static>(
         let _ = tokio::task::spawn_blocking(move || drop(old)).await;
         let bytes = {
             let _room = state.files().room().await?;
-            version(state, actor, &of.0, of.1).await?
+            load(state, reader, of).await?
         };
         let setup = desk.setup(bytes.len());
         let made = tokio::task::spawn_blocking(move || Open::open(&setup, &bytes, None)).await;
@@ -484,11 +544,11 @@ fn encode(pixels: &Pixels) -> ImageResult<Picture> {
 
 impl Act for api::GetPages {
     async fn act(self, state: &State, caller: &Caller) -> Result<Pages> {
-        let (actor, of) = (actor(caller, 0), (self.file, self.revision));
-        check(state, &actor, &of).await?;
-        let sizes = with(state, &actor, &of, |open| Ok(open.sizes().to_vec())).await?;
-        again(state, &actor, &of).await?;
-        let what = format!("pages:{}:{}", of.0, of.1);
+        let (reader, of) = (Reader::of(caller), self.of);
+        check(state, &reader, &of).await?;
+        let sizes = with(state, &reader, &of, |open| Ok(open.sizes().to_vec())).await?;
+        again(state, &reader, &of).await?;
+        let what = format!("{TICKET}{}", serde_json::to_string(&of)?);
         let token = link::issue(state, caller, what, state.now())?;
         let sizes = sizes.iter().map(|size| (size.width, size.height));
         Ok(Pages {
@@ -500,16 +560,17 @@ impl Act for api::GetPages {
 
 impl Act for api::GetPageText {
     async fn act(self, state: &State, caller: &Caller) -> Result<PageText> {
-        let (actor, of, page) = (actor(caller, 0), (self.file, self.revision), self.page);
-        check(state, &actor, &of).await?;
-        let found = with(state, &actor, &of, move |open| open.text(page)).await?;
-        again(state, &actor, &of).await?;
+        let (reader, of, page) = (Reader::of(caller), self.of, self.page);
+        check(state, &reader, &of).await?;
+        let found = with(state, &reader, &of, move |open| open.text(page)).await?;
+        again(state, &reader, &of).await?;
         // A tenth of a point is far less than anybody sees, and half as long to send.
         let short = |place: &[f32; 4]| place.map(|side| (side * 10.0).round() / 10.0);
         Ok(PageText {
             boxes: found.boxes.iter().map(short).collect(),
             text: found.text,
             complete: found.complete,
+            missing: found.missing,
         })
     }
 }
@@ -521,34 +582,31 @@ pub(super) async fn picture(
     headers: HeaderMap,
 ) -> Result<Response> {
     let ticket = link::redeem(&state, &token)?;
-    let mut parts = ticket.what.split(':');
-    let (Some("pages"), Some(file), Some(revision)) = (parts.next(), parts.next(), parts.next())
-    else {
-        return Err(Error::not_found());
-    };
-    let file = Id::new(file).ok_or_else(Error::not_found)?;
-    let revision: i64 = revision.parse().map_err(|_| Error::not_found())?;
-    let of = (file, revision);
+    let of = ticket.what.strip_prefix(TICKET);
+    let of = of.and_then(|of| serde_json::from_str::<PageSource>(of).ok());
+    let of = of.ok_or_else(Error::not_found)?;
     // The next one that is wide enough.
     let width = WIDTHS.into_iter().find(|wide| *wide >= width.max(1));
     let width = width.ok_or_else(|| Error::invalid("A page is at most 2,048 pixels wide."))?;
-    // The log proves the session, for every picture anew.
-    let session = ticket.session().as_str().as_bytes().to_vec();
-    let actor = Actor::new(ticket.user.as_str(), session, 0);
+    // The session is proven for every picture anew.
+    let reader = Reader {
+        user: ticket.user.clone(),
+        session: ticket.session().clone(),
+    };
     let desk = Desk::of(&state).clone();
     let ends = desk.ends.load(Relaxed);
-    check(&state, &actor, &of).await?;
+    check(&state, &reader, &of).await?;
     let key = (of.clone(), page, width);
     let picture = match desk.known(&key, state.now()) {
         Some(picture) => picture,
         None => {
-            let drawn = with(&state, &actor, &of, move |open| {
+            let drawn = with(&state, &reader, &of, move |open| {
                 let pixels = draw(open, page, width)?;
                 // Still in its slot, so that only so many are made at once.
                 encode(&pixels).map_err(|e| Fault::Io(std::io::Error::other(e)))
             });
             let picture = drawn.await?;
-            again(&state, &actor, &of).await?;
+            again(&state, &reader, &of).await?;
             desk.keep(key, ends, state.now(), picture.clone());
             picture
         }
@@ -631,14 +689,18 @@ mod tests {
             ends: AtomicU64::new(0),
             program: PathBuf::new(),
             library: PathBuf::new(),
+            font: None,
             slots: (0..slots).map(|_| Arc::default()).collect(),
             order: Mutex::new((0..slots).map(|at| (at, None)).collect()),
             kept: Mutex::default(),
         }
     }
 
-    fn version_of(name: &str) -> Version {
-        (Id::new(name).unwrap(), 1)
+    fn version_of(name: &str) -> PageSource {
+        PageSource::File {
+            file: Id::new(name).unwrap(),
+            revision: 1,
+        }
     }
 
     /// Which of the slots this is.
@@ -733,5 +795,35 @@ mod tests {
         assert!(desk.known(&key(1), 1).is_none());
         desk.keep(key(1), 1, 0, picture());
         assert!(desk.known(&key(1), 1).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_deleted_message_takes_only_its_own_pages() {
+        let desk = Arc::new(desk(1));
+        let attached = |name: &str| PageSource::Attachment {
+            attachment: Id::new(name).unwrap(),
+        };
+        let picture = || Picture {
+            bytes: vec![0; 10].into(),
+            mime: "image/webp",
+        };
+        let (news, listener) = tokio::sync::broadcast::channel(8);
+        desk.listen(listener);
+        for of in [attached("a"), attached("b"), version_of("a")] {
+            desk.keep((of, 0, 640), 0, 0, picture());
+        }
+        let gone = vec![Id::new("a").unwrap()];
+        news.send(Arc::new(Wake::Released(gone))).unwrap();
+        let waits = async {
+            while desk.known(&(attached("a"), 0, 640), 1).is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let waits = tokio::time::timeout(Duration::from_secs(20), waits);
+        waits.await.expect("it is still there");
+        // Not another one, nor a file whose ID happens to be the same.
+        assert!(desk.known(&(attached("b"), 0, 640), 1).is_some());
+        assert!(desk.known(&(version_of("a"), 0, 640), 1).is_some());
+        assert_eq!(desk.ends.load(Relaxed), 1);
     }
 }
