@@ -120,6 +120,16 @@ impl Phone {
         self.hear(Server::Failed { op, error });
     }
 
+    /// The same without a connection: nothing comes from the server any more.
+    pub(super) fn again_without_network(self) -> Self {
+        let (client, out) = one_account();
+        let stores = self.stores.into_iter();
+        let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
+        let mut this = Self::before(client, &out, stores.collect());
+        this.settle(out);
+        this
+    }
+
     /// The system ends the app, and it starts again with what is on the phone.
     pub(super) fn again(self) -> Self {
         let stores = self.stores.into_iter();

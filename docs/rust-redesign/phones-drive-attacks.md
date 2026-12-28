@@ -59,6 +59,7 @@ now, see below, but it is why the first part matters more here than on a compute
 | End the app while somebody signs out | Holds: the next start deletes everything of accounts without a store | `copies`, in the tests of `keep_owners` |
 | Go on looking at a file whose access has ended | Holds: its screens close or say so, and its content goes from the store and from memory | `drive`, and `tests/chat/drive` |
 | The same after leaving the workspace | Holds: lists, files, kept ones and what was on its way all go | By reading, `all_gone` in `drive.rs` |
+| Read the names of channels and people on the disk | Holds: a phone keeps them since 28 December 2026, so that its messages and files can be reached without a connection. They are sealed in the account's store, and go when somebody signs out or the server says that they left | `tests/chat/lists`, `a_start_without_a_connection_shows_what_the_phone_knows` ◦ |
 | Read names of files in what the app writes unsealed | Holds: the saved place has only IDs, and what somebody types is sealed | By reading, `Pane::lasts` |
 | Find names or content in a log | Holds: these parts write none | By reading |
 | A copy that somebody saved | Stays. It is theirs, in Downloads, Photos or another app | |

@@ -25,6 +25,7 @@ mod finding;
 mod foryou;
 pub mod input;
 pub mod keeping;
+mod known;
 mod licences;
 mod log;
 pub mod naming;
@@ -561,6 +562,11 @@ impl Client {
                 Backs::Settings(None) | Backs::Drive(None) | Backs::Words(None) => vec![],
                 Backs::Words(Some(back)) if back.slot == drive::SLOT => {
                     self.sections.drive.kept(account, back.what);
+                    vec![]
+                }
+                Backs::Words(Some(back)) if back.slot == known::SLOT => {
+                    let known = &mut self.sections.known;
+                    known.back(&mut self.accounts, account, back.what, now);
                     vec![]
                 }
                 Backs::Words(Some(back)) if back.slot == searches::SLOT => {

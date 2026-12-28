@@ -431,6 +431,28 @@ fn a_page_that_never_comes_is_given_up() {
 }
 
 #[test]
+fn a_channel_shows_its_files_also_to_whoever_has_not_joined_it() {
+    let mut phone = Phone::new();
+    let mut ridge = channel("ridge", "text", 1);
+    ridge["joined"] = false.into();
+    phone.hear(snapshot("workspace", workspace(&[], &[ridge.clone()])));
+    phone.press("Drive");
+    phone.press("ridge");
+    let can_add = |phone: &mut Phone| {
+        let buttons = view(&mut phone.client).shape.buttons;
+        buttons.iter().any(|button| button.label == "Add")
+    };
+    // Adding takes a right of its own, and a channel that is still in use.
+    assert!(!can_add(&mut phone));
+    ridge["permissions"] = json!(Permissions::ALL.bits().to_string());
+    phone.tell("workspace", "channel", ridge.clone());
+    assert!(can_add(&mut phone));
+    ridge["archived"] = true.into();
+    phone.tell("workspace", "channel", ridge);
+    assert!(!can_add(&mut phone));
+}
+
+#[test]
 fn a_file_that_was_read_opens_without_a_connection() {
     let mut phone = Phone::new();
     phone.drive(Act::Open(Of::List(Place::Mine)));
@@ -441,13 +463,10 @@ fn a_file_that_was_read_opens_without_a_connection() {
     phone.holds(&text("one"), 1);
     phone.pass(5_000);
 
-    // The next run finds no server.
-    let (client, out) = one_account();
-    let stores = phone.stores.into_iter();
-    let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
-    let mut phone = Phone::before(client, &out, stores.collect());
-    phone.settle(out);
-    phone.drive(Act::Open(Of::List(Place::Mine)));
+    // The next run finds no server. Someone gets there from the lists of the workspace.
+    let mut phone = phone.again_without_network();
+    phone.press("Drive");
+    phone.press("My files");
     assert_eq!(titles(&mut phone.client), ["plan.txt"]);
     let old = "You’re offline, so this can be old.";
     assert_eq!(status(&mut phone.client), old);

@@ -13,8 +13,8 @@ use aulora_api_client::{
 };
 
 use crate::{
-    Account, Act, Ask, Asked, Bytes, Chance, Do, Enter, Event, Gone, Kept, Now, Refusal, Saved,
-    Tickets, Timer, Told, Unopened,
+    Account, Act, Ask, Asked, Bytes, Chance, Do, Enter, Event, Gone, Kept, Now, Refusal,
+    Remembered, Saved, Tickets, Timer, Told, Unopened,
     account::{Work, query, query_by_name},
     enter::Outcome,
 };
@@ -73,6 +73,15 @@ impl Accounts {
 
     pub fn account(&self, number: u64) -> Option<&Account> {
         self.accounts.iter().find(|a| a.number == number)
+    }
+
+    /// Shows the lists that this device has kept of an account, until its server says something.
+    /// [`Lists::remembered`](crate::Lists::remembered) is what to keep.
+    pub fn remember_lists(&mut self, number: u64, lists: Remembered) {
+        let account = self.accounts.iter_mut().find(|own| own.number == number);
+        if let Some(account) = account {
+            account.lists.remember(lists);
+        }
     }
 
     /// Someone is adding a workspace.

@@ -17,6 +17,7 @@ use crate::{
     drive,
     files::Chore,
     input::Held,
+    known::Knows,
     notes,
     paper::{At, Page, Paper, Typing},
     people,
@@ -139,11 +140,12 @@ pub(crate) struct Sections {
     pub people: people::Desks,
     pub threads: Threads,
     pub searches: Searches,
+    pub known: Knows,
     pub drive: drive::Desks,
 }
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 7] {
+    fn all(&self) -> [&dyn Part; 8] {
         [
             &self.board,
             &self.notes,
@@ -151,11 +153,12 @@ impl Sections {
             &self.people,
             &self.threads,
             &self.searches,
+            &self.known,
             &self.drive,
         ]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 7] {
+    fn all_mut(&mut self) -> [&mut dyn Part; 8] {
         [
             &mut self.board,
             &mut self.notes,
@@ -163,6 +166,7 @@ impl Sections {
             &mut self.people,
             &mut self.threads,
             &mut self.searches,
+            &mut self.known,
             &mut self.drive,
         ]
     }
