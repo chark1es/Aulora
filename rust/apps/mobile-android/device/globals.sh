@@ -4,7 +4,7 @@
 newest() { ls -t /data/anr 2>/dev/null | head -n 1; }
 before=$(newest)
 kill -3 "$1"
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+for i in 1 2 3 4 5 6 7 8 9 10; do
     sleep 1
     after=$(newest)
     if [ -n "$after" ] && [ "$after" != "$before" ]; then

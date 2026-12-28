@@ -98,7 +98,9 @@ jobs:
             apps/mobile-android/check-apk.sh "$out/aulora-spike.apk" "$out/aulora-spike/generated/keep.pro"
           done
       - name: Give the emulator a microphone that hears its own speaker
-        if: steps.build.outcome == 'success'
+        # The checks don't need it. With it, the log also shows whether the recording
+        # held the test tone.
+        continue-on-error: true
         run: |
           sudo apt-get update
           sudo apt-get install -y pulseaudio
@@ -109,20 +111,29 @@ jobs:
           pactl info
       - name: Start the emulator
         id: emulator
-        if: steps.build.outcome == 'success'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
             sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          # Both tools would otherwise choose a place of their own.
+          export ANDROID_AVD_HOME=$RUNNER_TEMP/avd
+          mkdir -p "$ANDROID_AVD_HOME"
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          df -h "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
             --name spike --package "$IMAGE" --device pixel_7
           mkdir -p target/device
           nohup "$ANDROID_HOME/emulator/emulator" -avd spike -no-window -no-snapshot -no-boot-anim \
-            -gpu swiftshader_indirect -camera-back none -camera-front none \
+            -gpu swiftshader -camera-back none -camera-front none \
             -memory 4096 -cores 4 -allow-host-audio >target/device/emulator.txt 2>&1 &
           # Until adb answers. The next step waits for Android itself.
-          timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device
+          timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device || {
+            echo "adb found no emulator within five minutes. It said:"
+            cat target/device/emulator.txt
+            exit 1
+          }
       - name: Run the device tests
         if: steps.emulator.outcome == 'success'
         run: |
@@ -138,7 +149,7 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       - name: Keep the APK for the two phones
-        if: steps.build.outcome == 'success'
+        if: always() && steps.build.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aulora-spike-apks
