@@ -10,5 +10,6 @@ mod decisions;
 mod export;
 mod resume;
 mod rows;
+mod scale;
 mod sign_in;
 mod world;
