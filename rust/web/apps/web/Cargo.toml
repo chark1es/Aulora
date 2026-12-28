@@ -1,0 +1,13 @@
+[package]
+name = "aulora-web"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+aulora-web-shell.workspace = true
+leptos.workspace = true
+wasm-bindgen.workspace = true
