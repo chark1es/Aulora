@@ -44,6 +44,7 @@ mod page {
 
     #[wasm_bindgen(start)]
     pub fn start() {
+        aulora_web_client::notice_crashes();
         wasm_bindgen_futures::spawn_local(async {
             let window = web_sys::window().expect("a page");
             let place = window.location();
