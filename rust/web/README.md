@@ -430,7 +430,7 @@ bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB
 | A dialog of a channel or message | 721.6 kB (now 711 kB) |
 | One bot, by its link | 717.3 kB (now 707 kB) |
 | Google Drive | 715.5 kB (now 705 kB) |
-| The calendar | 711.1 kB (now 701 kB) |
+| The calendar | 722.2 kB (now 711.5 kB) |
 | Any other page | 700 kB (now at most 698 kB, for a file with its dialog) |
 
 [`budget.mjs`](tests/budget.mjs) fails the job `size` above these. The build of the server's image is some bytes

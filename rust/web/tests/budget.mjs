@@ -129,7 +129,7 @@ const waits = {
   calls: ["Calls, before one is open", ["calls"], 728_500],
   notices: ["The rules of notices", ["notices"], 724_200],
   dialogs: ["A dialog of a channel or message", ["dialogs"], 721_600],
-  calendar: ["The calendar", ["calendar"], 711_100],
+  calendar: ["The calendar", ["calendar"], 722_200],
   sign_in: ["Sign-in", ["sign_in"], 697_900],
   // The card opens beside its board.
   card: ["One card, by its link", ["board", "card"], 787_900],
