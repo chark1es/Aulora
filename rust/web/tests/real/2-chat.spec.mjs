@@ -77,7 +77,10 @@ test("a message is edited, reacted to, quoted, pinned and deleted", async ({
 
   await choose(theirs, "Meet at eight", "Reply");
   await expect(view(theirs).getByText(/^Replying to/)).toBeVisible();
-  await write(theirs, "I'll bring tea");
+  // One can type at once, without going to the field.
+  await expect(composer(theirs)).toBeFocused();
+  await theirs.keyboard.type("I'll bring tea");
+  await theirs.keyboard.press("Enter");
   const reply = row(mine, "I'll bring tea");
   await expect(reply.getByRole("link", { name: /Meet at eight/ })).toBeVisible();
 
