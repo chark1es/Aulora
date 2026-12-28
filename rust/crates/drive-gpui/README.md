@@ -28,10 +28,18 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | `drive/channel/<id>` | The first page, on the files of a channel |
 | `drive/file/<id>` | An open file |
 | `drive/google/<id>` | An open Google document |
+| `drive/search/all` | The first page, with what the window's own search has found |
+
+**Finding a file:** Jump has the 50 files that were saved last. The window's search leads to `drive/search/all`, and Mod+F on
+the first page goes to its field. The server looks through all names.
 
 **What can be changed here:** text and code; cells, rows, columns and sheets of Excel and CSV files; lines, paragraphs and
 tables of Word files; text, slides and shapes of PowerPoint files; and pictures, which can be turned and cut. The rules are in
 [`aulora-client-edit`](../client-edit/README.md). Everything else is shown, saved to the computer, or replaced by an upload.
+
+**Uploads and what isn't saved go on without a tab.** The model of an account stays while somebody is signed in there.
+Jump keeps the list of recent files open for only two minutes after its last use, because the server is asked for that list
+once a minute.
 
 **A model tells its views only when something has changed.** A view that is told can ask for more, such as pages that come
 into view, so telling it of nothing would go on for ever.

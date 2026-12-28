@@ -62,7 +62,45 @@ pub const RESCUED: &str = "What you typed couldn’t be saved. It is in your cli
 /// Nothing is sent that a restart wouldn't know of.
 pub const UNKEPT: &str = "This computer can’t keep your changes right now, so they aren’t sent either. Is its disk full? \
                           Aulora tries again by itself.";
+/// So many changes are named that aren't saved. Copying takes the words of all.
+const MOST_NAMED: usize = 10;
 const BROKEN: &str = "This can’t be shown. You can still save the file.";
+
+/// What somebody has changed while this computer can't keep it. It is nowhere but here, and a line
+/// can show its old words again, so they can be copied.
+pub fn held_back<V: Shows>(view: &V, edits: &Edits, cx: &Context<V>, copied: fn(&mut V)) -> Div {
+    let own = typed(edits);
+    let changes = did(edits).into_iter().take(MOST_NAMED).enumerate();
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap_2()
+        .px_6()
+        .py_3()
+        .child(kit::note(
+            view.at().colors(cx),
+            view.part("held"),
+            "This isn’t saved yet:",
+        ))
+        .children(changes.map(|(at, words)| {
+            kit::paragraph(view.part(&format!("held.{at}")), words).line_clamp(4)
+        }))
+        .children((!own.is_empty()).then(|| {
+            let copy = view.press(
+                "held.copy",
+                "Copy what I typed",
+                true,
+                cx,
+                move |this, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(own.clone()));
+                    copied(this);
+                    cx.notify();
+                },
+            );
+            div().flex().child(copy)
+        }))
+}
 
 /// What is beside the content.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1244,7 +1282,19 @@ impl Render for FileView {
             let status = kit::status(colors, self.id("gone"), why.clone(), true);
             return page.children(said).child(div().p_6().child(status));
         }
-        let stop = sheet.stop().and_then(|stop| self.stopped(stop, sheet, cx));
+        let unkept = files.drive(cx).is_some_and(Drive::is_unkept);
+        let stop = match sheet.stop() {
+            Some(stop) => self.stopped(stop, sheet, cx),
+            // In a text that somebody writes, all of it is on screen.
+            None => sheet
+                .unsaved()
+                .filter(|_| unkept && self.writing.is_none())
+                .map(|edits| {
+                    held_back(self, &edits, cx, |this| {
+                        this.said = Some(("Copied.".into(), false));
+                    })
+                }),
+        };
         page.child(self.head(sheet, account, cx))
             .children(said)
             .children(self.asking.as_ref().and_then(|asking| {
