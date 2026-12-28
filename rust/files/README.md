@@ -7,8 +7,8 @@ layer and no UI.
 
 The [`aulora-documents`](documents/src/lib.rs) crate makes
 [targeted edits to Word, Excel and PowerPoint files](#targeted-office-edits),
-and [`aulora-pdf`](pdf/src/lib.rs) adds
-[highlights to PDFs](#pdf-highlights). [`aulora-sync`](sync/README.md) is the
+and [`aulora-pdf`](pdf/README.md) reads PDF pages and adds
+[highlights](#pdf-highlights), ink and comments. [`aulora-sync`](sync/README.md) is the
 first part of two-way Google Drive sync, run only against a fake of Drive.
 
 The owner authorised starting this server work before Checkpoint B
@@ -882,8 +882,8 @@ Not hidden in that result:
 
 - Adobe Acrobat, Preview and browser viewers have not opened any output, and
   printing was not checked. pdf.js was read, not run.
-- Extracting text, drawing ink, comments without a highlight, removing or
-  changing an annotation.
+- Removing or changing an annotation. Text, ink, comments and annotated copies
+  have [a page of their own](pdf/README.md).
 - A highlight is not entered in a tagged file's structure tree, and has no
   popup.
 - Turned quadrilaterals are checked in the appearance, not as PDFium would draw

@@ -8,6 +8,8 @@ publish = false
 # recorded latency series. See the README.
 [workspace]
 members = ["documents", "pdf", "sync"]
+# Each has a lockfile of its own and needs a nightly compiler.
+exclude = ["documents/fuzz", "pdf/fuzz", "plain/fuzz"]
 
 [dependencies]
 aulora-documents = { path = "documents" }
