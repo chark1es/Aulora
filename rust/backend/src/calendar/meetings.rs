@@ -1,10 +1,11 @@
 //! Aulora meetings that someone also has in their Google calendar.
 //!
-//! **For the meetings package.** Call [`put_meeting`] in the transaction that
-//! schedules or changes a meeting, for each person who wants a copy, and
-//! [`drop_meeting`] when it is cancelled. Aulora decides what the copy says.
-//! If someone deletes it at Google, the meeting stays, and the copy doesn't
-//! come back.
+//! [`Copies`] follows the meetings: it puts a copy into someone's calendar,
+//! changes it with the meeting and takes it out again. Aulora decides what the
+//! copy says. If someone deletes it at Google, the meeting stays, and the copy
+//! doesn't come back, so the meeting has to hear of that.
+//!
+//! **Locks.** What meetings know about a copy comes before what is known here.
 //!
 //! Put the address of the meeting into the copy, and never a guest's secret.
 use super::{
@@ -13,8 +14,9 @@ use super::{
     write::{Target, check},
 };
 use crate::{
-    Ctx, Job, Result, Run,
+    Ctx, Job, MeetingCopy, MeetingWatch, Result, Run,
     connections::{Access, Trouble, allows, open, seal},
+    meetings::copies_ended,
     stored_id,
 };
 use aulora_api::{
@@ -27,8 +29,37 @@ use serde_json::json;
 
 const DRAFT: &str = "calendar.meeting";
 
+pub(super) struct Copies;
+
+impl MeetingWatch for Copies {
+    async fn copy(ctx: &mut Ctx, user: &Id, copy: &MeetingCopy) -> Result<bool> {
+        let MeetingCopy {
+            meeting,
+            title,
+            description,
+            url,
+            starts_at,
+            ends_at,
+            zone,
+        } = copy.clone();
+        let meeting = Meeting {
+            id: meeting,
+            title,
+            description,
+            url,
+            starts_at,
+            ends_at,
+            zone,
+        };
+        put_meeting(ctx, user, &meeting).await
+    }
+
+    async fn drop_copy(ctx: &mut Ctx, meeting: &Id, user: Option<&Id>) -> Result<()> {
+        drop_meeting(ctx, meeting, user).await
+    }
+}
+
 /// What the copy says.
-#[allow(dead_code)] // The meetings package makes them.
 pub(crate) struct Meeting {
     pub id: Id,
     pub title: String,
@@ -46,8 +77,8 @@ fn record(meeting: &str, user: &str) -> String {
 }
 
 /// Creates or changes the copy in the person's main calendar. Returns false if
-/// they haven't connected a calendar that Aulora may write to.
-#[allow(dead_code)]
+/// they haven't connected a calendar that Aulora may write to. A copy that is there
+/// already waits for that, and then says what is newest.
 pub(crate) async fn put_meeting(ctx: &mut Ctx, user: &Id, meeting: &Meeting) -> Result<bool> {
     let state = ctx.state.clone();
     let time = |at| When::Time {
@@ -69,18 +100,25 @@ pub(crate) async fn put_meeting(ctx: &mut Ctx, user: &Id, meeting: &Meeting) -> 
     .bind(user.as_str())
     .fetch_optional(ctx.db())
     .await?;
-    let Some((calendar, scopes)) = main else {
-        return Ok(false);
-    };
-    if allows(Service::GoogleCalendar, &scopes) != Access::Write {
-        return Ok(false);
-    }
+    let main = main.filter(|(_, scopes)| allows(Service::GoogleCalendar, scopes) == Access::Write);
     let sealed = seal(
         &state,
         DRAFT,
         &record(meeting.id.as_str(), user.as_str()),
         &draft,
     )?;
+    let Some((calendar, _)) = main else {
+        let waits = sqlx::query(
+            "UPDATE calendar_meetings SET draft = $3, wanted = wanted + 1
+             WHERE meeting_id = $1 AND user_id = $2",
+        )
+        .bind(meeting.id.as_str())
+        .bind(user.as_str())
+        .bind(sealed)
+        .execute(ctx.db())
+        .await?;
+        return Ok(waits.rows_affected() > 0);
+    };
     let event = ctx.new_id();
     sqlx::query(
         "INSERT INTO calendar_meetings AS m (meeting_id, user_id, calendar_id, event_id, draft,
@@ -99,7 +137,6 @@ pub(crate) async fn put_meeting(ctx: &mut Ctx, user: &Id, meeting: &Meeting) -> 
 }
 
 /// Removes every copy of a meeting, or only the one of this person.
-#[allow(dead_code)]
 pub(crate) async fn drop_meeting(ctx: &mut Ctx, meeting: &Id, user: Option<&Id>) -> Result<()> {
     let users: Vec<String> = sqlx::query_scalar(
         "UPDATE calendar_meetings SET draft = NULL, wanted = wanted + 1
@@ -142,6 +179,18 @@ pub(super) async fn again(ctx: &mut Ctx, connection: &Id) -> Result<()> {
 
 /// The person deleted the copy at Google.
 pub(super) async fn gone(ctx: &mut Ctx, calendar: &str, event: &str) -> Result<()> {
+    let copy: Option<(String, String)> = sqlx::query_as(
+        "SELECT meeting_id, user_id FROM calendar_meetings
+         WHERE calendar_id = $1 AND event_id = $2 AND written > 0",
+    )
+    .bind(calendar)
+    .bind(event)
+    .fetch_optional(ctx.db())
+    .await?;
+    let Some((meeting, user)) = copy else {
+        return Ok(());
+    };
+    copies_ended(ctx, &stored_id(user)?, Some(&stored_id(meeting)?)).await?;
     sqlx::query(
         "DELETE FROM calendar_meetings WHERE calendar_id = $1 AND event_id = $2 AND written > 0",
     )
@@ -271,6 +320,7 @@ impl Job for Mirror {
             }
             // The person deleted it, or may no longer write there.
             Err(Trouble::Refused(_) | Trouble::Moved(_)) => {
+                copies_ended(&mut ctx, &self.user, Some(&self.meeting)).await?;
                 sqlx::query("DELETE FROM calendar_meetings WHERE meeting_id = $1 AND user_id = $2")
                     .bind(meeting)
                     .bind(user)

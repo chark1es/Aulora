@@ -6,7 +6,7 @@ use super::{
     open, seal,
 };
 use crate::{
-    Address, Ctx, Error, Result, State, access, administration, calls,
+    Address, Ctx, Error, Result, State, access, calls,
     http::Body,
     hub::Wake,
     limit,
@@ -411,8 +411,8 @@ async fn grant(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Priva
 async fn relay(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Private<Option<Relay>>> {
     let (mut tx, now) = moment(&state).await?;
     let guest = admitted(&mut tx, &headers, now).await?;
-    let env = administration::environment(&state, &mut tx).await?;
-    Ok(Private(calls::guest_relay(&env, &guest.id, now)))
+    let relay = calls::guest_relay(&state, &mut tx, &guest.id, now).await?;
+    Ok(Private(relay))
 }
 
 async fn media(

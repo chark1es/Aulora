@@ -94,19 +94,11 @@ async fn reader(db: &mut PgConnection, user: &Id, now: i64) -> Result<Reader> {
     Ok(Reader::new(&member))
 }
 
-/// A member who isn't in a timeout, for what depends on more than a permission.
-/// Keeps the answer true until the command commits.
-async fn present(ctx: &mut Ctx) -> Result<Member> {
-    let (user, now) = (ctx.user()?, ctx.now);
-    let member = access::enter(ctx.db(), &user, &Scope::Workspace, now).await?;
-    access::participates(&member, now)?;
-    Ok(member)
-}
-
 /// The same inside a command, for someone who isn't in a timeout.
 async fn writer(ctx: &mut Ctx) -> Result<Reader> {
     access::require_addon(ctx.db(), Addon::Transcription).await?;
-    let reader = Reader::new(&present(ctx).await?);
+    let (user, now) = (ctx.user()?, ctx.now);
+    let reader = Reader::new(&access::participant(ctx.db(), &user, now).await?);
     match reader.reads {
         true => Ok(reader),
         false => Err(crate::Error::denied()),

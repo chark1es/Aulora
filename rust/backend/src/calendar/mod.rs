@@ -8,7 +8,7 @@ mod view;
 mod wire;
 mod write;
 
-#[allow(unused_imports)] // The meetings package uses them.
+#[cfg(test)]
 pub(crate) use meetings::{Meeting, drop_meeting, put_meeting};
 pub(crate) use push::channels;
 
@@ -199,6 +199,7 @@ pub fn module() -> Module {
         .job::<push::Stop>()
         .job::<write::Deliver>()
         .job::<meetings::Mirror>()
+        .watch_meetings::<meetings::Copies>()
         .job::<Prune>()
         .routes(Router::new().route(push::NOTIFY, post(push::notify)))
 }
