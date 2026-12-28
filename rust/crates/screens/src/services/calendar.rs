@@ -241,7 +241,7 @@ impl Seen<'_> {
             let words = letter.standing.words();
             list.row(&format!("letter {op}"), letter.wish.words(), words);
             if matches!(letter.standing, Standing::Refused(_)) {
-                self.refused(op, list);
+                self.refused(letter, list);
             }
         }
     }

@@ -102,6 +102,8 @@ pub(crate) struct Desk {
     comments: BTreeMap<String, String>,
     /// They were asked whose account came back from the browser.
     pub asks: bool,
+    /// They were asked whether others may see what a link leads to.
+    pub offers: bool,
     drawn: RefCell<Drawn>,
     wake: Option<u64>,
     /// When the form is written down.
@@ -131,6 +133,7 @@ impl Desk {
             find: String::new(),
             comments: BTreeMap::new(),
             asks: false,
+            offers: false,
             drawn: RefCell::default(),
             wake: None,
             keep_at: None,
@@ -179,6 +182,7 @@ impl Desk {
                 // Whatever is open is drawn after every call.
                 Say::Changed(_) => {}
                 Say::Offer { question, .. } => {
+                    self.offers = true;
                     let pane = crate::Pane::Ask(Box::new(offering(account, question)));
                     out.opens.push((account, pane));
                 }

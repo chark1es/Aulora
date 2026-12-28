@@ -3,7 +3,6 @@
 //! own account, and nobody else sees it.
 
 use aulora_api::{
-    Id,
     connections::Service,
     github::{File, Filter, Item, Kind as Sort, Repository},
 };
@@ -16,7 +15,7 @@ use aulora_client_connections::{
     patch,
 };
 use aulora_connections::{
-    GitHub, List as Pages, Shown, Standing, Subject, Thread, Wish, comment_draft,
+    GitHub, Letter, List as Pages, Shown, Standing, Subject, Thread, Wish, comment_draft,
 };
 
 use super::{
@@ -448,13 +447,25 @@ impl Seen<'_> {
             list.row(&format!("letter {op}"), "Your comment", words);
             self.text(&format!("letter {op}"), body, list);
             if matches!(letter.standing, Standing::Refused(_)) {
-                self.refused(op, list);
+                self.refused(letter, list);
             }
         }
     }
 
     /// What someone can do with something that GitHub or Google didn't take.
-    pub(super) fn refused(&self, op: &Id, list: &mut List<'_>) {
+    pub(super) fn refused(&self, letter: &Letter, list: &mut List<'_>) {
+        let op = &letter.op;
+        // Nobody else has the words any more.
+        if let Some(text) = letter.wish.text(self.today(), self.offset) {
+            let copy = self.act(Act::CopyText(text));
+            list.tap(
+                &format!("copy {op}"),
+                "Copy what you wrote",
+                "",
+                copy,
+                "Copy",
+            );
+        }
         let again = self.act(Act::TryAgain(op.clone()));
         list.tap(&format!("again {op}"), "Try again", "", again, "Send");
         let gone = self.act(Act::GiveUp(op.clone()));

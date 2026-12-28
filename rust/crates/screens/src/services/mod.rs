@@ -170,6 +170,8 @@ pub enum Act {
     /// Something that GitHub or Google refused, by its ID.
     TryAgain(Id),
     GiveUp(Id),
+    /// Puts this into the clipboard.
+    CopyText(String),
     /// Shows other days in place of those on top.
     Look(Days, Option<Date>),
     /// Offers a day to go to, or all of those in a month.
@@ -469,6 +471,10 @@ impl Client {
                 self.hints.push(Hint::Open(address.clone()));
                 vec![]
             }
+            Act::CopyText(text) => {
+                self.hints.push(Hint::Copy(text.clone()));
+                vec![]
+            }
             Act::Links(links) => {
                 self.open_link(account, links);
                 vec![]
@@ -477,14 +483,7 @@ impl Client {
                 self.follow_link(account, url);
                 vec![]
             }
-            Act::ShowLink => self.with_services(|desks, accounts| {
-                let mut out = desks.call(accounts, account, now, |services, accounts, now| {
-                    services.answer_offer(accounts, true, now)
-                });
-                // If the offer is over meanwhile, that says nothing about when to look again.
-                out.join(desks.call(accounts, account, now, Services::tick));
-                out
-            }),
+            Act::ShowLink => self.answer_offer(account, true, now),
             // The one that is on top looks different, and what is below stays.
             Act::Show(shown) => {
                 self.replace(account, Pane::Repository(shown.clone()));
@@ -785,6 +784,29 @@ impl Client {
         vec![]
     }
 
+    /// Whoever goes back from the question what others may see of a link says no.
+    fn follow_offer(&mut self, account: u64, now: Now) -> Vec<Do> {
+        let yes = action(account, Act::ShowLink);
+        let mut open = self.panes.open(&account).iter();
+        let is_shown = open.any(|pane| matches!(pane, crate::Pane::Ask(ask) if ask.then == yes));
+        let desk = self.sections.services.of(account);
+        if is_shown || !desk.is_some_and(|desk| desk.offers) {
+            return vec![];
+        }
+        self.answer_offer(account, false, now)
+    }
+
+    fn answer_offer(&mut self, account: u64, yes: bool, now: Now) -> Vec<Do> {
+        if let Some(desk) = self.sections.services.of_mut(account) {
+            desk.offers = false;
+        }
+        self.with_services(|desks, accounts| {
+            desks.call(accounts, account, now, |services, accounts, now| {
+                services.answer_offer(accounts, yes, now)
+            })
+        })
+    }
+
     fn give_up_visit(&mut self, account: u64, now: Now) -> Vec<Do> {
         self.with_services(|desks, accounts| desks.call(accounts, account, now, Services::cancel))
     }
@@ -949,6 +971,7 @@ impl Client {
                 self.panes.cut_in(&account, goes);
             }
             out.extend(self.follow_visit(account, now));
+            out.extend(self.follow_offer(account, now));
             let open = self.panes.open(&account).iter();
             let open: Vec<Pane> = open
                 .filter_map(|pane| match pane {

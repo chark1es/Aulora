@@ -262,6 +262,12 @@ fn an_event_changes_only_where_someone_may_change_it() {
     let refused = json!({"state": "failed", "message": "Someone else changed it."});
     assert!(phone.answer("/v2/query/calendar.write", refused));
     assert_eq!(phone.row(words).detail, "Someone else changed it.");
+    // Nobody else has the words, so they can be taken somewhere else first.
+    phone.client.hints();
+    phone.press("Copy what you wrote");
+    let copied = "Standup, later\nToday, 10:15 to 10:45\nRoom 4\nJoin at \
+        https://meet.example.org/standup.";
+    assert_eq!(phone.client.hints(), [Hint::Copy(copied.into())]);
     phone.press("Discard");
     assert!(!titles(&mut phone.client).contains(&words.to_owned()));
 }
