@@ -6,9 +6,9 @@ use super::{
     store::Store,
 };
 use crate::{
-    Env, Outbound, Request, State, administration,
+    Env, Outbound, Reply, Request, State, administration,
     keys::{explain, may_pass},
-    mail,
+    mail::{self, Seen},
 };
 use aulora_crypto::KeyState;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -244,15 +244,17 @@ async fn storage(state: &State) -> Finding {
 
 async fn smtp(state: &State, sign_in: bool) -> Finding {
     match mail::reach(state, sign_in).await {
-        Ok(()) if sign_in => finding(
+        Ok(seen) => finding(
             "mail",
             Level::Ok,
-            "the relay answers and accepts the sign-in",
-        ),
-        Ok(()) => finding(
-            "mail",
-            Level::Ok,
-            "the relay answers, and it accepted the last sign-in",
+            match seen {
+                Seen::Answers => "the relay answers. It needs no sign-in",
+                Seen::Greets => "the relay answers, and it accepted the last sign-in",
+                Seen::SignedIn => "the relay answers and accepts the sign-in",
+                Seen::Unasked => {
+                    "Resend is set up. Only a test mail shows whether it takes the key"
+                }
+            },
         ),
         Err(why) => finding(
             "mail",
@@ -270,20 +272,40 @@ async fn push(state: &State, env: &Env, outbound: &Outbound) -> Finding {
             "it is turned off, or PUSH_RELAY_URL and PUSH_RELAY_TOKEN aren't both set",
         );
     };
-    let url = format!("{}/health", relay.url);
-    match outbound.send(Request::get(url)).await {
-        Ok(reply) if reply.ok() => finding("push relay", Level::Ok, "answers"),
-        Ok(reply) => finding(
-            "push relay",
-            Level::Broken,
-            format!("answered with HTTP {}", reply.status),
+    // It has no address for such a question. It checks the token and then the
+    // body, and refuses this one, so no phone can be woken by it.
+    let request = Request::post(
+        format!("{}/v1/wake", relay.url),
+        "application/json",
+        "aulora doctor: this is no wake",
+    )
+    .header("authorization", format!("Bearer {}", relay.token));
+    let reply = outbound.send(request).await.ok();
+    let (level, detail) = judge_push(reply.as_ref());
+    finding("push relay", level, detail)
+}
+
+const NO_PUSH: &str = "Phones get no notifications while they sleep";
+
+/// What the relay's answer to a wake that is none says about it.
+fn judge_push(reply: Option<&Reply>) -> (Level, String) {
+    let Some(reply) = reply else {
+        return (Level::Broken, format!("can't be reached. {NO_PUSH}"));
+    };
+    let said = serde_json::from_slice::<Value>(&reply.body).unwrap_or_default();
+    let why = match reply.status {
+        400 if said["error"] == "bad-request" => {
+            return (Level::Ok, "answers and takes the token".into());
+        }
+        401 => "refuses the token. PUSH_RELAY_TOKEN must be the same in both".into(),
+        500..=599 => format!(
+            "is broken itself, or the proxy in front of it (HTTP {})",
+            reply.status
         ),
-        Err(_) => finding(
-            "push relay",
-            Level::Broken,
-            "can't be reached. Phones get no notifications while they sleep",
-        ),
-    }
+        // Also the 400 of a web server, for example to HTTP on its HTTPS port.
+        status => format!("isn't at PUSH_RELAY_URL. Something else answers there (HTTP {status})"),
+    };
+    (Level::Broken, format!("{why}. {NO_PUSH}"))
 }
 
 /// A LiveKit token with exactly these rights, for a minute.
@@ -333,7 +355,21 @@ async fn calls(state: &State, outbound: &Outbound) -> Finding {
     let request = Request::post(url, "application/json", "{}")
         .header("authorization", format!("Bearer {token}"));
     match outbound.send(request).await {
-        Ok(reply) if reply.ok() => finding("calls", Level::Ok, "LiveKit answers and knows the key"),
+        // LiveKit answers with a JSON object. A web page is an answer too.
+        Ok(reply)
+            if reply.ok()
+                && serde_json::from_slice::<Value>(&reply.body).is_ok_and(|it| it.is_object()) =>
+        {
+            finding("calls", Level::Ok, "LiveKit answers and knows the key")
+        }
+        Ok(reply) if reply.ok() || matches!(reply.status, 404 | 405) => finding(
+            "calls",
+            Level::Broken,
+            format!(
+                "LiveKit isn't at LIVEKIT_API_URL. Something else answers there (HTTP {})",
+                reply.status
+            ),
+        ),
         Ok(reply) if reply.status == 401 => finding(
             "calls",
             Level::Broken,

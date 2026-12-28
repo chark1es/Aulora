@@ -12,7 +12,7 @@ use aulora_api::{
 use aulora_backend::{execute, modules, query, run_next, start};
 use aulora_operator::settings::{SETTINGS, To};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 use support::{
     authority::{DAY, LIVEKIT, RELAY, VAULT},
     office::{Office, id, office},
@@ -260,7 +260,7 @@ async fn a_restored_copy_leaves_everyone_alone() {
     let (_, copy) = start(pool, settings, modules()).await.unwrap();
     assert!(copy.held().is_some());
     while run_next(&copy).await.unwrap() {}
-    for end in ["/health", "/emails", "/validate", "/usage"] {
+    for end in ["/v1/wake", "/emails", "/validate", "/usage"] {
         assert!(office.net.take(end).is_empty(), "{end}");
     }
     let looked = "SELECT count(*) FROM checkup WHERE at IS NOT NULL
@@ -456,8 +456,13 @@ async fn a_secret_goes_in_and_never_comes_out() {
     assert!(office.dump("audit_log").await.contains("PUSH_RELAY_TOKEN"));
 
     // The checkup asks the owner's relay and not the deployment's.
+    let own = Some("owner-owner-owner".to_owned());
+    office.net.trick(|tricks| tricks.relay_token = own);
     office.drain().await;
-    assert_eq!(office.net.take("/health")[0].url, format!("{RELAY}/health"));
+    assert_eq!(
+        office.net.take("/v1/wake")[0].url,
+        format!("{RELAY}/v1/wake")
+    );
     assert_eq!(
         about(&overview(&office).await, "push relay")[0].0,
         Level::Ok
@@ -466,7 +471,7 @@ async fn a_secret_goes_in_and_never_comes_out() {
     office.run("mira", &CheckNow {}).await.unwrap();
     office.run("theo", &CheckNow {}).await.unwrap();
     office.drain().await;
-    assert_eq!(office.net.take("/health").len(), 1);
+    assert_eq!(office.net.take("/v1/wake").len(), 1);
     let broken = overview(&office).await;
     assert_eq!(about(&broken, "push relay")[0].0, Level::Broken);
     // Switched off, nobody is asked.
@@ -475,7 +480,7 @@ async fn a_secret_goes_in_and_never_comes_out() {
         .ok();
     office.run("mira", &CheckNow {}).await.unwrap();
     office.drain().await;
-    assert!(office.net.take("/health").is_empty());
+    assert!(office.net.take("/v1/wake").is_empty());
     office.server.close().await;
 }
 
@@ -612,6 +617,91 @@ async fn views(office: &Office) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_push_relay_is_asked_what_it_can_answer_and_wakes_nobody() {
+    let relay = [("PUSH_RELAY_URL", RELAY), ("PUSH_RELAY_TOKEN", "synthetic")];
+    let Some(office) = office(&relay).await else {
+        return;
+    };
+    let look = async |status: Option<u16>, down: bool, token: &str| {
+        office.net.trick(|tricks| {
+            tricks.status = status;
+            tricks.down = down;
+            tricks.relay_token = Some(token.into());
+        });
+        office.run("mira", &CheckNow {}).await.unwrap();
+        office.drain().await;
+        let mut found = about(&overview(&office).await, "push relay");
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.remove(0)
+    };
+    let (level, detail) = look(None, false, "synthetic").await;
+    assert_eq!(level, Level::Ok, "{detail}");
+    let (level, detail) = look(None, false, "another-one").await;
+    assert_eq!(level, Level::Broken);
+    assert!(detail.contains("PUSH_RELAY_TOKEN"), "{detail}");
+    // Whatever else can answer at an address, or not.
+    for (status, part) in [
+        (200, "Something else"),
+        (301, "Something else"),
+        // A web server's own, and not the relay's.
+        (400, "Something else"),
+        (404, "Something else"),
+        (405, "Something else"),
+        (500, "broken itself"),
+        (502, "broken itself"),
+        (503, "broken itself"),
+    ] {
+        let (level, detail) = look(Some(status), false, "synthetic").await;
+        assert_eq!(level, Level::Broken, "{status}");
+        assert!(detail.contains(part), "{status}: {detail}");
+    }
+    let (level, detail) = look(None, true, "synthetic").await;
+    assert_eq!(level, Level::Broken);
+    assert!(detail.contains("can't be reached"), "{detail}");
+
+    let asked = office.net.take("");
+    let asked: Vec<_> = asked.iter().filter(|a| a.url.starts_with(RELAY)).collect();
+    // The first regular checkup ran with the first question.
+    assert!(asked.len() >= 11, "{}", asked.len());
+    for one in asked {
+        assert_eq!(one.url, format!("{RELAY}/v1/wake"));
+        assert_eq!(one.bearer.as_deref(), Some("synthetic"));
+        assert!(serde_json::from_slice::<Value>(&one.raw).is_err());
+    }
+    assert_eq!(office.net.woken.load(Ordering::SeqCst), 0);
+    office.server.close().await;
+}
+
+/// A page of a web server at LiveKit's address is no LiveKit.
+#[tokio::test(flavor = "multi_thread")]
+async fn livekit_has_to_answer_like_livekit() {
+    let calls = [
+        ("LIVEKIT_API_URL", LIVEKIT),
+        ("LIVEKIT_API_KEY", "synthetic"),
+        ("LIVEKIT_API_SECRET", "synthetic"),
+    ];
+    let Some(office) = office(&calls).await else {
+        return;
+    };
+    for (status, level, part) in [
+        (None, Level::Ok, "knows the key"),
+        // The stand-in's body is `null` then, as little a list as HTML is.
+        (Some(200), Level::Broken, "Something else"),
+        (Some(404), Level::Broken, "Something else"),
+        (Some(401), Level::Broken, "refuses the key"),
+        (Some(503), Level::Broken, "HTTP 503"),
+    ] {
+        office.net.trick(|tricks| tricks.status = status);
+        office.run("mira", &CheckNow {}).await.unwrap();
+        office.drain().await;
+        let found = about(&overview(&office).await, "calls");
+        assert_eq!(found[0].0, level, "{status:?}: {found:?}");
+        assert!(found[0].1.contains(part), "{status:?}: {found:?}");
+    }
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn one_of_several_servers_does_the_checkup() {
     let relay = [("PUSH_RELAY_URL", RELAY), ("PUSH_RELAY_TOKEN", "synthetic")];
     let Some(office) = office(&relay).await else {
@@ -623,7 +713,7 @@ async fn one_of_several_servers_does_the_checkup() {
     for _ in 0..3 {
         let other = async { while run_next(&second).await.unwrap() {} };
         tokio::join!(office.drain(), other);
-        assert_eq!(office.net.take("/health").len(), 1);
+        assert_eq!(office.net.take("/v1/wake").len(), 1);
         office.server.advance(30 * MINUTE);
     }
     let rows = "SELECT count(*) FROM jobs WHERE kind = 'administration.checkup'";

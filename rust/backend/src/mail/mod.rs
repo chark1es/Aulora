@@ -8,6 +8,7 @@ mod send;
 mod settings;
 
 pub(crate) use letter::{Letter, address};
+pub(crate) use send::Seen;
 pub(crate) use settings::{configured, fingerprint};
 
 use crate::{
@@ -119,13 +120,13 @@ pub(crate) async fn send_test(state: &State, caller: Option<Caller>, to: &str) -
 
 /// Whether the relay answers and, if asked, takes the sign-in. Otherwise what
 /// is wrong, in words for people.
-pub(crate) async fn reach(state: &State, sign_in: bool) -> std::result::Result<(), String> {
+pub(crate) async fn reach(state: &State, sign_in: bool) -> std::result::Result<Seen, String> {
     let config = async {
         let mut db = state.pool().acquire().await?;
         configured(state, &mut db).await
     };
     let config = config.await.map_err(|e| e.into_failure().message)?;
-    let reached = send::reach(&config, sign_in).await;
+    let reached = send::reach(&config, send::own_name(state), sign_in).await;
     reached.map_err(|e| e.message().into())
 }
 

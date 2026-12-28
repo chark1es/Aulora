@@ -36,6 +36,9 @@ server process.
   its settings changed, after a failure until it works, and when an owner asks. Of LiveKit it asks only the
   list of rooms. The call relay is really tried, through an empty room, when an owner asks or with
   `auloractl check`, and that result stays until its settings change.
+- **A check asks what the other side can answer.** The push relay has no address for a health check, so it gets a
+  wake that isn't JSON: it checks the token first and then refuses the body. A test has a stand-in that answers
+  as `infra/push-relay` does. Resend is never asked, and the finding says so.
 - **One checkup for all servers.** The job has one row, and one worker holds it.
 - **No more than the proxy takes.** An owner can't save an upload limit above `AULORA_MAX_UPLOAD`, and `limits`
   never returns a larger one. A proxy of your own has its own limit, which the server can't know.
