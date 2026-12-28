@@ -33,8 +33,7 @@ let text = pages.text(0)?;                             // letters, and where eac
   sandbox closes, and read only if a page needs them:
   - `Setup::fallback` for Chinese, Japanese and Korean.
   - `Setup::letters` for single letters that a font lacks: Greek, Cyrillic and Hebrew ones. It is used only for these, so
-    that Latin text looks as it does without it. Notes and fields in Helvetica may use it as a whole. They are always
-    upright and not bold. Old files that name such letters in a font of the kind Type 1 still have holes.
+    that Latin text looks as it does without it. Notes and fields in Helvetica may use it as a whole.
 - **Arabic has no font.** PDFium takes the basic shape of each letter and joins none, which is wrong in Arabic. A hole that
   is announced is better.
 - **Holes are announced.** If letters are missing all the same, `Text::missing` says so, and a viewer has to say
@@ -151,6 +150,16 @@ no network. The numbers are from 28 December 2026, commit `15948541`. The middle
 - **Two at once.** With two processes the server draws 30 pages of the report in a second, 13 scans or 2 maps. With
   four or eight it is the same number, and each only waits longer.
 - The process is as closed there as on the runner itself, also in a container without any capability.
+
+## Known limits
+
+- **Bold and slanted letters from `Setup::letters` look regular.** If a file names Arial Bold without bringing it along,
+  its Latin letters are bold, and its Greek, Cyrillic and Hebrew ones aren't. This goes for text of the page and for fields.
+- **Old files with fonts of the kind Type 1** that name Greek, Cyrillic or Hebrew letters and don't bring the font along
+  still have holes. PDFium looks for no other font there. `Text::missing` says so.
+- **Arabic** without its font has holes, as said above.
+- **In fields** the place of a single letter is only roughly right, and `Text::missing` doesn't notice letters that are
+  missing there.
 
 ## Not tried yet
 
