@@ -132,7 +132,9 @@ pub async fn shape(
     context.set_onstatechange(Some(stalls.as_ref().unchecked_ref()));
     let shaped = Shaped {
         context,
-        raw: raw.clone(),
+        // `raw.clone()` would be the browser's own: a second track, while the first goes on
+        // recording and nobody can stop it any more.
+        raw: Clone::clone(raw),
         node,
         _source: source,
         _stalls: stalls,
