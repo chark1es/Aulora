@@ -427,24 +427,55 @@ fn no_sound_leaves_before_the_notice_of_a_transcript_was_seen() {
         transcript: Some(id("t")),
         ..call(version)
     };
-    let mut session = seated();
-    assert!(!session.is_quiet());
-    assert_eq!(hear(&mut session, recorded(2), 1_000), [Effect::Hold(true)]);
+    let mut session = Session::new(id("me"), id("tab"));
+    session.join(channel());
+    let effects = session.entered(1, joined(recorded(1)), 1_000);
+    assert_eq!(effects.last(), Some(&Effect::Hold(true)));
+    session.connected(1, 1_500);
     assert!(session.is_quiet());
     assert_eq!(session.tick(3_999), []);
     assert_eq!(session.tick(4_000), [Effect::Hold(false)]);
+    assert!(!session.is_quiet());
     assert_eq!(
-        hear(&mut session, recorded(3), 5_000),
+        hear(&mut session, recorded(2), 5_000),
         [],
         "the same transcript"
     );
+}
 
-    // The same for somebody who comes later.
-    let mut late = Session::new(id("me"), id("tab"));
-    late.join(channel());
-    let effects = late.entered(1, joined(recorded(1)), 0);
-    assert_eq!(effects.last(), Some(&Effect::Hold(true)));
-    assert!(late.is_quiet());
+#[test]
+fn a_call_goes_on_when_a_transcript_starts_in_the_middle() {
+    let recorded = |version, transcript| Call {
+        transcript: Some(id(transcript)),
+        ..call(version)
+    };
+    let mut session = seated();
+    assert_eq!(hear(&mut session, recorded(2, "t"), 1_000), []);
+    assert!(!session.is_quiet());
+    // Also after the connection broke: they were heard before.
+    session.over(1, false, 2_000);
+    assert_eq!(hear(&mut session, recorded(3, "u"), 2_000), []);
+    assert!(!session.is_quiet());
+}
+
+#[test]
+fn another_transcript_before_the_first_word_waits_from_the_start() {
+    let recorded = |version, transcript| Call {
+        transcript: Some(id(transcript)),
+        ..call(version)
+    };
+    let mut session = Session::new(id("me"), id("tab"));
+    session.join(channel());
+    session.entered(1, joined(recorded(1, "t")), 0);
+    session.connected(1, 500);
+    assert_eq!(hear(&mut session, recorded(2, "u"), 2_000), []);
+    assert_eq!(session.tick(3_000), []);
+    assert_eq!(session.tick(5_000), [Effect::Hold(false)]);
+    // Without any transcript there is nothing to wait for.
+    let mut session = Session::new(id("me"), id("tab"));
+    session.join(channel());
+    session.entered(1, joined(recorded(1, "t")), 0);
+    assert_eq!(hear(&mut session, call(2), 1_000), [Effect::Hold(false)]);
 }
 
 #[test]
