@@ -1,0 +1,31 @@
+[package]
+name = "aulora-client-update"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# Lets a feed and packages come from this computer, without TLS. Only for trying the exchange.
+trial = []
+
+[dependencies]
+aulora-api-client = { path = "../api-client" }
+base64 = "0.22"
+# Only names what `reqwest` hands over.
+bytes = "1"
+# Reads the signatures of 1.x's update key. It has no dependencies.
+minisign-verify = "0.3.2"
+# The app says whom to trust, as for its servers.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { workspace = true, features = ["fs", "io-util"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-version = "0.1.7"
+
+[[example]]
+name = "exchange"
+required-features = ["trial"]
