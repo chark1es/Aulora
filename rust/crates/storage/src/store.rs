@@ -21,6 +21,7 @@ pub(crate) const DRAFT: Table = Table(4);
 pub(crate) const WINDOW: Table = Table(5);
 pub(crate) const SEGMENT: Table = Table(6);
 pub(crate) const MARKER: Table = Table(7);
+pub(crate) const SETTING: Table = Table(8);
 /// Collections use the tables from here up.
 pub(crate) const FIRST_COLLECTION: u8 = 32;
 
