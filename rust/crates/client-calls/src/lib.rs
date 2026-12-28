@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 mod answer;
 pub mod guest;
+pub mod invite;
 mod service;
 pub mod stage;
 pub use answer::{entry, granted, meeting_entry};

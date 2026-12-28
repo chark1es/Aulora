@@ -24,13 +24,17 @@ pub fn code(fragment: &str) -> Option<&str> {
 /// nothing, so a lost answer can be asked for once more.
 #[must_use]
 pub fn token(random: [u8; 32]) -> String {
+    secret(TOKEN_PREFIX, random)
+}
+
+pub(crate) fn secret(prefix: &str, random: [u8; 32]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut token = String::from(TOKEN_PREFIX);
+    let mut secret = String::from(prefix);
     for byte in random {
-        token.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        token.push(char::from(DIGITS[usize::from(byte & 15)]));
+        secret.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        secret.push(char::from(DIGITS[usize::from(byte & 15)]));
     }
-    token
+    secret
 }
 
 /// Whether one can ask to be let in.
