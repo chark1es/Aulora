@@ -525,8 +525,9 @@ both!(
 
 /// A rename moves the version just before an edit, and every head read since is one
 /// change behind: P, at a version nobody had seen when the edit was listed. The edit
-/// cannot be captured either. Gives the edit, after a push has been tried.
-async fn listed_behind_a_stale_head(world: &World) -> String {
+/// cannot be captured, and from then on Drive's listing leaves it out. Runs until the
+/// gap is on record, and gives the edit.
+async fn lost_behind_a_stale_head(world: &World) -> String {
     world.fake.state().changes_lag_ms = 30 * MINUTE;
     no_pin(world);
     let (file, listed) = (world.drive_file.clone(), AtomicBool::new(false));
@@ -539,24 +540,46 @@ async fn listed_behind_a_stale_head(world: &World) -> String {
                     fake.fault(Kind::Head, 0, Effect::Stale(1));
                 }
             }
+            // Seen once more, it would be owed again, whatever became of it.
+            (Kind::Pin, Side::Before) => fake.hide(&fake.head_of(&file)),
             // No push may get this far. For one that does, the past is over.
             (Kind::Final, Side::Before) => fake.state().faults.clear(),
             _ => {}
         }
     });
-    world.push(U).await;
-    world.fake.revisions_of(&world.drive_file)[1].clone()
+    world.save(&pdf(U)).await;
+    for _ in 0..100 {
+        if !world.gaps().await.is_empty() {
+            break;
+        }
+        world.engine.schedule().await.unwrap();
+        let ran = world.engine.run_next("worker-a").await.unwrap();
+        if ran.is_none() {
+            let next = world.engine.next_due().await.unwrap();
+            let wait = next.expect("the edit is still to be captured") - world.clock.now();
+            world.clock.advance(wait.max(0));
+        }
+    }
+    let edit = world.fake.revisions_of(&world.drive_file)[1].clone();
+    assert_eq!(world.gaps_of(&edit).await, ["G3 pin denied or failed"]);
+    assert_eq!(world.fake.calls(Kind::Final), 0, "nothing was sent so far");
+    edit
 }
+
+/// What the ledger says ended the attempts at a revision.
+const LOST: &str = "SELECT lost FROM drive_revisions WHERE link_id=$1 AND lost IS NOT NULL";
 
 both!(
     r12_a_stale_read_at_a_higher_version_does_not_clear_a_listed_edit,
     |shared| {
         let world = World::single(shared).await;
-        let edit = listed_behind_a_stale_head(&world).await;
+        let edit = lost_behind_a_stale_head(&world).await;
+        assert_eq!(world.texts(LOST).await, ["G3"]);
+        world.run().await;
         assert_eq!(world.fake.calls(Kind::Final), 0, "Drive's head is the edit");
-        assert_eq!(world.gaps_of(&edit).await, ["G3 pin denied or failed"]);
         let status = world.status().await;
         assert_eq!(status.state, LinkState::Blocked, "{status:?}");
+        world.check().await;
         world.fake.state().faults.clear();
         world.fake.settle();
         world.clock.advance(61 * MINUTE);
@@ -566,7 +589,8 @@ both!(
     }
 );
 
-// The same history, with a gap taken for the end of the doubt.
+// The same history, with a gap taken for the end of the doubt: the planted line has
+// written G2 beside a gap that says G3, and a push goes over the edit.
 #[tokio::test]
 async fn catches_going_over_a_revision_that_could_not_be_captured() {
     let shape = Shape {
@@ -575,7 +599,10 @@ async fn catches_going_over_a_revision_that_could_not_be_captured() {
         ..Shape::default()
     };
     let world = World::shaped(Base::new().await, shape).await;
-    listed_behind_a_stale_head(&world).await;
+    lost_behind_a_stale_head(&world).await;
+    assert_eq!(world.texts(LOST).await, ["G2"], "the bug is not planted");
+    world.run().await;
+    assert_eq!(world.fake.calls(Kind::Final), 1, "nothing went over it");
     let judged = check::invariants(&world).await;
     let why = judged.expect_err("the bug went unseen");
     assert!(why.contains("went over it"), "{why}");
