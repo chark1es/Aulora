@@ -89,7 +89,8 @@ impl PendingVisit {
         Some(page.into())
     }
 
-    pub(crate) fn is_over(&self, now: i64) -> bool {
+    /// Whether it is too late for the browser to come back. Forget the visit then.
+    pub fn is_over(&self, now: i64) -> bool {
         !(self.started_at..self.started_at + VISIT_MS).contains(&now)
     }
 
