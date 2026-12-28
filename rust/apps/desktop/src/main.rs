@@ -10,6 +10,7 @@ mod notes;
 mod past;
 mod people;
 mod picture;
+mod saving;
 #[cfg(test)]
 mod services;
 mod session;

@@ -19,7 +19,8 @@ phones use it. [The contract](../../../docs/rust-redesign/client-handoff.md) say
 ## What to hold to
 
 1. **Never send any of it.** Put it into a conversation's draft when somebody asks for that, and let them send it.
-2. **`Uncertain` can have arrived.** `State::words` says so. Show that beside the text.
+2. **`Uncertain` can have arrived.** `State::words` says so. Show that beside the text. The list can also be older than
+   the last minutes of 1.x, so anything in it can have been sent since. Never say that nothing was.
 3. **Change nothing in 1.x's folder,** so that going back works. Our own file has keys and addresses, and no word of a
    message.
 4. **Ask `work_of` after every sign-in.** The person's ID is the same in 2.0. The address in `server` isn't: 1.x talked to
