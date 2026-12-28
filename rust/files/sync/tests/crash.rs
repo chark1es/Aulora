@@ -102,9 +102,10 @@ async fn outcomes(world: &World) -> Outcomes {
     for capture in &status.captures {
         captured.push(world.bytes(capture.revision).await);
     }
+    let pins = world.fake.state().pins_of(&world.drive_file);
     Outcomes {
         captured,
-        pins: world.fake.state().pins_of(&world.drive_file),
+        pins,
         state: status.state,
         reasons: status.reasons,
         drive: world.fake.head_bytes(&world.drive_file),

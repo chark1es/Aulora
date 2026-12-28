@@ -376,7 +376,7 @@ both!(rt7_injected_proof_is_the_only_thing_missing, |shared| {
     assert_eq!(world.engine.clean_up(file).await.unwrap(), 1);
     assert_eq!(world.engine.clean_up(file).await.unwrap(), 0, "freed once");
     let deleted = world.fake.state().deleted.clone();
-    assert_eq!(deleted, [b.clone()], "only that revision");
+    assert_eq!(deleted, std::slice::from_ref(&b), "only that revision");
     assert_eq!(world.bytes(capture.revision).await, pdf(B));
     world.clock.advance(61 * MINUTE);
     world.sync().await;
