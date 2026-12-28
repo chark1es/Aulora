@@ -58,6 +58,12 @@ if (-not $Version.StartsWith("1.")) {
   if (Compare-Object $left $wanted) { Stop-Check "the folder has $left" }
   $about = (Get-Item -LiteralPath $program).VersionInfo
   if ($about.ProductVersion -ne $Version) { Stop-Check "the program calls itself $($about.ProductVersion)" }
+  # The manifest that GPUI brings. Without it, windows are blurry on most screens and the
+  # system's dialogs look like those of Windows 2000.
+  $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($program))
+  foreach ($wanted in "PerMonitorV2", "Microsoft.Windows.Common-Controls", "8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a") {
+    if (-not $text.Contains($wanted)) { Stop-Check "the program's manifest lacks $wanted" }
+  }
   # In place, because otherwise it copies itself and this would not wait for it.
   Invoke-Installer (Join-Path $folder "uninstall.exe") @("/S", "_?=$folder")
   if (@(Get-Entries).Count -ne 0) { Stop-Check "the list of programs still has it" }
