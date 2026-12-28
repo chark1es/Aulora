@@ -131,6 +131,8 @@ the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
   [`visits.rs`](features/identity/src/visits.rs).
 - The way back from a provider and the link in a password mail have a secret in the fragment. `arrive()`
   takes it out of the address before anything else runs.
+- The browser takes the cookie of every answer, also of one that nobody waits for any more. So requests
+  that can sign someone in go one at a time, and a session that was given up is ended.
 - Signing out deletes what this browser stored, says so if it can't confirm that, and starts the next
   person at the beginning.
 
@@ -160,7 +162,7 @@ the message that quotes it.
 | Later: people and invites | 33 kB (now 30 kB) |
 | Later: settings | 43 kB (now 39 kB) |
 | Later: administration | 65 kB (now 60 kB) |
-| Later: what these share | 25 kB (now 19 kB) |
+| Later: what these share | 42 kB (was 19 kB before the parser for addresses moved here) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.
