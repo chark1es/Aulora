@@ -177,6 +177,45 @@ table(
     .slice(0, 30)
     .map(compressed),
 );
+// What it is that was made for the largest of these modules.
+for (const { name } of group(owner).slice(0, 7)) {
+  const own = functions.filter((one) => owner(one.name) === name);
+  const groups = new Map();
+  for (const one of own) {
+    const held = groups.get(generic(one.name)) ?? { size: 0, count: 0, example: one.name };
+    held.size += one.size;
+    held.count++;
+    groups.set(generic(one.name), held);
+  }
+  const rows = [...groups].sort(([, a], [, b]) => b.size - a.size).slice(0, 25);
+  table(
+    `Made for ${name}`,
+    ["function", "bytes", "copies"],
+    rows.map(([one, held]) => [short(one), held.size, held.count]),
+  );
+}
+// A map or a set with another type in it is a copy of all of its code.
+const trees = new Map();
+for (const one of functions) {
+  if (!/alloc::collections::btree/.test(one.name)) continue;
+  // Everything up to the end of the types, however deep they are.
+  const types = /(?:NodeRef|Handle|BTreeMap|BTreeSet|BalancingContext|IntoIter|Iter|Entry|KV)<(.{0,400})/.exec(one.name)?.[1];
+  const inside = [...(types ?? "").matchAll(/\b(?:aulora_\w+(?:::\w+)+|alloc::string::String|u\d+|i\d+|bool)\b/g)];
+  const key = [...new Set(inside.map(([type]) => type.replace(/^.*::(\w+::\w+)$/, "$1")))].slice(0, 3).join(", ");
+  const held = trees.get(key) ?? { size: 0, count: 0, bodies: [] };
+  held.size += one.size;
+  held.count++;
+  held.bodies.push(one.body);
+  trees.set(key, held);
+}
+table(
+  "Maps and sets, by what is in them",
+  ["types", "bytes", "brotli", "functions"],
+  [...trees]
+    .sort(([, a], [, b]) => b.size - a.size)
+    .slice(0, 50)
+    .map(([key, held]) => [key || "?", held.size, brotli(Buffer.concat(held.bodies)), held.count]),
+);
 table(
   "Largest functions",
   ["function", "bytes"],
