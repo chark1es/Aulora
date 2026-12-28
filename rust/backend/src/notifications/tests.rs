@@ -6,7 +6,8 @@ use crate::{
     support::{Fixture, call, server_with},
 };
 use aulora_api::{
-    Client, Code, Command, Id, Query, Server, access as rights, chat, notifications::*, people,
+    Client, Code, Command, Id, Query, Server, access as rights, calls, chat, notifications::*,
+    people,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as URL};
 use ring::{
@@ -43,6 +44,8 @@ enum Answer {
     /// The connection breaks after the request has left.
     Broken,
     Silent,
+    /// Agrees to whatever isn't a wake.
+    Other,
 }
 
 struct Seen {
@@ -78,9 +81,9 @@ impl Services {
 
     fn note(&self, request: Request) -> Answer {
         let wake = request.url.ends_with("/v1/wake");
-        // The checkup asks whether the relay is well. That wakes nobody.
+        // The checkup and the media server's rooms wake nobody.
         if !wake && !request.url.starts_with("https://push.example.com/") {
-            return Answer::Status(200);
+            return Answer::Other;
         }
         let mut to = request.url.clone();
         if wake {
@@ -116,6 +119,7 @@ impl HttpClient for Services {
                     let body = json!({"error": "delivery-failed", "status": status});
                     (502, body.to_string())
                 }
+                Answer::Other => (200, "{}".into()),
                 Answer::NotSent => return Err(Undelivered::NotSent),
                 Answer::Broken => return Err(Undelivered::Unknown),
                 Answer::Silent => std::future::pending::<(u16, String)>().await,
@@ -160,7 +164,10 @@ async fn world() -> Option<World> {
             .with("VAPID_PRIVATE_KEY", &secret)
             .with("PUSH_RELAY_URL", "http://push-relay:8790/")
             .with("PUSH_RELAY_TOKEN", "synthetic")
-            .with("AULORA_SERVER_ID", "server-1");
+            .with("AULORA_SERVER_ID", "server-1")
+            .with("LIVEKIT_API_URL", "http://livekit.example:7880")
+            .with("LIVEKIT_API_KEY", "synthetic")
+            .with("LIVEKIT_API_SECRET", "synthetic");
     })
     .await?;
     for name in ["owner", "mira", "theo", "zoe", "ada", "stranger"] {
@@ -1140,10 +1147,11 @@ fn say(channel: &str, body: &str, mentions: chat::Mentions) -> chat::SendMessage
     }
 }
 
-/// Lets everyone write and mention everybody.
+/// Lets everyone write, mention everybody and call.
 async fn talkative(world: &World) {
     use rights::Permission::{
-        MentionEveryone, PinMessages, ReadHistory, SendInThreads, SendMessages, ViewChannel,
+        Connect, MentionEveryone, PinMessages, ReadHistory, SendInThreads, SendMessages, Speak,
+        ViewChannel,
     };
     let bits = rights::Permissions::of(&[
         ViewChannel,
@@ -1152,6 +1160,8 @@ async fn talkative(world: &World) {
         SendInThreads,
         MentionEveryone,
         PinMessages,
+        Connect,
+        Speak,
     ])
     .bits();
     let sql = format!("UPDATE roles SET permissions = {bits} WHERE id = 'everyone'");
@@ -1219,6 +1229,55 @@ async fn a_real_message_wakes_and_a_deleted_one_does_not() {
     let message = sent.unwrap().id;
     world.run("mira", chat::Delete { message }).await.unwrap();
     assert!(woken().await.is_empty());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_call_rings_and_is_missed() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    let theo = world.device("theo", web("theo")).await;
+    world.browsers(&["mira", "zoe"]).await;
+    let open = rights::OpenDirect {
+        users: vec![id("theo"), id("zoe")],
+        group: true,
+    };
+    let channel = world.run("mira", open).await.unwrap();
+    let start = calls::StartCall {
+        channel: channel.clone(),
+        kind: calls::CallKind::Voice,
+        ring: None,
+        client: id("client-1"),
+        takeover: false,
+    };
+    let about = async || {
+        let woken = world.ask(&theo, GetWake { wake: None }).await.unwrap();
+        woken.map(|woken| (woken.kind, woken.subject, woken.channel))
+    };
+    let calls::Entry::Joined { call, .. } = world.run("mira", start).await.unwrap() else {
+        panic!("nothing keeps her from calling");
+    };
+    let call = call.id;
+    // Zoe declines before anything has left.
+    world
+        .run("zoe", calls::DeclineCall { call: call.clone() })
+        .await
+        .unwrap();
+    drain(&world.server.state).await;
+    assert_eq!(world.services.take(), ["theo"]);
+    let ringing = (NoticeKind::Ring, call.clone(), Some(channel.clone()));
+    assert_eq!(about().await, Some(ringing));
+    world
+        .run("mira", calls::EndCall { call: call.clone() })
+        .await
+        .unwrap();
+    drain(&world.server.state).await;
+    // Whoever declined didn't miss it.
+    assert_eq!(world.services.take(), ["theo"]);
+    let missed = (NoticeKind::MissedCall, call, Some(channel.clone()));
+    assert_eq!(about().await, Some(missed));
     world.server.close().await;
 }
 

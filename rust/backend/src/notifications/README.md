@@ -39,8 +39,8 @@ it does nothing. **Name generously:** each person is checked again just before t
 | Board | Someone is assigned or named | `Card`, with `people` and without a channel |
 | Bots | They post messages | Nothing of their own: chat sends the notice |
 
-Chat is connected in [`hooks.rs`](hooks.rs) and needs no call of its own. Calls will be connected there too, once
-their package has landed. Meetings and the board call `notify` themselves.
+Chat and calls are connected in [`hooks.rs`](hooks.rs), so they need no call of their own. Meetings and
+the board call `notify` themselves.
 
 **Who may see it** depends on the kind: `Message` needs `ReadHistory` in the channel, `Card` needs
 `ViewKanban`, and the others need to see the channel, or without one to be a member. A meeting with a

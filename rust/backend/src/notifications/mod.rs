@@ -10,7 +10,7 @@ mod spread;
 mod tests;
 mod wakes;
 
-#[allow(unused_imports)] // For calls, meetings and the board.
+#[allow(unused_imports)] // For meetings and the board.
 pub(crate) use spread::{Audience, Notice, notify, withdraw};
 
 use crate::{Cleanup, Ctx, Module, Result};
@@ -28,6 +28,7 @@ pub fn module() -> Module {
         .job::<spread::Sweep>()
         .cleanup::<Personal>()
         .message_hook::<hooks::Messages>()
+        .watch_calls::<hooks::Rings>()
         .import::<import::Preferences>()
         .import::<import::Devices>()
         .command::<api::SetLevel>()
