@@ -7,7 +7,7 @@ What a 1.x app expects of them, and what the owner has to set up, is in
 | --- | --- |
 | [`linux.sh`](linux.sh), [`AppRun`](AppRun) | The `.deb` and the AppImage |
 | [`macos.sh`](macos.sh), [`Info.plist`](Info.plist), [`Entitlements.plist`](Entitlements.plist) | The app, its signature, the update and the `.dmg` |
-| [`windows.ps1`](windows.ps1), [`aulora.nsi`](aulora.nsi), [`aulora.manifest`](aulora.manifest) | The installer, and the icon and version in the program |
+| [`windows.ps1`](windows.ps1), [`aulora.nsi`](aulora.nsi) | The installer, and the icon and version in the program |
 | [`legal.py`](legal.py) | The licence files that stand beside the app |
 | [`signatures.sh`](signatures.sh) | Signs the updates, and compares the files with `parts.json` |
 

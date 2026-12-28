@@ -4,8 +4,8 @@
 #   windows.ps1 resources <version> <folder with icons> <new file.res>
 #   windows.ps1 installer <version> <program> <folder with icons> <folder for the package>
 #
-# The first one comes before the program is linked: its icon, its version, and what it
-# tells Windows about itself.
+# The first one comes before the program is linked: its icon and its version. GPUI brings the
+# manifest, which says that the app follows the size of each screen. There can be only one.
 param(
   [Parameter(Mandatory)][ValidateSet("resources", "installer")][string]$What,
   [Parameter(Mandatory)][string]$Version,
@@ -32,12 +32,10 @@ function New-Resources([string]$Icons, [string]$Target) {
     Sort-Object { [Version]$_.Directory.Parent.Name }
   if (-not $kits) { throw "there is no rc.exe" }
   Copy-Item (Join-Path $Icons "icon.ico") (Join-Path $work "icon.ico")
-  Copy-Item (Join-Path $here "aulora.manifest") (Join-Path $work "aulora.manifest")
   $commas = $numbers.Replace(".", ",") + ",0"
   # GPUI looks for the icon under number 1.
   @"
 1 ICON "icon.ico"
-1 24 "aulora.manifest"
 1 VERSIONINFO
 FILEVERSION $commas
 PRODUCTVERSION $commas
