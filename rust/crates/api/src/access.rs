@@ -374,7 +374,8 @@ pub struct Access {
 
 /// The snapshot of `workspace`. Its events replace one part each:
 /// `workspace`, `roles`, `categories`, `access`, `channel` ([`Channel`]) and
-/// `member` ([`MemberChange`]).
+/// `member` ([`MemberChange`]). `invite` ([`InviteChange`]) belongs to the list of
+/// [`Invites`] and has no data for whoever may not see that.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSnapshot {
@@ -423,6 +424,14 @@ pub struct MemberView {
 pub struct MemberChange {
     pub user: Id,
     pub member: Option<MemberView>,
+}
+
+/// `invite` is `None` once it is deleted.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteChange {
+    pub id: Id,
+    pub invite: Option<Invite>,
 }
 
 /// What decided about a permission, last word first.
@@ -527,6 +536,19 @@ pub enum InviteStatus {
     Exhausted,
 }
 
+/// What became of the mail with an invite. A `reason` is a sentence for people.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum InviteMail {
+    /// It waits for its turn. With a reason, a try has failed and there will be
+    /// another.
+    Waiting { reason: Option<String> },
+    /// The mail relay has taken it. Whether it arrived, the server can't know.
+    Sent,
+    /// Nobody tries again. The link still works, and a new invite sends a new mail.
+    Failed { reason: String },
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Redemption {
@@ -546,6 +568,8 @@ pub struct Invite {
     /// The last characters of the code, to tell invites apart.
     pub hint: String,
     pub email: Option<String>,
+    /// `None` if the server sent no mail for it.
+    pub mail: Option<InviteMail>,
     /// Zero is unlimited.
     pub max_uses: i32,
     pub uses: i32,
@@ -643,7 +667,7 @@ pub fn parse_channel_link(link: &str) -> Option<(&str, Id)> {
 }
 
 macro_rules! requests {
-    ($kind:ident: $($(#[$note:meta])* $name:ident($wire:literal) -> $output:ty {
+    ($kind:ident: $($(#[$note:meta])* $name:ident($wire:literal $(, LARGE = $large:literal)?) -> $output:ty {
         $($(#[$field_note:meta])* $field:ident: $type:ty,)*
     })*) => {$(
         $(#[$note])*
@@ -654,6 +678,7 @@ macro_rules! requests {
         }
         impl $kind for $name {
             const NAME: &'static str = $wire;
+            $(const LARGE: bool = $large;)?
             type Output = $output;
         }
     )*};

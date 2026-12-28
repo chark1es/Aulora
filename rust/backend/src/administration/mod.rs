@@ -7,6 +7,7 @@
 mod backups;
 mod checkup;
 mod counts;
+mod import;
 mod jobs;
 mod overview;
 mod settings;
@@ -28,6 +29,12 @@ pub(crate) fn changed(ctx: &mut Ctx, what: &'static str) {
     ctx.emit(STREAM, what, json!({}));
 }
 
+/// Counts everything again, after a restore. What the backup had counted is old.
+pub(crate) async fn recount(pool: &sqlx::PgPool, now: i64) -> Result<()> {
+    let mut db = pool.acquire().await?;
+    counts::measure(&mut db, now).await
+}
+
 /// For owners only. It says that something changed, and queries say what.
 struct Feed;
 impl Stream for Feed {
@@ -47,11 +54,16 @@ impl Stream for Feed {
 }
 
 pub fn module() -> Module {
-    Module::new()
+    let module = Module::new()
         .migration(
             1500,
             "administration",
             include_str!("../../migrations/1500_administration.sql"),
+        )
+        .migration(
+            1501,
+            "old database",
+            include_str!("../../migrations/1501_old_database.sql"),
         )
         .migration(
             1502,
@@ -69,5 +81,6 @@ pub fn module() -> Module {
         .command::<SetStorage>()
         .job::<checkup::Checkup>()
         .job::<checkup::Now>()
-        .routes(Router::new().route(path::SETTINGS, post(settings::change)))
+        .routes(Router::new().route(path::SETTINGS, post(settings::change)));
+    import::importers(module)
 }

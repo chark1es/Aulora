@@ -185,6 +185,8 @@ impl Export {
             stored.push_str(&format!("{row}\n"));
         }
         tables.insert("_storage".into(), stored.into_bytes());
+        // Convex gives every component one, also if it never stored a file.
+        tables.insert("_components/betterAuth/_storage".into(), Vec::new());
         let names: BTreeSet<&str> = tables
             .keys()
             .map(String::as_str)

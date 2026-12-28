@@ -1,12 +1,9 @@
 //! A bot's code and environment. Both are kept as revisions that never change,
 //! so that what a person deploys is exactly what they looked at.
 use super::{Actor, changed, managing, store};
-use crate::{
-    Answer, Caller, Ctx, Error, Handle, Result, State, View, access::Member, command, http::Body,
-    stored_id,
-};
+use crate::{Answer, Ctx, Error, Handle, Result, State, View, access::Member, stored_id};
 use aulora_api::{
-    Call, Code, Command, Id,
+    Code, Id,
     bots::{
         Bot, File, GetSource, Language, MAX_ENV, MAX_ENV_BYTES, MAX_FILE_BYTES, MAX_FILES,
         MAX_TOTAL_BYTES, Revision, Revisions, SaveFiles, SetEnv, Setting, Source, Template,
@@ -14,8 +11,7 @@ use aulora_api::{
     },
 };
 use aulora_crypto::{Context, scope};
-use axum::{Json, extract::State as Shared};
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -401,19 +397,6 @@ impl Handle for SetEnv {
         };
         save(ctx, &actor, &self.bot, change).await
     }
-}
-
-/// The same command for files that don't fit into an ordinary frame. Its
-/// operation ID, receipt and answer are the same too.
-pub(super) async fn save_large(
-    Shared(state): Shared<State>,
-    caller: Caller,
-    Body(call): Body<Call>,
-) -> Result<Json<Value>> {
-    if call.name != SaveFiles::NAME {
-        return Err(Error::invalid("Only files can be saved here."));
-    }
-    command::execute(&state, &caller, &call).await.map(Json)
 }
 
 impl Answer for Revisions {

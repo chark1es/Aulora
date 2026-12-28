@@ -1,6 +1,6 @@
 //! The workspace's name, policies and switches.
 use super::{Permission, Scope, WORKSPACE, audit, everyone_changed, manage, maybe, store, text};
-use crate::{Answer, Ctx, Error, Handle, Result, View};
+use crate::{Answer, Ctx, Error, Handle, Result, View, connections};
 use aulora_api::{
     Code, Id,
     access::{Addon, GetSettings, SetAddon, Settings, UpdateSettings, UpdateWorkspace},
@@ -62,17 +62,26 @@ pub(super) async fn save(db: &mut PgConnection, settings: &Settings) -> Result<(
     Ok(())
 }
 
-/// Refuses while the operator has the addon switched off. Roles are a separate
-/// question.
-#[allow(dead_code)] // Each optional feature calls it.
-pub(crate) async fn require_addon(db: &mut PgConnection, addon: Addon) -> Result<()> {
-    if load(db).await?.addons.contains(&addon) {
-        return Ok(());
-    }
-    Err(Error::new(
+/// Whether the addon is on, for work that waits meanwhile instead of failing.
+pub(crate) async fn addon_on(db: &mut PgConnection, addon: Addon) -> Result<bool> {
+    Ok(load(db).await?.addons.contains(&addon))
+}
+
+pub(crate) fn switched_off() -> Error {
+    Error::new(
         Code::Denied,
         "This is turned off for the workspace. Someone who manages the workspace can turn it on.",
-    ))
+    )
+}
+
+/// Refuses while the operator has the addon switched off. Roles are a separate
+/// question.
+pub(crate) async fn require_addon(db: &mut PgConnection, addon: Addon) -> Result<()> {
+    if addon_on(db, addon).await? {
+        Ok(())
+    } else {
+        Err(switched_off())
+    }
 }
 
 impl Handle for UpdateWorkspace {
@@ -223,6 +232,9 @@ impl Handle for SetAddon {
             return Ok(());
         }
         save(ctx.db(), &settings).await?;
+        if self.enabled {
+            connections::switched_on(ctx, self.addon).await?;
+        }
         ctx.emit(WORKSPACE, "workspace", json!({}));
         // The state of each section is part of a member's own access.
         everyone_changed(ctx);

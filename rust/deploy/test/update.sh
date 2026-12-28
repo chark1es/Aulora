@@ -21,6 +21,15 @@ sed -i 's/A rehearsal/A rehearsaI/' "$work/release.json"
 if ctl update --yes 2> "$work/errors"; then fail 'it took an altered release'; fi
 grep -q "isn't signed" "$work/errors"
 
+step 'a download that breaks off is tried again'
+announce next
+docker stop registry
+ctl update --download > "$work/download.log" 2>&1 &
+downloading=$!
+wait_for 60 'the first failure' grep -q 'Trying again' "$work/download.log"
+docker start registry
+wait "$downloading" || { cat "$work/download.log"; fail 'one failure was enough to give up'; }
+
 step 'a version that never gets well is undone, with its migration'
 announce broken
 if ctl update --yes 2> "$work/errors"; then fail 'a broken version was accepted'; fi
@@ -31,6 +40,49 @@ proxy_ready
 [ "$(migrated)" = f ] || fail 'the migration stayed'
 [ "$(name)" = 'before the update' ]
 client alive "$token" || fail 'the way back ended sessions'
+# Nobody wrote into what the failed update left, so it holds nothing up.
+[ "$(DATABASE=postgres sql "SELECT count(*) FILTER (WHERE datname LIKE 'aulora\\_failed\\_%') || ' ' ||
+  count(*) FILTER (WHERE datname LIKE 'aulora\\_before\\_%') FROM pg_database")" = '1 0' ]
+
+step 'a version that fails on trial has sent nothing, and nobody got in'
+# A real letter waits, and becomes due while the new version is on trial.
+docker stop "$relay"
+get -f -H 'content-type: application/json' -d '{"email":"owner@example.com"}' "$api/v2/auth/reset"
+letter() { sql "SELECT $1 FROM jobs WHERE kind = 'mail.send'"; }
+wait_for 30 'the letter' eval '[ "$(letter "count(*)")" = 1 ]'
+postponed() {
+  [ "$(sql "WITH later AS (UPDATE jobs SET attempts = 1, run_at = (extract(epoch FROM now()) * 1000)::bigint + 90000
+    WHERE kind = 'mail.send' AND state = 'queued' RETURNING 1) SELECT count(*) FROM later")" = 1 ]
+}
+wait_for 30 'a letter that nobody is sending' postponed
+docker start "$relay"
+wait_for_container "$relay" mail_count
+letters=$(mail_count)
+due=$(letter run_at)
+announce unwell
+ctl update --yes > "$work/trial.log" 2>&1 &
+updating=$!
+on_trial() { [ "$(sql "SELECT trial_since IS NOT NULL FROM installation")" = t ]; }
+wait_for 90 'the trial' on_trial
+wait_for 90 'the server on trial' eval 'compose logs --no-color server | has "is on trial"'
+# Without its container the proxy forgets that it should turn people away.
+compose restart proxy
+proxy_ready
+overdue() { [ "$(sql 'SELECT (extract(epoch FROM now()) * 1000)::bigint')" -gt $((due + 10000)) ]; }
+wait_for 120 'the time of the letter' overdue
+on_trial || { cat "$work/trial.log"; fail 'the trial ended too early for this test'; }
+[ "$(status $api/v2/config)" = 503 ] || fail 'somebody got in'
+[ "$(letter "state || attempts")" = queued1 ] || fail 'a job ran on trial'
+[ "$(mail_count)" = "$letters" ] || fail 'a letter was sent on trial'
+if wait "$updating"; then fail 'the unwell version was accepted'; fi
+grep -q "$from runs again with all its data" "$work/trial.log" || { cat "$work/trial.log"; fail 'it ended otherwise'; }
+proxy_ready
+[ "$(version)" = "$from" ]
+[ "$(migrated)" = f ]
+client alive "$token"
+sent() { [ "$(mail_count)" = $((letters + 1)) ]; }
+wait_for 60 'the letter from the old version' sent
+if on_trial; then fail 'the old version is on trial'; fi
 
 step 'an update that loses its power halfway is finished'
 announce next
@@ -52,6 +104,7 @@ proxy_ready
 [ "$(name)" = 'before the update' ]
 client alive "$token"
 [ "$(status $api/health/ready)" = 200 ] || fail 'the proxy still turns visitors away'
+if on_trial; then fail 'an accepted version is still on trial'; fi
 
 step 'going back says what it costs'
 sql "UPDATE workspace SET name = 'written since'"

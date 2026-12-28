@@ -187,6 +187,11 @@ pub fn module() -> Module {
             "accounts",
             include_str!("../../migrations/0111_accounts.sql"),
         )
+        .migration(
+            112,
+            "one name of the workspace",
+            include_str!("../../migrations/0112_workspace_name.sql"),
+        )
         .append_only("factor_removals")
         .append_only("factor_verifications")
         .query::<aulora_api::identity::GetMe>()

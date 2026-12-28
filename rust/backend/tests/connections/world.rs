@@ -6,6 +6,7 @@ use super::{
 };
 use aulora_api::{
     Command, Id, Query,
+    access::{Addon, SetAddon},
     connections::{Access, Connection, Connections, Disconnect, Service, path},
     github::Fetch,
 };
@@ -119,7 +120,8 @@ impl World {
         })
         .await?;
         for sql in [
-            "UPDATE workspace SET id = 'team', claimed_at = 1",
+            r#"UPDATE workspace SET id = 'team', claimed_at = 1,
+                settings = '{"addons": ["github", "calendar", "drive"]}'"#,
             "INSERT INTO roles (id, name, position, permissions)
              VALUES ('everyone', 'everyone', 0, 1) ON CONFLICT DO NOTHING",
         ] {
@@ -212,6 +214,18 @@ impl World {
     }
     pub async fn fetch<F: Fetch>(&self, person: &Person, fetch: &F) -> Answer {
         self.post(person, F::PATH, json!(fetch)).await
+    }
+
+    /// Turns a part of the product on or off, as someone who manages the workspace.
+    pub async fn switch(&self, person: &Person, addon: Addon, enabled: bool) {
+        let owner = format!(
+            "UPDATE members SET owner = true WHERE user_id = '{}'",
+            person.id
+        );
+        self.sql(&owner).await;
+        self.command(person, &SetAddon { addon, enabled })
+            .await
+            .ok();
     }
 
     /// Runs every job that is due.

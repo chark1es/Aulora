@@ -19,11 +19,25 @@ Backups, restores, updates and what an operator asks at the machine. The
 - **A restore never writes into the live database.** It fills a new one, checks it, and exchanges the
   names. If anything fails before that, nothing has changed.
 - **Restored copies are held.** `installation.held_since` gives the server an HTTP client that reaches
-  nothing and stops the mail module. The address of the server is recorded too, so a copy that someone
+  nothing and stops the mail module. Only the file storage can be read, through `Outbound::files`, so that an
+  operator can check the files. Writing and deleting there is refused, because it can be the real server's. The address of the server is recorded too, so a copy that someone
   made by hand is also held when it starts at another address.
 - **A held copy never writes off site.** It has the real server's settings, and pruning would push that
   server's backups out.
 - **Requests are rows that the runner claims,** with a beat. A silent one counts as failed after two
   minutes, and a missed night is made up for.
+- **Nobody deletes an object while a replaced database is kept,** or on a held copy. Both databases use one
+  bucket, and going back would find the object missing. `NoBackup::hold` asks `may_delete_objects`, and every
+  cleanup needs that lock. It only looks which databases exist, so it ends by itself with `restore forget`.
+- **Before a database takes its place, it is made to fit the bucket** (`settle` in `restore.rs`), after a
+  restore as after `undo`. Every version of a file is read. What is lost is named and stops it, and `--force`
+  gives it up for good. Objects that the database doesn't know become deleted ones with their size. So the
+  quota counts them, and they go with the next cleanup after `restore forget`. The way back from a failed
+  update needs none of this, because nobody wrote since its backup.
+- **No total of the quota is stored.** It is added up from the rows each time. Only the overview keeps
+  counts of large tables, and a restore counts those again.
+- **A new version is on trial** until `auloractl` accepts it (`installation.trial_since`). The server
+  itself refuses people and starts no workers, so it doesn't matter if the proxy forgets to. Coolify
+  can't accept anything, so it has no trial.
 - **The server never migrates in a deployment.** It checks the list of migrations and refuses a
   database that is behind or ahead.

@@ -417,6 +417,10 @@ impl<'a> Xml<'a> {
             return Err(BAD);
         }
         let skipped = if source.starts_with('\u{feff}') { 3 } else { 0 };
+        // The reader would leave out a second one, and count from after it.
+        if source[skipped..].starts_with('\u{feff}') {
+            return Err(BAD);
+        }
         let mut reader = Reader::from_str(&source[skipped..]);
         let mut builder = Builder {
             xml: Xml {

@@ -14,7 +14,7 @@ pub(crate) struct Config {
     pub(super) sender: Sender,
     pub(super) relay: Relay,
     /// Of the saved settings. The environment has none.
-    revision: Option<String>,
+    pub(super) revision: Option<String>,
 }
 
 pub(super) enum Relay {
@@ -179,7 +179,7 @@ fn from_env(state: &State) -> Result<Option<Config>> {
                 None => 587,
                 Some(port) => port.parse().map_err(|_| wrong("SMTP_PORT"))?,
             };
-            let password = env.get("SMTP_PASSWORD").unwrap_or_default();
+            let password = env.exact("SMTP_PASSWORD").unwrap_or_default();
             let credentials = env
                 .get("SMTP_USER")
                 .map(|user| (user.to_owned(), password.to_owned()));
@@ -418,9 +418,16 @@ mod tests {
     #[tokio::test]
     async fn a_look_at_the_relay_signs_in_only_if_asked() {
         assert_eq!(heard(false).await, ["EHLO team.example", "NOOP", "QUIT"]);
+        // Then it also names the sender, whom a relay can refuse, and sends nothing.
         assert_eq!(
             heard(true).await,
-            ["EHLO team.example", "AUTH", "NOOP", "QUIT"]
+            [
+                "EHLO team.example",
+                "AUTH",
+                "MAIL FROM:<aulora@team.example>",
+                "NOOP",
+                "QUIT"
+            ]
         );
     }
 }

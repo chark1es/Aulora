@@ -1,11 +1,13 @@
 use crate::{
     net::{Idp, encode},
+    support::ORIGIN,
     world::{Answer, OWNER, PASSWORD, World, pair, result},
 };
 use aulora_api::identity::{Confirm, DeleteAccount, Unlink, VISIT_MS, path};
+use aulora_backend::SETTLE;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 const MIRA: &str = "mira@example.com";
 const IDP: &str = "https://idp.example";
@@ -388,6 +390,45 @@ async fn a_verified_address_joins_its_account() {
         assert!(text.contains(part), "{text}");
     }
     world.sign_in(OWNER, PASSWORD).await.refused("invalid");
+    world.server.close().await;
+}
+
+/// This sign-in ends older sessions, so its answer takes three seconds. Its
+/// cookie must not, or it would replace the one of whoever came meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cookie_does_not_wait_for_older_sessions_to_end() {
+    let Some((world, owner, idp)) = with_idp(&[]).await else {
+        return;
+    };
+    world.account(MIRA).await;
+    // Nobody has proven the owner's address yet.
+    let person = json!({"sub": "o-1", "email": OWNER, "email_verified": true});
+    let back = world.browse("oidc", &idp, person).await;
+    let wire = json!({"code": result(&back)["code"], "verifier": VERIFIER});
+    let started = Instant::now();
+    let request = world
+        .request(path::EXCHANGE, &wire)
+        .header("origin", ORIGIN);
+    let answer = request.send().await.unwrap();
+    let first = answer.headers()["set-cookie"].to_str().unwrap().to_owned();
+    assert!(started.elapsed() < SETTLE);
+    assert!(!world.works(&owner).await);
+
+    // Mira signs in before the rest arrives, and nothing sets a cookie after that.
+    let wire = json!({"email": MIRA, "password": PASSWORD});
+    let mira = world.post_from_browser(path::SIGN_IN, wire).await.ok();
+    let body: Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();
+    assert!(started.elapsed() >= SETTLE);
+    assert_eq!(
+        (&body["type"], &body["removed"]["sessions"]),
+        (&json!("session"), &json!(1))
+    );
+    assert!(body.get("token").is_none());
+    let me = format!("{}/identity.me", aulora_api::QUERY);
+    for (cookie, email) in [(first, OWNER), (mira.cookie.unwrap(), MIRA)] {
+        let me = world.post_with(&me, pair(&cookie), json!({})).await.ok();
+        assert_eq!(me.body["email"], email);
+    }
     world.server.close().await;
 }
 

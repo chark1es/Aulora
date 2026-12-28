@@ -1,5 +1,6 @@
 //! Incoming webhooks: an address with a secret, at which another program posts
 //! texts into a channel. The README beside this file says what stays from 1.x.
+mod import;
 mod ingest;
 mod manage;
 
@@ -20,5 +21,6 @@ pub fn module() -> Module {
         .command::<api::DeleteWebhook>()
         .query::<api::Webhooks>()
         .query::<api::WebhookNames>()
+        .import::<import::Webhooks>()
         .routes(Router::new().route("/api/webhooks/{id}/{token}", post(ingest::post)))
 }

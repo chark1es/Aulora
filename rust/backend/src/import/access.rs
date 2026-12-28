@@ -2,6 +2,7 @@
 use super::{
     Mask, Ms, Whole,
     decisions::Decisions,
+    from_hex,
     identity::oldest,
     target::{Import, Old, Reference, Target, USER},
 };
@@ -291,6 +292,8 @@ impl ServerRow {
         domains.dedup();
         let addons = [
             (Addon::Kanban, old.kanban_enabled),
+            // It was a part of the board, without a switch of its own.
+            (Addon::Github, old.kanban_enabled),
             (Addon::Notes, old.notes_enabled),
             (Addon::Transcription, old.transcription_enabled),
             (Addon::ScheduledCalls, old.scheduled_calls_enabled),
@@ -1048,6 +1051,7 @@ struct InviteRow {
     restricted_email: Option<String>,
     note: Option<String>,
     code_hint: Option<String>,
+    email_status: Option<String>,
 }
 
 type StoredInvite = (
@@ -1061,14 +1065,20 @@ type StoredInvite = (
     Option<i64>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<String>,
 );
 
-fn from_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() != 64 || !text.is_ascii() {
-        return None;
+/// How 1.x left the mail with an invite, and why it is over.
+fn mail(status: Option<&str>) -> (Option<String>, Option<String>) {
+    let failed = |reason: &str| (Some("failed".to_owned()), Some(reason.to_owned()));
+    match status {
+        Some("sent") => (Some("sent".to_owned()), None),
+        Some("failed") => failed("Aulora 1 couldn't send the mail."),
+        // Nobody sends it any more, and its code can't be read back.
+        Some("queued") => failed("The server moved to Aulora 2 before the mail was sent."),
+        _ => (None, None),
     }
-    let pairs = (0..32).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16));
-    pairs.collect::<std::result::Result<_, _>>().ok()
 }
 
 impl InviteRow {
@@ -1079,6 +1089,7 @@ impl InviteRow {
         // One for an address works once. Any other keeps its limit to the
         // address, which is what decides, and is shown as a link.
         let mailed = kind == "email" && self.restricted_email.is_some() && max_uses == 1;
+        let (mail_state, mail_error) = mail(self.email_status.as_deref().filter(|_| mailed));
         let kind = if kind == "email" && !mailed {
             "link"
         } else {
@@ -1102,6 +1113,8 @@ impl InviteRow {
                 .as_ref()
                 .map(|email| email.trim().to_lowercase()),
             self.note.clone(),
+            mail_state,
+            mail_error,
         ))
     }
 }
@@ -1128,11 +1141,24 @@ impl Import for Invites {
                 to.reject(&id, "nobody is named as its author");
                 continue;
             }
-            let (kind, code, hint, author, max_uses, uses, expires, revoked, email, note) = invite;
+            let (
+                kind,
+                code,
+                hint,
+                author,
+                max_uses,
+                uses,
+                expires,
+                revoked,
+                email,
+                note,
+                mail_state,
+                mail_error,
+            ) = invite;
             sqlx::query(
                 "INSERT INTO invites (id, kind, code_mac, hint, created_by, created_at,
-                    max_uses, uses, expires_at, revoked_at, email, note)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                    max_uses, uses, expires_at, revoked_at, email, note, mail_state, mail_error)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
             )
             .bind(&id)
             .bind(kind)
@@ -1146,6 +1172,8 @@ impl Import for Invites {
             .bind(revoked)
             .bind(email)
             .bind(note)
+            .bind(mail_state)
+            .bind(mail_error)
             .execute(to.db())
             .await?;
         }
@@ -1162,7 +1190,7 @@ impl Import for Invites {
             }
             let stored: Option<StoredInvite> = sqlx::query_as(
                 "SELECT kind, code_mac, hint, created_by, max_uses, uses, expires_at,
-                    revoked_at, email, note FROM invites WHERE id = $1",
+                    revoked_at, email, note, mail_state, mail_error FROM invites WHERE id = $1",
             )
             .bind(&id)
             .fetch_optional(to.db())
@@ -1432,6 +1460,7 @@ mod tests {
             restricted_email: email.map(str::to_owned),
             note: None,
             code_hint: None,
+            email_status: Some("queued".into()),
         };
         let shape = |invite: InviteRow| {
             let stored = invite.stored().unwrap();
@@ -1450,6 +1479,11 @@ mod tests {
             shape(invite(Some("email"), mail, 3, 5)),
             ("link".into(), lower, 3, 3)
         );
+        // Only what was mailed says so, and nothing waits for a mail from 1.x.
+        let state = |invite: InviteRow| invite.stored().unwrap().10;
+        assert_eq!(state(invite(Some("email"), mail, 3, 5)), None);
+        let waited = state(invite(Some("email"), mail, 1, 0));
+        assert_eq!(waited.as_deref(), Some("failed"));
         let mut bad = invite(None, None, 0, 0);
         bad.code = "xyz".into();
         assert!(bad.stored().is_none());
