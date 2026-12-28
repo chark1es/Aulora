@@ -72,7 +72,7 @@ run it alone**, with Docker and Rust 1.100 on the computer. [The program](exampl
 the real engine and this adapter on a database of its own.
 
 - **Tokens come from the environment only.** No line that has one in it is printed, and
-  nothing is written to disk. Don't put them into a command: a shell keeps those.
+  none is written to disk. Don't put them into a command: a shell keeps those.
 - **It touches no file but its own.** There is no way to name one. It makes each file, and
   refuses every request about another before it leaves. At the end its files are in the trash.
 - **The second account saves in the real race**, after Aulora's last check and before the
