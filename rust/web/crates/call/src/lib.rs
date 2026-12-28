@@ -10,6 +10,7 @@ pub mod layers;
 pub mod plan;
 pub mod room;
 pub mod sdp;
+pub mod sight;
 pub mod signal;
 pub mod wire;
 

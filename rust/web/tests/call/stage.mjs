@@ -1,7 +1,7 @@
 // What the trial needs around the browsers: the page under the policy of the
 // real one, a way to LiveKit as the installer's proxy has it, grants, LiveKit
 // itself, and faults on demand.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { openSync, readFileSync } from "node:fs";
 import http from "node:http";
@@ -57,6 +57,8 @@ export class Stage {
 
   constructor(dist, binary, log) {
     Object.assign(this, { dist, binary, log, address: address() });
+    /** How the relay is offered. */
+    this.through = { kinds: ["udp", "tcp"], address: this.address };
   }
 
   async start() {
@@ -107,6 +109,7 @@ export class Stage {
   async relay() {
     const options = [
       "--log-file=stdout",
+      "--verbose",
       "--fingerprint",
       "--lt-cred-mech",
       "--use-auth-secret",
@@ -147,11 +150,29 @@ export class Stage {
     throw new Error("the relay doesn't start");
   }
 
+  /** The last lines of what the relay says. */
+  relayed_log(lines = 60) {
+    if (!this.contained) return "";
+    const { stdout, stderr } = spawnSync("docker", ["logs", "--tail", String(lines), this.contained], {
+      encoding: "utf8",
+    });
+    return `${stdout}${stderr}`;
+  }
+
+  /** Another address of the same relay, which LiveKit doesn't have. */
+  get aside() {
+    if (!this.contained) return null;
+    const what = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
+    const found = execFileSync("docker", ["inspect", "-f", what, this.contained], { encoding: "utf8" });
+    return found.trim() || null;
+  }
+
   /** What the Aulora server answers to `calls.relay`. */
   #relays(user) {
     const username = `${Math.floor(Date.now() / 1000) + 3600}:${user}`;
     const credential = createHmac("sha1", RELAY_SECRET).update(username).digest("base64");
-    const urls = ["udp", "tcp"].map((kind) => `turn:${this.address}:3478?transport=${kind}`);
+    const { kinds, address } = this.through;
+    const urls = kinds.map((kind) => `turn:${address}:3478?transport=${kind}`);
     return [{ urls, username, credential }];
   }
 

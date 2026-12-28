@@ -54,6 +54,11 @@ pub enum Event {
         source: Source,
     },
     Send(Capture),
+    /// A device was opened again, or couldn't be.
+    Again {
+        ticket: u32,
+        capture: Option<Capture>,
+    },
     Mute {
         source: Source,
         muted: bool,
@@ -87,13 +92,22 @@ pub struct Mail {
     closed: Cell<bool>,
 }
 
+/// A camera that was allowed only after the end must not stay on.
+fn turn_away(event: Event) {
+    if let Event::Send(capture)
+    | Event::Again {
+        capture: Some(capture),
+        ..
+    } = event
+    {
+        capture.stop();
+    }
+}
+
 impl Mail {
     pub fn push(&self, event: Event) {
         if self.closed.get() {
-            // A camera that was allowed only after the end must not stay on.
-            if let Event::Send(capture) = event {
-                capture.stop();
-            }
+            turn_away(event);
             return;
         }
         self.queue.borrow_mut().push_back(event);
@@ -119,9 +133,7 @@ impl Mail {
         self.closed.set(true);
         let rest = self.queue.take();
         for event in rest {
-            if let Event::Send(capture) = event {
-                capture.stop();
-            }
+            turn_away(event);
         }
     }
 

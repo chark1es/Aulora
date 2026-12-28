@@ -7,6 +7,11 @@ const people = new Map();
 const sounds = [];
 const devices = [];
 let audio;
+/** How often a microphone or camera was asked for. */
+let opened = 0;
+/** How many of the next cameras give no pictures. */
+let blind = 0;
+const nevers = [];
 
 // To find the elements that the engine plays sound with.
 // `stuck` makes a browser that never begins to play, as one may do on a
@@ -24,11 +29,26 @@ window.Audio = class extends window.Audio {
 };
 
 const media = navigator.mediaDevices;
+const camera = media?.getUserMedia?.bind(media);
 if (media) {
   for (const name of ["getUserMedia", "getDisplayMedia"]) {
     const real = media[name]?.bind(media);
     if (!real) continue;
     media[name] = async (options) => {
+      if (name === "getUserMedia") {
+        opened += 1;
+        // Live, and without a single picture, as a real camera can be too.
+        if (options.video && blind > 0) {
+          blind -= 1;
+          // The track of a connection that never comes is live and has none. A
+          // canvas that nobody draws on doesn't do: Chromium repeats its picture.
+          const never = new RTCPeerConnection();
+          nevers.push(never);
+          const { track } = never.addTransceiver("video").receiver;
+          devices.push(track);
+          return new MediaStream([track]);
+        }
+      }
       const stream = await real(options);
       devices.push(...stream.getTracks());
       return stream;
@@ -125,9 +145,16 @@ const find = (name) => {
 const RATE = 15;
 const COLORS = { red: [220, 30, 30], green: [30, 200, 30], blue: [40, 60, 230], yellow: [225, 215, 40] };
 
+/** Whether pictures can be drawn here. Safari on a CI machine may not. */
+let paints = true;
+
 function paint(color, width, height) {
   const canvas = Object.assign(document.createElement("canvas"), { width, height });
-  const context = canvas.getContext("2d");
+  // In the page and read by the processor: Safari takes nothing from others when
+  // the machine has no graphics hardware.
+  canvas.style.width = "160px";
+  document.querySelector("#tiles").append(canvas);
+  const context = canvas.getContext("2d", { willReadFrequently: true });
   let step = 0;
   const draw = () => {
     step += 1;
@@ -141,9 +168,54 @@ function paint(color, width, height) {
     }
   };
   draw();
-  const timer = setInterval(draw, 1000 / RATE);
   const [track] = canvas.captureStream(RATE).getVideoTracks();
-  return { track, end: () => (clearInterval(timer), track.stop()) };
+  const timer = setInterval(draw, 1000 / RATE);
+  return { track, end: () => (clearInterval(timer), track.stop(), canvas.remove()) };
+}
+
+/** Pictures of the browser's own false camera, where drawn ones don't work. */
+async function film(width, height) {
+  const wanted = { width: { ideal: width }, height: { ideal: height } };
+  const stream = await camera({ video: wanted });
+  const [track] = stream.getVideoTracks();
+  return { track, end: () => track.stop() };
+}
+
+/** Pictures that a video element shows in some time. */
+async function shown(track, milliseconds) {
+  const video = document.createElement("video");
+  Object.assign(video, { muted: true, playsInline: true, srcObject: new MediaStream([track]) });
+  document.querySelector("#tiles").append(video);
+  let count = 0;
+  let last = -1;
+  const look = setInterval(() => {
+    if (video.currentTime !== last) count += 1;
+    last = video.currentTime;
+  }, 40);
+  video.play().catch(() => {});
+  await later(milliseconds);
+  clearInterval(look);
+  video.srcObject = null;
+  video.remove();
+  return Math.max(0, count - 2);
+}
+
+/** The colour in the upper left corner of a video, or why it can't be read. */
+function corner(video) {
+  let step = "canvas";
+  try {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 16, height: 16 });
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    step = "drawImage";
+    context.drawImage(video, 0, 0, 16, 16);
+    step = "getImageData";
+    const [red, green, blue] = context.getImageData(0, 0, 16, 16).data.slice((2 * 16 + 2) * 4);
+    const far = ([r, g, b]) => (r - red) ** 2 + (g - green) ** 2 + (b - blue) ** 2;
+    const [[color]] = Object.entries(COLORS).sort((one, two) => far(one[1]) - far(two[1]));
+    return { color };
+  } catch (error) {
+    return { color: null, unread: `${step}: ${error.name}` };
+  }
 }
 
 function tone(hertz) {
@@ -203,9 +275,20 @@ const trial = {
     audio = await step("audio context", () => new AudioContext());
     // Without a sound output this may never end, and only the tones need it.
     await step("sound output", () => audio.resume());
+    paints = await step(
+      "drawn pictures",
+      async () => {
+        const picture = paint("red", 320, 180);
+        const count = await shown(picture.track, 1_500);
+        picture.end();
+        return count > 0;
+      },
+      false,
+    );
     const list = (await step("devices", () => media?.enumerateDevices(), [])) ?? [];
     return {
       steps,
+      paints,
       agent: navigator.userAgent,
       calls: typeof RTCPeerConnection === "function",
       devices: Boolean(media?.getUserMedia),
@@ -243,7 +326,7 @@ const trial = {
   async paints(name, source, color, width, height) {
     const { call, made } = find(name);
     const old = made.get(source);
-    const picture = paint(color, width, height);
+    const picture = paints ? paint(color, width, height) : await film(width, height);
     made.set(source, picture);
     call.send(source, picture.track, width, height, RATE);
     if (old) setTimeout(old.end, 1000);
@@ -276,13 +359,8 @@ const trial = {
     const before = await decoded();
     await later(500);
     const frames = (await decoded()) - before;
-    const canvas = Object.assign(document.createElement("canvas"), { width: 16, height: 16 });
-    const context = canvas.getContext("2d");
-    context.drawImage(video, 0, 0, 16, 16);
-    const [red, green, blue] = context.getImageData(2, 2, 1, 1).data;
-    const far = ([r, g, b]) => (r - red) ** 2 + (g - green) ** 2 + (b - blue) ** 2;
-    const [color] = Object.entries(COLORS).sort((one, two) => far(one[1]) - far(two[1]))[0];
-    return { frames, width: video.videoWidth, height: video.videoHeight, color };
+    const size = { width: video.videoWidth, height: video.videoHeight };
+    return { frames, ...size, ready: video.readyState, ...corner(video) };
   },
 
   /** Every sound that arrives and isn't silent, with the volume it has here. */
@@ -345,10 +423,15 @@ const trial = {
     keys.push("nackCount", "qualityLimitationReason", "targetBitrate", "timestamp");
     const sizes = await stats(sender, "outbound-rtp");
     const { width, height, frameRate } = sender.track.getSettings();
+    // Whether the device gives pictures at all, or only the connection gets none.
+    const twin = sender.track.clone();
+    const local = await shown(twin, 600);
+    twin.stop();
     return {
       sends: Object.fromEntries(sizes.map((entry) => [entry.rid ?? "", pick(entry, keys)])),
       source: (await stats(sender, "media-source")).map((entry) => pick(entry, ["frames", "width", "height"])),
       track: { width, height, frameRate, state: sender.track.readyState, muted: sender.track.muted },
+      local,
       encodings: sender.getParameters().encodings,
     };
   },
@@ -391,6 +474,36 @@ const trial = {
     return devices.slice(before).map((track) => track.kind);
   },
 
+  /** The next cameras are live and give no picture. */
+  async blinds(count) {
+    blind = count;
+  },
+
+  async opened() {
+    return opened;
+  },
+
+  /** Every way that a browser found, and what became of each pair. */
+  async ways(name) {
+    const lines = [];
+    for (const connection of find(name).call.connections()) {
+      const all = await connection.getStats();
+      const where = (id) => {
+        const end = all.get(id);
+        return end ? `${end.candidateType} ${end.protocol} ${end.address ?? "?"}:${end.port}` : id;
+      };
+      lines.push(`${connection.iceConnectionState}, ${connection.iceGatheringState}`);
+      for (const entry of all.values()) {
+        if (entry.type.endsWith("-candidate")) lines.push(`${entry.type}: ${where(entry.id)}`);
+        if (entry.type !== "candidate-pair") continue;
+        const { state, requestsSent, responsesReceived, requestsReceived, bytesSent } = entry;
+        const counts = JSON.stringify({ requestsSent, responsesReceived, requestsReceived, bytesSent });
+        lines.push(`${where(entry.localCandidateId)} -> ${where(entry.remoteCandidateId)}: ${state} ${counts}`);
+      }
+    }
+    return lines;
+  },
+
   async sticks(on) {
     stuck = on;
   },
@@ -412,6 +525,7 @@ const trial = {
 
   async clear() {
     stuck = false;
+    blind = 0;
     for (const person of people.values()) {
       person.call.leave();
       for (const made of person.made.values()) made.end();
@@ -425,6 +539,7 @@ const trial = {
     const left = devices.filter((track) => track.readyState === "live").length;
     for (const track of devices) track.stop();
     devices.length = 0;
+    for (const never of nevers.splice(0)) never.close();
     return left;
   },
 };

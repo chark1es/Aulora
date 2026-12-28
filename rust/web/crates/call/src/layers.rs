@@ -54,12 +54,16 @@ pub fn camera(width: u32, height: u32, rate: u32) -> Vec<Layer> {
 }
 
 /// A shared screen in two sizes. Text has to stay readable, so the small one
-/// loses pictures before it loses much of its size.
+/// loses pictures before it loses much of its size. It also has to be cheap: a
+/// browser sends the large one only once there is room for the small one at its
+/// limit, and behind a slow connection that moment may never come.
 #[must_use]
 pub fn share(width: u32, height: u32, rate: u32) -> Vec<Layer> {
     let whole = bitrate(width, height);
     let whole = if rate > 15 { whole / 2 * 3 } else { whole };
-    ladder(width, height, &[(2.0, rate.min(5)), (1.0, rate)], whole)
+    let mut layers = ladder(width, height, &[(2.0, rate.min(5)), (1.0, rate)], whole);
+    layers[0].bitrate = (whole / 12).max(150_000);
+    layers
 }
 
 /// Which layers to send, after what the server says that anybody wants. A size
@@ -116,6 +120,7 @@ mod tests {
         assert_eq!((layers[1].width, layers[1].rate), (1920, 15));
         assert_eq!((layers[0].width, layers[0].rate), (960, 5));
         assert!(share(1920, 1080, 30)[1].bitrate > layers[1].bitrate);
+        assert_eq!((layers[0].bitrate, layers[1].bitrate), (250_000, 3_000_000));
     }
 
     #[test]

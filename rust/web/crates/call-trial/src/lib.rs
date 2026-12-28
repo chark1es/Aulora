@@ -78,6 +78,7 @@ impl aulora_web_call::Page for Listener {
             Mine::Muted => "muted",
             Mine::Off => "off",
             Mine::Lost => "lost",
+            Mine::Still => "still",
             Mine::Refused => "refused",
         };
         self.0.mine(source.name(), state);

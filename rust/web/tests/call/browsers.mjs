@@ -141,5 +141,7 @@ export const open = {
   firefox,
   /** The same on a computer without any sound output. The workflow sees to that. */
   "firefox-silent": firefox,
+  /** With everything that it says about its connections. */
+  "firefox-relay": firefox,
   safari,
 };
