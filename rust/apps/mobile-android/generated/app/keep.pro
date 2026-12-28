@@ -11,6 +11,7 @@
 -keep class dev.spwnd.aulora.ui.BackListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.BackGestureListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.ProseField { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.ui.MessageText { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.Labels { <init>(...); native <methods>; }
 -keep class androidx.recyclerview.widget.RecyclerView {
     <init>(android.content.Context);

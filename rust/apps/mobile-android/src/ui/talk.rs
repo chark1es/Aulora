@@ -7,9 +7,10 @@ use std::{
 
 use aulora_screens::{
     chat::{Does, Hint, Key, Room, Said, State, Text},
+    text,
     view::{self, Action, Typed},
 };
-use aulora_tokens::{Color, Size};
+use aulora_tokens::{Color, Palette, Size};
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{
     Env,
@@ -253,7 +254,7 @@ impl Talk {
                     self.writes.set(true);
                     self.list.soon(env)?;
                 }
-                Hint::Say(_) | Hint::Copy(_) => {}
+                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) => {}
             }
         }
         Ok(())
@@ -275,6 +276,23 @@ impl Talk {
             None => false,
         };
         Ok((!same).then_some(day))
+    }
+}
+
+/// How a mark looks here.
+fn mark<'a>(palette: &Palette, one: &'a text::Mark) -> Mark<'a> {
+    Mark {
+        from: one.from as jint,
+        to: one.to as jint,
+        look: match &one.look {
+            text::Look::Bold => Look::Strong,
+            text::Look::Italic => Look::Slanted,
+            text::Look::Code => Look::Code,
+            text::Look::Link(address) => Look::Link(address),
+            text::Look::Name { mine } => {
+                Look::Colored(palette.accent_text, mine.then_some(palette.accent_soft))
+            }
+        },
     }
 }
 
@@ -411,7 +429,15 @@ impl Screen for Talk {
             (Size::Ui, palette.text_muted, &style.body),
             (Size::Ui, palette.text_muted, &style.body),
         ] {
-            let text = style.text(env, context, size, color, font)?;
+            // Only the message itself has links.
+            let text = if matches!(size, Size::Copy) {
+                let text: TextView = MessageText::new(env, context)?.into();
+                style.dress(env, &text, size, color, font)?;
+                text.set_link_text_color(env, argb(palette.accent_text))?;
+                text
+            } else {
+                style.text(env, context, size, color, font)?
+            };
             hide(env, &text)?;
             add(env, &row, &text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         }
@@ -459,9 +485,10 @@ impl Screen for Talk {
         let quote = said.quote.as_ref();
         let quote = quote.map(|(author, text)| format!("↪ {author}: {text}"));
         part(env, &parts, QUOTE, quote.as_deref())?;
-        part(env, &parts, BODY, Some(said.words()))?;
         let body = parts.get_child_at(env, BODY)?;
         let body = env.cast_local::<TextView>(body)?;
+        let marks: Vec<Mark> = said.marks.iter().map(|one| mark(palette, one)).collect();
+        set_rich_text(env, &host.style, &body, said.words(), &marks)?;
         let color = match said.text {
             Text::Message(_) => palette.text,
             Text::Happened(_) | Text::Deleted => palette.text_muted,

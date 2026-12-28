@@ -333,6 +333,28 @@ fn a_message_can_be_answered_changed_and_deleted() {
 }
 
 #[test]
+fn a_link_can_be_opened_from_the_list_too() {
+    let body = Some("**Look:** https://a.example/huts.".into());
+    let with_link = Message {
+        body,
+        ..message(1, "theo")
+    };
+    let mut phone = Phone::with(vec![with_link]);
+    let row = phone.rows().remove(0);
+    assert_eq!(
+        row.text,
+        Text::Message("Look: https://a.example/huts.".into())
+    );
+    assert_eq!(row.marks.len(), 2);
+    phone.does("m1", Does::Choose);
+    let first = view(&mut phone.client).rows.remove(0);
+    assert_eq!(first.title, "Open https://a.example/huts");
+    phone.act(&first.tap.unwrap().0);
+    let open = Hint::Open("https://a.example/huts".into());
+    assert_eq!(phone.client.hints(), [open]);
+}
+
+#[test]
 fn only_what_someone_sees_counts_as_read() {
     let mut phone = Phone::with(vec![message(1, "theo"), message(2, "theo")]);
     let room = phone.room();

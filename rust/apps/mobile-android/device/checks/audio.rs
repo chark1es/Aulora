@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     android::since,
-    phone::{ACTION_CLICK, APP, Outcome, Phone},
+    phone::{ACTION_CLICK, ACTION_EXPAND, APP, Node, Outcome, Phone},
 };
 
 /// What the `audio` counter says. See `voice::report`.
@@ -197,8 +197,18 @@ pub fn runs(phone: &Phone) -> Outcome {
 
     // Its notification ends it.
     phone.shell("cmd statusbar expand-notifications")?;
-    phone.press_system("Stop on the notification", |node| {
+    let is_stop = |node: &Node| {
         node.package == "com.android.systemui" && node.label().eq_ignore_ascii_case("stop")
+    };
+    phone.until("Stop on the notification", 20, || {
+        if phone.act(None, is_stop, ACTION_CLICK, None)? == Some(true) {
+            return Ok(Some(()));
+        }
+        // Android 10 shows only the first notification with its buttons, and that can be one
+        // of its own. This unfolds another one each time.
+        let folded = |node: &Node| node.can(ACTION_EXPAND);
+        phone.act(Some("com.android.systemui"), folded, ACTION_EXPAND, None)?;
+        Ok(None)
     })?;
     off(phone)?;
     phone.shell("cmd statusbar collapse")?;

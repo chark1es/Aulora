@@ -46,6 +46,7 @@ const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 
 const COPIED: &str = "Copied";
 const NOT_COPIED: &str = "Couldn’t copy the text";
+const NO_BROWSER: &str = "No app on this phone opens that link";
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
@@ -267,7 +268,7 @@ impl App {
         let mut after = Vec::new();
         for hint in hints {
             match hint {
-                Hint::Say(_) | Hint::Copy(_) => after.push(hint),
+                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) => after.push(hint),
                 to => self.moves.borrow_mut().push(to),
             }
         }
@@ -287,6 +288,13 @@ impl App {
                 Hint::Copy(_) => {
                     env.exception_clear();
                     NOT_COPIED.to_owned()
+                }
+                Hint::Open(address) => {
+                    if open_page(env, activity.as_ref(), &address).is_ok() {
+                        continue;
+                    }
+                    env.exception_clear();
+                    NO_BROWSER.to_owned()
                 }
                 Hint::Say(text) => text,
                 _ => continue,
