@@ -7,13 +7,17 @@ target=wasm32-unknown-unknown
 out=target/weigh
 mkdir -p "$out"
 
-# build <name> <option of cargo>...: the client with its names
+# Views that could load later. Without them the rest shows what a first screen
+# costs at least.
+app=apps/web/src/lib.rs
+cp "$app" "$out/lib.rs"
+trap 'cp "$out/lib.rs" "$app"' EXIT
+
+# build <name>: the client as its source now is, with its names
 build() {
-  local name=$1
-  shift
   cargo build --locked --profile web --target $target -p aulora-web \
-    --config 'profile.web.strip=false' "$@"
-  wasm-bindgen --target web --no-typescript --out-name app --out-dir "$out/$name" \
+    --config 'profile.web.strip=false'
+  wasm-bindgen --target web --no-typescript --out-name app --out-dir "$out/$1" \
     "target/$target/web/aulora_web.wasm"
 }
 
@@ -27,25 +31,37 @@ size() {
   ' "$1" "$out/sent.wasm"
 }
 
-build z
-build s --config 'profile.web.opt-level="s"'
-for level in z s; do
-  for passes in O2 Os Oz; do
-    wasm-opt "-$passes" -g "$out/$level/app_bg.wasm" -o "$out/$level-$passes.wasm" &
-  done
-  wait
-done
-wasm-opt -Oz --converge -g "$out/z/app_bg.wasm" -o "$out/z-converge.wasm"
+# without <pattern>: leaves the views out whose lines match
+without() {
+  grep -q "$1" "$app"
+  sed -i "/$1/d" "$app"
+}
 
+# each <name> <title>: the client, and what is left of it without some views
+each() {
+  build "$1"
+  size "$2" "$out/$1/app_bg.wasm"
+  without 'workspace::Admin'
+  build "$1-admin"
+  size "$2, without administration" "$out/$1-admin/app_bg.wasm"
+  without 'Preferences\|Recovery\|Invitation\|::People'
+  build "$1-views"
+  size "$2, also without settings, recovery, invites and people" "$out/$1-views/app_bg.wasm"
+  grep -q 'aulora_web_identity::sign_in' "$app"
+  sed -i 's/aulora_web_identity::sign_in/|_| ().into_any()/' "$app"
+  build "$1-first"
+  size "$2, also without signing in" "$out/$1-first/app_bg.wasm"
+  cp "$out/lib.rs" "$app"
+}
+
+# wasm-opt isn't among these. It made the file smaller, and what is sent larger:
+# -Oz 17% less and 8% more, and -O2 and -Os are no better.
 printf '### Ways to build the client\n\n| build | bytes | brotli |\n|---|---|---|\n'
-size 'opt-level z, as now' "$out/z/app_bg.wasm"
-size 'opt-level s' "$out/s/app_bg.wasm"
-for level in z s; do
-  for passes in O2 Os Oz; do
-    size "opt-level $level, wasm-opt -$passes" "$out/$level-$passes.wasm"
-  done
-done
-size 'opt-level z, wasm-opt -Oz until nothing changes' "$out/z-converge.wasm"
-
-node tests/weigh.mjs 'As it is now' "$out/z/app_bg.wasm"
-node tests/weigh.mjs 'After wasm-opt -Oz' "$out/z-Oz.wasm"
+each plain 'as now'
+node tests/weigh.mjs 'As it is now' "$out/plain/app_bg.wasm" > "$out/plain.md"
+# Leptos then uses one type for all views, and not one for each.
+export RUSTFLAGS="${RUSTFLAGS:-} --cfg erase_components"
+each erased 'erased views'
+node tests/weigh.mjs 'With erased views' "$out/erased/app_bg.wasm" > "$out/erased.md"
+node tests/weigh.mjs 'The first screen, with erased views' "$out/erased-first/app_bg.wasm" > "$out/first.md"
+cat "$out"/{plain,erased,first}.md
