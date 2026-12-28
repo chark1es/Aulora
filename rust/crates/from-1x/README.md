@@ -48,6 +48,8 @@ Signing out and a session that ends change nothing here. After a deletion in 2.0
   removed. One inside a store goes, and what it leads to stays.
 - **Only the exact names in `places.rs` go, never the folder that they are in.** If that folder has a name that isn't
   listed there, nothing is removed, and `Removal::words` says so: it can be a part of the store that nobody has seen.
+- If the store stays for good for one of these reasons, `Leftovers::words` also names each part and its folder, and warns
+  that others' data is in there. That is for the desktop, where people can go there themselves.
 - On Linux there are seven names, seen on Ubuntu 22.04 and 24.04: five after 1.9.1 had run, and two after the system's
   WebKitGTK had stored something in the same way. The folder also has 1.x's own files, which stay.
 - On a Mac it is `WebsiteData`, and the cache is elsewhere: `WebKit` in `~/Library/Caches/dev.spwnd.aulora`. Other names

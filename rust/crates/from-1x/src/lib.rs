@@ -81,42 +81,60 @@ impl Leftovers {
         remove(&self.gone, self.theirs.as_deref(), &self.stores)
     }
 
+    /// What to say of the outcome on a computer, where people can go to a folder themselves. If
+    /// the store of 1.x stays for good, this says where it is.
+    pub fn words(&self, how: Removal) -> Option<String> {
+        let words = how.words()?;
+        let places = places(&gone::parts(&self.stores));
+        let (Removal::Shared, Some(places)) = (how, places) else {
+            return Some(words.to_owned());
+        };
+        Some(format!(
+            "{words} It can be in {places}. If nobody needs that any more, you can close the \
+             earlier app and delete it yourself. {OTHERS}"
+        ))
+    }
+
     /// What to say if nobody can find out whether 1.x runs, since nothing is removed then: that
-    /// something can still be there, and where, so that people can delete it themselves. It names
-    /// each part, because the files of 2.0 can be in the same folder. Nothing if nothing is there.
+    /// something can still be there, and where, so that people can delete it themselves. Nothing
+    /// if nothing is there.
     pub fn where_they_are(&self) -> Option<String> {
         // `migration/v1` has the files, and 1.x has nothing else in `migration`.
         let files = self.theirs.as_deref().and_then(Path::parent);
-        let stores = self.stores.iter().map(|store| store.path.as_path());
-        let mut folders: Vec<(&Path, Vec<String>)> = vec![];
-        for path in files.into_iter().chain(stores) {
-            let is_there = fs::symlink_metadata(path).is_ok();
-            let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-                continue;
-            };
-            if !is_there {
-                continue;
-            }
-            let name = name.to_string_lossy().into_owned();
-            match folders.iter_mut().find(|(known, _)| *known == folder) {
-                Some((_, names)) => names.push(name),
-                None => folders.push((folder, vec![name])),
-            }
-        }
-        if folders.is_empty() {
-            return None;
-        }
-        let places = folders
-            .iter()
-            .map(|(folder, names)| format!("{}: {}", folder.display(), names.join(", ")));
+        let files = files.filter(|files| fs::symlink_metadata(files).is_ok());
+        let mut all: Vec<PathBuf> = files.into_iter().map(Path::to_owned).collect();
+        all.extend(gone::parts(&self.stores));
+        let places = places(&all)?;
         Some(format!(
             "This app couldn’t find out whether the earlier Aulora app is running, so it removed \
              nothing of what that one may still have of this account. It tries again at its next \
-             start. You can also close the earlier app and delete this yourself: {}. What others \
-             kept with it on this computer goes too, such as unsent messages.",
-            places.collect::<Vec<_>>().join("; ")
+             start. You can also close the earlier app and delete this yourself: {places}. \
+             {OTHERS}"
         ))
     }
+}
+
+const OTHERS: &str = "What others kept with it on this computer goes too, such as messages that \
+    they never sent.";
+
+/// Each folder with the parts in it by their names, because files of 2.0 can be in the same one.
+fn places(all: &[PathBuf]) -> Option<String> {
+    let mut folders: Vec<(&Path, Vec<String>)> = vec![];
+    for path in all {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        let name = name.to_string_lossy().into_owned();
+        match folders.iter_mut().find(|(known, _)| *known == folder) {
+            Some((_, names)) => names.push(name),
+            None => folders.push((folder, vec![name])),
+        }
+    }
+    let places = folders
+        .iter()
+        .map(|(folder, names)| format!("{}: {}", folder.display(), names.join(", ")));
+    let places = places.collect::<Vec<_>>().join("; ");
+    (!places.is_empty()).then_some(places)
 }
 
 pub struct Past {

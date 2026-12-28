@@ -160,8 +160,13 @@ impl Store {
     /// Whether 1.x's folder has something that is neither one of the `stores` nor known to be
     /// beside them. Also if nobody can say.
     fn has_strangers(&self, stores: &[Self]) -> bool {
+        !self.strangers(stores).is_ok_and(|all| all.is_empty())
+    }
+
+    /// What that is.
+    fn strangers(&self, stores: &[Self]) -> io::Result<Vec<PathBuf>> {
         let Some(beside) = self.beside else {
-            return false;
+            return Ok(vec![]);
         };
         let known = |name: &OsStr| {
             let own = |store: &Self| {
@@ -170,11 +175,38 @@ impl Store {
             };
             beside.iter().any(|known| name == *known) || stores.iter().any(own)
         };
-        match fs::read_dir(&self.folder) {
-            Ok(mut all) => all.any(|one| !one.is_ok_and(|one| known(&one.file_name()))),
-            Err(error) => error.kind() != io::ErrorKind::NotFound,
+        let mut strangers = vec![];
+        let all = match fs::read_dir(&self.folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(strangers),
+            all => all?,
+        };
+        for one in all {
+            let one = one?;
+            if !known(&one.file_name()) {
+                strangers.push(one.path());
+            }
         }
+        Ok(strangers)
     }
+}
+
+/// Everything that can belong to these stores and is there, for people who look themselves.
+pub(crate) fn parts(stores: &[Store]) -> Vec<PathBuf> {
+    let own = stores
+        .iter()
+        .flat_map(|store| [store.path.clone(), aside(&store.path)]);
+    let own = own.filter(|path| fs::symlink_metadata(path).is_ok());
+    let mut all: Vec<PathBuf> = own.collect();
+    for stranger in stores
+        .iter()
+        .filter_map(|store| store.strangers(stores).ok())
+    {
+        all.extend(stranger);
+    }
+    // Several stores can be in one folder, which was then looked at more than once.
+    all.sort();
+    all.dedup();
+    all
 }
 
 /// One of 1.x's files, with a list in it.

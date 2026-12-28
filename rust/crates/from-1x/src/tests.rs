@@ -446,11 +446,26 @@ fn what_nobody_may_remove_is_named_with_its_place() {
         let name = store.file_name().unwrap().to_string_lossy();
         assert!(words.contains(&folder) && words.contains(&*name), "{words}");
     }
-    // It only says so.
+    // Once it is known that 1.x doesn't run, its own files have nothing of Mira any more. The
+    // store stays, since others have used it too.
+    let left = leave(&room);
     assert_eq!(
         theirs(&room, "recovery.json")["accounts"][0]["userId"],
         "mira"
     );
+    let how = left.remove(false);
+    assert_eq!(how, Removal::Shared);
+    let words = left.words(how).unwrap();
+    assert!(!words.contains("migration"), "{words}");
+    for store in room.places().stores() {
+        let folder = store.folder.display().to_string();
+        let name = store.path.file_name().unwrap().to_string_lossy();
+        assert!(words.contains(&folder) && words.contains(&*name), "{words}");
+    }
+    assert!(words.contains("What others kept with it"), "{words}");
+    let later = Removal::Later;
+    assert_eq!(left.words(later).as_deref(), later.words());
+    assert_eq!(left.words(Removal::Done), None);
 }
 
 #[test]
@@ -525,6 +540,10 @@ fn a_name_that_nobody_knows_keeps_everything_in_its_place() {
     fs::write(web.join("cookies"), "Slate").unwrap();
     assert_eq!(forget(), Removal::Shared);
     assert!(web.join("cookies").exists());
+    // Whoever deleted the account hears of it by its name.
+    let words = room.open().leftovers().unwrap().words(Removal::Shared);
+    let place = format!("{}: cookies", web.display());
+    assert!(words.unwrap().contains(&place));
 }
 
 #[cfg(unix)]
