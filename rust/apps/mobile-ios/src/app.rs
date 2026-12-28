@@ -47,7 +47,7 @@ use objc2_ui_kit::{
 
 use crate::scene::{self, Window};
 use crate::{
-    call::CallScreen,
+    call::{self, CallScreen},
     camera,
     emojis::Grid,
     face,
@@ -297,6 +297,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         client.with_calls(own, engine(), || turn::wake(calls_work));
         if cfg!(feature = "calls") {
             client.with_camera();
+            client.with_small_window();
         }
     }
     sound::prepare();
@@ -550,8 +551,7 @@ fn is_open(open: &Open, hint: &Hint) -> bool {
 
 pub fn wall(account: u64, board: &Id) -> Option<Wall> {
     let app = running()?;
-    let wall = app.client.borrow_mut().wall(account, board);
-    wall
+    app.client.borrow_mut().wall(account, board)
 }
 
 /// One card of a board.
@@ -885,10 +885,29 @@ pub fn call() -> Option<Call> {
     running()?.client.borrow().call()
 }
 
+/// Whether its workspace lets a small window show pictures of it.
+pub fn may_float() -> bool {
+    running().is_some_and(|app| app.client.borrow().may_float())
+}
+
 /// The screen of that call, if it is in front.
 pub fn call_screen() -> Option<Retained<CallScreen>> {
     let window = running()?.window.borrow().clone();
     window?.call()
+}
+
+/// Goes back to the call that someone is in.
+pub fn open_call() {
+    if let Some(call) = call() {
+        act(&Action::OpenCall(call.account), &Typed::default());
+    }
+}
+
+/// The small window with a picture of the call is there now, or is gone.
+pub fn floats(on: bool) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().floats(on);
+    }
 }
 
 /// These pictures of the call are on the screen now, in these sizes in pixels.
@@ -1420,7 +1439,12 @@ impl App {
                     let _ = self.tuning.write(&text);
                 }
                 Hint::Rested => self.rest.end(),
-                Hint::Microphone | Hint::Camera | Hint::Cue(..) | Hint::Tick | Hint::Store => {
+                Hint::Microphone
+                | Hint::Camera
+                | Hint::Float
+                | Hint::Cue(..)
+                | Hint::Tick
+                | Hint::Store => {
                     after.push(hint);
                 }
                 Hint::Leave1x { messages } => self.past.leave(messages),
@@ -1435,6 +1459,7 @@ impl App {
         camera::follow(films.is_some_and(|own| own.is_on), window.window().mtm());
         let line = call.map(|call| (call.account, call.line()));
         window.show_line(line.filter(|_| window.call().is_none()));
+        call::follow();
         let ringing = self.client.borrow().ringing();
         window.show_ringing(ringing.as_ref());
         for hint in after {
@@ -1478,6 +1503,12 @@ impl App {
                 }
                 Hint::Camera => {
                     camera::ask(filming);
+                    continue;
+                }
+                Hint::Float => {
+                    if let Some(screen) = window.call() {
+                        screen.float();
+                    }
                     continue;
                 }
                 Hint::Cue(cue, volume) => {
@@ -1542,6 +1573,7 @@ impl App {
                 todo
             });
             notices::look();
+            call::returns();
             self.rest.end();
             if self.rest.is_paused.take() {
                 self.run(|client, now| client.go_on(now));
