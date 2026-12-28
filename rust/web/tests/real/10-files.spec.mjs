@@ -1,8 +1,8 @@
 // Files with a history: their lists, one file, its versions and who sees it.
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { asSaved, expect, heading, measure, stage, test, view } from "./people.mjs";
 import { png } from "./pictures.mjs";
 
@@ -301,4 +301,136 @@ test("a picture that is here asks before others can open it", async ({
   // It is there already, so nobody new can open it, and nobody is asked.
   await where.selectOption("");
   await expect.poll(place).toBe("private");
+});
+
+/** Writes these files into a new folder, and picks all of it. Returns the line that it gets. */
+async function pickFolder(page, name, files) {
+  const above = mkdtempSync(join(tmpdir(), "aulora-"));
+  for (const [path, body] of Object.entries(files)) {
+    const whole = join(above, name, path);
+    mkdirSync(dirname(whole), { recursive: true });
+    writeFileSync(whole, body);
+  }
+  await view(page).getByLabel("Add a folder", { exact: true }).setInputFiles(join(above, name));
+  const line = view(page).getByRole("group", { name: `Folder ${name}`, exact: true });
+  return { line, forget: () => rmSync(above, { recursive: true }) };
+}
+
+test("a whole folder is added at once", async ({ owner }) => {
+  const page = await owner.open("/drive");
+  // Phones have the button only where the browser can do it. The browsers of these tests can.
+  await expect(view(page).getByLabel("Add a folder", { exact: true })).toBeEnabled();
+  const mark = randomUUID().slice(0, 8);
+  const trip = `Trip ${mark}`;
+  const { line, forget } = await pickFolder(page, trip, {
+    [`Plan ${mark}.txt`]: "Over the ridge",
+    [`Days/Plan ${mark}.txt`]: "Day by day",
+    [`Days/Food ${mark}.md`]: "# Tar",
+    "Days/film.mp4": "The server takes none of these",
+    ".git/config.txt": "Nobody sees it",
+  });
+  try {
+    await expect(link(page, `Food ${mark}.md`)).toBeVisible();
+    // Two are called the same, and the one that lies further down says where.
+    await expect(link(page, `Plan ${mark}.txt`)).toBeVisible();
+    await expect(line).toHaveCount(0);
+    const names = await view(page).getByRole("link").allTextContents();
+    expect(names.filter((name) => name.includes(mark))).toHaveLength(3);
+    expect(names.filter((name) => /^(film|config)/.test(name))).toEqual([]);
+    await link(page, `Plan ${mark} (Days).txt`).click();
+    await expect(content(page)).toHaveText("Day by day");
+    await page.goBack();
+  } finally {
+    forget();
+  }
+
+  const empty = await pickFolder(page, `Films ${mark}`, { "film.mp4": "Nothing else" });
+  empty.forget();
+  await expect(view(page).getByText("There is no file in it that can be added.")).toBeVisible();
+});
+
+test("a folder for a channel asks once, and its photos lose their place", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const peaks = `peaks-${randomUUID().slice(0, 8)}`;
+  const channel = await newChannel(peaks, [theo]);
+  const page = await owner.open("/drive");
+  await view(page)
+    .getByRole("navigation", { name: "Lists of files" })
+    .getByRole("button", { name: new RegExp(`^${peaks}`) })
+    .click();
+  const [one, two] = [photo(fresh("Hut", "png")), photo(fresh("Roof", "png"))];
+  const notes = fresh("Notes");
+  const { line, forget } = await pickFolder(page, "Peaks", {
+    [one.name]: one.buffer,
+    [`Inside/${two.name}`]: two.buffer,
+    [notes]: "No place here",
+  });
+  try {
+    const question = view(page).getByRole("group", { name: "Question about the files" });
+    await expect(question).toContainText("2 of these files say where they were taken or made.");
+    await expect(line).toContainText("Waits for your answer");
+    const there = async () =>
+      (await owner.ask("files.list", { place: { kind: "channel", id: channel } })).files;
+    // Nothing leaves before.
+    expect(await there()).toEqual([]);
+    await question.getByRole("button", { name: "Add without the place" }).press("Enter");
+    await expect.poll(async () => (await there()).length).toBe(3);
+    await expect(line).toHaveCount(0);
+    await link(page, two.name).click();
+    await expect(heading(page)).toHaveText(two.name);
+    expect(await says(page)).toBe(false);
+  } finally {
+    forget();
+  }
+});
+
+test("a folder goes on by itself, and says what couldn't be added", async ({ owner }) => {
+  // More than the server takes from one person in a moment.
+  test.setTimeout(180_000);
+  const page = await owner.open("/drive");
+  const mark = randomUUID().slice(0, 8);
+  const name = (at) => `Day ${mark} ${String(at).padStart(2, "0")}.txt`;
+  const files = Object.fromEntries(Array.from({ length: 33 }, (_, at) => [name(at), `Day ${at}`]));
+  // The server looks into it, and it is no picture.
+  files[`Broken ${mark}.png`] = "No picture";
+  const { line, forget } = await pickFolder(page, `Diary ${mark}`, files);
+  try {
+    await expect(line).toContainText(/ of 34 files, /);
+    await stage(owner.context, "outage", { on: true });
+    await stage(owner.context, "outage", { on: false });
+    await expect(line).toContainText("33 of 34 files were added", { timeout: 150_000 });
+    await line.getByText("1 couldn't be added").click();
+    await expect(line.getByRole("listitem")).toContainText(`Broken ${mark}.png: `);
+    // Trying again is only about that one.
+    await press(line, "Try again");
+    await expect(line).toContainText("33 of 34 files were added");
+    await line.getByRole("button", { name: `Remove Diary ${mark}` }).click();
+    await expect(line).toHaveCount(0);
+  } finally {
+    forget();
+  }
+});
+
+test("a folder can be stopped, and what is there stays", async ({ owner }) => {
+  const page = await owner.open("/drive");
+  const mark = randomUUID().slice(0, 8);
+  const name = (word) => `${word} ${mark}.txt`;
+  const files = { [name("First")]: "1", [name("Second")]: "2", [name("Third")]: "3" };
+  await stage(owner.context, "hold", { path: "/v2/files/new" });
+  const { line, forget } = await pickFolder(page, `Letters ${mark}`, files);
+  try {
+    await expect(line).toContainText("0 of 3 files");
+    await line.getByRole("button", { name: `Stop adding Letters ${mark}` }).click();
+    await expect(line).toHaveCount(0);
+  } finally {
+    await stage(owner.context, "hold");
+    forget();
+  }
+  // Two were on their way already, and the third one never began.
+  for (const word of ["First", "Second"]) await expect(link(page, name(word))).toBeVisible();
+  await expect(link(page, name("Third"))).toHaveCount(0);
 });

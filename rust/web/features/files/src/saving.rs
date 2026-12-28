@@ -15,6 +15,9 @@ const GONE: &str = "The file isn't there any more, or you can't change it now.";
 /// How often a change without a connection looks for one.
 const LOOK: Duration = Duration::from_millis(500);
 
+/// `Err(None)` if someone else is signed in by now, or nobody.
+type Answer = Result<Saved, Option<String>>;
+
 /// The changes that began in one view. The page isn't left without a question
 /// while there are some.
 #[derive(Clone, Copy)]
@@ -44,25 +47,34 @@ impl Changes {
 
     /// Goes on until there is an answer. Says why if it is no.
     pub fn send(self, work: Work, done: impl FnOnce(Saved) + 'static) {
+        let shell = self.shell;
+        self.start(
+            work,
+            Box::new(move |saved: Answer| match saved {
+                Ok(saved) => done(saved),
+                Err(Some(why)) => shell.tell(why),
+                Err(None) => {}
+            }),
+        );
+    }
+
+    /// The same for one of many, whose answers somebody else puts together.
+    pub fn send_one(self, work: Work, done: impl FnOnce(Result<Saved, String>) + 'static) {
+        let done = move |saved: Answer| done(saved.map_err(Option::unwrap_or_default));
         self.start(work, Box::new(done));
     }
 
-    fn start(self, work: Work, done: Box<dyn FnOnce(Saved)>) {
+    fn start(self, work: Work, done: Box<dyn FnOnce(Answer)>) {
         self.count.update(|count| *count += 1);
         spawn_local(async move {
             let saved = carry(self.shell, work).await;
             self.count.try_update(|count| *count -= 1);
-            match saved {
-                Ok(saved) => done(saved),
-                Err(Some(why)) => self.shell.tell(why),
-                Err(None) => {}
-            }
+            done(saved);
         });
     }
 }
 
-/// `Err(None)` if someone else is signed in by now, or nobody.
-async fn carry(shell: Shell, work: Work) -> Result<Saved, Option<String>> {
+async fn carry(shell: Shell, work: Work) -> Answer {
     let (live, user) = (shell.live(), shell.user());
     let own = user.get_untracked();
     let mut saving = Saving::new(work);

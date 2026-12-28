@@ -4,11 +4,13 @@
 #![cfg(target_family = "wasm")]
 mod care;
 mod clean;
+mod folder;
 mod pages;
 mod picture;
 mod shown;
 mod tray;
 
+pub use folder::PickFolder;
 pub use pages::{draw as draw_pages, pages};
 pub use shown::draw as draw_shown;
 pub use tray::draw as draw_tray;
@@ -19,6 +21,7 @@ use aulora_api::{
 };
 use aulora_web_shell::{Part, Shell, piece};
 use aulora_web_ui::{fresh_id, once_drawn};
+use futures_channel::oneshot;
 use leptos::prelude::*;
 use std::{
     cell::Cell,
@@ -140,8 +143,13 @@ struct Fresh {
     care: Care,
 }
 
+enum Picking {
+    File(Fresh),
+    Folder(folder::Whole),
+}
+
 /// A file that the server has now, for whoever adds it to something.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Arrived {
     pub id: Id,
     /// As it was called where it was picked.
@@ -150,6 +158,9 @@ pub struct Arrived {
     pub about: String,
     /// What [`Tray::care`] said then.
     pub care: Care,
+    /// For one of a whole folder: the folder waits to hear whether it was added, or why not.
+    /// Whoever adds it says nothing by itself then.
+    pub made: Option<oneshot::Sender<Result<(), String>>>,
 }
 
 /// What someone adds to one message or card. It lives as long as its view.
@@ -169,7 +180,7 @@ pub struct Tray {
     /// Counts for the files that are picked from now on.
     pub care: StoredValue<Care>,
     /// Picked, and not taken by the part yet.
-    picked: StoredValue<Vec<Fresh>, LocalStorage>,
+    picked: StoredValue<Vec<Picking>, LocalStorage>,
     news: RwSignal<u32>,
     /// Those that are in the tray now, and whether they have arrived.
     held: RwSignal<Vec<Held>>,
@@ -305,14 +316,21 @@ impl Tray {
         let care = self.care.get_value();
         self.picked.update_value(|picked| {
             let files = (0..files.length()).filter_map(|at| files.get(at));
-            picked.extend(files.map(|file| Fresh {
-                file,
-                about: about.clone(),
-                care,
+            picked.extend(files.map(|file| {
+                Picking::File(Fresh {
+                    file,
+                    about: about.clone(),
+                    care,
+                })
             }));
         });
         self.news.update(|n| *n = n.wrapping_add(1));
         true
+    }
+
+    fn put(&self, one: Picking) {
+        self.picked.try_update_value(|picked| picked.push(one));
+        self.news.try_update(|n| *n = n.wrapping_add(1));
     }
 
     fn data(&self, data: Option<DataTransfer>) -> bool {

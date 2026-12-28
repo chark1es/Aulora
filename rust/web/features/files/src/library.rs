@@ -20,7 +20,7 @@ use aulora_client_files::{
     save::Work,
     shelf::{Badge, Entry, badge, entries},
 };
-use aulora_web_attachments::{Arrived, Care, Pick, Tray};
+use aulora_web_attachments::{Arrived, Care, Pick, PickFolder, Tray};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shell, piece};
 use aulora_web_ui::{For, Show, TextField, fresh_id};
@@ -54,6 +54,8 @@ pub fn library(shell: Shell, place: Place, inside: Inside) -> AnyView {
         search.again();
     };
     let changes = Changes::new(shell);
+    // Those of whole folders, which say themselves how far they are.
+    let quiet = Changes::new(shell);
     // The channel that a new file goes to, or nothing for one's own. `None` if
     // this list takes none.
     let target = Memo::new(move |_| match lists.shelf.get() {
@@ -79,7 +81,15 @@ pub fn library(shell: Shell, place: Place, inside: Inside) -> AnyView {
             people: vec![],
             upload: file.id,
         };
-        changes.send(Work::Create(create), move |_| {
+        let work = Work::Create(create);
+        if let Some(made) = file.made {
+            quiet.send_one(work, move |saved| {
+                let _ = made.send(saved.map(drop));
+                changed();
+            });
+            return;
+        }
+        changes.send(work, move |_| {
             shell.say(format!("{named} is among the files now"));
             changed();
         });
@@ -169,6 +179,7 @@ pub fn library(shell: Shell, place: Place, inside: Inside) -> AnyView {
                 <h1>"Files"</h1>
                 <Show when=move || adds.get()>
                     <Pick tray label="Add files" />
+                    <PickFolder tray />
                 </Show>
             </header>
             {tray.draw()}
