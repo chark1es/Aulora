@@ -147,8 +147,21 @@ impl App {
     }
 
     /// Apple's own look at names, sizes, contrast and cut-off text. It records what it finds
-    /// as failures of the running check.
+    /// as failures of the running check, which no second try takes back. Only an audit that
+    /// ran out of time says nothing about the app, and gets one more.
     pub fn audit(&self) {
+        const TOO_SLOW: &str = "Audit failed to complete in time";
+        let mut ran = self.audit_once();
+        if ran.as_ref().is_err_and(|why| why == TOO_SLOW) {
+            eprintln!("checks: the audit ran out of time, and gets one more try");
+            ran = self.audit_once();
+        }
+        if let Err(why) = ran {
+            panic!("the audit didn't pass: {why}");
+        }
+    }
+
+    fn audit_once(&self) -> Result<(), String> {
         const EVERYTHING: u64 = u64::MAX;
         // SAFETY: takes the kinds of problems, no block, and a place for an error.
         let ran: Result<(), Retained<NSError>> = unsafe {
@@ -159,9 +172,7 @@ impl App {
                 error: _
             ]
         };
-        if let Err(why) = ran {
-            panic!("the audit didn't pass: {}", why.localizedDescription());
-        }
+        ran.map_err(|why| why.localizedDescription().to_string())
     }
 }
 
