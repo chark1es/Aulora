@@ -5,14 +5,14 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-aulora-api.workspace = true
 aulora-web-client.workspace = true
-leptos.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+aulora-api.workspace = true
 aulora-storage.workspace = true
 aulora-web-storage.workspace = true
 js-sys.workspace = true
+leptos.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures = "0.4"
 

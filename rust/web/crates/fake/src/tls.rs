@@ -7,7 +7,7 @@ use tokio_rustls::{
     TlsAcceptor,
     rustls::{
         ServerConfig,
-        crypto::ring,
+        crypto::aws_lc_rs,
         pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     },
     server::TlsStream,
@@ -26,9 +26,9 @@ pub async fn listen(address: (&str, u16), certificate: &Path, key: &Path) -> Sec
         .collect::<Result<_, _>>()
         .expect("a valid certificate");
     let key = PrivateKeyDer::from_pem_file(key).expect("a key");
-    let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
-        .expect("ring supports TLS 1.2 and 1.3")
+        .expect("the provider supports TLS 1.3")
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .expect("a matching key");
