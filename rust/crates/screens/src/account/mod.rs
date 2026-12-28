@@ -613,7 +613,7 @@ impl Client {
     }
 
     /// Someone chose a picture for their profile after [`Hint::Picture`], and
-    /// [`Helper::portrait`](crate::chores::Helper::portrait) made it ready, or said why not.
+    /// [`chores::portrait`](crate::chores::portrait) made it ready, or said why not.
     pub fn portrait(
         &mut self,
         account: u64,

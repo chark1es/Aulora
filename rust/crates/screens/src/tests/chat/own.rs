@@ -120,7 +120,10 @@ impl Phone {
 
     /// The system ends the app, and it starts again with what is on the phone.
     fn again(self) -> Self {
-        Self::start(self.stores)
+        let stores = self.stores.into_iter();
+        // Only the store itself outlives the app.
+        let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
+        Self::start(stores.collect())
     }
 
     fn fields(&self) -> Paper {
@@ -146,9 +149,10 @@ impl Phone {
 
 /// Presses through to the server, which wants the password first.
 fn deleting(phone: &mut Phone) {
+    let before = phone.left("identity.delete_account").len();
     phone.press("Delete account");
     assert_eq!(phone.title(), "Delete your account?");
-    assert!(phone.left("identity.delete_account").is_empty());
+    assert_eq!(phone.left("identity.delete_account").len(), before);
     phone.press("Delete account");
     phone.refuse("identity.delete_account", Code::ConfirmRequired);
 }
@@ -159,10 +163,7 @@ fn an_account_is_deleted_with_the_password_and_nothing_of_it_stays() {
     let account = phone.account;
     deleting(&mut phone);
     assert_eq!(phone.title(), "Confirm that it’s you");
-    assert_eq!(
-        view(&mut phone.client).shape.fields,
-        [Kind::Password]
-    );
+    assert_eq!(view(&mut phone.client).shape.fields, [Kind::Password]);
     phone.enter("Go on", &[(Kind::Password, "wrong-wrong")]);
     let refused = serde_json::to_value(failure(Code::Invalid)).unwrap();
     phone.reply(CONFIRM, 400, &refused);
@@ -288,28 +289,19 @@ fn a_change_from_elsewhere_needs_a_choice() {
     phone.answer(ME, me(false));
     phone.answer(PROFILE, profile("Hello"));
     phone.type_in(1, "Mine");
-    let act = setting::Act::Save(Page::Profile);
-    let changed = json!(person("mira", "Mira", None));
-    phone.hear(Server::Event {
-        stream: "people".into(),
-        seq: 2,
-        kind: "profile".into(),
-        data: Some(changed),
-    });
-    // The stream may not be followed here, so the page is asked again in any case.
-    phone.call(|client, now| client.act(&Action::OpenWorkspace(1), &Typed::default(), now));
-    phone.answer(ME, me(false));
-    if phone.answer(PROFILE, profile("Theirs")) {
-        let page = phone.page();
-        assert_eq!(page.fields[1].theirs.as_deref(), Some("Theirs"));
-        let labels: Vec<_> = page.buttons.iter().map(|one| one.label.as_str()).collect();
-        assert_eq!(labels, ["Use mine", "Use theirs"]);
-        phone.act(&Action::Setting(phone.account, act));
-        assert!(phone.left("people.set_bio").is_empty());
-        let mine = page.buttons[0].action.clone();
-        phone.act(&mine);
-        assert_eq!(phone.page().buttons[0].label, "Save");
-    }
+    // Whoever comes back to a workspace sees what is there now.
+    phone.act(&Action::Switch);
+    phone.act(&Action::OpenWorkspace(phone.account));
+    assert!(phone.answer(PROFILE, profile("Theirs")));
+    let page = phone.page();
+    assert_eq!(page.fields[1].theirs.as_deref(), Some("Theirs"));
+    let labels: Vec<_> = page.buttons.iter().map(|one| one.label.as_str()).collect();
+    assert_eq!(labels, ["Use mine", "Use theirs"]);
+    let save = setting::Act::Save(Page::Profile);
+    phone.act(&Action::Setting(phone.account, save));
+    assert!(phone.left("people.set_bio").is_empty());
+    phone.act(&page.buttons[0].action);
+    assert_eq!(phone.page().buttons[0].label, "Save");
 }
 
 #[test]
@@ -343,6 +335,7 @@ fn a_second_factor_is_set_up_and_its_codes_are_shown_once() {
     phone.answer("/v2/auth/factor/enroll", made);
     let shape = view(&mut phone.client).shape;
     assert!(shape.text.unwrap().contains("JBSW Y3DP"));
+    phone.client.hints();
     phone.press("Copy the key");
     phone.press("Open my authenticator app");
     let hints = phone.client.hints();
@@ -357,9 +350,7 @@ fn a_second_factor_is_set_up_and_its_codes_are_shown_once() {
     assert_eq!(phone.title(), "Backup codes");
     phone.press("Copy all");
     let hints = phone.client.hints();
-    assert!(
-        matches!(&hints[..], [Hint::CopySecret(all)] if all.expose() == "one-two\nthree-four")
-    );
+    assert!(matches!(&hints[..], [Hint::CopySecret(all)] if all.expose() == "one-two\nthree-four"));
     phone.press("They’re somewhere safe");
     assert_eq!(phone.title(), "Second factor");
     phone.press("Turn it off");
@@ -373,11 +364,11 @@ fn the_way_back_from_a_provider_is_known_after_the_app_ended() {
     let mut phone = Phone::at_home();
     phone.open(Own::Security);
     phone.press("Google");
-    let pages = phone.out.iter().filter_map(|one| match one {
+    let mut pages = phone.out.iter().filter_map(|one| match one {
         Do::Browse(page) => Some(page.clone()),
         _ => None,
     });
-    let page = pages.last().unwrap();
+    let page = pages.next_back().unwrap();
     let tx = page.split("tx=").nth(1).unwrap().to_owned();
     let back =
         format!("aulora://auth/callback?code=abc&server=https%3A%2F%2Fchat.example.org&tx={tx}");
@@ -448,6 +439,7 @@ fn a_picture_that_cant_be_cleaned_says_so() {
     phone.open(Own::Profile);
     phone.answer(ME, me(false));
     phone.answer(PROFILE, profile("Hello"));
+    phone.client.hints();
     phone.press("Choose a picture");
     assert_eq!(phone.client.hints(), [Hint::Picture(phone.account)]);
     let account = phone.account;
@@ -467,7 +459,11 @@ fn what_went_wrong_can_be_read_copied_and_cleared() {
     assert_eq!(phone.row("Error log").detail, "1 entry");
     phone.press("Error log");
     let row = phone.row("Not allowed");
-    assert_eq!((row.detail.as_str(), row.at), ("identity.delete_account", Some(NOW.unix)));
+    assert_eq!(
+        (row.detail.as_str(), row.at),
+        ("identity.delete_account", Some(NOW.unix))
+    );
+    phone.client.hints();
     phone.press("Copy");
     let hints = phone.client.hints();
     let [Hint::Copy(report)] = &hints[..] else {

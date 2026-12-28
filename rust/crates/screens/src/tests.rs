@@ -756,11 +756,7 @@ fn the_screens_below_are_there_for_a_swipe() {
     tap(&mut client, Action::Own(number, open));
     assert_eq!(
         stack(&mut client),
-        [
-            "chat.example.org",
-            "Account",
-            "Devices"
-        ]
+        ["chat.example.org", "Account", "Devices"]
     );
     // One that was let go halfway, and one that wasn't.
     client.settle(number, 3);
@@ -868,10 +864,7 @@ fn the_next_run_opens_what_was_open() {
 
     // Nobody finds a form that they had half filled in.
     let (mut client, _) = run(two(), read);
-    assert_eq!(
-        stack(&mut client),
-        ["chat.example.org", "Account"]
-    );
+    assert_eq!(stack(&mut client), ["chat.example.org", "Account"]);
     // An account that is gone takes its place along.
     let (mut client, _) = run(two()[..1].to_vec(), place);
     assert_eq!(stack(&mut client), ["team.example.com"]);

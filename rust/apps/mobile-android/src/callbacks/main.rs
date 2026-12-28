@@ -133,6 +133,7 @@ pub fn on_activity_result<'local>(
     const RESULT_OK: jint = -1;
     match app::running() {
         Some(app) if code == app::PICK => app.picked(env, &intent, result == RESULT_OK),
+        Some(app) if code == app::PICK_PORTRAIT => app.portrait(env, &intent, result == RESULT_OK),
         _ => Ok(()),
     }
 }

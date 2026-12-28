@@ -25,15 +25,16 @@ use aulora_ui_uikit::{saved::File, speech, theme, turn};
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool};
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSItemProvider, NSNumber, NSSearchPathDirectory,
     NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL,
-    NSURLIsExcludedFromBackupKey,
+    NSURLIsExcludedFromBackupKey, ns_string,
 };
 use objc2_ui_kit::{
     UIActivityType, UIActivityViewController, UIApplication, UIBackgroundTaskIdentifier,
-    UIBackgroundTaskInvalid, UIDevice, UIImage, UIPasteboard, UIWindowScene,
+    UIBackgroundTaskInvalid, UIDevice, UIImage, UIPasteboard, UIPasteboardOptionLocalOnly,
+    UIWindowScene,
 };
 
 use crate::scene::{self, Window};
@@ -274,6 +275,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         platform: "ios".into(),
     };
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
+    client.version(VERSION);
     let file = File::new(folder.join("open"));
     if let Some(place) = file.read() {
         client.resume(place);
@@ -340,6 +342,7 @@ fn news() {
                 Done::Lost(account, file, lost) => client.lost(account, file, lost, now),
                 Done::Read(account, read, bytes) => client.read(account, &read, bytes, now),
                 Done::Wrote(account, load) => client.wrote(account, load, now),
+                Done::Portrait(account, picture) => client.portrait(account, picture, now),
                 Done::Unsaved(why) => {
                     client.inform(&why);
                     vec![]
@@ -425,10 +428,25 @@ fn open_page(address: &str, mtm: MainThreadMarker) {
             speech::say("No app on this phone opens that link", mtm);
         }
     }
+    open_in(address, failed, mtm);
+}
+
+/// Nobody has to have such an app, so the screen itself says it too.
+fn open_authenticator(address: &str, mtm: MainThreadMarker) {
+    fn failed() {
+        if let Some(app) = running() {
+            app.inform("No authenticator app is on this phone. Type the key into yours.");
+        }
+    }
+    open_in(address, failed, mtm);
+}
+
+/// Opens an address in whichever app takes it.
+fn open_in(address: &str, failed: fn(), mtm: MainThreadMarker) {
     let Some(url) = NSURL::URLWithString(&NSString::from_str(address)) else {
         return failed();
     };
-    let opened = RcBlock::new(|opened: Bool| {
+    let opened = RcBlock::new(move |opened: Bool| {
         if !opened.as_bool() {
             failed();
         }
@@ -441,6 +459,21 @@ fn open_page(address: &str, mtm: MainThreadMarker) {
 fn copy(text: &str) {
     // SAFETY: takes any text.
     unsafe { UIPasteboard::generalPasteboard().setString(Some(&NSString::from_str(text))) };
+}
+
+/// The same for something that nobody else may see: it stays off the person's other devices.
+fn copy_secret(text: &str) {
+    let text = NSString::from_str(text);
+    let kind = ns_string!("public.utf8-plain-text");
+    let items = NSArray::from_retained_slice(&[NSDictionary::from_slices(&[kind], &[&*text])]);
+    let yes = NSNumber::new_bool(true);
+    let board = UIPasteboard::generalPasteboard();
+    // SAFETY: a constant on every iOS, and a method of UIPasteboard with what it expects: a
+    // list of items by their kinds, and an option whose value is a Boolean.
+    unsafe {
+        let options = NSDictionary::from_slices(&[UIPasteboardOptionLocalOnly], &[&*yes]);
+        let () = msg_send![&*board, setItems: &*items, options: &*options];
+    }
 }
 
 /// Whether the room that a hint is about is still open.
@@ -757,12 +790,14 @@ pub fn choose(room: &Room, from: pick::Origin, has: usize) {
     let window = app.window.borrow().clone();
     let Some(window) = window else { return };
     let most = MAX_ATTACHMENTS.saturating_sub(has);
-    match Sheet::new(from, room, most, window.window().mtm()) {
-        Some(sheet) => {
-            window.present(&sheet.sheet);
-            app.picking.replace(Some(sheet));
-        }
-        None => app.inform("This phone can’t show its photos here."),
+    let goal = pick::Goal::Message(room.clone());
+    app.pick(&window, from, goal, most);
+}
+
+/// Someone picked this for their profile.
+pub fn portrait(account: u64, photo: &NSItemProvider) {
+    if let Some(app) = running() {
+        app.files.take_portrait(account, pick::name(photo), photo);
     }
 }
 
@@ -939,7 +974,7 @@ fn visited(number: u64, address: Option<String>) {
     let ended = app.visit.take();
     app.run(|client, now| match address {
         Some(address) => client.returned(address, now),
-        None => client.act(&Action::Back, &Typed::default(), now),
+        None => client.visit_closed(now),
     });
     drop(ended);
 }
@@ -981,6 +1016,16 @@ impl App {
             todo
         });
         file
+    }
+
+    fn pick(&self, window: &Window, from: pick::Origin, goal: pick::Goal, most: usize) {
+        match Sheet::new(from, goal, most, window.window().mtm()) {
+            Some(sheet) => {
+                window.present(&sheet.sheet);
+                self.picking.replace(Some(sheet));
+            }
+            None => self.inform("This phone can’t show its photos here."),
+        }
     }
 
     /// Looks again soon how far photos are.
@@ -1125,7 +1170,13 @@ impl App {
         let mut after = Vec::new();
         for hint in hints {
             match hint {
-                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } => {
+                Hint::Say(_)
+                | Hint::Copy(_)
+                | Hint::CopySecret(_)
+                | Hint::Authenticator(_)
+                | Hint::Picture(_)
+                | Hint::Open(_)
+                | Hint::Save { .. } => {
                     after.push(hint);
                 }
                 Hint::Rested => self.rest.end(),
@@ -1144,6 +1195,19 @@ impl App {
                 Hint::Copy(text) => {
                     copy(&text);
                     "Copied".to_owned()
+                }
+                Hint::CopySecret(text) => {
+                    copy_secret(text.expose());
+                    "Copied".to_owned()
+                }
+                Hint::Authenticator(address) => {
+                    open_authenticator(address.expose(), window.window().mtm());
+                    continue;
+                }
+                Hint::Picture(account) => {
+                    let goal = pick::Goal::Portrait(account);
+                    self.pick(&window, pick::Origin::Photos, goal, 1);
+                    continue;
                 }
                 Hint::Open(address) => {
                     open_page(&address, window.window().mtm());

@@ -17,7 +17,7 @@ use std::{
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
 use aulora_conversation::{Part, Read};
-use aulora_settings::Picture;
+pub use aulora_settings::Picture;
 
 use crate::{
     copies::{Copies, Kept},
@@ -77,11 +77,6 @@ pub enum Done {
         account: u64,
         file: u64,
         copy: Result<Kept, Lost>,
-    },
-    /// Hand it to [`Client::portrait`](crate::Client::portrait).
-    Portrait {
-        account: u64,
-        picture: Result<Picture, String>,
     },
     /// Call [`Client::wrote`](crate::Client::wrote).
     Wrote { account: u64, load: u64 },
@@ -213,23 +208,6 @@ impl Helper {
         }
     }
 
-    /// Makes a picture for someone's profile, without the place where it was taken.
-    /// `redrawn` is the same picture as a smaller JPEG that the app has drawn itself. It takes
-    /// the place of one that is too large, that browsers don't know, or that can't be cleaned.
-    pub fn portrait(&self, account: u64, name: String, source: Source, redrawn: Option<Vec<u8>>) {
-        let desk = self.desk.clone();
-        let started = thread::Builder::new()
-            .name("portrait".into())
-            .spawn(move || {
-                let picture = portrait(name, source, redrawn);
-                desk.tell(Done::Portrait { account, picture });
-            });
-        if started.is_err() {
-            let picture = Err(UNREADABLE.to_owned());
-            self.desk.tell(Done::Portrait { account, picture });
-        }
-    }
-
     /// Something is being loaded under the number of [`Client::load`](crate::Client::load).
     /// Say so before the next chores, which can bring its first part.
     pub fn collect(&self, (account, load): (u64, u64), owner: String, goal: Goal) {
@@ -252,7 +230,16 @@ impl Helper {
     }
 }
 
-fn portrait(name: String, source: Source, redrawn: Option<Vec<u8>>) -> Result<Picture, String> {
+/// Makes a picture for someone's profile, without the place where it was taken, for
+/// [`Client::portrait`](crate::Client::portrait). Call it in a thread of its own.
+///
+/// `redraw` makes a smaller JPEG of the same picture, with the phone's own means. That is only
+/// wanted if the picture is too large, if browsers don't know it, or if it can't be cleaned.
+pub fn portrait(
+    name: &str,
+    source: Source,
+    redraw: impl FnOnce() -> Option<Vec<u8>>,
+) -> Result<Picture, String> {
     let read = |stream: &mut dyn Stream| {
         let mut bytes = vec![];
         // One more tells that it is too large.
@@ -268,11 +255,11 @@ fn portrait(name: String, source: Source, redrawn: Option<Vec<u8>>) -> Result<Pi
             bytes
         }
     };
-    let made = bytes.and_then(|bytes| Picture::new(&name, bytes).map_err(str::to_owned));
-    match (made, redrawn) {
-        (Err(_), Some(redrawn)) => Picture::new(name, redrawn).map_err(str::to_owned),
-        (made, _) => made,
-    }
+    let made = bytes.and_then(|bytes| Picture::new(name, bytes).map_err(str::to_owned));
+    made.or_else(|why| {
+        let redrawn = redraw().ok_or(why)?;
+        Picture::new(name, redrawn).map_err(str::to_owned)
+    })
 }
 
 fn take_file(
@@ -670,5 +657,35 @@ mod tests {
         helper.carry_out(part(0, b"", true));
         wait(&helper);
         assert!(!copies.join(MIRA).exists() && !loads.join(MIRA).exists());
+    }
+
+    /// A made-up photo with this between its beginning and its drawing.
+    fn jpeg(notes: &[u8]) -> Vec<u8> {
+        [
+            &[0xff, 0xd8][..],
+            notes,
+            &[0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0],
+            &[0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0],
+            &[1; 9],
+            &[0xff, 0xd9],
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn a_portrait_is_only_drawn_again_if_it_has_to_be() {
+        let from = |bytes: &[u8]| Source::Stream(Box::new(io::Cursor::new(bytes.to_vec())));
+        let good = portrait("me.jpg", from(&jpeg(&[])), || panic!("it was fine"));
+        assert!(good.is_ok());
+        // Nobody can tell what is in this one, and it says nothing once it is drawn again.
+        let raw = b"II*\0 straight from a camera";
+        let redrawn = portrait("me.dng", from(raw), || Some(jpeg(&[])));
+        assert_eq!(redrawn.ok(), Picture::new("me.dng", jpeg(&[])).ok());
+        let refused = portrait("me.dng", from(raw), || None);
+        assert_eq!(refused, Err(Picture::UNCLEANABLE.to_owned()));
+        // One that is far too large isn't read to its end.
+        let large = Source::Stream(Box::new(io::repeat(1)));
+        let refused = portrait("me.jpg", large, || None);
+        assert_eq!(refused, Err(Picture::UNFIT.to_owned()));
     }
 }
