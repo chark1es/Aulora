@@ -864,6 +864,59 @@ test("search finds words here, and forgets what was deleted", async ({ owner, ne
   await expect(dialog.getByText("Nothing found.")).toBeVisible();
 });
 
+test("search finds what was changed and answered in a channel that isn't open", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("closed");
+  const [plain, root] = [await owner.say(id, "Bring the lamp"), await owner.say(id, "Who drives?")];
+  const page = await theo.open("/chat");
+  const button = () => page.getByRole("button", { name: "Search messages" }).filter({ visible: true });
+  const dialog = page.getByRole("dialog", { name: "Search messages" });
+  const find = async (words, texts) => {
+    await button().click();
+    await dialog.getByRole("textbox", { name: "Words" }).fill(words);
+    await page.keyboard.press("Enter");
+    if (texts.length === 0) await expect(dialog.getByText("Nothing found.")).toBeVisible();
+    await expect(dialog.getByRole("article")).toHaveCount(texts.length, { timeout: 20_000 });
+    for (const text of texts) await expect(dialog.getByRole("article").filter({ hasText: text })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  };
+  await find("lamp", ["Bring the lamp"]);
+  // Neither moves the last message of the channel.
+  await owner.run("chat.edit", { message: plain.id, body: "Bring the lantern" });
+  await owner.say(id, "The ranger does", { thread: root.id });
+  await find("lantern", ["Bring the lantern"]);
+  await find("ranger", ["The ranger does"]);
+  await find("lamp", []);
+});
+
+test("the copy of a reply that is refused never reaches the channel", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("refused-copy");
+  const root = await owner.say(id, "Shall we?");
+  const page = await theo.open(`/chat/${id}/thread/${root.id}`);
+  const thread = view(page).getByRole("region", { name: "Thread" });
+  const reply = thread.getByRole("textbox", { name: /^Reply in the thread/ });
+  await expect(reply).toBeVisible();
+  await stage(theo.context, "outage", { on: true, only: "sync" });
+  await reply.fill("Only with you");
+  await thread.getByRole("checkbox", { name: "Also send to the channel" }).check();
+  await reply.press("Enter");
+  await owner.run("chat.delete", { message: root.id });
+  await stage(theo.context, "outage", { on: false });
+  await expect(view(page).getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 30_000 });
+  const { messages: held } = await owner.ask("chat.history", { channel: id, from: { type: "newest" } });
+  expect(held.map((message) => message.body).filter(Boolean)).toEqual([]);
+});
+
 test("without the right to write there is no composer", async ({ owner, member, newChannel }) => {
   const theo = await member("Theo Park");
   const id = await newChannel("news");

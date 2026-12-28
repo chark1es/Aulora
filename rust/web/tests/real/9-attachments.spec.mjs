@@ -138,7 +138,7 @@ test("a reply waits for its files after its thread was closed", async ({ owner, 
   await thread.getByRole("button", { name: "Close thread" }).click();
   await expect(thread).toHaveCount(0);
   await stage(owner.context, "outage", { on: false });
-  // The copy in the channel has only the words.
+  // The copy follows its reply into the channel.
   await expect(row(page, "Here it is")).toBeVisible({ timeout: 60_000 });
   await row(page, "Where is the map?").getByRole("link", { name: /^1 reply/ }).click();
   const replies = thread.getByRole("list", { name: "Replies" });

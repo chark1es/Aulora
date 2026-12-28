@@ -3,7 +3,7 @@
 use crate::{
     actions::Actions,
     outbox::outbox,
-    parcel::{Field, WaitingForFiles, Written, deliver},
+    parcel::{Field, WaitingForFiles, Written},
     room::Room,
     when,
 };
@@ -195,32 +195,29 @@ pub fn Writer(
             reply_to: quoting.with_untracked(|q| q.as_ref().map(|q| q.id.clone())),
             attachments: vec![],
         };
-        let also_there = also.get_untracked();
-        let mut trouble = None;
+        let copies = also.get_untracked() && message.thread.is_some();
         if let Load::Ready(files) = load {
             let message = SendMessage {
                 attachments: files,
                 ..message
             };
-            match draft.with_source(|source| deliver(message, also_there, source)) {
-                Ok(copy) => trouble = copy,
-                Err(text) => {
-                    problem.set(Some(text));
-                    return;
-                }
+            let sent = draft.with_source(|source| outbox().send(message, copies, source));
+            if let Err(text) = sent {
+                problem.set(Some(text));
+                return;
             }
             own.take();
         } else {
             // It waits on its own, and the next one can be written meanwhile.
             let written = Written {
                 message,
-                also: also_there,
+                also: copies,
                 quoting: quoting.get_untracked(),
             };
             room.parcels.wait(room, own, written);
             tray.set(room.parcels.tray(room));
         }
-        problem.set(trouble);
+        problem.set(None);
         naming.close();
         quoting.set(None);
         also.set(false);
