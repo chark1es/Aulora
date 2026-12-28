@@ -14,6 +14,7 @@ use aulora_api::{
 use aulora_api_client::{Link, News};
 use aulora_client_files::{
     session::{State, Stop},
+    steps::Go,
     viewer::{Can, Pdf},
 };
 use aulora_storage::{
@@ -1107,6 +1108,71 @@ fn a_conflict_is_decided_for_what_was_seen() {
     assert!(app.has("Conflicts") >= 1);
 }
 
+/// The version that is being brought back, and over which one.
+fn brought_back(app: &App) -> Option<(i64, i64)> {
+    app.wants.iter().find_map(|want| match want {
+        Want::Send { order, .. } => match &**order {
+            Order::Restore(it) => Some((it.revision, it.base)),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+fn learn(app: &mut App, revision: i64) {
+    app.passes(1_000);
+    app.answer("Open", Ok(opened(file("a", revision))));
+    app.answer("Conflicts", Ok(json!([])));
+    app.answer("View", Ok(part(revision, 1, "x")));
+}
+
+#[test]
+fn a_change_is_taken_back_and_made_again_and_theirs_stays() {
+    let mut app = App::online();
+    app.open("a", 1, "x");
+    let way = |app: &App, go| app.sheet("a").way(go);
+    let go = |app: &mut App, go, beside| {
+        app.with(|drive, now| match drive.step(&id("a"), go, beside, now) {
+            Some((_, out)) => (true, out),
+            None => (false, drive.tick(now)),
+        })
+    };
+    assert_eq!(way(&app, Go::Back), None);
+    app.with(|drive, now| drive.edit(&id("a"), typed_word("One "), now))
+        .unwrap();
+    // Not before the change is saved.
+    assert_eq!(way(&app, Go::Back), None);
+    app.passes(1_000);
+    let saved = |revision: i64| json!({"revision": revision, "head": revision, "conflict": null, "fork": null});
+    let edited = json!({"is": "saved", "saved": saved(2), "merged": false, "staleCharts": false});
+    app.answer("Edit", Ok(edited));
+    assert!(go(&mut app, Go::Back, false));
+    assert_eq!(brought_back(&app), Some((1, 2)));
+    // One at a time.
+    assert_eq!(way(&app, Go::Back), None);
+    app.answer("Restore", Ok(saved(3)));
+    learn(&mut app, 3);
+    assert_eq!(way(&app, Go::Back), None);
+    assert!(go(&mut app, Go::Forth, false));
+    assert_eq!(brought_back(&app), Some((2, 3)));
+    app.answer("Restore", Ok(saved(4)));
+    learn(&mut app, 4);
+
+    // Theo has written since. Without a question nothing is done, and after it the old version
+    // goes beside his.
+    app.event("file:a", "head", json!({"revision": 5}));
+    learn(&mut app, 5);
+    assert!(way(&app, Go::Back).unwrap().beside);
+    assert_eq!(way(&app, Go::Forth), None);
+    assert!(!go(&mut app, Go::Back, false));
+    assert_eq!(brought_back(&app), None);
+    assert!(go(&mut app, Go::Back, true));
+    assert_eq!(brought_back(&app), Some((1, 2)));
+    let beside = json!({"revision": 6, "head": 5, "conflict": 9, "fork": null});
+    app.answer("Restore", Ok(beside));
+    assert_eq!(way(&app, Go::Back), None);
+}
+
 #[test]
 fn an_answer_that_never_came_does_not_make_a_file_twice() {
     let mut app = App::online();
@@ -1445,6 +1511,7 @@ fn page(text: &str) -> Content {
             text: text.into(),
             locked: vec![],
             runs: vec![],
+            links: vec![],
             style: None,
             align: None,
             list: None,
@@ -1520,11 +1587,7 @@ fn a_google_document_stays_on_screen_while_it_is_read_again() {
 fn whoever_looks_at_the_end_of_a_google_sheet_stays_there() {
     let mut app = App::online();
     let tab = json!({"id": "Costs", "title": "Costs", "level": 0, "size": [1_000, 5]});
-    let nothing = Content::Workbook(Workbook {
-        sheets: vec![],
-        formats: vec![],
-        cells: vec![],
-    });
+    let nothing = Content::Workbook(Workbook::default());
     let read = |revision| Ok(read_google(revision, &tab, &nothing));
     app.call(|drive, now| drive.open_doc(&id("plan"), now));
     app.answer("OpenGoogle", Ok(opened_google("spreadsheet", 1)));

@@ -600,6 +600,7 @@ impl Reader {
                     letter: OBJECT,
                     size,
                     look: 0,
+                    link: None,
                     lock: Some(NUMBER),
                 });
                 continue;
@@ -611,6 +612,7 @@ impl Reader {
                 letter: if letter == BREAK { '\n' } else { letter },
                 size: letter.len_utf16() as u32,
                 look,
+                link: None,
                 lock: None,
             }));
         }
@@ -869,7 +871,7 @@ impl Deck {
         let shapes = slide.shapes.iter().enumerate().map(|(at, shape)| {
             let pars = shape.text.iter().flatten();
             let paragraphs = pars.enumerate().map(|(index, par)| {
-                let found = shown(par, &self.looks, index);
+                let found = shown(par, &self.looks, &[], index);
                 SlideParagraph {
                     text: found.text,
                     locked: found.locked,

@@ -17,6 +17,7 @@ mod past;
 mod people;
 #[cfg(test)]
 mod people_tests;
+mod region;
 mod saving;
 #[cfg(test)]
 mod services;
@@ -400,6 +401,8 @@ fn main() {
     session::install();
     application.run(move |cx: &mut App| {
         prepare(cx);
+        let (numbers, days) = region::names();
+        aulora_drive_gpui::set_region(&numbers, &days, cx);
         let default = if std::env::var_os("M0B_XVFB").is_some()
             && std::env::var_os("M0B_MEASURE").is_some()
         {

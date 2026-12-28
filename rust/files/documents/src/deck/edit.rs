@@ -187,6 +187,7 @@ fn reshown<T>(found: &mut SlideParagraph, change: impl FnOnce(&mut Shown) -> T) 
         text: std::mem::take(&mut found.text),
         locked: std::mem::take(&mut found.locked),
         runs: std::mem::take(&mut found.runs),
+        ..Shown::default()
     };
     let made = change(&mut shown);
     (found.text, found.locked, found.runs) = (shown.text, shown.locked, shown.runs);
@@ -349,6 +350,7 @@ fn expect_text(model: &mut DeckModel, edit: &SlideEdit) -> Result<(), Refusal> {
                 text: next.text,
                 locked: next.locked,
                 runs: next.runs,
+                ..Shown::default()
             };
             reshown(&mut all[*paragraph], |shown| shown.join(next));
         }

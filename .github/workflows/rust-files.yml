@@ -148,6 +148,23 @@ jobs:
           documents/oracle/run.sh "$AULORA_DOCUMENTS_OUT" 600 | tee "$RUNNER_TEMP/oracle.log"
           python3 -I documents/oracle/verdict.py "$RUNNER_TEMP/oracle.log" "$AULORA_DOCUMENTS_OUT"
 
+      # No workflow has the real programs, so a person opens these. LibreOffice reads them before.
+      - name: Make the files for Word, Excel and PowerPoint
+        env:
+          AULORA_OWNER_OUT: /tmp/aulora-owner
+        run: |
+          set -o pipefail
+          cargo test --locked -p aulora-documents --test owner -- --ignored
+          documents/oracle/run.sh "$AULORA_OWNER_OUT/cases" 600 | tee "$RUNNER_TEMP/owner.log"
+          python3 -I documents/oracle/verdict.py "$RUNNER_TEMP/owner.log" "$AULORA_OWNER_OUT/cases"
+      - name: Keep them for whoever opens them
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: files-for-word-excel-powerpoint
+          path: /tmp/aulora-owner/files
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Print the acceptance corpus and compare its pages
         env:
           AULORA_PAGES_OUT: /tmp/aulora-pages

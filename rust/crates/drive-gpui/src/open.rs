@@ -34,7 +34,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 
-use self::{frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
+use self::{drawn::Drawn, frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
 use crate::{
     adding::{Adding, LEFT},
     album::Album,
@@ -43,13 +43,15 @@ use crate::{
     managing::{Manages, Managing, readers},
     model::{Files, Heard, MOST_SHOWN, Picture},
     paper::{Held, Paper, Shows, Works},
-    route_to,
+    region, route_to,
     section::{age, moment},
 };
 
+mod drawn;
 mod frame;
 mod link;
 mod marks;
+mod undo;
 mod zoom;
 
 /// Longer texts are shown, and changed elsewhere.
@@ -165,12 +167,15 @@ pub struct FileView {
     options: bool,
     /// A new version was chosen here, so what is told next is about that.
     replacing: bool,
+    /// Somebody wants to take a change back, and others have written since.
+    asks_back: bool,
     /// Where the question is.
     asks: FocusHandle,
     /// What gets the keyboard once it is drawn.
     next: Option<FocusHandle>,
     said: Option<(SharedString, bool)>,
     acts: Vec<u64>,
+    drawn: Drawn,
     zone: TimeZone,
     focus: FocusHandle,
     _follows: [Subscription; 3],
@@ -226,10 +231,12 @@ impl FileView {
             managing: Managing::new(cx),
             options: false,
             replacing: false,
+            asks_back: false,
             asks: cx.focus_handle(),
             next: None,
             said: None,
             acts: vec![],
+            drawn: Drawn::default(),
             zone: TimeZone::system(),
             focus: cx.focus_handle().tab_stop(true),
             _follows: follows,
@@ -273,6 +280,7 @@ impl FileView {
             return;
         }
         match say {
+            _ if self.hear_drawn(say) => {}
             Say::Acted { act, result } if self.acts.contains(act) => {
                 self.acts.retain(|own| own != act);
                 if let Err(why) = result {
@@ -358,7 +366,7 @@ impl FileView {
         let may = sheet.shown().is_some_and(|shown| shown.edit);
         let picture = self.wanted_picture(sheet);
         if let Some((version, content)) = new {
-            let held = Held::new(version, content);
+            let held = Held::new(version, content, region(cx));
             let looks = self.looking.is_some();
             if let Content::Text(text) = &held.content {
                 let text = text.text.concat();
@@ -619,8 +627,9 @@ impl FileView {
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let plain = stroke.modifiers == Modifiers::default() && !event.is_held;
-        if self.manage_key(event, w, cx) || self.find_key(event, w, cx) {
-            // It was for a form, or for the search.
+        if self.manage_key(event, w, cx) || self.find_key(event, w, cx) || self.undo_key(event, cx)
+        {
+            // It was for a form, for the search, or for the last change.
         } else if plain && stroke.key == "escape" && self.asks.contains_focused(w, cx) {
             self.answer(None, w, cx);
         } else if plain && self.marks_key(event, w, cx) {
@@ -829,6 +838,7 @@ impl FileView {
                     .children(turns)
                     .children(comments)
                     .children(conflicts)
+                    .children(self.undo_buttons(cx))
                     .children(file.map(|_| {
                         self.button("options", "Options", true, cx, |this, cx| {
                             this.options = !this.options;
@@ -951,7 +961,10 @@ impl FileView {
         let rows: Vec<Div> = match self.beside? {
             Beside::History => self.history(sheet, account, cx),
             Beside::Conflicts => self.conflicts(sheet, cx),
-            Beside::Comments => self.comments(cx),
+            Beside::Comments => {
+                let copy = self.drawn_copy(cx).into_iter();
+                copy.chain(self.comments(cx)).collect()
+            }
         };
         let id = self.id("side");
         Some(
@@ -1492,6 +1505,7 @@ impl Render for FileView {
             .children(self.drawn_question(cx))
             .children(self.drawn_form(account, w, cx))
             .children(stop)
+            .children(self.undo_question(cx))
             .children(self.drawn_find(w, cx))
             .child(
                 div()

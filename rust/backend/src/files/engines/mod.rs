@@ -71,6 +71,8 @@ enum Ask {
     Image {
         part: String,
     },
+    /// The marks of a PDF drawn into its pages.
+    Drawn,
     Edit {
         edits: Edits,
         by: String,
@@ -180,6 +182,16 @@ impl Editor for Engines {
         };
         let found = self.ask(&task, &[bytes])?.0.pop();
         found.ok_or(Refusal::No("the engine gave nothing back".into()))
+    }
+
+    fn drawn(&self, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let task = Task {
+            format: Format::Pdf,
+            kind: TextKind::Text,
+            ask: Ask::Drawn,
+        };
+        let found = self.ask(&task, &[bytes])?.0.pop();
+        found.ok_or(Refusal::No("the editor gave nothing back".into()))
     }
 
     fn apply(&self, change: &Change) -> Result<Changed, Refusal> {

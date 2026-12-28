@@ -9,15 +9,16 @@ use aulora_api::{
     access::Channel,
     documents::Edits,
     files::{
-        Decision, File, FilePlace, Format, LinkStep, New, Opened, Person, Picked, Resolve, Restore,
-        Shelf, Side,
+        CopyDrawn, Decision, File, FilePlace, Format, LinkStep, New, Opened, Person, Picked,
+        Resolve, Restore, Shelf, Side,
     },
 };
 use aulora_api_client::{Link as Connected, News};
 use aulora_client_files::{
-    conflict::Compared,
+    conflict::{Compared, name_beside},
     save::Work,
     shelf::{Entry, entries},
+    steps::Go,
     viewer::Can,
 };
 use serde::{Deserialize, Serialize};
@@ -523,6 +524,30 @@ impl Drive {
         self.save(work, now)
     }
 
+    /// Goes one of one's own changes back, or forth again: [`Sheet::way`] says whether that is
+    /// possible, and whether somebody has to be asked first. Without `beside` nothing is done if
+    /// others have changed the file meanwhile.
+    pub fn step(&mut self, file: &Id, go: Go, beside: bool, now: Now) -> Option<(u64, Out)> {
+        let way = self.sheets.get(file)?.way(go)?;
+        if way.beside && !beside {
+            return None;
+        }
+        let work = google::once(&self.hub).map(|once| {
+            Work::Restore(Restore {
+                file: file.clone(),
+                once,
+                base: way.base,
+                revision: way.revision,
+            })
+        });
+        let begun = work.is_ok();
+        let (act, out) = self.save(work, now);
+        if let Some(sheet) = self.sheets.get_mut(file).filter(|_| begun) {
+            sheet.goes(act, go, way.beside);
+        }
+        Some((act, out))
+    }
+
     /// Ends a conflict. `compared` is what the person has seen, from [`Sheet::compare`].
     pub fn decide(&mut self, compared: &Compared, decision: Decision, now: Now) -> (u64, Out) {
         let once = google::once(&self.hub);
@@ -787,6 +812,22 @@ impl Drive {
         now: Now,
     ) -> (u64, Out) {
         let work = google::copy(&self.hub, google, format, place.clone(), people.to_vec());
+        self.save(work, now)
+    }
+
+    /// Makes a file of one's own out of a version of a PDF, with its marks drawn into the pages.
+    /// `mark` is what its name says of that.
+    pub fn draw_copy(&mut self, file: &Id, revision: i64, mark: &str, now: Now) -> (u64, Out) {
+        let known = self.known(file).and_then(|file| file.name.clone());
+        let work = known.ok_or(NOT_KNOWN.to_owned()).and_then(|name| {
+            Ok(Work::CopyDrawn(CopyDrawn {
+                file: file.clone(),
+                revision,
+                copy: self.hub.new_id().ok_or(NO_CHANCE)?,
+                once: google::once(&self.hub)?,
+                name: name_beside(&name, mark),
+            }))
+        });
         self.save(work, now)
     }
 
@@ -1329,6 +1370,9 @@ impl Drive {
                 {
                     Saves::refused(&mut self.hub, save.number, why);
                 }
+                if let Some(sheet) = self.sheets.get_mut(&save.file) {
+                    sheet.went(save.number, None);
+                }
                 // Mostly somebody was faster, and the views show that then.
                 self.sheets.event(&mut self.hub, &save.file, now);
                 return;
@@ -1336,6 +1380,10 @@ impl Drive {
             Came::Saved(save, saved) => (save, saved),
         };
         let (act, file) = (save.number, save.file);
+        if let Some(sheet) = self.sheets.get_mut(&file) {
+            let current = saved.conflict.is_none().then_some(saved.revision);
+            sheet.went(act, Some(current.ok_or(())));
+        }
         self.uploads.saved(&mut self.hub, act, Ok(file.clone()));
         self.sheets.event(&mut self.hub, &file, now);
         self.look(&file);

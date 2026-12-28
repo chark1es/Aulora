@@ -4,7 +4,10 @@ use super::super::edit::Refusal;
 use super::grid::{Area, Book, Info, PLACE, USUAL, area, cell, span};
 use aulora_api::documents::{CellContent, CellFormat, Horizontal, SheetEdit};
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 /// Google keeps no more letters in a cell.
 const LETTERS: usize = 50_000;
@@ -70,8 +73,9 @@ pub(super) struct Needs {
     /// Rows and columns that a step names.
     pub rows: Vec<(i64, u32)>,
     pub columns: Vec<(i64, u32)>,
-    /// Only the first cell of each may hold something: Google drops the rest.
-    pub merged: Vec<(i64, Area)>,
+    /// Only the first cell of each may hold something: Google drops the rest. Those that this
+    /// edit has emptied before, by row and column, are out of the question.
+    pub merged: Vec<(i64, Area, HashSet<(u32, u32)>)>,
     /// Rows and columns that go, with everything in them.
     pub gone_rows: Vec<(i64, u32)>,
     pub gone_columns: Vec<(i64, u32)>,
@@ -666,7 +670,9 @@ impl Plan {
             return no("only the first of merged cells keeps what it holds. Empty the others");
         }
         if sheet.old {
-            self.needs.merged.push((id, area));
+            let own = self.written.iter().filter(|cell| cell.sheet == id);
+            let emptied = own.map(|cell| (cell.row, cell.column)).collect();
+            self.needs.merged.push((id, area, emptied));
         }
         self.sheets[at].info.merges.push(area);
         let request = json!({"range": range, "mergeType": "MERGE_ALL"});

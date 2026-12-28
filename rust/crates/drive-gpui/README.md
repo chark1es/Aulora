@@ -22,7 +22,10 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`canvas`](src/canvas.rs) | A presentation, one slide at a time: choosing, moving, resizing, turning and painting its shapes |
 | [`album`](src/album.rs) | The pictures of an open presentation: loading those of the slide on screen, and letting go of others |
 | [`grid`](src/grid.rs) | A table that scrolls in both directions to its real end, and draws only the cells in view |
+| [`cells`](src/cells.rs) | How the chosen cells look, and changing that: bold and the like, number formats, colours, sizes, and showing them as one |
+| [`open/undo`](src/open/undo.rs) | Taking back one's own last change of an Office file or a table, and making it again |
 | [`open/zoom`](src/open/zoom.rs) | How large a picture is shown, and scrolling it |
+| [`open/drawn`](src/open/drawn.rs) | A copy of a PDF with its highlights and drawings drawn into the pages |
 | [`open/frame`](src/open/frame.rs) | Turning a picture and keeping a part of it |
 
 | Route | Screen |
@@ -57,6 +60,22 @@ what is in a chart, and the screen says so. A picture is a box with its name if 
 or if the presentation is Google's. A shape is saved when somebody lets go of it. With the
 keyboard that is a moment after the last key, so that ten presses are one step.
 
+**Nobody has to pass everything with Tab.** The slides, the shapes on a slide, the two lines of buttons for a shape and the
+names of a workbook's sheets are one stop each. The arrow keys, Home and End go through them, and a screen reader hears
+which of how many one is at. Tab comes to what is chosen, or else to where somebody was before. `kit::Walk` does that.
+
+**Several cells are chosen** with Shift and the arrow keys, with Shift and a click, or by pulling. “Format” opens what can be
+changed about them. Before cells become one, the screen says how many others hold something, since only the first is kept.
+Nobody can choose a font or make a rule for colours: what the file has of those stays.
+
+**A part of a line** gets its own look, colour, size or link while it is selected in the field. Without a selection it is the
+whole line. A link is changed and taken away as a whole. It leads to a page or to an address for mail, and the screen says
+where, but nothing here opens it. Lines show their parts, but not that some letters are larger than others.
+
+**What somebody types into a cell** can become a number or a day. The screen says so, and “Keep it as text” brings the text
+back. [The rules](../client-edit/README.md#what-is-typed-into-a-cell) go by the region of the device, which the app tells once
+with `set_region`.
+
 **A Google Sheet comes in pieces.** The cells in view are asked for once nobody scrolls any more. Until they are here they
 say so, and nobody can type over them.
 
@@ -84,8 +103,6 @@ done
 ```
 
 ## Not here yet
-
-- Formats for a part of a line. A whole line or cell can be bold, a heading, a list and so on.
 
 Later, in [the backlog](../../BACKLOG.md#files-section-of-the-native-apps): managing the tabs of a Google Doc, and two versions
 side by side.

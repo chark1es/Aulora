@@ -1008,6 +1008,23 @@ pub struct CopyClean {
 }
 action!(CopyClean, "/v2/files/copy-clean", Saved);
 
+/// Copies one version of a PDF into a new file in which its highlights and drawings are a part of
+/// the pages, so that every program shows and prints them. Comments stay comments, because nobody
+/// could read their text any more. The copy is the caller's own, and has no history and no link to
+/// Drive. **It isn't a way to hide something:** whoever has it can still get the pages without the
+/// marks out of it. One without anything to draw is refused.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyDrawn {
+    pub file: Id,
+    pub revision: i64,
+    /// Of the new file, as in [`Create`].
+    pub copy: Id,
+    pub once: Once,
+    pub name: String,
+}
+action!(CopyDrawn, "/v2/files/copy-drawn", Saved);
+
 /// Keeps a file that was picked in Drive the same here and there. The pick must not have
 /// ended, see [`GetPicked`].
 #[derive(Clone, Debug, Serialize, Deserialize)]

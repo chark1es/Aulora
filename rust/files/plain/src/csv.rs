@@ -53,6 +53,8 @@ impl Row {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Grid {
     pub delimiter: char,
+    /// Where the first row starts: behind the line `sep=;`, if there is one.
+    start: usize,
     rows: Vec<Row>,
 }
 
@@ -166,11 +168,28 @@ impl Reading<'_> {
     }
 }
 
-fn read(text: &str, delimiter: u8, most: usize, limits: &CsvLimits) -> Result<Vec<Row>, Refusal> {
+/// `sep=;` as the first line tells Excel which character parts the columns. It is no row: the
+/// delimiter in it, and where the line after it starts.
+fn told(text: &str) -> Option<(u8, usize)> {
+    let end = text.find('\n')? + 1;
+    let line = text[..end].trim_end_matches(['\r', '\n']);
+    let (name, delimiter) = line.split_once('=')?;
+    let delimiter = u8::try_from(delimiter.chars().next()?).ok()?;
+    let alone = name.eq_ignore_ascii_case("sep") && line.len() == "sep=;".len();
+    (alone && DELIMITERS.contains(&delimiter)).then_some((delimiter, end))
+}
+
+/// Rows of the text from `at` on.
+fn read(
+    text: &str,
+    (delimiter, at): (u8, usize),
+    most: usize,
+    limits: &CsvLimits,
+) -> Result<Vec<Row>, Refusal> {
     let mut reading = Reading {
         text,
         delimiter,
-        at: 0,
+        at,
     };
     let (mut rows, mut fields) = (Vec::new(), 0);
     while reading.at < text.len() && rows.len() < most {
@@ -188,7 +207,7 @@ fn read(text: &str, delimiter: u8, most: usize, limits: &CsvLimits) -> Result<Ve
 /// alike if any does that.
 fn delimiter(text: &str, limits: &CsvLimits) -> u8 {
     let judged = DELIMITERS.map(|delimiter| {
-        let rows = read(text, delimiter, SAMPLE, limits).unwrap_or_default();
+        let rows = read(text, (delimiter, 0), SAMPLE, limits).unwrap_or_default();
         let widths: Vec<usize> = rows.iter().map(|r| r.fields.len()).collect();
         let first = widths.first().copied().unwrap_or(0);
         let even = first > 1 && widths.iter().all(|&w| w == first);
@@ -204,19 +223,24 @@ fn delimiter(text: &str, limits: &CsvLimits) -> u8 {
 }
 
 impl Grid {
-    /// Reads the text as a table. Without a delimiter the likeliest is taken.
+    /// Reads the text as a table. Without a delimiter it is the one that the file names, or the
+    /// likeliest.
     pub fn read(text: &str, given: Option<char>, limits: CsvLimits) -> Result<Self, Refusal> {
         let given = given.map(|c| {
             let byte = u8::try_from(c).ok().filter(|b| DELIMITERS.contains(b));
             byte.ok_or(Refusal("that character can't separate columns"))
         });
-        let delimiter = match given {
-            Some(delimiter) => delimiter?,
-            None => delimiter(text, &limits),
+        let told = told(text);
+        let delimiter = match (given, told) {
+            (Some(delimiter), _) => delimiter?,
+            (None, Some((delimiter, _))) => delimiter,
+            (None, None) => delimiter(text, &limits),
         };
+        let start = told.map_or(0, |(_, start)| start);
         Ok(Self {
             delimiter: char::from(delimiter),
-            rows: read(text, delimiter, usize::MAX, &limits)?,
+            start,
+            rows: read(text, (delimiter, start), usize::MAX, &limits)?,
         })
     }
 
@@ -346,7 +370,7 @@ impl Grid {
 
     /// The edits to `text`, which this grid was read from, that `edit` takes.
     pub fn plan(&self, text: &str, edit: &CsvEdit) -> Result<Vec<TextEdit>, Refusal> {
-        if self.rows.last().map_or(0, |r| r.next) != text.len() {
+        if self.rows.last().map_or(self.start, |r| r.next) != text.len() {
             return Err(Refusal("the text changed since it was read"));
         }
         match edit {

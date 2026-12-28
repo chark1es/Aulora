@@ -38,7 +38,7 @@ the desktop app in `quick` of [52350940477](https://github.com/chark1es/Aulora/a
 | Lost access ends the view, the edit and every address | Proved: `server`, `access_lost_in_the_middle_ends_the_edit_and_the_view`, `lost_access_ends_the_stream_the_address_and_the_save` |
 | A word that an input method composes isn't taken before it is finished | By code: a line takes Enter only if nothing is being composed. The field itself is proved in `ui-gpui` |
 | Never an outside editor, a viewer link of Drive or a silent conversion | By code: nothing in Drive's screens opens an address outside. A copy in another format is always a button that says so |
-| Everything can be done with the keyboard alone | Proved for a line, a cell, a slide, a shape, a picture, a mark in a PDF and a decision between two versions: `window` |
+| Everything can be done with the keyboard alone | Proved for a line, a cell, a slide, a shape, a picture, a mark in a PDF and a decision between two versions: `window`. The slides, the shapes, a shape's two lines of buttons and the names of a workbook's sheets are one stop for Tab each, with the arrow keys, Home and End inside: `window`, `slides_shapes_and_buttons_are_one_stop_each` ◦ |
 | Screen readers with documents | **Nothing.** Owner evidence |
 
 ## Google Docs, Sheets and Slides
@@ -72,9 +72,14 @@ the desktop app in `quick` of [52350940477](https://github.com/chark1es/Aulora/a
 | A result that no longer holds is dropped, and none is kept that is stale | Proved: `random_cell_edits_drop_exactly_the_dependents_and_reverse`; `oracle`, LibreOffice works every edit out again |
 | Lists on other sheets, small charts and newer rules follow a renamed or shifted sheet | Proved: `what_stands_beside_the_cells_of_another_sheet_goes_along` |
 | An unsafe edit is refused with a reason | Proved: signed, protected, tracked, locked, merged, and markup that reads two ways |
-| What the app offers less than the engine can | **Missing in the app:** bold and the like for a part of a line, sizes, colours, fonts and number formats, widths and heights, and merging cells |
-| Undo | **Missing** for Word, Excel, PowerPoint and CSV. The engine can take steps back, but the app has no button. A version before can be made current again |
-| **Opened in Word, Excel and PowerPoint without a repair** | **Nothing.** Owner evidence. LibreOffice is the only program that has opened an edited file |
+| Number formats, colours, sizes, widths, heights and showing cells as one, in Excel and Google Sheets | Proved: `rules`, `formats_are_for_all_that_is_chosen_and_said_of_the_first` ◦, `lines_grow_from_what_is_on_screen` ◦, `nothing_goes_unasked_when_cells_become_one` ◦; `window`, `cells_get_a_format_and_become_one_with_the_keyboard_alone` ◦, `cells_are_chosen_with_the_pointer` ◦; for Google `cells_are_emptied_and_shown_as_one_in_one_step` ◦ |
+| What is typed into a cell is a number, a percentage, money, a day or a time only if that is unmistakable | Proved: `rules`, `a_number_is_read_as_people_write_it_there` ◦, `what_could_be_something_else_stays_text` ◦, `a_day_and_a_time_are_read_as_people_write_them_there` ◦, `what_the_field_shows_is_read_as_the_same_again` ◦; `window`, `a_percentage_that_is_typed_is_a_number_unless_somebody_wants_a_text` ◦ |
+| Bold and the like, colours, sizes and links for a part of a line, in Word files and Google Docs | Proved: `engines`, `a_link_is_made_changed_and_taken_away` ◦, `a_link_leads_only_to_a_page_or_a_person` ◦; `server`, `a_link_in_a_google_doc_is_made_changed_and_taken_away` ◦; `rules`, `a_part_of_a_line_gets_its_own_look` ◦, `letters_lead_to_a_page_or_to_a_person` ◦; `window`, `a_part_of_a_line_is_changed_with_the_keyboard_alone` ◦ |
+| Bold, italic and sizes in Arabic and Hebrew, which Word keeps apart | Proved: `engines`, `text_from_right_to_left_becomes_bold_too` ◦ |
+| Whoever changes a cell whose text is bold in only a part of it is told before that all of it gets one look | Proved: `engines`, `a_text_with_two_looks_is_known_and_one_with_one_isnt` ◦; `server`, `a_view_of_a_workbook_says_which_texts_have_two_looks` ◦ and, for Google Sheets, `a_text_with_two_looks_is_known` ◦; `rules`, in `a_large_sheet_is_here_to_its_last_cell`, and `window`, in `a_sheet_looks_as_its_file_says`, whose parts about it haven't run yet |
+| What the app offers less than the engine can | Fonts can't be chosen in 2.0 |
+| Undo, and making it again | Proved for Word, Excel, PowerPoint and CSV files: `rules`, `several_steps_go_back_and_forth_again` ◦, `nothing_of_somebody_else_is_taken_away` ◦; `window`, `a_change_is_taken_back_and_nothing_of_others_with_it` ◦. A step is what was saved at once. Not for Google documents, which have their own history |
+| **Opened in Word, Excel and PowerPoint without a repair** | **Nothing.** Owner evidence. [`tests/owner.rs`](../../rust/files/documents/tests/owner.rs) ◦ makes a folder of files for it, with a page that says what to see in each. Every run of “Rust files” keeps it for 30 days as `files-for-word-excel-powerpoint`. LibreOffice reads each of them first |
 
 ## The fidelity corpus
 
@@ -96,7 +101,7 @@ the desktop app in `quick` of [52350940477](https://github.com/chark1es/Aulora/a
 | Selecting and finding text | Proved: `rust/crates/pdf-view`, `a_selection_goes_over_pages_in_both_directions`, `words_are_found_over_lines_and_in_any_case` |
 | Highlight, drawing and comment, with the keyboard | Proved: `window`, `a_pdf_is_marked_with_the_keyboard_alone`. Drawing needs a pointer |
 | A saved mark is taken off again | Proved: `engines`, `a_mark_in_the_file_is_taken_off_and_the_rest_stays` |
-| Export with the marks | Saving the file keeps them as real annotations, which PDFium and qpdf read. A copy with the marks **drawn into the page is missing in the app**; the engine can make one (`flattening_draws_what_shows_and_leaves_the_rest`) |
+| Export with the marks | Saving the file keeps them as real annotations, which PDFium and qpdf read. A copy can have the highlights and drawings drawn into its pages: `engines`, `flattening_draws_what_shows_and_leaves_the_rest`; `server`, `marks_are_drawn_into_the_pages_of_a_copy_and_comments_stay` ◦; `window`, in `a_pdf_is_marked_with_the_keyboard_alone`, whose last part is new and hasn't run yet |
 | No change of a signed file | Proved: `a_signature_is_found_wherever_it_stands`, `a_permissions_entry_is_a_signature` |
 | **Printing**, and the marks in Acrobat, Preview and browsers | **Nothing.** Owner evidence |
 | Damaged files end at most the process that reads them | Proved: `whatever_a_file_does_the_app_goes_on`; 300 seconds of damaged files passed on 28 December, and [two hours](../../rust/pdf-pages/README.md#in-depth-once-a-week) are under way |
@@ -107,6 +112,7 @@ the desktop app in `quick` of [52350940477](https://github.com/chark1es/Aulora/a
 | --- | --- |
 | PNG, JPEG and WebP at a bounded size | Proved: `a_picture_too_large_is_refused_before_it_is_decoded`, `damaged_pictures_do_not_panic` |
 | Turn, cut, and save as a version | Proved: `a_turned_and_cropped_picture_is_saved_in_its_own_format`; `window`, `a_picture_is_turned_and_nothing_is_lost_if_somebody_was_faster` |
+| A turned or cut picture keeps its colours and its size on paper | Proved: `colours_and_the_size_on_paper_survive` ◦, `sixteen_bits_and_a_colour_profile_survive`. A size that only a camera's note says goes with the note. The brighter light that some phones add to a JPEG is lost |
 | **Zoom** | Proved: `window`, `a_picture_is_made_larger_and_scrolled_with_the_keyboard_alone` |
 
 ## Text, Markdown, CSV and code
@@ -114,9 +120,9 @@ the desktop app in `quick` of [52350940477](https://github.com/chark1es/Aulora/a
 | What the plan asks | State |
 | --- | --- |
 | UTF-8 with its line ends | Proved: `engines`, `an_opened_file_is_saved_as_it_was`, `a_new_line_takes_the_form_of_those_around_it`. In the app: `a_text_from_windows_is_typed_into_and_keeps_its_line_ends`. Until 28 December letters behind a new line got into the wrong place there |
-| Undo | By code for text: the field has it. Missing for the cells of a CSV file |
-| Search | Proved: `window`, `words_are_found_in_a_text_and_can_be_typed_over`, `words_are_found_in_the_cells_of_a_table` |
-| A grid for CSV | Proved: `engines`, `tests/csv.rs`; `rules`, `a_table_of_text_stays_text` |
+| Undo | By code for text: the field has it. For the cells of a CSV file as for Office files |
+| Search | Proved: `window`, `words_are_found_in_a_text_and_can_be_typed_over`, `words_are_found_in_the_cells_of_a_table`. Curly quotes, a joined ﬁ and hyphens at the end of a line are found as somebody types them, in PDFs too: `rules`, `what_a_program_writes_is_found_as_somebody_types_it` ◦ |
+| A grid for CSV | Proved: `engines`, `tests/csv.rs`; `rules`, `a_table_of_text_stays_text`. A first line such as `sep=;`, which Excel reads, is no row: `the_line_that_names_the_delimiter_is_no_row` ◦ |
 | Nothing in a file is ever run | By code: no engine has anything that could |
 
 ## The grid and the canvas (M0g)
@@ -269,6 +275,7 @@ and the steps in [the checks with real accounts](google-account-checks.md).
 | Real access to a copy: groups, inheritance, expiry, and a Workspace that shares new files with its domain | Fixture 4 |
 | **How many pins a busy file may cost.** At 6 on a busy day, 180 last for 16 to 30 such days | [The backlog](../../rust/BACKLOG.md#drive-sync-m0d-slices-3a-3b-and-4), decision |
 | Frames within 16.7 ms over five minutes on a real computer | M0g |
+| A letter in a long note within 16.7 ms on a real Android phone. The app, the layout and the recording take 6.4 ms of it in an emulator, which [can't say how long the drawing takes](../../rust/crates/notebook/README.md#how-long-a-letter-takes) | M4, notes |
 | Screen readers with a table, a slide and a PDF | D4 with M1's rule for controls |
 
 **Checkpoint C isn't passed.** It asks for the evidence of M0d and of M0f, and the half with real accounts hasn't begun.
@@ -278,9 +285,6 @@ and the steps in [the checks with real accounts](google-account-checks.md).
 | What | How much |
 | --- | --- |
 | **Missing in the app** | |
-| Undo in Word, Excel, PowerPoint and CSV files | Needs a decision. The engine can take steps back within a session, and the server's worker keeps none. A button that brings back the version before is the small way |
-| Formats for a part of a line, sizes, colours, number formats, widths and merging cells | Medium. The server can do all of them |
-| A PDF with its marks drawn into the pages | Small: the engine has it, and the server doesn't ask it |
 | **Without a test** | |
 | The large set of public Office files and PDFs, as a run by hand | Small: the program is there, and the list of files isn't in the repository |
 | 1,000 linked files with 20 quota errors: start the `histories` job once | A run by hand. The test is there |

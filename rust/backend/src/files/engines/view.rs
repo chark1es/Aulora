@@ -99,6 +99,7 @@ fn workbook(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
         .iter()
         .map(|found| ((found.sheet.as_str(), found.cell.as_str()), found))
         .collect();
+    let parted = document.parted()?;
     let mut all = Vec::new();
     for (index, sheet) in outline.iter().enumerate() {
         for cell in &sheet.cells {
@@ -109,19 +110,26 @@ fn workbook(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
                 result: result(cell, missing.get(&place).copied())?,
                 format: cell.style,
             };
-            all.push((index, made));
+            let own = parted.get(index);
+            let is_parted = own.is_some_and(|own| own.contains(&cell.address));
+            all.push((index, made, is_parted));
         }
     }
     let mut sheets: Vec<wire::Sheet> = to_wire(&model.sheets)?;
     let mut formats: Vec<wire::CellFormat> = to_wire(&model.formats)?;
     let each = split(all)?.into_iter().map(|part| {
         let mut cells: Vec<Cells> = Vec::new();
-        for (sheet, cell) in part {
+        for (sheet, cell, is_parted) in part {
+            let parted = is_parted.then(|| cell.at.clone());
             match cells.last_mut().filter(|last| last.sheet == sheet) {
-                Some(last) => last.cells.push(cell),
+                Some(last) => {
+                    last.cells.push(cell);
+                    last.parted.extend(parted);
+                }
                 None => cells.push(Cells {
                     sheet,
                     cells: vec![cell],
+                    parted: parted.into_iter().collect(),
                 }),
             }
         }
@@ -129,6 +137,7 @@ fn workbook(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
             sheets: std::mem::take(&mut sheets),
             formats: std::mem::take(&mut formats),
             cells,
+            from_1904: model.from_1904,
         })
     });
     Ok(each.collect())
@@ -148,6 +157,16 @@ fn deck(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
         })
     });
     Ok(each.collect())
+}
+
+/// A copy of a PDF with its highlights and drawings as a part of the pages.
+pub(super) fn drawn(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let document = aulora_pdf::Document::open(bytes, aulora_pdf::Limits::default())?;
+    let made = document.flatten(aulora_pdf::Flatten::default())?;
+    if made.drawn == 0 {
+        return Err(Refusal::No("no highlight and no drawing is in it".into()));
+    }
+    Ok(made.bytes)
 }
 
 fn pdf(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {

@@ -19,13 +19,13 @@ use aulora_client_edit::{
     canvas::{self as rules, Grip, Look, Nudge},
     look::{Line, Look as Kinds, Spot},
 };
-use aulora_ui_gpui::kit::{self, Kind, Row};
+use aulora_ui_gpui::kit::{self, Kind, Row, Walk};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Corners, CursorStyle, Div,
     FocusHandle, FontStyle, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PathBuilder, Pixels, Point, RenderImage, Rgba, Role, SharedString, Stateful,
-    StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill,
-    outline, point, prelude::*, px, size as sized,
+    MouseMoveEvent, PathBuilder, Pixels, Point, RenderImage, Rgba, Role, ScrollHandle,
+    SharedString, Stateful, StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle, Window,
+    canvas, div, fill, outline, point, prelude::*, px, size as sized,
 };
 
 use crate::{
@@ -33,6 +33,8 @@ use crate::{
     model::Picture,
     paper::{Held, Shows},
 };
+
+type Colors = &'static aulora_tokens::Palette;
 
 /// Room around the slide for what is taken hold of, in pixels.
 const EDGE: f32 = 28.;
@@ -121,6 +123,14 @@ pub struct Stage {
     view: Rc<Cell<Option<View>>>,
     focus: OnceCell<FocusHandle>,
     settles: Option<Task<()>>,
+    /// Each of these is one stop for Tab: the slides, the shapes, and the two lines of buttons for
+    /// a shape.
+    slides: Walk,
+    shapes: Walk,
+    nudges: Walk,
+    looks: Walk,
+    /// The list of slides.
+    list: ScrollHandle,
 }
 
 impl Stage {
@@ -148,7 +158,7 @@ impl Stage {
     }
 }
 
-fn shade(color: &str) -> Option<Hsla> {
+pub fn shade(color: &str) -> Option<Hsla> {
     let number = u32::from_str_radix(color, 16).ok()?;
     let part = |shift: u32| ((number >> shift) & 0xff) as f32 / 255.;
     let (r, g, b) = (part(16), part(8), part(0));
@@ -172,13 +182,35 @@ const INK: Hsla = Hsla {
 /// on a background that isn't shown here.
 ///
 /// Nobody knows what a picture looks like behind them, so there they keep their own colour.
-fn legible(own: Option<Hsla>, behind: Option<Hsla>) -> Hsla {
+pub fn legible(own: Option<Hsla>, behind: Option<Hsla>) -> Hsla {
     let Some(behind) = behind else {
         return own.unwrap_or(INK);
     };
     let plain = if behind.l > 0.5 { INK } else { WHITE };
     own.filter(|own| (own.l - behind.l).abs() > 0.25)
         .unwrap_or(plain)
+}
+
+/// A button with a colour on it, as a full square or as a ring.
+pub fn swatch(colors: Colors, id: SharedString, look: &Look, is_ring: bool) -> Stateful<Div> {
+    let color = look.color.and_then(shade);
+    let inside = div()
+        .size(kit::space(5))
+        .rounded(kit::space(1))
+        .border_color(color.unwrap_or(kit::color(colors.control).into()))
+        .map(|x| match (is_ring, color) {
+            (true, _) => x.border_3(),
+            (false, Some(color)) => x.border_1().bg(color),
+            (false, None) => x.border_1(),
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(color.is_none(), |x| x.child("×"));
+    kit::frame(colors, id, look.words.clone())
+        .size(kit::space(9))
+        .when(look.on, |x| x.border_color(kit::color(colors.focus)))
+        .child(inside)
 }
 
 /// A picture that fills a shape or the slide, and what is cut off at its four sides.
@@ -825,7 +857,7 @@ pub trait Slides: Shows {
             .aria_label(self.title(cx))
             .flex()
             .size_full()
-            .children(self.slide_list(held, cx))
+            .children(self.slide_list(held, w, cx))
             .child(
                 div()
                     .flex()
@@ -839,9 +871,10 @@ pub trait Slides: Shows {
             .into_any_element()
     }
 
-    fn slide_list(&self, held: &Held, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    fn slide_list(&self, held: &Held, w: &Window, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let colors = self.at().colors(cx);
-        let shown = self.paper().stage.slide;
+        let stage = &self.paper().stage;
+        let shown = stage.slide;
         let Content::Deck(deck) = &held.content else {
             return None;
         };
@@ -858,7 +891,13 @@ pub trait Slides: Shows {
             kit::row(colors, id, format!("{words}  {title}"), spoken, look)
                 .on_click(cx.listener(move |this, _, _, cx| this.show_slide(at, cx)))
         });
-        let list = kit::side_list(colors, self.part("slides"), "Slides");
+        let reveal = |at| stage.list.scroll_to_item(at);
+        let rows = stage.slides.all(rows, Some(shown), reveal, w, cx);
+        let list = kit::side_list(colors, self.part("slides"), "Slides")
+            .track_scroll(&stage.list)
+            .on_key_down(cx.listener(|this, event, w, cx| {
+                this.paper().stage.slides.key(event, w, cx);
+            }));
         Some(list.children(rows))
     }
 
@@ -1009,6 +1048,13 @@ pub trait Slides: Shows {
                 },
             ))
         });
+        let place = chosen.and_then(|own| slide.shapes.iter().position(|shape| shape.id == own.id));
+        let scroll = self.paper().scroll();
+        // Behind what is said of the chosen one, the slide's own line and the heading.
+        let front = usize::from(chosen.is_some()) + usize::from(head.is_some()) + 1;
+        let reveal = |at| scroll.scroll_to_item(front + at);
+        let stage = &self.paper().stage;
+        let rows = stage.shapes.all(rows, place, reveal, w, cx);
         let album = self.album().map(|album| album.read(cx));
         let note = match slide.shapes.iter().any(|shape| is_boxed(shape, album)) {
             true => format!("{PLAINLY} {BOXED}"),
@@ -1017,14 +1063,17 @@ pub trait Slides: Shows {
         let id = self.part("slide");
         div()
             .id(id)
-            .track_scroll(self.paper().scroll())
+            .track_scroll(scroll)
+            .on_key_down(cx.listener(|this, event, w, cx| {
+                this.paper().stage.shapes.key(event, w, cx);
+            }))
             .flex_none()
             .h(gpui::relative(0.45))
             .overflow_y_scroll()
             .border_t_1()
             .border_color(kit::color(colors.border))
             .p_4()
-            .children(chosen.map(|shape| self.about(shape, may, cx)))
+            .children(chosen.map(|shape| self.about(shape, may, w, cx)))
             .children(head)
             .child(kit::section(
                 self.part("shapes"),
@@ -1036,7 +1085,7 @@ pub trait Slides: Shows {
     }
 
     /// The chosen shape: where it is, and what can be done with it.
-    fn about(&self, shape: &Shape, may: bool, cx: &Context<Self>) -> Div {
+    fn about(&self, shape: &Shape, may: bool, w: &Window, cx: &Context<Self>) -> Div {
         let colors = self.at().colors(cx);
         let can = rules::can(shape);
         let words = [Some(rules::name(shape)), self.place_of(shape)]
@@ -1067,7 +1116,21 @@ pub trait Slides: Shows {
             .filter(|_| may)
             .map(|look| self.drawn_look(look, cx))
             .collect();
-        let line = |all: Vec<Stateful<Div>>| div().flex().flex_wrap().gap_1().py_1().children(all);
+        let stage = &self.paper().stage;
+        let steps = stage.nudges.all(steps, None, |_| {}, w, cx);
+        let looks = stage.looks.all(looks, None, |_| {}, w, cx);
+        let line = |name: &str, words: &'static str, all: Vec<Stateful<Div>>| {
+            let id = self.part(name);
+            let line = div().id(id.clone()).accessibility_id(id);
+            let line = line.role(Role::Toolbar).aria_label(words);
+            line.flex().flex_wrap().gap_1().py_1().children(all)
+        };
+        let nudges = cx.listener(|this, event: &KeyDownEvent, w, cx| {
+            this.paper().stage.nudges.key(event, w, cx);
+        });
+        let paints = cx.listener(|this, event: &KeyDownEvent, w, cx| {
+            this.paper().stage.looks.key(event, w, cx);
+        });
         div()
             .w_full()
             .pb_3()
@@ -1077,8 +1140,10 @@ pub trait Slides: Shows {
                     .filter(|_| may)
                     .map(|why| kit::note(colors, self.part("chosen.why"), why)),
             )
-            .child(line(steps))
-            .child(line(looks))
+            .when(may, |x| {
+                x.child(line("nudges", "Place and size", steps).on_key_down(nudges))
+                    .child(line("looks", "Fill and line", looks).on_key_down(paints))
+            })
     }
 
     /// A colour as a small square, or words for how thick a line is.
@@ -1090,24 +1155,7 @@ pub trait Slides: Shows {
             kit::button(colors, id, look.words, kind, true)
         } else {
             let is_line = look.key.starts_with("line.");
-            let color = look.color.and_then(shade);
-            let inside = div()
-                .size(kit::space(5))
-                .rounded(kit::space(1))
-                .border_color(color.unwrap_or(kit::color(colors.control).into()))
-                .map(|x| match (is_line, color) {
-                    (true, _) => x.border_3(),
-                    (false, Some(color)) => x.border_1().bg(color),
-                    (false, None) => x.border_1(),
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(color.is_none(), |x| x.child("×"));
-            kit::frame(colors, id, look.words)
-                .size(kit::space(9))
-                .when(look.on, |x| x.border_color(kit::color(colors.focus)))
-                .child(inside)
+            swatch(colors, id, &look, is_line)
         };
         let edits = look.edits;
         button

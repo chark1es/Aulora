@@ -97,6 +97,24 @@ fn a_letter_is_where_the_page_shows_it() {
     }
 }
 
+/// A hyphen that only ends a line is a hyphen to whoever searches or copies, or none.
+#[test]
+fn a_word_that_goes_on_in_the_next_line_stays_a_word() {
+    let Some(setup) = setup() else { return };
+    let content = "BT /F1 12 Tf 10 60 Td (New roof-) Tj 0 -14 Td (tiles came) Tj ET";
+    let font =
+        "/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+    let file = common::page_with("", font, content, &[]);
+    let text = Pages::open(&setup, &file, None).unwrap().text(0).unwrap();
+    assert_eq!(text.text.chars().count(), text.boxes.len());
+    let odd = |letter: char| letter.is_control() && !letter.is_whitespace();
+    assert!(!text.text.contains(odd), "{:?}", text.text);
+    let hyphen = |letter: char| letter.is_whitespace() || matches!(letter, '-' | '\u{ad}');
+    let letters: String = text.text.chars().filter(|it| !hyphen(*it)).collect();
+    assert_eq!(letters, "Newrooftilescame", "{:?}", text.text);
+    assert!(!text.missing);
+}
+
 #[test]
 fn what_cannot_be_answered_is_refused_and_the_file_stays_open() {
     let Some(setup) = setup() else { return };
