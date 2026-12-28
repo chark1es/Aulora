@@ -268,8 +268,8 @@ system's question, the other ends the offer. Without a relay on any server nobod
 or Apple hear nothing of this phone.
 
 **A call rings once.** While `ringing()` returns a call and the app is in front, its card makes the sound, and the notice
-for it has no `cue`. If someone leaves the app or comes back while it rings, the same notice is shown again, with its
-sound or without.
+for it has no `cue`. Nothing rings into another call, wherever the app is. If that changes while the call rings, the same
+notice is shown again, with its sound or without.
 
 **Where this phone is registered** follows by itself: with every server that has a relay, at each start and after each
 sign-in. It ends there when someone switches notices off here or in the system. Signing out ends the session, and with

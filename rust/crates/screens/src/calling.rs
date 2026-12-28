@@ -257,7 +257,7 @@ impl Client {
         } else {
             place.join(" · ")
         };
-        let is_in_call = self.call().is_some_and(|own| own.is_on());
+        let is_in_call = self.is_in_call();
         let text = if is_in_call {
             format!("{place}\nAnswering ends the call that you’re in.")
         } else {
@@ -281,14 +281,18 @@ impl Client {
         })
     }
 
-    /// Whether the app itself says that this call rings. Its card is there then, and has the
-    /// sound unless somebody wants none or is in another call. Nothing if the call doesn't ring,
-    /// as far as is known.
-    pub(crate) fn rings_in_app(&self, call: &Id) -> Option<bool> {
+    /// Whether the notice for this call has to be silent. While the app is in front, its card has
+    /// the sound, and nothing rings into another call, wherever the app is. Nothing if the call
+    /// doesn't ring, as far as is known.
+    pub(crate) fn silences_ring(&self, call: &Id) -> Option<bool> {
         let calls = self.calling.calls.as_ref()?;
         let mut all = calls.ringing(&self.accounts, self.now).into_iter();
         all.find(|(_, own)| own.id == *call)?;
-        Some(self.is_shown)
+        Some(self.is_shown || self.is_in_call())
+    }
+
+    fn is_in_call(&self) -> bool {
+        self.call().is_some_and(|own| own.is_on())
     }
 
     /// Whether a call may be heard on this phone at all. Notices follow the same choices.
