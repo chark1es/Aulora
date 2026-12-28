@@ -2,7 +2,6 @@
 //! menus and links from outside.
 use crate::{
     Event,
-    account::AccountFeature,
     calls::{Calling, CallsFeature, Float},
     instance::Handed,
     motion, open,
@@ -464,7 +463,7 @@ impl Desktop {
     }
 
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
-        features::register(AccountFeature(people.clone()));
+        aulora_settings_desktop::register();
         features::register(WorkspaceFeature(people.clone()));
         let calling = Calling::new(people.clone(), cx);
         features::register(CallsFeature(people.clone(), calling.clone()));

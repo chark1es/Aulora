@@ -1,8 +1,12 @@
 //! Conversations, with a store in memory that answers at once.
 
 mod calling;
+mod channels;
 mod files;
+mod own;
+mod people;
 mod reacting;
+mod reading;
 mod sharing;
 
 use aulora_api::{
@@ -65,24 +69,36 @@ struct Phone {
     account: u64,
     socket: u64,
     ticks: u64,
+    /// Of the last event that a test made up.
+    seq: i64,
     /// Everything that left, since someone looked.
     out: Vec<Do>,
     errands: Vec<String>,
 }
 
 impl Phone {
-    fn new() -> Self {
-        let (client, out) = one_account();
-        let account = client.accounts.all()[0].number;
-        let mut this = Self {
+    /// The app has just started, and nobody has answered it.
+    fn before(client: Client, out: &[Do], stores: BTreeMap<u64, (Store, Hands)>) -> Self {
+        Self {
+            account: client.accounts.all()[0].number,
             client,
-            stores: BTreeMap::new(),
-            account,
-            socket: socket(&out),
+            stores,
+            socket: socket(out),
             ticks: 0,
+            seq: 1,
             out: vec![],
             errands: vec![],
-        };
+        }
+    }
+
+    fn new() -> Self {
+        Self::start(BTreeMap::new())
+    }
+
+    /// With what an earlier run of the app has left.
+    fn start(stores: BTreeMap<u64, (Store, Hands)>) -> Self {
+        let (client, out) = one_account();
+        let mut this = Self::before(client, &out, stores);
         this.settle(out);
         this.hear(welcome());
         this.hear(snapshot("user:mira", user(true, &[], false)));
@@ -135,10 +151,11 @@ impl Phone {
                 match errand {
                     Errand::Open { account, owner } => {
                         self.errands.push(format!("open {account}"));
-                        let memory = MemoryBackend::default();
-                        let store = Store::open(memory, NoKeys, owner, Default::default());
-                        let own = (store.unwrap(), Hands::default());
-                        self.stores.insert(account, own);
+                        self.stores.entry(account).or_insert_with(|| {
+                            let memory = MemoryBackend::default();
+                            let store = Store::open(memory, NoKeys, owner, Default::default());
+                            (store.unwrap(), Hands::default())
+                        });
                     }
                     Errand::Run { account, work } => {
                         let (store, hands) = self.stores.get_mut(&account).unwrap();

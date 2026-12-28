@@ -147,6 +147,7 @@ const REVIEWED: &[&str] = &[
     "Gradle and the Android Gradle Plugin",
     "Unicode emoji data",
     "gemoji",
+    "Blobatar",
 ];
 const PLANNED: &[&str] = &["PDFium", "LibreOffice", "LiveKit"];
 const REQUIREMENTS: &str = include_str!("../../m0b/requirements.txt");
