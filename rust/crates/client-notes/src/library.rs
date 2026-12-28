@@ -3,7 +3,9 @@
 use aulora_api::{
     Id,
     access::Cursor,
-    notes::{Folder, FolderChange, Library, NoteChange, NotePage, NoteSummary, Tag, TagChange},
+    notes::{
+        Folder, FolderChange, Library, NoteChange, NotePage, NoteSummary, Tag, TagChange, UpdateTag,
+    },
 };
 use std::{
     cmp::Reverse,
@@ -42,6 +44,17 @@ pub struct Since<'a> {
     pub renamed: Option<&'a str>,
     /// Somebody else has put it into another folder.
     pub moved: bool,
+}
+
+/// What to do about a tag that someone changed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Retag {
+    Send(UpdateTag),
+    /// It is that way already.
+    Nothing,
+    /// Somebody else has changed the same thing to something else. That is the tag now, and
+    /// what to send if theirs has to go. Ask first.
+    Contested(Tag, UpdateTag),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -140,6 +153,34 @@ impl Shelves {
                 .filter(|now| now.name != seen.name)
                 .map(|now| now.name.as_str()),
             moved: now.is_some_and(|now| now.parent != seen.parent),
+        }
+    }
+
+    /// For someone who gives a tag this name and color, and who had it before them as `seen`.
+    /// Only what they changed is sent, so the rest stays as others made it.
+    pub fn retag(&self, seen: &Tag, name: &str, color: &str) -> Retag {
+        let now = self.tags.iter().find(|tag| tag.id == seen.id);
+        let now = now.filter(|now| now.revision > seen.revision);
+        let now = now.unwrap_or(seen);
+        let part = |seen: &str, mine: &str, now: &str| {
+            let changed = mine != seen && mine != now;
+            (changed.then(|| mine.to_owned()), changed && now != seen)
+        };
+        let (name, named) = part(&seen.name, name.trim(), &now.name);
+        let (color, colored) = part(&seen.color, color, &now.color);
+        if name.is_none() && color.is_none() {
+            return Retag::Nothing;
+        }
+        let command = UpdateTag {
+            tag: seen.id.clone(),
+            revision: now.revision,
+            name,
+            color,
+        };
+        if named || colored {
+            Retag::Contested(now.clone(), command)
+        } else {
+            Retag::Send(command)
         }
     }
 
@@ -430,6 +471,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_tag_takes_only_what_someone_changed() {
+        let seen = Tag {
+            id: id("t"),
+            name: "Soon".into(),
+            color: "#111111".into(),
+            revision: 0,
+        };
+        let mut own = shelves(vec![], vec![]);
+        let hear = |own: &mut Shelves, tag: &Tag| {
+            own.tag_changed(TagChange {
+                id: tag.id.clone(),
+                tag: Some(tag.clone()),
+            });
+        };
+        hear(&mut own, &seen);
+        let command = |revision, name: Option<&str>, color: Option<&str>| UpdateTag {
+            tag: id("t"),
+            revision,
+            name: name.map(Into::into),
+            color: color.map(Into::into),
+        };
+        assert_eq!(own.retag(&seen, "Soon ", "#111111"), Retag::Nothing);
+        let sent = Retag::Send(command(0, Some("Now"), None));
+        assert_eq!(own.retag(&seen, "Now", "#111111"), sent);
+        // Another color from somebody else stays.
+        let mut now = seen.clone();
+        (now.color, now.revision) = ("#222222".into(), 1);
+        hear(&mut own, &now);
+        let sent = Retag::Send(command(1, Some("Now"), None));
+        assert_eq!(own.retag(&seen, "Now", "#111111"), sent);
+        // The same thing needs a question, unless both mean the same.
+        let asked = Retag::Contested(now.clone(), command(1, None, Some("#333333")));
+        assert_eq!(own.retag(&seen, "Soon", "#333333"), asked);
+        assert_eq!(own.retag(&seen, "Soon", "#222222"), Retag::Nothing);
+        let sent = Retag::Send(command(1, None, Some("#333333")));
+        assert_eq!(own.retag(&now, "Soon", "#333333"), sent);
+    }
+
+    #[test]
     fn a_deleted_tag_leaves_every_note() {
         let mut note = summary("n", None, 1);
         note.tags = vec![id("t"), id("u")];
@@ -438,6 +518,7 @@ pub(crate) mod tests {
             id: id(name),
             name: name.into(),
             color: "#000000".into(),
+            revision: 0,
         };
         for name in ["u", "t"] {
             own.tag_changed(TagChange {

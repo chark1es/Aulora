@@ -373,7 +373,7 @@ Nobody loses a note or a revision that they could read.
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
 | Search looked at the newest 300 notes and didn't say so. | It goes on to older notes page by page, and says when there are more. | People with over 300 notes find more. | Nothing. |
-| When two people renamed or moved the same folder, the later one won without a word. | The later one is told, and sees the new name or place first. | People who arrange folders together. | Nothing. |
+| When two people renamed or moved the same folder, or changed the same tag, the later one won without a word. | The later one is told, and sees what the other one did first. | People who arrange folders and tags together. | Nothing. |
 | Saving a note without a change added a revision. | It doesn't. | Readers of a history. | Nothing. |
 | The history came with the text of all its revisions. | It is a list, and each revision is read by its number. | Scripts that read it. | Nothing. |
 

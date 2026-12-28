@@ -300,3 +300,35 @@ fn a_folder_that_somebody_else_renamed_is_asked_about(cx: &mut TestAppContext) {
     let name = sent["name"].as_str().unwrap();
     assert!(name.contains("Long") && name.contains("Trips"), "{name}");
 }
+
+#[gpui::test]
+fn a_tag_that_somebody_else_changed_is_asked_about(cx: &mut TestAppContext) {
+    let mut stage = library(&[summary("a", "Autumn trip", 2)], cx);
+    let tag = |seq: i64, name: &str, color: &str, revision: i64| Server::Event {
+        stream: "notes".into(),
+        seq,
+        kind: "tag".into(),
+        data: Some(json!({"id": "t", "tag": {
+            "id": "t", "name": name, "color": color, "revision": revision,
+        }})),
+    };
+    stage.hear(tag(11, "Soon", "#c2410c", 0), cx);
+    stage.tab_to("Soon, 0 notes", cx);
+    stage.press("enter", cx);
+    stage.tab_to("Edit tag", cx);
+    stage.press("enter", cx);
+    type_in(stage.window, "Very ", cx);
+    stage.hear(tag(12, "Later", "#1d4ed8", 1), cx);
+    let words = "Its name is “Later” now, and its color is Blue.";
+    assert!(stage.page(cx).contains(words));
+    stage.tab_to("Replace it with mine", cx);
+    stage.press("enter", cx);
+    stage.wait("the change", cx, |this, _| {
+        !this.left("notes.update_tag").is_empty()
+    });
+    let sent = &stage.left("notes.update_tag")[0]["args"];
+    assert_eq!(sent["revision"], 1);
+    assert!(sent["name"].as_str().unwrap().contains("Very"));
+    // Mira didn't touch the color, so theirs stays.
+    assert!(sent["color"].is_null());
+}

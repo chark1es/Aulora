@@ -4,10 +4,10 @@ use aulora_api::{
     Id,
     notes::{
         ArchiveNote, CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteNote, DeleteTag,
-        Folder, MoveFolder, NoteSummary, RenameFolder, Tag, UpdateTag,
+        Folder, MoveFolder, NoteSummary, RenameFolder, Tag,
     },
 };
-use aulora_client_notes::Shelves;
+use aulora_client_notes::{Retag, Shelves};
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
 use aulora_web_ui::{Choice, Confirm, Dialog, For, Show, TextField, Toggle};
@@ -452,20 +452,34 @@ pub fn TagDialog(shelf: Shelf, chosen: RwSignal<Option<Tag>>) -> impl IntoView {
             color.set(own.color);
         }
     });
+    // It goes over the tag as it was when someone opened this.
+    let what = move || {
+        let seen = chosen.get()?;
+        let (name, color) = (name.get(), color.get());
+        shelf.read(|shelves| shelves.retag(&seen, &name, &color))
+    };
+    let theirs = Memo::new(move |_| match what() {
+        Some(Retag::Contested(now, _)) => Some(now),
+        _ => None,
+    });
     let edits = Memo::new(move |_| shelf.may(|rights| rights.edit().is_ok()));
     let deletes = Memo::new(move |_| shelf.may(|rights| rights.delete().is_ok()));
     let id = move || chosen.with_untracked(|own| own.as_ref().map(|own| own.id.clone()));
-    let save = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
-        let Some(tag) = id() else { return };
-        let command = UpdateTag {
-            tag,
-            name: Some(name.get_untracked()),
-            color: Some(color.get_untracked()),
+    let send = move |over_theirs: bool| {
+        let command = match untrack(what) {
+            Some(Retag::Send(command)) => command,
+            Some(Retag::Contested(_, command)) if over_theirs => command,
+            Some(Retag::Nothing) => return open.set(false),
+            // There is a question about it.
+            Some(Retag::Contested(..)) | None => return,
         };
-        run(shell, command, move |()| {
+        run(shell, command, move |_| {
             open.try_set(false);
         });
+    };
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        send(false);
     };
     let delete = move |_| {
         let Some(tag) = id() else { return };
@@ -479,9 +493,48 @@ pub fn TagDialog(shelf: Shelf, chosen: RwSignal<Option<Tag>>) -> impl IntoView {
                 <form on:submit=save>
                     <TextField label="Name" value=name />
                     <TextField label="Color" kind="color" value=color />
-                    <button class="button primary" type="submit">
-                        "Save"
-                    </button>
+                    <Show
+                        when=move || theirs.with(Option::is_some)
+                        fallback=|| {
+                            view! {
+                                <button class="button primary" type="submit">
+                                    "Save"
+                                </button>
+                            }
+                        }
+                    >
+                        <div class="theirs" role="status">
+                            <p>"Someone else has changed this tag meanwhile. This is theirs:"</p>
+                            {move || {
+                                theirs
+                                    .get()
+                                    .map(|tag| {
+                                        let code = tag.color.clone();
+                                        view! {
+                                            <p>
+                                                <span class="tag label" style=("--label", tag.color)>
+                                                    {tag.name}
+                                                </span>
+                                                " "
+                                                {code}
+                                            </p>
+                                        }
+                                    })
+                            }}
+                            <div class="actions">
+                                <button class="button" type="button" on:click=move |_| send(true)>
+                                    "Replace it with mine"
+                                </button>
+                                <button
+                                    class="button"
+                                    type="button"
+                                    on:click=move |_| open.set(false)
+                                >
+                                    "Take theirs"
+                                </button>
+                            </div>
+                        </div>
+                    </Show>
                 </form>
             </Show>
             <Show when=move || deletes.get()>

@@ -41,6 +41,10 @@ pub struct Tag {
     pub name: String,
     /// `#rrggbb`.
     pub color: String,
+    /// Goes up when its name or color changes. What a device kept from before there was one
+    /// has none.
+    #[serde(default)]
+    pub revision: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -244,9 +248,10 @@ requests! { Command:
         name: String,
         color: String,
     }
-    /// Fields left out stay as they are.
-    UpdateTag("notes.update_tag") -> () {
+    /// Fields left out stay as they are. The revision is as with [`RenameFolder`].
+    UpdateTag("notes.update_tag") -> i64 {
         tag: Id,
+        revision: i64,
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]

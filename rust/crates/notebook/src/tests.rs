@@ -61,6 +61,7 @@ pub(crate) fn library(notes: Vec<NoteSummary>) -> Library {
             id: id("soon"),
             name: "Soon".into(),
             color: "#3366cc".into(),
+            revision: 0,
         }],
         notes,
         next: None,

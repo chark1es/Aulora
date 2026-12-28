@@ -6,10 +6,10 @@ use aulora_api::{
     Id,
     notes::{
         CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteTag, Folder, MoveFolder,
-        RenameFolder, UpdateTag,
+        RenameFolder, Tag,
     },
 };
-use aulora_client_notes::Which;
+use aulora_client_notes::{Retag, Which};
 use aulora_notebook::{Act, Age, Doing, Notebook, Page, Say, State, words};
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{
@@ -45,11 +45,11 @@ const COLORS: [(&str, &str); 8] = [
 enum Form {
     Note,
     Folder(Option<Id>),
-    /// The folder as it was when someone began.
+    /// As the folder or the tag was when someone began.
     Rename(Folder),
     Move(Folder),
     Tag,
-    EditTag(Id),
+    EditTag(Tag),
 }
 
 pub(crate) struct Library {
@@ -206,17 +206,11 @@ impl Library {
     }
 
     fn open_form(&mut self, form: Form, cx: &mut Context<Self>) {
-        let book = self.book(cx);
-        let shelves = book.and_then(Notebook::shelves);
         let text = match &form {
             Form::Rename(folder) => Some(folder.name.clone()),
-            Form::EditTag(id) => {
-                let tags = shelves.map(|it| it.tags()).unwrap_or_default();
-                let tag = tags.into_iter().find(|tag| tag.id == *id).cloned();
-                if let Some(tag) = &tag {
-                    self.color = tag.color.clone();
-                }
-                tag.map(|tag| tag.name)
+            Form::EditTag(tag) => {
+                self.color = tag.color.clone();
+                Some(tag.name.clone())
             }
             _ => None,
         };
@@ -301,18 +295,33 @@ impl Library {
                 );
             }
             Form::Tag => self.act(CreateTag { name, color }, cx),
-            Form::EditTag(tag) => {
-                let (name, color) = (Some(name), Some(color));
-                self.act(UpdateTag { tag, name, color }, cx);
+            Form::EditTag(seen) => {
+                let shelves = self.book(cx).and_then(Notebook::shelves);
+                let what = shelves.map(|it| it.retag(&seen, &name, &color));
+                match what {
+                    Some(Retag::Send(change)) => self.act(change, cx),
+                    Some(Retag::Nothing) => {
+                        self.close_form();
+                        cx.notify();
+                    }
+                    // The question about it stands under the field.
+                    Some(Retag::Contested(..)) | None => {}
+                }
             }
             // Its buttons do that.
             Form::Move(_) => {}
         }
     }
 
-    /// Somebody else renamed the folder too, and this name takes the place of theirs.
-    fn keep_name(&mut self, cx: &mut Context<Self>) {
+    /// Somebody else changed the same thing, and this takes the place of theirs.
+    fn keep_mine(&mut self, cx: &mut Context<Self>) {
         let shelves = self.book(cx).and_then(Notebook::shelves);
+        if let (Some(Form::EditTag(seen)), Some(it)) = (&self.form, shelves) {
+            if let Retag::Contested(_, mine) = it.retag(seen, &self.name.value(cx), &self.color) {
+                self.act(mine, cx);
+            }
+            return;
+        }
         let now = match &self.form {
             Some(Form::Rename(seen)) => shelves.and_then(|it| it.folder(&seen.id)).cloned(),
             _ => None,
@@ -555,8 +564,10 @@ impl Library {
                 }
             }
             Which::Tag(id) => {
-                if edits {
-                    add("tag.edit", "Edit tag", Form::EditTag(id.clone()));
+                let tags = book.shelves().map(|it| it.tags()).unwrap_or_default();
+                let tag = tags.into_iter().find(|tag| tag.id == *id);
+                if let Some(tag) = tag.filter(|_| edits) {
+                    add("tag.edit", "Edit tag", Form::EditTag(tag.clone()));
                 }
                 if deletes {
                     let tag = id.clone();
@@ -602,8 +613,8 @@ impl Library {
                 .gap_2()
                 .child(self.name.show(colors, w, cx))
                 .children(with_color.then(|| self.colors(cx)))
-                .child(match self.other_name(form, book, cx) {
-                    Some(other) => self.which_name(&other, cx),
+                .child(match self.others(form, book, cx) {
+                    Some(words) => self.which(words, cx),
                     None => kit::button(colors, self.id("form.submit"), does, Kind::Main, !busy)
                         .when(!busy, |x| {
                             x.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
@@ -626,25 +637,39 @@ impl Library {
             .into_any_element()
     }
 
-    /// The name that somebody else gave this folder since someone began to rename it.
-    fn other_name(&self, form: &Form, book: &Notebook, cx: &App) -> Option<String> {
-        let Form::Rename(seen) = form else {
-            return None;
-        };
+    /// What somebody else changed since someone began with the same, if one of the two has to
+    /// go.
+    fn others(&self, form: &Form, book: &Notebook, cx: &App) -> Option<String> {
         // One's own change can be here before its answer.
         if self.act.is_some() {
             return None;
         }
-        let other = book.shelves()?.folder_since(seen).renamed?;
-        (*other != *self.name.value(cx).trim()).then(|| other.to_owned())
+        let (shelves, mine) = (book.shelves()?, self.name.value(cx));
+        match form {
+            Form::Rename(seen) => {
+                let other = shelves.folder_since(seen).renamed?;
+                let name = named(other, "folder");
+                (*other != *mine.trim())
+                    .then(|| format!("Someone else has renamed this folder to “{name}” meanwhile."))
+            }
+            Form::EditTag(seen) => {
+                let Retag::Contested(now, _) = shelves.retag(seen, &mine, &self.color) else {
+                    return None;
+                };
+                let name = named(&now.name, "tag");
+                let known = COLORS.iter().find(|(_, code)| *code == now.color);
+                let color = known.map_or(now.color.as_str(), |(color, _)| *color);
+                Some(format!(
+                    "Someone else has changed this tag meanwhile. Its name is “{name}” now, and \
+                     its color is {color}."
+                ))
+            }
+            _ => None,
+        }
     }
 
-    fn which_name(&self, other: &str, cx: &Context<Self>) -> AnyElement {
+    fn which(&self, words: String, cx: &Context<Self>) -> AnyElement {
         let colors = self.host.colors(cx);
-        let words = format!(
-            "Someone else has renamed this folder to “{}” meanwhile.",
-            named(other, "folder")
-        );
         div()
             .flex()
             .flex_col()
@@ -657,7 +682,7 @@ impl Library {
                     .gap_2()
                     .child(
                         self.button("form.mine", "Replace it with mine", Kind::Main, cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.keep_name(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
                     )
                     .child(
                         self.button("form.theirs", "Take theirs", Kind::Other, cx)

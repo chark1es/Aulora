@@ -181,7 +181,7 @@ async fn each_right_opens_only_its_own_commands() {
             json!({"folder": kept, "revision": 0, "parent": null}),
         ),
         ("notes.create_tag", json!({"name": "x", "color": "#000000"})),
-        ("notes.update_tag", json!({"tag": label})),
+        ("notes.update_tag", json!({"tag": label, "revision": 0})),
     ];
     let delete = [
         ("notes.delete", json!({"note": page})),
@@ -590,12 +590,17 @@ async fn tags_come_off_every_note_and_limits_hold() {
         return;
     };
     let label = run(&server, "mira", tag("Bug", "#FF0000")).await.unwrap();
-    let rename = UpdateTag {
+    let change = |revision: i64, name: Option<&str>, color: Option<&str>| UpdateTag {
         tag: label.clone(),
-        name: Some("Defect".into()),
-        color: None,
+        revision,
+        name: name.map(Into::into),
+        color: color.map(Into::into),
     };
-    run(&server, "mira", rename).await.unwrap();
+    let named = run(&server, "mira", change(0, Some("Defect"), None)).await;
+    assert_eq!(named.unwrap(), 1);
+    // Theo still sees "Bug".
+    let late = run(&server, "theo", change(0, Some("Beetle"), Some("#00ff00"))).await;
+    assert_eq!(code(late), Code::Conflict);
     let tagged = CreateNote {
         tags: vec![label.clone()],
         ..new("x", "")
@@ -608,6 +613,7 @@ async fn tags_come_off_every_note_and_limits_hold() {
         id: label.clone(),
         name: "Defect".into(),
         color: "#ff0000".into(),
+        revision: 1,
     };
     assert_eq!(view.tags, [shown]);
     assert_eq!(view.notes[0].tags, std::slice::from_ref(&label));

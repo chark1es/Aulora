@@ -244,3 +244,25 @@ withNotes("a folder that someone else renamed is not renamed unseen", async ({ o
   await expect(owner.run("notes.move_folder", late)).rejects.toThrow();
   await owner.run("notes.delete_folder", { folder });
 });
+
+withNotes("a tag that someone else changed keeps what only they changed", async ({ owner, write }) => {
+  await write("Anything");
+  const word = randomUUID().slice(0, 8);
+  const tag = await owner.run("notes.create_tag", { name: `Soon ${word}`, color: "#c2410c" });
+  const page = await owner.open("/notes");
+  await press(places(page), `Actions for the tag Soon ${word}`);
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByRole("textbox", { name: "Name" });
+  await name.fill(`Later ${word}`);
+  const theirs = { tag, revision: 0, name: `Never ${word}`, color: "#1d4ed8" };
+  await owner.run("notes.update_tag", theirs);
+  await expect(dialog.getByText(`Never ${word}`)).toBeVisible();
+  await expect(name).toHaveValue(`Later ${word}`);
+  await press(dialog, "Replace it with mine");
+  await expect(dialog).toHaveCount(0);
+  await press(places(page), `Actions for the tag Later ${word}`);
+  await expect(dialog.getByLabel("Color")).toHaveValue("#1d4ed8");
+  await press(dialog, "Close");
+  await expect(owner.run("notes.update_tag", theirs)).rejects.toThrow();
+  await owner.run("notes.delete_tag", { tag });
+});
