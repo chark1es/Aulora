@@ -176,8 +176,8 @@ pub struct Lane {
     begins: bool,
     /// The field of an edit that is over, whose keyboard goes back to the composer.
     ended: Option<FocusHandle>,
-    /// Whether the names of everyone here have been asked for.
-    named: bool,
+    /// Everyone here whose names have been asked for.
+    named: Vec<Id>,
     /// The end that was last reported as read, and whether anyone looked.
     looked: Cell<Option<Option<i64>>>,
     /// How many rows there were when more was asked for last, and when that was.
@@ -314,7 +314,7 @@ impl Lane {
             editing: None,
             begins: false,
             ended: None,
-            named: false,
+            named: vec![],
             looked: Cell::new(None),
             paged: Cell::new(None),
             zone: TimeZone::system(),
@@ -572,7 +572,9 @@ impl Lane {
             let slot = self.slot();
             self.with(cx, |talk, now| talk.typed(slot, text.to_string(), now));
         }
-        if names && !self.named {
+        // Somebody can have been let in since, so whoever begins another name asks again.
+        let begins = self.unfinished(cx).is_some_and(|naming| !naming.is_code());
+        if names && (begins || self.named.is_empty()) {
             self.with(cx, Conversation::ask_readers);
             self.know_everyone(cx);
         }
@@ -731,12 +733,13 @@ impl Lane {
 
     /// Once it is known who can read this, and someone is writing a name.
     fn know_everyone(&mut self, cx: &mut Context<Self>) {
-        if self.named || !self.known.contains('@') {
+        if !self.known.contains('@') {
             return;
         }
         let readers = self.talk(cx).and_then(Conversation::readers);
-        if let Some(readers) = readers.map(<[Id]>::to_vec) {
-            self.named = true;
+        let others = readers.filter(|readers| *readers != self.named.as_slice());
+        if let Some(readers) = others.map(<[Id]>::to_vec) {
+            self.named.clone_from(&readers);
             self.ask_for(readers, cx);
         }
     }

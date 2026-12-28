@@ -213,6 +213,49 @@ test("a name can be chosen by keyboard, and calls that person", async ({
   await expect(rail.getByRole("link", { name: /^Chat(, new activity)?$/ })).toBeVisible();
 });
 
+test("somebody who is let in later can be named too", async ({ owner, member, newChannel }) => {
+  const [theo, thea] = [await member("Theo Park"), await member("Thea Holm")];
+  const id = await newChannel("let-in", [theo]);
+  const page = await owner.open(`/chat/${id}`);
+  const path = "/v2/query/access.readers";
+  let count = 0;
+  page.on("request", (request) => (count += request.url().endsWith(path) ? 1 : 0));
+  const names = view(page).getByRole("listbox", { name: "Suggestions" });
+  const option = (name) => names.getByRole("option", { name });
+  await composer(page).click();
+  await composer(page).pressSequentially("Ask @the");
+  await expect(option(/Theo Park/)).toHaveAttribute("aria-selected", "true");
+  await expect(names.getByRole("option")).toHaveCount(1);
+  expect(count).toBe(1);
+
+  // Nobody tells this page of it.
+  await owner.run("access.add_channel_member", { channel: id, user: thea.user });
+  await page.evaluate(() => {
+    const now = Date.now.bind(Date);
+    Date.now = () => now() + 20_000;
+  });
+  await stage(owner.context, "hold", { path });
+  await composer(page).fill("");
+  await composer(page).pressSequentially("Ask @the");
+  // Whoever was known can be chosen until the answer is here.
+  await expect(option(/Theo Park/)).toHaveAttribute("aria-selected", "true");
+  await stage(owner.context, "hold");
+  await expect(option(/Thea Holm/)).toBeVisible();
+  // She stands above him, and the choice stays where it was.
+  await expect(names.getByRole("option").first()).toContainText("Thea Holm");
+  await expect(option(/Theo Park/)).toHaveAttribute("aria-selected", "true");
+  await composer(page).press("ArrowUp");
+  await composer(page).press("Enter");
+  await expect(composer(page)).toHaveValue("Ask @Thea Holm ");
+  await composer(page).pressSequentially("or @theo");
+  await composer(page).press("Escape");
+  expect(count).toBe(2);
+  await write(page, "Ask @Thea Holm first");
+  await expect(row(page, "Ask").locator(".name")).toHaveText("@Thea Holm");
+  const { messages: held } = await owner.ask("chat.history", { channel: id, from: { type: "newest" } });
+  expect(held.map((message) => message.mentions.users)).toEqual([[thea.user]]);
+});
+
 test("an emoji is found by its code, by its name and by keys", async ({ owner, newChannel }) => {
   const id = await newChannel("emojis");
   const page = await owner.open(`/chat/${id}`);
@@ -1163,6 +1206,49 @@ test("a change to a sent message waits until it is saved, and isn't lost with th
     "Meet at the old mill",
   );
   await expect(field).toHaveCount(0);
+});
+
+test("what is typed while a change is being saved isn't lost", async ({ owner, newChannel }) => {
+  const id = await newChannel("typed-on");
+  await owner.say(id, "Meet at the bridge");
+  const page = await owner.open(`/chat/${id}`);
+  const field = page.getByRole("dialog", { name: "Edit message" }).getByRole("textbox", { name: "Text" });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  /** Saves `first`, and has `then` typed before the server has heard of it. */
+  const goOn = async (first, then) => {
+    await field.fill(first);
+    await stage(owner.context, "slow", { ms: 3_000 });
+    await save.click();
+    await field.fill(then);
+  };
+  /** Until the page has the server's answer. What comes on the same line after it is here. */
+  const answered = async (body, next) => {
+    await expect(row(page, body)).toBeVisible({ timeout: 20_000 });
+    await stage(owner.context, "slow");
+    await owner.say(id, next);
+    await expect(row(page, next)).toBeVisible();
+  };
+  await choose(page, "Meet at the bridge", "Edit");
+  await goOn("Meet at the mill", "Meet at the mill at nine");
+  await answered("Meet at the mill", "First");
+  await expect(field).toHaveValue("Meet at the mill at nine");
+  // It is a change to what was just saved.
+  await page.getByRole("button", { name: "Discard my changes" }).click();
+  await expect(field).toHaveValue("Meet at the mill");
+  await field.fill("Meet at the mill at ten");
+  await save.click();
+  await expect(field).toHaveCount(0);
+  await expect(row(page, "Meet at the mill at ten")).toBeVisible();
+
+  // The same if the dialog is closed before the answer is here.
+  await choose(page, "Meet at the mill at ten", "Edit");
+  await goOn("Meet at the hut", "Meet at the hut, all of us");
+  await page.keyboard.press("Escape");
+  await expect(field).toHaveCount(0);
+  await answered("Meet at the hut", "Second");
+  await choose(page, "Meet at the hut", "Edit");
+  await expect(field).toHaveValue("Meet at the hut, all of us");
+  await expect(page.getByText(/^You began this change earlier/)).toBeVisible();
 });
 
 test("search finds words here, and forgets what was deleted", async ({ owner, newChannel }) => {

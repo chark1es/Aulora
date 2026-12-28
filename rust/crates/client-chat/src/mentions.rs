@@ -3,6 +3,11 @@ use crate::text::{is_word, prose};
 use aulora_api::{Id, chat::Mentions};
 use std::collections::BTreeMap;
 
+/// For so long, in milliseconds, a client believes an answer about who can read a channel. It
+/// hears nothing when somebody is let into a private one. So whoever begins to write a name after
+/// that asks again, and has the old answer until the new one is here.
+pub const READERS_STAY: u64 = 15_000;
+
 /// What `@name` and `#name` can stand for. To send, fill in whoever can be
 /// named here. To show a message, only what its [`Mentions`] list.
 #[derive(Clone, Debug, Default, PartialEq)]
