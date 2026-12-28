@@ -88,6 +88,8 @@ impl World {
             }],
         };
         let link = engine.pick(&mira, pick).await.unwrap();
+        // Linking asks where the file is, before anybody knows its drive.
+        trace.0.lock().unwrap().clear();
         Self {
             base,
             google,
@@ -180,6 +182,10 @@ async fn a_day_of_sync(shared: bool) {
     for event in events.iter().filter(|e| e.file.is_some()) {
         assert_eq!(event.shared_drive.as_deref(), drive, "{event:?}");
         let revision = event.method.starts_with("revisions.");
+        // Whether a file has moved to a shared drive is asked with the parameter.
+        if !shared && event.method == "files.get" {
+            continue;
+        }
         assert_eq!(event.all_drives, shared && !revision, "{event:?}");
     }
     assert!(events.iter().any(|e| e.method == "revisions.update"));
