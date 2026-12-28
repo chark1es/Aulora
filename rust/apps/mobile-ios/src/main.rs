@@ -13,8 +13,6 @@ mod edit;
 mod header;
 #[cfg(target_os = "ios")]
 mod session;
-#[cfg(target_os = "ios")]
-mod theme;
 
 #[cfg(target_os = "ios")]
 fn main() {

@@ -27,8 +27,9 @@
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<!-- The oldest iOS that the app runs on. Every build reads it from here. -->
 	<key>MinimumOSVersion</key>
-	<string>16.0</string>
+	<string>18.0</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

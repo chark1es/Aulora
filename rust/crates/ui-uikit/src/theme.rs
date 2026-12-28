@@ -8,7 +8,8 @@ use objc2::rc::Retained;
 use objc2_foundation::{NSInteger, NSString};
 use objc2_ui_kit::{
     UIColor, UIContentSizeCategoryAdjusting, UIFont, UIFontTextStyle, UILabel,
-    UIListContentTextProperties, UITraitCollection, UIUserInterfaceStyle,
+    UIListContentTextProperties, UINavigationBar, UINavigationBarAppearance, UITraitCollection,
+    UIUserInterfaceStyle,
 };
 
 /// Picks one color role, such as `|p| p.text`.
@@ -37,6 +38,16 @@ pub fn color(role: Role) -> Retained<UIColor> {
 fn fixed(Color(rgb): Color) -> Retained<UIColor> {
     let channel = |shift: u32| f64::from((rgb >> shift) & 255) / 255.;
     UIColor::colorWithRed_green_blue_alpha(channel(16), channel(8), channel(0), 1.)
+}
+
+/// The Ember Loam bar, over content that scrolls and at its end.
+pub fn paint(bar: &UINavigationBar, mtm: MainThreadMarker) {
+    let appearance = UINavigationBarAppearance::new(mtm);
+    appearance.configureWithOpaqueBackground();
+    appearance.setBackgroundColor(Some(&color(|p| p.rail)));
+    bar.setStandardAppearance(&appearance);
+    bar.setCompactAppearance(Some(&appearance));
+    bar.setScrollEdgeAppearance(Some(&appearance));
 }
 
 /// Styles one piece of text in a list. It wraps to at most `lines`. Use 0, for

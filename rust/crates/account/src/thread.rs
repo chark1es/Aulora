@@ -1,0 +1,545 @@
+//! One background thread for everything that can take a while: requests, live
+//! connections, pauses, and the saved sign-ins. It carries out what
+//! [`Accounts`](crate::Accounts) decides, and hands what happened to the app's main thread.
+//!
+//! An app passes in what differs between systems: a [`Vault`], a [`Trust`], and how to wake
+//! its main thread.
+
+use std::{
+    collections::BTreeMap,
+    io,
+    panic::{AssertUnwindSafe, catch_unwind},
+    process::abort,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+        mpsc::{Receiver, Sender, channel},
+    },
+    thread,
+    time::Duration,
+};
+
+use aulora_api_client::{Gate, Origin, check};
+use rustls::crypto::CryptoProvider;
+use tokio::{
+    runtime::Runtime,
+    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    task::{AbortHandle, LocalSet, spawn_local},
+    time::sleep,
+};
+
+use crate::{
+    Do, Event, Saved, Timer, Unopened,
+    net::{End, Server, Trust},
+};
+
+/// The thread's name, as the system shows it.
+pub const THREAD: &str = "network";
+
+/// Where the sign-ins rest between two runs of the app. Only the thread uses it, so it may
+/// take its time.
+pub trait Vault {
+    /// Nothing saved is an empty [`Saved`], and no error.
+    fn read(&mut self) -> Result<Saved, Unopened>;
+    /// False if these sign-ins last only until the app ends. Never writes anything in the
+    /// clear.
+    fn write(&mut self, saved: &Saved) -> bool;
+}
+
+/// The main thread's end.
+pub struct Net {
+    orders: UnboundedSender<Do>,
+    events: Receiver<Event>,
+    posted: Arc<AtomicBool>,
+}
+
+impl Net {
+    /// `version` is what a server's minimum is compared with, and `agent` names the app.
+    /// `vault` and `trust` run on the new thread.
+    ///
+    /// `wake` is called there too. It asks the main thread to call [`Net::events`] soon, and
+    /// returns false if it couldn't. It has to return at once.
+    pub fn start<V: Vault, T: Trust + 'static>(
+        version: &'static str,
+        agent: String,
+        vault: impl FnOnce() -> V + Send + 'static,
+        trust: fn(&CryptoProvider) -> T,
+        wake: impl Fn() -> bool + Send + 'static,
+    ) -> io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (orders, received) = unbounded_channel();
+        let (sender, events) = channel();
+        let posted = Arc::<AtomicBool>::default();
+        let desk = Desk {
+            events: sender,
+            posted: posted.clone(),
+            wake: Box::new(wake),
+        };
+        thread::Builder::new().name(THREAD.into()).spawn(move || {
+            // Without this thread nothing ever happens again, so a crash that the system
+            // reports is better than an app that hangs.
+            let ran = catch_unwind(AssertUnwindSafe(|| {
+                let worker = Worker {
+                    version,
+                    agent,
+                    desk: Rc::new(desk),
+                    vault: vault(),
+                    trust,
+                    servers: BTreeMap::new(),
+                    sockets: BTreeMap::new(),
+                    timers: BTreeMap::new(),
+                };
+                run(&runtime, worker, received);
+            }));
+            if ran.is_err() {
+                abort();
+            }
+        })?;
+        Ok(Self {
+            orders,
+            events,
+            posted,
+        })
+    }
+
+    /// Everything but [`Do::Browse`], which the main thread does itself.
+    pub fn order(&self, order: Do) {
+        // The thread lives as long as this.
+        let _ = self.orders.send(order);
+    }
+
+    /// What happened since the last call, in order.
+    pub fn events(&self) -> Vec<Event> {
+        // First, so that whatever comes from now on wakes the main thread again.
+        self.posted.store(false, SeqCst);
+        self.events.try_iter().collect()
+    }
+}
+
+/// The background thread's end.
+struct Desk {
+    events: Sender<Event>,
+    /// Whether the main thread already knows that there is something.
+    posted: Arc<AtomicBool>,
+    wake: Box<dyn Fn() -> bool + Send>,
+}
+
+impl Desk {
+    fn tell(&self, event: Event) {
+        if self.events.send(event).is_err() || self.posted.swap(true, SeqCst) {
+            return;
+        }
+        if !(self.wake)() {
+            self.posted.store(false, SeqCst);
+        }
+    }
+}
+
+fn run<V: Vault, T: Trust + 'static>(
+    runtime: &Runtime,
+    worker: Worker<V, T>,
+    orders: UnboundedReceiver<Do>,
+) {
+    LocalSet::new().block_on(runtime, worker.serve(orders));
+}
+
+struct Worker<V, T> {
+    version: &'static str,
+    agent: String,
+    desk: Rc<Desk>,
+    vault: V,
+    trust: fn(&CryptoProvider) -> T,
+    /// By origin. Each has connections that later requests use again.
+    servers: BTreeMap<String, Rc<Server>>,
+    /// Where to put the frames for a live connection. Dropping it closes that.
+    sockets: BTreeMap<u64, UnboundedSender<String>>,
+    timers: BTreeMap<Timer, AbortHandle>,
+}
+
+impl<V: Vault, T: Trust + 'static> Worker<V, T> {
+    async fn serve(mut self, mut orders: UnboundedReceiver<Do>) {
+        while let Some(order) = orders.recv().await {
+            self.carry_out(order);
+        }
+    }
+
+    fn server(&mut self, origin: &Origin) -> Option<Rc<Server>> {
+        if let Some(server) = self.servers.get(origin.as_str()) {
+            return Some(server.clone());
+        }
+        let server = Rc::new(Server::new(origin.clone(), &self.agent, self.trust)?);
+        self.servers
+            .insert(origin.as_str().to_owned(), server.clone());
+        Some(server)
+    }
+
+    fn carry_out(&mut self, order: Do) {
+        let desk = self.desk.clone();
+        match order {
+            // Neither takes longer than the system's key store does, and nothing else
+            // should happen before it is done.
+            Do::Recall => desk.tell(Event::Recalled(self.vault.read())),
+            Do::Keep { ticket, saved } => {
+                let kept = self.vault.write(&saved);
+                desk.tell(Event::Saved { ticket, kept });
+            }
+            Do::Check { ticket, origin } => {
+                let server = self.server(&origin);
+                let version = self.version;
+                spawn_local(async move {
+                    let (gate, refused) = match server {
+                        Some(server) => {
+                            let gate = check(&*server, version).await;
+                            (gate, server.refused())
+                        }
+                        None => (Gate::Offline, None),
+                    };
+                    desk.tell(Event::Checked {
+                        ticket,
+                        gate,
+                        refused,
+                    });
+                });
+            }
+            Do::Send {
+                ticket,
+                origin,
+                token,
+                ask,
+            } => {
+                let server = self.server(&origin);
+                spawn_local(async move {
+                    let (reply, refused) = match server {
+                        Some(server) => {
+                            let reply = server.ask(&ask, token.as_ref()).await;
+                            // Asked in any case, so that an old reason isn't told later.
+                            let refused = server.refused().filter(|_| reply.is_none());
+                            (reply, refused)
+                        }
+                        None => (None, None),
+                    };
+                    desk.tell(Event::Replied {
+                        ticket,
+                        reply,
+                        refused,
+                    });
+                });
+            }
+            Do::Open {
+                socket,
+                origin,
+                token,
+            } => {
+                let (frames, waiting) = unbounded_channel();
+                self.sockets.insert(socket, frames);
+                let server = self.server(&origin);
+                spawn_local(async move {
+                    let end = match server {
+                        Some(server) => {
+                            let received = |frame| desk.tell(Event::Received { socket, frame });
+                            server.live(&token, waiting, received).await
+                        }
+                        None => End::Closed(None),
+                    };
+                    match end {
+                        End::Asked => {}
+                        End::Closed(refused) => desk.tell(Event::Closed { socket, refused }),
+                        End::Unauthorized => desk.tell(Event::Unauthorized { socket }),
+                    }
+                });
+            }
+            Do::Frame { socket, text } => {
+                if let Some(frames) = self.sockets.get(&socket) {
+                    // It says by itself when it has ended.
+                    let _ = frames.send(text);
+                }
+            }
+            Do::Close { socket } => {
+                self.sockets.remove(&socket);
+            }
+            Do::Wake { timer, after } => {
+                let woken = spawn_local(async move {
+                    sleep(Duration::from_millis(after)).await;
+                    desk.tell(Event::Woke(timer));
+                });
+                if let Some(earlier) = self.timers.insert(timer, woken.abort_handle()) {
+                    earlier.abort();
+                }
+            }
+            Do::Browse(_) => {}
+        }
+        self.sockets.retain(|_, frames| !frames.is_closed());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read as _, Write as _},
+        net::TcpListener,
+        sync::atomic::AtomicUsize,
+        time::Instant,
+    };
+
+    use aulora_api_client::{Secret, sign_in::Method};
+    use rustls::{
+        DigitallySignedStruct, Error, SignatureScheme,
+        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        pki_types::{CertificateDer, ServerName, UnixTime},
+    };
+
+    use super::*;
+    use crate::{Ask, Refusal};
+
+    /// Trusts nobody.
+    #[derive(Debug)]
+    struct Nobody;
+
+    impl Trust for Nobody {
+        fn refused(&self) -> Option<Refusal> {
+            None
+        }
+    }
+
+    impl ServerCertVerifier for Nobody {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, Error> {
+            Err(Error::General("nobody".into()))
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, Error> {
+            Err(Error::General("nobody".into()))
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, Error> {
+            Err(Error::General("nobody".into()))
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            vec![SignatureScheme::ED25519]
+        }
+    }
+
+    struct Empty;
+
+    impl Vault for Empty {
+        fn read(&mut self) -> Result<Saved, Unopened> {
+            Ok(Saved::default())
+        }
+
+        fn write(&mut self, _: &Saved) -> bool {
+            false
+        }
+    }
+
+    fn start(wake: impl Fn() -> bool + Send + 'static) -> Net {
+        Net::start("2.0.0", "test".into(), || Empty, |_| Nobody, wake).unwrap()
+    }
+
+    /// Waits for this many events, as an app does that is woken.
+    fn wait(net: &Net, count: usize) -> Vec<Event> {
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut events = Vec::new();
+        while events.len() < count {
+            assert!(Instant::now() < end, "only {} events", events.len());
+            thread::sleep(Duration::from_millis(5));
+            events.extend(net.events());
+        }
+        events
+    }
+
+    fn keep(ticket: u64) -> Do {
+        let saved = Saved::default();
+        Do::Keep { ticket, saved }
+    }
+
+    #[test]
+    fn the_main_thread_is_woken_once_until_it_looks() {
+        let wakes = Arc::<AtomicUsize>::default();
+        let counted = wakes.clone();
+        let net = start(move || {
+            counted.fetch_add(1, SeqCst);
+            true
+        });
+        let until = |count| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while wakes.load(SeqCst) < count {
+                assert!(Instant::now() < end, "nobody woke the main thread");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        net.order(Do::Recall);
+        until(1);
+        for ticket in 1..=5 {
+            net.order(keep(ticket));
+        }
+        // A pause that ends after all of them.
+        let timer = Timer::Live(1);
+        net.order(Do::Wake { timer, after: 100 });
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(wakes.load(SeqCst), 1);
+        let events = net.events();
+        assert_eq!(events.len(), 7);
+        assert!(matches!(events[0], Event::Recalled(Ok(_))));
+        for (event, ticket) in events[1..6].iter().zip(1..) {
+            assert!(matches!(event, Event::Saved { ticket: own, kept: false } if *own == ticket));
+        }
+        assert!(matches!(events[6], Event::Woke(Timer::Live(1))));
+        // It has looked, so the next one wakes it again.
+        net.order(keep(6));
+        until(2);
+        assert_eq!(net.events().len(), 1);
+    }
+
+    #[test]
+    fn a_wake_that_failed_is_tried_again_with_the_next_event() {
+        let tries = Arc::<AtomicUsize>::default();
+        let counted = tries.clone();
+        let net = start(move || counted.fetch_add(1, SeqCst) > 0);
+        net.order(Do::Recall);
+        net.order(keep(1));
+        assert_eq!(wait(&net, 2).len(), 2);
+        assert!(tries.load(SeqCst) >= 2);
+    }
+
+    #[test]
+    fn a_newer_pause_replaces_the_one_before() {
+        let net = start(|| true);
+        let timer = Timer::Live(1);
+        net.order(Do::Wake { timer, after: 0 });
+        assert_eq!(wait(&net, 1).len(), 1);
+        net.order(Do::Wake { timer, after: 200 });
+        net.order(Do::Wake { timer, after: 50 });
+        let other = Timer::Again(1);
+        net.order(Do::Wake {
+            timer: other,
+            after: 400,
+        });
+        let events = wait(&net, 2);
+        assert!(matches!(events[0], Event::Woke(Timer::Live(1))));
+        assert!(matches!(events[1], Event::Woke(Timer::Again(1))));
+    }
+
+    /// Reads one request, waits for the word, and answers with `body`. Returns the request.
+    fn serve(body: &'static str) -> (Origin, Sender<()>, thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = Origin::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        let (go, wait) = channel();
+        let asked = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            wait.recv().unwrap();
+            let length = body.len();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+            stream.write_all((head + body).as_bytes()).unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        (origin, go, asked)
+    }
+
+    #[test]
+    fn a_late_answer_keeps_its_ticket_and_no_token_goes_to_another_server() {
+        let net = start(|| true);
+        let (first, go_first, asked_first) = serve("first");
+        let (second, go_second, asked_second) = serve("second");
+        for (ticket, origin, token) in [(1, first, "mira"), (2, second, "theo")] {
+            net.order(Do::Send {
+                ticket,
+                origin,
+                token: Some(Secret::new(token)),
+                ask: Ask {
+                    method: Method::Get,
+                    path: "/v2/config".into(),
+                    body: None,
+                },
+            });
+        }
+        // The one that was asked last answers first.
+        for (go, own, text) in [(go_second, 2, "second"), (go_first, 1, "first")] {
+            go.send(()).unwrap();
+            let events = wait(&net, 1);
+            let [
+                Event::Replied {
+                    ticket,
+                    reply: Some(reply),
+                    ..
+                },
+            ] = &events[..]
+            else {
+                panic!("no answer to {text}")
+            };
+            assert_eq!((*ticket, reply.body.as_str()), (own, text));
+        }
+        for (asked, own, other) in [
+            (asked_first, "mira", "theo"),
+            (asked_second, "theo", "mira"),
+        ] {
+            let request = asked.join().unwrap();
+            assert!(request.contains(&format!("Bearer {own}")) && !request.contains(other));
+        }
+    }
+
+    #[test]
+    fn a_server_that_is_not_there_is_no_reply_and_a_closed_socket() {
+        // Nobody listens on it once this is dropped.
+        let port = TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .unwrap()
+            .port();
+        let origin = Origin::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        let net = start(|| true);
+        let ask = Ask {
+            method: Method::Get,
+            path: "/v2/config".into(),
+            body: None,
+        };
+        net.order(Do::Send {
+            ticket: 1,
+            origin: origin.clone(),
+            token: None,
+            ask,
+        });
+        assert!(matches!(
+            wait(&net, 1)[..],
+            [Event::Replied {
+                ticket: 1,
+                reply: None,
+                refused: None
+            }]
+        ));
+        net.order(Do::Open {
+            socket: 2,
+            origin,
+            token: Secret::new("t0ken"),
+        });
+        assert!(matches!(
+            wait(&net, 1)[..],
+            [Event::Closed { socket: 2, .. }]
+        ));
+    }
+}

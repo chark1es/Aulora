@@ -12,7 +12,7 @@ use std::{
     time::Instant,
 };
 
-use aulora_account::net::Trust;
+use aulora_account::{Refusal, net::Trust, thread::THREAD};
 use jni::{Env, errors::Result, objects::JObjectArray};
 use rustls::{
     CertificateError, DigitallySignedStruct, Error, SignatureScheme,
@@ -28,7 +28,7 @@ use rustls::{
 };
 
 use super::with_env;
-use crate::{android::*, client::Refusal};
+use crate::android::*;
 
 /// How many certificates were judged, how many microseconds that took in all, and how
 /// many of them were judged on another thread than the network's.
@@ -47,7 +47,7 @@ pub fn report() -> [(&'static str, u64); 3] {
 fn measured<T>(judge: impl FnOnce() -> T) -> T {
     let start = Instant::now();
     let verdict = judge();
-    let elsewhere = thread::current().name() != Some(super::THREAD);
+    let elsewhere = thread::current().name() != Some(THREAD);
     let took = [1, start.elapsed().as_micros() as u64, elsewhere.into()];
     for (count, more) in CHECKS.iter().zip(took) {
         count.fetch_add(more, Relaxed);
@@ -104,6 +104,7 @@ impl ServerCertVerifier for AndroidTrust {
             Refusal::UnknownAuthority => CertificateError::UnknownIssuer,
             Refusal::WrongName => CertificateError::NotValidForName,
             Refusal::Revoked => CertificateError::Revoked,
+            Refusal::NotAllowed => CertificateError::ApplicationVerificationFailure,
             Refusal::Unreadable => CertificateError::BadEncoding,
         }))
     }

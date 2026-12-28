@@ -1,6 +1,7 @@
 //! The app while its process lives, on Android's main thread. It passes what happened to
-//! the `client`, carries out what that decides, and draws what it describes. Activities
-//! come and go, and rotation needs nothing kept, because all of it is here.
+//! the client of `aulora-screens`, carries out what that decides, and draws what it
+//! describes. Activities come and go, and rotation needs nothing kept, because all of it is
+//! here.
 
 use std::{
     cell::{Cell, RefCell},
@@ -9,7 +10,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::identity::Device;
+use aulora_screens::{
+    Client,
+    view::{Action, Kind, Shape, Spot, Typed, View as Described},
+};
 use aulora_ui_android::Host;
 use jni::{
     Env,
@@ -18,15 +24,14 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use crate::{
-    android::*,
-    client::{
-        Chance, Client, Do, Now,
-        view::{Action, Kind, Shape, Spot, Typed, View as Described},
-    },
-    net::{self, Net},
-    ui,
-};
+use crate::{android::*, net, ui};
+
+/// The version that a server's minimum is compared with.
+pub const VERSION: &str = "2.0.0";
+
+const AUTHORITY: &str = "This phone doesn’t know who issued the server’s certificate, so nothing \
+    was sent. If your organization has its own certificate authority, install its certificate in \
+    Android’s security settings, then try again.";
 
 // Values of public constants in the Android SDK.
 const CONNECTIVITY_SERVICE: &str = "connectivity";
@@ -95,13 +100,13 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
     }
     let context: &Context = activity.as_ref();
     let folder = private_folder(env, context);
-    let net = Net::start(env, folder.as_deref())?;
+    let net = net::start(env, folder.as_deref())?;
     let device = Device {
         // Such as "Pixel 8". People see it in the list of their sessions.
         name: Build::model(env)?.try_to_string(env)?,
         platform: "android".into(),
     };
-    let (client, first) = Client::new(device, CHANCE);
+    let (client, first) = Client::new(device, CHANCE, AUTHORITY);
     let app = Rc::new(App {
         client: RefCell::new(client),
         net,

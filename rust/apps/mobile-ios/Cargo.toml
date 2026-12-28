@@ -4,12 +4,51 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# Everything is iOS-only, so host workspace builds gain no dependencies.
+# Both are only for CI, and are empty everywhere but on iOS.
+[[example]]
+name = "probe"
+path = "device/probe.rs"
+
+[[example]]
+name = "checks"
+path = "device/lib.rs"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+aulora-account = { path = "../../crates/account" }
+aulora-api-client = { path = "../../crates/api-client" }
+serde_json = "1"
+
+[dev-dependencies]
+aulora-api = { path = "../../crates/api" }
+
+# UIKit, the keychain and the certificate check. The rest runs in host tests.
 [target.'cfg(target_os = "ios")'.dependencies]
 aulora-chat = { path = "../../crates/chat" }
 aulora-tokens = { path = "../../crates/tokens" }
+aulora-ui-uikit = { path = "../../crates/ui-uikit" }
 block2 = "0.6.2"
 objc2 = "0.6.5"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-core-foundation]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "CFArray",
+    "CFBase",
+    "CFData",
+    "CFDictionary",
+    "CFError",
+    "CFNumber",
+    "CFString",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-security]
+version = "0.3.2"
+default-features = false
+features = ["std", "SecBase", "SecCertificate", "SecItem", "SecPolicy", "SecTrust"]
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-foundation]
 version = "0.3.2"

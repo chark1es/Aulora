@@ -37,15 +37,16 @@ When the server ends a session, the account and everything that it showed disapp
 
 ## How a screen comes about
 
-1. [`client`](src/client/mod.rs) knows where someone is and describes the screens. What it knows about
-   servers and accounts comes from [`aulora-account`](../../crates/account/README.md), which the desktop
-   uses too. Neither has Android, network or files in it, so all of it runs in host tests. Each call says
-   what happened, and returns what to do.
+1. [`aulora-screens`](../../crates/screens/README.md) knows where someone is and describes the screens, for
+   the iPhone too. What it knows about servers and accounts comes from
+   [`aulora-account`](../../crates/account/README.md), which the desktop uses as well. Neither has Android in
+   it, so all of it runs in host tests. Each call says what happened, and returns what to do.
 2. [`app`](src/app.rs) runs it on the main thread. It outlives the activities, so a rotation has nothing
    to save.
-3. [`net`](src/net/mod.rs) is one background thread. It sends the requests, holds the live connections and
-   writes the sealed file.
-4. [`ui`](src/ui/mod.rs) draws what the client [describes](src/client/view.rs): a form or a list. A new
+3. One background thread sends the requests, holds the live connections and writes the sealed file. It is
+   `thread` in `aulora-account`, and [`net`](src/net/mod.rs) adds Android's key store and its judgement of
+   certificates.
+4. [`ui`](src/ui/mod.rs) draws what is [described](../../crates/screens/src/view.rs): a form or a list. A new
    form needs no Android code.
 
 Each workspace keeps what is open in it, and each list its place, while someone is in another workspace.

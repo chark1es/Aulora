@@ -3,7 +3,7 @@
 //!
 //! [`Accounts`] decides. It is told what happened and answers with what to do about it, so
 //! it has no thread, clock, network or file, and all of it runs in host tests. [`net`]
-//! carries out requests and live connections.
+//! carries out requests and live connections, and [`thread`] runs them for an app.
 
 mod account;
 mod client;
@@ -13,6 +13,7 @@ pub mod fixtures;
 mod lists;
 pub mod net;
 mod refusal;
+pub mod thread;
 
 use std::collections::BTreeMap;
 
