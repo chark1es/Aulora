@@ -183,9 +183,11 @@ RUN groupadd --system --gid 10002 transcriber \
   && useradd --system --uid 10002 --gid transcriber --home-dir /home/transcriber --create-home transcriber \
   && mkdir -p /app /models/hf-cache && chown -R transcriber:transcriber /app /models /home/transcriber
 WORKDIR /app
-COPY --from=infra transcriber/requirements.txt ./
+# Every package with its checksum. pip takes no other, and runs no program of theirs to build one.
+COPY deploy/speech-requirements.txt ./requirements.txt
 # The build fails here, and not the first download of a model, if these can't be loaded.
-RUN pip install --no-cache-dir -r requirements.txt && python -c "import onnx_asr, huggingface_hub, numpy"
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements.txt \
+  && pip check && python -c "import onnx_asr, huggingface_hub, numpy"
 FROM packages AS speech-list
 RUN --mount=type=bind,from=speech-base,target=/image python3 -B /sources.py aulora-speech /image /out
 FROM scratch AS speech-packages
