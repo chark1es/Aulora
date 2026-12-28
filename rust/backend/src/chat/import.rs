@@ -302,7 +302,7 @@ impl Import for Messages {
                 to.differs(&id, "the message isn't the same");
             }
             let live = row.deleted_at.is_none();
-            let old = Some(row.ciphertext.as_str()).filter(|_| live);
+            let old = live.then_some(row.ciphertext.as_str());
             let context = Context::message(row.channel_id.as_str());
             if !to.same_sealed(&context, old, body.as_deref()) {
                 to.differs(&id, "its text isn't the same");

@@ -272,7 +272,7 @@ async fn put(storage: &Storage, key: &str, sealed: &[u8]) -> Result<()> {
         if done == Err(Fault::Exists) {
             // From a run that ended here, or whose answer was lost. No row names it, and
             // its seal is another one.
-            drop(storage.delete(key).await);
+            let _ = storage.delete(key).await;
             done = storage.put(key, sealed.to_vec()).await;
         }
         if done.is_ok() {
