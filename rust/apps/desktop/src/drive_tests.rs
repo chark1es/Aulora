@@ -15,6 +15,12 @@ use std::{fs, path::PathBuf, time::Duration};
 
 const PLACE: &[u8] = b"the boat house";
 
+const FIND: &str = if cfg!(target_os = "macos") {
+    "cmd-f"
+} else {
+    "ctrl-f"
+};
+
 /// Goes on with Tab until something has the keyboard whose name begins like this.
 fn tab_until(stage: &Stage, beginning: &str, cx: &mut TestAppContext) {
     let mut passed = vec![];
@@ -514,7 +520,7 @@ fn files_are_found_with_the_window_s_own_search(cx: &mut TestAppContext) {
     // What was looked for stands in the field, and can be typed over.
     assert_eq!(stage.focused(cx), "Search files by name");
     tab_until(&stage, "lake shore.txt", cx);
-    stage.press(if mac { "cmd-f" } else { "ctrl-f" }, cx);
+    stage.press(FIND, cx);
     assert_eq!(stage.focused(cx), "Search files by name");
     type_in(stage.window, "boat", cx);
     stage.press("enter", cx);
@@ -935,12 +941,7 @@ fn words_are_found_in_a_text_and_can_be_typed_over(cx: &mut TestAppContext) {
     let part = json!({"revision": 1, "parts": 1, "content": content});
     stage.answer("files/view", &part, cx);
     says(&mut stage, "Text of the file", cx);
-    let find = if cfg!(target_os = "macos") {
-        "cmd-f"
-    } else {
-        "ctrl-f"
-    };
-    stage.press(find, cx);
+    stage.press(FIND, cx);
     assert_eq!(stage.focused(cx), "Find in this file");
     type_in(stage.window, "tiles", cx);
     says(&mut stage, "2 places.", cx);
@@ -979,12 +980,7 @@ fn words_are_found_in_the_cells_of_a_table(cx: &mut TestAppContext) {
         "content": {"kind": "grid", "holds": {"rows": rows}}});
     stage.answer("files/view", &part, cx);
     says(&mut stage, "old tiles", cx);
-    let find = if cfg!(target_os = "macos") {
-        "cmd-f"
-    } else {
-        "ctrl-f"
-    };
-    stage.press(find, cx);
+    stage.press(FIND, cx);
     // The letters are for the field, and don't begin a change of a cell.
     type_in(stage.window, "tiles", cx);
     says(&mut stage, "2 places.", cx);
@@ -996,6 +992,116 @@ fn words_are_found_in_the_cells_of_a_table(cx: &mut TestAppContext) {
     says(&mut stage, "1 of 2.", cx);
     stage.press("escape", cx);
     assert!(!stage.page(cx).contains("Previous place"));
+}
+
+#[gpui::test]
+fn a_line_far_down_in_a_word_file_comes_into_view(cx: &mut TestAppContext) {
+    let mut lines: Vec<String> = (0..300).map(|at| format!("Line {at}")).collect();
+    lines[250] = "The boat house".into();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let content = serde_json::to_value(lines_of(&lines)).unwrap();
+    let mut stage = open_as("walk.docx", "docx", &content, cx);
+    says(&mut stage, "The boat house", cx);
+    stage.press(FIND, cx);
+    type_in(stage.window, "BOAT", cx);
+    says(&mut stage, "1 place.", cx);
+    stage.press("enter", cx);
+    says(&mut stage, "1 of 1.", cx);
+    // It is brought there as the next frame is drawn.
+    stage.page(cx);
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    let document = view.debug_bounds("document").unwrap();
+    let line = view.debug_bounds("found-now").unwrap();
+    assert!(
+        document.contains(&line.center()),
+        "{line:?} in {document:?}"
+    );
+    assert_eq!(stage.focused(cx), "Find in this file");
+}
+
+/// The slide that is shown, as the list of slides names it.
+fn slide_shown(stage: &Stage, cx: &mut TestAppContext) -> String {
+    let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+    let nodes = page["nodes"].as_object().unwrap().values();
+    let chosen = nodes.filter(|node| node["aria"]["selected"] == true);
+    let mut names = chosen.filter_map(|node| node["aria"]["label"].as_str());
+    let slide = names.find(|name| name.starts_with("Slide "));
+    slide.unwrap_or_default().to_owned()
+}
+
+#[gpui::test]
+fn the_slide_is_shown_that_has_the_words(cx: &mut TestAppContext) {
+    let shape = |id: u32, kind: Option<&str>, text: &str| {
+        json!({"id": id, "name": "Text", "kind": "shape", "placeholder": kind,
+            "geometry": null, "inherited": true, "grouped": false, "fill": null,
+            "line": {"paint": null, "width": null}, "text": id - 2,
+            "paragraphs": [{"text": text, "locked": [], "runs": [], "align": null, "level": 0,
+                "list": null}]})
+    };
+    let slide = |title: &str, text: &str| {
+        json!({"hidden": false, "layout": 0, "notes": false,
+            "shapes": [shape(2, Some("title"), title), shape(3, None, text)]})
+    };
+    let slides = [
+        slide("The lake", "Nothing yet"),
+        slide("The way", "Past the boat house"),
+        slide("The harbour", "Every boat"),
+    ];
+    let content = json!({"kind": "deck", "holds": {"width": 9_144_000, "height": 6_858_000,
+        "layouts": [{"name": "Title"}], "slides": slides}});
+    let mut stage = open_as("walk.pptx", "pptx", &content, cx);
+    says(&mut stage, "Slide 1: The lake", cx);
+    assert_eq!(slide_shown(&stage, cx), "Slide 1: The lake");
+    stage.press(FIND, cx);
+    type_in(stage.window, "boat", cx);
+    says(&mut stage, "2 places.", cx);
+    stage.press("enter", cx);
+    says(&mut stage, "1 of 2.", cx);
+    assert_eq!(slide_shown(&stage, cx), "Slide 2: The way");
+    stage.press("enter", cx);
+    assert_eq!(slide_shown(&stage, cx), "Slide 3: The harbour");
+    stage.press("shift-enter", cx);
+    assert_eq!(slide_shown(&stage, cx), "Slide 2: The way");
+    assert_eq!(stage.focused(cx), "Find in this file");
+}
+
+/// A Google Sheet with one filled cell, and so many rows and columns.
+fn open_costs(size: [u32; 2], formats: &[&str], cx: &mut TestAppContext) -> Stage {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/google/plan", cx);
+    let opened = json!({
+        "file": {"id": "plan", "name": "Plan", "kind": "spreadsheet", "modifiedAt": 1,
+            "addedAt": 1, "connected": true},
+        "trashed": false, "formats": formats, "copies": [],
+    });
+    stage.answer("google/open", &opened, cx);
+    let read = json!({"revision": "r1", "canEdit": true, "tab": "Costs", "parts": 1,
+        "tabs": [{"id": "Costs", "title": "Costs", "level": 0, "size": size}],
+        "content": costs(&[("A1", "first")])});
+    stage.answer("google/read", &read, cx);
+    says(&mut stage, "A1: first", cx);
+    stage
+}
+
+const SOME: &str = "Only the cells that were loaded are searched.";
+
+#[gpui::test]
+fn a_sheet_that_is_not_here_to_its_end_says_so_when_nothing_is_found(cx: &mut TestAppContext) {
+    let mut stage = open_costs([1_000, 40], &["xlsx"], cx);
+    stage.press(FIND, cx);
+    type_in(stage.window, "last", cx);
+    says(&mut stage, "Nothing found.", cx);
+    let page = stage.page(cx);
+    assert!(page.contains(SOME) && page.contains("“Show all of it” has the others"));
+}
+
+#[gpui::test]
+fn a_sheet_that_is_here_as_a_whole_says_nothing_of_the_kind(cx: &mut TestAppContext) {
+    let mut stage = open_costs([20, 5], &[], cx);
+    stage.press(FIND, cx);
+    type_in(stage.window, "last", cx);
+    says(&mut stage, "Nothing found.", cx);
+    assert!(!stage.page(cx).contains(SOME));
 }
 
 #[gpui::test]
@@ -1028,12 +1134,7 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     stage.answer("files/page-text", &text, cx);
     says(&mut stage, "Page 1 of 1. The lake", cx);
     // Nothing is selected, so there is nothing to highlight.
-    let find = if cfg!(target_os = "macos") {
-        "cmd-f"
-    } else {
-        "ctrl-f"
-    };
-    stage.press(find, cx);
+    stage.press(FIND, cx);
     assert_eq!(stage.focused(cx), "Find in this PDF");
     // The buttons say what Enter does.
     type_in(stage.window, "e", cx);
@@ -1043,9 +1144,9 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     says(&mut stage, "2 of 2.", cx);
     press_on(&stage, "Previous place", cx);
     says(&mut stage, "1 of 2.", cx);
-    stage.press(find, cx);
+    stage.press(FIND, cx);
     stage.press("escape", cx);
-    stage.press(find, cx);
+    stage.press(FIND, cx);
     type_in(stage.window, "lake", cx);
     stage.press("enter", cx);
     says(&mut stage, "1 of 1.", cx);
