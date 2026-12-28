@@ -395,11 +395,11 @@ fn a_film_opens_in_another_app_once_it_is_saved() {
         buttons.map(|one| one.label).collect::<Vec<_>>()
     };
     phone.does("m1", Does::OpenFile(film.clone()));
-    assert_eq!(labels(&mut phone), ["Save"]);
+    assert_eq!(labels(&mut phone), ["Play", "Save"]);
     phone.client.saved(account, &What::message(&film), "Saved.");
     let shown = view(&mut phone.client);
     assert_eq!(shown.status.as_deref(), Some("Saved."));
-    assert_eq!(labels(&mut phone), ["Open", "Save again"]);
+    assert_eq!(labels(&mut phone), ["Play", "Open", "Save again"]);
     phone.client.hints();
     phone.press("Open");
     let open = Hint::OpenSaved(account, film.clone());
@@ -408,13 +408,13 @@ fn a_film_opens_in_another_app_once_it_is_saved() {
     // The small picture of it isn't the film.
     let small = What::Message(film.clone(), Variant::Thumbnail);
     phone.client.saved(account, &small, "Saved.");
-    assert_eq!(labels(&mut phone), ["Save"]);
+    assert_eq!(labels(&mut phone), ["Play", "Save"]);
     // Only the last one is known.
     phone.client.saved(account, &What::message(&film), "Saved.");
     phone
         .client
         .saved(account, &What::message(&other), "Saved.");
-    assert_eq!(labels(&mut phone), ["Save"]);
+    assert_eq!(labels(&mut phone), ["Play", "Save"]);
     // And one that says of itself that it is a film isn't opened for that.
     phone.act(&Action::Back);
     phone.does("m1", Does::OpenFile(other));

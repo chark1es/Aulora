@@ -581,7 +581,7 @@ impl Message {
         let players: Vec<&UIView> = players.flat_map(Tile::parts).collect();
         let has_players = !players.is_empty();
         self.setIsAccessibilityElement(!has_players, mtm);
-        self.setAccessibilityLabel(Some(words).filter(|_| !has_players), mtm);
+        self.setAccessibilityLabel((!has_players).then_some(words), mtm);
         parts.spoken.setHidden(!has_players);
         if !has_players {
             parts.spoken.ivars().take();
