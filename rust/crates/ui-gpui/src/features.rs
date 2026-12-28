@@ -27,9 +27,16 @@ pub trait Feature: 'static {
     /// object exists or may be seen. The screen shows that once it knows.
     fn title(&self, route: &Route) -> Option<SharedString>;
 
-    /// What a restart does with a tab on this route.
-    fn restore(&self, _route: &Route) -> Restore {
-        Restore::Reopen
+    /// What a restart does with a tab on this route. Nothing seals the file that remembers
+    /// the tabs, and `Reopen` writes the route there as it is. So say that only of an ID that
+    /// tells nothing by itself, such as one that the server made. A name, such as that of a
+    /// repository, does. Unless a feature says so, only its home comes back.
+    fn restore(&self, route: &Route) -> Restore {
+        if route.is_home() {
+            Restore::Reopen
+        } else {
+            Restore::Home
+        }
     }
 
     /// More destinations for Jump on the server with this ID. The feature's home is always

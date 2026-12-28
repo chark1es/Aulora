@@ -20,7 +20,7 @@ use aulora_ui_gpui::{
     Work, bind_menu_keys,
     diagnostics::{Level, record},
     dock_menu, features, menu_bar,
-    profile::Profile,
+    profile::{Profile, Server},
     settings::{Saved, Settings, System},
 };
 use aulora_workspace::Link;
@@ -193,6 +193,16 @@ impl Loss {
         };
         Some((question, detail, answer))
     }
+}
+
+/// The servers that someone signed out of, or whose workspace they lost.
+fn left(before: &Profile, now: &Profile) -> Vec<SharedString> {
+    let left = |server: &&Server| {
+        let now = now.servers.iter().find(|it| it.id == server.id);
+        now.is_none_or(|now| server.member && !now.member)
+    };
+    let left = before.servers.iter().filter(left);
+    left.map(|server| server.id.clone()).collect()
 }
 
 fn show_servers(shell: &mut Shell, profile: Profile, cx: &mut gpui::Context<Shell>) {
@@ -547,9 +557,13 @@ impl Desktop {
         }
         let shown = self.servers.borrow().as_ref() == Some(&profile);
         if !shown && let Some(peer) = self.peer() {
-            self.servers.replace(Some(profile.clone()));
+            let before = self.servers.replace(Some(profile.clone()));
+            let gone = before.map(|before| left(&before, &profile));
             // All windows share it.
             peer.update(cx, |shell, cx| show_servers(shell, profile, cx));
+            if let Some(gone) = gone.filter(|gone| !gone.is_empty()) {
+                self.windows.forget(&gone, cx);
+            }
         }
         let arrived = people.update(cx, |people, _| people.take_arrived());
         for window in self.windows.handles() {
@@ -1607,6 +1621,30 @@ pub(crate) mod tests {
     }
     fn unsent(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> bool {
         window.update(cx, |shell, _, _| shell.unsent()).unwrap()
+    }
+
+    #[test]
+    fn a_server_that_someone_left_or_lost_is_named_once() {
+        let profile = |servers: &[(&'static str, bool)]| {
+            let sample = Profile::default().servers.remove(0);
+            let servers = servers.iter().map(|(id, member)| Server {
+                id: (*id).into(),
+                member: *member,
+                ..sample.clone()
+            });
+            Profile {
+                servers: servers.collect(),
+                ..Profile::nobody()
+            }
+        };
+        let both = profile(&[("a", true), ("b", true)]);
+        let lost = profile(&[("a", true), ("b", false)]);
+        let none: [SharedString; 0] = [];
+        assert_eq!(left(&both, &both), none);
+        assert_eq!(left(&both, &lost), ["b"]);
+        assert_eq!(left(&lost, &lost), none);
+        assert_eq!(left(&lost, &both), none);
+        assert_eq!(left(&lost, &profile(&[])), ["a", "b"]);
     }
 
     /// Each window can go alone, but not both on the strength of that.
