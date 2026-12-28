@@ -18,10 +18,12 @@ mod jpeg;
 mod png;
 mod sound;
 mod source;
+mod tells;
 mod webm;
 mod webp;
 
 pub use edits::{Piece, Plan};
+pub use tells::{Doing, Question, Tells, question};
 
 use source::{Slot, Source};
 use std::{

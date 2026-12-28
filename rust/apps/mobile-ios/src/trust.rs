@@ -145,6 +145,8 @@ fn judge(chain: &[&[u8]], host: &str, ocsp_response: &[u8]) -> Result<(), Refusa
     Err(error.map_or(Refusal::Unreadable, |error| reason(error.code())))
 }
 
+// They are Apple's names. One that isn't imported would be a new variable that takes every code.
+#[allow(non_upper_case_globals, reason = "Apple names its constants like that")]
 fn reason(code: CFIndex) -> Refusal {
     match i32::try_from(code) {
         Ok(errSecCertificateExpired) => Refusal::Expired,

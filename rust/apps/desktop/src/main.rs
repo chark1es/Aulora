@@ -5,6 +5,8 @@ mod desktop;
 mod disk;
 mod instance;
 mod motion;
+#[cfg(test)]
+mod notes;
 mod people;
 mod picture;
 #[cfg(test)]

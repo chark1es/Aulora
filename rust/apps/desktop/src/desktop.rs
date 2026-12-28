@@ -445,6 +445,15 @@ impl Desktop {
         features::register(WorkspaceFeature(people.clone()));
         aulora_ui_connections::install();
         let desktop = Rc::downgrade(self);
+        let rescue = move |words: Vec<String>, cx: &mut App| {
+            if let Some(desktop) = desktop.upgrade() {
+                let words = words.into_iter().map(SharedString::from);
+                desktop.refused.borrow_mut().extend(words);
+                desktop.go_on(cx);
+            }
+        };
+        aulora_desktop_notes::register(rescue, cx);
+        let desktop = Rc::downgrade(self);
         let mut kept: Vec<u64> = vec![];
         cx.observe(&people, move |people, cx| {
             // This runs often, and the accounts are mostly the same.
@@ -525,6 +534,10 @@ impl Desktop {
             return;
         };
         let profile = people.read(cx).profile();
+        for server in &profile.servers {
+            // Sends what an earlier start couldn't save, and loads nothing else.
+            aulora_desktop_notes::attend(&server.id, cx);
+        }
         let shown = self.servers.borrow().as_ref() == Some(&profile);
         if !shown && let Some(peer) = self.peer() {
             self.servers.replace(Some(profile.clone()));

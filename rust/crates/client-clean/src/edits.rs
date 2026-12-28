@@ -1,5 +1,5 @@
 //! A cleaned file as pieces of the original and new bytes.
-use crate::{Kind, Outcome, Why, source::Source};
+use crate::{Kind, Outcome, Tells, Why, source::Source};
 use std::{
     io::{self, Read, Seek, SeekFrom},
     ops::Range,
@@ -43,11 +43,18 @@ pub struct Plan {
     kind: Kind,
     size: u64,
     pieces: Vec<Piece>,
+    tells: Tells,
 }
 
 impl Plan {
     pub fn kind(&self) -> Kind {
         self.kind
+    }
+
+    /// What the original says and the cleaned file doesn't. For a
+    /// [`question`](crate::question), if the original itself could be kept.
+    pub fn tells(&self) -> Tells {
+        self.tells
     }
 
     /// Of the cleaned file, in bytes.
@@ -135,7 +142,12 @@ pub async fn settle(source: &mut Source, kind: Kind, pieces: Vec<Piece>) -> Resu
             return Ok(Outcome::Clean(kind));
         }
     }
-    Ok(Outcome::Cleaned(Plan { kind, size, pieces }))
+    Ok(Outcome::Cleaned(Plan {
+        kind,
+        size,
+        pieces,
+        tells: source.tells,
+    }))
 }
 
 /// Changes to a file that keeps its length and its places.
