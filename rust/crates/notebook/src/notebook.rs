@@ -141,6 +141,12 @@ impl Notebook {
         self.state
     }
 
+    /// Whether the device has said what an earlier start couldn't save. Before that, there can be
+    /// more than [`Notebook::unsaved`] says.
+    pub fn knows_unsaved(&self) -> bool {
+        self.opened
+    }
+
     pub fn is_online(&self) -> bool {
         self.online
     }

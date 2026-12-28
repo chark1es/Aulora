@@ -46,8 +46,23 @@ struct Line {
     view: watch::Receiver<CallView>,
     /// Something of a call has been there to show.
     used: bool,
+    /// Someone wants to come into a call, and the engine hasn't shown anything of it yet. It
+    /// reads that in a thread of its own, a moment later.
+    asked: bool,
     /// What the engine knows of `video_reduction_enabled`.
     reduces: bool,
+}
+
+impl Line {
+    /// What there is to show. Whoever has just asked for a call is on the way into it, also
+    /// before the engine knows. An app would take the engine's word for the end of the call.
+    fn view(&self) -> CallView {
+        let mut view = self.view.borrow().clone();
+        if self.asked && is_over(&view) {
+            view.phase = Phase::Joining;
+        }
+        view
+    }
 }
 
 pub struct Calls {
@@ -129,7 +144,7 @@ impl Calls {
     #[must_use]
     pub fn view(&self) -> Option<(u64, CallView)> {
         let line = self.line.as_ref()?;
-        Some((line.number, line.view.borrow().clone()))
+        Some((line.number, line.view()))
     }
 
     /// For pictures and levels.
@@ -201,6 +216,7 @@ impl Calls {
         if let Some(line) = &mut self.line {
             let over = is_over(&line.view.borrow());
             line.used |= !over;
+            line.asked &= over;
             if over && (line.used || self.next.is_some()) {
                 self.line = None;
             }
@@ -233,7 +249,7 @@ impl Calls {
         let present = self.line.as_ref().map(|line| line.number);
         if present != Some(number) {
             if let Some(line) = &self.line
-                && line.view.borrow().phase != Phase::Idle
+                && line.view().phase != Phase::Idle
             {
                 return Err(Unsent::Busy(line.number));
             }
@@ -250,6 +266,12 @@ impl Calls {
             if matches!(command, Command::Join(_) | Command::TakeOver) {
                 // What there is to show until the engine has read this is from before it.
                 line.used = false;
+                line.asked = true;
+            } else if matches!(
+                command,
+                Command::Leave | Command::EndForEveryone | Command::Dismiss
+            ) {
+                line.asked = false;
             }
             line.engine.send(command);
         }
@@ -371,6 +393,7 @@ impl Calls {
             engine,
             view,
             used: false,
+            asked: false,
             reduces: true,
         });
         Ok(())

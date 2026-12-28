@@ -9,7 +9,11 @@ use aulora_api::{
         Target, UpdateSettings, UpdateWorkspace,
     },
 };
-use aulora_settings::{Field, Grants, May, Page, UNCHANGED, words};
+use aulora_settings::{
+    Field, Grants, May, Page, UNCHANGED,
+    features::{self, Equipment},
+    words,
+};
 use aulora_ui_gpui::kit::Kind;
 use std::rc::Rc;
 
@@ -147,6 +151,13 @@ pub fn workspace(view: &mut View, form: &mut Form) {
 
     let Some(settings) = settings else { return };
     form.section("Joining and calls");
+    let model = view.model.clone();
+    let equipment = |form: &Form, ask: &dyn Fn(&Equipment) -> Option<String>| {
+        ask(&model.as_ref()?.read(form.cx).settings.equipment())
+    };
+    if let Some(reason) = equipment(form, &|server| server.no_calls()) {
+        form.status("no-calls", reason, false);
+    }
     for (words, note, read, write) in SWITCHES {
         form.switch(
             words,
@@ -161,9 +172,14 @@ pub fn workspace(view: &mut View, form: &mut Form) {
     }
     form.section("Parts of Aulora");
     form.muted("Whoever sees one of these also needs the rights for it.");
+    form.muted("Nothing is deleted when you switch one off. It is there again later.");
     for addon in words::ADDONS {
         let (name, on) = (words::addon(addon), settings.addons.contains(&addon));
-        form.switch(name, name, "", on, can, move |view, enabled, cx| {
+        // One that is on can always be switched off.
+        let lacks = equipment(form, &|server| server.lacks(addon)).filter(|_| !on);
+        let reason = can.err().map(|why| why.message()).or(lacks);
+        let note = features::about(addon);
+        form.switch_unless(name, name, note, on, reason, move |view, enabled, cx| {
             change(view, SetAddon { addon, enabled }, cx);
         });
     }

@@ -18,5 +18,5 @@ mod registry;
 mod screen;
 pub mod widgets;
 
-pub use host::Host;
+pub use host::{Host, OVER_BUTTON};
 pub use screen::{Base, Screen};

@@ -1,7 +1,8 @@
 //! Names of the bots and webhooks that write messages. The directory of people knows
 //! no webhook, and no bot that was deleted.
+use crate::ById;
 use aulora_api::{Id, bots::Author};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// Who writes and isn't a person. Show it beside the name: anyone who may make a
 /// webhook can give it the name of a member.
@@ -44,7 +45,7 @@ pub fn kind(user: &Id) -> Option<Kind> {
 /// Belongs to one account on one server. Make a new one for another.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Authors {
-    names: BTreeMap<Id, String>,
+    names: ById<String>,
     /// Nobody has asked about these yet.
     wanted: BTreeSet<Id>,
     /// The question about these is on its way.

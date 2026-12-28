@@ -38,6 +38,8 @@ pub struct Rows {
     status: Global<TextView<'static>>,
     /// Only above a list that is searched.
     field: Option<Global<EditText<'static>>>,
+    /// What was searched for when the field last followed that.
+    searched: RefCell<String>,
     buttons: Buttons,
     spot: Option<Spot>,
     /// What the list shows now. It asks for one row at a time.
@@ -62,7 +64,7 @@ impl Rows {
             goes_back: shape.goes_back,
         };
         let frame = Frame::new(env, host, number, &heading, host.style.palette.bg)?;
-        let buttons = Buttons::new(env, host, number, &frame.header, (FIRST_BUTTON, false))?;
+        let buttons = Buttons::in_header(env, host, number, (&frame, &heading), FIRST_BUTTON)?;
         buttons.show(env, host, &shape.buttons)?;
         let style = &host.style;
         let context: &Context = host.activity.as_ref();
@@ -82,12 +84,14 @@ impl Rows {
         host.style.pad(env, status.as_ref(), 4, 2)?;
         add(env, &frame.root, &status, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         let list = List::new(env, host, number, &frame.root, &shape.title, false)?;
+        let searched = RefCell::new(app.searched());
         Ok(Self {
             app,
             number,
             list,
             status: env.new_global_ref(&status)?,
             field,
+            searched,
             buttons,
             spot: shape.spot,
             rows: RefCell::new(view.rows.clone()),
@@ -101,6 +105,22 @@ impl Rows {
 impl Rows {
     fn place(&self, id: jlong) -> Option<usize> {
         self.rows.borrow().iter().position(|row| row.id == id)
+    }
+
+    /// Someone can take an earlier search, and then the words come without the keyboard. While
+    /// they type, the field has the right ones already, and a word that is being composed stays.
+    /// Without any new words the field is left alone, whatever is in it.
+    fn follow_search(&self, env: &mut Env) -> Result<()> {
+        let Some(field) = &self.field else {
+            return Ok(());
+        };
+        let words = self.app.searched();
+        let is_old = self.searched.replace(words.clone()) == words;
+        if is_old || text_of(env, field.as_ref())? == words {
+            return Ok(());
+        }
+        set_text(env, field.as_ref(), &words)?;
+        field.set_selection(env, units(&words))
     }
 
     /// The row that a view is in. Asked at once, because the list reuses its rows for others.
@@ -226,7 +246,6 @@ impl Screen for Rows {
     }
 
     fn row_leaves(&self, env: &mut Env, id: jlong, row: &View) -> Result<()> {
-        self.faces.forget(id);
         self.list.row_leaves(env, id, row)
     }
 
@@ -262,6 +281,8 @@ impl Screen for Rows {
         // Not while it is borrowed, because the list asks for its rows again.
         let new = numbered(&view.rows);
         let old = numbered(&self.rows.replace(view.rows));
-        self.list.update(env, &old, &new)
+        self.list.update(env, &old, &new)?;
+        // Last, because it reports the new text, which draws once more.
+        self.follow_search(env)
     }
 }

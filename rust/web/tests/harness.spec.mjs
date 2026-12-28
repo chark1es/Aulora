@@ -411,6 +411,8 @@ test.describe("service worker", () => {
     await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
     await context.setOffline(true);
     await start(page, `${plain}chat/c1`);
+    await page.goto(`${plain}licences.html`);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Licences");
     const guest = await page.goto(`${plain}call/guest`).then(
       () => "loaded",
       () => "failed",

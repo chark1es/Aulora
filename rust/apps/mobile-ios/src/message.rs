@@ -1,13 +1,17 @@
 //! One message in the list, as a cell. It has every part that a message can have, and hides
 //! those that this one doesn't.
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use aulora_api::Id;
-use aulora_screens::chat::{Room, Said, State, Text};
+use aulora_screens::chat::{Quote, Reaction, Room, Said, State, Text};
 use aulora_screens::files::File;
 use aulora_screens::text::{Look, Mark};
+use aulora_screens::view::{Action, Face, Typed};
 use aulora_tokens as tokens;
-use aulora_ui_uikit::theme::{Role, code, color, font, label, slanted, string, strong};
+use aulora_ui_uikit::callback::action;
+use aulora_ui_uikit::theme::{
+    Role, code, color, either, font, label, letter, slanted, string, strong,
+};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -18,35 +22,54 @@ use objc2_foundation::{
 use objc2_ui_kit::{
     NSBackgroundColorAttributeName, NSFontAttributeName, NSForegroundColorAttributeName,
     NSLayoutConstraint, NSLineBreakMode, NSObjectUIAccessibility, NSUnderlineStyle,
-    NSUnderlineStyleAttributeName, UIAccessibilityTraitButton, UIFontTextStyle,
-    UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel,
-    UILayoutConstraintAxis, UIStackView, UIStackViewAlignment, UITableViewCell,
-    UITableViewCellSelectionStyle, UITableViewCellStyle, UIView,
+    NSUnderlineStyleAttributeName, UIAccessibilityTraitButton, UIButton, UIButtonConfiguration,
+    UIControl, UIControlEvents, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleFootnote,
+    UIFontTextStyleHeadline, UIImageView, UILabel, UILayoutConstraintAxis, UIScrollView,
+    UIStackView, UIStackViewAlignment, UITableViewCell, UITableViewCellSelectionStyle,
+    UITableViewCellStyle, UITraitCollection, UIView,
 };
 
-use crate::tile::Tile;
+use crate::app;
+use crate::talk::names;
+use crate::tile::{Tile, pin};
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
+/// How large the picture beside a name is.
+const FACE: f64 = 28.;
 
 struct Parts {
     day: Retained<UILabel>,
     new: Retained<UILabel>,
+    /// The picture of whoever wrote it, and their name.
+    top: Retained<UIStackView>,
+    face: Retained<UIImageView>,
     head: Retained<UILabel>,
-    quote: Retained<UILabel>,
+    quote: Retained<UIStackView>,
     body: Retained<UILabel>,
     files: Retained<UIStackView>,
     /// Files that a message still waits for.
     going: Retained<UILabel>,
     notes: Retained<UILabel>,
+    /// The reactions, in one line that scrolls sideways.
+    reactions: Retained<UIScrollView>,
+    reactions_row: Retained<UIStackView>,
+    replies: Retained<UIStackView>,
     state: Retained<UILabel>,
 }
+
+/// The parts that are buttons.
+type Taps = (Option<Quote>, Vec<Reaction>, Option<(String, Action)>);
 
 #[derive(Default)]
 pub struct MessageIvars {
     parts: OnceCell<Parts>,
     /// The files of the message that it shows, with that message's ID and room.
     tiles: RefCell<Option<Shown>>,
+    taps: RefCell<Taps>,
+    /// Whose picture it shows, and whether that is still coming.
+    face: RefCell<Option<Face>>,
+    waits: Cell<bool>,
 }
 
 struct Shown {
@@ -66,6 +89,14 @@ define_class!(
     pub struct Message;
 
     impl Message {
+        /// Light or dark, among others. A generated picture is drawn for one of them.
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn looks_changed(&self, old: Option<&UITraitCollection>) {
+            // SAFETY: matches UITraitEnvironment's declaration, with the argument that came.
+            let _: () = unsafe { msg_send![super(self), traitCollectionDidChange: old] };
+            self.draw_face();
+        }
+
         /// The table creates its cells itself.
         #[unsafe(method_id(initWithStyle:reuseIdentifier:))]
         fn init_with_style(
@@ -116,6 +147,31 @@ fn new_day(said: &Said) -> Option<String> {
 fn put(label: &UILabel, text: Option<&str>) {
     label.setText(text.map(string).as_deref());
     label.setHidden(text.is_none());
+}
+
+/// Who wrote it, in the color of their role, and then what they are and when it was.
+fn head(said: &Said, time: Option<&str>) -> Retained<NSMutableAttributedString> {
+    let name = said.author.as_str();
+    let rest = [said.label, time].into_iter().flatten();
+    let rest: String = rest.map(|part| format!(" · {part}")).collect();
+    let text = NSMutableAttributedString::from_nsstring(&string(&format!("{name}{rest}")));
+    let ink = match &said.ink {
+        Some(ink) => either(ink.light.as_deref(), ink.dark.as_deref(), |p| p.accent_text),
+        None => color(|p| p.accent_text),
+    };
+    let after = name.encode_utf16().count();
+    let all = after + rest.encode_utf16().count();
+    // SAFETY: ranges inside the text, and each name comes with the kind of value that it
+    // expects.
+    unsafe {
+        let (whole, own) = (NSRange::new(0, all), NSRange::new(0, after));
+        let muted = color(|p| p.text_muted);
+        let font = font(UIFontTextStyleHeadline);
+        text.addAttribute_value_range(NSFontAttributeName, &font, whole);
+        text.addAttribute_value_range(NSForegroundColorAttributeName, &muted, whole);
+        text.addAttribute_value_range(NSForegroundColorAttributeName, &ink, own);
+    }
+    text
 }
 
 /// A message as it is drawn. The links in it are rows in the list of what someone can do, so
@@ -189,20 +245,35 @@ impl Message {
             )
         };
         let empty = ns_string!("");
+        let (reactions, reactions_row) = names(mtm);
         let parts = Parts {
             day: label(empty, small, 0, |p| p.text_muted, mtm),
             new: label(empty, small, 0, |p| p.accent_text, mtm),
+            top: UIStackView::new(mtm),
+            face: UIImageView::new(mtm),
             head: label(empty, strong, 0, |p| p.accent_text, mtm),
-            quote: label(empty, small, 2, |p| p.text_muted, mtm),
+            quote: UIStackView::new(mtm),
             body: label(empty, plain, 0, |p| p.text, mtm),
             files: UIStackView::new(mtm),
             going: label(empty, small, 0, |p| p.text_muted, mtm),
             notes: label(empty, small, 0, |p| p.text_muted, mtm),
+            reactions,
+            reactions_row,
+            replies: UIStackView::new(mtm),
             state: label(empty, small, 0, |p| p.text_muted, mtm),
         };
-        parts
-            .quote
-            .setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        parts.top.setAlignment(UIStackViewAlignment::Center);
+        parts.top.setSpacing(f64::from(tokens::space(2)));
+        parts.top.addArrangedSubview(&parts.face);
+        parts.top.addArrangedSubview(&parts.head);
+        for side in [parts.face.widthAnchor(), parts.face.heightAnchor()] {
+            side.constraintEqualToConstant(FACE).setActive(true);
+        }
+        for own in [&parts.quote, &parts.replies] {
+            own.setAxis(UILayoutConstraintAxis::Vertical);
+            own.setAlignment(UIStackViewAlignment::Leading);
+            own.setHidden(true);
+        }
         parts.files.setAxis(UILayoutConstraintAxis::Vertical);
         parts.files.setAlignment(UIStackViewAlignment::Leading);
         parts.files.setSpacing(f64::from(tokens::space(1)));
@@ -210,15 +281,17 @@ impl Message {
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
         column.setSpacing(2.);
-        let rows: [&UIView; 9] = [
+        let rows: [&UIView; 11] = [
             &parts.day,
             &parts.new,
-            &parts.head,
+            &parts.top,
             &parts.quote,
             &parts.body,
             &parts.files,
             &parts.going,
             &parts.notes,
+            &parts.reactions,
+            &parts.replies,
             &parts.state,
         ];
         for part in rows {
@@ -260,12 +333,112 @@ impl Message {
 
     /// Pictures that have come since. The rest of the row stays as it is.
     pub fn paint(&self) {
+        if self.ivars().waits.get() {
+            self.draw_face();
+        }
         // Nothing that this calls comes back to the cell.
         if let Some(shown) = &*self.ivars().tiles.borrow() {
             for tile in &shown.tiles {
                 tile.paint();
             }
         }
+    }
+
+    fn draw_face(&self) {
+        let ivars = self.ivars();
+        let Some(parts) = ivars.parts.get() else {
+            return;
+        };
+        let face = ivars.face.borrow().clone();
+        let found = face.map(|face| app::face(&face, FACE));
+        let is_coming = found.as_ref().is_some_and(|(_, is_coming)| *is_coming);
+        ivars.waits.set(is_coming);
+        parts.face.setHidden(found.is_none());
+        let image = found.as_ref().map(|(image, _)| &**image);
+        parts.face.setImage(image);
+    }
+
+    /// The parts that a finger can tap by themselves. VoiceOver has them in the list of what
+    /// someone can do, because the row is one element.
+    fn show_taps(&self, parts: &Parts, said: Option<&Said>) {
+        let new: Taps = said.map_or_else(Default::default, |said| {
+            let reactions = said.reactions.clone();
+            (said.quote.clone(), reactions, said.replies.clone())
+        });
+        if *self.ivars().taps.borrow() == new {
+            return;
+        }
+        for line in [&parts.quote, &parts.reactions_row, &parts.replies] {
+            for old in line.arrangedSubviews().to_vec() {
+                old.removeFromSuperview();
+            }
+        }
+        let mtm = self.mtm();
+        let (quote, reactions, replies) = &new;
+        if let Some(quote) = quote {
+            // SAFETY: a constant on every iOS.
+            let small = unsafe { UIFontTextStyleFootnote };
+            let words = string(&format!("{}: {}", quote.author, quote.text));
+            let words = label(&words, small, 2, |p| p.text_muted, mtm);
+            words.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            let frame = UIControl::new(mtm);
+            pin(&words, &frame, 0., mtm);
+            // Without anywhere to go, a tap does what it does on the message.
+            frame.setUserInteractionEnabled(quote.tap.is_some());
+            if let Some(go) = quote.tap.clone() {
+                let tap = move || app::act(&go, &Typed::default());
+                let tap = action("", None, tap, mtm);
+                frame.addAction_forControlEvents(&tap, UIControlEvents::TouchUpInside);
+            }
+            parts.quote.addArrangedSubview(&frame);
+        }
+        for one in reactions {
+            let look = if one.mine {
+                UIButtonConfiguration::tintedButtonConfiguration(mtm)
+            } else {
+                UIButtonConfiguration::grayButtonConfiguration(mtm)
+            };
+            look.setBaseForegroundColor(Some(&color(|p| p.text)));
+            if one.mine {
+                look.setBaseBackgroundColor(Some(&color(|p| p.accent)));
+            }
+            let title = format!("{} {}", one.emoji, one.count);
+            let button = self.tap(&title, one.tap.as_ref(), &look);
+            parts.reactions_row.addArrangedSubview(&button);
+        }
+        if let Some((words, open)) = replies {
+            let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
+            look.setBaseForegroundColor(Some(&color(|p| p.accent_text)));
+            let button = self.tap(words, Some(open), &look);
+            parts.replies.addArrangedSubview(&button);
+        }
+        parts.quote.setHidden(quote.is_none());
+        parts.reactions.setHidden(reactions.is_empty());
+        parts.replies.setHidden(replies.is_none());
+        self.ivars().taps.replace(new);
+    }
+
+    fn tap(
+        &self,
+        title: &str,
+        does: Option<&Action>,
+        look: &UIButtonConfiguration,
+    ) -> Retained<UIButton> {
+        letter(look);
+        let own = does.cloned();
+        let run = move || {
+            if let Some(own) = &own {
+                app::act(own, &Typed::default());
+            }
+        };
+        let run = action(title, None, run, self.mtm());
+        let button = UIButton::buttonWithConfiguration_primaryAction(look, Some(&run));
+        button.setUserInteractionEnabled(does.is_some());
+        button
+            .heightAnchor()
+            .constraintGreaterThanOrEqualToConstant(TARGET)
+            .setActive(true);
+        button
     }
 
     fn show_files(&self, parts: &Parts, room: &Room, said: Option<&Said>) {
@@ -307,9 +480,11 @@ impl Message {
         let mtm: MainThreadMarker = self.mtm();
         let parts = self.ivars().parts.get().expect("the initializer built it");
         self.show_files(parts, room, said);
+        self.show_taps(parts, said);
         let Some(said) = said else {
             // It is gone, and the table hears of that next.
-            for part in [&parts.day, &parts.new, &parts.head, &parts.quote] {
+            parts.top.setHidden(true);
+            for part in [&parts.day, &parts.new, &parts.head] {
                 put(part, None);
             }
             for part in [&parts.body, &parts.going, &parts.notes, &parts.state] {
@@ -328,15 +503,15 @@ impl Message {
         });
         put(&parts.day, day.as_deref());
         put(&parts.new, said.fresh.then_some("New"));
-        let head = match &time {
-            Some(time) => format!("{} · {time}", said.author),
-            None => said.author.clone(),
-        };
         let has_head = !said.joined || said.fresh || day.is_some();
-        put(&parts.head, has_head.then_some(head.as_str()));
-        let quote = said.quote.as_ref();
-        let quote = quote.map(|(author, text)| format!("{author}: {text}"));
-        put(&parts.quote, quote.as_deref());
+        parts.top.setHidden(!has_head);
+        parts.head.setHidden(!has_head);
+        let head = head(said, time.as_deref());
+        parts.head.setAttributedText(Some(&head));
+        self.ivars()
+            .face
+            .replace(said.face.clone().filter(|_| has_head));
+        self.draw_face();
         let notes = (!said.notes.is_empty()).then(|| said.notes.join(" · "));
         put(&parts.notes, notes.as_deref());
         let state = match &said.state {
