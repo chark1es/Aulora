@@ -1021,10 +1021,12 @@ async fn an_invite_works_as_often_as_it_says() {
     );
 
     // No code can be read back from anywhere in the database, also not from
-    // the mail that waits to be sent.
+    // the mail that waits to be sent. Nor can a guess be checked: the plain
+    // hash of `welcome-team` isn't there either.
     let mails = "SELECT count(*) FROM jobs WHERE kind = 'mail.send'";
     assert_eq!(count(&server, mails).await, 1);
-    for code in ["Welcome-Team", "WE1C0METEAM", &link('b'), &link('d')] {
+    let plain = "03bf3908a5d59835068a6f7ebb63c53f5fd9df0cf8b7ccf88865316fa290d353";
+    for code in ["Welcome-Team", "WE1C0METEAM", plain, &link('b'), &link('d')] {
         let tables: Vec<String> =
             sqlx::query_scalar("SELECT tablename::text FROM pg_tables WHERE schemaname = 'public'")
                 .fetch_all(server.state.pool())
@@ -1064,7 +1066,7 @@ async fn guesses_and_open_invites_are_limited() {
     assert!(run(&server, "stranger", redeem(&link('a'))).await.unwrap());
     sql(
         &server,
-        "INSERT INTO invites (id, kind, code_hash, hint, created_by, created_at, max_uses)
+        "INSERT INTO invites (id, kind, code_mac, hint, created_by, created_at, max_uses)
          SELECT 'i' || n, 'link', sha256(n::text::bytea), 'x', 'owner', n, 0
          FROM generate_series(1, 120) n",
     )

@@ -37,6 +37,8 @@ thrown away.
 6. Start `aulora` where only you can reach it. Sign in, read some history and send a test mail. New
    accounts can't join before a test mail was accepted.
 7. Send traffic to the new server. Keep the old one frozen and offline until you no longer need it.
+8. Revoke typed invite codes that are still open, such as `welcome-team`, and make new ones. The export
+   and old backups hold hashes that confirm a guess, so otherwise delete those copies first.
 
 Don't let Compose start the server between steps 4 and 6. A server that starts on the empty database
 makes it unusable for the import.
