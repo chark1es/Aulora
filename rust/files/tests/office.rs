@@ -16,7 +16,8 @@ const SHEETS: [&str; 2] = ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml
 
 /// `Costs!B7` and `Summary!B2` of a workbook, with the latter's stored result.
 fn read(bytes: &[u8]) -> (CellContent, CellContent, Option<CellContent>) {
-    let document = Document::open(Format::Xlsx, bytes, Limits::default()).unwrap();
+    let document =
+        Document::open(aulora_documents::Format::Xlsx, bytes, Limits::default()).unwrap();
     let Outline::Sheets(sheets) = document.outline().unwrap() else {
         panic!("not a workbook");
     };
@@ -50,7 +51,8 @@ async fn round(env: &Env, mira: &Actor, number: usize) {
         seen: CellContent::Number(10.0),
         content: CellContent::Number(12.0),
     });
-    let document = Document::open(Format::Xlsx, &opened, Limits::default()).unwrap();
+    let document =
+        Document::open(aulora_documents::Format::Xlsx, &opened, Limits::default()).unwrap();
     let done = document.apply(&[edit]).unwrap();
     let command = over(mira, &file, "edit", created.revision);
     let saved = env.files.save(mira, command, &done.bytes).await.unwrap();

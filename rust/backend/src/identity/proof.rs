@@ -18,7 +18,6 @@ use aulora_api::{
 use axum::{Json, extract::State as Shared, response::Response};
 use serde_json::Value;
 use sqlx::PgConnection;
-use subtle::ConstantTimeEq;
 
 const LIFE_MS: i64 = 30 * MINUTE_MS;
 const MAX_ATTEMPTS: i32 = 5;
@@ -37,6 +36,23 @@ pub(super) enum Purpose<'a> {
 
 fn new_code() -> String {
     format!("{:08}", rand::random_range(0..100_000_000u32))
+}
+
+const CODE: &str = "email-code";
+
+/// Eight digits are guessed in a second, so a plain digest would hand the code
+/// to whoever can read the database. The secret of the client is in it too.
+fn digest_code(state: &State, proof: &str, code: &str) -> Result<Vec<u8>> {
+    let data = format!("{proof}:{code}");
+    let digest = state.keys().fingerprint(CODE, data.as_bytes());
+    Ok(digest.map_err(anyhow::Error::from)?.into_bytes())
+}
+
+fn is_code(state: &State, proof: &str, code: &str, known: &[u8]) -> Result<bool> {
+    let known = std::str::from_utf8(known).map_err(anyhow::Error::from)?;
+    let data = format!("{proof}:{code}");
+    let same = state.keys().matches(CODE, data.as_bytes(), known);
+    Ok(same.map_err(anyhow::Error::from)?)
 }
 
 fn code_letter(email: &str, code: &str) -> Letter {
@@ -68,6 +84,7 @@ pub(super) async fn ask(ctx: &mut Ctx, email: &str, purpose: Purpose<'_>) -> Res
     let taken = matches!(purpose, Purpose::Register { .. })
         && accounts::by_email(ctx.db(), email).await?.is_some();
     let (proof, code) = (secret(), new_code());
+    let code_digest = digest_code(&ctx.state, &proof, &code)?;
     let expires_at = ctx.now + LIFE_MS;
     let (name, password_hash, identity, user) = match purpose {
         Purpose::Register {
@@ -87,7 +104,7 @@ pub(super) async fn ask(ctx: &mut Ctx, email: &str, purpose: Purpose<'_>) -> Res
     .bind(password_hash)
     .bind(identity)
     .bind(user)
-    .bind((!taken).then(|| digest(&code)))
+    .bind((!taken).then_some(code_digest))
     .bind(expires_at)
     .execute(ctx.db())
     .await?;
@@ -106,8 +123,9 @@ pub(super) async fn ask(ctx: &mut Ctx, email: &str, purpose: Purpose<'_>) -> Res
 
 /// Before a mail goes to an address that someone only typed. It protects the
 /// person there from a flood, whoever asks for it.
-pub(super) async fn limit_mail(db: &mut PgConnection, now: i64, email: &str) -> Result<()> {
-    limit::take_hourly(db, now, &email_key("mail", email), 5, 6).await
+pub(super) async fn limit_mail(state: &State, db: &mut PgConnection, email: &str) -> Result<()> {
+    let key = email_key(state, "mail", email)?;
+    limit::take_hourly(db, state.now(), &key, 5, 6).await
 }
 
 fn wrong() -> Error {
@@ -141,8 +159,10 @@ pub(super) async fn verify(
     .await?;
     let (email, name, password_hash, identity, user, code_hash, attempts) =
         row.ok_or_else(wrong)?;
-    let given = digest(wire.code.trim());
-    let right = code_hash.is_some_and(|hash| bool::from(hash.ct_eq(&given)));
+    let right = match code_hash {
+        Some(known) => is_code(&state, &wire.proof, wire.code.trim(), &known)?,
+        None => false,
+    };
     if !right || attempts >= MAX_ATTEMPTS {
         sqlx::query("UPDATE email_proofs SET attempts = attempts + 1 WHERE id = $1")
             .bind(&id)
@@ -214,7 +234,7 @@ pub(super) async fn resend(
     )
     .bind(&id)
     .bind(now)
-    .bind(digest(&code))
+    .bind(digest_code(&state, &wire.proof, &code)?)
     .bind(MAX_SENT)
     .fetch_optional(ctx.db())
     .await?;
@@ -246,7 +266,7 @@ pub(super) async fn verify_own(
     .fetch_optional(ctx.db())
     .await?;
     let email = email.ok_or_else(|| Error::conflict("Your address is already confirmed."))?;
-    limit_mail(ctx.db(), now, &email).await?;
+    limit_mail(&state, ctx.db(), &email).await?;
     let mailed = ask(&mut ctx, &email, Purpose::Own(&caller.user)).await?;
     ctx.commit().await?;
     Ok(super::Private(Json(mailed)))

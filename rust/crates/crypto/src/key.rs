@@ -136,6 +136,20 @@ impl VersionKey {
         )
     }
 
+    /// The key of the digests for one purpose. It opens and seals nothing.
+    pub(crate) fn fingerprint_key(&self, purpose: &str) -> Zeroizing<[u8; 32]> {
+        hkdf32(
+            self.root.0.expose(),
+            b"aulora/fingerprint",
+            &[
+                b"aulora/fingerprint/v1/",
+                self.version.as_bytes(),
+                b"/",
+                purpose.as_bytes(),
+            ],
+        )
+    }
+
     fn cipher(&self, context: &Context) -> Arc<Aes256Gcm> {
         let id = (context.workspace.to_string(), context.scope.to_string());
         let mut ciphers = self.ciphers.lock().unwrap_or_else(PoisonError::into_inner);

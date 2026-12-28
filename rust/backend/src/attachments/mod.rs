@@ -2,6 +2,7 @@
 //! See the README for how another feature uses them.
 mod content;
 pub(crate) mod link;
+mod messages;
 mod places;
 pub(crate) mod serve;
 pub(crate) mod storage;
@@ -53,6 +54,7 @@ pub fn module() -> Module {
         .query::<api::GetLimits>()
         .job::<sweep::Sweep>()
         .cleanup::<sweep::Uploads>()
+        .message_hook::<messages::Files>()
         .routes(parts)
         .routes(
             Router::new()

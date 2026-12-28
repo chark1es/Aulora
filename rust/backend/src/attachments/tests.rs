@@ -5,9 +5,10 @@ pub(crate) mod bucket;
 
 use super::*;
 use crate::{
-    Caller, execute, modules, query, run_next,
+    Caller, chat, execute, modules, query, run_next,
     support::{Fixture, call, server_with},
 };
+use aulora_api::chat::{Delete, SendMessage};
 use aulora_api::{
     Code, Command, Query,
     attachments::{
@@ -456,9 +457,9 @@ async fn a_file_is_read_by_whoever_reads_its_channel() {
         .await
         .unwrap();
     let moved = world.attach("theo", "m3", channel("open"), same).await;
-    assert_eq!(code(moved), Code::Invalid);
+    assert_eq!(code(moved), Code::NotFound);
     let moved = world.attach("mira", "m3", channel("open"), same).await;
-    assert_eq!(code(moved), Code::Invalid);
+    assert_eq!(code(moved), Code::NotFound);
 
     // Out of the channel, the address from before ends too.
     world
@@ -740,7 +741,7 @@ async fn the_logo_is_for_everybody_and_a_profile_picture_for_members() {
     let stolen = world
         .attach("vera", "vera", Place::Profile, std::slice::from_ref(&face))
         .await;
-    assert_eq!(code(stolen), Code::Invalid);
+    assert_eq!(code(stolen), Code::NotFound);
     world.server.close().await;
 }
 
@@ -823,5 +824,159 @@ async fn each_shown_type_comes_back_as_what_it_was_sent_as() {
         assert!(shown.starts_with("inline"), "{mime}: {shown}");
         assert_eq!(got.body, *head);
     }
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_deletes_a_file_that_is_shown_whatever_its_place() {
+    let Some(world) = world().await else { return };
+    let gone = async |user: &str, file: &Id| world.see(user, file).await.is_none();
+    let places = [
+        ("mira", Place::Own),
+        ("mira", channel("secret")),
+        ("mira", Place::Profile),
+        ("owner", Place::Workspace),
+    ];
+    // Held through `attach`, by any feature.
+    for (n, (user, place)) in places.iter().enumerate() {
+        let file = world.upload(user, place.clone(), "image/png", PNG).await;
+        let holder = format!("h{n}");
+        let ids = std::slice::from_ref(&file);
+        world
+            .attach(user, &holder, place.clone(), ids)
+            .await
+            .unwrap();
+        let discard = Discard { id: file.clone() };
+        let refused = world.run(user, discard.clone()).await;
+        assert_eq!(code(refused), Code::Conflict, "{place:?}");
+        assert!(!gone(user, &file).await, "{place:?}");
+        world.release(&holder).await;
+        world.run(user, discard).await.unwrap();
+        assert!(gone(user, &file).await, "{place:?}");
+    }
+
+    // Shown by a feature that keeps a list of its own.
+    world.sql("CREATE TABLE test_shown (file text)").await;
+    for (user, place) in &places {
+        let file = world.upload(user, place.clone(), "image/png", PNG).await;
+        world
+            .sql(&format!("INSERT INTO test_shown VALUES ('{file}')"))
+            .await;
+        let discard = Discard { id: file.clone() };
+        let refused = world.run(user, discard.clone()).await;
+        assert_eq!(code(refused), Code::Conflict, "{place:?}");
+        world.server.advance(2 * DAY);
+        world.sweep().await;
+        assert!(!gone(user, &file).await, "{place:?}");
+        world.sql("DELETE FROM test_shown").await;
+        // The sweep asks again a day later.
+        world.server.advance(DAY);
+        world.sweep().await;
+        assert!(gone(user, &file).await, "{place:?}");
+    }
+    world.server.close().await;
+}
+
+fn with_files(channel: &str, files: &[&Id]) -> SendMessage {
+    SendMessage {
+        channel: id(channel),
+        body: "look".into(),
+        thread: None,
+        reply_to: None,
+        attachments: files.iter().map(|file| (*file).clone()).collect(),
+        mentions: Default::default(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_takes_its_files_along_and_lets_go_of_them() {
+    let Some(world) = world().await else { return };
+    let one = world.upload("mira", Place::Own, "image/png", PNG).await;
+    let two = world.upload("mira", Place::Own, "image/png", PNG).await;
+    let theirs = world.upload("theo", Place::Own, "image/png", PNG).await;
+    let elsewhere = world
+        .upload("mira", channel("open"), "image/png", PNG)
+        .await;
+    let open = world.start("mira", Place::Own, "image/png", PNG).await;
+    let open = open.unwrap().id;
+    // One that may not be used refuses the message, and the good one beside it stays free.
+    for bad in [&theirs, &elsewhere, &open, &id("missing")] {
+        let refused = world.run("mira", with_files("secret", &[&one, bad])).await;
+        assert_eq!(code(refused), Code::NotFound);
+    }
+    let messages = "SELECT count(*) FROM messages";
+    let uses = "SELECT count(*) FROM attachment_uses";
+    assert_eq!(
+        (world.count(messages).await, world.count(uses).await),
+        (0, 0)
+    );
+
+    // Sent twice under one operation, it is one message, with the files in their order.
+    let (caller, _) = world.server.sign_in("mira").await;
+    let send = with_files("secret", &[&two, &one]);
+    let sent = world.run_as(&caller, "send", &send).await.unwrap();
+    assert_eq!(world.run_as(&caller, "send", &send).await.unwrap(), sent);
+    let mut db = world.server.state.pool().acquire().await.unwrap();
+    let kept = held(&mut db, held_by(sent.id.as_str())).await.unwrap();
+    assert_eq!(kept, [two.clone(), one.clone()]);
+    drop(db);
+    assert!(world.see("vera", &one).await.is_none());
+    let url = world.see("theo", &one).await.unwrap().url;
+    assert_eq!(world.get(&url, None).await.body, PNG);
+
+    // With the message its files are gone for everybody else, at once.
+    let delete = Delete {
+        message: sent.id.clone(),
+    };
+    world.run("mira", delete).await.unwrap();
+    assert_eq!(world.count(uses).await, 0);
+    assert!(world.see("theo", &one).await.is_none());
+    assert_eq!(world.get(&url, None).await.status, 404);
+    let reused = world.run("theo", with_files("secret", &[&one])).await;
+    assert_eq!(code(reused), Code::NotFound);
+    world.server.advance(DAY);
+    world.sweep().await;
+    assert!(world.see("mira", &one).await.is_none());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_sends_files_with_the_rights_of_the_author() {
+    let Some(world) = world().await else { return };
+    let send = async |author: &str, file: &Id| -> Result<Id> {
+        let mut ctx = Ctx::begin(&world.server.state, None).await?;
+        let message = with_files("open", &[file]);
+        let sent = chat::send(&mut ctx, &id(author), message).await?;
+        ctx.commit().await?;
+        Ok(sent.id)
+    };
+    let file = world.upload("mira", Place::Own, "image/png", PNG).await;
+    assert_eq!(code(send("theo", &file).await), Code::NotFound);
+    send("mira", &file).await.unwrap();
+    assert!(world.see("vera", &file).await.is_some());
+    // The right to attach may have gone since the upload.
+    let late = world.upload("mira", Place::Own, "image/png", PNG).await;
+    let without = access::Permissions::of(&[
+        access::Permission::ViewChannel,
+        access::Permission::SendMessages,
+    ]);
+    world
+        .sql(&format!(
+            "UPDATE roles SET permissions = {}",
+            without.bits()
+        ))
+        .await;
+    assert_eq!(code(send("mira", &late).await), Code::Denied);
+
+    // A channel that is deleted lets go of everything in it.
+    let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+    chat::channel_deleted(&mut ctx, &id("open")).await.unwrap();
+    ctx.commit().await.unwrap();
+    world
+        .sql("DELETE FROM jobs WHERE kind <> 'chat.purge'")
+        .await;
+    assert!(run_next(&world.server.state).await.unwrap());
+    let uses = "SELECT count(*) FROM attachment_uses";
+    assert_eq!(world.count(uses).await, 0);
     world.server.close().await;
 }
