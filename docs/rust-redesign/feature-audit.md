@@ -131,7 +131,7 @@ One row counts one independently scoped capability, including closely related ac
 | N03 Live foreground and unopened-channel alerts plus saved-workspace unread totals | `W/lib/use-unopened-channel-alerts.ts`, `W/lib/use-workspace-unread.ts`, `B/notifications.ts` | L | Port and improve — coalesce duplicate cues and suppress only for actually visible conversations |
 | N04 Browser permission, service worker and content-free VAPID wakes for messages and ringing | `W/lib/web-push.ts`, `apps/web/public/push-sw.js`, `B/lib/webPush.ts`, `I/setup/vapid.mjs` | M | Port as-is |
 | N05 Device registration, list, revoke, stale pruning and sign-out cleanup | `B/devices.ts`, `B/crons.ts`, `M/lib/push.ts`, `W/lib/web-push.ts` | M | Port and improve — show registered devices and last activity in Account |
-| N06 Optional authenticated relay for opaque message/call wakes via APNs, FCM and UnifiedPush. Store clients register APNs/FCM | `B/lib/pushRelay.ts`, `infra/push-relay/src/`, `M/lib/push.ts` | L | Port as-is |
+| N06 Optional authenticated relay for opaque message/call wakes via APNs, FCM and UnifiedPush. Store clients register APNs/FCM | `B/lib/pushRelay.ts`, `infra/push-relay/src/`, `M/lib/push.ts` | L | Port as-is, but the server sends UnifiedPush itself, and the Android app registers for it |
 | N07 Broadcast fan-out pages, eligibility checks, leased delivery claims, recovery and expiry | `B/notifications.ts`, `B/crons.ts`, `B/schema.ts` | L | Port and improve — persist continuation independently and deduplicate wakes at recipients |
 
 ### Chat & Calls and shared media

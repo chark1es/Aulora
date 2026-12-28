@@ -4,7 +4,7 @@
 //!
 //! The field shows what a cell holds in words that are read as the same thing again.
 
-use aulora_api::documents::CellContent;
+use aulora_api::documents::{CellContent, CellFormat, SheetEdit};
 
 use crate::{
     dates,
@@ -468,6 +468,27 @@ fn shown_moment(value: f64, around: Around) -> Option<String> {
         // Less than half a thousandth of a second is only how the number was written.
         ((again - value).abs() < 5e-9).then_some(text)
     })
+}
+
+/// What a cell holds, for whoever compares it with another: a number as its format says, and
+/// everything else as it is.
+pub(crate) fn said(content: &CellContent, around: Around) -> String {
+    match content {
+        CellContent::Number(_) => field(content, around),
+        _ => crate::look::words(content),
+    }
+}
+
+/// The step that gives a cell the format of its number. Nothing is the usual one.
+pub(crate) fn numbered(sheet: &str, cell: &str, number: Option<&str>) -> SheetEdit {
+    SheetEdit::FormatCells {
+        sheet: sheet.to_owned(),
+        range: cell.to_owned(),
+        format: CellFormat {
+            number: Some(number.unwrap_or("General").to_owned()),
+            ..CellFormat::default()
+        },
+    }
 }
 
 /// What a typed text has become, for the one who typed it. Nothing if it reads the same.

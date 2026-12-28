@@ -9,6 +9,7 @@ mod cells;
 mod doc;
 mod find;
 mod grid;
+mod half;
 mod managing;
 mod model;
 mod names;

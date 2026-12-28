@@ -158,7 +158,7 @@ the HTTP API. **Nothing here has ever talked to Google.** What only Google can s
 | The same through the server. Whoever has the file open hears of the new head and the conflict | Proved: `files/tests.rs`, `a_stale_save_waits_beside_the_file_for_a_decision` |
 | A decision counts only for the versions that were compared | Proved: `races`, `resolution_is_guarded_by_both_tips`, and `a_conflict_is_decided_for_what_was_seen` in `crates/drive` |
 | Keeping both makes a new file with its own readers and without a link | Proved: `races`, `keep_both_forks_the_other_version`, and `cases_diverged`, `keeping_both_forks_a_file_with_no_link` |
-| Putting both together by hand | Not in 2.0, and in [the backlog](../../rust/BACKLOG.md#files-section-of-the-native-apps). The server takes such a version: `a_version_made_of_both_ends_the_conflict` |
+| Making one version of both | On the desktop, for texts, tables, Word, Excel and PowerPoint: `window`, `one_version_is_made_of_two_with_the_keyboard_alone` ◦. The browser and the phones keep one, or both as two files: [the backlog](../../rust/BACKLOG.md#files-section-of-the-native-apps). The server: `a_version_made_of_both_ends_the_conflict` |
 | Looking at the other version and deciding on the desktop | Proved: `window`, `two_versions_are_decided_between_with_the_keyboard_alone` ◦, `nobody_decides_over_a_version_that_they_have_not_seen`, `both_versions_are_kept_as_two_files` |
 | A lost answer, or an end before or after the commit, saves once | Proved: `crash`, `death_before_commit` and `death_after_commit_replays_the_receipt`; `receipts` |
 | Another content under a save ID that was used | Proved: `receipts`, `a_reused_save_id_with_another_payload_is_rejected` |

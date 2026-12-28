@@ -67,9 +67,8 @@ or with real accounts at Google, GitHub or Apple yet.**
 [The plan](architecture.md#milestones-through-release) has the details and the conditions for each one.
 After the fixes from the reviews, the benchmarks are [recorded once](execution.md#merging-and-review).
 
-**Google Calendar** starts with reading and single events, as the architecture says. Not planned for
-a milestone yet: answering invitations, changing a series or one of its times, and calendars that
-share only when someone is busy.
+**Google Calendar** can also answer invitations, change a series or some of its times, and show when
+others are busy, on all clients. None of it has met the real Google yet.
 
 **Don't connect Drive sync to anyone's real files before a live test.** Known gaps are in
 [the backlog](../../rust/BACKLOG.md#drive-sync-m0d-slices-3a-3b-and-4) and in

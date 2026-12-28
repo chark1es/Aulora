@@ -34,7 +34,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 
-use self::{drawn::Drawn, frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
+use self::{both::Both, drawn::Drawn, frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
 use crate::{
     adding::{Adding, LEFT},
     album::Album,
@@ -47,6 +47,7 @@ use crate::{
     section::{age, moment},
 };
 
+mod both;
 mod drawn;
 mod frame;
 mod link;
@@ -163,6 +164,8 @@ pub struct FileView {
     supplying: Option<Supplying>,
     /// Somebody is asked whether a link to Google Drive is to end.
     ending: Option<link::EndingLink>,
+    /// Both versions of a conflict, side by side.
+    both: Option<Both>,
     /// Another name, place or reader.
     managing: Managing,
     /// What can be done with the file as a whole is shown.
@@ -196,6 +199,7 @@ impl FileView {
             cx.subscribe(&files, |this, _, heard: &Heard, cx| this.hear(&heard.0, cx)),
             cx.on_release(|this, cx| {
                 this.forget_frame(cx);
+                this.close_both(cx);
                 this.give_up(cx);
                 let (id, picture) = (this.id.clone(), this.picture);
                 this.files.update(cx, |files, cx| {
@@ -231,6 +235,7 @@ impl FileView {
             asking: None,
             supplying: None,
             ending: None,
+            both: None,
             managing: Managing::new(cx),
             options: false,
             replacing: false,
@@ -293,6 +298,7 @@ impl FileView {
             }
             Say::Saved { act, .. } if self.acts.contains(act) => {
                 self.acts.retain(|own| own != act);
+                self.close_both(cx);
                 (self.looking, self.beside) = (None, None);
                 self.said = Some(("Done.".into(), false));
             }
@@ -327,6 +333,7 @@ impl FileView {
             self.album = None;
             self.forget_frame(cx);
             self.close_pdf(cx);
+            self.close_both(cx);
             return;
         };
         if sheet.fresh().is_gone() {
@@ -341,6 +348,7 @@ impl FileView {
             self.writing = None;
             self.album = None;
             self.forget_frame(cx);
+            self.close_both(cx);
             if !typed.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(typed.join("\n")));
                 self.said = Some((RESCUED.into(), true));
@@ -397,6 +405,7 @@ impl FileView {
         self.follow_pdf(cx);
         self.follow_conflicts(cx);
         self.follow_links(cx);
+        self.follow_both(cx);
         let name: SharedString = self.name(cx).into();
         if name != self.named {
             self.named = name.clone();
@@ -598,6 +607,7 @@ impl FileView {
     }
 
     fn open_side(&mut self, side: Beside, cx: &mut Context<Self>) {
+        self.close_both(cx);
         self.beside = (self.beside != Some(side)).then_some(side);
         if self.looking.take().is_some() {
             self.paper.clear();
@@ -615,6 +625,7 @@ impl FileView {
         if self.is_busy(cx) || self.has_marks(cx) {
             return;
         }
+        self.close_both(cx);
         self.looking = revision;
         let shown = self.sheet(cx).and_then(Sheet::shown);
         let is_picture =
@@ -639,6 +650,11 @@ impl FileView {
             self.answer(None, w, cx);
         } else if plain && stroke.key == "escape" && self.asks_to_end(w, cx) {
             self.keep_link(cx);
+        } else if self.both_key(event, w, cx) {
+            // It was for the comparison.
+        } else if self.both.is_some() {
+            // What is behind it can't be changed.
+            return;
         } else if plain && self.marks_key(event, w, cx) {
             // It was for a mark.
         } else if self.is_looking(w, cx) {
@@ -1105,6 +1121,13 @@ impl FileView {
                 ))
                 .child(kit::note(colors, self.id(&format!("from.{id}")), from))
                 .child(self.button(
+                    &format!("compare.{id}"),
+                    "Compare both side by side",
+                    moved.is_none(),
+                    cx,
+                    move |this, cx| this.look_at_both(id, cx),
+                ))
+                .child(self.button(
                     &format!("other.{id}"),
                     "Look at it",
                     true,
@@ -1152,6 +1175,9 @@ impl FileView {
             let status = kit::status(colors, self.id("body"), words, problem);
             div().p_6().child(status).into_any_element()
         };
+        if let Some(both) = &self.both {
+            return self.drawn_both(both, sheet, cx);
+        }
         let Some(shown) = sheet.shown() else {
             return say("Loading…".into(), false);
         };
@@ -1291,7 +1317,8 @@ impl Shows for FileView {
 
     fn may_change(&self, cx: &App) -> bool {
         let shown = self.sheet(cx).and_then(Sheet::shown);
-        self.looking.is_none() && shown.is_some_and(|shown| shown.edit)
+        let is_here = self.looking.is_none() && self.both.is_none();
+        is_here && shown.is_some_and(|shown| shown.edit)
     }
 
     fn may_restructure(&self, cx: &App) -> bool {
@@ -1435,11 +1462,16 @@ impl Works for FileView {
     fn revision(&self, cx: &App) -> u64 {
         // A new version that waits for an answer is nowhere else either.
         let waits = self.asking.is_some() || self.frame.as_ref().is_some_and(Frame::is_changed);
-        self.paper.revision(cx) + u64::from(waits) + self.marks_revision(cx) + self.waiting(cx)
+        self.paper.revision(cx)
+            + u64::from(waits)
+            + self.marks_revision(cx)
+            + self.waiting(cx)
+            + self.both_revision()
     }
 
     fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.find_in_pdf(w, cx) || self.begin_find(w, cx)
+        // What it would look through is behind the comparison.
+        self.both.is_none() && (self.find_in_pdf(w, cx) || self.begin_find(w, cx))
     }
 }
 

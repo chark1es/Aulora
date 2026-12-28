@@ -467,12 +467,83 @@ impl Act for api::View {
     }
 }
 
+/// One version made of both: the bytes of one side with these steps. Or what came of the same
+/// request before.
+async fn made_of_both(
+    state: &State,
+    actor: &Actor,
+    caller: &Caller,
+    resolve: &api::Resolve,
+    (side, edits): (Side, &aulora_api::documents::Edits),
+) -> Result<std::result::Result<Vec<u8>, Saved>> {
+    let (log, save) = (log(state).await?, &resolve.once.save);
+    let sides = (resolve.conflict, resolve.head, resolve.tip, side);
+    let asked = serde_json::to_vec(&(&caller.user, sides, edits))?;
+    let digest = log.digests().tag("resolve", &asked);
+    if let Some(Edited::Saved { saved, .. }) = edited(state, &resolve.file, save, &digest).await? {
+        return Ok(Err(saved));
+    }
+    if actor.epoch != resolve.once.epoch {
+        return Err(from_log(aulora_files::Error::Expired));
+    }
+    engine_turn(state, caller).await?;
+    let edit = api::Edit {
+        file: resolve.file.clone(),
+        once: resolve.once.clone(),
+        base: match side {
+            Side::Current => resolve.head,
+            Side::Other => resolve.tip,
+        },
+        edits: edits.clone(),
+        beside: false,
+    };
+    let _room = state.files().room(&caller.user).await?;
+    let (_, made) = make(state, actor, caller, &edit, None).await?;
+    let made = made.map_err(refused)?;
+    // The log's receipt says whether the save came to something. This says what was asked.
+    sqlx::query(
+        "INSERT INTO file_edits VALUES ($1, $2, $3, TRUE, $4)
+         ON CONFLICT (file_id, save_id) DO UPDATE SET stale_charts = excluded.stale_charts",
+    )
+    .bind(resolve.file.as_str())
+    .bind(save.as_str())
+    .bind(&digest)
+    .bind(made.stale_charts)
+    .execute(state.pool())
+    .await?;
+    Ok(Ok(made.bytes))
+}
+
 impl Act for api::Resolve {
     async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
         let actor = author(state, caller, &self.once)?;
-        let _room = state.files().room(&caller.user).await?;
+        // One after another, as for edits: a repeat waits for the first and gets its answer.
+        let mut turn = None;
         let mut merged = None;
+        if let Decision::Edited { side, edits } = &self.decision {
+            // Nobody has the server work on a file that they may not change.
+            let right = {
+                let mut db = state.pool().acquire().await?;
+                let file = self.file.as_str();
+                rights::reads(&mut db, &caller.user, file, Hold::No, state.now()).await?
+            };
+            if !right.edit {
+                return Err(Error::denied());
+            }
+            turn = Some(state.files().turn(format!("edit:{}", self.file)).await?);
+            match made_of_both(state, &actor, caller, &self, (*side, edits)).await? {
+                Ok(bytes) => merged = Some(bytes),
+                Err(done) => {
+                    return Ok(Saved {
+                        conflict: None,
+                        ..done
+                    });
+                }
+            }
+        }
+        let _room = state.files().room(&caller.user).await?;
         let choice = match self.decision {
+            Decision::Edited { .. } => Choice::Merged,
             Decision::Keep {
                 side: Side::Current,
             } => Choice::Head,
@@ -513,6 +584,7 @@ impl Act for api::Resolve {
             conflict: None,
             ..saved(done.map_err(from_log)?)?
         };
+        drop(turn);
         // For a linked file the decision goes to Drive.
         drive::wake(state, &self.file).await?;
         Ok(done)

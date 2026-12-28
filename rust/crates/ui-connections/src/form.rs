@@ -1,10 +1,14 @@
 //! The form for an event.
 
-use aulora_api::{Id, calendar::Event};
+use aulora_api::{
+    Id,
+    calendar::{Event, Reach, When},
+};
 use aulora_client_connections::{
     calendar::title,
     day::{Date, Offset, clock, read_clock},
     event::{Form, Times},
+    invite,
 };
 use aulora_connections::Wish;
 use aulora_ui_gpui::Field;
@@ -31,6 +35,14 @@ struct Rough {
     of: Option<(String, String)>,
     guests: bool,
     notify: bool,
+    /// What the change can be for, if it is one of a series, and what it is for.
+    #[serde(default)]
+    reaches: Vec<Reach>,
+    #[serde(default)]
+    reach: Reach,
+    /// Names the time that it was then.
+    #[serde(default)]
+    at: Option<When>,
 }
 
 pub struct EventForm {
@@ -99,6 +111,9 @@ impl EventForm {
             of: None,
             guests: false,
             notify: false,
+            reaches: vec![],
+            reach: Reach::One,
+            at: None,
         };
         Self::show(look, rough, cx, changed)
     }
@@ -113,14 +128,17 @@ impl EventForm {
         changed: impl Fn(&mut T, &mut Context<T>) + Clone + 'static,
     ) -> Option<Self> {
         let form = Form::of(event, zone, offset)?;
-        let guests = event.guests.iter().any(|guest| !guest.own);
         let rough = Rough {
             typed: typed(&form),
             form,
             calendar: event.calendar.clone(),
             of: Some((event.event.clone(), event.version.clone())),
-            guests,
-            notify: guests,
+            guests: invite::has_guests(event),
+            // Nobody gets a mail before somebody says so.
+            notify: false,
+            reaches: event.reaches.clone(),
+            reach: Reach::One,
+            at: invite::at(event),
         };
         Some(Self::show(look, rough, cx, changed))
     }
@@ -184,6 +202,15 @@ impl EventForm {
         self.rough.notify = notify;
     }
 
+    /// What the change can be for, and what it is for. Empty for a single event.
+    pub fn reaches(&self) -> (&[Reach], Reach) {
+        (&self.rough.reaches, self.rough.reach)
+    }
+
+    pub fn set_reach(&mut self, reach: Reach) {
+        self.rough.reach = reach;
+    }
+
     /// Whole days or not. The days and times stay in the fields.
     pub fn set_whole(&mut self, whole: bool, cx: &mut App) {
         self.read(cx);
@@ -204,6 +231,11 @@ impl EventForm {
             times.to = read_clock(to).ok_or(TIME)?;
         }
         Ok(times)
+    }
+
+    /// Whether it is at another time now.
+    pub fn moves(&self, offset: Offset) -> bool {
+        self.when().is_ok() && self.rough.form.moves(offset)
     }
 
     /// Whether the clocks skip its start or end.
@@ -229,6 +261,8 @@ impl EventForm {
                 version,
                 draft,
                 notify: self.rough.notify,
+                reach: self.rough.reach,
+                at: self.rough.at.clone(),
             },
         })
     }
@@ -244,14 +278,16 @@ fn typed(form: &Form) -> [String; 4] {
     ]
 }
 
-/// Deletes an event.
-pub fn delete(event: &Event, notify: bool) -> Wish {
+/// Deletes an event, or these times of its series.
+pub fn delete(event: &Event, reach: Reach, notify: bool) -> Wish {
     Wish::Delete {
         calendar: event.calendar.clone(),
         event: event.event.clone(),
         version: event.version.clone(),
         title: title(event).to_owned(),
         notify,
+        reach,
+        at: invite::at(event),
     }
 }
 
@@ -269,10 +305,19 @@ mod tests {
             of: None,
             guests: false,
             notify: false,
+            reaches: vec![],
+            reach: Reach::One,
+            at: None,
         };
         assert_eq!(rough.typed, ["2027-03-01", "10:00", "2027-03-01", "11:00"]);
         rough.typed[1] = "9:".into();
         let text = serde_json::to_string(&rough).unwrap();
         assert_eq!(serde_json::from_str::<Rough>(&text).unwrap(), rough);
+        // One from before there were series is still good.
+        let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for new in ["reaches", "reach", "at"] {
+            old.as_object_mut().unwrap().remove(new).unwrap();
+        }
+        assert_eq!(serde_json::from_value::<Rough>(old).unwrap(), rough);
     }
 }

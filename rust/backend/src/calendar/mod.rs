@@ -1,10 +1,13 @@
 //! Google Calendar through people's own accounts. See the README of
 //! `connections`.
+mod busy;
 mod keep;
 mod meetings;
 mod pick;
 mod push;
 mod repeat;
+mod respond;
+mod series;
 mod sync;
 mod view;
 mod wire;
@@ -15,13 +18,16 @@ pub(crate) use meetings::{Meeting, drop_meeting, put_meeting};
 pub(crate) use push::channels;
 
 use crate::{
-    Ctx, Error, Handle, Job, Module, Result, Run, access, connections::Trouble, limit, stored_id,
+    Ctx, Error, Handle, Job, Module, Result, Run, access,
+    connections::{Trouble, sees_busy},
+    limit, stored_id,
 };
 use aulora_api::{
     Id,
     access::Addon,
     calendar::{
-        Calendars, Create, Delete, Events, GetWrite, MAX_SELECTED, Refresh, Role, Select, Update,
+        Calendars, Create, Delete, Events, GetWrite, MAX_SELECTED, Refresh, Respond, Role, Select,
+        Update,
     },
 };
 use axum::{Router, routing::post};
@@ -83,8 +89,10 @@ pub(crate) async fn forget(ctx: &mut Ctx, connection: &Id) -> Result<()> {
 async fn clear(ctx: &mut Ctx, calendar: &str) -> Result<()> {
     for sql in [
         "UPDATE calendars SET sync_token = NULL, page_token = NULL, full_run = NULL, since = NULL,
-            synced_at = NULL, limited = false, kept_from = NULL, kept_to = NULL WHERE id = $1",
+            synced_at = NULL, limited = false, kept_from = NULL, kept_to = NULL,
+            busy_until = NULL WHERE id = $1",
         "DELETE FROM calendar_events WHERE calendar_id = $1",
+        "DELETE FROM calendar_busy WHERE calendar_id = $1",
         "UPDATE calendar_channels SET calendar_id = NULL WHERE calendar_id = $1",
     ] {
         sqlx::query(sql).bind(calendar).execute(ctx.db()).await?;
@@ -143,9 +151,10 @@ impl Handle for Select {
         access::member(ctx.db(), &user, false, now).await?;
         let is_full = self.selected && selected(ctx, &user).await? >= MAX_SELECTED;
         let own = own(ctx, &self.calendar).await?;
-        if self.selected && own.role == Role::FreeBusy {
+        if self.selected && own.role == Role::FreeBusy && !sees_busy(&own.scopes) {
             return Err(Error::invalid(
-                "This calendar shares only when someone is busy. Aulora can't show it yet.",
+                "Aulora may not ask yet when others are busy. Connect Google Calendar again \
+                 and allow it.",
             ));
         }
         let changed = sqlx::query(
@@ -232,6 +241,11 @@ pub fn module() -> Module {
             "calendar kept",
             include_str!("../../migrations/1201_calendar_kept.sql"),
         )
+        .migration(
+            1202,
+            "calendar more",
+            include_str!("../../migrations/1202_calendar_more.sql"),
+        )
         .sealed("calendars", "details", CALENDAR, "id")
         // `sync::record` in SQL.
         .sealed(
@@ -256,6 +270,7 @@ pub fn module() -> Module {
         .command::<Create>()
         .command::<Update>()
         .command::<Delete>()
+        .command::<Respond>()
         .job::<sync::List>()
         .job::<sync::Pull>()
         .job::<sync::Sweep>()

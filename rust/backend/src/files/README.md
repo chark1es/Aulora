@@ -75,6 +75,10 @@ Drive or an upload, makes the edit a conflict, and neither is lost.
 receipt what came of it. A repeat gets the same answer, at any time and whatever is current by then. The
 same ID for something else is refused. A refused edit leaves its ID free.
 
+**One version of two.** `Decision::Edited` ends a conflict with one of the two versions and steps over it. The server's
+own editor writes the file, as for an edit, and a repeat gets the same answer. Both versions have to be the ones that
+the client names. If either has moved on, nothing is written.
+
 **Results of formulas** say with `differs` that LibreOffice may show something else, and with `unknown`
 that and why the result can't be told here. `staleCharts` says after an edit that charts or pivot
 tables still show the old numbers until Excel opens the file. An app has to say all three.

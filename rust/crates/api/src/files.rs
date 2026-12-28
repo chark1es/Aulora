@@ -317,6 +317,12 @@ pub enum Decision {
     Merged {
         upload: Id,
     },
+    /// One version made of both: that of `side` with these steps, which count places in it. The
+    /// server writes the file, so a client needs to know no format.
+    Edited {
+        side: Side,
+        edits: Edits,
+    },
     /// This side stays here. The other becomes a file of its own, without a Drive link.
     KeepBoth {
         side: Side,

@@ -876,17 +876,24 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         PUSH,
+        "UNIFIEDPUSH_ENABLED",
+        "true",
+        SERVER,
+        "Whether this server wakes phones without Apple and Google through UnifiedPush. It asks the push server that each phone names, and needs no push relay for that. `false` turns it off.",
+    ),
+    set(
+        PUSH,
         "UNIFIEDPUSH_ALLOWED_HOSTS",
         "",
         SERVER,
-        "UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Give a push relay that runs elsewhere the same value. The bundled one doesn't serve UnifiedPush yet.",
+        "UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Every other one has to be at a public https address.",
     ),
     set(
         PUSH,
         "PUSH_RELAY_URL",
         "",
         SERVER,
-        "The relay that wakes phones. It never sees content. Without one, phones get no notifications while they sleep. `auloractl push-relay on` starts the bundled one and sets this.",
+        "The relay that wakes phones through Apple and Google. It never sees content. Without one, these phones get no notifications while they sleep. `auloractl push-relay on` starts the bundled one and sets this.",
     ),
     secret(
         PUSH,
@@ -1675,7 +1682,8 @@ mod tests {
         assert_eq!(bundled.0, ["profiles: [push-relay]"]);
         assert_eq!(coolify.0, ["deploy:", "replicas: 0${AULORA_PUSH_RELAY:+1}"]);
         let text = bundled.1.join("\n");
-        // The relay of 1.9.1 would ask any address that a member's app names.
+        // The server asks those by itself. The relay of 1.9.1 would ask any address that a
+        // member's app names.
         assert!(!text.contains("UNIFIEDPUSH"), "{text}");
         assert!(text.contains("mem_limit:") && !text.contains("ports:"));
     }

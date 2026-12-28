@@ -1,5 +1,5 @@
-//! Whether a server can wake this phone, and whether it may. A server without a relay can't,
-//! and then nobody is asked for anything.
+//! Whether a server can wake this phone, and whether it may. Without a relay it can't do that
+//! through Apple and Google, and then nobody is asked for anything. [`unified`] has the other way.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +14,17 @@ use aulora_api::{
 use aulora_api_client::{News, sign_in::Request};
 use serde::{Deserialize, Serialize};
 
-use crate::{alerts::Alert, lasting};
+use crate::{
+    alerts::Alert,
+    lasting,
+    unified::{self, By, Said, Trouble, Unified, Waking},
+};
+
+/// Whether this server can send to a registration that takes pushes `only` from whoever has this
+/// key.
+fn may_send(only: Option<&str>, settings: &PushSettings) -> bool {
+    only.is_none_or(|key| settings.web_key.as_deref() == Some(key))
+}
 
 /// How long until something that failed is tried again. It doubles each time.
 const AGAIN: u64 = 30_000;
@@ -58,6 +68,7 @@ struct Line {
     sending: Option<(u64, PushTarget)>,
     /// The server has this one, or refused it.
     sent: Option<PushTarget>,
+    is_refused: bool,
     /// The server is asked to forget this phone.
     ending: Option<Id>,
     /// Not before this.
@@ -76,7 +87,10 @@ impl Line {
 pub(crate) struct Reach {
     pub allowed: Allowed,
     pub known: Known,
-    /// Where Apple or Google find this phone.
+    pub unified: Unified,
+    /// Who was to wake this phone at the last look.
+    by: By,
+    /// Where they find this phone.
     address: Option<PushTarget>,
     /// The app was asked for it.
     finding: bool,
@@ -87,24 +101,94 @@ pub(crate) struct Reach {
 }
 
 impl Reach {
-    /// `known` is what [`Self::known`] was in the last run.
-    pub fn new(known: Known) -> Self {
+    /// `known` is what [`Self::known`] was in the last run, and `unified` the same of
+    /// [`Unified::kept`].
+    pub fn new(known: Known, unified: unified::Kept) -> Self {
         Self {
             known,
+            unified: Unified::new(unified),
             ..Self::default()
         }
     }
 
+    /// What Apple or Google say.
     pub fn found(&mut self, address: Option<PushTarget>, now: Now) {
+        // Google can say another one by itself, and somebody has chosen something else.
+        if self.unified.by() == By::System {
+            self.comes_to(address, now);
+        }
+    }
+
+    /// What a distributor says.
+    pub fn said(&mut self, said: Said, now: Now) {
+        if !self.unified.knows(said.token()) {
+            return;
+        }
+        match said {
+            Said::Address { address, keys, .. } if unified::is_address(&address) => {
+                self.unified.works();
+                let endpoint = address;
+                self.comes_to(Some(PushTarget::UnifiedPush { endpoint, keys }), now);
+            }
+            // It comes late, and the address still counts.
+            Said::Failed { .. } if self.address.is_some() => {}
+            Said::Failed { why, .. } => {
+                if self.unified.failed(&why) {
+                    self.forget_address();
+                } else {
+                    self.comes_to(None, now);
+                }
+            }
+            Said::Gone { .. } => {
+                self.unified.end();
+                self.comes_to(None, now);
+            }
+            Said::Address { .. } => {}
+        }
+    }
+
+    fn comes_to(&mut self, address: Option<PushTarget>, now: Now) {
         self.finding = false;
         if address.is_some() {
             self.tries = 0;
             self.after = None;
         } else {
-            self.after = Some(now.ticks + (AGAIN << self.tries.min(LONGEST)));
-            self.tries += 1;
+            self.later(now);
         }
         self.address = address;
+    }
+
+    fn later(&mut self, now: Now) {
+        self.after = Some(now.ticks + (AGAIN << self.tries.min(LONGEST)));
+        self.tries += 1;
+    }
+
+    fn forget_address(&mut self) -> bool {
+        self.finding = false;
+        self.after = None;
+        self.tries = 0;
+        self.address.take().is_some()
+    }
+
+    /// What the settings say about what wakes this phone, in one account.
+    pub fn waking(&self, account: u64) -> Option<Waking> {
+        let line = self.lines.get(&account);
+        let settings = line.and_then(|line| line.settings.as_ref());
+        let is_other = |settings: &PushSettings| !may_send(self.unified.only(), settings);
+        let trouble = if settings.is_some_and(|settings| !settings.unified_push) {
+            Some(Trouble::Server)
+        } else if settings.is_some_and(is_other) {
+            Some(Trouble::Single)
+        } else {
+            let is_refused = line.is_some_and(|line| line.is_refused);
+            is_refused.then_some(Trouble::Refused)
+        };
+        self.unified.waking(trouble)
+    }
+
+    /// Several apps could wake this phone, and somebody has to say which.
+    pub fn is_open(&self) -> bool {
+        self.unified.by() == By::Open && self.is_possible()
     }
 
     /// The accounts of the server that calls itself this. All of them if none is known by it.
@@ -128,7 +212,31 @@ impl Reach {
             .lines
             .values()
             .filter_map(|line| line.settings.as_ref());
-        all.any(|settings| settings.relay)
+        let by = self.unified.by();
+        all.any(|settings| by.fits(settings))
+    }
+
+    /// The key of the first server that could wake this phone and proves who it is.
+    fn a_key(&self) -> Option<String> {
+        let mut all = self
+            .lines
+            .values()
+            .filter_map(|line| line.settings.as_ref());
+        all.find_map(|own| own.web_key.clone().filter(|_| own.unified_push))
+    }
+
+    /// Whether the only server that can send here has gone, or has another key now. Not before
+    /// all of them have said theirs.
+    fn is_orphaned(&self) -> bool {
+        let Some(only) = self.unified.only() else {
+            return false;
+        };
+        let mut lines = self.lines.values();
+        !self.lines.is_empty()
+            && lines.all(|line| {
+                let settings = line.settings.as_ref();
+                settings.is_some_and(|own| !may_send(Some(only), own))
+            })
     }
 
     pub fn wake(&self) -> Option<u64> {
@@ -157,6 +265,24 @@ impl Reach {
             .retain(|number, _| all.iter().any(|(own, ..)| own == number));
         self.known
             .keep(&all.iter().map(|(_, name, _)| name.clone()).collect());
+        let by = self.unified.by();
+        if by != self.by {
+            // Whoever it was hears that it is over, and the other one has another address.
+            if self.forget_address() && self.by == By::System {
+                alerts.push(Alert::DropAddress);
+            }
+            self.by = by.clone();
+        }
+        if let Some(old) = self.unified.leave(&by) {
+            alerts.push(Alert::Unregister(old));
+        }
+        if self.is_orphaned()
+            && let Some(old) = self.unified.end()
+        {
+            self.forget_address();
+            alerts.push(Alert::Unregister(old));
+        }
+        let only = self.unified.only().map(str::to_owned);
         let mut out = vec![];
         let mut needs = false;
         for (number, name, online) in &all {
@@ -174,7 +300,7 @@ impl Reach {
                 }
                 continue;
             };
-            if wanted && settings.relay {
+            if wanted && by.fits(settings) && may_send(only.as_deref(), settings) {
                 let Some(target) = &self.address else {
                     needs = true;
                     continue;
@@ -204,16 +330,37 @@ impl Reach {
         }
         if self.after.is_some_and(|at| at <= now.ticks) {
             self.after = None;
+            // A distributor may never answer.
+            self.finding = false;
         }
         if needs && !self.finding && self.after.is_none() {
-            self.finding = true;
-            alerts.push(Alert::FindAddress);
+            match &by {
+                By::System => {
+                    self.finding = true;
+                    alerts.push(Alert::FindAddress);
+                }
+                By::App(app) => {
+                    let token = accounts.new_id().map(|id| id.as_str().to_owned());
+                    let key = self.a_key();
+                    if let Some(at) = self.unified.register(app, token, key) {
+                        self.finding = true;
+                        self.later(now);
+                        alerts.push(Alert::Register(at));
+                    }
+                }
+                By::Open | By::Nobody => {}
+            }
         }
         // Whoever asks for this phone there then hears that it is gone.
         let idle = all.is_empty() || self.allowed == Allowed::No || !on;
-        if idle && self.address.take().is_some() {
-            self.finding = false;
-            alerts.push(Alert::DropAddress);
+        if idle {
+            if let Some(at) = self.unified.end() {
+                self.forget_address();
+                alerts.push(Alert::Unregister(at));
+            } else if self.address.take().is_some() {
+                self.finding = false;
+                alerts.push(Alert::DropAddress);
+            }
         }
         out
     }
@@ -242,6 +389,7 @@ impl Reach {
             line.settings = Some(settings);
         } else if line.sending.as_ref().is_some_and(|(own, _)| *own == ticket) {
             let target = line.sending.take().map(|(_, target)| target);
+            line.is_refused = false;
             match answer {
                 Ok(text) => {
                     line.tries = 0;
@@ -252,7 +400,10 @@ impl Reach {
                 }
                 Err(failure) if failure.code == Code::Unavailable => line.later(now),
                 // It would say the same again.
-                Err(_) => line.sent = target,
+                Err(_) => {
+                    line.sent = target;
+                    line.is_refused = true;
+                }
             }
         }
     }

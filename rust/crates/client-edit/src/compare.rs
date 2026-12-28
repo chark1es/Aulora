@@ -1,0 +1,1512 @@
+//! Two versions of a file next to each other: where they differ, who changed what, and the steps
+//! that make one version of both. Everything is compared by its words and values. Formats, pictures
+//! and widths aren't, and stay as they are in the version that the steps begin with. Only a number
+//! brings its own format along: without that a day would be a number of five digits.
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
+
+use aulora_api::{
+    documents::{CellContent, Content, Edits, GridEdit, SheetEdit, TextEdit, WordEdit, Workbook},
+    files::{Decision, Side},
+};
+
+use crate::{
+    dates::is_moment,
+    look::{Look, Spot, differ, line_change, lines, place},
+    region,
+    typed::{Around, numbered, said},
+};
+
+/// Two parts with up to so many pairs of lines are compared exactly.
+const EXACT: usize = 1_000_000;
+/// So many letters of each version are read out.
+const SPOKEN: usize = 300;
+
+const IN_TABLE: &str = "A paragraph more or less in a table can’t be taken over by itself.";
+const HIDDEN: &str = "It is next to something that isn’t shown here, so it can’t be taken over.";
+const LOCKED: &str = "Part of it can’t be changed here, so it can’t be taken over by itself.";
+const SLIDES: &str = "A line more or less on a slide can’t be taken over by itself.";
+const NO_SHEET: &str = "Only one version has this sheet. It can’t be taken over by itself.";
+const DAYS: &str =
+    "The two versions count their days from different years, so this day would be another one.";
+const NO_VALUE: &str = "What this cell holds can’t be written into another version.";
+/// Say it with every file that has more than words.
+pub const WORDS_ONLY: &str = "Only words and values are compared. Formats, pictures and widths stay as in the version that \
+                              the new one begins with. Only a number brings its format along, such as that of a date.";
+/// Both are the same, as far as can be seen here.
+pub const NO_CHANGES: &str = "Both versions have the same words and values. They differ in something that isn’t compared here, \
+                              such as formats or line ends.";
+
+/// Who has changed something since the version that both come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Current,
+    Other,
+    /// Both have, and each in another way.
+    Both,
+    /// The version that both come from isn't here any more.
+    Unknown,
+}
+
+/// What can be changed where a unit stands.
+#[derive(Clone, Debug, PartialEq)]
+enum At {
+    /// Of a text: its first byte, and the break behind it, if there is one.
+    Text(usize, &'static str),
+    Row(Vec<String>),
+    Line {
+        spot: Option<Spot>,
+        locked: bool,
+        in_table: bool,
+    },
+    Cell {
+        sheet: String,
+        cell: String,
+        holds: CellContent,
+        /// The format of its number.
+        number: Option<String>,
+        from_1904: bool,
+    },
+    /// A sheet that only one version has.
+    Sheet,
+}
+
+/// A line, a row, a paragraph or a cell.
+#[derive(Clone, Debug, PartialEq)]
+struct Unit {
+    text: String,
+    at: At,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Region {
+    pub current: Range<usize>,
+    pub other: Range<usize>,
+    pub by: By,
+}
+
+impl Region {
+    fn of(&self, side: Side) -> Range<usize> {
+        match side {
+            Side::Current => self.current.clone(),
+            Side::Other => self.other.clone(),
+        }
+    }
+}
+
+/// A line of the picture with both versions. One side is empty where the other has more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub current: Option<usize>,
+    pub other: Option<usize>,
+    /// The change that it belongs to.
+    pub change: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Text,
+    Grid,
+    Word,
+    Deck,
+    Workbook,
+}
+
+/// Why no version can be made of both yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// Nobody has chosen for this change.
+    Choice(usize),
+    /// This one can't be put into the other version.
+    Way(usize, &'static str),
+}
+
+/// Two versions of a file, and where they differ.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comparison {
+    kind: Kind,
+    current: Vec<Unit>,
+    other: Vec<Unit>,
+    regions: Vec<Region>,
+    rows: Vec<Row>,
+}
+
+/// A text as it is read out, and not all of a long one.
+pub(crate) fn quoted(text: &str) -> String {
+    let text = text.replace('\n', ". ");
+    match text.char_indices().nth(SPOKEN) {
+        _ if text.is_empty() => "nothing".to_owned(),
+        Some((end, _)) => format!("“{}…”", &text[..end]),
+        None => format!("“{text}”"),
+    }
+}
+
+fn other(side: Side) -> Side {
+    match side {
+        Side::Current => Side::Other,
+        Side::Other => Side::Current,
+    }
+}
+
+// What a version consists of.
+
+fn units(content: &Content) -> Option<(Kind, Vec<Unit>)> {
+    Some(match content {
+        Content::Text(text) => {
+            let mut from = 0;
+            let text = text.text.concat();
+            let line = |line: &str| {
+                let ends = ["\r\n", "\n"].into_iter().find(|own| line.ends_with(own));
+                let ends = ends.unwrap_or_default();
+                let at = At::Text(from, ends);
+                from += line.len();
+                Unit {
+                    text: line[..line.len() - ends.len()].to_owned(),
+                    at,
+                }
+            };
+            (Kind::Text, text.split_inclusive('\n').map(line).collect())
+        }
+        Content::Grid(grid) => {
+            let row = |row: &Vec<String>| Unit {
+                text: row.join(" | "),
+                at: At::Row(row.clone()),
+            };
+            (Kind::Grid, grid.rows.iter().map(row).collect())
+        }
+        Content::Word(_) | Content::Deck(_) => {
+            let kind = match content {
+                Content::Word(_) => Kind::Word,
+                _ => Kind::Deck,
+            };
+            let line = |line: crate::look::Line| Unit {
+                at: At::Line {
+                    spot: line.spot,
+                    locked: line.locked.is_some(),
+                    in_table: line.look == Look::Cell,
+                },
+                text: line.text,
+            };
+            (kind, lines(content).into_iter().map(line).collect())
+        }
+        Content::Workbook(_) | Content::Pdf(_) | Content::Picture(_) => return None,
+    })
+}
+
+/// Whether two units are the same. The fields of a row count, and not how they are joined.
+fn key(unit: &Unit) -> (&str, &[String]) {
+    match &unit.at {
+        At::Row(row) => ("", row),
+        _ => (&unit.text, &[]),
+    }
+}
+
+/// The same number for the same units.
+fn numbers<'a>(units: &'a [Unit], known: &mut HashMap<(&'a str, &'a [String]), u32>) -> Vec<u32> {
+    let mut all = Vec::with_capacity(units.len());
+    for unit in units {
+        let next = known.len() as u32;
+        all.push(*known.entry(key(unit)).or_insert(next));
+    }
+    all
+}
+
+// Where two lists are the same.
+
+/// Pairs of equal places, in order.
+fn pairs(a: &[u32], b: &[u32]) -> Vec<(usize, usize)> {
+    let mut found = vec![];
+    let mut open = vec![(0..a.len(), 0..b.len())];
+    while let Some((mut left, mut right)) = open.pop() {
+        while !left.is_empty() && !right.is_empty() && a[left.start] == b[right.start] {
+            found.push((left.start, right.start));
+            (left.start, right.start) = (left.start + 1, right.start + 1);
+        }
+        while !left.is_empty() && !right.is_empty() && a[left.end - 1] == b[right.end - 1] {
+            (left.end, right.end) = (left.end - 1, right.end - 1);
+            found.push((left.end, right.end));
+        }
+        if left.is_empty() || right.is_empty() {
+            continue;
+        }
+        if left.len().saturating_mul(right.len()) <= EXACT {
+            exact(a, b, left, right, &mut found);
+            continue;
+        }
+        // What stands exactly once on each side holds the rest in place.
+        let anchors = anchors(a, b, &left, &right);
+        if anchors.is_empty() {
+            continue;
+        }
+        let (mut from, mut to) = (left.start, right.start);
+        for (at, there) in anchors {
+            open.push((from..at, to..there));
+            found.push((at, there));
+            (from, to) = (at + 1, there + 1);
+        }
+        open.push((from..left.end, to..right.end));
+    }
+    found.sort_unstable();
+    found
+}
+
+/// The longest common part, by a table of all pairs.
+fn exact(
+    a: &[u32],
+    b: &[u32],
+    left: Range<usize>,
+    right: Range<usize>,
+    found: &mut Vec<(usize, usize)>,
+) {
+    let (high, wide) = (left.len(), right.len() + 1);
+    let mut longest = vec![0_u32; (high + 1) * wide];
+    for row in (0..high).rev() {
+        for column in (0..right.len()).rev() {
+            longest[row * wide + column] = if a[left.start + row] == b[right.start + column] {
+                longest[(row + 1) * wide + column + 1] + 1
+            } else {
+                longest[(row + 1) * wide + column].max(longest[row * wide + column + 1])
+            };
+        }
+    }
+    let (mut row, mut column) = (0, 0);
+    while row < high && column < right.len() {
+        if a[left.start + row] == b[right.start + column] {
+            found.push((left.start + row, right.start + column));
+            (row, column) = (row + 1, column + 1);
+        } else if longest[(row + 1) * wide + column] >= longest[row * wide + column + 1] {
+            row += 1;
+        } else {
+            column += 1;
+        }
+    }
+}
+
+/// What stands once on each side, as many as are in the same order.
+fn anchors(a: &[u32], b: &[u32], left: &Range<usize>, right: &Range<usize>) -> Vec<(usize, usize)> {
+    let once = |list: &[u32], range: &Range<usize>| {
+        let mut places: HashMap<u32, Option<usize>> = HashMap::new();
+        for at in range.clone() {
+            let place = places.entry(list[at]).or_insert(Some(at));
+            if *place != Some(at) {
+                *place = None;
+            }
+        }
+        places
+    };
+    let there = once(b, right);
+    let mut both: Vec<(usize, usize)> = once(a, left)
+        .into_iter()
+        .filter_map(|(id, at)| Some((at?, (*there.get(&id)?)?)))
+        .collect();
+    both.sort_unstable();
+    // The longest run whose second places grow too: each pile's top, and what lay on the pile
+    // before when it came.
+    let (mut tops, mut before): (Vec<usize>, Vec<Option<usize>>) = (vec![], vec![]);
+    for (at, pair) in both.iter().enumerate() {
+        let pile = tops.partition_point(|top| both[*top].1 < pair.1);
+        before.push(pile.checked_sub(1).map(|pile| tops[pile]));
+        match tops.get_mut(pile) {
+            Some(top) => *top = at,
+            None => tops.push(at),
+        }
+    }
+    let mut run = vec![];
+    let mut next = tops.last().copied();
+    while let Some(at) = next {
+        run.push(both[at]);
+        next = before[at];
+    }
+    run.reverse();
+    run
+}
+
+pub(crate) type Hunk = (Range<usize>, Range<usize>);
+
+/// Where two lists differ.
+pub(crate) fn hunks(a: &[u32], b: &[u32]) -> Vec<Hunk> {
+    let (mut from, mut to) = (0, 0);
+    let mut all = vec![];
+    for (at, there) in pairs(a, b).into_iter().chain([(a.len(), b.len())]) {
+        if at > from || there > to {
+            all.push((from..at, to..there));
+        }
+        (from, to) = (at + 1, there + 1);
+    }
+    all
+}
+
+/// Changes of both sides against the version that they come from, put together where they touch.
+pub(crate) fn together(current: &[Hunk], other: &[Hunk]) -> Vec<Region> {
+    let (mut mine, mut theirs) = (current.iter().peekable(), other.iter().peekable());
+    // How far each side has moved on against the old version, before and after this place.
+    let (mut here, mut there) = ((0, 0), (0, 0));
+    let mut all = vec![];
+    loop {
+        let next = [mine.peek(), theirs.peek()].into_iter().flatten();
+        let Some(start) = next.map(|hunk| hunk.0.start).min() else {
+            return all;
+        };
+        let (from_here, from_there) = (here, there);
+        let (mut end, mut by) = (start, None);
+        loop {
+            let (hunk, side, moved) = if let Some(hunk) = mine.next_if(|it| it.0.start <= end) {
+                (hunk, By::Current, &mut here)
+            } else if let Some(hunk) = theirs.next_if(|it| it.0.start <= end) {
+                (hunk, By::Other, &mut there)
+            } else {
+                break;
+            };
+            end = end.max(hunk.0.end);
+            *moved = (hunk.0.end, hunk.1.end);
+            by = match by {
+                None => Some(side),
+                Some(known) if known == side => by,
+                Some(_) => Some(By::Both),
+            };
+        }
+        // A place of the old version, counted from the last change of this side before it.
+        let on = |(old, new): (usize, usize), at: usize| new + (at - old);
+        all.push(Region {
+            current: on(from_here, start)..on(here, end),
+            other: on(from_there, start)..on(there, end),
+            by: by.unwrap_or(By::Unknown),
+        });
+    }
+}
+
+// Workbooks: cell by cell.
+
+/// Each filled cell of a sheet by its place.
+type Cells<'a> = HashMap<&'a str, &'a CellContent>;
+
+fn sheets(book: &Workbook) -> Vec<(&str, Cells<'_>)> {
+    let mut all: Vec<(&str, Cells<'_>)> = vec![];
+    for (at, sheet) in book.sheets.iter().enumerate().filter(|(_, it)| it.cells) {
+        let own = book.cells.iter().filter(|cells| cells.sheet == at);
+        let filled = own
+            .flat_map(|cells| &cells.cells)
+            .filter(|cell| cell.holds != CellContent::Empty)
+            .map(|cell| (cell.at.as_str(), &cell.holds));
+        all.push((&sheet.name, filled.collect()));
+    }
+    all
+}
+
+/// The formats of numbers, by the sheet and the place of their cell.
+type Numbers<'a> = HashMap<(&'a str, &'a str), &'a str>;
+
+fn number_formats(book: &Workbook) -> Numbers<'_> {
+    let mut all = HashMap::new();
+    for own in &book.cells {
+        let Some(sheet) = book.sheets.get(own.sheet) else {
+            continue;
+        };
+        for cell in &own.cells {
+            let format = book.formats.get(cell.format as usize);
+            if let Some(number) = format.and_then(|format| format.number.as_deref()) {
+                all.insert((sheet.name.as_str(), cell.at.as_str()), number);
+            }
+        }
+    }
+    all
+}
+
+fn value(content: &CellContent, around: Around) -> String {
+    match content {
+        CellContent::Unreadable => "A formula that can’t be shown".into(),
+        _ => said(content, around),
+    }
+}
+
+fn by<T: PartialEq>(current: &T, other: &T, base: Option<&T>) -> By {
+    match base {
+        None => By::Unknown,
+        Some(base) if base == other => By::Current,
+        Some(base) if base == current => By::Other,
+        Some(_) => By::Both,
+    }
+}
+
+fn workbooks(
+    current: &Workbook,
+    other: &Workbook,
+    base: Option<&Workbook>,
+    region: region::Region,
+) -> Comparison {
+    const EMPTY: &CellContent = &CellContent::Empty;
+    let (here, there) = (sheets(current), sheets(other));
+    let old = base.map(sheets);
+    let (mine_are, theirs_are) = (number_formats(current), number_formats(other));
+    let mut made = Comparison {
+        kind: Kind::Workbook,
+        current: vec![],
+        other: vec![],
+        regions: vec![],
+        rows: vec![],
+    };
+    let mut add = |left: Unit, right: Unit, by: By| {
+        let at = made.regions.len();
+        made.current.push(left);
+        made.other.push(right);
+        made.regions.push(Region {
+            current: at..at + 1,
+            other: at..at + 1,
+            by,
+        });
+    };
+    let known: BTreeSet<&str> = here.iter().map(|(name, _)| *name).collect();
+    let new = there.iter().filter(|(name, _)| !known.contains(name));
+    for (name, _) in here.iter().chain(new) {
+        let cells = |all: &[(&str, Cells<'_>)]| {
+            let own = all.iter().find(|(own, _)| own == name)?;
+            let cells = own
+                .1
+                .iter()
+                .map(|(at, holds)| ((*at).to_owned(), (*holds).clone()));
+            Some(cells.collect::<HashMap<String, CellContent>>())
+        };
+        let (left, right) = (cells(&here), cells(&there));
+        let before = old.as_deref().map(cells);
+        let (Some(left), Some(right)) = (&left, &right) else {
+            let sheet = |is: bool| Unit {
+                text: if is {
+                    format!("Sheet “{name}”")
+                } else {
+                    String::new()
+                },
+                at: At::Sheet,
+            };
+            let was = before.as_ref().map(Option::is_some);
+            let by = by(&left.is_some(), &right.is_some(), was.as_ref());
+            add(sheet(left.is_some()), sheet(right.is_some()), by);
+            continue;
+        };
+        let places: BTreeSet<(usize, usize, &String)> = left
+            .keys()
+            .chain(right.keys())
+            .filter_map(|at| place(at).map(|(row, column)| (row, column, at)))
+            .collect();
+        for (_, _, at) in places {
+            let holds =
+                |cells: &HashMap<String, CellContent>| cells.get(at).unwrap_or(EMPTY).clone();
+            let (mine, theirs) = (holds(left), holds(right));
+            if mine == theirs {
+                continue;
+            }
+            // A sheet that is new since then was empty before.
+            let was = before
+                .as_ref()
+                .map(|cells| cells.as_ref().map_or(CellContent::Empty, holds));
+            let by = by(&mine, &theirs, was.as_ref());
+            let unit = |holds: CellContent, book: &Workbook, formats: &Numbers<'_>| {
+                let format = formats.get(&(*name, at.as_str())).copied();
+                let around = Around {
+                    format,
+                    region,
+                    from_1904: book.from_1904,
+                    ..Around::default()
+                };
+                Unit {
+                    text: value(&holds, around),
+                    at: At::Cell {
+                        sheet: (*name).to_owned(),
+                        cell: at.clone(),
+                        holds,
+                        number: format.map(str::to_owned),
+                        from_1904: book.from_1904,
+                    },
+                }
+            };
+            add(
+                unit(mine, current, &mine_are),
+                unit(theirs, other, &theirs_are),
+                by,
+            );
+        }
+    }
+    made.rows = (0..made.regions.len())
+        .map(|at| Row {
+            current: Some(at),
+            other: Some(at),
+            change: Some(at),
+        })
+        .collect();
+    made
+}
+
+impl Comparison {
+    /// Compares two whole versions. `base` is the one that both come from, if it is still there.
+    /// Nothing for what has no words or values, such as a picture.
+    /// Numbers have a point, for whoever doesn't know the region.
+    pub fn new(current: &Content, other: &Content, base: Option<&Content>) -> Option<Self> {
+        Self::in_region(current, other, base, region::Region::default())
+    }
+
+    /// The same with numbers as people write them there.
+    pub fn in_region(
+        current: &Content,
+        other: &Content,
+        base: Option<&Content>,
+        region: region::Region,
+    ) -> Option<Self> {
+        if let (Content::Workbook(current), Content::Workbook(other)) = (current, other) {
+            let base = base.and_then(|base| match base {
+                Content::Workbook(base) => Some(base),
+                _ => None,
+            });
+            return Some(workbooks(current, other, base, region));
+        }
+        let ((kind, current), (same, other)) = (units(current)?, units(other)?);
+        if kind != same {
+            return None;
+        }
+        let base = base.and_then(units).filter(|(own, _)| *own == kind);
+        let (here, there, old) = {
+            let mut known = HashMap::new();
+            let here = numbers(&current, &mut known);
+            let there = numbers(&other, &mut known);
+            let old = base.as_ref().map(|(_, base)| numbers(base, &mut known));
+            (here, there, old)
+        };
+        let mut regions = match &old {
+            Some(old) => together(&hunks(old, &here), &hunks(old, &there)),
+            None => {
+                let region = |(current, other)| Region {
+                    current,
+                    other,
+                    by: By::Unknown,
+                };
+                hunks(&here, &there).into_iter().map(region).collect()
+            }
+        };
+        // Both have made the same change.
+        regions.retain(|it| here[it.current.clone()] != there[it.other.clone()]);
+        let mut rows = vec![];
+        let (mut left, mut right) = (0, 0);
+        for (at, region) in regions.iter().enumerate() {
+            rows.extend(
+                (left..region.current.start)
+                    .zip(right..region.other.start)
+                    .map(alike),
+            );
+            let (mine, theirs) = (region.current.clone(), region.other.clone());
+            rows.extend((0..mine.len().max(theirs.len())).map(|nth| Row {
+                current: mine.clone().nth(nth),
+                other: theirs.clone().nth(nth),
+                change: Some(at),
+            }));
+            (left, right) = (mine.end, theirs.end);
+        }
+        rows.extend((left..current.len()).zip(right..other.len()).map(alike));
+        Some(Self {
+            kind,
+            current,
+            other,
+            regions,
+            rows,
+        })
+    }
+
+    /// How many places differ.
+    pub fn len(&self) -> usize {
+        self.regions.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.regions.is_empty()
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    /// The first row of a change.
+    pub fn row_of(&self, change: usize) -> Option<usize> {
+        self.rows.iter().position(|row| row.change == Some(change))
+    }
+
+    fn side(&self, side: Side) -> &[Unit] {
+        match side {
+            Side::Current => &self.current,
+            Side::Other => &self.other,
+        }
+    }
+
+    /// The words of a line, from a [`Row`].
+    pub fn line(&self, side: Side, at: usize) -> &str {
+        self.side(side).get(at).map_or("", |unit| &unit.text)
+    }
+
+    pub fn by(&self, change: usize) -> By {
+        self.regions.get(change).map_or(By::Unknown, |it| it.by)
+    }
+
+    /// What a side has at a change, line by line.
+    pub fn text(&self, change: usize, side: Side) -> String {
+        let Some(region) = self.regions.get(change) else {
+            return String::new();
+        };
+        let units = self.side(side)[region.of(side)].iter();
+        let texts: Vec<&str> = units.map(|unit| unit.text.as_str()).collect();
+        texts.join("\n")
+    }
+
+    /// Where the text of a change differs, in bytes of each side's [`text`](Self::text).
+    pub fn apart(&self, change: usize) -> (Range<usize>, Range<usize>) {
+        let (old, new) = (
+            self.text(change, Side::Current),
+            self.text(change, Side::Other),
+        );
+        let Some((range, typed)) = differ(&old, &new) else {
+            return (0..0, 0..0);
+        };
+        let there = range.start..range.start + typed.len();
+        (range, there)
+    }
+
+    /// Where a change is, such as `Line 12` or `Budget, B7`.
+    pub fn place(&self, change: usize) -> String {
+        let Some(region) = self.regions.get(change) else {
+            return String::new();
+        };
+        let unit = self.current.get(region.current.start);
+        if let Some(At::Cell { sheet, cell, .. }) = unit.map(|unit| &unit.at) {
+            return format!("{sheet}, {cell}");
+        }
+        let name = match self.kind {
+            Kind::Workbook => return "A whole sheet".into(),
+            Kind::Text => "Line",
+            Kind::Grid => "Row",
+            Kind::Word => "Paragraph",
+            Kind::Deck => "Line",
+        };
+        let Range { start, end } = region.current;
+        match end - start {
+            0 if start == 0 => "At the beginning".into(),
+            0 => format!("After {} {start}", name.to_lowercase()),
+            1 => format!("{name} {end}"),
+            _ => format!("{name}s {} to {end}", start + 1),
+        }
+    }
+
+    /// All about a change in one sentence, for a screen reader.
+    pub fn spoken(&self, change: usize, pick: Option<Side>) -> String {
+        let who = match self.by(change) {
+            By::Current => "Only the current version has changed this.",
+            By::Other => "Only the other version has changed this.",
+            By::Both => "Both versions have changed this.",
+            By::Unknown => "The versions differ here.",
+        };
+        let read = |side| quoted(&self.text(change, side));
+        let taken = match pick {
+            Some(Side::Current) => "The current one is taken.",
+            Some(Side::Other) => "The other one is taken.",
+            None => "Nothing is chosen yet.",
+        };
+        format!(
+            "Change {} of {}, {}. {who} Current: {}. Other: {}. {taken}",
+            change + 1,
+            self.len(),
+            self.place(change),
+            read(Side::Current),
+            read(Side::Other),
+        )
+    }
+
+    /// Whether to say [`WORDS_ONLY`].
+    pub fn has_more_than_words(&self) -> bool {
+        !matches!(self.kind, Kind::Text | Kind::Grid)
+    }
+
+    /// What is chosen before anybody has looked: a change that only one side has made. Where both
+    /// have changed the same, somebody has to say.
+    pub fn first_picks(&self) -> Vec<Option<Side>> {
+        let pick = |region: &Region| match region.by {
+            By::Current => Some(Side::Current),
+            By::Other => Some(Side::Other),
+            By::Both | By::Unknown => None,
+        };
+        self.regions.iter().map(pick).collect()
+    }
+
+    /// The choices for a newer comparison of the same file: whatever was chosen stays where both
+    /// sides still have the same words, and the rest begins anew.
+    pub fn carry(&self, picks: &[Option<Side>], new: &Self) -> Vec<Option<Side>> {
+        let mut made: HashMap<(String, String), Vec<Option<Side>>> = HashMap::new();
+        for (at, pick) in picks.iter().enumerate().take(self.len()).rev() {
+            let both = (self.text(at, Side::Current), self.text(at, Side::Other));
+            made.entry(both).or_default().push(*pick);
+        }
+        let first = new.first_picks().into_iter().enumerate();
+        let pick = |(at, first): (usize, Option<Side>)| {
+            let both = (new.text(at, Side::Current), new.text(at, Side::Other));
+            let known = made.get_mut(&both).and_then(Vec::pop).flatten();
+            known.or(first)
+        };
+        first.map(pick).collect()
+    }
+
+    /// What to send so that the file becomes what was chosen. It begins with the side on which
+    /// everything chosen from the other one can be written.
+    pub fn decision(&self, picks: &[Option<Side>]) -> Result<Decision, Missing> {
+        let mut chosen = vec![];
+        for at in 0..self.len() {
+            let pick = picks.get(at).copied().flatten();
+            chosen.push(pick.ok_or(Missing::Choice(at))?);
+        }
+        for side in [Side::Current, Side::Other] {
+            if !chosen.is_empty() && chosen.iter().all(|pick| *pick == side) {
+                return Ok(Decision::Keep { side });
+            }
+        }
+        let begin = |side| {
+            self.steps(&chosen, side)
+                .map(|edits| Decision::Edited { side, edits })
+        };
+        let from_current = begin(Side::Current);
+        match begin(Side::Other) {
+            Ok(from_other) if from_current.is_err() => Ok(from_other),
+            _ => from_current,
+        }
+    }
+
+    /// From the last change to the first, so that none moves the place of another.
+    fn steps(&self, chosen: &[Side], onto: Side) -> Result<Edits, Missing> {
+        let mut all = match self.kind {
+            Kind::Text => Edits::Text(vec![]),
+            Kind::Grid => Edits::Grid(vec![]),
+            Kind::Word => Edits::Word(vec![]),
+            Kind::Deck => Edits::Deck(vec![]),
+            Kind::Workbook => Edits::Workbook(vec![]),
+        };
+        for (at, region) in self.regions.iter().enumerate().rev() {
+            if chosen[at] != onto {
+                let way = self.over(region, onto, &mut all);
+                way.map_err(|why| Missing::Way(at, why))?;
+            }
+        }
+        Ok(all)
+    }
+
+    /// Writes what the other side has at a place over what `onto` has there.
+    fn over(&self, region: &Region, onto: Side, all: &mut Edits) -> Result<(), &'static str> {
+        let own = region.of(onto);
+        let (mine, theirs) = (self.side(onto), self.side(other(onto)));
+        let new = &theirs[region.of(other(onto))];
+        match all {
+            Edits::Text(steps) => steps.push(text_over(mine, own, new)),
+            Edits::Grid(steps) => {
+                let row = own.start;
+                steps.extend(own.map(|_| GridEdit::RemoveRow { row }));
+                steps.extend(new.iter().rev().filter_map(|unit| match &unit.at {
+                    At::Row(values) => Some(GridEdit::InsertRow {
+                        row,
+                        values: values.clone(),
+                    }),
+                    _ => None,
+                }));
+            }
+            Edits::Workbook(steps) => {
+                for (old, new) in mine[own].iter().zip(new) {
+                    steps.extend(cell_over(old, new)?);
+                }
+            }
+            Edits::Word(_) | Edits::Deck(_) => lines_over(mine, own, new, all)?,
+            Edits::Pdf(_) | Edits::Picture(_) => return Err(HIDDEN),
+        }
+        Ok(())
+    }
+}
+
+fn alike((current, other): (usize, usize)) -> Row {
+    Row {
+        current: Some(current),
+        other: Some(other),
+        change: None,
+    }
+}
+
+/// The server writes breaks as the lines around have them.
+fn text_over(mine: &[Unit], own: Range<usize>, new: &[Unit]) -> TextEdit {
+    let ends = |unit: &Unit| match unit.at {
+        At::Text(_, ends) => ends,
+        _ => "",
+    };
+    let end_of = |unit: &Unit| match unit.at {
+        At::Text(from, ends) => from + unit.text.len() + ends.len(),
+        _ => 0,
+    };
+    let before = own.start.checked_sub(1).map(|at| &mine[at]);
+    let start = before.map_or(0, end_of);
+    let last = own.end == mine.len();
+    let mut text = String::new();
+    // The file's last line can have no break of its own.
+    if before.is_some_and(|unit| ends(unit).is_empty()) && !new.is_empty() {
+        text.push('\n');
+    }
+    for (nth, unit) in new.iter().enumerate() {
+        text.push_str(&unit.text);
+        if nth + 1 < new.len() || !last || !ends(unit).is_empty() {
+            text.push('\n');
+        }
+    }
+    let seen: String = mine[own]
+        .iter()
+        .flat_map(|unit| [unit.text.as_str(), ends(unit)])
+        .collect();
+    TextEdit {
+        start,
+        end: start + seen.len(),
+        seen,
+        new: text,
+    }
+}
+
+fn cell_over(old: &Unit, new: &Unit) -> Result<Vec<SheetEdit>, &'static str> {
+    let (
+        At::Cell {
+            sheet,
+            cell,
+            holds,
+            number,
+            from_1904,
+        },
+        At::Cell {
+            holds: content,
+            number: theirs,
+            from_1904: there,
+            ..
+        },
+    ) = (&old.at, &new.at)
+    else {
+        return Err(NO_SHEET);
+    };
+    let odd = matches!(holds, CellContent::Unreadable)
+        || matches!(content, CellContent::Unreadable | CellContent::Error(_));
+    if odd {
+        return Err(NO_VALUE);
+    }
+    let mut steps = vec![SheetEdit::Set {
+        sheet: sheet.clone(),
+        cell: cell.clone(),
+        seen: holds.clone(),
+        content: content.clone(),
+    }];
+    let counts = matches!(content, CellContent::Number(_) | CellContent::Formula(_));
+    if counts && from_1904 != there && theirs.as_deref().is_some_and(is_moment) {
+        return Err(DAYS);
+    }
+    if counts && number != theirs {
+        steps.push(numbered(sheet, cell, theirs.as_deref()));
+    }
+    Ok(steps)
+}
+
+/// The number of a paragraph that can get another beside it, or go.
+fn paragraph(unit: &Unit) -> Result<usize, &'static str> {
+    match unit.at {
+        At::Line { in_table: true, .. } => Err(IN_TABLE),
+        At::Line {
+            spot: Some(Spot::Paragraph(index)),
+            ..
+        } => Ok(index),
+        _ => Err(HIDDEN),
+    }
+}
+
+/// Paragraphs of Word and lines of slides. What comes last in the file is written first.
+fn lines_over(
+    mine: &[Unit],
+    own: Range<usize>,
+    new: &[Unit],
+    all: &mut Edits,
+) -> Result<(), &'static str> {
+    let common = own.len().min(new.len());
+    let (pairs, rest) = (own.start..own.start + common, own.start + common..own.end);
+    if new.len() != own.len() {
+        let Edits::Word(steps) = all else {
+            return Err(SLIDES);
+        };
+        for unit in new[common..].iter().rev() {
+            paragraph(unit)?;
+            if matches!(unit.at, At::Line { locked: true, .. }) {
+                return Err(LOCKED);
+            }
+            // Behind the one before it, or in front of the first of all.
+            let (beside, front) = match pairs.end.checked_sub(1) {
+                Some(before) => (&mine[before], false),
+                None => (mine.first().ok_or(HIDDEN)?, true),
+            };
+            let index = paragraph(beside)?;
+            steps.push(WordEdit::SplitParagraph {
+                paragraph: index,
+                seen: beside.text.clone(),
+                at: if front {
+                    0
+                } else {
+                    beside.text.chars().count()
+                },
+            });
+            if !unit.text.is_empty() {
+                steps.push(WordEdit::Type {
+                    paragraph: if front { index } else { index + 1 },
+                    seen: String::new(),
+                    start: 0,
+                    end: 0,
+                    new: unit.text.clone(),
+                });
+            }
+        }
+        for unit in mine[rest].iter().rev() {
+            steps.push(WordEdit::RemoveParagraph {
+                paragraph: paragraph(unit)?,
+                seen: unit.text.clone(),
+            });
+        }
+    }
+    for (old, new) in mine[pairs].iter().zip(new).rev() {
+        if old.text == new.text {
+            continue;
+        }
+        let (
+            At::Line { spot, locked, .. },
+            At::Line {
+                spot: there,
+                locked: held,
+                ..
+            },
+        ) = (&old.at, &new.at)
+        else {
+            return Err(HIDDEN);
+        };
+        let (Some(spot), Some(_)) = (spot, there) else {
+            return Err(HIDDEN);
+        };
+        if *locked || *held {
+            return Err(LOCKED);
+        }
+        match (&mut *all, line_change(*spot, &old.text, &new.text)) {
+            (Edits::Word(steps), Some(Edits::Word(more))) => steps.extend(more),
+            (Edits::Deck(steps), Some(Edits::Deck(more))) => steps.extend(more),
+            _ => return Err(HIDDEN),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::look::with_steps;
+    use aulora_api::documents::{
+        Block, Cell, CellFormat, Grid, Locked, Paragraph, Sheet, Text, Word,
+    };
+    use aulora_api::documents::{Cells as Filled, Table, TableCell, TableRow};
+
+    fn text(text: &str) -> Content {
+        Content::Text(Text {
+            text: vec![text.into()],
+            ..Text::default()
+        })
+    }
+
+    fn compared(current: &str, other: &str, base: Option<&str>) -> Comparison {
+        let base = base.map(text);
+        Comparison::new(&text(current), &text(other), base.as_ref()).unwrap()
+    }
+
+    /// The text that these choices make, as the server would.
+    fn made(current: &str, other: &str, both: &Comparison, picks: &[Option<Side>]) -> String {
+        match both.decision(picks).unwrap() {
+            Decision::Keep { side } => match side {
+                Side::Current => current.to_owned(),
+                Side::Other => other.to_owned(),
+            },
+            Decision::Edited { side, edits } => {
+                let begin = if side == Side::Current {
+                    current
+                } else {
+                    other
+                };
+                with_steps(begin, &edits).expect("each step fits")
+            }
+            decision => panic!("{decision:?}"),
+        }
+    }
+
+    const CURRENT: Option<Side> = Some(Side::Current);
+    const OTHER: Option<Side> = Some(Side::Other);
+
+    #[test]
+    fn a_change_of_one_side_alone_is_chosen_and_nobody_s_is_lost() {
+        let base = "one\ntwo\nthree\nfour\nfive\n";
+        let current = "ONE\ntwo\nthree\nfour\nfive\n";
+        let other = "one\ntwo\nthree\nfour\nfive\nsix\n";
+        let both = compared(current, other, Some(base));
+        assert_eq!(
+            (both.len(), both.by(0), both.by(1)),
+            (2, By::Current, By::Other)
+        );
+        let picks = both.first_picks();
+        assert_eq!(picks, [CURRENT, OTHER]);
+        let new = made(current, other, &both, &picks);
+        assert_eq!(new, "ONE\ntwo\nthree\nfour\nfive\nsix\n");
+        // And the other way round.
+        assert_eq!(made(current, other, &both, &[OTHER, CURRENT]), base);
+        assert_eq!(
+            (both.place(0), both.place(1)),
+            ("Line 1".into(), "After line 5".into())
+        );
+    }
+
+    #[test]
+    fn where_both_have_changed_the_same_somebody_has_to_say() {
+        let both = compared("a\nred\nb\n", "a\nblue\nb\n", Some("a\ngreen\nb\n"));
+        assert_eq!((both.len(), both.by(0)), (1, By::Both));
+        assert_eq!(both.first_picks(), [None]);
+        assert_eq!(both.decision(&[None]).unwrap_err(), Missing::Choice(0));
+        // Whoever takes all of one side gets that very version, with all that isn't compared.
+        let keep = both.decision(&[OTHER]).unwrap();
+        assert!(matches!(keep, Decision::Keep { side: Side::Other }));
+        // The same change on both sides is none.
+        let same = compared("a\nred\n", "a\nred\n", Some("a\ngreen\n"));
+        assert!(same.is_empty());
+        // Without the old version nobody can say who it was.
+        let unknown = compared("a\nred\n", "a\nblue\n", None);
+        assert_eq!(
+            (unknown.by(0), unknown.first_picks()),
+            (By::Unknown, vec![None])
+        );
+    }
+
+    /// Every choice of every pair of small texts makes a text that has exactly what was chosen.
+    #[test]
+    fn any_choice_makes_what_it_says() {
+        let texts = [
+            "",
+            "a",
+            "a\n",
+            "b\n",
+            "a\nb",
+            "a\nb\n",
+            "b\na\n",
+            "a\nc\nb\n",
+            "c\nb\nd",
+            "a\r\nb\r\n",
+            "x\na\nb\n",
+            "a\nb\nx\ny\n",
+        ];
+        let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        for current in texts {
+            for other in texts {
+                for base in [None, Some("a\nb\n"), Some("")] {
+                    let both = compared(current, other, base);
+                    for choice in 0..1_usize << both.len() {
+                        let pick = |at| {
+                            Some(if choice >> at & 1 == 1 {
+                                Side::Other
+                            } else {
+                                Side::Current
+                            })
+                        };
+                        let picks: Vec<Option<Side>> = (0..both.len()).map(pick).collect();
+                        let mut wanted = vec![];
+                        for row in both.rows() {
+                            let side = row.change.map_or(Side::Current, |at| picks[at].unwrap());
+                            let line = match side {
+                                Side::Current => row.current,
+                                Side::Other => row.other,
+                            };
+                            wanted.extend(line.map(|at| both.line(side, at).to_owned()));
+                        }
+                        let new = made(current, other, &both, &picks);
+                        let from = format!("{current:?} {other:?} {base:?} {picks:?} {new:?}");
+                        assert_eq!(lines(&new), wanted, "{from}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_texts_are_compared_by_what_stands_there_once() {
+        let line = |at: usize| format!("line {at}\n");
+        let old: String = (0..5_000).map(line).collect();
+        let current = old.replace("line 20\n", "line twenty\n");
+        let other = old
+            .replace("line 100\n", "")
+            .replace("line 4500\n", "a\nb\n");
+        let both = compared(&current, &other, Some(&old));
+        assert_eq!(both.len(), 3);
+        assert_eq!(both.place(0), "Line 21");
+        let new = made(&current, &other, &both, &both.first_picks());
+        assert!(new.contains("line twenty\n") && new.contains("a\nb\n"));
+        assert!(!new.contains("line 100\n"));
+        // Without anything that stands there once, it is one large change.
+        let (many, more) = ("x\n".repeat(3_000), "y\nx\n".repeat(1_500) + "z\n");
+        let both = compared(&many, &more, None);
+        assert!(!both.is_empty());
+        let all = vec![OTHER; both.len()];
+        assert_eq!(made(&many, &more, &both, &all), more);
+    }
+
+    #[test]
+    fn a_change_is_read_out_with_its_place_and_both_sides() {
+        let both = compared("a\nred tiles\n", "a\nred slate\nnew\n", Some("a\nred\n"));
+        assert_eq!(
+            both.spoken(0, None),
+            "Change 1 of 1, Line 2. Both versions have changed this. Current: “red tiles”. \
+             Other: “red slate. new”. Nothing is chosen yet."
+        );
+        assert!(both.spoken(0, OTHER).ends_with("The other one is taken."));
+        let long = "é".repeat(SPOKEN + 1);
+        let both = compared(&long, "", None);
+        assert!(
+            both.spoken(0, None)
+                .contains(&format!("“{}…”", "é".repeat(SPOKEN)))
+        );
+        assert!(both.spoken(0, None).contains("Other: nothing."));
+    }
+
+    #[test]
+    fn what_differs_inside_a_line_is_marked() {
+        let both = compared("blue tiles\n", "blue slates\n", None);
+        let (here, there) = both.apart(0);
+        let (current, other) = (both.text(0, Side::Current), both.text(0, Side::Other));
+        assert_eq!((&current[here], &other[there]), ("til", "slat"));
+    }
+
+    #[test]
+    fn choices_stay_when_a_newer_version_comes() {
+        let base = "a\nb\nc\nd\ne\n";
+        let other = "A2\nb\nC2\nd\ne\n";
+        let old = compared("A1\nb\nC1\nd\ne\n", other, Some(base));
+        let picks = [OTHER, CURRENT];
+        // Somebody has saved another first line meanwhile, and one at the end.
+        let new = compared("A3\nb\nC1\nd\nE3\n", other, Some(base));
+        assert_eq!(new.len(), 3);
+        assert_eq!(old.carry(&picks, &new), [None, CURRENT, CURRENT]);
+    }
+
+    #[test]
+    fn rows_of_a_csv_file_are_taken_as_they_are() {
+        let grid = |rows: &[&[&str]]| {
+            let row = |row: &&[&str]| row.iter().map(|text| (*text).to_owned()).collect();
+            Content::Grid(Grid {
+                rows: rows.iter().map(row).collect(),
+            })
+        };
+        let base = grid(&[&["Item", "Cost"], &["Tiles", "12"]]);
+        let current = grid(&[&["Item", "Cost"], &["Tiles", "14"]]);
+        let other = grid(&[&["Item", "Cost"], &["Nails", "3"], &["Tiles", "12"]]);
+        let both = Comparison::new(&current, &other, Some(&base)).unwrap();
+        assert_eq!(both.first_picks(), [None], "they touch each other");
+        let both = Comparison::new(&current, &other, None).unwrap();
+        assert_eq!(both.text(0, Side::Other), "Nails | 3\nTiles | 12");
+        // Fields that read alike and are others.
+        let one = grid(&[&["a | b"], &["x"]]);
+        let two = grid(&[&["a", "b"], &["y"]]);
+        let both = Comparison::new(&one, &two, None).unwrap();
+        assert_eq!(both.len(), 1);
+        let both = Comparison::new(
+            &grid(&[&["1"], &["2"], &["3"]]),
+            &grid(&[&["0"], &["2"], &["4"]]),
+            None,
+        );
+        let both = both.unwrap();
+        let Decision::Edited { side, edits } = both.decision(&[OTHER, CURRENT]).unwrap() else {
+            panic!("a mixed one");
+        };
+        let insert = GridEdit::InsertRow {
+            row: 0,
+            values: vec!["0".into()],
+        };
+        assert_eq!(side, Side::Current);
+        assert_eq!(
+            edits,
+            Edits::Grid(vec![GridEdit::RemoveRow { row: 0 }, insert])
+        );
+    }
+
+    fn book(sheets: &[(&str, &[(&str, CellContent)])]) -> Content {
+        let sheet = |name: &str| Sheet {
+            name: name.into(),
+            hidden: false,
+            cells: true,
+            columns: vec![],
+            rows: vec![],
+            merged: vec![],
+            frozen: (0, 0),
+        };
+        let cell = |(at, holds): &(&str, CellContent)| Cell {
+            at: (*at).into(),
+            holds: holds.clone(),
+            result: None,
+            format: 0,
+        };
+        let filled = sheets.iter().enumerate();
+        let filled = filled.map(|(sheet, (_, cells))| Filled {
+            sheet,
+            cells: cells.iter().map(cell).collect(),
+            parted: vec![],
+        });
+        Content::Workbook(Workbook {
+            sheets: sheets.iter().map(|(name, _)| sheet(name)).collect(),
+            formats: vec![],
+            cells: filled.collect(),
+            from_1904: false,
+        })
+    }
+
+    #[test]
+    fn a_workbook_is_compared_cell_by_cell() {
+        let number = CellContent::Number;
+        let sum = || CellContent::Formula("SUM(B1:B2)".into());
+        let base = book(&[(
+            "Costs",
+            &[("B1", number(10.)), ("B2", number(5.)), ("B10", sum())],
+        )]);
+        let current = book(&[(
+            "Costs",
+            &[("B1", number(12.)), ("B2", number(5.)), ("B10", sum())],
+        )]);
+        let other = book(&[(
+            "Costs",
+            &[("B1", number(10.)), ("B2", number(6.)), ("C1", number(1.))],
+        )]);
+        let both = Comparison::new(&current, &other, Some(&base)).unwrap();
+        let places: Vec<String> = (0..both.len()).map(|at| both.place(at)).collect();
+        assert_eq!(
+            places,
+            ["Costs, B1", "Costs, C1", "Costs, B2", "Costs, B10"]
+        );
+        assert_eq!(both.first_picks(), [CURRENT, OTHER, OTHER, OTHER]);
+        assert_eq!(both.text(3, Side::Current), "=SUM(B1:B2)");
+        // Somebody wants the sum all the same.
+        let made = both.decision(&[CURRENT, OTHER, CURRENT, CURRENT]).unwrap();
+        let Decision::Edited { side, edits } = made else {
+            panic!("a mixed one");
+        };
+        let set = SheetEdit::Set {
+            sheet: "Costs".into(),
+            cell: "C1".into(),
+            seen: CellContent::Empty,
+            content: number(1.),
+        };
+        assert_eq!((side, edits), (Side::Current, Edits::Workbook(vec![set])));
+    }
+
+    #[test]
+    fn a_day_is_shown_as_one_and_brings_its_format_along() {
+        let number = CellContent::Number;
+        let plan = |first: f64, second: f64, format: Option<&str>| {
+            let cells = [("A1", number(first)), ("B1", number(second))];
+            let mut plan = book(&[("Plan", &cells)]);
+            if let Content::Workbook(own) = &mut plan {
+                let second = CellFormat {
+                    number: format.map(Into::into),
+                    ..CellFormat::default()
+                };
+                own.formats = vec![CellFormat::default(), second];
+                own.cells[0].cells[1].format = 1;
+            }
+            plan
+        };
+        let current = plan(1.5, 5., None);
+        let other = plan(2.5, 46_384., Some("dd/mm/yyyy"));
+        let both = Comparison::new(&current, &other, None).unwrap();
+        // With the year first, so that nobody takes the day for the month.
+        let texts = (both.text(1, Side::Current), both.text(1, Side::Other));
+        assert_eq!(texts, ("5".into(), "2026-12-28".into()));
+        let made = both.decision(&[CURRENT, OTHER]).unwrap();
+        let Decision::Edited { side, edits } = made else {
+            panic!("a mixed one");
+        };
+        let set = SheetEdit::Set {
+            sheet: "Plan".into(),
+            cell: "B1".into(),
+            seen: number(5.),
+            content: number(46_384.),
+        };
+        let steps = vec![set, numbered("Plan", "B1", Some("dd/mm/yyyy"))];
+        assert_eq!((side, edits), (Side::Current, Edits::Workbook(steps)));
+        let region = region::Region::of("de_DE");
+        let both = Comparison::in_region(&current, &other, None, region).unwrap();
+        assert_eq!(both.text(0, Side::Current), "1,5");
+        // The same number is another day there.
+        let mut old = other;
+        if let Content::Workbook(own) = &mut old {
+            own.from_1904 = true;
+        }
+        let both = Comparison::new(&current, &old, None).unwrap();
+        let refused = both.steps(&[Side::Current, Side::Other], Side::Current);
+        assert_eq!(refused.unwrap_err(), Missing::Way(1, DAYS));
+    }
+
+    #[test]
+    fn a_sheet_of_one_version_only_decides_with_which_it_begins() {
+        let number = CellContent::Number;
+        let current = book(&[("Costs", &[("A1", number(1.))])]);
+        let other = book(&[
+            ("Costs", &[("A1", number(2.))]),
+            ("Plan", &[("A1", number(9.))]),
+        ]);
+        let both = Comparison::new(&current, &other, None).unwrap();
+        assert_eq!(
+            (both.len(), both.text(1, Side::Other)),
+            (2, "Sheet “Plan”".into())
+        );
+        // The new sheet and the current number: it begins with the other version.
+        let made = both.decision(&[CURRENT, OTHER]).unwrap();
+        assert!(matches!(
+            made,
+            Decision::Edited {
+                side: Side::Other,
+                ..
+            }
+        ));
+        let without = both.decision(&[OTHER, CURRENT]).unwrap();
+        assert!(matches!(
+            without,
+            Decision::Edited {
+                side: Side::Current,
+                ..
+            }
+        ));
+    }
+
+    fn own(index: usize, text: &str) -> Block {
+        Block::Paragraph(Paragraph {
+            index,
+            text: text.into(),
+            locked: vec![],
+            runs: vec![],
+            links: vec![],
+            style: None,
+            align: None,
+            list: None,
+        })
+    }
+
+    fn word(paragraphs: &[&str]) -> Content {
+        let blocks = paragraphs.iter().enumerate();
+        Content::Word(Word {
+            styles: vec![],
+            blocks: blocks.map(|(at, text)| own(at, text)).collect(),
+        })
+    }
+
+    #[test]
+    fn paragraphs_are_typed_added_and_deleted() {
+        let base = word(&["Title", "one", "two", "three", "end"]);
+        let current = word(&["Title", "one", "two", "three", "The end"]);
+        let other = word(&["Title", "ONE", "new", "newer", "two", "end"]);
+        let both = Comparison::new(&current, &other, Some(&base)).unwrap();
+        assert_eq!((both.len(), both.by(1)), (2, By::Both), "they touch");
+        let Decision::Edited { side, edits } = both.decision(&[OTHER, CURRENT]).unwrap() else {
+            panic!("a mixed one");
+        };
+        let split = |paragraph, seen: &str, at| WordEdit::SplitParagraph {
+            paragraph,
+            seen: seen.into(),
+            at,
+        };
+        let types = |paragraph, seen: &str, end, new: &str| WordEdit::Type {
+            paragraph,
+            seen: seen.into(),
+            start: 0,
+            end,
+            new: new.into(),
+        };
+        let steps = vec![
+            split(1, "one", 3),
+            types(2, "", 0, "newer"),
+            split(1, "one", 3),
+            types(2, "", 0, "new"),
+            types(1, "one", 3, "ONE"),
+        ];
+        assert_eq!((side, edits), (Side::Current, Edits::Word(steps)));
+
+        // One less, and one more before the first.
+        let both = Comparison::new(&word(&["a", "b", "c"]), &word(&["b", "c", "d"]), None).unwrap();
+        let Decision::Edited { edits, .. } = both.decision(&[OTHER, CURRENT]).unwrap() else {
+            panic!("a mixed one");
+        };
+        let gone = WordEdit::RemoveParagraph {
+            paragraph: 0,
+            seen: "a".into(),
+        };
+        assert_eq!(edits, Edits::Word(vec![gone]));
+        let both = Comparison::new(&word(&["b", "c"]), &word(&["a", "b", "C"]), None).unwrap();
+        let Decision::Edited { edits, .. } = both.decision(&[OTHER, CURRENT]).unwrap() else {
+            panic!("a mixed one");
+        };
+        let front = vec![split(0, "b", 0), types(0, "", 0, "a")];
+        assert_eq!(edits, Edits::Word(front));
+    }
+
+    #[test]
+    fn what_can_t_be_taken_over_says_why() {
+        let table = |cells: &[&str]| {
+            let cell = |(at, text): (usize, &&str)| TableCell {
+                span: 1,
+                continues: false,
+                blocks: vec![own(at + 1, text)],
+            };
+            let rows = vec![TableRow {
+                cells: cells.iter().enumerate().map(cell).collect(),
+            }];
+            let blocks = vec![
+                own(0, "a"),
+                Block::Table(Table { index: 0, rows }),
+                own(9, "z"),
+            ];
+            Content::Word(Word {
+                styles: vec![],
+                blocks,
+            })
+        };
+        // The same cells: what they say can be taken over.
+        let (here, there) = (table(&["x", "y", "w"]), table(&["X", "y", "W"]));
+        let both = Comparison::new(&here, &there, None).unwrap();
+        assert!(both.decision(&[OTHER, CURRENT]).is_ok());
+        let (few, many) = (table(&["x"]), table(&["x", "y", "w"]));
+        let both = Comparison::new(&few, &many, None).unwrap();
+        assert_eq!(both.len(), 1);
+        let two = Comparison::new(&few, &table(&["1", "x", "2"]), None).unwrap();
+        let refused = two.decision(&[OTHER, CURRENT]).unwrap_err();
+        assert!(matches!(refused, Missing::Way(_, IN_TABLE)), "{refused:?}");
+
+        // Pictures in two paragraphs, so that no version can be the beginning.
+        let mut held = word(&["a", "b\u{fffc}", "c", "d\u{fffc}"]);
+        if let Content::Word(word) = &mut held {
+            for at in [1, 3] {
+                let Block::Paragraph(own) = &mut word.blocks[at] else {
+                    panic!("only paragraphs");
+                };
+                own.locked.push(Locked {
+                    start: 1,
+                    end: 2,
+                    reason: "It is a picture".into(),
+                });
+            }
+        }
+        let both = Comparison::new(&held, &word(&["a", "b", "c", "d"]), None).unwrap();
+        let refused = both.decision(&[OTHER, CURRENT]).unwrap_err();
+        assert!(matches!(refused, Missing::Way(_, LOCKED)), "{refused:?}");
+        // All of one side is always possible.
+        assert!(both.decision(&[OTHER, OTHER]).is_ok());
+    }
+
+    #[test]
+    fn a_picture_has_no_words_to_compare() {
+        let picture = Content::Picture(aulora_api::documents::Picture::default());
+        assert!(Comparison::new(&picture, &picture, None).is_none());
+        // One of them can't be read as a table any more.
+        assert!(Comparison::new(&text("a"), &Content::Grid(Grid::default()), None).is_none());
+    }
+}

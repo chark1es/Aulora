@@ -7,14 +7,16 @@
 //! the old events stay until the new read is complete. How much of it is stored
 //! is in [`keep`].
 use super::{
-    CALENDAR, EVENT, POLL_MS, PUSHED_MS,
+    CALENDAR, EVENT, POLL_MS, PUSHED_MS, busy,
     keep::{self, Window},
     meetings, push,
     wire::{Entry, Found, entry},
 };
 use crate::{
     Ctx, Job, Request, Result, Run, State, access,
-    connections::{Access, Answer, GOOGLE_API, Trouble, Whose, call, open, personal, seal},
+    connections::{
+        Access, Answer, GOOGLE_API, Trouble, Whose, call, open, personal, seal, sees_busy,
+    },
     new_id, stored_id,
 };
 use aulora_api::{
@@ -24,7 +26,7 @@ use aulora_api::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashMap, time::Duration};
 use url::form_urlencoded::byte_serialize;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -159,27 +161,36 @@ impl Job for List {
         }
         let mut ctx = run.begin().await?;
         let now = ctx.now;
-        let owner: Option<String> = sqlx::query_scalar(
-            "SELECT user_id FROM connections WHERE id = $1 AND tokens IS NOT NULL FOR SHARE",
+        let owner: Option<(String, Vec<String>)> = sqlx::query_as(
+            "SELECT user_id, scopes FROM connections WHERE id = $1 AND tokens IS NOT NULL
+             FOR SHARE",
         )
         .bind(id)
         .fetch_optional(ctx.db())
         .await?;
-        let Some(owner) = owner else { return Ok(()) };
+        let Some((owner, scopes)) = owner else {
+            return Ok(());
+        };
+        let sees_busy = sees_busy(&scopes);
         let owner = stored_id(owner)?;
         // New ones are shown as at Google, as long as there is room. The main one comes first.
         let mut selected = super::selected(&mut ctx, &owner).await?;
-        let known: Vec<String> =
-            sqlx::query_scalar("SELECT external_id FROM calendars WHERE connection_id = $1")
+        let known: Vec<(String, String)> =
+            sqlx::query_as("SELECT external_id, role FROM calendars WHERE connection_id = $1")
                 .bind(id)
                 .fetch_all(ctx.db())
                 .await?;
-        let known: HashSet<String> = known.into_iter().collect();
+        let known: HashMap<String, String> = known.into_iter().collect();
         found.sort_by_key(|one| !one.primary);
         let names: Vec<String> = found.iter().map(|one| one.external.clone()).collect();
         for one in found {
-            let readable = one.role != Role::FreeBusy;
-            let is_new = !known.contains(&one.external);
+            let readable = one.role != Role::FreeBusy || sees_busy;
+            let before = known.get(&one.external).map(|before| role(before));
+            let is_new = before.is_none();
+            // Then nothing that was read before is of any use, or may be shown.
+            let turns = before.is_some_and(|before| {
+                before != one.role && [before, one.role].contains(&Role::FreeBusy)
+            });
             let shows = is_new && one.shown && readable && selected < MAX_SELECTED;
             selected += usize::from(shows);
             let calendar = new_id(now);
@@ -210,7 +221,7 @@ impl Job for List {
                 .bind(seal(state, CALENDAR, &calendar, &one.details)?)
                 .execute(ctx.db())
                 .await?;
-            if !readable {
+            if !readable || turns {
                 super::clear(&mut ctx, &calendar).await?;
             }
             if due {
@@ -260,6 +271,7 @@ type Row = (
     Option<i64>,
     Option<i64>,
     Option<i64>,
+    String,
 );
 
 /// Where the read of a calendar stands.
@@ -275,21 +287,33 @@ struct Place {
     since: Option<i64>,
     /// If not everything is stored.
     kept: Option<Window>,
+    role: Role,
 }
 
 const PLACE: &str = "SELECT c.connection_id, n.user_id, c.external_id, c.time_zone, c.sync_token,
-        c.page_token, c.full_run, c.since, c.kept_from, c.kept_to
+        c.page_token, c.full_run, c.since, c.kept_from, c.kept_to, c.role
      FROM calendars c JOIN connections n ON n.id = c.connection_id
      WHERE c.id = $1 AND c.selected AND n.tokens IS NOT NULL";
 const PLACE_LOCKED: &str = "SELECT c.connection_id, n.user_id, c.external_id, c.time_zone,
-        c.sync_token, c.page_token, c.full_run, c.since, c.kept_from, c.kept_to
+        c.sync_token, c.page_token, c.full_run, c.since, c.kept_from, c.kept_to, c.role
      FROM calendars c JOIN connections n ON n.id = c.connection_id
      WHERE c.id = $1 AND c.selected AND n.tokens IS NOT NULL
      FOR NO KEY UPDATE OF c FOR SHARE OF n";
 
 fn place(row: Row) -> Result<Place> {
-    let (connection, owner, external, zone, sync_token, page_token, full_run, since, from, to) =
-        row;
+    let (
+        connection,
+        owner,
+        external,
+        zone,
+        sync_token,
+        page_token,
+        full_run,
+        since,
+        from,
+        to,
+        name,
+    ) = row;
     Ok(Place {
         connection: stored_id(connection)?,
         owner: stored_id(owner)?,
@@ -300,6 +324,7 @@ fn place(row: Row) -> Result<Place> {
         full_run,
         since,
         kept: from.zip(to),
+        role: role(&name),
     })
 }
 
@@ -411,6 +436,14 @@ impl Job for Pull {
             let Some(place) = row.map(place).transpose()? else {
                 return Ok(());
             };
+            if place.role == Role::FreeBusy {
+                let of = busy::Of {
+                    connection: &place.connection,
+                    owner: &place.owner,
+                    external: &place.external,
+                };
+                return busy::read(run, &self, of).await;
+            }
             let is_new = place.sync_token.is_none();
             let is_due = keep::is_due(place.kept, place.since, state.now());
             if place.full_run.is_none() && (is_new || is_due) {
@@ -446,24 +479,8 @@ impl Job for Pull {
                     }
                     continue;
                 }
-                // No longer shared with this person.
                 Err(Trouble::Refused(403 | 404)) => {
-                    let mut ctx = run.begin().await?;
-                    let now = ctx.now;
-                    super::clear(&mut ctx, self.calendar.as_str()).await?;
-                    // The list says whether it is still there at all.
-                    sqlx::query("UPDATE calendars SET selected = false WHERE id = $1")
-                        .bind(self.calendar.as_str())
-                        .execute(ctx.db())
-                        .await?;
-                    let job = List {
-                        connection: place.connection.clone(),
-                    };
-                    let key = place.connection.as_str();
-                    ctx.enqueue(&job, Some(key), now).await?;
-                    let data = json!({"calendar": self.calendar});
-                    ctx.emit(personal(&place.owner), "calendar", data);
-                    return ctx.commit().await;
+                    return unshared(run, &self.calendar, &place.connection, &place.owner).await;
                 }
                 Err(trouble) => return trouble.for_job(),
             };
@@ -472,6 +489,24 @@ impl Job for Pull {
             }
         }
     }
+}
+
+/// It is no longer shared with this person.
+pub(super) async fn unshared(run: &Run, calendar: &Id, connection: &Id, owner: &Id) -> Result<()> {
+    let mut ctx = run.begin().await?;
+    let now = ctx.now;
+    super::clear(&mut ctx, calendar.as_str()).await?;
+    // The list says whether it is still there at all.
+    sqlx::query("UPDATE calendars SET selected = false WHERE id = $1")
+        .bind(calendar.as_str())
+        .execute(ctx.db())
+        .await?;
+    let job = List {
+        connection: connection.clone(),
+    };
+    ctx.enqueue(&job, Some(connection.as_str()), now).await?;
+    ctx.emit(personal(owner), "calendar", json!({"calendar": calendar}));
+    ctx.commit().await
 }
 
 /// Stores what a change of ours brought.
