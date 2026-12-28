@@ -372,7 +372,20 @@ services:
       - /bin/sh
       - -c
       - |
-        if [ -n "$$NODE_IP$$STUN_SERVERS" ]; then exec /livekit-server; fi
+        if [ -n "$$NODE_IP$$STUN_SERVERS" ]; then
+          # LiveKit listens in every network that it is in, and answers from any of them.
+          # Docker forwards 7882/udp only to the one with the default route, so apps would
+          # hear nothing by chance. Coolify and compose.override.yaml can add networks.
+          way=
+          while read -r name to _; do
+            if [ "$$to" = 00000000 ]; then way=$$name; break; fi
+          done < /proc/net/route
+          case $$LIVEKIT_CONFIG in
+            *THE_WAY_OUT*)
+              export LIVEKIT_CONFIG="$${LIVEKIT_CONFIG%%THE_WAY_OUT*}$$way$${LIVEKIT_CONFIG#*THE_WAY_OUT}" ;;
+          esac
+          exec /livekit-server
+        fi
         echo "Calls are off, because nobody said at which address apps reach this machine." >&2
         echo "To turn them on, add this line to the variables in Coolify and deploy again:" >&2
         echo "  NODE_IP=<public IPv4 address>" >&2
@@ -387,6 +400,8 @@ services:
         rtc:
           tcp_port: 7881
           udp_port: 7882
+          # Filled in above.
+          interfaces: { includes: [THE_WAY_OUT] }
           # With "true" LiveKit asks STUN servers for its address, and ignores NODE_IP.
           # So it is "false #…" with NODE_IP, "true #false" with a STUN server alone, and
           # "false" without both.

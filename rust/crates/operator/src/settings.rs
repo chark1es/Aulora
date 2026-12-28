@@ -1525,7 +1525,9 @@ mod tests {
             // Without an address it says what to add, and waits. Ended, Docker would start
             // it again and again.
             for line in [
-                "if [ -n \"$$NODE_IP$$STUN_SERVERS\" ]; then exec /livekit-server; fi\n",
+                "if [ -n \"$$NODE_IP$$STUN_SERVERS\" ]; then\n",
+                "          exec /livekit-server\n",
+                "interfaces: { includes: [THE_WAY_OUT] }\n",
                 "while :; do sleep 86400 & wait; done\n",
             ] {
                 assert!(livekit.contains(line), "{line}");

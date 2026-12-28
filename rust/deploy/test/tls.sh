@@ -204,6 +204,24 @@ grep -qxF 'the other hears the tone' "$work/call"
 grep -qxF 'the other sees the picture' "$work/call"
 [ "$(grep -c "^relayed to .*$node" "$work/call")" = 2 ] || fail "LiveKit wasn't at its private address"
 
+step 'a second network of LiveKit changes nothing, however often it starts'
+# As Coolify may add one. Docker forwards ports to the network whose name comes first.
+cp "$site/compose.override.yaml" "$work/override"
+printf '  livekit: {networks: {front: {}, another: {}}}\nnetworks: {another: {name: a-first}}\n' >> "$site/compose.override.yaml"
+compose up -d livekit
+[ "$(inside livekit | grep -c .)" = 2 ]
+for turn in 1 2 3; do
+  compose restart livekit
+  wait_for 60 LiveKit livekit_answers
+  # 1ECA is 7882. With two sockets it is chance which one answers.
+  [ "$(compose exec -T livekit cat /proc/net/udp | awk '$2 ~ /:1ECA$/ {print $2}' | sort -u | wc -l)" = 1 ] ||
+    fail 'LiveKit listens in both networks'
+  relayed_call 60 > "$work/call" || { cat "$work/call"; fail "start $turn: the call was silent"; }
+done
+cp "$work/override" "$site/compose.override.yaml"
+compose up -d livekit
+wait_for 60 LiveKit livekit_answers
+
 step 'LiveKit allows what every app can show, and what an operator adds'
 aulora doctor | has 'call codecs: cameras and shares may use VP8, VP9, AV1$'
 ctl install --yes --set LIVEKIT_VIDEO_CODECS=vp8,h264
@@ -273,7 +291,7 @@ wait_for 60 'calls' offers_calls
 
 step 'a LiveKit that sends apps to its container gets no calls'
 cp "$site/compose.override.yaml" "$work/override"
-printf '  livekit: {entrypoint: ["/livekit-server"], environment: {NODE_IP: ""}}\n' >> "$site/compose.override.yaml"
+printf '  livekit: {environment: {NODE_IP: "", STUN_SERVERS: none}}\n' >> "$site/compose.override.yaml"
 compose up -d livekit
 wait_for 60 LiveKit livekit_answers
 [ "$(named)" = stun:127.0.0.1:9 ]
