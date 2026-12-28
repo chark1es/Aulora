@@ -22,6 +22,9 @@ desktop has its own screens.
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
 | [`finding`](src/finding.rs) | The search for messages |
+| [`pins`](src/pins.rs) | The pinned messages of a conversation |
+| [`threads`](src/threads.rs) | The threads that someone follows |
+| [`tuning`](src/tuning.rs) | What someone chose for calls on this phone, and what the app keeps of it |
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`account`](src/account/mod.rs), [`setting`](src/setting.rs) | One's own account, and the state of all settings |
 | [`log`](src/log.rs) | What went wrong on this phone |
