@@ -19,7 +19,10 @@ use aulora_api::{
 };
 use aulora_api_client::{News, Origin, Reply, Secret};
 use aulora_client_chat::outbox::Posted;
-use aulora_client_connections::day::{DAY, HOUR, MINUTE};
+use aulora_client_connections::{
+    day::{DAY, HOUR, MINUTE, local},
+    meeting::Form,
+};
 use aulora_storage::{
     Account as Owner, DataKey, KeyError, KeyProvider, MemoryBackend, Options, Store,
 };
@@ -924,16 +927,13 @@ fn nothing_stays_of_a_workspace_that_someone_left() {
 #[test]
 fn a_form_for_a_meeting_learns_what_came_of_it() {
     let mut app = App::online();
-    let mut form = aulora_client_connections::meeting::Form::new(
-        aulora_client_connections::day::local(START + DAY, &|_| 0).0,
-        600,
-    );
+    let mut form = Form::new(local(START + DAY, &|_| 0).0, 600);
     form.title = "Roadmap".into();
     form.people = vec![id("eli")];
     let create = form.create(START, &|_| 0).unwrap();
     let mut sent = None;
     app.call(|services, accounts, now| {
-        let (op, step) = services.plan(accounts, &create, now);
+        let (op, step) = services.plan(accounts, &create, "meeting", now);
         sent = op;
         step
     });
@@ -948,4 +948,20 @@ fn a_form_for_a_meeting_learns_what_came_of_it() {
     // The form shows it, so nobody says it a second time.
     assert!(app.told().is_empty());
     assert_eq!(app.services.ended(&op), None);
+}
+
+#[test]
+fn a_meeting_that_the_server_has_leaves_no_draft_to_send_again() {
+    let mut app = App::online();
+    let day = local(START + DAY, &|_| 0).0;
+    let mut form = Form::new(day, 600);
+    form.title = "Roadmap".into();
+    form.people = vec![id("eli")];
+    let create = form.create(START, &|_| 0).unwrap();
+    app.call(|services, accounts, now| services.typed(accounts, "meeting", "{}".into(), now));
+    app.call(|services, accounts, now| services.plan(accounts, &create, "meeting", now).1);
+    assert_eq!(app.services.draft("meeting"), Some("{}"));
+    // Nobody has the form open any more.
+    app.done("meetings.create", json!("m1"));
+    assert_eq!(app.services.draft("meeting"), Some(""));
 }

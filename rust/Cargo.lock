@@ -1100,6 +1100,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-ui-connections"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-client-chat",
+ "aulora-client-connections",
+ "aulora-connections",
+ "aulora-feature",
+ "aulora-storage",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-ui-gpui"
 version = "0.1.0"
 dependencies = [

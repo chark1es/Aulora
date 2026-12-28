@@ -1,0 +1,260 @@
+//! What the pages here have in common.
+
+use aulora_api::Failure;
+use aulora_client_connections::github::Named;
+use aulora_client_connections::{
+    day::Offset,
+    words::{ago, as_of},
+};
+use aulora_connections::{Letter, List, Loaded, Standing};
+use aulora_tokens::Palette;
+use aulora_ui_gpui::{
+    features::{Host, Place},
+    kit::{self, Kind},
+};
+use gpui::{App, ClickEvent, Div, Entity, SharedString, Stateful, Window, div, prelude::*};
+
+use crate::model::{Model, press};
+
+pub const NOBODY: &str = "Nobody is signed in here.";
+
+/// The look of one page: its colors, and IDs that no other tab has.
+#[derive(Clone)]
+pub struct Look {
+    pub host: Host,
+    pub colors: &'static Palette,
+    page: &'static str,
+}
+
+impl Look {
+    pub fn new(host: &Host, page: &'static str, cx: &App) -> Self {
+        Self {
+            host: host.clone(),
+            colors: host.colors(cx),
+            page,
+        }
+    }
+
+    pub fn id(&self, name: &str) -> SharedString {
+        self.host.control_id(&format!("{}.{name}", self.page))
+    }
+
+    /// A button that can be pressed.
+    pub fn button(
+        &self,
+        name: &str,
+        words: impl Into<SharedString>,
+        kind: Kind,
+        press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        kit::button(self.colors, self.id(name), words, kind, true).on_click(press)
+    }
+
+    /// One that says that it waits.
+    pub fn waiting(&self, name: &str, words: impl Into<SharedString>) -> Stateful<Div> {
+        kit::button(self.colors, self.id(name), words, Kind::Other, false)
+    }
+
+    /// One of several choices of which one is on.
+    pub fn choice(
+        &self,
+        name: &str,
+        words: &'static str,
+        on: bool,
+        press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let kind = if on { Kind::Main } else { Kind::Other };
+        kit::button(self.colors, self.id(name), words, kind, true)
+            .aria_toggled(on.into())
+            .on_click(press)
+    }
+
+    pub fn muted(&self, words: impl Into<SharedString>) -> Div {
+        kit::muted(self.colors, words)
+    }
+
+    pub fn status(&self, name: &str, words: impl Into<SharedString>) -> Stateful<Div> {
+        kit::status(self.colors, self.id(name), words, false)
+    }
+
+    pub fn problem(&self, name: &str, words: impl Into<SharedString>) -> Stateful<Div> {
+        kit::status(self.colors, self.id(name), words, true)
+    }
+
+    /// The upper part of a page, above what scrolls.
+    pub fn head(&self) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_2()
+            .px_6()
+            .py_3()
+            .border_b_1()
+            .border_color(kit::color(self.colors.border))
+    }
+
+    /// The part that scrolls.
+    pub fn body(&self, name: &str) -> Stateful<Div> {
+        div()
+            .id(self.id(name))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_6()
+            .py_4()
+            .gap_4()
+    }
+
+    /// What was said last, with a way to put it away.
+    pub fn notice(&self, model: &Entity<Model>, cx: &App) -> Option<Div> {
+        let words = model.read(cx).notice()?;
+        let own = model.clone();
+        Some(
+            line()
+                .child(self.problem("notice", words).flex_1())
+                .child(
+                    self.button("notice.close", "Close", Kind::Quiet, move |_, _, cx| {
+                        own.update(cx, Model::hush);
+                    }),
+                ),
+        )
+    }
+
+    /// Comments or changes that aren't done yet, and those that were refused.
+    pub fn letters<'a>(
+        &self,
+        model: &Entity<Model>,
+        letters: impl Iterator<Item = &'a Letter>,
+    ) -> Vec<Div> {
+        letters
+            .map(|letter| {
+                let op = &letter.op;
+                let words = format!("{}. {}", letter.wish.words(), letter.standing.words());
+                let refused = matches!(letter.standing, Standing::Refused(_));
+                let name = format!("letter.{op}");
+                let shown = kit::status(self.colors, self.id(&name), words, refused);
+                let (again, gone) = (op.clone(), op.clone());
+                line().child(shown.flex_1()).when(refused, |x| {
+                    x.child(self.button(
+                        &format!("{name}.again"),
+                        "Try again",
+                        Kind::Other,
+                        press(model, move |services, accounts, now| {
+                            services.try_again(accounts, &again, now)
+                        }),
+                    ))
+                    .child(self.button(
+                        &format!("{name}.discard"),
+                        "Discard",
+                        Kind::Quiet,
+                        press(model, move |services, accounts, now| {
+                            services.give_up(accounts, &gone, now)
+                        }),
+                    ))
+                })
+            })
+            .collect()
+    }
+}
+
+/// Things beside each other, on more lines if they don't fit.
+pub fn line() -> Div {
+    div().flex().flex_wrap().items_center().gap_2().w_full()
+}
+
+pub fn stack() -> Div {
+    div().flex().flex_col().gap_2().w_full()
+}
+
+/// How what is shown stands to what there is.
+#[derive(Clone, Copy)]
+pub struct Age<'a> {
+    pub at: Option<i64>,
+    pub loading: bool,
+    pub problem: Option<&'a Failure>,
+}
+
+impl<'a> Age<'a> {
+    pub fn of<T>(one: &'a Loaded<T>) -> Self {
+        Self {
+            at: one.at(),
+            loading: one.is_loading(),
+            problem: one.problem(),
+        }
+    }
+
+    pub fn of_list<T: Named>(one: &'a List<T>) -> Self {
+        Self {
+            at: one.at(),
+            loading: one.is_loading(),
+            problem: one.problem(),
+        }
+    }
+
+    /// Whether what is shown is what there is, how old it is otherwise, and why.
+    pub fn words(self, online: bool, now: i64, offset: Offset) -> String {
+        let old = as_of(self.at, now, offset);
+        match (self.problem, self.at) {
+            (Some(problem), Some(_)) => format!("{} {old}.", problem.message),
+            (Some(problem), None) => problem.message.clone(),
+            (None, _) if !online => format!("You’re offline. {old}."),
+            (None, None) => "Loading…".into(),
+            (None, Some(_)) if self.loading => format!("Loading… {old}."),
+            (None, Some(at)) => format!("Updated {}", ago(at, now, offset)),
+        }
+    }
+}
+
+/// Where a click opens something.
+pub fn place_of(event: &ClickEvent, cx: &App) -> Place {
+    let modifiers = event.modifiers();
+    if modifiers.secondary(cx) {
+        Place::NewTab
+    } else if modifiers.shift {
+        Place::OtherPane
+    } else {
+        Place::Here
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aulora_api::Code;
+
+    #[test]
+    fn it_never_shows_old_content_as_new() {
+        let failure = Failure {
+            code: Code::Unavailable,
+            message: "GitHub doesn’t answer.".into(),
+            retry_after_ms: None,
+        };
+        let now = 1_800_000_000_000;
+        let words = |at, loading, problem, online| {
+            let age = Age {
+                at,
+                loading,
+                problem,
+            };
+            age.words(online, now, &|_| 0)
+        };
+        let hour = Some(now - 3_600_000);
+        assert_eq!(words(None, true, None, true), "Loading…");
+        assert_eq!(words(hour, false, None, true), "Updated 1 hour ago");
+        assert_eq!(
+            words(hour, false, None, false),
+            "You’re offline. Last updated 1 hour ago."
+        );
+        assert_eq!(
+            words(hour, false, Some(&failure), true),
+            "GitHub doesn’t answer. Last updated 1 hour ago."
+        );
+        assert_eq!(
+            words(None, false, None, false),
+            "You’re offline. Not loaded yet."
+        );
+    }
+}

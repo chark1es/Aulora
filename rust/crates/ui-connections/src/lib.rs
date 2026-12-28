@@ -1,0 +1,186 @@
+//! GitHub, the calendar, meetings and connected accounts in the desktop app. See the README.
+
+mod calendar;
+mod connect;
+mod form;
+mod github;
+mod meetings;
+mod model;
+mod parts;
+mod thread;
+mod written;
+
+use std::rc::Rc;
+
+use aulora_api::Id;
+use aulora_client_connections::day::Date;
+use aulora_feature::HostAccount as _;
+use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register};
+use aulora_workspace::Route;
+use gpui::{
+    AnyView, App, AppContext as _, Entity, FocusHandle, Focusable, Global, Render, SharedString,
+};
+
+use self::{
+    calendar::CalendarView,
+    connect::ConnectView,
+    github::{HubView, Page},
+    meetings::MeetingsView,
+    thread::ThreadView,
+};
+pub use self::{
+    meetings::{Join, enter},
+    model::Model,
+};
+
+/// Adds the four sections. Call it before the first window opens. Without [`Join`] nobody can
+/// join a meeting, and the pages don't offer it.
+pub fn install() {
+    register(Connections);
+    register(GitHub);
+    register(Calendar);
+    register(Meetings);
+}
+
+/// Everything here keeps its drafts in the account, so a screen has none of its own.
+struct Tab<V>(Entity<V>);
+
+impl<V: Render + Focusable> Screen for Tab<V> {
+    fn view(&self) -> AnyView {
+        self.0.clone().into()
+    }
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.0.read(cx).focus_handle(cx)
+    }
+    fn revision(&self, _: &App) -> u64 {
+        0
+    }
+}
+
+fn model(host: &Host, cx: &mut App) -> Option<Entity<Model>> {
+    let access = host.account(cx)?;
+    Some(Model::open(&access, cx))
+}
+
+/// The accounts whose reminders and doors go on without a tab.
+#[derive(Default)]
+struct Kept(Vec<Entity<Model>>);
+impl Global for Kept {}
+
+/// Follows the account of a server for as long as somebody is signed in to it, also without a
+/// tab. Otherwise nobody would be reminded of an event, or let in at a door. Calling it again
+/// changes nothing.
+pub fn keep(server: &str, cx: &mut App) {
+    let Some(access) = aulora_feature::account(server, cx) else {
+        return;
+    };
+    let kept = &mut cx.default_global::<Kept>().0;
+    let kept = std::mem::take(kept);
+    let mut kept: Vec<_> = kept
+        .into_iter()
+        .filter(|model| model.read(cx).services(cx).is_some())
+        .collect();
+    if !kept
+        .iter()
+        .any(|model| model.read(cx).access().number() == access.number())
+    {
+        let model = Model::open(&access, cx);
+        cx.subscribe(&model, |model, say, cx| enter(&model, say, cx))
+            .detach();
+        kept.push(model);
+    }
+    cx.set_global(Kept(kept));
+}
+
+struct Connections;
+impl Feature for Connections {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "connections",
+            name: "Connected accounts",
+            glyph: "lock",
+        }
+    }
+    fn title(&self, route: &Route) -> Option<SharedString> {
+        route.kind().is_none().then(|| "Connected accounts".into())
+    }
+    fn open(&self, _: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+        let model = model(&host, cx);
+        Rc::new(Tab(cx.new(|cx| ConnectView::new(model, host, cx))))
+    }
+}
+
+struct GitHub;
+impl Feature for GitHub {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "github",
+            name: "GitHub",
+            glyph: "github",
+        }
+    }
+    fn title(&self, route: &Route) -> Option<SharedString> {
+        Page::of(route).map(|page| page.title())
+    }
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+        let model = model(&host, cx);
+        let repository = match Page::of(route) {
+            Some(Page::Thread(subject)) => {
+                return Rc::new(Tab(cx.new(|cx| ThreadView::new(model, host, subject, cx))));
+            }
+            Some(Page::Repository(name)) => Some(name),
+            Some(Page::Home) | None => None,
+        };
+        Rc::new(Tab(cx.new(|cx| HubView::new(model, host, repository, cx))))
+    }
+}
+
+struct Calendar;
+impl Feature for Calendar {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "calendar",
+            name: "Calendar",
+            glyph: "calendar",
+        }
+    }
+    fn title(&self, route: &Route) -> Option<SharedString> {
+        match route.kind() {
+            None => Some("Calendar".into()),
+            Some("day") => day(route).map(|day| day.short(day).into()),
+            Some(_) => None,
+        }
+    }
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+        let model = model(&host, cx);
+        let day = day(route);
+        Rc::new(Tab(cx.new(|cx| CalendarView::new(model, host, day, cx))))
+    }
+}
+
+fn day(route: &Route) -> Option<Date> {
+    Date::parse(route.id()?)
+}
+
+struct Meetings;
+impl Feature for Meetings {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "meetings",
+            name: "Meetings",
+            glyph: "video",
+        }
+    }
+    fn title(&self, route: &Route) -> Option<SharedString> {
+        match route.kind() {
+            None => Some("Meetings".into()),
+            Some("meeting") => Some("Meeting".into()),
+            Some(_) => None,
+        }
+    }
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+        let model = model(&host, cx);
+        let meeting = route.id().and_then(Id::new);
+        Rc::new(Tab(cx.new(|cx| MeetingsView::new(model, host, meeting, cx))))
+    }
+}

@@ -35,6 +35,8 @@ struct Act {
     part: Part,
     /// What to read again when it is done.
     then: Then,
+    /// The draft that it came from, which goes once the server has it.
+    draft: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -251,6 +253,10 @@ impl Services {
         let act = self.acts.remove(at);
         match (result, act.then) {
             (_, Then::Form) => {
+                // Also if the form is closed by now. Otherwise somebody would send it twice.
+                if let Some(draft) = act.draft.as_ref().filter(|_| result.is_ok()) {
+                    self.drafts.typed(ctx, draft, String::new());
+                }
                 let result = result.cloned().map_err(Clone::clone);
                 self.ended.push((act.op, result));
             }
@@ -520,6 +526,7 @@ impl Services {
     /// The order goes first, so that a crash can't lose the words.
     fn send(&mut self, ctx: &mut Ctx<'_>, wish: Wish, draft: &str) {
         match self.letters.post(ctx, wish) {
+            Some(_) if draft.is_empty() => {}
             Some(_) => self.drafts.typed(ctx, draft, String::new()),
             None => ctx.tell(NO_ID),
         }
@@ -562,7 +569,8 @@ impl Services {
         })
     }
 
-    /// Sends a change of an event, and forgets the draft that it was written in.
+    /// Sends a change of an event, and forgets the draft that it was written in, if it has a
+    /// name.
     /// [`Services::letters`] has it until Google does.
     pub fn change_event(
         &mut self,
@@ -576,14 +584,16 @@ impl Services {
 
     // Meetings. Their forms stay open until the server has answered.
 
-    /// The ID is for [`Services::ended`]. Nothing if this device can't send it.
+    /// The ID is for [`Services::ended`]. Nothing if this device can't send it. `draft` is the
+    /// one that it was written in, and goes once the server has the meeting.
     pub fn plan(
         &mut self,
         accounts: &mut Accounts,
         meeting: &CreateMeeting,
+        draft: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        self.follow_up(accounts, now, meeting, Part::Meetings, Then::Form)
+        self.fill_in(accounts, now, meeting, draft)
     }
 
     /// The same for a change.
@@ -591,9 +601,10 @@ impl Services {
         &mut self,
         accounts: &mut Accounts,
         meeting: &UpdateMeeting,
+        draft: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        self.follow_up(accounts, now, meeting, Part::Meetings, Then::Form)
+        self.fill_in(accounts, now, meeting, draft)
     }
 
     pub fn cancel_meeting(&mut self, accounts: &mut Accounts, meeting: Id, now: Now) -> Step {
@@ -676,22 +687,24 @@ impl Services {
         Some(self.ended.remove(at).1)
     }
 
-    fn follow_up<C: Command>(
+    fn fill_in<C: Command>(
         &mut self,
         accounts: &mut Accounts,
         now: Now,
         command: &C,
-        part: Part,
-        then: Then,
+        draft: &str,
     ) -> (Option<Id>, Step) {
         let mut sent = None;
         let step = self.act(accounts, now, |this, ctx| {
+            // Without an ID, the form itself says that nothing was sent.
             sent = ctx.change(command);
-            match sent.clone() {
-                Some(op) => this.acts.push(Act { op, part, then }),
-                None => ctx.tell(NO_ID),
-            }
-            ctx.changed(part);
+            this.acts.extend(sent.clone().map(|op| Act {
+                op,
+                part: Part::Meetings,
+                then: Then::Form,
+                draft: Some(draft.to_owned()),
+            }));
+            ctx.changed(Part::Meetings);
         });
         (sent, step)
     }
@@ -704,7 +717,18 @@ impl Services {
         part: Part,
         then: Then,
     ) -> Step {
-        self.follow_up(accounts, now, command, part, then).1
+        self.act(accounts, now, |this, ctx| {
+            match ctx.change(command) {
+                Some(op) => this.acts.push(Act {
+                    op,
+                    part,
+                    then,
+                    draft: None,
+                }),
+                None => ctx.tell(NO_ID),
+            }
+            ctx.changed(part);
+        })
     }
 
     // Drafts. Forms are JSON, for example of
