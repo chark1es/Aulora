@@ -80,7 +80,7 @@ pub(super) struct TextInput {
     focus_handle: FocusHandle,
     pub(super) content: SharedString,
     pub(super) placeholder: SharedString,
-    label: Option<SharedString>,
+    pub(super) label: Option<SharedString>,
     pub(super) id: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,

@@ -184,6 +184,16 @@ impl Host {
         });
     }
 
+    /// Asks the app for what only it can do with accounts, such as signing out of
+    /// [`Self::server`].
+    pub fn request(&self, request: AccountRequest, cx: &mut App) {
+        let _ = self.shell.update(cx, |shell, cx| {
+            if shell.server == self.server && self.has_tab(shell) {
+                cx.emit(request);
+            }
+        });
+    }
+
     /// Closes this tab without asking about [`Screen::unsaved`] work.
     pub fn close(&self, w: &mut Window, cx: &mut App) {
         let (host, w) = (self.clone(), w.window_handle());

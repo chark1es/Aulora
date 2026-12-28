@@ -2,7 +2,7 @@
 
 Written 28 December 2026. It connects the shell of M1 to the 2.0 server. Where it disagrees with
 [the architecture](architecture.md), the architecture wins. The files screens have
-[a plan of their own](desktop-files.md) and build on slices 1 to 3.
+a plan of their own and build on slices 1 to 3.
 
 ## Who decides what
 

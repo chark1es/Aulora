@@ -8,8 +8,8 @@ use super::*;
 pub enum AccountRequest {
     /// Sign in to another server.
     Add,
-    /// Sign out of the server that this window shows. Ask about [`Shell::unsaved_on`]
-    /// first.
+    /// Sign out of the server that this window shows. Ask about [`Shell::work_on`]
+    /// and [`Shell::unsent_on`] first.
     SignOut,
 }
 impl EventEmitter<AccountRequest> for Shell {}
@@ -25,6 +25,11 @@ impl Shell {
         self.change_call(|call| *call = CallState::default(), cx);
         let nobody = self.set_profile(profile::Profile::nobody(), cx);
         debug_assert!(nobody.is_ok());
+    }
+
+    /// What to draw a cover with.
+    pub fn palette(&self) -> &'static t::Palette {
+        self.colors()
     }
 
     /// The server that this window shows. `None` while nobody is signed in.
