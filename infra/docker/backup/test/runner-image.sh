@@ -31,9 +31,10 @@ VOLUMES=()
 STACKS=()
 
 # Compose on the current stack: compose [-f <second file>] <command>…
+COMPOSE_YML=docker-compose.yml
 compose() {
   AULORA_IMAGE_REGISTRY="$REGISTRY" AULORA_IMAGE_TAG="$TAG" \
-    docker compose --project-directory "$HOST" -f "$HOST/docker-compose.yml" \
+    docker compose --project-directory "$HOST" -f "$HOST/$COMPOSE_YML" \
     -p "$PROJECT-$STACK" --profile backups "$@"
 }
 
@@ -122,18 +123,28 @@ new_stack() {
   STACKS+=("$STACK")
   host_after_setup "$STACK"
   cp "$DOCKER_DIR/docker-compose.yml" "$HOST/"
+  # The service as releases up to 1.9.1 defined it.
+  sed '/^  backup:$/,/^    profiles:/ { /user: "0:0"/d }' "$HOST/docker-compose.yml" \
+    > "$HOST/older-compose.yml"
   # The name Compose gives the service's volume.
   VOLUME="$PROJECT-${STACK}_backup-data"
   VOLUMES+=("$VOLUME")
 }
 
-# The Compose service with the stand-ins: in_service [--user <id>] [arguments]
+# Runs a command below as on a server with release 1.9.1: its image and service.
+on_1_9_1() {
+  local REGISTRY="$PUBLISHED" TAG=1.9.1 COMPOSE_YML=older-compose.yml
+  "$@"
+}
+
+# The Compose service with the stand-ins:
+#   in_service [--user <id>] [-e <variable>] [arguments]
 in_service() {
   local options=()
-  if [ "${1:-}" = --user ]; then
-    options=(--user "$2")
+  while [ "${1:-}" = --user ] || [ "${1:-}" = -e ]; do
+    options+=("$1" "$2")
     shift 2
-  fi
+  done
   compose run --rm --no-deps -T "${options[@]}" \
     -v "$WORK/fake:/fake:ro" -v "$WORK/state:/state" \
     -e SETUP_DIR=/fake -e PATH="/fake/bin:$IMAGE_PATH" \
@@ -147,9 +158,12 @@ run_service() {
   in_service "$@" > "$WORK/log" 2>&1
 }
 
+# Looks at or prepares the files, in the old image on purpose: Docker gives an
+# empty volume the owner that /backup has in the image, and only the new one has
+# a /backup. Mounting it there first would repair the volume before the test.
 as_root() {
   docker run --rm --user 0 --network none -v "$VOLUME:/backup" -v "$HOST:/host" \
-    --entrypoint sh "$NEW" -c "$1"
+    --entrypoint sh "$OLD" -c "$1"
 }
 
 # One backup through the image's own entrypoint: run_once <image> [docker options]
@@ -237,35 +251,46 @@ ok "the backup is written and reported without privileges, and .env stays privat
 
 step "Compose service: a volume that 1.9.1 left to root"
 new_stack root-volume
+# The server as it is today: its runner can't start, but Docker made the volume.
+if on_1_9_1 run_service; then
+  bad "1.9.1 got past the private .env"
+fi
+grep -qi 'permission denied' "$WORK/log" || bad "1.9.1 stopped for another reason"
+[ "$(as_root 'stat -c %u /backup')" = 0 ] || bad "the volume was expected to belong to root"
+# Its operator then used the one-off command from the backup guide.
+on_1_9_1 run_service --user 0 -e HOST_ENV_FILE=/dev/null || bad "1.9.1 failed as root"
+reported '"status":"succeeded"' || bad "1.9.1 reported no success as root"
+first="$(as_root 'cd /backup && ls -d 2*')"
+[ "$(as_root "stat -c %u /backup/$first")" = 0 ] || bad "the backup was expected to belong to root"
 mkdir "$HOST/outside"
 echo untouched > "$HOST/outside/file"
-as_root 'chown -R 0:0 /host/outside'
-docker run --rm --user 0 -v "$VOLUME:/backup" --entrypoint sh "$OLD" -c '
-  mkdir /backup/20260101T000000Z && echo old > /backup/20260101T000000Z/postgres.dump
-  ln -s /host/outside /backup/link && ln -s /host/outside/file /backup/20260101T000000Z/link'
-[ "$(as_root 'stat -c %u /backup')" = 0 ] || bad "the volume was expected to belong to root"
+as_root "chown -R 0:0 /host/outside
+  ln -s /host/outside /backup/link && ln -s /host/outside/file /backup/$first/link"
 backs_up
 grep -q 'giving /backup to the runner' "$WORK/log" || bad "the volume was not taken over"
 [ -z "$(as_root 'find /backup ! -user 10001')" ] || bad "some files still belong to another user"
 [ "$(as_root 'stat -c %u /host/outside /host/outside/file | sort -u')" = 0 ] ||
   bad "a link led out of the volume"
-as_root 'grep -qx old /backup/20260101T000000Z/postgres.dump' || bad "the old backup is gone"
-ok "it is taken over with its files, and links are not followed"
+as_root "test -s /backup/$first/postgres.dump" || bad "the first backup is gone"
+ok "it is taken over with its backup, and links are not followed"
 
 # A wrong owner deep inside would only be seen, and changed, by a full walk.
-as_root 'chown 0:0 /backup/20260101T000000Z/postgres.dump'
+as_root "chown 0:0 /backup/$first/postgres.dump"
 backs_up
-[ "$(as_root 'stat -c %u /backup/20260101T000000Z/postgres.dump')" = 0 ] ||
+[ "$(as_root "stat -c %u /backup/$first/postgres.dump")" = 0 ] ||
   bad "the whole volume was walked again"
 ok "later starts don't walk the volume"
 
 step "Compose service: a volume repaired by hand, with a backup from 1.9.1"
 new_stack old-id
-docker run --rm --user 0 -v "$VOLUME:/backup" --entrypoint chown "$OLD" aulora:aulora /backup
-( HOST="$WORK/host-empty" && run_once "$OLD" ) || bad "1.9.1 could not make the first backup"
+# This server works today: the volume was given to 1.9.1's runner, and .env is
+# out of its way.
+on_1_9_1 compose run --rm --no-deps --user 0 --entrypoint chown backup -R aulora:aulora /backup
+on_1_9_1 run_service -e HOST_ENV_FILE=/dev/null || bad "1.9.1 could not make the first backup"
 reported '"status":"succeeded"' || bad "1.9.1 did not report the first backup"
-first="$(as_root 'cd /backup && ls -d */')"
-[ "$(as_root "stat -c %u /backup/$first")" = "$OLD_ID" ] || bad "the backup has another owner"
+first="$(as_root 'cd /backup && ls -d 2*')"
+[ "$(as_root "stat -c %u /backup /backup/$first | sort -u")" = "$OLD_ID" ] ||
+  bad "the volume or the backup has another owner"
 backs_up
 as_root "test -s /backup/$first/postgres.dump" || bad "the first backup is gone"
 [ -z "$(as_root 'find /backup ! -user 10001')" ] || bad "some files still have the old id"
@@ -283,8 +308,9 @@ ok "both work"
 step "an older Compose file with this image"
 # It starts the runner as aulora, so nothing can take the volume over.
 new_stack old-compose
-sed -i '/^  backup:$/,/^    profiles:/ { /user: "0:0"/d }' "$HOST/docker-compose.yml"
-docker run --rm --user 0 -v "$VOLUME:/backup" --entrypoint sh "$OLD" -c 'echo old > /backup/kept'
+on_1_9_1 compose run --rm --no-deps --user 0 --entrypoint sh backup -c 'echo old > /backup/kept'
+[ "$(as_root 'stat -c %u /backup')" = 0 ] || bad "the volume was expected to belong to root"
+COMPOSE_YML=older-compose.yml
 if run_service; then
   bad "a volume of root was expected to refuse the backup"
 fi
@@ -292,7 +318,9 @@ reported 'cannot write to /backup' || bad "the report doesn't name the volume"
 cat "$WORK/state/reports"
 # The command from apps/docs/content/backups.md.
 compose run --rm --no-deps --user 0 --entrypoint chown backup -R aulora:aulora /backup
-backs_up
+run_service || bad "the backup still fails after the guide's command"
+reported '"status":"succeeded"' || bad "no success was reported after the guide's command"
+COMPOSE_YML=docker-compose.yml
 as_root 'grep -qx old /backup/kept' || bad "the old file is gone"
 ok "the failure names the volume, and the guide's command repairs it"
 
