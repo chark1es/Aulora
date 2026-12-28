@@ -137,6 +137,9 @@ lists to choose from, sparklines and newer conditional formats, which Excel keep
 apart, columns of tables, and shapes that show a cell. A reference to what was taken out
 becomes `#REF!`. Shared formulas in the sheet are written out one by one.
 
+**A new text takes the place of the whole cell's, in one format.** What was bold in
+only a part of it isn't any more, as after typing over a cell in Excel.
+
 A stored result is kept if its formula reads the same cells as before. It is
 dropped if a range it reads grew, shrank or went, if it asks where a cell is, or
 if its inputs can't be named, and so is whatever depends on it. The calculation
