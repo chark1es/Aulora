@@ -105,11 +105,21 @@ async fn never_sent_and_late(shared: bool) -> (World, String, i64) {
     (world, edit, version)
 }
 
+const LEFT_OUT: [&str; 2] = ["G1 a listing left it out", "G7 ambiguous placement"];
+
+/// The common pair when the first session left `active` (R7).
+async fn boundary(world: &World) -> i64 {
+    let stored = "SELECT boundary_revision::text FROM drive_sessions
+                  WHERE link_id=$1 ORDER BY created_at,id";
+    world.texts(stored).await[0].parse().unwrap()
+}
+
 // It is found out only when its watch is over.
 both!(
     a_late_match_widens_what_that_push_may_have_gone_over,
     |shared| {
         let (world, edit, version) = never_sent_and_late(shared).await;
+        let base = boundary(&world).await;
         world.after_the_watch().await;
         world.fake.state().hidden.retain(|r| *r == edit);
         world.clock.advance(61 * MINUTE);
@@ -117,11 +127,8 @@ both!(
         // Drive now shows X in a late entry, as head at a version below the pair's.
         world.fake.report(&world.drive_file, &edit, version);
         world.sync().await;
-        assert!(
-            owed_by_name(&world, &edit).await,
-            "{:?}",
-            world.status().await
-        );
+        // No listing ever showed it.
+        world.recovered(&edit, base, &LEFT_OUT).await;
         assert_eq!(world.status().await.state, LinkState::Active);
         world.check().await;
     }
@@ -130,6 +137,7 @@ both!(
 // The same during the watch, where the match is G8, with X seen before it.
 both!(a_late_completion_reopens_what_e2_had_explained, |shared| {
     let (world, edit, version) = never_sent_and_late(shared).await;
+    let base = boundary(&world).await;
     world.sync().await;
     assert_eq!(world.head_bytes().await, pdf("synthetic-C"));
     world.fake.report(&world.drive_file, &edit, version);
@@ -142,11 +150,7 @@ both!(a_late_completion_reopens_what_e2_had_explained, |shared| {
     world.fake.state().hidden.retain(|r| *r == edit);
     world.run().await;
     assert_eq!(world.status().await.state, LinkState::Stopped);
-    assert!(
-        owed_by_name(&world, &edit).await,
-        "{:?}",
-        world.status().await
-    );
+    world.recovered(&edit, base, &LEFT_OUT).await;
     world.check().await;
 });
 

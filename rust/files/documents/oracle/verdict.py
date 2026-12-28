@@ -7,10 +7,15 @@ import pathlib
 import sys
 
 
+# Of the results compared, the share that may be left out because the programs
+# differ there by a documented rule. More would mean the rules excuse too much.
+MOST_APART = 0.05
+
+
 def control(case):
     """Whether the run means nothing unless this case was judged."""
     probed = "stored" in case.get("probe", {})
-    return "reported" in case or probed or case["kind"] in ("grammar", "shared")
+    return "reported" in case or probed or case["kind"] in ("grammar", "shared", "values")
 
 
 def judge(case, line):
@@ -21,6 +26,15 @@ def judge(case, line):
         if line["wrong_count"]:
             return f"{line['wrong_count']} cells stated wrongly: {line['wrong']}"
         return f"controls not reported: {line['missed']}" if line["missed"] else None
+    if case["kind"] == "values":
+        if line["wrong_count"]:
+            return f"{line['wrong_count']} results differ: {line['wrong']}"
+        if not line["compared"]:
+            return "nothing was compared"
+        apart = sum(case["apart"].values())
+        if apart > MOST_APART * line["compared"]:
+            return f"{apart} results left out beside {line['compared']} compared"
+        return None
     if case["kind"] == "grammar":
         if line["rejected"]:
             return f"accepted formulas LibreOffice can't read: {line['rejected'][:8]}"
@@ -30,8 +44,15 @@ def judge(case, line):
         return f"a stale result went unreported: {missed}" if missed else None
     if line.get("stale"):
         return f"{line['stale_count']} stale results, such as {line['stale']}"
-    if line.get("found") is False:
-        return "the new text wasn't found"
+    asked = case.get("expect", {})
+    if asked.get("looks") and "looks" not in line:
+        return "how it looks wasn't checked"
+    if asked.get("text") and "missing" not in line:
+        return "its text wasn't checked"
+    if line.get("looks"):
+        return f"it doesn't look as asked: {line['looks'][:4]}"
+    if line.get("missing"):
+        return f"its text wasn't found: {line['missing']}"
     probe = case.get("probe")
     if probe and line.get("recalculated") != probe["value"]:
         return f"read {line.get('recalculated')}, not {probe['value']}"
@@ -70,6 +91,13 @@ def main(output, root):
                 f"{path.parent.name}: {line['compared']} shared cells stated as "
                 f"LibreOffice reads them, {case['unread']} left unread"
             )
+        elif case["kind"] == "values":
+            print(
+                f"{path.parent.name}: {line['compared']} results as LibreOffice "
+                f"works them out, {case['untold']} not told"
+            )
+            for rule, count in case["apart"].items():
+                print(f"  {count} left out, since in Excel {rule}")
         elif case["kind"] == "grammar":
             print(f"{path.parent.name}: {case['accepted']} accepted formulas read")
     totals = {k: sum(l.get(k, 0) for l in lines) for k in ("kept", "unjudged")}

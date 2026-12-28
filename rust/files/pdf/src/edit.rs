@@ -4,9 +4,9 @@
 
 use crate::Refusal;
 use crate::annot;
-use crate::highlight::{Highlight, NAME_TAKEN};
 use crate::lex::Lexer;
 use crate::limits::TOO_MUCH;
+use crate::mark::{Mark, NAME_TAKEN};
 use crate::objects::{Object, Reader};
 use crate::page::Page;
 use crate::parse::{DAMAGED, Parser};
@@ -14,7 +14,7 @@ use crate::value::{Array, Dict, ObjectId, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-const STRAY: Refusal = Refusal("the page holds something that readers take differently");
+pub(crate) const STRAY: Refusal = Refusal("the page holds something that readers take differently");
 
 /// A page's annotations as they are.
 #[derive(Default)]
@@ -28,7 +28,7 @@ pub(crate) struct Annotations {
 pub(crate) struct PageChange {
     pub page: ObjectId,
     pub before: Rc<Annotations>,
-    /// Indices into the highlights, with the annotation made for each.
+    /// Indices into the marks, with the annotation made for each.
     pub added: Vec<(usize, ObjectId)>,
 }
 
@@ -53,16 +53,16 @@ struct Planner<'r, 'a, 'h> {
 pub(crate) fn plan(
     reader: &Reader,
     pages: &[Page],
-    highlights: &[Highlight],
+    marks: &[Mark],
     next: u32,
 ) -> Result<Changes, Refusal> {
     let mut by_page: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (i, highlight) in highlights.iter().enumerate() {
-        by_page.entry(highlight.page).or_default().push(i);
+    for (i, mark) in marks.iter().enumerate() {
+        by_page.entry(mark.page()).or_default().push(i);
     }
     let mut planner = Planner {
         reader,
-        wanted: highlights.iter().map(|h| h.name.as_str()).collect(),
+        wanted: marks.iter().map(Mark::name).collect(),
         shared: HashMap::new(),
         changes: Changes {
             objects: Vec::new(),
@@ -73,7 +73,7 @@ pub(crate) fn plan(
         appended: 0,
     };
     for (page, wanted) in by_page {
-        planner.page(&pages[page], &wanted, highlights)?;
+        planner.page(&pages[page], &wanted, marks)?;
     }
     Ok(planner.changes)
 }
@@ -97,12 +97,7 @@ impl Planner<'_, '_, '_> {
         Ok(())
     }
 
-    fn page(
-        &mut self,
-        page: &Page,
-        wanted: &[usize],
-        highlights: &[Highlight],
-    ) -> Result<(), Refusal> {
+    fn page(&mut self, page: &Page, wanted: &[usize], marks: &[Mark]) -> Result<(), Refusal> {
         let object = self.reader.object(page.id)?.ok_or(DAMAGED)?;
         let Value::Dict(dict) = &object.value else {
             return Err(DAMAGED);
@@ -113,14 +108,14 @@ impl Planner<'_, '_, '_> {
         let before = self.annotations(&object, dict)?;
         let mut added = Vec::with_capacity(wanted.len());
         for &i in wanted {
-            let highlight = &highlights[i];
-            if before.names.contains(&highlight.name) {
+            let mark = &marks[i];
+            if before.names.contains(mark.name()) {
                 return Err(NAME_TAKEN);
             }
             let (annotation, appearance) = (self.number()?, self.number()?);
-            let made = annot::annotation(highlight, page.id, appearance);
+            let made = annot::annotation(mark, page, appearance);
             self.put(annotation, made)?;
-            self.put(appearance, annot::appearance(highlight))?;
+            self.put(appearance, annot::appearance(mark, page))?;
             self.changes.added.extend([annotation, appearance]);
             added.push((i, annotation));
         }
