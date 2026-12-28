@@ -1007,6 +1007,13 @@ impl Services {
         self.drafts.is_any()
     }
 
+    /// Stands for what is written in all of them. Another number after each change, so that the
+    /// question can come again. Nothing if nothing is written. Right after a start only
+    /// [`has_unsaved`](crate::has_unsaved) knows.
+    pub fn unsaved_mark(&self) -> Option<u64> {
+        self.drafts.mark()
+    }
+
     /// Whether everything of it is written down.
     pub fn is_draft_saved(&self, name: &str) -> bool {
         self.drafts.is_saved(name)
