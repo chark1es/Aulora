@@ -169,7 +169,10 @@ describe("sendWebPush", () => {
   it("reports a redirect or a failed request instead of following or throwing", async () => {
     const { config } = await makeVapidKeys();
     const redirect = (async () =>
-      new Response("", { status: 307, headers: { location: "http://minio:9000/" } })) as typeof fetch;
+      new Response("", {
+        status: 307,
+        headers: { location: "http://minio:9000/" },
+      })) as typeof fetch;
     expect(await sendWebPush(SUBSCRIPTION, config, { fetch: redirect })).toEqual({
       ok: false,
       status: 307,
