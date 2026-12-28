@@ -1,12 +1,28 @@
-use crate::{Kept, Servers, Shared, View, worker::Worker};
+use crate::{
+    Kept, Servers, Shared, View,
+    rescue::{self, Rescued},
+    worker::Worker,
+};
 use aulora_api::{Config, Id};
-use aulora_storage::{Account, Purged, Store, Window};
-use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
+use aulora_storage::{Account, Store, Window};
+use aulora_web_client::{
+    Gate, Http, Link, Live, News, Owner, Restore, Route, check,
+    log::{self, Level},
+    owner,
+};
 use aulora_web_storage::{Local, Saving};
 use leptos::{prelude::*, task::spawn_local};
-use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    rc::Rc,
+    time::Duration,
+};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use web_sys::{Element, HtmlAnchorElement, HtmlElement, MouseEvent, VisibilityState};
+use web_sys::{
+    Element, HtmlAnchorElement, HtmlElement, MessageEvent, MouseEvent, ServiceWorkerRegistration,
+    VisibilityState,
+};
 
 /// The version that a server's minimum is compared with.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -21,6 +37,8 @@ const WINDOW: &str = "web";
 const AWAY: f64 = 5. * 60. * 1000.;
 const LOOK_ROUND: Duration = Duration::from_secs(15);
 const FORMAT: &str = "web:1 ";
+/// Nobody can tell what it was, or whether it was sent already.
+const UNREAD: &str = "This browser can't read everything that it kept from a place that you can't open any more. If you didn't send something there, it can be lost.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
@@ -81,6 +99,13 @@ pub struct Shell {
     announcement: Shared<String>,
     saving: Shared<Saving>,
     told: RwSignal<Option<String>>,
+    /// What this person wrote in places that they can't open any more. It is only here, until
+    /// they have copied what they need.
+    rescued: RwSignal<Vec<Rescued>>,
+    /// The server needs a newer client than this one.
+    pub(crate) outdated: RwSignal<bool>,
+    /// Connected before.
+    met: StoredValue<bool>,
     account: Signal<Option<Id>>,
     start: StoredValue<Option<Route>>,
     worker: Worker,
@@ -121,6 +146,9 @@ impl Shell {
             announcement: Shared::new(String::new()),
             saving: Shared::new(Saving::Saved),
             told: RwSignal::new(None),
+            rescued: RwSignal::new(vec![]),
+            outdated: RwSignal::new(false),
+            met: StoredValue::new(false),
             account,
             start: StoredValue::new(start),
             worker: Worker::new(),
@@ -249,6 +277,23 @@ impl Shell {
         self.told.set(Some(text.into()));
     }
 
+    /// What waits for this person, before the page's title. `None` takes it away.
+    pub fn mark(&self, waiting: Option<String>) {
+        if WAITING.replace(waiting.clone()) != waiting {
+            entitle();
+        }
+    }
+
+    /// Hears the service worker: the kind of what it says, and the message.
+    pub fn hear_worker(&self, listener: impl Fn(&str, &MessageEvent) + 'static) {
+        self.worker.hear(listener);
+    }
+
+    /// The service worker's registration, which also shows notifications.
+    pub fn registration(&self) -> Option<ServiceWorkerRegistration> {
+        self.worker.registration()
+    }
+
     /// While `unsaved` is true, the browser asks before it closes the page,
     /// and no view is dropped. Call it once in a view.
     pub fn protect(&self, unsaved: Signal<bool>) {
@@ -288,6 +333,15 @@ impl Shell {
         self.told
     }
 
+    pub(crate) fn rescued(&self) -> RwSignal<Vec<Rescued>> {
+        self.rescued
+    }
+
+    /// Keeps the page from reloading for a newer client, as during a call.
+    pub fn hold_update(&self, on: bool) {
+        self.worker.hold(on);
+    }
+
     pub(crate) fn worker(&self) -> Worker {
         self.worker
     }
@@ -312,6 +366,27 @@ impl Shell {
         self.hear_other_tabs();
         self.worker.start(shell);
         self.look();
+    }
+
+    /// The server can be another version since the connection broke. An older client goes on,
+    /// so that nobody loses what they were doing, and says that it is too old.
+    fn look_again(&self) {
+        let shell = *self;
+        spawn_local(async move {
+            match check(&Http::session(), VERSION).await {
+                Gate::Open(config) => {
+                    shell.outdated.set(false);
+                    if shell
+                        .config
+                        .with_untracked(|own| own.as_ref() != Some(&*config))
+                    {
+                        shell.config.set(Some(*config));
+                    }
+                }
+                Gate::OldClient { .. } => shell.outdated.set(true),
+                _ => {}
+            }
+        });
     }
 
     /// Asks which server this is, now.
@@ -347,7 +422,16 @@ impl Shell {
                 self.link.set(*link);
                 match link {
                     _ if self.leaving.get_value() => self.close(),
-                    Link::Online => self.phase.set(Phase::Open),
+                    Link::Online => {
+                        self.phase.set(Phase::Open);
+                        // The first time, it was asked a moment ago.
+                        let again = self
+                            .met
+                            .try_update_value(|met| std::mem::replace(met, true));
+                        if again == Some(true) {
+                            self.look_again();
+                        }
+                    }
                     Link::SignedOut if self.ends_deletion() => {}
                     Link::SignedOut => {
                         // The account's stored data stays. An expired session
@@ -374,28 +458,56 @@ impl Shell {
     }
 
     /// Deletes what was stored for streams that this account may not read any
-    /// more, and says so if something unsent was among it. An unfinished purge
-    /// keeps a stream hidden and runs again later.
+    /// more. Whatever this person wrote there and didn't send is shown to them, so that they can
+    /// copy it. An unfinished purge keeps a stream hidden and runs again later.
     pub fn purge(&self, streams: &[&str]) {
         let Some(local) = self.local() else { return };
-        self.lost(&local.with(|store| store.purge(streams)));
+        let (unsent, purged) =
+            local.with(|store| (rescue::unsent(store, streams), store.purge(streams)));
+        let is_shown = |id: &String| unsent.messages.iter().any(|(own, _)| own == id);
+        let others = purged.operations.iter().filter(|id| !is_shown(id)).count();
+        let mut words = unsent.drafts;
+        words.extend(unsent.messages.into_iter().map(|(_, message)| message));
+        self.show_rescued(words);
+        let others = match others {
+            0 => None,
+            1 => Some("An unsent message was deleted, because you can't open its channel.".into()),
+            n => Some(format!(
+                "{n} unsent messages were deleted, because you can't open their channels."
+            )),
+        };
+        // Together, because the next thing that is told takes the place of the one before.
+        let damaged = unsent.is_damaged.then(|| UNREAD.to_owned());
+        let said: Vec<String> = damaged.into_iter().chain(others).collect();
+        if !said.is_empty() {
+            self.tell(said.join(" "));
+        }
+    }
+
+    /// The same for the drafts in one part of a stream, such as a card of a board: those whose
+    /// slots begin with `prefix`. They need a name: see [`Draft::named`](crate::Draft::named).
+    pub fn hand_back(&self, stream: &str, prefix: &str) {
+        let Some(local) = self.local() else { return };
+        let (words, is_damaged) = local.with(|store| rescue::take(store, stream, prefix));
+        self.show_rescued(words);
+        if is_damaged {
+            self.tell(UNREAD);
+        }
+    }
+
+    fn show_rescued(&self, words: Vec<Rescued>) {
+        if !words.is_empty() {
+            self.rescued.update(|all| all.extend(words));
+        }
     }
 
     /// Deletes every stored stream of this kind, such as `chat:`, that isn't in
     /// the list of all that this account may read.
     pub fn retain(&self, kind: &str, streams: &BTreeSet<&str>) {
         let Some(local) = self.local() else { return };
-        self.lost(&local.with(|store| store.retain(kind, streams)));
-    }
-
-    fn lost(&self, purged: &Purged) {
-        match purged.operations.len() {
-            0 => {}
-            1 => self.tell("An unsent message was deleted, because you can't open its channel."),
-            n => self.tell(format!(
-                "{n} unsent messages were deleted, because you can't open their channels."
-            )),
-        }
+        let gone = local.with(|store| store.unauthorized(kind, streams));
+        let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
+        self.purge(&gone);
     }
 
     pub(crate) fn go_home(&self) {
@@ -415,6 +527,7 @@ impl Shell {
         self.local.set_value(None);
         self.storage.set(Storage::Opening);
         self.saving.set(Saving::Saved);
+        self.rescued.set(vec![]);
     }
 
     fn welcome(&self, user: Id) {
@@ -473,6 +586,7 @@ impl Shell {
                 return;
             }
             let Ok(local) = opened else {
+                log::record(Level::Error, "storage", "what is stored can't be read");
                 shell.storage.set(Storage::Unreadable);
                 return;
             };
@@ -480,6 +594,7 @@ impl Shell {
             let saving = shell.saving;
             local.on_saving(move |now| saving.set(now.clone()));
             let state = if local.memory_only().is_some() {
+                log::record(Level::Warning, "storage", "nothing is kept after a reload");
                 Storage::MemoryOnly
             } else {
                 Storage::Ready
@@ -670,15 +785,23 @@ pub(crate) fn heading_focused() -> bool {
     focused.is_some() && focused == heading().map(Into::into)
 }
 
+thread_local! {
+    static WAITING: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
 /// Names the page after its heading.
 fn entitle() {
     if let Some(text) = heading().and_then(|h| h.text_content()) {
+        let waiting = WAITING.with_borrow(|waiting| {
+            let waiting = waiting.as_ref();
+            waiting.map_or_else(String::new, |waiting| format!("({waiting}) "))
+        });
         let title = match text.trim() {
             // A page that waits for the server has no name of its own yet.
             "Aulora" => "Aulora".to_owned(),
             name => format!("{name} · Aulora"),
         };
-        document().set_title(&title);
+        document().set_title(&format!("{waiting}{title}"));
     }
 }
 

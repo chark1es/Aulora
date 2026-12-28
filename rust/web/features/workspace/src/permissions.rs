@@ -1,6 +1,6 @@
 //! Editors for rights. `aulora-client-settings` has them in words.
 use aulora_api::access::{Permission, Permissions};
-use aulora_client_settings::words::{PLACE_RIGHTS, RIGHTS, right};
+use aulora_client_settings::words::{PLACE_RIGHTS, RIGHTS, about_right, right};
 use aulora_web_ui::{Choice, Toggle};
 use leptos::prelude::*;
 
@@ -24,7 +24,11 @@ pub fn RightsEditor(rights: RwSignal<Permissions>) -> impl IntoView {
                     let change = Callback::new(move |on| {
                         rights.update(|rights| *rights = with(*rights, permission, on));
                     });
-                    view! { <Toggle label=*text checked on_change=change /> }
+                    let about = about_right(permission);
+                    view! {
+                        <Toggle label=*text checked on_change=change />
+                        {about.map(|about| view! { <p class="hint">{about}</p> })}
+                    }
                 })
                 .collect_view()}
         </fieldset>

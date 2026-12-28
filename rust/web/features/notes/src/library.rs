@@ -17,6 +17,10 @@ use aulora_web_ui::{For, Show, empty, fresh_id, icon, icons};
 use aulora_web_workspace::workspace;
 use leptos::{ev::DragEvent, prelude::*};
 
+/// So many notes are drawn at once. The others follow, so that the page answers meanwhile
+/// also if there are thousands.
+const STEP: usize = 100;
+
 pub fn library(shell: Shell) -> AnyView {
     let shelf = Shelf::new(shell);
     let which = RwSignal::new(Which::All);
@@ -66,11 +70,33 @@ pub fn library(shell: Shell) -> AnyView {
             .with(|which| shelf.read(|s| s.notes(which).into_iter().cloned().collect::<Vec<_>>()));
         found.unwrap_or_default()
     });
+    // Of which place, and how many.
+    let drawn = RwSignal::new((Which::All, STEP));
+    let most = move || {
+        which.with(|which| drawn.with(|(of, count)| if of == which { *count } else { STEP }))
+    };
+    Effect::new(move |_| {
+        let (place, count) = (which.get(), most());
+        if count < notes.with(Vec::len) {
+            request_animation_frame(move || {
+                drawn.try_set((place, count + STEP));
+            });
+        }
+    });
+    let some = move || {
+        let most = most();
+        notes.with(|notes| notes.iter().take(most).cloned().collect::<Vec<_>>())
+    };
+    // A row that read the library itself would be drawn again for every change of any note.
+    let tags = Memo::new(move |_| {
+        let all = shelf.read(|s| s.tags().into_iter().cloned().collect::<Vec<Tag>>());
+        all.unwrap_or_default()
+    });
     let loading = move || shelf.read(|_| ()).is_none() && !shelf.closed.get();
     let coming = move || shelf.read(|shelves| shelves.next().is_some()) == Some(true);
     let heading = fresh_id("notes");
     let row = move |note: NoteSummary| {
-        view! { <Row shelf note edits=edits chosen dragged /> }
+        view! { <Row note tags edits=edits chosen dragged /> }
     };
     view! {
         <div class="library">
@@ -115,7 +141,7 @@ pub fn library(shell: Shell) -> AnyView {
                         </Show>
                         <ul role="list" class="note-list" aria-labelledby=heading.clone()>
                             <For
-                                each=move || notes.get()
+                                each=some
                                 key=|note| {
                                     (note.id.clone(), note.revision, note.updated_at)
                                 }
@@ -144,8 +170,10 @@ pub fn library(shell: Shell) -> AnyView {
 
 #[component]
 fn Row(
-    shelf: Shelf,
     note: NoteSummary,
+    /// All that there are.
+    #[prop(into)]
+    tags: Signal<Vec<Tag>>,
     edits: Memo<bool>,
     chosen: RwSignal<Option<Id>>,
     dragged: RwSignal<Option<Id>>,
@@ -154,12 +182,11 @@ fn Row(
     let title = note_title(&note);
     let named = title.clone();
     let editor = note.last_editor.clone();
-    let tags = note.tags.clone();
+    let own = note.tags.clone();
     let tags = move || {
-        let all = shelf.read(|shelves| {
-            let mut own = shelves.tags();
-            own.retain(|tag| tags.contains(&tag.id));
-            own.into_iter().cloned().collect::<Vec<Tag>>()
+        let found = tags.with(|all| {
+            let all = all.iter().filter(|tag| own.contains(&tag.id));
+            all.cloned().collect::<Vec<Tag>>()
         });
         let label = |tag: Tag| {
             view! {
@@ -168,10 +195,7 @@ fn Row(
                 </li>
             }
         };
-        all.unwrap_or_default()
-            .into_iter()
-            .map(label)
-            .collect_view()
+        found.into_iter().map(label).collect_view()
     };
     let begin = move |event: DragEvent| {
         if !edits.get_untracked() {

@@ -15,8 +15,13 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
   desktop has the same [rules](../media/README.md#the-voice-for-the-transcript) in its engine.
 - **Reading transcripts** is in [`transcript`](src/transcript.rs): the list, the lines of one as turns, and what can be
   done about a summary.
+- **Devices** are chosen in [`devices`](src/devices.rs): what a browser keeps, with the names of 1.x, and what of it
+  needs the microphone to be opened again.
+- **A poor connection** makes a camera smaller and then turns it off, by the rule in [`network`](src/network.rs).
+- **Moderators and hosts** find what they may do about whom in [`moderate`](src/moderate.rs).
 - **Whoever invites guests** finds the rest in [`invite`](src/invite.rs): the code and address of a link, how long it
   can last, whether it still works, and who waits to be let in.
+- **A small window** with room for one shows whom [`focus`](src/focus.rs) names.
 - **The stage** in [`stage`](src/stage.rs) keeps everyone in the order in which they came, with a share or whatever
   somebody chose in front. It never sorts by who speaks, and nothing moves while the pointer is over it.
 - **A server without calls** says so, and [`service`](src/service.rs) has the words: that they aren't set up, or were
@@ -29,7 +34,10 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
 - **Sound is held back for three seconds** for someone who enters a call that is being transcribed. When a transcript
   begins in the middle of a call, the call goes on: the server's rule is about the sound for the transcriber, which
   always has to wait until its notice was on screen for that long.
-- **Asked before anything is taken:** the seat from another device, or the way out of the present call.
+- **Asked before anything is taken:** the seat from another device, the way out of the present call, or the seats of
+  people who aren't invited to a meeting.
+- **A planned meeting** is joined with `join(Target::Meeting { .. })`. Its answers go to `entered_meeting`. What one can
+  do at its door, and the words for that, are in `client-connections`.
 
 The web client uses it in [`features/calls`](../../web/features/calls/src/lib.rs). The desktop's engine has its own
 copy from before the server was written, and is to move here.

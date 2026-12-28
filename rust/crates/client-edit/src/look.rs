@@ -349,7 +349,8 @@ pub fn name_of(row: usize, column: usize) -> String {
     format!("{}{}", letters(column), row + 1)
 }
 
-pub(crate) fn words(content: &CellContent) -> String {
+/// What a cell holds, as it is: a formula, or a number without its format.
+pub fn words(content: &CellContent) -> String {
     match content {
         CellContent::Empty => String::new(),
         CellContent::Number(number) => number.to_string(),

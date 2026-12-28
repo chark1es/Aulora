@@ -71,7 +71,7 @@ fn marks(runs: &[Run], given: &TextFormat, range: &Range<usize>) -> Marks {
 }
 
 /// What a style says, with the styles that it stands on.
-fn given(styles: &[Style], id: Option<&String>) -> TextFormat {
+pub fn given(styles: &[Style], id: Option<&String>) -> TextFormat {
     let mut all = TextFormat::default();
     let mut next = id;
     // A file can have styles that stand on each other in a circle.

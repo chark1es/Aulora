@@ -10,8 +10,7 @@ use crate::{
     thread::ThreadPanel,
     write::Writer,
 };
-use aulora_api::{Id, access::Permission, attachments, chat::MAX_ATTACHMENTS};
-use aulora_web_attachments::Tray;
+use aulora_api::{Id, access::Permission};
 use aulora_web_shell::{Place, Route, Shell, piece};
 use aulora_web_ui::{Show, Timeline};
 use aulora_web_workspace::workspace;
@@ -35,7 +34,7 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
             .unwrap_or_default()
     });
     Effect::new(move |_| {
-        title.track();
+        title.with(|_| ());
         if place.visible.get() {
             shell.retitle();
         }
@@ -43,11 +42,7 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
     let actions = Actions::new(room, false);
     let node = actions.writing;
     let here = RwSignal::new(false);
-    let tray = Tray::new(
-        attachments::Place::Channel(room.id()),
-        MAX_ATTACHMENTS,
-        None,
-    );
+    let tray = RwSignal::new(room.parcels.tray(room));
     let attaches = Memo::new(move |_| {
         let channel = room.channel();
         channel.is_some_and(|channel| channel.permissions.has(Permission::AttachFiles))
@@ -80,7 +75,7 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
                     class="conversation"
                     on:drop=move |event| {
                         if attaches.get_untracked() {
-                            tray.dropped(&event);
+                            tray.get_untracked().dropped(&event);
                         }
                     }
                 >

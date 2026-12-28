@@ -2,11 +2,15 @@
 //! is decided in `aulora-client-calls`. Here it is drawn, and each picture is asked
 //! for in the size that it has on the screen.
 use crate::{
-    desk::{Desk, Picture, Size, desk, on_change},
+    desk::{Desk, Picture, Size, begun, on_change},
+    person::Manage,
     text,
 };
 use aulora_api::{Id, calls::Participant};
-use aulora_client_calls::stage::{Kind, Stage, Tile};
+use aulora_client_calls::{
+    devices::Switch,
+    stage::{Kind, Pointer, Stage, Tile},
+};
 use aulora_web_ui::{For, Show, fresh_id};
 use leptos::{ev::PointerEvent, html, prelude::*};
 use web_sys::Element;
@@ -21,19 +25,37 @@ fn change(stage: RwSignal<Stage>, act: impl FnOnce(&mut Stage)) {
     }
 }
 
+/// The pointer does something, over the stage or beside it.
+fn point(
+    stage: RwSignal<Stage>,
+    pointer: StoredValue<Pointer>,
+    event: &PointerEvent,
+    act: impl FnOnce(&mut Pointer) -> Option<bool>,
+) {
+    // A finger is over nothing.
+    if event.pointer_type() != "mouse" {
+        return;
+    }
+    if let Some(held) = pointer.try_update_value(act).flatten() {
+        change(stage, |stage| stage.hold(held));
+    }
+}
+
 /// What the stage gets from the page that it is on, through the context.
 #[derive(Clone, Copy)]
 pub struct Opened {
     pub call: StoredValue<Id>,
     /// Whether the page is the one on the screen.
     pub visible: Signal<bool>,
+    /// What can be done about somebody is asked in the page's dialog.
+    pub manage: Manage,
 }
 
 pub fn stage() -> AnyView {
-    let desk = desk();
-    let Some(Opened { call: id, visible }) = use_context() else {
+    let (Some(desk), Some(opened)) = (begun(), use_context::<Opened>()) else {
         return ().into_any();
     };
+    let id = opened.call;
     let stage = RwSignal::new(Stage::default());
     let me = desk.shell.user();
     on_change(move || {
@@ -42,12 +64,12 @@ pub fn stage() -> AnyView {
             change(stage, |stage| stage.look(&call, &me));
         }
     });
-    // A finger is over nothing.
-    let hold = move |event: &PointerEvent, held| {
-        if event.pointer_type() == "mouse" {
-            change(stage, |stage| stage.hold(held));
-        }
-    };
+    let pointer = StoredValue::new(Pointer::default());
+    let moves = window_event_listener(leptos::ev::pointermove, move |event| {
+        let at = (event.client_x(), event.client_y());
+        point(stage, pointer, &event, |pointer| pointer.moves(at));
+    });
+    on_cleanup(move || moves.remove());
     let tiles = move || {
         stage.with(|stage| {
             let places = stage.places().iter();
@@ -81,11 +103,11 @@ pub fn stage() -> AnyView {
                 class="seats"
                 class:has-front=move || stage.with(|stage| stage.front().is_some())
                 aria-label="In the call"
-                on:pointerenter=move |event| hold(&event, true)
-                on:pointerleave=move |event| hold(&event, false)
+                on:pointerenter=move |event| point(stage, pointer, &event, Pointer::enters)
+                on:pointerleave=move |event| point(stage, pointer, &event, Pointer::leaves)
             >
                 <For each=tiles key=|tile| tile.clone() let(tile)>
-                    {place(desk, stage, tile, visible)}
+                    {place(desk, stage, tile, opened)}
                 </For>
             </ul>
         </section>
@@ -113,7 +135,10 @@ fn size(element: &Element) -> Size {
     )
 }
 
-fn place(desk: Desk, stage: RwSignal<Stage>, tile: Tile, visible: Signal<bool>) -> AnyView {
+fn place(desk: Desk, stage: RwSignal<Stage>, tile: Tile, opened: Opened) -> AnyView {
+    let Opened {
+        visible, manage, ..
+    } = opened;
     let node = NodeRef::<html::Li>::new();
     let is_share = tile.kind == Kind::Share;
     let is_mine = untrack(|| desk.is_me(&tile.identity));
@@ -206,7 +231,7 @@ fn place(desk: Desk, stage: RwSignal<Stage>, tile: Tile, visible: Signal<bool>) 
                 when=has_picture
                 fallback=move || {
                     let letter = move || {
-                        name.with(|name| name.chars().take(1).collect::<String>().to_uppercase())
+                        name.with(|name| name.chars().take(1).collect::<String>())
                     };
                     view! {
                         <span class="letter" aria-hidden="true">
@@ -223,17 +248,20 @@ fn place(desk: Desk, stage: RwSignal<Stage>, tile: Tile, visible: Signal<bool>) 
                 <span class="hint">{move || words()}</span>
             </p>
             <Show when=move || !is_left()>
-                <button
-                    class="button"
-                    type="button"
-                    aria-pressed=move || is(Stage::is_pinned).to_string()
-                    aria-describedby=described.clone()
-                    on:click=move |_| {
-                        change(stage, |stage| tile.with_value(|tile| stage.pin(tile)));
-                    }
-                >
-                    "Put in front"
-                </button>
+                <div class="seat-buttons">
+                    {(!is_share).then(|| manage.button(desk, row))}
+                    <button
+                        class="button"
+                        type="button"
+                        aria-pressed=move || is(Stage::is_pinned).to_string()
+                        aria-describedby=described.clone()
+                        on:click=move |_| {
+                            change(stage, |stage| tile.with_value(|tile| stage.pin(tile)));
+                        }
+                    >
+                        "Put in front"
+                    </button>
+                </div>
             </Show>
         </li>
     }
@@ -253,9 +281,10 @@ fn film(desk: Desk, picture: StoredValue<Picture>, is_mine: bool) -> AnyView {
             node.set_src_object(stream.as_ref());
         }
     });
+    let mirrored = move || is_mine && desk.has(Switch::Mirror);
     // Its owner is named beside it.
     view! {
-        <video node_ref=node class:mirror=is_mine autoplay playsinline aria-hidden="true"></video>
+        <video node_ref=node class:mirror=mirrored autoplay playsinline aria-hidden="true"></video>
     }
     .into_any()
 }

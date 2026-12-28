@@ -40,6 +40,13 @@ pub fn number(object: &JsValue, name: &str) -> u32 {
     get(object, name).as_f64().unwrap_or_default() as u32
 }
 
+/// Whether the browser is built on Chromium, whatever it is called. No other engine has
+/// this, and Chrome on an iPhone, which is Safari inside, hasn't either.
+pub fn is_chromium() -> bool {
+    web_sys::window()
+        .is_some_and(|window| !get(&window.navigator(), "userAgentData").is_undefined())
+}
+
 /// The browser and the system, as LiveKit knows them. It treats some of them
 /// in a different way.
 pub fn browser() -> (&'static str, &'static str) {

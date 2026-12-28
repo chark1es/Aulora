@@ -1,0 +1,502 @@
+// GitHub in the released client. The fake server plays a workspace, and the test answers what
+// the server would read from GitHub.
+import { expect, start, test } from "./support.mjs";
+
+// Otherwise the worker makes the requests that these tests answer.
+test.use({ serviceWorkers: "block" });
+
+const view = (page) => page.locator("[data-view]:not([inert])");
+const heading = (page) => view(page).getByRole("heading", { level: 1 });
+const button = (page, name) => view(page).getByRole("button", { name, exact: true });
+const dialog = (page, name) => page.getByRole("dialog", { name });
+
+const PULL = "https://github.com/ridgeline/maps/pull/7";
+const ISSUE = "https://github.com/ridgeline/maps/issues/12";
+const item = (more = {}) => ({
+  repository: "ridgeline/maps",
+  number: 7,
+  kind: "pull",
+  title: "Faster maps",
+  state: "open",
+  draft: false,
+  url: PULL,
+  author: "mira",
+  labels: [],
+  updatedAt: "2026-12-01T10:00:00Z",
+  ...more,
+});
+const comment = (id, body) => ({
+  id,
+  author: "mira",
+  body,
+  createdAt: "2026-12-01T10:00:00Z",
+  updatedAt: "2026-12-01T10:00:00Z",
+  url: PULL,
+});
+const shared = (url, title, more = {}) => ({ url, title, kind: "pull", state: "open", ...more });
+const page1 = (items, more = false) => ({ items, more });
+const message = (id, seq, author, body) => ({
+  id,
+  channel: "general",
+  seq,
+  author,
+  at: Date.now() - 60_000 * (10 - seq),
+  body,
+  thread: null,
+  replyTo: null,
+  attachments: [],
+  mentions: { users: [], roles: [], everyone: false, here: false },
+  mentionsMe: false,
+  reactions: [],
+  replies: null,
+  editedAt: null,
+  deletedAt: null,
+  pinnedAt: null,
+  system: null,
+});
+
+/** The workspace of one owner. */
+class Hall {
+  constructor(server, page) {
+    this.server = server;
+    this.page = page;
+    this.asked = [];
+    this.github = {};
+  }
+
+  answer(name, output, more = {}) {
+    return this.server("answer", { name, output, ...more });
+  }
+
+  stream(stream, snapshot, kind, data) {
+    return this.server("play", { stream, snapshot, kind, data });
+  }
+
+  connected(on) {
+    const connection = {
+      service: "github",
+      state: on ? "active" : "notConnected",
+      id: on ? "c1" : null,
+      account: on ? { id: "7", name: "eli" } : null,
+      access: on ? "write" : null,
+      lost: null,
+      connectedAt: null,
+      restingUntil: null,
+    };
+    return this.answer("connections.list", [connection]);
+  }
+
+  async opens({ connected = true } = {}) {
+    await this.server("sign-in");
+    await this.stream("user:eli", { member: true, directs: [], more: false, preferences: [] });
+    const channel = {
+      id: "general",
+      kind: "text",
+      category: null,
+      name: "general",
+      topic: null,
+      position: 0,
+      private: false,
+      archived: false,
+      joined: true,
+      // Bit 22 is `Administrator`.
+      permissions: String(1 << 22),
+      people: [],
+    };
+    await this.stream("workspace", {
+      workspace: {
+        id: "w",
+        name: "Ridgeline",
+        description: "",
+        iconSeed: "ridgeline",
+        logo: null,
+        owners: ["eli"],
+        inviteOnly: false,
+        voiceEnabled: false,
+        videoEnabled: false,
+        screenShareEnabled: false,
+        maxCallParticipants: 10,
+        addons: ["github", "kanban"],
+      },
+      roles: [],
+      categories: [],
+      access: {
+        me: {
+          user: "eli",
+          owner: true,
+          nickname: null,
+          roles: [],
+          timeoutUntil: null,
+          permissions: String(1 << 22),
+          sections: [],
+        },
+        channels: [channel],
+        more: false,
+      },
+    });
+    await this.connected(connected);
+    await this.answer("github.queue", { items: [], syncedAt: Date.now() });
+    await this.answer("github.cards", []);
+    const owner = { id: 3, account: "ridgeline", selected: true, suspended: false };
+    const maps = {
+      name: "ridgeline/maps",
+      url: "https://github.com/ridgeline/maps",
+      private: true,
+      archived: false,
+      description: null,
+    };
+    Object.assign(this.github, {
+      installations: { ...page1([owner]), installUrl: "https://github.com/apps/x" },
+      repositories: page1([maps]),
+      items: page1([item()]),
+      item: {
+        item: item(),
+        body: "Tiles load in half the time.",
+        createdAt: "2026-12-01T10:00:00Z",
+        assignees: [],
+        comments: 1,
+        pull: {
+          base: "main",
+          head: "maps",
+          additions: 1,
+          deletions: 1,
+          changedFiles: 1,
+          mergeable: true,
+          reviewers: [],
+        },
+      },
+      comments: page1([comment(1, "Looks **good**")]),
+      reviews: page1([]),
+      "review-comments": page1([]),
+      files: page1([]),
+      resolve: [],
+    });
+    await this.page.route("**/v2/github/*", async (route) => {
+      const name = new URL(route.request().url()).pathname.split("/").at(-1);
+      const body = route.request().postDataJSON();
+      this.asked.push({ name, body });
+      const answer = this.github[name];
+      const found = typeof answer === "function" ? answer(body) : answer;
+      if (found.code) return route.fulfill({ status: 400, json: found });
+      return route.fulfill({ json: found });
+    });
+    // Nobody's computer ever asks GitHub itself.
+    await this.page.route("https://*.github.com/**", () => {
+      throw new Error("the page asked GitHub");
+    });
+  }
+}
+
+const withHall = test.extend({
+  hall: async ({ page, server }, use) => use(new Hall(server, page)),
+});
+
+withHall("someone finds a pull request and reads its changes", async ({ page, hall }) => {
+  await hall.opens();
+  await hall.answer("github.queue", {
+    items: [{ reason: "reviewRequested", item: item() }],
+    syncedAt: Date.now(),
+  });
+  hall.github.files = page1([
+    {
+      path: "src/maps.rs",
+      previousPath: null,
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      patch: "@@ -3,2 +3,2 @@\n one\n-slow();\n+fast();",
+    },
+    {
+      path: "map.png",
+      previousPath: null,
+      status: "modified",
+      additions: 0,
+      deletions: 0,
+      patch: null,
+    },
+  ]);
+  await start(page, "/github");
+  await expect(heading(page)).toHaveText("GitHub");
+  const waits = view(page).getByRole("list", { name: "Your review is wanted" });
+  await expect(waits.getByRole("link")).toHaveText(["Faster maps"]);
+  await waits.getByRole("link").click();
+  await expect(heading(page)).toHaveText("Faster maps #7");
+  await expect(page).toHaveTitle(/^Faster maps #7/);
+  await expect(view(page)).toContainText("Tiles load in half the time.");
+  await expect(view(page).locator("strong")).toHaveText("good");
+  // Nobody knows here whether its checks passed, so nothing says that it is ready.
+  await expect(view(page)).toContainText("No conflicts with the base branch");
+
+  await button(page, "Changes").click();
+  await button(page, "src/maps.rs · Changed · +1 −1").click();
+  const lines = view(page).getByRole("list", { name: "src/maps.rs" }).getByRole("listitem");
+  await expect(lines).toHaveCount(4);
+  await expect(lines.nth(2)).toContainText("Removed: 4slow();");
+  await expect(lines.nth(3)).toContainText("Added: 4fast();");
+  await button(page, "map.png · Changed · +0 −0").click();
+  await expect(view(page)).toContainText("There are no lines to show");
+
+  await view(page).getByRole("link", { name: "ridgeline/maps", exact: true }).click();
+  await expect(heading(page)).toHaveText("ridgeline/maps");
+  await button(page, "Closed").click();
+  await expect
+    .poll(() => hall.asked.filter(({ name }) => name === "items").at(-1)?.body.filter)
+    .toBe("closed");
+});
+
+withHall("words that GitHub refuses come back to be sent again", async ({ page, hall }) => {
+  await hall.opens();
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await field.fill("Ship it");
+  await page.reload();
+  await expect(field).toHaveValue("Ship it");
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "sending" });
+  await button(page, "Comment").click();
+  await expect(view(page).getByText("Your comment is on its way to GitHub.")).toBeVisible();
+  await expect(field).toHaveValue("");
+  await hall.answer("github.sent", { state: "failed", message: "This conversation is locked." });
+  await hall.stream(
+    "user:eli",
+    { member: true, directs: [], more: false, preferences: [] },
+    "github.comment",
+    { id: "m1" },
+  );
+  await expect(view(page).getByText("This conversation is locked.")).toBeVisible();
+  await expect(field).toHaveValue("Ship it");
+
+  await hall.answer("github.comment", "m2");
+  await hall.answer("github.sent", { state: "sent", url: PULL });
+  hall.github.comments = page1([comment(1, "Looks good"), comment(2, "Ship it")]);
+  await button(page, "Comment").click();
+  // Comments are articles within the article of the pull request.
+  const comments = view(page).getByRole("article").getByRole("article");
+  await expect(comments.filter({ hasText: "Ship it" })).toBeVisible();
+  await expect(field).toHaveValue("");
+});
+
+withHall("refused words are still there after their page was closed", async ({ page, hall }) => {
+  await hall.opens();
+  const own = () => view(page).getByRole("textbox", { name: "Write a comment" });
+  await start(page, "/github/ridgeline/maps/pull/7");
+  await own().fill("Ship it");
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "sending" });
+  await button(page, "Comment").click();
+  await expect(own()).toHaveValue("");
+  // The page is loaded again before GitHub says no.
+  await hall.answer("github.sent", { state: "failed", message: "This conversation is locked." });
+  await start(page, "/github");
+  const refused = view(page).getByRole("list", { name: "Comments that didn’t arrive" });
+  await expect(refused).toContainText("This conversation is locked.");
+  await expect(refused).toContainText("Ship it");
+  await page.reload();
+  await expect(refused).toContainText("Ship it");
+  await refused.getByRole("link", { name: "ridgeline/maps#7" }).click();
+  await expect(own()).toHaveValue("Ship it");
+  await expect(view(page).getByText("This conversation is locked.")).toBeVisible();
+  // The field has them now, and nobody else.
+  await start(page, "/github");
+  await expect(heading(page)).toHaveText("GitHub");
+  await expect(refused).toHaveCount(0);
+});
+
+withHall("nobody says that a comment is there or not if nobody knows", async ({ page, hall }) => {
+  await hall.opens();
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await field.fill("Ship it");
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "unsure" });
+  hall.github.comments = page1([comment(1, "Looks good"), comment(2, "Ship it")]);
+  await button(page, "Comment").click();
+  await expect(view(page).getByText("your comment may be there already")).toBeVisible();
+  // They can look here, and send it again or not.
+  const comments = view(page).getByRole("article").getByRole("article");
+  await expect(comments.filter({ hasText: "Ship it" })).toBeVisible();
+  await expect(field).toHaveValue("Ship it");
+});
+
+withHall("what someone may no longer see goes from the page", async ({ page, hall }) => {
+  await hall.opens();
+  await start(page, "/github/ridgeline/maps/pull/7");
+  await expect(heading(page)).toHaveText("Faster maps #7");
+  const gone = { code: "not_found", message: "That doesn’t exist there." };
+  hall.github.item = gone;
+  await button(page, "Refresh").click();
+  await expect(view(page).getByText("That doesn’t exist there.")).toBeVisible();
+  await expect(heading(page)).toHaveText("ridgeline/maps#7");
+  await expect(view(page).getByText("Tiles load in half the time.")).toHaveCount(0);
+
+  await view(page).getByRole("link", { name: "ridgeline/maps", exact: true }).click();
+  const list = view(page).getByRole("list", { name: "Pull request (Open)" });
+  await expect(list.getByRole("link")).toHaveCount(1);
+  hall.github.items = gone;
+  await button(page, "Refresh").click();
+  await expect(view(page).getByText("That doesn’t exist there.")).toBeVisible();
+  await expect(list.getByRole("link")).toHaveCount(0);
+  // Something else than an empty list.
+  await expect(view(page).getByText("There is nothing like that here.")).toHaveCount(0);
+});
+
+withHall("a failure that says nothing about rights leaves the page as it was", async ({
+  page,
+  hall,
+}) => {
+  await hall.opens();
+  await start(page, "/github/ridgeline/maps/pull/7");
+  await expect(heading(page)).toHaveText("Faster maps #7");
+  hall.github.item = { code: "unavailable", message: "GitHub doesn’t answer." };
+  await button(page, "Refresh").click();
+  await expect(view(page).getByText("GitHub doesn’t answer.")).toBeVisible();
+  await expect(view(page)).toContainText("Tiles load in half the time.");
+});
+
+withHall("a card is made after someone read what others will see", async ({ page, hall }) => {
+  await hall.opens();
+  hall.github.preview = { id: "p1", private: true, shared: shared(PULL, "Faster maps") };
+  const summary = { id: "b1", name: "Launch", private: false, archived: false, updatedAt: 1 };
+  await hall.stream("boards", [summary]);
+  await hall.stream("board:b1", {
+    board: {
+      id: "b1",
+      name: "Launch",
+      description: "",
+      columns: [
+        { id: "todo", name: "To do" },
+        { id: "done", name: "Done" },
+      ],
+      labels: [],
+      private: false,
+      members: [],
+      creator: "eli",
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+      revision: 1,
+      damaged: false,
+    },
+    cards: [],
+  });
+  await hall.answer("board.create_card", "k1");
+  await start(page, "/github/ridgeline/maps/pull/7");
+  await button(page, "Make a card").click();
+  const form = dialog(page, "Make a card");
+  await expect(form).toContainText("Everyone who can see the board will see “Faster maps”");
+  await expect(form).toContainText("This comes from a private repository.");
+  await expect(form.getByRole("textbox", { name: "Title of the card" })).toHaveValue("Faster maps");
+  await form.getByLabel("Column").selectOption({ label: "Done" });
+  await form.getByRole("button", { name: "Make the card" }).click();
+  await expect(page).toHaveURL(/\/board\/b1\/card\/k1$/);
+});
+
+withHall("a card gets a link that somebody chooses from GitHub", async ({ page, hall }) => {
+  await hall.opens();
+  const issue = item({ number: 12, kind: "issue", title: "Slow tiles", url: ISSUE });
+  hall.github.items = ({ kind }) => page1([kind === "issue" ? issue : item()]);
+  const summary = {
+    id: "k1",
+    column: "todo",
+    title: "Tiles",
+    priority: "none",
+    labels: [],
+    assignees: [],
+    startAt: null,
+    dueAt: null,
+    estimateMinutes: null,
+    hasNotes: false,
+    checklistDone: 0,
+    checklistTotal: 0,
+    links: 0,
+    files: 0,
+    timer: { trackedMs: 0, running: null },
+    archived: false,
+    creator: "eli",
+    createdAt: 1,
+    updatedAt: 1,
+    revision: 1,
+    damaged: false,
+  };
+  const board = {
+    id: "b1",
+    name: "Launch",
+    description: "",
+    columns: [{ id: "todo", name: "To do" }],
+    labels: [],
+    private: false,
+    members: [],
+    creator: "eli",
+    archived: false,
+    createdAt: 1,
+    updatedAt: 1,
+    revision: 1,
+    damaged: false,
+  };
+  const card = { board: "b1", summary, notes: "", checklist: [], githubLinks: [], links: [], files: [] };
+  await hall.stream("board:b1", { board, cards: [summary] });
+  const comments = { comments: [], next: null };
+  await hall.stream("card:k1", { card, comments, activity: [] });
+  await hall.answer("board.update_card", 2);
+  await start(page, "/board/b1/card/k1");
+  await button(page, "Choose from GitHub").click();
+  const form = dialog(page, "Choose from GitHub");
+  await form.getByLabel("Repository").selectOption("ridgeline/maps");
+  await expect(form.getByRole("list", { name: "Open pull requests" })).toContainText("Faster maps");
+  await form.getByRole("list", { name: "Open issues" }).getByRole("button").click();
+  await expect(form).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "ridgeline/maps #12" })).toBeVisible();
+});
+
+const talk = (...messages) => ({ window: { messages, older: false, newer: false }, read: 9 });
+
+withHall("a reader without an account sees only what the author shared", async ({ page, hall }) => {
+  await hall.opens({ connected: false });
+  const one = message("m1", 1, "mira", `See ${PULL} and ${ISSUE}`);
+  await hall.stream("chat:general", talk(one, message("m2", 2, "mira", "Lunch?")));
+  await hall.answer("github.cards", [{ message: "m1", shared: shared(PULL, "Faster maps") }]);
+  await start(page, "/chat/general");
+  const cards = view(page).getByRole("list", { name: "From GitHub" });
+  await expect(cards.getByRole("listitem")).toHaveCount(1);
+  await expect(cards).toContainText("Faster maps");
+  await expect(cards).toContainText("ridgeline/maps#7 · Pull request, open");
+  // Nothing was asked about the other link, and nobody is told that there is more.
+  expect(hall.asked).toEqual([]);
+  await expect(button(page, /Show others/)).toHaveCount(0);
+});
+
+withHall("an author shows others a title, and takes it back", async ({ page, hall }) => {
+  await hall.opens();
+  await hall.stream("chat:general", talk(message("m1", 1, "eli", `See ${PULL}`)));
+  hall.github.resolve = [{ url: PULL, now: shared(PULL, "Faster maps") }];
+  hall.github.preview = { id: "p1", private: true, shared: shared(PULL, "Faster maps") };
+  await start(page, "/chat/general");
+  const cards = view(page).getByRole("list", { name: "From GitHub" });
+  await expect(cards).toContainText("Only you see this, with your account");
+  await button(page, "Show others the title of ridgeline/maps#7").click();
+  const question = dialog(page, "Show others the title?");
+  await expect(question).toContainText("Everyone who can read this will see “Faster maps”");
+  await expect(question).toContainText("private repository");
+
+  await hall.answer("github.shareLink", null);
+  await hall.answer("github.cards", [{ message: "m1", shared: shared(PULL, "Faster maps") }]);
+  await question.getByRole("button", { name: "Show it" }).click();
+  await expect(question).toHaveCount(0);
+  const again = talk(message("m1", 1, "eli", `See ${PULL}`));
+  await hall.stream("chat:general", again, "github", { message: "m1" });
+  await expect(cards).not.toContainText("Only you see this");
+
+  await hall.answer("github.unshareLink", null);
+  await button(page, "Hide the title of ridgeline/maps#7 from others").click();
+  await hall.answer("github.cards", []);
+  await hall.stream("chat:general", again, "github", { message: "m1" });
+  await expect(cards).toContainText("Only you see this, with your account");
+});
+
+withHall("without an account the page says how to connect one", async ({ page, hall }) => {
+  await hall.opens({ connected: false });
+  await start(page, "/github");
+  await expect(view(page)).toContainText("Connect your GitHub account");
+  await view(page).getByRole("link", { name: "Connected accounts" }).click();
+  await expect(heading(page)).toHaveText("Connected accounts");
+});

@@ -20,6 +20,7 @@ What isn't saved yet, and when others were faster, is in [`aulora-client-files`]
 | [`format`](src/format.rs) | How a line looks, or a part of it, or a cell: bold and the like, colours, sizes, links, headings, lists, and which side it is on |
 | [`marks`](src/marks.rs) | Highlights, comments and drawings in a PDF: from a place on the shown page to that in the file and back, for all four turns, and the list of comments |
 | [`picture`](src/picture.rs) | Turning a picture and keeping a part of it, and what to say before that is saved |
+| [`read`](src/read.rs) | The server's answer as a document, for a client that only shows it and has to be small, such as the browser. What only an editor needs stays empty |
 | [`structure`](src/structure.rs) | Paragraphs, rows, columns, slides and sheets: what can be added, moved and deleted where somebody is |
 | [`told`](src/told.rs) | What somebody did, in words, and whether it can be done to a newer version |
 
