@@ -25,7 +25,8 @@ impl Kind {
     /// By what the server found in the bytes, and never by the name.
     fn of(mime: Option<&str>) -> Self {
         match mime.unwrap_or_default() {
-            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" => Self::Picture,
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif"
+            | "image/heic" | "image/heif" => Self::Picture,
             "application/pdf" => Self::Pdf,
             mime if mime.starts_with("video/") => Self::Video,
             mime if mime.starts_with("audio/") => Self::Sound,
@@ -107,16 +108,21 @@ impl File {
 }
 
 /// The name of a file that somebody else chose, to be shown and to save it under. It is
-/// one name and no path, isn't hidden, and shows its true ending.
+/// one name and no path, isn't hidden, and shows its true ending on one line.
 pub fn clean(name: &str) -> String {
     let harmful = |letter: char| {
-        letter.is_control()
+        (letter.is_control() && !letter.is_whitespace())
             || matches!(letter, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
             // These turn the direction of what follows, so that another ending is seen.
             || matches!(letter, '\u{61c}' | '\u{200e}' | '\u{200f}')
             || matches!(letter, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            // Nobody sees these, and many of them push the ending out of sight.
+            || matches!(letter, '\u{200b}' | '\u{2060}' | '\u{feff}')
+            || matches!(letter, '\u{2800}' | '\u{3164}' | '\u{ffa0}')
     };
     let name: String = name.chars().filter(|letter| !harmful(*letter)).collect();
+    // The same goes for spaces and new lines.
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let name = name.trim_matches(|letter: char| letter == '.' || letter.is_whitespace());
     if name.is_empty() {
         return NAMELESS.into();
@@ -215,10 +221,17 @@ pub fn take(there: usize, picked: &[(String, Option<u64>)], most: Option<u64>) -
 /// How far a file is that goes into a message.
 #[derive(Clone, Copy, Debug)]
 pub enum Stage<'a> {
-    /// The app fetches it from another app or makes it smaller. Its size can be unknown.
-    Preparing(Option<u64>),
+    /// The app fetches it from another app or a cloud, or makes it smaller.
+    Preparing {
+        /// In bytes, once it is known.
+        size: Option<u64>,
+        /// In hundredths, if whoever has it says so.
+        done: Option<u8>,
+    },
     /// The phone couldn't read it, or not any more.
     Unreadable,
+    /// It is somewhere else, and there was no way to fetch it. Another try can work.
+    Unreachable,
     Sending {
         state: &'a State,
         /// How many bytes the server has, and of how many.
@@ -241,9 +254,21 @@ pub struct Going {
 impl Going {
     pub fn new(name: &str, stage: Stage<'_>) -> Self {
         let (detail, done, is_stuck) = match stage {
-            Stage::Preparing(None) => ("Preparing".into(), None, false),
-            Stage::Preparing(Some(all)) => (format!("Preparing, {}", size(all)), None, false),
+            Stage::Preparing { size: all, done } => {
+                let done = done.map(|done| done.min(99));
+                let share = done.map(|done| format!("{done}%"));
+                let words = match (share, all.map(size)) {
+                    (Some(share), Some(all)) => format!("Preparing, {share} of {all}"),
+                    (Some(one), None) | (None, Some(one)) => format!("Preparing, {one}"),
+                    (None, None) => "Preparing".into(),
+                };
+                (words, done, false)
+            }
             Stage::Unreadable => ("This phone can’t read the file".into(), None, true),
+            Stage::Unreachable => {
+                let why = "It couldn’t be loaded. Check your connection, then add it again";
+                (why.into(), None, true)
+            }
             Stage::Sending { state, sent } => sending(state, sent),
         };
         Self {
@@ -329,6 +354,9 @@ mod tests {
         assert_eq!(file.kind, Some(Kind::Picture));
         assert_eq!(file.shape, Some((1280, 720)));
         assert_eq!(file.spoken(), "Lake.png, Picture, 2.4 MB");
+        let photo = attachment("Lake.heic", "image/heic");
+        let file = File::new(&id(), Known::There(&photo));
+        assert_eq!(file.kind, Some(Kind::Picture));
         let program = attachment("Lake.png", "application/octet-stream");
         let file = File::new(&id(), Known::There(&program));
         assert_eq!((file.kind, file.blurhash), (Some(Kind::Other), None));
@@ -349,7 +377,8 @@ mod tests {
             ("../../etc/passwd", "etcpasswd"),
             (".hidden", "hidden"),
             ("bill\u{202e}fdp.exe", "billfdp.exe"),
-            ("a\nb.txt", "ab.txt"),
+            ("a\nb\u{2028}c.txt", "a b c.txt"),
+            ("photo.jpg \u{2800}  \u{3000} .exe", "photo.jpg .exe"),
             ("Größe 😀.txt", "Größe 😀.txt"),
             ("..", NAMELESS),
             ("", NAMELESS),
@@ -445,14 +474,17 @@ mod tests {
     #[test]
     fn a_file_can_be_prepared_before_its_size_is_known() {
         let going = |stage| Going::new("a.pdf", stage);
-        let early = going(Stage::Preparing(None));
+        let preparing = |size, done| going(Stage::Preparing { size, done });
+        let early = preparing(None, None);
         assert_eq!(early.spoken(), "a.pdf, Preparing");
         assert!(!early.is_stuck);
-        assert_eq!(
-            going(Stage::Preparing(Some(2000))).detail,
-            "Preparing, 2 kB"
-        );
-        assert!(going(Stage::Unreadable).is_stuck);
+        assert_eq!(preparing(Some(2000), None).detail, "Preparing, 2 kB");
+        assert_eq!(preparing(None, Some(40)).detail, "Preparing, 40%");
+        // It still has to be sent after that, so it is never complete here.
+        let fetched = preparing(Some(2000), Some(100));
+        assert_eq!(fetched.detail, "Preparing, 99% of 2 kB");
+        assert_eq!(fetched.done, Some(99));
+        assert!(going(Stage::Unreadable).is_stuck && going(Stage::Unreachable).is_stuck);
     }
 
     #[test]
