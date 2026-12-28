@@ -4,7 +4,7 @@ use super::{
     sessions::{self, Which},
 };
 use crate::{Ctx, Handle, Result, access};
-use aulora_api::identity::DeleteAccount;
+use aulora_api::{SessionOver, identity::DeleteAccount};
 
 impl Handle for DeleteAccount {
     const REVOKES: bool = true;
@@ -19,7 +19,7 @@ impl Handle for DeleteAccount {
         // A ban must not end with the account.
         let ways = ways_in(ctx.db(), &user).await?;
         access::keep_out(ctx, &user, &ways).await?;
-        sessions::end_replaced(ctx, &user, Which::All).await?;
+        sessions::end_replaced(ctx, &user, Which::All, Some(SessionOver::Ended)).await?;
         ctx.account_ended(&user).await?;
         factor::delete(ctx, &user, user.as_str(), Removal::Session).await?;
         sqlx::query(

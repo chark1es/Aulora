@@ -93,7 +93,7 @@ pub(crate) fn remembered<T: DeserializeOwned>(kind: &str) -> Option<T> {
     let storage = window().session_storage().ok()??;
     let text = storage.get_item(kind).ok()??;
     let _ = storage.remove_item(kind);
-    serde_json::from_str(&text).ok()
+    aulora_api::decode(text.as_bytes())
 }
 
 /// Goes to a provider to connect it to this account.

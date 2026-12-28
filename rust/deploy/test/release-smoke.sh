@@ -24,7 +24,7 @@ step 'its images, in a registry of this job'
 docker run -d --name registry -p 127.0.0.1:5000:5000 \
   registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
 wait_for_container registry curl -fsS --max-time 5 http://127.0.0.1:5000/v2/
-for image in server tools proxy; do
+for image in proxy push server speech tools; do
   skopeo copy --all --preserve-digests --dest-tls-verify=false \
     "oci:$images/$image:$version" "docker://127.0.0.1:5000/aulora-$image:$version"
 done

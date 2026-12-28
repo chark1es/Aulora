@@ -11,7 +11,8 @@ export default defineConfig({
   outputDir: `../../results/files/real-${project}`,
   timeout: 90_000,
   expect: { timeout: 15_000 },
-  // One server and one workspace for all, which the files build up in order.
+  // One server and one workspace for all. Each file also has to work without the ones before
+  // it, because CI gives WebKit half of them at a time.
   workers: 1,
   // Without an owner or a sign-in nothing else works, and each test would wait
   // its whole time to say so.

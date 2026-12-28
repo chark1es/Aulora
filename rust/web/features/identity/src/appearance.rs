@@ -2,9 +2,8 @@
 use aulora_web_shell::ThemePicker;
 use leptos::prelude::*;
 
-/// As 1.x called it, so whoever chose a side there keeps it. `boot.js` reads it before the
-/// first paint.
-const SIDE: &str = "aulora.messageAlignment.v1";
+/// `boot.js` reads it before the first paint.
+const SIDE: &str = "aulora.ownSide";
 /// On the page itself, where the style sheet looks for it.
 const ATTRIBUTE: &str = "data-own-side";
 

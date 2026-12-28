@@ -7,6 +7,7 @@
 // often everything is done, and ONLY picks scenarios by a part of their name.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { open } from "./browsers.mjs";
 import { Stage, pause } from "./stage.mjs";
 
@@ -26,11 +27,16 @@ const stage = new Stage(dist, binary, log);
 const TONES = { a: 420, b: 730, c: 1130, d: 1610 };
 const COLORS = { a: "red", b: "green", c: "blue", d: "yellow" };
 
+/** What the check that runs waits for, and what a page was asked last. */
+const now = { waits: "", asked: "" };
+const doing = () => [now.waits, now.asked].filter(Boolean).join("; ");
+
 /** Asks again and again until the answer is right, and says what it was if it never is. */
 async function until(what, ask, most = 15_000) {
   const end = Date.now() + most;
   let last;
   for (;;) {
+    now.waits = `it waited until ${what}, and got ${JSON.stringify(last)}`;
     try {
       last = await ask();
       if (last === true) return;
@@ -56,7 +62,8 @@ async function stays(what, ask, long = 1_500) {
 async function within(milliseconds, what, work) {
   let timer;
   const late = new Promise((_, fail) => {
-    timer = setTimeout(() => fail(new Error(`${what} took longer than ${milliseconds / 1000} s`)), milliseconds);
+    const error = () => new Error(`${what} took longer than ${milliseconds / 1000} s`);
+    timer = setTimeout(() => fail(Object.assign(error(), { late: true })), milliseconds);
   });
   try {
     return await Promise.race([work, late]);
@@ -477,9 +484,16 @@ const scenarios = {
     await room.enter(["a", "b"]);
     await room.color("a", "camera", 1280, 720);
     await room.show("b", "a", "camera", 1280, 720);
-    const whole = { size: (width) => width >= 1280, most: 25_000 };
+    const whole = async (most) => {
+      const began = Date.now();
+      await room
+        .sees("b", "a", { size: (width) => width >= 1280, most })
+        .catch(explained(room, "b", "a", "camera", false));
+      return Date.now() - began;
+    };
     const smaller = { size: (width) => width > 0 && width <= 640, most: 25_000 };
-    await room.sees("b", "a", whole);
+    // Only the beginning, which takes Firefox and a slow machine longer. LiveKit moves up in steps.
+    const first = await whole(45_000);
     await room.call("a", "lower", true);
     await room.sees("b", "a", smaller);
     // It also holds for a camera that is turned on again.
@@ -488,7 +502,8 @@ const scenarios = {
     await room.color("a", "camera", 1280, 720);
     await room.sees("b", "a", smaller);
     await room.call("a", "lower", false);
-    await room.sees("b", "a", whole);
+    const again = await whole(25_000);
+    return `in its whole size after ${first} ms, and again after ${again} ms`;
   },
 
   async "the size of the tile chooses the quality"(room) {
@@ -648,6 +663,34 @@ const scenarios = {
     }
     await tab.run("breaks_network", "/engine/quiet.wasm");
     return notes.join(", ");
+  },
+
+  /** A browser that never answers must not keep somebody silent. */
+  async "a microphone comes on though what it goes through never arrives"(room) {
+    await room.enter(["a", "b"]);
+    const tab = room.seats.get("a");
+    try {
+      await tab.run("breaks_filter", "mute");
+      equal("a microphone whose filter never loads", await room.do("a", "speaks", TONES.a, 0.25, 0), true);
+      await room.hears("b", ["a"]);
+      await room.call("a", "stop", "microphone");
+      await devices(tab, []);
+      await tab.run("breaks_filter", false);
+      // The server answers, and its file stops after four bytes.
+      await tab.run("breaks_network", "/engine/stuck.wasm");
+      equal("a microphone whose network never loads", await room.do("a", "hums"), true);
+      await until("a hears that the network doesn't run", async () => {
+        const { shaped } = await room.do("a", "look");
+        return shaped === false || `shaped: ${shaped}`;
+      });
+      await until("b hears a", async () => {
+        const all = await room.do("b", "hears");
+        return (all.length === 1 && all[0].level > -55) || all;
+      });
+    } finally {
+      await tab.run("breaks_filter", false);
+      await tab.run("breaks_network", "/engine/quiet.wasm");
+    }
   },
 
   /** The first offer has only the camera, and LiveKit has to know the share's codec all the same. */
@@ -1219,23 +1262,33 @@ async function start(name) {
   const { run } = tab;
   return {
     ...tab,
-    run: (method, ...args) => within(ANSWER, `${name}'s answer to ${method}`, run(method, ...args)),
+    run: (method, ...args) => {
+      now.asked = `the last question was ${method}, to ${name}`;
+      return within(ANSWER, `${name}'s answer to ${method}`, run(method, ...args));
+    },
   };
 }
 
 async function attempt(name, scenario, round) {
   const room = new Room(tabs);
   const began = Date.now();
+  let hung = false;
+  Object.assign(now, { waits: "", asked: "" });
+  watch.postMessage({ check: `${browsers}, round ${round}, ${name}` });
   try {
-    const note = await within(SCENARIO, "it", scenario(room));
+    const note = await within(SCENARIO, `"${name}"`, scenario(room));
     const noise = tabs.flatMap((tab) => tab.noise()).filter((line) => /panic|unreachable|RuntimeError/.test(line));
     if (noise.length) throw new Error(noise.join("; "));
     return { ok: true, ms: Date.now() - began, note };
   } catch (error) {
+    hung = error.late === true;
+    if (hung) error.message += `: ${doing()}`;
+    // A page that hangs doesn't get long to say why.
+    const ask = (tab, ...what) => within(hung ? 5_000 : ANSWER, "it", tab.run(...what));
     const logs = {};
     for (const [index, tab] of tabs.entries()) {
-      for (const who of await tab.run("names").catch(() => [])) {
-        logs[`${index} ${who}`] = await tab.run("log", who).catch(String);
+      for (const who of await ask(tab, "names").catch(() => [])) {
+        logs[`${index} ${who}`] = await ask(tab, "log", who).catch((why) => [[0, String(why)]]);
       }
     }
     const noise = tabs.flatMap((tab) => tab.noise());
@@ -1245,24 +1298,31 @@ async function attempt(name, scenario, round) {
       console.log(`  ${who}: ${lines.slice(-25).map((line) => line.slice(1).join(" ")).join(" | ")}`);
     }
     for (const line of noise) console.log(`  page: ${line}`);
-    return { ok: false, ms: Date.now() - began, note: error.message };
+    return { ok: false, hung, ms: Date.now() - began, note: error.message };
   } finally {
     try {
       stage.media(true);
-      if (stage.process.exitCode !== null || stage.process.signalCode !== null) await stage.livekit();
+      if (stage.process.exitCode !== null || stage.process.signalCode !== null) {
+        await within(30_000, "starting LiveKit", stage.livekit());
+      }
     } catch (error) {
       console.log(String(error));
     }
     for (const [at, tab] of tabs.entries()) {
-      await tab.run("clear").catch(async () => {
+      await within(hung ? 10_000 : ANSWER, "clearing", tab.run("clear")).catch(async () => {
         // It hangs, and the next scenario needs one that doesn't.
         console.log(`${names[at]} is started again`);
         await within(10_000, "closing", tab.close()).catch(() => {});
         tabs[at] = await start(names[at]);
       });
     }
+    watch.postMessage({ check: null });
   }
 }
+
+const watch = new Worker(new URL("watch.mjs", import.meta.url), { workerData: { results, browsers } });
+watch.on("error", (error) => console.log(`nobody watches: ${error}`));
+setInterval(() => watch.postMessage({ doing: doing() }), 1_000);
 
 try {
   for (const name of names) {
@@ -1310,6 +1370,8 @@ try {
     const runs = [];
     for (let round = 1; round <= (optional ? 1 : rounds); round += 1) {
       runs.push(await attempt(name, scenario, round));
+      // The next one would only take as long.
+      if (runs.at(-1).hung) break;
     }
     const good = runs.filter((run) => run.ok);
     const reasons = good.length

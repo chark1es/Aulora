@@ -1,6 +1,7 @@
 //! Other servers that someone uses, as links. They are only names and addresses in
 //! this browser: this page never asks another server for anything, and its policy
 //! wouldn't let it.
+use aulora_web_client::decode;
 use serde_json::{Value, json};
 
 /// Enough for a tip and a list.
@@ -38,15 +39,14 @@ pub fn initials(name: &str) -> String {
     letters.to_uppercase()
 }
 
-/// Reads a stored list, this client's or the one of 1.x, whose entries have
-/// `baseUrl` and much that isn't needed. `tidy` gives an address its one spelling, or
-/// nothing for what is no address of a server. `own` stays out.
+/// Reads the stored list. `tidy` gives an address its one spelling, or nothing for what is
+/// no address of a server. `own` stays out.
 pub fn read(stored: &str, own: &str, tidy: impl Fn(&str) -> Option<String>) -> Vec<Server> {
     let mut servers: Vec<Server> = vec![];
-    let stored: Value = serde_json::from_str(stored).unwrap_or_default();
+    let stored: Value = decode(stored.as_bytes()).unwrap_or_default();
     for one in stored.as_array().into_iter().flatten() {
         let text = |key: &str| one.get(key).and_then(Value::as_str);
-        let address = text("address").or_else(|| text("baseUrl")).and_then(&tidy);
+        let address = text("address").and_then(&tidy);
         let Some(address) = address else { continue };
         if address == own || servers.iter().any(|known| known.address == address) {
             continue;
@@ -103,8 +103,6 @@ mod page {
     use web_sys::Url;
 
     const KEY: &str = "aulora.servers";
-    /// Where 1.x keeps its servers. It stays there: people can go back to 1.x.
-    const OF_1X: &str = "aulora.profiles.v1";
 
     /// The page has one.
     #[derive(Clone, Copy)]
@@ -113,8 +111,8 @@ mod page {
         own: Shared<String>,
     }
 
-    fn stored(key: &str) -> Option<String> {
-        window().local_storage().ok()??.get_item(key).ok()?
+    fn stored() -> Option<String> {
+        window().local_storage().ok()??.get_item(KEY).ok()?
     }
 
     fn here() -> String {
@@ -139,7 +137,7 @@ mod page {
     }
 
     fn load() -> Vec<Server> {
-        let text = stored(KEY).or_else(|| stored(OF_1X)).unwrap_or_default();
+        let text = stored().unwrap_or_default();
         read(&text, &here(), tidy)
     }
 
@@ -240,15 +238,12 @@ mod tests {
     }
 
     #[test]
-    fn the_list_of_1x_is_taken_over() {
-        // As `webLocalStorageStore` in packages/core/src/profiles.ts writes it.
+    fn the_stored_list_has_each_other_server_once() {
         let stored = json!([
-            {"id": OWN, "baseUrl": OWN, "name": "Ridgeline", "iconSeed": "r", "version": "1.9.1",
-             "apiVersion": 1, "convexUrl": OWN, "siteUrl": OWN, "addedAt": 1,
-             "auth": {"local": {"enabled": true, "signup": false}, "providers": []}},
-            {"id": "x", "baseUrl": "https://north.example.org", "name": "North  Bay\n", "iconSeed": "n"},
-            {"baseUrl": "https://north.example.org/", "name": "The same again"},
-            {"baseUrl": "http://192.168.1.4:8080", "name": ""},
+            {"address": OWN, "name": "Ridgeline"},
+            {"address": "https://north.example.org", "name": "North  Bay\n", "more": 1},
+            {"address": "https://north.example.org/", "name": "The same again"},
+            {"address": "http://192.168.1.4:8080", "name": ""},
         ]);
         let servers = read(&stored.to_string(), OWN, tidy);
         let found: Vec<(&str, &str)> = servers
@@ -274,7 +269,7 @@ mod tests {
             "https://team@evil.example.org",
             "",
         ] {
-            let stored = json!([{"baseUrl": bad, "name": "x"}, {"name": "y"}, 5, null]);
+            let stored = json!([{"address": bad, "name": "x"}, {"name": "y"}, 5, null]);
             assert!(read(&stored.to_string(), OWN, tidy).is_empty(), "{bad}");
         }
         for text in ["", "null", "{}", "[", "\"https://a.example.org\""] {

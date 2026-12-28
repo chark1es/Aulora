@@ -31,6 +31,7 @@ fn features() -> Vec<Box<dyn View>> {
 
 /// Each part finds the ones before it.
 fn begin(shell: Shell) {
+    aulora_web_ui::begin_faces(parts::PAINTER);
     aulora_web_identity::begin(shell, parts::VISIT);
     aulora_web_workspace::begin(shell, parts::DIALOGS, parts::JOIN, parts::EMOJIS);
     aulora_web_attachments::begin(shell, parts::ATTACHMENTS);
@@ -40,7 +41,6 @@ fn begin(shell: Shell) {
     aulora_web_chat::under_channels(aulora_web_calls::occupants);
     aulora_web_calls::begin(
         shell,
-        facts(),
         parts::CALL_ENGINE,
         parts::CALL_VOICE,
         parts::CALL_COVER,
@@ -48,7 +48,7 @@ fn begin(shell: Shell) {
     aulora_web_meetings::begin(shell);
 }
 
-/// What calls need to know of the workspace and of meetings.
+/// What calls need to know of the workspace and of meetings. Only for their part.
 fn facts() -> Facts {
     Facts {
         person: |id| workspace().name(id),
@@ -126,6 +126,7 @@ pub fn start() {
     run(Options {
         begin,
         above,
+        rail_end: |shell| aulora_web_calls::rail_end(shell, parts::CALL_RAIL),
         start: Some(Route::Chat),
         // The last one first. What few people ever open comes when they do: the
         // pages about the server, and those about bots.
@@ -166,6 +167,8 @@ pub fn start() {
             parts::ATTACHED,
             parts::DIALOGS,
             parts::THREADS,
+            // On nearly every page.
+            parts::FACES,
         ],
         log: Some(parts::ERROR_LOG),
         ..Options::new(features(), sign_in)

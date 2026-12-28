@@ -11,6 +11,7 @@ use aulora_api::{
     },
     bots::BotNames,
     people::{MAX_LOOKUP, PeopleById, Person, Presence},
+    read,
     webhooks::WebhookNames,
 };
 use aulora_client_chat::{
@@ -22,7 +23,6 @@ use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::{account, moment};
 use aulora_web_shell::{Part, Shared, Shell, pause};
 use leptos::{prelude::*, task::spawn_local};
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
 
@@ -137,10 +137,6 @@ pub(crate) fn begin(shell: Shell, dialogs: Part, join: Part) {
             shell.servers().call_own(&name);
         }
     });
-}
-
-fn read<T: DeserializeOwned>(data: &Value) -> Option<T> {
-    T::deserialize(data).ok()
 }
 
 /// By place, and in a fixed order where two have the same.
@@ -290,6 +286,21 @@ impl Workspace {
         }
         self.authors
             .with_value(|authors| authors.name(user).map(str::to_owned))
+    }
+
+    /// The picture that someone has uploaded, or none. Nothing while nobody knows.
+    /// Tracks it, and asks for whoever isn't known yet.
+    pub fn picture(&self, user: &Id) -> Option<Option<Id>> {
+        let known = self.people.with(|people| {
+            let person = people.get(user)?.as_ref();
+            Some(person.and_then(|person| person.avatar.clone()))
+        });
+        // Webhooks are in no list of people.
+        if known.is_none() && kind(user) != Some(Kind::Webhook) {
+            self.want(user);
+            return None;
+        }
+        Some(known.flatten())
     }
 
     /// Those of these people's names that more than one of them has. Tracks them.

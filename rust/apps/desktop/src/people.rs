@@ -1322,6 +1322,13 @@ impl People {
                 }
                 self.part_with_past(*number, name, *why, cx);
             }
+            // Its drafts stay for the next sign-in, and it answers nothing until then.
+            Told::Lapsed { number, name, why } => {
+                self.waiting.remove(number);
+                self.follow_calls(cx, Calls::follow_accounts);
+                self.forget_plays(cx);
+                self.say(&format!("{name}: {}", why.message()), cx);
+            }
             // The server takes the account, so it can also say who that is.
             Told::News {
                 number,

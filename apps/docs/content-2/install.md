@@ -22,6 +22,12 @@ Get `install.sh` from [the newest release for servers](https://github.com/chark1
 sh install.sh
 ```
 
+On Windows, run this instead:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
 It looks at the machine first, and then asks for the public address, your email address, a password for your account, and your mail provider. If you leave the password empty, you get a token instead, and make your account in the browser. The token works for a day.
 
 Everything is in the folder `aulora` afterwards. Run all later commands from the place where that folder is.

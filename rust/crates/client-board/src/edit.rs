@@ -7,6 +7,7 @@
 use aulora_api::{
     Id,
     board::{Card, ChecklistItem, Link, Priority, UpdateCard},
+    decode,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,10 +35,7 @@ impl Writing {
     }
 
     pub fn restored(draft: &str) -> Option<Self> {
-        // Through a value, as everything else is read. A second way to read
-        // costs the web client room.
-        let value: serde_json::Value = serde_json::from_str(draft).ok()?;
-        Self::deserialize(&value).ok()
+        decode(draft.as_bytes())
     }
 
     /// Whether somebody else has changed it since, to something else.

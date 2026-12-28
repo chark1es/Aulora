@@ -8,16 +8,16 @@ use crate::{
     saving::{Changes, new_file, once},
 };
 use aulora_api::{
-    Id, Query,
+    Code, Id, Query,
     connections::Connections,
     files::{
-        Action, AddGoogle, DriveHistory, DriveLink, FilePlace, GetDriveHistory, GetGoogleFiles,
-        GetLink, GetNotices, GetPicked, GetTerms, GoogleFile, GoogleKind, Import, Link, Notice,
-        Picked, PickedUse, RemoveGoogle, Terms,
+        Action, AddGoogle, Decide, DriveHistory, DriveLink, FilePlace, GetDriveHistory,
+        GetGoogleFiles, GetLink, GetNotices, GetPicked, GetTerms, GoogleFile, GoogleKind, Import,
+        Link, Notice, Picked, PickedUse, RemoveGoogle, Terms,
     },
 };
 use aulora_client_files::{
-    link::{Standing, asks_holder, depth, standing, turn},
+    link::{self, END, HAS_ENDED, Standing, asks_holder, depth, ends, standing, turn},
     save::Work,
 };
 use aulora_web_client::{Link as Line, StreamUpdate, Subscription};
@@ -117,7 +117,7 @@ pub fn google(shell: Shell) -> AnyView {
 
 fn status(shell: Shell, linked: Linked) -> AnyView {
     let Linked { file, links, news } = linked;
-    let found = RwSignal::new(Vec::<DriveLink>::new());
+    let found = RwSignal::new(Vec::<(Id, DriveLink)>::new());
     let problem = RwSignal::new(None::<String>);
     let round = StoredValue::new(0_u32);
     let look = move || {
@@ -128,13 +128,24 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
             let mut all = vec![];
             let mut failed = None;
             for link in ids {
-                let answer = shell.http().call(GetLink::PATH, &GetLink { link }).await;
+                let question = GetLink { link };
+                let answer = shell.http().call(GetLink::PATH, &question).await;
                 if round.try_get_value() != Some(own) {
                     return;
                 }
                 match answer {
-                    Ok(link) => all.push(link),
-                    Err(failure) => failed = Some(failure.message),
+                    Ok(link) => all.push((question.link, link)),
+                    Err(failure) => {
+                        // What is known stays on screen, and so does a question about it.
+                        if failure.code != Code::NotFound {
+                            let link = &question.link;
+                            let old = found.with_untracked(|all| {
+                                all.iter().find(|(own, _)| own == link).cloned()
+                            });
+                            all.extend(old);
+                        }
+                        failed = Some(failure.message);
+                    }
                 }
             }
             found.set(all);
@@ -153,7 +164,7 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
             look();
         }
     });
-    let one = |link: DriveLink| {
+    let said = |link: DriveLink| {
         let stands = standing(&link);
         // Only the person whose Google account it uses can go on in some cases. Their name can
         // come later than the link.
@@ -163,12 +174,8 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
             (Some(why), Some(holder)) => format!("{why} Ask {}.", workspace().name(holder)),
             (Some(why), None) => why.to_owned(),
         };
-        let words = match stands {
-            Standing::Synced => "Linked to Google Drive. Both are kept the same.",
-            Standing::Gaps => "Linked to Google Drive. Some versions are missing or in doubt.",
-            Standing::Waiting => "The link to Google Drive has stopped until somebody looks at it.",
-            Standing::Stopped => "The link to Google Drive has ended.",
-        };
+        // The copy that Drive has during a conflict has a link of its own, and says so.
+        let (words, _) = link::stands(&link);
         // An ended link says nothing true about Google Drive any more.
         let history = (stands != Standing::Stopped).then(|| depth(&link.history));
         let waiting = link.waiting_since.map(|since| turn(&moment(since)));
@@ -195,13 +202,120 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
             {decides}
         }
     };
-    let drawn = move || found.get().into_iter().map(one).collect_view();
+    let find = move |id: &Id| {
+        let own = |all: &Vec<(Id, DriveLink)>| {
+            let own = all.iter().find(|(own, _)| own == id);
+            own.map(|(_, link)| link.clone())
+        };
+        found.with(own)
+    };
+
+    // Which link somebody wants to end, and whether they are asked now.
+    let ending = RwSignal::new(None::<Id>);
+    let asks = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let refused = RwSignal::new(None::<String>);
+    // From the newest answer, also while the question is open.
+    let asked = move || ends(&find(&ending.get()?)?);
+    Effect::new(move |_| {
+        // Somebody else has ended it, or this person may not any more.
+        if asked().is_none() {
+            asks.set(false);
+        }
+    });
+    let end = move |_| {
+        let (link, question) = untrack(|| (ending.get(), asked()));
+        let (Some(link), Some(question)) = (link, question) else {
+            return;
+        };
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        refused.set(None);
+        let (step, gone) = (question.step(), link.clone());
+        spawn_local(async move {
+            let http = shell.http();
+            let ended = http.call::<()>(Decide::PATH, &Decide { link, step }).await;
+            // The link can have gone from the page before the answer is here.
+            let there = busy.try_set(false).is_none();
+            match ended {
+                Ok(()) => {
+                    if there {
+                        // Its button goes first, or the dialog would give the focus back to it.
+                        found.update(|all| all.retain(|(own, _)| *own != gone));
+                        asks.set(false);
+                    }
+                    shell.tell(HAS_ENDED);
+                    shell.arrive();
+                }
+                Err(failure) if there => {
+                    refused.set(Some(failure.message));
+                    look();
+                }
+                Err(failure) => shell.tell(failure.message),
+            }
+        });
+    };
+
+    // Each is drawn once, and its text follows. So a button keeps the focus when something
+    // about the link changes.
+    let ids = Memo::new(move |_| {
+        found.with(|all| {
+            let ids = all.iter().map(|(id, _)| id.clone());
+            ids.collect::<Vec<Id>>()
+        })
+    });
+    let one = move |id: Id| {
+        let id = StoredValue::new(id);
+        let link = move || id.with_value(find);
+        let may = Memo::new(move |_| link().is_some_and(|link| ends(&link).is_some()));
+        let ask = move |_| {
+            ending.set(Some(id.get_value()));
+            refused.set(None);
+            asks.set(true);
+            look();
+        };
+        view! {
+            {move || link().map(said)}
+            <Show when=move || may.get()>
+                <div class="actions">
+                    <button class="button" type="button" aria-haspopup="dialog" on:click=ask>
+                        {END}
+                    </button>
+                </div>
+            </Show>
+        }
+    };
+    let text = move || {
+        let lines = asked()?.text.into_iter();
+        Some(lines.map(|line| view! { <p>{line}</p> }).collect_view())
+    };
     view! {
         <section class="stack" aria-label="Google Drive">
-            {drawn}
+            <For each=move || ids.get() key=Clone::clone children=one />
             <p class="problem" role="alert">
                 {move || problem.get()}
             </p>
+            <Dialog open=asks title="End the link to Google Drive?">
+                {text}
+                <p class="problem" role="alert">
+                    {move || refused.get()}
+                </p>
+                <div class="actions">
+                    <button
+                        class="button danger"
+                        type="button"
+                        aria-disabled=move || busy.get().to_string()
+                        on:click=end
+                    >
+                        {move || asked().map(|asked| asked.end)}
+                    </button>
+                    <button class="button" type="button" on:click=move |_| asks.set(false)>
+                        {move || asked().map(|asked| asked.keep)}
+                    </button>
+                </div>
+            </Dialog>
         </section>
     }
     .into_any()

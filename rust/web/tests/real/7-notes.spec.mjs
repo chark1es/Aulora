@@ -106,6 +106,38 @@ withNotes("a note is made, written and filed", async ({ owner, member, write }) 
   await expect(heading(page)).toHaveText("Not available");
 });
 
+withNotes("a list goes by what someone chose, also after the page was closed", async ({
+  owner,
+  write,
+}) => {
+  const name = `Sorted ${randomUUID().slice(0, 8)}`;
+  const folder = await owner.run("notes.create_folder", { name });
+  const rope = await write("Rope", "", { folder });
+  const accounts = await write("accounts", "", { folder });
+  // Now the first one is the one that changed last.
+  await owner.run("notes.update", { note: rope.id, revision: 0, body: "two" });
+  const page = await owner.open("/notes");
+  await place(page, name).click();
+  const links = list(page, name).getByRole("link");
+  const sort = view(page).getByLabel("Sort by");
+  const [first, second] = [rope.title, accounts.title];
+  await expect(links).toHaveText([first, second]);
+  await sort.selectOption({ label: "Title (A–Z)" });
+  await expect(links).toHaveText([second, first]);
+  await page.reload();
+  await place(page, name).click();
+  await expect(sort).toHaveValue("title");
+  await expect(links).toHaveText([second, first]);
+  await sort.selectOption({ label: "Recently updated" });
+  await expect(links).toHaveText([first, second]);
+  await sort.selectOption({ label: "Recently created" });
+  await expect(links).toHaveText([second, first]);
+  await expect(list(page, name).getByText(/ · Created /)).toHaveCount(2);
+  await sort.selectOption({ label: "Recently updated" });
+  for (const { id } of [rope, accounts]) await owner.run("notes.delete", { note: id });
+  await owner.run("notes.delete_folder", { folder });
+});
+
 withNotes("writing goes on while the library changes, and after each save", async ({
   owner,
   write,

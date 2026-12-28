@@ -8,6 +8,7 @@ use crate::{
 use aulora_api::{
     Code, Failure,
     guests::{GuestStatus, Knock, LinkCode, Preview, Watch, path},
+    read,
 };
 use aulora_client_calls::guest::{
     End, Opening, affiliation_problem, end, name_problem, opening, tidy, token,
@@ -341,7 +342,7 @@ pub async fn wait(http: Http, token: String) -> Option<End> {
                 continue;
             }
         };
-        let Ok(seen) = Seen::deserialize(&view) else {
+        let Some(seen) = read::<Seen>(&view) else {
             watch(http, &token, None, RETRY, &bell);
             continue;
         };

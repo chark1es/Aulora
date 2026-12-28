@@ -532,7 +532,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn whoever_skipped_the_last_1x_hears_how_to_get_unsent_messages(cx: &mut TestAppContext) {
+    fn whoever_had_an_older_app_hears_what_is_still_there(cx: &mut TestAppContext) {
         let left = Left::new("older");
         std::fs::remove_dir_all(left.0.join("theirs/migration")).unwrap();
         let places = Places {
@@ -545,10 +545,9 @@ mod tests {
         let page = page(&mut view);
         assert!(page.contains("left no list of your workspaces"), "{page}");
         assert!(page.contains("messages that you never sent"), "{page}");
-        assert!(
-            page.contains("install Aulora 1.9.2 over this app"),
-            "{page}"
-        );
+        assert!(page.contains("still on this computer"), "{page}");
+        // It leads to no other version.
+        assert!(!page.contains("1.9.2"), "{page}");
     }
 
     #[gpui::test]
@@ -628,7 +627,7 @@ mod tests {
     fn it_goes_too_if_the_session_ends_during_the_deletion(cx: &mut TestAppContext) {
         let (left, mut stage) = used_both("perhaps", cx);
         deletes(&mut stage, cx);
-        stage.hear(Server::SignInRequired, cx);
+        stage.hear(Server::SignInRequired { reason: None }, cx);
         cx.run_until_parked();
         assert_eq!(there(&left), ONLY_THEOS);
     }
@@ -662,7 +661,8 @@ mod tests {
     #[gpui::test]
     fn a_session_that_ends_changes_nothing_of_1x(cx: &mut TestAppContext) {
         let (left, stage) = used_both("ends", cx);
-        stage.hear(Server::SignInRequired, cx);
+        let reason = Some(aulora_api::SessionOver::Ended);
+        stage.hear(Server::SignInRequired { reason }, cx);
         cx.run_until_parked();
         assert!(cx.update(|cx| stage.people.read(cx).accounts().all().is_empty()));
         assert_eq!(there(&left), ALL);

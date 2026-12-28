@@ -24,6 +24,7 @@ aulora-web-notes.workspace = true
 aulora-web-notices.workspace = true
 aulora-web-server.workspace = true
 aulora-web-shell.workspace = true
+aulora-web-ui.workspace = true
 aulora-web-workspace.workspace = true
 leptos.workspace = true
 wasm-bindgen.workspace = true

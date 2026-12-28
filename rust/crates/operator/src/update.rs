@@ -30,10 +30,12 @@ const PATIENCE_MS: i64 = 180_000;
 /// How often in a row a new version must say that it is well.
 const STEADY: u32 = 5;
 /// What [`Release::variables`] sets.
-const VERSION_SETTINGS: [&str; 4] = [
+const VERSION_SETTINGS: [&str; 6] = [
     "AULORA_VERSION",
     "AULORA_PROXY_IMAGE",
+    "AULORA_PUSH_IMAGE",
     "AULORA_SERVER_IMAGE",
+    "AULORA_SPEECH_IMAGE",
     "AULORA_TOOLS_IMAGE",
 ];
 const MAINTENANCE: &str = "/tmp/aulora/maintenance";
@@ -347,7 +349,10 @@ impl Updater<'_> {
         );
         self.undisturbed()?;
         self.step(&format!("Downloading version {}", release.version));
-        for image in release.images.values() {
+        let env = self.folder.load()?;
+        // The transcriber alone is as large as all the others together.
+        let needed = release.images.iter();
+        for (_, image) in needed.filter(|(name, _)| release::is_needed(name, &env)) {
             download(self.machine, &["pull", "--quiet", image])?;
         }
         let files = files::of_image(self.machine, &release.images["tools"])?;
@@ -461,9 +466,7 @@ impl Updater<'_> {
 
     fn switch(&self, update: &Update) -> anyhow::Result<()> {
         let mut env = self.folder.load()?;
-        for (name, value) in update.release.variables() {
-            env.set(&name, &value);
-        }
+        update.release.select(&mut env);
         files::write(&update.files, self.folder.path())?;
         env.save(&self.folder.env())?;
         self.step("Migrating the database and starting the new server");
@@ -685,12 +688,13 @@ impl Updater<'_> {
             );
         }
         // The rest is looked at while everything still runs.
-        for name in [
-            "AULORA_PROXY_IMAGE",
-            "AULORA_SERVER_IMAGE",
-            "AULORA_TOOLS_IMAGE",
-        ] {
-            let image = old.settings.get(name).map_or("", String::as_str);
+        let env = self.folder.load()?;
+        for name in release::IMAGES {
+            if !release::is_needed(name, &env) {
+                continue;
+            }
+            let image = old.settings.get(&release::variable(name));
+            let image = image.map_or("", String::as_str);
             if !image.is_empty() {
                 have(self.machine, image)?;
             }
@@ -1090,6 +1094,14 @@ mod tests {
         assert!(!updater.last().unwrap().unwrap().schema_changed);
         assert!(updater.download(release::example("2.1.0")).is_err());
         assert!(updater.download(release::example("2.0.0")).is_err());
+        // An optional program comes along once it is on.
+        let mut env = place.0.load().unwrap();
+        env.set("COMPOSE_PROFILES", "push-relay");
+        env.save(&place.0.env()).unwrap();
+        updater.download(release::example("2.2.0")).unwrap();
+        assert_eq!(fake.count("pull --quiet"), 3 + 4);
+        assert_eq!(fake.count("aulora-push@"), 1);
+        assert_eq!(fake.count("aulora-speech@"), 0);
     }
 
     #[test]

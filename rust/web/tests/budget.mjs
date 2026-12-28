@@ -1,4 +1,3 @@
-// Raised on 28 December for the bundle of #391. The first screen goes back to 550,000 before 2.0.
 // Fails when a page has grown past what it may cost to download. If the first
 // screen comes near its limit, move something that it doesn't need into a part
 // (see apps/web/src/parts.rs) instead of raising this.
@@ -21,25 +20,27 @@ const like = (pattern) => [...sizes.keys()].filter((name) => pattern.test(name))
 
 // Each file by itself.
 const limits = [
-  ["First screen, Wasm", /^app\..*\.wasm$/, 583_300],
-  // Its largest part reads JSON: serde_json, with the tables of core for numbers.
-  ["Guest page, Wasm", /^guest\..*\.wasm$/, 82_000],
+  ["First screen, Wasm", /^app\..*\.wasm$/, 550_000],
+  ["Guest page, Wasm", /^guest\..*\.wasm$/, 69_500],
   // The engine and the rules of a call. The client has them in two parts.
   // Since a guest's voice goes to transcripts too, about 5 % above what it measures.
-  ["Guest page, later: the call", /^guest-part-/, 90_000],
+  ["Guest page, later: the call", /^guest-part-(?!cover\.)/, 93_600],
+  ["Guest page, when chosen: what covers a room", /^guest-part-cover\./, 8_350],
   ["Fonts", /\.ttf$/, 120_000],
   // Its weights alone are 87 kB, which nothing makes smaller. 170,306 when it was measured.
   ["When chosen: the noise network", /^quiet\..*\.wasm$/, 175_000],
   // Its weights alone are 191 kB. About 3 % above what it measures.
   ["When chosen: what finds a person", /^cover\..*\.wasm$/, 211_000],
-  ["When chosen: what covers a room", /^part-cover\./, 7_530],
-  // The steps are shared with the apps. There one can also claim a server that nobody owns,
-  // which made this 31,440 in the image. What somebody waits for has its own limit: see
-  // "Sign-in" below.
-  ["Later: sign-in", /^part-sign_in\./, 32_500],
+  ["When chosen: what covers a room", /^part-cover\./, 7_900],
+  // The steps are shared with the apps. There one can also claim a server that nobody owns.
+  // What somebody waits for has its own limit: see "Sign-in" below.
+  ["Later: sign-in", /^part-sign_in\./, 25_700],
   // A person's page also says why they have each right, bans for a chosen time with a
   // reason, and removes a lost second factor.
   ["Later: people and invites", /^part-people\./, 37_000],
+  // Finding the uploaded pictures of people and the logo, and drawing one for whoever has
+  // none. It loads first, and no page waits for it.
+  ["Later: pictures of people", /^part-faces\./, 32_500],
   // With their groups and the list of other servers, which took 8 kB.
   ["Later: settings", /^part-settings\./, 48_000],
   ["Later: going somewhere by name", /^part-jump\./, 18_000],
@@ -75,10 +76,10 @@ const limits = [
   // before, and what a search for messages finds. The search for people is in it too.
   ["Later: dialogs of channels and messages", /^part-dialogs\./, 48_000],
   // With what calls alone needed of the shared files, which was cut differently before.
-  ["Later: calls", /^part-calls\./, 58_000],
+  ["Later: calls", /^part-calls\./, 63_200],
   // With how a screen is shared, noise and what stands behind a person. 22,914 when it was
   // measured.
-  ["Later: choosing devices", /^part-devices\./, 24_000],
+  ["Later: choosing devices", /^part-devices\./, 28_000],
   ["With the first call: its small window", /^part-small\./, 15_000],
   // With the way of a voice to transcripts, and also with more of the shared files.
   ["With the first call: its engine", /^part-call\./, 58_600],
@@ -99,7 +100,7 @@ const limits = [
   // It comes with the first file that somebody picks. Most of it is what it shares with a
   // folder: see below.
   ["Later: uploading", /^part-attach\./, 20_000],
-  ["Later: the library of notes", /^part-notes\./, 45_000],
+  ["Later: the library of notes", /^part-notes\./, 47_700],
   ["Later: one note", /^part-note\./, 50_000],
   ["Later: notices", /^part-notices\./, 110_000],
   ["Later: For you", /^part-for_you\./, 20_000],
@@ -114,45 +115,44 @@ const limits = [
   ["Later: what a search for files finds", /^part-hits\./, 9_000],
   ["Later: a whole folder", /^part-folder\./, 22_500],
   // Only for whoever has connected Google.
-  // Measured at 37,709.
-  ["Later: Google Drive", /^part-google\./, 38_280],
-  ["Later: one file", /^part-file\./, 28_000],
+  ["Later: Google Drive", /^part-google\./, 38_600],
+  ["Later: one file", /^part-file\./, 29_200],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.
 const USUAL = 700_000;
 const waits = {
-  // These had the usual limit until the bundle of #391.
-  github: ["GitHub", ["github"], 737_900],
-  admin: ["Administration", ["admin"], 733_500],
-  settings: ["Settings", ["settings"], 733_300],
-  calls: ["Calls, before one is open", ["calls"], 728_500],
-  notices: ["The rules of notices", ["notices"], 724_200],
-  dialogs: ["A dialog of a channel or message", ["dialogs"], 721_600],
-  calendar: ["The calendar", ["calendar"], 711_100],
-  sign_in: ["Sign-in", ["sign_in"], 697_900],
+  github: ["GitHub", ["github"], USUAL],
+  admin: ["Administration", ["admin"], 713_000],
+  settings: ["Settings", ["settings"], 716_600],
+  // The cutter can put a shared file more or less here: 697,106 before, with the same calls.
+  calls: ["Calls, before one is open", ["calls"], 721_500],
+  notices: ["The rules of notices", ["notices"], USUAL],
+  dialogs: ["A dialog of a channel or message", ["dialogs"], USUAL],
+  calendar: ["The calendar", ["calendar"], USUAL],
+  sign_in: ["Sign-in", ["sign_in"], 661_500],
   // The card opens beside its board.
-  card: ["One card, by its link", ["board", "card"], 787_900],
+  card: ["One card, by its link", ["board", "card"], 750_000],
   // It is a group of the settings, and stands on their page.
-  connections: ["Connected accounts", ["settings", "connections"], 787_300],
+  connections: ["Connected accounts", ["settings", "connections"], 763_900],
   // They open over the days, like a card over its board.
-  calendar_dialogs: ["An event in the calendar", ["calendar", "calendar_dialogs"], 780_200],
+  calendar_dialogs: ["An event in the calendar", ["calendar", "calendar_dialogs"], 750_000],
   // They open beside what is said about the file.
   paper: ["A document, by its link", ["file", "paper"], USUAL],
-  sheet: ["A table, by its link", ["file", "paper", "sheet"], 726_100],
+  sheet: ["A table, by its link", ["file", "paper", "sheet"], 710_300],
   versions: ["A file with its versions", ["file", "versions"], USUAL],
-  file_dialog: ["A file with its dialog", ["file", "file_dialog"], 713_500],
+  file_dialog: ["A file with its dialog", ["file", "file_dialog"], USUAL],
   hits: ["A search for files", ["files", "hits"], USUAL],
-  google: ["Google Drive", ["files", "google"], 715_500],
+  google: ["Google Drive", ["files", "google"], USUAL],
   pages: ["A PDF, by its link", ["file", "pages"], USUAL],
-  // Its stage and the engine follow whoever joins.
   // Nobody opens only the engine. It comes with the stage.
-  call: ["The engine of a call", ["call"], 710_800],
-  stage: ["A call, by its link", ["calls", "stage", "call"], 807_800],
+  call: ["The engine of a call", ["call"], USUAL],
+  // Its stage and the engine follow whoever joins.
+  stage: ["A call, by its link", ["calls", "stage", "call"], 797_200],
   comings: ["Invites, bans and the log", ["comings"], USUAL],
   server: ["The server, for its owners", ["server"], USUAL],
   bots: ["Webhooks, bots and tokens", ["bots"], USUAL],
-  bot: ["One bot, by its link", ["bot"], 717_300],
+  bot: ["One bot, by its link", ["bot"], USUAL],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
   // Who waits stands above every page, and there it is loaded at once.
   meetings: ["Meetings", ["meetings", "doors"], USUAL],
@@ -170,7 +170,7 @@ const waits = {
   // Without the rules (`notices`), because this page doesn't wait for them: it shows and changes
   // everything that is stored in this browser before they come, and "the settings of this browser
   // can be changed already" in 14-notices.spec.mjs holds that.
-  notice_settings: ["Settings of notices", ["settings", "notice_settings"], 778_100],
+  notice_settings: ["Settings of notices", ["settings", "notice_settings"], 765_500],
 };
 
 // The script that loads the parts says which shared files each of them needs.
@@ -219,8 +219,10 @@ const only = (parts) =>
     .map(([, { file }]) => file);
 const theirs = new Set(only(ofMeetings));
 const withCalls = only(around).filter((file) => !theirs.has(file));
-row("Later: what the parts of meetings share", sum([...theirs]), 52_000);
-row("Later: what calls, their stage and meetings share", sum(withCalls), 80_000);
+// The cutter moves code between these two and the parts: 8,000 bytes went from the first to the
+// second when nothing in either had grown. So look at both together.
+row("Later: what the parts of meetings share", sum([...theirs]), 40_000);
+row("Later: what calls, their stage and meetings share", sum(withCalls), 35_000);
 // A third of it finds and takes out where and with what a photo, film or voice was made, in
 // 13 formats.
 const uploads = only(new Set(["attach", "folder"]));

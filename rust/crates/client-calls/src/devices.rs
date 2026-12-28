@@ -1,10 +1,10 @@
-//! What a person has chosen for microphone, speaker and camera. It is kept in the browser,
-//! under the name and with the fields of 1.x, so that a choice made there still holds.
-//! Fields that nothing here knows stay as they are.
+//! What a person has chosen for microphone, speaker and camera. It is kept in the browser.
+//! Fields that nothing here knows stay as they are: a newer version can have written them.
+use aulora_api::decode;
 use serde_json::{Map, Value, json};
 
 /// Where a browser keeps it.
-pub const KEY: &str = "aulora.voiceSettings.v1";
+pub const KEY: &str = "aulora.devices";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -30,7 +30,10 @@ pub enum Switch {
     Mirror,
     PushToTalk,
     JoinMuted,
+    /// In every call. A room is only seen once somebody wants that.
     JoinWithCamera,
+    /// They have read once that something can be put behind them.
+    KnowsBackgrounds,
     /// The sound of a shared screen, where the browser gives it.
     ShareSound,
 }
@@ -44,39 +47,30 @@ impl Switch {
             Self::Mirror => ("mirrorCamera", true),
             Self::PushToTalk => ("pushToTalk", false),
             Self::JoinMuted => ("joinMuted", false),
-            Self::JoinWithCamera => ("joinWithCamera", true),
+            Self::JoinWithCamera => ("joinWithCamera", false),
+            Self::KnowsBackgrounds => ("backgroundOffered", false),
             Self::ShareSound => ("streamAudio", true),
         }
     }
 }
 
-/// How noise is taken out of the microphone. 1.x kept it in three fields, of which the more
-/// special one counts.
+/// How noise is taken out of the microphone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Noise {
     Kept,
     /// By the browser.
     Usual,
-    /// By RNNoise, a small network that comes with the client. 1.x also had voice isolation,
-    /// and fell back to this one where it couldn't run.
+    /// By RNNoise, a small network that comes with the client.
     Network,
 }
 
-const NOISE: [&str; 3] = [
-    "noiseSuppression",
-    "enhancedNoiseSuppression",
-    "voiceIsolation",
-];
-
-/// For whoever had voice isolation in 1.x, and gets [`Noise::Network`] here.
-pub const NO_ISOLATION: &str = "You used voice isolation before. This version doesn’t have it yet, so people beside you can be heard.";
+const NOISE: &str = "noise";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     /// Of the microphone, where 1 leaves it alone.
     Own,
-    /// Of everybody else. A browser's own player ends at 1, so what 1.x kept above it
-    /// counts as 1.
+    /// Of everybody else. A browser's own player ends at 1.
     Others,
     /// How loud something has to be to be sent. 0 sends everything.
     Gate,
@@ -88,8 +82,7 @@ impl Level {
         match self {
             Self::Own => ("inputVolume", 2.0, 1.0),
             Self::Others => ("outputVolume", 1.0, 1.0),
-            // 1.x began with 0.08, which is far below any voice, and so ran a filter for
-            // everybody. Here nobody has one who didn't ask for it.
+            // Nobody has a filter who didn't ask for one.
             Self::Gate => ("noiseGateThreshold", 1.0, 0.0),
         }
     }
@@ -112,12 +105,9 @@ pub const SHARES: [(&str, (u32, u32)); 4] = [
     ("2160p", (3840, 2160)),
 ];
 const SHARE: &str = "streamResolution";
-/// Its pictures in a second. 1.x began with 60. Text is worth more than movement, so it
-/// begins with the fewest here.
+/// Its pictures in a second. Text is worth more than movement, so it begins with the fewest.
 pub const RATES: [u32; 3] = [15, 30, 60];
 const RATE: &str = "streamFrameRate";
-/// Both in one, from before 1.x had two choices.
-const PRESET: &str = "streamQuality";
 
 /// What stands behind the person in front of the camera.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,7 +136,7 @@ pub const BACKGROUNDS: [(&str, &str, [&str; 3]); 4] = [
 /// A person's own picture.
 pub const OWN: &str = "custom";
 /// Where a browser keeps that, as a `data:` address.
-pub const OWN_KEY: &str = "aulora.voiceBackdrop.v1";
+pub const OWN_KEY: &str = "aulora.background";
 
 /// Why the background isn't covered. The camera is off then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,7 +180,7 @@ impl Devices {
     /// Whatever can't be read is as if it had never been changed.
     #[must_use]
     pub fn read(kept: Option<&str>) -> Self {
-        let kept = kept.and_then(|text| serde_json::from_str(text).ok());
+        let kept = kept.and_then(|text| decode(text.as_bytes()));
         Self(kept.unwrap_or_default())
     }
 
@@ -223,28 +213,20 @@ impl Devices {
 
     #[must_use]
     pub fn noise(&self) -> Noise {
-        let is = |field: &str, usual| self.0.get(field).and_then(Value::as_bool).unwrap_or(usual);
-        if !is(NOISE[0], true) {
-            Noise::Kept
-        } else if is(NOISE[1], false) || is(NOISE[2], false) {
-            Noise::Network
-        } else {
-            Noise::Usual
+        match self.0.get(NOISE).and_then(Value::as_str) {
+            Some("none") => Noise::Kept,
+            Some("network") => Noise::Network,
+            _ => Noise::Usual,
         }
-    }
-
-    /// Whether 1.x took other people's voices away too. Any choice made here forgets it.
-    #[must_use]
-    pub fn wanted_isolation(&self) -> bool {
-        self.noise() == Noise::Network
-            && self.0.get(NOISE[2]).and_then(Value::as_bool) == Some(true)
     }
 
     pub fn set_noise(&mut self, noise: Noise) {
-        let wanted = [noise != Noise::Kept, noise == Noise::Network, false];
-        for (field, on) in NOISE.into_iter().zip(wanted) {
-            self.0.insert(field.into(), json!(on));
-        }
+        let name = match noise {
+            Noise::Kept => "none",
+            Noise::Usual => "usual",
+            Noise::Network => "network",
+        };
+        self.0.insert(NOISE.into(), json!(name));
     }
 
     #[must_use]
@@ -279,11 +261,8 @@ impl Devices {
     /// The name of a shared screen's size, with its width and height.
     #[must_use]
     pub fn share_size(&self) -> (&'static str, (u32, u32)) {
-        let text = |field| self.0.get(field).and_then(Value::as_str);
-        let preset = (text(PRESET) == Some("saver")).then_some("720p");
-        let known = SHARES
-            .into_iter()
-            .find(|(name, _)| Some(*name) == text(SHARE).or(preset));
+        let kept = self.0.get(SHARE).and_then(Value::as_str);
+        let known = SHARES.into_iter().find(|(name, _)| Some(*name) == kept);
         known.unwrap_or(SHARES[USUAL])
     }
 
@@ -443,9 +422,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_choice_made_in_1x_holds_and_the_rest_is_kept() {
+    fn a_choice_holds_and_the_rest_is_kept() {
         let kept = r#"{"inputDeviceId":"usb","outputDeviceId":null,"inputVolume":1.5,
-            "pushToTalk":true,"videoResolution":"1080p","streamQuality":"saver"}"#;
+            "pushToTalk":true,"videoResolution":"1080p","somethingNewer":"yes"}"#;
         let mut devices = Devices::read(Some(kept));
         assert_eq!(devices.device(Kind::Microphone), Some("usb"));
         assert_eq!(devices.device(Kind::Speaker), None);
@@ -457,13 +436,14 @@ mod tests {
         assert_eq!(again, devices);
         assert!(again.is(Switch::JoinMuted));
         assert_eq!(again.device(Kind::Microphone), None);
-        assert!(again.text().contains(r#""streamQuality":"saver""#));
+        assert!(again.text().contains(r#""somethingNewer":"yes""#));
     }
 
     #[test]
     fn what_is_damaged_is_as_if_it_had_never_been_changed() {
         for kept in [None, Some("not json"), Some("[1]")] {
             assert_eq!(Devices::read(kept), Devices::default());
+            assert!(!Devices::read(kept).is(Switch::JoinWithCamera));
         }
         let kept = r#"{"inputVolume":9,"outputVolume":"loud","noiseGateThreshold":-1,
             "videoResolution":"8k","joinMuted":"yes","cameraDeviceId":""}"#;
@@ -502,16 +482,13 @@ mod tests {
         assert_eq!(wanted["video"]["height"], json!({ "max": 2160 }));
         assert_eq!(wanted["video"]["frameRate"], json!({ "max": 60 }));
         assert_eq!(wanted["audio"], json!(false));
-        // From before there were two choices, unless both were made since.
-        let old = Devices::read(Some(r#"{"streamQuality":"saver"}"#));
-        assert_eq!((old.share_size().0, old.share_rate()), ("720p", 15));
-        let new = r#"{"streamQuality":"saver","streamResolution":"1440p","streamFrameRate":30}"#;
-        let new = Devices::read(Some(new));
-        assert_eq!((new.share_size().0, new.share_rate()), ("1440p", 30));
+        let kept = r#"{"streamResolution":"1440p","streamFrameRate":30}"#;
+        let kept = Devices::read(Some(kept));
+        assert_eq!((kept.share_size().0, kept.share_rate()), ("1440p", 30));
     }
 
     #[test]
-    fn a_background_of_1x_still_covers_the_room() {
+    fn whoever_chose_a_background_never_shows_their_room() {
         let of = |kept: &str| Devices::read(Some(kept)).background();
         let strong = Background::Blur { strong: true };
         assert_eq!(of("{}"), Background::Room);
@@ -525,11 +502,8 @@ mod tests {
             of(r#"{"backgroundEffect":"image"}"#),
             Background::Picture("dusk".into())
         );
-        // Something newer, and whoever agreed to show their room while there was no other
-        // way: neither shows it.
+        // Something newer.
         assert_eq!(of(r#"{"backgroundEffect":"film"}"#), strong);
-        let agreed = r#"{"backgroundEffect":"blur","backgroundShown":true}"#;
-        assert_eq!(of(agreed), strong);
         for background in [
             Background::Room,
             Background::Blur { strong: false },
@@ -559,20 +533,10 @@ mod tests {
     }
 
     #[test]
-    fn the_network_is_what_1x_called_enhanced() {
+    fn noise_is_taken_away_as_was_chosen() {
         let of = |kept: &str| Devices::read(Some(kept)).noise();
         assert_eq!(of("{}"), Noise::Usual);
-        assert_eq!(of(r#"{"enhancedNoiseSuppression":true}"#), Noise::Network);
-        assert_eq!(of(r#"{"voiceIsolation":true}"#), Noise::Network);
-        // They hear that this is less, until they choose anything here.
-        let mut isolated = Devices::read(Some(r#"{"voiceIsolation":true}"#));
-        assert!(isolated.wanted_isolation());
-        isolated.set_noise(Noise::Network);
-        assert!(!isolated.wanted_isolation());
-        let off = r#"{"noiseSuppression":false,"voiceIsolation":true}"#;
-        assert!(!Devices::read(Some(off)).wanted_isolation());
-        let none = r#"{"noiseSuppression":false,"enhancedNoiseSuppression":true}"#;
-        assert_eq!(of(none), Noise::Kept);
+        assert_eq!(of(r#"{"noise":"something newer"}"#), Noise::Usual);
         for noise in [Noise::Kept, Noise::Usual, Noise::Network] {
             let mut devices = Devices::default();
             devices.set_noise(noise);

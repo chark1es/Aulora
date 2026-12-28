@@ -235,8 +235,8 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `AULORA_SERVER_IMAGE` | set by the installer | The server's image, by digest. |
 | `AULORA_TOOLS_IMAGE` | set by the installer | The image for setup, backups and restores, by digest. |
 | `AULORA_PROXY_IMAGE` | set by the installer | The proxy's image, by digest. |
-| `AULORA_TRANSCRIBER_IMAGE` | the one of 1.x | Another image for the transcriber, by digest. It has to speak the same protocol. |
-| `AULORA_PUSH_RELAY_IMAGE` | the one of 1.x | Another image for the push relay, by digest. |
+| `AULORA_SPEECH_IMAGE` | set by the installer | The transcriber's image, by digest. Another one has to speak the same protocol, and stays when you update. On Coolify each update sets ours again. |
+| `AULORA_PUSH_IMAGE` | set by the installer | The push relay's image, by digest. Another one stays when you update. On Coolify each update sets ours again. |
 | `COMPOSE_PROJECT_NAME` | aulora | The name of the containers and volumes. Another name is another installation. |
 | `COMPOSE_PROFILES` |  | Optional services: `calls`, `turn`, `transcriber`, `push-relay` and `vault`, with commas between them. |
 | `AULORA_AUTO_UPDATE` | false | `true` downloads new versions by itself. Installing one always waits for an owner. |

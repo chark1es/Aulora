@@ -1,7 +1,7 @@
 //! The person's own voice on its way into a transcript, as far as a browser is needed
 //! for it: reading the microphone and one socket to the transcriber. When and what is
 //! sent is decided by `aulora_client_calls::scribe`.
-use crate::js;
+use crate::{filter::beside, js};
 use aulora_api::{Id, transcripts::SOCKET};
 use aulora_client_calls::scribe::{
     Act, END, FRAME_BYTES, Refusal, Scribe, Scribing, WAITING, hello,
@@ -10,7 +10,7 @@ use core::cell::{Cell, RefCell};
 use js_sys::{Array, Uint8Array};
 use std::rc::{Rc, Weak};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use wasm_bindgen_futures::{JsFuture, spawn_local};
+use wasm_bindgen_futures::spawn_local;
 use web_sys::{
     AudioContext, AudioContextState, AudioWorkletNode, CloseEvent, MediaStream,
     MediaStreamAudioSourceNode, MediaStreamTrack, MessageEvent, MessagePort, WebSocket,
@@ -92,8 +92,7 @@ impl Tap {
         context: &AudioContext,
         stream: &MediaStream,
     ) -> Result<(MessagePort, (MediaStreamAudioSourceNode, AudioWorkletNode)), JsValue> {
-        let module = named("voice").ok_or(JsValue::UNDEFINED)?;
-        JsFuture::from(context.audio_worklet()?.add_module(&module)?).await?;
+        beside(context).await?;
         // Without a sound output some browsers never answer, so nothing waits for it.
         let _ = context.resume();
         let source = context.create_media_stream_source(stream)?;

@@ -18,7 +18,7 @@ use crate::{
     view::query,
 };
 use aulora_api::{
-    Code, Command, Id, Query,
+    Code, Command, Id, Query, SessionOver,
     operations::{
         BackupState, Backups, GetUpdates, RequestBackup, RequestUpdate, UpdateAction, UpdatePhase,
         UpdateProvider,
@@ -432,6 +432,66 @@ async fn a_restored_server_is_quiet_and_says_what_came_back() {
     assert_eq!(tokens, 0);
     let said = returned(pool).await.unwrap();
     assert!(said.len() == 2 && said[1].contains("Synthetic"), "{said:?}");
+    server.close().await;
+}
+
+/// A device that takes a restore for a sign-out deletes what somebody wrote there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_never_looks_as_if_somebody_was_signed_out() {
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool();
+    // The second one never joined, and that is no reason to say more.
+    let (_, owner) = server.sign_in("owner").await;
+    let (_, visitor) = server.sign_in("visitor").await;
+    let (gone, before) = server.sign_in("owner").await;
+    sqlx::query("UPDATE sessions SET revoked_at = $2, reason = 'ended' WHERE id = $1")
+        .bind(gone.session.as_str())
+        .bind(server.now())
+        .execute(pool)
+        .await
+        .unwrap();
+    quiet(pool, "20261228T030000Z").await.unwrap();
+    let why = async |token: &str| {
+        let mut db = pool.acquire().await.unwrap();
+        let caller = crate::Caller::authenticate(&mut db, token, server.now()).await;
+        let refused = caller.unwrap_err();
+        assert_eq!(refused.code(), Code::SignInRequired);
+        refused.over()
+    };
+    assert_eq!(why(&owner).await, None);
+    assert_eq!(why(&visitor).await, None);
+    // Somebody had ended this one before the backup was made.
+    assert_eq!(why(&before).await, Some(SessionOver::Ended));
+    // Also much later, when all of them would have run out.
+    server.advance(400 * 24 * 60 * 60 * 1000);
+    assert_eq!(why(&owner).await, None);
+
+    // Who was a member is as old as the backup. The visitor can have joined since, and written
+    // something on the phone whose session had ended by itself before.
+    renew_streams(pool).await.unwrap();
+    let restored: i64 = sqlx::query_scalar("SELECT streams_from FROM installation")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let (phone, token) = server.sign_in("visitor").await;
+    let ended = async |at: i64, reason: SessionOver| {
+        sqlx::query("UPDATE sessions SET revoked_at = $2, reason = $3 WHERE id = $1")
+            .bind(phone.session.as_str())
+            .bind(at)
+            .bind(reason.name())
+            .execute(pool)
+            .await
+            .unwrap();
+        why(&token).await
+    };
+    for reason in [SessionOver::PasswordChanged, SessionOver::RanOut] {
+        assert_eq!(ended(restored, reason).await, Some(reason));
+        // After the restore it is known again who has no place here.
+        let after = ended(restored + 1, reason).await;
+        assert_eq!(after, Some(SessionOver::Ended));
+    }
     server.close().await;
 }
 

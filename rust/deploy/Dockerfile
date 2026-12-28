@@ -1,5 +1,6 @@
-# The three images of a 2.0 server. Build with `rust/` as the context:
+# The images of a 2.0 server. Build with `rust/` as the context:
 #   docker build -f rust/deploy/Dockerfile --target server -t aulora-server rust
+# `push` and `speech` also need the programs in `infra/`: --build-context infra=infra
 FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS rust
 FROM rust AS build
 # The image has exactly this toolchain, so nothing is downloaded for it.
@@ -97,8 +98,26 @@ RUN node /parts.mjs /client && node /budget.mjs /client --warn && node /pack.mjs
 FROM scratch AS web
 COPY --from=web-files /out/ /
 
+# What each image contains of a system: every package with its version, its licence and the place
+# of its source, and our offer to send the source. The build stops if a licence that has to be
+# given along isn't there. Whoever adds a package to an image does it in its stage `-base`, so
+# that it is on the list.
+FROM python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS python
+FROM python AS packages
+COPY deploy/release/sources.py /
+COPY deploy/licenses/alpine /alpine
+COPY deploy/licenses/source-offer.txt /out/
+RUN mkdir /out/common && cd /usr/share/common-licenses \
+  && cp -L GPL-1 GPL-2 GPL-3 LGPL-2 LGPL-2.1 LGPL-3 Apache-2.0 MPL-2.0 /out/common/ && chmod -R a+rX /out
+
 # No shell, no package manager, and an account without rights.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS server
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS server-base
+FROM packages AS server-list
+RUN --mount=type=bind,from=server-base,target=/image python3 -B /sources.py aulora-server /image /alpine /out
+FROM scratch AS server-packages
+COPY --from=server-list /out/ /
+FROM server-base AS server
+COPY --from=server-packages / /licenses/system/
 COPY --from=build /aulora /aulora
 COPY --from=pdfium /out/ /
 COPY crates/ui-gpui/assets/fonts/dmsans-OFL.txt /licenses/dmsans-OFL.txt
@@ -107,7 +126,13 @@ EXPOSE 38200
 ENTRYPOINT ["/aulora"]
 
 # The same program next to pg_dump and pg_restore of the bundled Postgres.
-FROM postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f AS tools
+FROM postgres:17.12@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 AS tools-base
+FROM packages AS tools-list
+RUN --mount=type=bind,from=tools-base,target=/image python3 -B /sources.py aulora-tools /image /alpine /out
+FROM scratch AS tools-packages
+COPY --from=tools-list /out/ /
+FROM tools-base AS tools
+COPY --from=tools-packages / /licenses/system/
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /aulora /aulora
 COPY crates/ui-gpui/assets/fonts/dmsans-OFL.txt /licenses/dmsans-OFL.txt
@@ -116,7 +141,13 @@ USER postgres
 ENTRYPOINT ["/aulora"]
 CMD ["help"]
 
-FROM nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e8546840f86e0de20a884bb17d2c924883 AS proxy
+FROM nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce AS proxy-base
+FROM packages AS proxy-list
+RUN --mount=type=bind,from=proxy-base,target=/image python3 -B /sources.py aulora-proxy /image /alpine /out
+FROM scratch AS proxy-packages
+COPY --from=proxy-list /out/ /
+FROM proxy-base AS proxy
+COPY --from=proxy-packages / /licenses/system/
 COPY deploy/proxy/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/proxy/assets.conf deploy/proxy/files.conf deploy/proxy/fresh.conf deploy/proxy/headers.conf \
   deploy/proxy/legacy.conf deploy/proxy/legacy-host.conf deploy/proxy/page.conf deploy/proxy/server.conf \
@@ -129,3 +160,48 @@ USER 101:101
 EXPOSE 8080 8443
 ENTRYPOINT ["/start.sh"]
 CMD []
+
+# Wakes phones through Apple and Google. It has no package but Node, and writes nothing.
+FROM node:22.24.0-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS push-base
+FROM packages AS push-list
+RUN --mount=type=bind,from=push-base,target=/image python3 -B /sources.py aulora-push /image /alpine /out
+FROM scratch AS push-packages
+COPY --from=push-list /out/ /
+FROM push-base AS push
+COPY --from=push-packages / /licenses/system/
+WORKDIR /app
+COPY --from=infra push-relay/package.json ./
+COPY --from=infra push-relay/src ./src
+ENV NODE_ENV=production PUSH_RELAY_PORT=8790
+USER node
+EXPOSE 8790
+CMD ["node", "src/server.mjs"]
+
+# Turns voices into text. The model isn't in it: an owner downloads that into a volume. FastAPI
+# can send measurements away if a variable names a place, and here it never does.
+FROM python AS speech-base
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 \
+  OTEL_SDK_DISABLED=true MODELS_DIR=/models HF_HOME=/models/hf-cache XDG_CACHE_HOME=/models/hf-cache
+RUN groupadd --system --gid 10002 transcriber \
+  && useradd --system --uid 10002 --gid transcriber --home-dir /home/transcriber --create-home transcriber \
+  && mkdir -p /app /models/hf-cache && chown -R transcriber:transcriber /app /models /home/transcriber
+WORKDIR /app
+# Every package with its checksum. pip takes no other, and runs no program of theirs to build one.
+COPY deploy/speech-requirements.txt ./requirements.txt
+# The build fails here, and not the first download of a model, if these can't be loaded.
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements.txt \
+  && pip check && python -c "import onnx_asr, huggingface_hub, numpy"
+FROM packages AS speech-list
+RUN --mount=type=bind,from=speech-base,target=/image python3 -B /sources.py aulora-speech /image /alpine /out
+FROM scratch AS speech-packages
+COPY --from=speech-list /out/ /
+FROM speech-base AS speech
+COPY --from=speech-packages / /licenses/system/
+COPY --from=infra --chown=transcriber:transcriber transcriber/app ./app
+# The program was written for an older FastAPI. If it doesn't fit this one, the build says so.
+RUN python -c "import app.main"
+USER transcriber
+EXPOSE 8787
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=3)"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8787"]

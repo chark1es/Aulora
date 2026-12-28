@@ -483,10 +483,15 @@ async function control(name, request, response) {
       database,
     );
   }
-  // There is no push service here, so this takes its place: it takes every wake that the
-  // server has written down. The browser's half of a push comes from the test.
+  // There is no push service here, so this takes its place: it takes every wake that is due or
+  // was tried. One that the server only keeps for later hasn't left. The browser's half of a
+  // push comes from the test.
   if (name === "pushed") {
-    sql("UPDATE wakes SET state = 'sent' WHERE state = 'waiting';", database);
+    sql(
+      `UPDATE wakes SET state = 'sent' WHERE state = 'waiting'
+       AND (attempts > 0 OR next_at <= ${Date.now()});`,
+      database,
+    );
     const count = Number(answer("SELECT count(*) FROM wakes WHERE state = 'sent';", database));
     return json(response, { count });
   }

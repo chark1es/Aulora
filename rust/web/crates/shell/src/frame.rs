@@ -88,6 +88,7 @@ fn frame(
         phase => phase,
     });
     let announcement = shell.announcement();
+    let is_open = Memo::new(move |_| phase.get() == Phase::Open);
     view! {
         {move || match phase.get() {
             Phase::Starting => starting(shell),
@@ -97,7 +98,8 @@ fn frame(
             Phase::SomeoneElse => someone_else(shell),
             Phase::Open => open(shell, above, rail_end),
         }}
-        {told(shell)}
+        // An open page has its own, below what stands above the views.
+        {told(shell, Signal::derive(move || !is_open.get()))}
         <p class="quiet" role="status">{move || announcement.get()}</p>
         {tips()}
     }
@@ -198,9 +200,10 @@ fn leaving(shell: Shell) -> AnyView {
 
 /// What [`Shell::tell`] said, and what the reader wrote in a place that they lost, wherever
 /// they are.
-fn told(shell: Shell) -> impl IntoView {
+fn told(shell: Shell, is_here: Signal<bool>) -> impl IntoView {
     let (told, rescued) = (shell.told(), shell.rescued());
-    let is_empty = move || told.with(Option::is_none) && rescued.with(Vec::is_empty);
+    let is_empty =
+        move || !is_here.get() || told.with(Option::is_none) && rescued.with(Vec::is_empty);
     // One after the other, so that nobody dismisses their own words with something else.
     let dismiss = move |_| {
         if told.with_untracked(Option::is_some) {
@@ -209,9 +212,10 @@ fn told(shell: Shell) -> impl IntoView {
             rescued.set(vec![]);
         }
     };
+    let text = move || told.get().filter(|_| is_here.get());
     let words = move || {
         let words = rescued.get();
-        (!words.is_empty()).then(|| {
+        (is_here.get() && !words.is_empty()).then(|| {
             let words = words.into_iter().map(|Rescued { place, text }| {
                 view! {
                     {(!place.is_empty()).then(|| view! { <p class="hint">{place}</p> })}
@@ -231,7 +235,7 @@ fn told(shell: Shell) -> impl IntoView {
     view! {
         <div class="told" role="status" hidden=is_empty>
             <div class="stack">
-                {move || told.get().map(|text| view! { <p>{text}</p> })} {words}
+                {move || text().map(|text| view! { <p>{text}</p> })} {words}
             </div>
             <button class="button" type="button" on:click=dismiss>
                 "Dismiss"
@@ -303,7 +307,9 @@ fn open(shell: Shell, above: fn(Shell) -> AnyView, rail_end: fn(Shell) -> AnyVie
         <a class="skip" href="#view">"Skip to content"</a>
         <div class="shell">
             {rail(shell, rail_end)}
-            <div class="notices">{notices(shell)} {above(shell)}</div>
+            <div class="notices">
+                {notices(shell)} {above(shell)} {told(shell, Signal::stored(true))}
+            </div>
             {panes(shell)}
             <main id="view" class="views" tabindex="-1">
                 <For each=move || views.get() key=|view| view.to_string() let(view)>

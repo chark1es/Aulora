@@ -1,7 +1,6 @@
 //! Discovery and the version gate. Nothing else may run before it opens.
-use aulora_api::{API_VERSION, CONFIG, Config, DISCOVERY, Discovery, SYNC};
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::Value;
+use aulora_api::{API_VERSION, CONFIG, Config, DISCOVERY, Discovery, SYNC, SessionOver, decode};
+use serde::Deserialize;
 
 const LEGACY: &str = "/.well-known/aulora.json";
 /// D13. The wording is the owner's.
@@ -25,6 +24,16 @@ pub enum Gate {
 pub struct Reply {
     pub status: u16,
     pub body: String,
+}
+
+impl Reply {
+    /// Why the session is over, if this refuses it and says why.
+    pub fn over(&self) -> Option<SessionOver> {
+        if self.status != 401 {
+            return None;
+        }
+        SessionOver::of(&serde_json::from_str(&self.body).ok()?)
+    }
 }
 
 /// `GET` of a path on one server, which a page came from or someone typed as an
@@ -91,19 +100,12 @@ async fn ask(fetch: &impl Fetch, path: &str) -> Option<Reply> {
     (!matches!(reply.status, 502..=504)).then_some(reply)
 }
 
-/// Through [`Value`], as the web client reads everything else. The compiler writes a
-/// reader again for each kind of input, and a page has to be downloaded.
-fn read<T: DeserializeOwned>(body: &str) -> Option<T> {
-    let value: Value = serde_json::from_slice(body.as_bytes()).ok()?;
-    T::deserialize(&value).ok()
-}
-
 pub async fn check(fetch: &impl Fetch, client: &str) -> Gate {
     let Some(reply) = ask(fetch, DISCOVERY).await else {
         return Gate::Offline;
     };
     let discovery = (reply.status == 200)
-        .then(|| read::<Discovery>(&reply.body))
+        .then(|| decode::<Discovery>(reply.body.as_bytes()))
         .flatten();
     // Fixed paths, so that a changed document can't send the client elsewhere.
     let supported = Discovery {
@@ -118,7 +120,7 @@ pub async fn check(fetch: &impl Fetch, client: &str) -> Gate {
         return Gate::Offline;
     };
     let config = (reply.status == 200)
-        .then(|| read::<Config>(&reply.body))
+        .then(|| decode::<Config>(reply.body.as_bytes()))
         .flatten()
         .filter(|c| c.api_version == API_VERSION);
     let Some(config) = config else {
@@ -139,7 +141,7 @@ async fn legacy(fetch: &impl Fetch) -> Gate {
     let Some(reply) = ask(fetch, LEGACY).await else {
         return Gate::Offline;
     };
-    let old = read::<Legacy>(&reply.body).is_some_and(|l| {
+    let old = decode::<Legacy>(reply.body.as_bytes()).is_some_and(|l| {
         l.api_version == 1
             && !l.name.trim().is_empty()
             && !l.convex_url.trim().is_empty()

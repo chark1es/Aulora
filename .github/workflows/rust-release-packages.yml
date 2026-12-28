@@ -1,10 +1,13 @@
 name: Rust release packages
 
-# Whether an installed 1.x app can replace itself with the desktop packages of a
-# release. docs/rust-redesign/desktop-packages.md explains it.
+# Whether the desktop packages of a release install and start on a system that never had
+# Aulora. Nothing goes out if they don't. docs/rust-redesign/desktop-packages.md explains it.
+#
+# It also tries whether an installed 1.x app can replace itself with them. That only warns,
+# because 2.0 doesn't wait for 1.x.
 #
 # The release workflow calls it with its own files. rust-tests.yml calls it without any, and
-# then it goes from one published 1.x release to the next, which has to work.
+# then it only goes from one published 1.x release to the next, which has to work.
 on:
   workflow_call:
     inputs:
@@ -33,7 +36,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04, what: signatures debian appimage }
+          - { runner: ubuntu-24.04, what: debian appimage }
           - { runner: macos-latest, what: macos }
           - { runner: windows-latest, what: windows }
     env:
@@ -56,7 +59,31 @@ jobs:
       - if: inputs.unsigned
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: desktop-test-key, path: packages/key }
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign xvfb xauth x11-utils dbus libvulkan1 mesa-vulkan-drivers
+      - name: Are the updates signed with the key that every app knows?
+        if: inputs.version != '' && runner.os == 'Linux'
+        run: |
+          if [ -n "$UNSIGNED" ]; then export TEST_KEY=packages/key/update.pub; fi
+          bash rust/deploy/release/check-packages.sh signatures packages/new packages/new "$RELEASED"
+      - name: Install them on a system without Aulora, and start the app
+        if: inputs.version != '' && runner.os != 'Windows'
+        run: |
+          failed=
+          for part in $WHAT; do
+            bash rust/deploy/release/check-fresh.sh "$part" packages/new "$RELEASED" || failed="$failed $part"
+          done
+          if [ -n "$failed" ]; then echo "::error::These don't install or start:$failed"; exit 1; fi
+      - name: Install it on a Windows without Aulora, and start the app
+        if: inputs.version != '' && runner.os == 'Windows'
+        shell: pwsh
+        run: ./rust/deploy/release/check-fresh.ps1 -New packages/new -Version $env:RELEASED
+      # From here on it is about 1.x. With the packages of a release it only warns.
       - name: Fetch what 1.x published
+        id: fetch
+        continue-on-error: ${{ inputs.version != '' }}
         run: |
           mkdir -p packages/old packages/new
           fetch() { gh release download "$1" --dir "$2" --pattern '*.deb*' --pattern '*.AppImage*' --pattern '*.app.tar.gz*' --pattern '*-setup.exe*'; }
@@ -69,18 +96,25 @@ jobs:
             fetch v1.9.1 packages/new
             echo 'VERSION=1.9.1' >> "$GITHUB_ENV"
           fi
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y minisign
-      - if: runner.os != 'Windows'
+      - name: Let a 1.x app take them
+        id: unix
+        if: steps.fetch.outcome == 'success' && runner.os != 'Windows'
+        continue-on-error: ${{ inputs.version != '' }}
         run: |
           if [ -n "$UNSIGNED" ]; then export TEST_KEY=packages/key/update.pub; fi
+          # Between two versions of 1.x the signatures are looked at here.
+          if [ -z "$RELEASED" ] && [ "$RUNNER_OS" = Linux ]; then WHAT="signatures $WHAT"; fi
           failed=
           for part in $WHAT; do
             bash rust/deploy/release/check-packages.sh "$part" packages/old packages/new "$VERSION" || failed="$failed $part"
           done
           if [ -n "$failed" ]; then echo "::error::1.x can't take these:$failed"; exit 1; fi
-      - if: runner.os == 'Windows'
+      - name: Let a 1.x app take it
+        id: windows
+        if: steps.fetch.outcome == 'success' && runner.os == 'Windows'
+        continue-on-error: ${{ inputs.version != '' }}
         shell: pwsh
         run: ./rust/deploy/release/check-packages.ps1 -Old packages/old -New packages/new -Version $env:VERSION
+      - name: Say what 1.x can't do
+        if: steps.fetch.outcome == 'failure' || steps.unix.outcome == 'failure' || steps.windows.outcome == 'failure'
+        run: echo "::warning title=1.x::An installed 1.x app can't become this version by itself on $RUNNER_OS. That stops no release"

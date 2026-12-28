@@ -165,7 +165,9 @@ jobs:
           retention-days: 14
 
   leftovers:
-    # Over what 1.x leaves on a phone, and on an iPad.
+    # Over what 1.x leaves on a phone, and on an iPad. It stops no release, because 2.0 doesn't
+    # wait for 1.x. rust-ios.yml starts the app on an empty phone.
+    continue-on-error: ${{ inputs.version != '' }}
     if: github.event_name != 'pull_request' || contains(fromJSON('["test:release", "test:all"]'), github.event.label.name)
     runs-on: macos-15
     timeout-minutes: 40

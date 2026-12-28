@@ -564,6 +564,7 @@ impl App {
             session: id("s1"),
             token: Secret::new("t0ken"),
             deleting: false,
+            lapsed: None,
         });
         let saved = Saved {
             accounts: kept.collect(),

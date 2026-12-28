@@ -327,13 +327,11 @@ impl<K: KeyProvider + 'static> Desk<K> {
                 }
             }
             Told::SignedIn { number, .. } => self.open(*number),
-            // The data stays if the server ended the session. That must not cost anyone a
-            // draft, and it can only be read for a while without the server. After
-            // `Self::sign_out` neither is here any more.
-            Told::Left { number, why, .. } => {
+            // After `Self::sign_out` neither is here any more.
+            Told::Left { number, .. } => {
                 let owner = self.owners.remove(number);
                 let shelf = owner.and_then(|owner| self.shelves.remove(&owner));
-                if let Some(shelf) = shelf.filter(|_| why.clears()) {
+                if let Some(shelf) = shelf {
                     let tell = self.tell.clone();
                     let done = move |cleared| tell(Happened(What::Cleared(cleared)));
                     // The session is over already.
@@ -342,7 +340,10 @@ impl<K: KeyProvider + 'static> Desk<K> {
             }
             // This is only about which stores are open. The app gets all of these in
             // `Step::told`, and `aulora-conversation` tells the store what it has to know.
-            Told::News { .. }
+            // The store of an account that lapsed stays open for the next sign-in, or to be
+            // deleted. It can only be read for a while without the server.
+            Told::Lapsed { .. }
+            | Told::News { .. }
             | Told::Answer { .. }
             | Told::Fetched { .. }
             | Told::Returned { .. }
@@ -436,7 +437,7 @@ fn ticks() -> u64 {
 mod tests {
     use std::sync::Mutex;
 
-    use aulora_api::{Id, Server, identity::DeleteAccount};
+    use aulora_api::{Id, Server, SessionOver, identity::DeleteAccount};
     use aulora_api_client::{Origin, Secret};
     use aulora_storage::{KeyError, VaultKeys};
     use zeroize::Zeroizing;
@@ -503,6 +504,7 @@ mod tests {
             session: Id::new("s1").unwrap(),
             token: Secret::new("t0ken"),
             deleting: false,
+            lapsed: None,
         };
         let saved = Saved {
             accounts: vec![kept],
@@ -539,9 +541,10 @@ mod tests {
     #[test]
     fn a_deleted_account_leaves_nothing_on_the_disk() {
         for (user, ends) in [
-            ("ava", Gone::Deleted),
-            ("ben", Gone::PerhapsDeleted),
-            ("cleo", Gone::ByServer),
+            ("ava", Some(Gone::Deleted)),
+            ("ben", Some(Gone::PerhapsDeleted)),
+            ("cleo", Some(Gone::ByServer)),
+            ("dina", None),
         ] {
             let (mut desk, happened, number, socket) = online(user);
             let write = |store: &mut Store| {
@@ -557,22 +560,30 @@ mod tests {
                 accounts.change(number, &DeleteAccount {}, now).unwrap()
             };
             let frame = match ends {
-                Gone::Deleted => {
+                Some(Gone::Deleted) => {
                     let (op, _) = desk.ask(delete);
                     let output = serde_json::Value::Null;
                     Server::Done { op, output }
                 }
-                Gone::PerhapsDeleted => {
+                Some(Gone::PerhapsDeleted) => {
                     desk.ask(delete);
-                    Server::SignInRequired
+                    Server::SignInRequired { reason: None }
                 }
-                _ => Server::SignInRequired,
+                Some(_) => Server::SignInRequired {
+                    reason: Some(SessionOver::Ended),
+                },
+                None => Server::SignInRequired {
+                    reason: Some(SessionOver::PasswordChanged),
+                },
             };
             let step = desk.hear_of(Event::Received { socket, frame });
-            let is_told = |one: &Told| matches!(one, Told::Left { why, .. } if *why == ends);
-            let left = step.told.iter().any(is_told);
-            assert!(left, "{:?}", step.told);
-            if ends.clears() {
+            let is_told = |one: &Told| match one {
+                Told::Left { why, .. } => Some(*why) == ends,
+                Told::Lapsed { .. } => ends.is_none(),
+                _ => false,
+            };
+            assert!(step.told.iter().any(is_told), "{:?}", step.told);
+            if ends.is_some() {
                 let cleared = loop {
                     if let Happened(What::Cleared(done)) = happened.recv_timeout(SOON).unwrap() {
                         break done;
@@ -580,13 +591,38 @@ mod tests {
                 };
                 assert!(cleared && !has_key(), "{user}");
             } else {
-                assert!(has_key(), "a session that ends costs nobody a draft");
+                assert!(has_key(), "a new password costs nobody a draft");
+                // One process has one store of an account at a time.
+                drop(desk);
             }
             // Whoever signs in again finds what is left.
             let (again, _happened, number, _) = online(user);
-            let found = if ends.clears() { "" } else { "half a thought" };
+            let found = if ends.is_some() { "" } else { "half a thought" };
             assert_eq!(draft(&again, number), found, "{user}");
         }
+    }
+
+    #[test]
+    fn removing_an_account_that_lapsed_deletes_its_store() {
+        let (mut desk, happened, number, socket) = online("emil");
+        let reason = Some(SessionOver::RanOut);
+        let frame = Server::SignInRequired { reason };
+        desk.hear_of(Event::Received { socket, frame });
+        let owner = Owner::new("https://chat.example.org", "emil").unwrap();
+        let has_key = || KEYS.lock().unwrap().contains_key(&owner.storage_name());
+        assert_eq!(draft(&desk, number), "");
+        assert!(has_key());
+        desk.orders();
+        desk.sign_out(number);
+        let cleared = loop {
+            if let Happened(What::Cleared(done)) = happened.recv_timeout(SOON).unwrap() {
+                break done;
+            }
+        };
+        assert!(cleared && !has_key());
+        // Nobody asks a server to end a session that is over.
+        let asks = |one: &Do| matches!(one, Do::Send { .. });
+        assert!(!desk.orders().iter().any(asks));
     }
 
     #[test]

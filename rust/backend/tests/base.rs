@@ -323,7 +323,10 @@ async fn epochs_and_sessions_end() {
     let counted = query(state, &mira, "test.count", json!({})).await;
     assert_eq!(counted.unwrap_err().code(), Code::SignInRequired);
     socket.send(&Client::Command(fresh)).await;
-    assert_eq!(socket.next().await, Some(Server::SignInRequired));
+    assert_eq!(
+        socket.next().await,
+        Some(Server::SignInRequired { reason: None })
+    );
     assert_eq!(socket.next().await, None);
     server.close().await;
 }
@@ -583,7 +586,10 @@ async fn an_answer_that_waits_is_dropped_with_its_session() {
         .execute(server.state.pool())
         .await
         .unwrap();
-    assert_eq!(mira.next().await, Some(Server::SignInRequired));
+    assert_eq!(
+        mira.next().await,
+        Some(Server::SignInRequired { reason: None })
+    );
     assert_eq!(mira.next().await, None);
     // The command stays done, and the next connection can ask about it.
     server.advance(1);

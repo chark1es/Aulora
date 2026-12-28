@@ -15,7 +15,7 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
   desktop has the same [rules](../media/README.md#the-voice-for-the-transcript) in its engine.
 - **Reading transcripts** is in [`transcript`](src/transcript.rs): the list, the lines of one as turns, and what can be
   done about a summary.
-- **Devices** are chosen in [`devices`](src/devices.rs): what a browser keeps, with the names of 1.x, and what of it
+- **Devices** are chosen in [`devices`](src/devices.rs): what a browser keeps, and what of it
   needs the microphone to be opened again.
 - **A poor connection** makes a camera smaller and then turns it off, by the rule in [`network`](src/network.rs).
 - **Moderators and hosts** find what they may do about whom in [`moderate`](src/moderate.rs).

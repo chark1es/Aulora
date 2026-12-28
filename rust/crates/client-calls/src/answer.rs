@@ -4,13 +4,14 @@
 use aulora_api::{
     calls::{Entry, Granted},
     meetings::{Asked, MeetingEntry},
+    read,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// What is under this name. Whatever isn't there is `None`, if it may be.
 fn part<T: DeserializeOwned>(answer: &Value, name: &str) -> Option<T> {
-    T::deserialize(answer.get(name).unwrap_or(&Value::Null)).ok()
+    read(answer.get(name).unwrap_or(&Value::Null))
 }
 
 /// What came of `calls.start` or `calls.join`. `None` if it can't be read.

@@ -1,16 +1,48 @@
-use aulora_api::{Code, Failure};
+use aulora_api::{Code, Failure, SessionOver};
 use axum::{
     Json,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use serde::Serialize;
+use std::ops::{Deref, DerefMut};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// What a client is told. If its session is over, it can also have a reason.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refused {
+    failure: Failure,
+    over: Option<SessionOver>,
+}
+
+impl From<Failure> for Refused {
+    fn from(failure: Failure) -> Self {
+        Self {
+            failure,
+            over: None,
+        }
+    }
+}
+
+impl Deref for Refused {
+    type Target = Failure;
+
+    fn deref(&self) -> &Failure {
+        &self.failure
+    }
+}
+
+impl DerefMut for Refused {
+    fn deref_mut(&mut self) -> &mut Failure {
+        &mut self.failure
+    }
+}
 
 #[derive(Debug)]
 pub enum Error {
     /// Shown to the client.
-    Failure(Failure),
+    Failure(Refused),
     Database(sqlx::Error),
     /// Logged on the server. The client learns only that it can try again.
     Internal(anyhow::Error),
@@ -18,11 +50,12 @@ pub enum Error {
 
 impl Error {
     pub fn new(code: Code, message: impl Into<String>) -> Self {
-        Self::Failure(Failure {
+        let failure = Failure {
             code,
             message: message.into(),
             retry_after_ms: None,
-        })
+        };
+        Self::Failure(failure.into())
     }
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(Code::Invalid, message)
@@ -44,28 +77,47 @@ impl Error {
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::new(Code::Conflict, message)
     }
+    /// Nobody is signed in with this, as far as the server knows.
     pub fn sign_in() -> Self {
-        Self::new(Code::SignInRequired, "Sign in again to continue.")
+        Self::signed_out(None)
+    }
+    /// The session is over. Only for whoever has shown its token.
+    pub(crate) fn signed_out(over: Option<SessionOver>) -> Self {
+        let failure = Failure {
+            code: Code::SignInRequired,
+            message: "Sign in again to continue.".into(),
+            retry_after_ms: None,
+        };
+        Self::Failure(Refused { failure, over })
+    }
+    /// Why the session is over, if it is.
+    pub(crate) fn over(&self) -> Option<SessionOver> {
+        match self {
+            Self::Failure(refused) => refused.over,
+            _ => None,
+        }
     }
     pub fn confirm() -> Self {
         Self::new(Code::ConfirmRequired, "Confirm that it's you first.")
     }
     pub fn rate_limited(retry_after_ms: u64) -> Self {
-        Self::Failure(Failure {
+        let failure = Failure {
             code: Code::RateLimited,
             message: "You're doing that too often. Wait a moment and try again.".into(),
             retry_after_ms: Some(retry_after_ms),
-        })
+        };
+        Self::Failure(failure.into())
     }
 
     /// Everything is in use at this moment. Nothing was done, so trying again is safe, and
     /// every client does that by itself.
     pub(crate) fn busy() -> Self {
-        Self::Failure(Failure {
+        let failure = Failure {
             code: Code::Unavailable,
             message: "The server is busy. Try again in a moment.".into(),
             retry_after_ms: Some(2_000),
-        })
+        };
+        Self::Failure(failure.into())
     }
 
     pub fn code(&self) -> Code {
@@ -84,7 +136,7 @@ impl Error {
     /// What the client may know. Anything internal is logged here, once.
     pub fn into_failure(self) -> Failure {
         match self {
-            Self::Failure(failure) => failure,
+            Self::Failure(refused) => refused.failure,
             Self::Database(sqlx::Error::PoolTimedOut) => {
                 eprintln!("busy: no database connection was free in time");
                 Self::busy().into_failure()
@@ -140,8 +192,17 @@ impl From<serde_json::Error> for Error {
     }
 }
 
+#[derive(Serialize)]
+struct Told {
+    #[serde(flatten)]
+    failure: Failure,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<SessionOver>,
+}
+
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
+        let reason = self.over();
         let failure = self.into_failure();
         let status = match failure.code {
             Code::Invalid => StatusCode::BAD_REQUEST,
@@ -152,7 +213,7 @@ impl IntoResponse for Error {
             Code::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             Code::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         };
-        (status, Json(failure)).into_response()
+        (status, Json(Told { failure, reason })).into_response()
     }
 }
 

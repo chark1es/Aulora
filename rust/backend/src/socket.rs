@@ -525,7 +525,12 @@ impl Peer {
             sleep_until(at).await;
             self.send(&Server::Done { op, output }).await?;
         }
-        self.unless_signed_out(Error::sign_in()).await.map(drop)
+        // It also says why. If that can't be read now, the session is over all the same.
+        let over = match View::open(&self.state, &self.caller).await.map(drop) {
+            Err(e) if e.code() == Code::SignInRequired => e,
+            _ => Error::sign_in(),
+        };
+        self.unless_signed_out(over).await.map(drop)
     }
 
     async fn signal(&mut self, stream: String, kind: String, data: Value) -> anyhow::Result<()> {
@@ -626,7 +631,7 @@ impl Peer {
                 Err(e) => {
                     let failure = self.unless_signed_out(e).await?;
                     let each = wanted.iter();
-                    let each = each.map(|_| Err(Error::Failure(failure.clone())));
+                    let each = each.map(|_| Err(Error::Failure(failure.clone().into())));
                     (Instant::now(), each.collect())
                 }
             };
@@ -843,9 +848,10 @@ impl Peer {
     /// Ends the connection if the session is over. Otherwise it is a failure
     /// to report.
     async fn unless_signed_out(&mut self, error: Error) -> anyhow::Result<aulora_api::Failure> {
+        let reason = error.over();
         let failure = error.into_failure();
         if failure.code == Code::SignInRequired {
-            self.send(&Server::SignInRequired).await?;
+            self.send(&Server::SignInRequired { reason }).await?;
             anyhow::bail!("the session is over");
         }
         Ok(failure)

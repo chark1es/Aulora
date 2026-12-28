@@ -4,7 +4,7 @@
 //! Every tab decides for itself, but one of them speaks for all. Otherwise everything would
 //! come, and be heard, once for each tab. The tabs tell each other what is in front of someone.
 use crate::{device, engine, goal, sound};
-use aulora_api::Id;
+use aulora_api::{Id, decode};
 use aulora_client_notices::{Kind, Notice, Place as Goal};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shared, Shell, push};
@@ -80,7 +80,7 @@ impl Stage {
         if let Some(others) = &self.others {
             let heard = Closure::<dyn FnMut(MessageEvent)>::new(|event: MessageEvent| {
                 let text = event.data().as_string();
-                let said = text.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+                let said = text.and_then(|text| decode::<Value>(text.as_bytes()));
                 if let Some(said) = said {
                     hear(&said);
                 }

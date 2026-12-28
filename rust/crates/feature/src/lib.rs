@@ -274,7 +274,10 @@ impl Hub {
             },
             // Another sign-in to an account takes the place of the earlier one, which nobody
             // names. So look who is still there.
-            Told::Left { .. } | Told::SignedIn { .. } => self.forget_those_gone(cx),
+            // One without a session answers nothing any more.
+            Told::Left { .. } | Told::Lapsed { .. } | Told::SignedIn { .. } => {
+                self.forget_those_gone(cx);
+            }
             Told::Ready { .. }
             | Told::Returned { .. }
             | Told::Version { .. }
@@ -285,7 +288,10 @@ impl Hub {
 
     fn forget_those_gone(&mut self, cx: &App) {
         let accounts = self.backend.accounts(cx);
-        let here = |number: u64| accounts.is_some_and(|all| all.account(number).is_some());
+        let here = |number: u64| {
+            let own = accounts.and_then(|all| all.account(number));
+            own.is_some_and(|own| own.lapse().is_none())
+        };
         self.asked.0.retain(|_, (number, _)| here(*number));
         self.fetched.0.retain(|_, (number, _)| here(*number));
         self.changed.0.retain(|_, (number, _)| here(*number));
@@ -299,6 +305,7 @@ fn number_of(told: &Told) -> Option<u64> {
     match told {
         Told::SignedIn { number, .. }
         | Told::Left { number, .. }
+        | Told::Lapsed { number, .. }
         | Told::News { number, .. }
         | Told::Answer { number, .. }
         | Told::Fetched { number, .. }

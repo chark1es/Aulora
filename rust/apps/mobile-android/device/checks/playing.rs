@@ -24,35 +24,42 @@ struct Player {
     is_started: bool,
 }
 
-fn players(phone: &Phone) -> Outcome<Vec<Player>> {
-    let packages = phone.shell(&format!("cmd package list packages -U {APP}"))?;
-    // Another package can begin with the same name.
-    let own = format!("package:{APP} uid:");
-    let user = packages
-        .lines()
-        .find_map(|line| line.trim().strip_prefix(&own));
-    let user = user.ok_or_else(|| format!("Android doesn't know the app: {packages}"))?;
-    let user = format!("u/pid:{user}/");
+/// The lines that Android has for the players of the app that runs now. Nothing of an app plays
+/// after its process, but Android 16 has named a player that was older than the process.
+fn lines(phone: &Phone) -> Outcome<Vec<String>> {
+    let pid = phone.pid(APP)?.ok_or("the app has ended")?;
     let dump = phone.shell("dumpsys audio")?;
-    let players = dump.lines().filter_map(|line| {
-        // Android 10 writes them in another way.
-        let new = line.split_once("AudioPlaybackConfiguration piid:");
-        let new = new.map(|(_, rest)| rest);
-        let rest = new.or_else(|| line.trim_start().strip_prefix("ID:"))?;
-        let is_own = rest.contains("android.media.MediaPlayer") && rest.contains(&user);
-        is_own.then(|| Player {
-            id: rest.split(' ').next().unwrap_or_default().to_owned(),
-            is_started: rest.contains("state:started"),
-        })
-    });
-    Ok(players.collect())
+    let is_own = |line: &&str| {
+        let place = line.split_once("u/pid:").map(|(_, rest)| rest);
+        let process = place.and_then(|rest| rest.split(' ').next()?.split_once('/'));
+        line.contains("android.media.MediaPlayer")
+            && process.is_some_and(|(_, process)| process == pid.to_string())
+    };
+    Ok(dump.lines().filter(is_own).map(str::to_owned).collect())
+}
+
+fn player(line: &str) -> Option<Player> {
+    // Android 10 writes them in another way.
+    let new = line.split_once("AudioPlaybackConfiguration piid:");
+    let new = new.map(|(_, rest)| rest);
+    let rest = new.or_else(|| line.trim_start().strip_prefix("ID:"))?;
+    Some(Player {
+        id: rest.split(' ').next().unwrap_or_default().to_owned(),
+        is_started: rest.contains("state:started"),
+    })
+}
+
+fn players(phone: &Phone) -> Outcome<Vec<Player>> {
+    let lines = lines(phone)?;
+    Ok(lines.iter().filter_map(|line| player(line)).collect())
 }
 
 /// The one that plays. There may never be two.
 fn started(phone: &Phone) -> Outcome<Option<Player>> {
-    let mut all = players(phone)?;
-    all.retain(|player| player.is_started);
-    ensure!(all.len() < 2, "several play at once: {all:?}");
+    let lines = lines(phone)?;
+    let all = lines.iter().filter_map(|line| player(line));
+    let mut all: Vec<_> = all.filter(|player| player.is_started).collect();
+    ensure!(all.len() < 2, "several play at once: {lines:#?}");
     Ok(all.pop())
 }
 

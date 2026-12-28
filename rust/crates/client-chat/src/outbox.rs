@@ -18,7 +18,7 @@ use aulora_api::{
 use aulora_storage::{
     Error, Operation, OperationState, Reply, Result, Store, Submission, Transmission,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
 
@@ -231,7 +231,7 @@ fn acknowledge(store: &mut Store, op: &Id, sequence: i64) -> bool {
     let copy = own.and_then(|own| {
         let id = copied(own)?;
         let (_, args) = read(own)?;
-        let message = copy_of(&SendMessage::deserialize(&args).ok()?);
+        let message = copy_of(&aulora_api::read(&args)?);
         let payload = write(SendMessage::NAME, &message, None)?;
         Some((id, own.stream.clone(), payload))
     });
@@ -268,9 +268,7 @@ impl Outbox {
             let reason = || self.why(&id, operation, UNKNOWN);
             Some(Unsent {
                 failed: failed.then(reason),
-                message: SendMessage::deserialize(&args)
-                    .ok()
-                    .filter(|_| name == SendMessage::NAME)?,
+                message: aulora_api::read(&args).filter(|_| name == SendMessage::NAME)?,
                 copy: copied(operation),
                 stream: operation.stream.clone(),
                 id,
@@ -382,7 +380,7 @@ impl Outbox {
         let reply = match answer {
             Answer::Done(output) => {
                 // An older copy of the server's answer is as good.
-                Reply::Acknowledged(Sent::deserialize(output).map_or(0, |sent| sent.seq))
+                Reply::Acknowledged(aulora_api::read::<Sent>(output).map_or(0, |sent| sent.seq))
             }
             Answer::Absent => Reply::Absent,
             Answer::Failed(failure) => match failure.code {

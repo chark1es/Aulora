@@ -435,7 +435,7 @@ fn a_deleted_account_is_gone_from_the_window_too(cx: &mut TestAppContext) {
 fn a_session_that_ends_during_the_deletion_is_not_an_ordinary_sign_out(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     deletes(&mut stage, cx);
-    stage.hear(Server::SignInRequired, cx);
+    stage.hear(Server::SignInRequired { reason: None }, cx);
     assert!(!is_signed_in(&stage, cx) && !cx.has_pending_prompt());
     let page = stage.page(cx);
     let words = "while your account there was being deleted";

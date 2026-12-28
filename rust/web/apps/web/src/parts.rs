@@ -3,6 +3,7 @@
 //! name of the attribute. Reach it from anywhere else, and it moves back.
 use aulora_web_calls::{Covers, Engine, Kit, MakeCover, MakeWriter, Voices};
 use aulora_web_shell::{Draw, Loading, Part, View};
+use aulora_web_ui::{Paint, Painter};
 use leptos::{
     prelude::*,
     task::spawn_local,
@@ -145,13 +146,27 @@ pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Pref
             title: "Notifications",
             part: NOTICE_SETTINGS,
         },
+        aulora_web_identity::Group {
+            section: "sound",
+            title: "Sound and camera",
+            part: DEVICES,
+        },
     ],
+    picture: PORTRAIT,
 };
+part!(settings, draw_portrait, PORTRAIT, |shell, _| {
+    aulora_web_workspace::portrait(shell)
+});
 part!(dialogs, draw_dialog, DIALOGS, |_, _| {
     aulora_web_workspace::dialog()
 });
 part!(calls, draw_calls, CALLS, |shell, _| {
+    aulora_web_calls::know(crate::facts());
     aulora_web_calls::everywhere(shell, DEVICES, SMALL)
+});
+part!(calls, draw_call_rail, CALL_RAIL, |_, _| {
+    aulora_web_calls::know(crate::facts());
+    aulora_web_calls::rail()
 });
 part!(small, draw_small, SMALL, |_, _| aulora_web_calls::small());
 part!(devices, draw_devices, DEVICES, |_, _| {
@@ -161,7 +176,10 @@ pub const CALL_PAGE: aulora_web_calls::Calls = aulora_web_calls::Calls {
     stage: STAGE,
     moderate: MODERATE,
 };
-part!(calls, draw_call, CALL, feature!(CALL_PAGE));
+part!(calls, draw_call, CALL, |shell, place| {
+    aulora_web_calls::know(crate::facts());
+    place.map_or_else(|| ().into_any(), |place| CALL_PAGE.view(shell, place))
+});
 part!(stage, draw_stage, STAGE, |_, _| aulora_web_calls::stage());
 part!(moderate, draw_moderate, MODERATE, |_, _| {
     aulora_web_calls::moderate()
@@ -195,6 +213,21 @@ pub const CALL_ENGINE: Engine = || {
             let _ = STAGE().await;
         });
         open
+    })
+};
+/// The pictures of people and of the workspace. All that they take is here: finding
+/// the uploaded ones, and drawing one for whoever has none.
+#[wasm_split(faces, wasm_split_path = leptos::wasm_split, fallible)]
+fn paint_faces() -> Result<Paint, SplitLoaderError> {
+    let paint: Paint = aulora_web_workspace::paint;
+    Ok(paint)
+}
+pub const PAINTER: Painter = || Box::pin(async { paint_faces().await.ok() });
+/// The same, to load it before anybody needs it.
+pub const FACES: Part = || {
+    Box::pin(async {
+        let nothing: Draw = |_, _| ().into_any();
+        paint_faces().await.ok().map(|_| nothing)
     })
 };
 pub const ADMINISTRATION: aulora_web_workspace::Admin = aulora_web_workspace::Admin {

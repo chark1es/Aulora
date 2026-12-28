@@ -15,11 +15,11 @@ use aulora_api::{
     },
 };
 use aulora_web_client::{
-    Reply,
+    Reply, decode,
     sign_in::{Effect as Todo, SignIn, Step, Ticket},
 };
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
-use aulora_web_ui::{Dialog, Show, TextField};
+use aulora_web_ui::{Dialog, Face, Show, TextField, avatar};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
 use std::cell::RefCell;
@@ -88,8 +88,8 @@ thread_local! {
 /// from any answer, also from one that nobody waits for any more.
 fn opens(reply: Option<&Reply>) -> bool {
     reply.is_some_and(|reply| {
-        let progress = serde_json::from_str(&reply.body);
-        reply.status == 200 && matches!(progress, Ok(Progress::Session { .. }))
+        let progress = decode(reply.body.as_bytes());
+        reply.status == 200 && matches!(progress, Some(Progress::Session { .. }))
     })
 }
 
@@ -365,13 +365,23 @@ pub(crate) fn licences() -> impl IntoView {
 
 /// Which workspace this is. It stands above every step.
 fn welcome(front: Welcome) -> impl IntoView {
-    let logo = front.logo.then(|| {
-        // Its name stands beside it, so it has none of its own.
-        view! { <img class="logo" src=LOGO alt="" width="48" height="48" /> }
-    });
+    // Drawing one comes with a part of the client, so only whoever needs it loads that here.
+    let draws = RwSignal::new(!front.logo);
+    let seed = front.icon_seed;
+    let picture = move || {
+        if draws.get() {
+            return avatar(Face::Icon(seed.clone()), 48);
+        }
+        view! {
+            <span class="avatar square" style:width="48px" style:height="48px">
+                <img src=LOGO alt="" on:error=move |_| draws.set(true) />
+            </span>
+        }
+        .into_any()
+    };
     view! {
         <p class="workspace">
-            {logo}
+            {picture}
             <strong>{front.name}</strong>
         </p>
     }

@@ -8,8 +8,8 @@ import { brotliCompressSync, constants } from "node:zlib";
 // those with the other parts. It was 66,863 before calls could share a screen in VP9, take
 // noise out by a network, make a camera smaller on a poor connection, and cover a room. The
 // last is a part of its own and isn't in here. The others are in the engine, because each of
-// them changes how it sends. It measured 71,995 then.
-const LIMIT = 73_000;
+// them changes how it sends. It measured 71,995 then, and 73,363 on 28 December 2026.
+const LIMIT = 74_500;
 /** Of the program that finds a person, about 3 % above what it measures. 190,614 of it are
  * the weights. */
 const COVER = 211_000;

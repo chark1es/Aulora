@@ -26,8 +26,8 @@ release() {
   announce "$1"
   AULORA_RELEASE_PUBLIC_KEY=$(cat "$share/public-key") "$ctl" release show \
     --url "file://$work/release.json" > "$work/named"
-  [ "$(grep -c '^AULORA_\(VERSION\|[A-Z]*_IMAGE\)=' "$work/named")" = 4 ] || { cat "$work/named"; fail 'it names no release'; }
-  sed -i '/^AULORA_VERSION=/d; /^AULORA_\(SERVER\|TOOLS\|PROXY\)_IMAGE=/d' "$site/.env"
+  [ "$(grep -c '^AULORA_\(VERSION\|[A-Z]*_IMAGE\)=' "$work/named")" = 6 ] || { cat "$work/named"; fail 'it names no release'; }
+  sed -i '/^AULORA_VERSION=/d; /^AULORA_[A-Z]*_IMAGE=/d' "$site/.env"
   cat "$work/named" >> "$site/.env"
 }
 

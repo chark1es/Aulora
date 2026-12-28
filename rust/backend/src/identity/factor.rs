@@ -421,7 +421,9 @@ async fn recover(ctx: &mut Ctx, user: &Id, actor: &str, why: Removal) -> Result<
         _ => "owner",
     };
     // Before the factor goes, because a sign-in in its last step still needs it.
-    sessions::end_replaced(ctx, user, Which::All).await?;
+    // Without a reason. Nobody signed these devices out on purpose, and no password changed, so
+    // what somebody wrote there stays.
+    sessions::end_replaced(ctx, user, Which::All, None).await?;
     delete(ctx, user, actor, why).await?;
     access::audit(ctx, "factor.recover", Some(user), json!({"by": by})).await?;
     let email = email(ctx, user).await?;

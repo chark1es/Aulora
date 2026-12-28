@@ -139,9 +139,11 @@ One opens a note before its text has come from the disk, which iOS once took for
 **A table without rows stays empty for iOS.** If it looks into one before the first row is there, it remembers that. The
 rows come and everybody sees them, but VoiceOver never finds them until the screen is left. That happened to every kind of
 list on a slow start. So `has_rows` in `ui-uikit` keeps a table out of its reach for as long as it is empty. Whoever adds
-a table calls it whenever rows come or go. Left to luck, few starts show this. So `testServerLate` and `testNoteOpens` hold
-the disk and the server with a file whose name they give the app in `AULORA_HOLD`, look at the screen, and let go. Only a
-debug build knows of this.
+a table calls it whenever rows come or go. That alone wasn't enough on iOS 26: the app itself named the table when it
+said that another screen is shown, and in both starts that failed iOS had taken hold of it before anybody had looked. So
+`screen_changed` lays out the rows first, and names no table without any. Left to luck, few starts show this. So
+`testServerLate` and `testNoteOpens` hold the disk and the server, but for the sign-ins, with a file whose name they give
+the app in `AULORA_HOLD`, look at the screen, and let go. Only a debug build knows of this.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends

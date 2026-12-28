@@ -7,8 +7,9 @@ use aulora_api::{
         MAX_LEAD, MAX_PEOPLE, MAX_ROLES, MAX_TITLE, MIN_DURATION, Meeting, MeetingChange,
         MeetingStatus, Meetings, UpdateMeeting, Waiting, WaitingChange, WaitingKind, WaitingState,
     },
+    read,
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
@@ -31,14 +32,10 @@ pub struct Planned {
     waiting: Vec<Waiting>,
 }
 
-fn take<T: DeserializeOwned>(data: &Value) -> Option<T> {
-    T::deserialize(data).ok()
-}
-
 impl Planned {
     /// Takes the snapshot of [`STREAM`]. False if this app is too old to read it.
     pub fn begin(&mut self, data: &Value) -> bool {
-        let Some(all) = take::<Meetings>(data) else {
+        let Some(all) = read::<Meetings>(data) else {
             return false;
         };
         self.meetings = all.meetings;
@@ -53,7 +50,7 @@ impl Planned {
         match kind {
             "meetings" => return self.begin(data),
             "meeting" => {
-                let Some(MeetingChange { id, meeting }) = take(data) else {
+                let Some(MeetingChange { id, meeting }) = read(data) else {
                     return false;
                 };
                 self.meetings.retain(|one| one.id != id);
@@ -65,7 +62,7 @@ impl Planned {
                 self.sort();
             }
             "waiting" => {
-                let Some(change) = take::<WaitingChange>(data) else {
+                let Some(change) = read::<WaitingChange>(data) else {
                     return false;
                 };
                 self.own.retain(|one| one.meeting != change.meeting);

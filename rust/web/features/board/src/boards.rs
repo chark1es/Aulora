@@ -4,6 +4,7 @@ use aulora_api::{
     Id,
     access::Permission,
     board::{BoardChange, BoardSummary, CreateBoard},
+    read,
 };
 use aulora_client_board::received;
 use aulora_web_client::StreamUpdate;
@@ -12,7 +13,6 @@ use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, empty, follow, icons};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::prelude::*;
-use serde::Deserialize;
 use std::collections::BTreeSet;
 
 pub fn boards(shell: Shell) -> AnyView {
@@ -32,7 +32,7 @@ pub fn boards(shell: Shell) -> AnyView {
             }
             match update {
                 StreamUpdate::Snapshot { data, .. } => {
-                    if let Ok(found) = Vec::<BoardSummary>::deserialize(data) {
+                    if let Some(found) = read::<Vec<BoardSummary>>(data) {
                         // Finds what was lost while this browser was closed.
                         let all: Vec<String> =
                             found.iter().map(|board| board_stream(&board.id)).collect();
@@ -43,7 +43,7 @@ pub fn boards(shell: Shell) -> AnyView {
                 StreamUpdate::Event {
                     data: Some(data), ..
                 } => {
-                    if let Ok(change) = BoardChange::deserialize(data) {
+                    if let Some(change) = read::<BoardChange>(data) {
                         if change.board.is_none() {
                             shell.purge(&[board_stream(&change.id).as_str()]);
                         }

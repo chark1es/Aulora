@@ -1,13 +1,16 @@
 //! How much someone hears of one place: the whole workspace, or one channel or conversation.
 use crate::{rules, start::Which};
 use aulora_api::notifications::{Level, Mute};
-use aulora_client_notices::{Chosen, Edit, Same, Scope};
+use aulora_client_notices::{Chosen, Edit, Joins, Same, Scope};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Shell};
 use aulora_web_ui::{Choice, Show, Toggle};
 use leptos::prelude::*;
 
 const HOUR: i64 = 60 * 60 * 1000;
+/// The other apps have the same words.
+const MEANT: &str = "What is meant for you";
+const MEANT_IS: &str = "What is meant for you: Mentions, conversations and calls.";
 
 fn word(level: Option<Level>) -> &'static str {
     match level {
@@ -31,7 +34,7 @@ fn level(word: &str) -> Option<Level> {
 pub(crate) fn summary(chosen: &Chosen, now: i64) -> Option<String> {
     let level = match chosen.level {
         Same::Yes(Some(Level::All)) => Some("All messages"),
-        Same::Yes(Some(Level::Mentions)) => Some("Only mentions"),
+        Same::Yes(Some(Level::Mentions)) => Some(MEANT),
         Same::Yes(Some(Level::Nothing)) => Some("Nothing"),
         Same::Yes(None) | Same::Mixed => None,
     };
@@ -92,13 +95,20 @@ pub(crate) fn place(shell: Shell, scope: Scope) -> AnyView {
         let same = (!whole).then_some(("same", "As the workspace"));
         let rest = [
             ("all", "All messages"),
-            ("mentions", "Only mentions and calls"),
+            ("mentions", MEANT),
             ("nothing", "Nothing"),
         ];
         let all = same.into_iter().chain(rest);
         all.map(|(id, name)| (id.to_owned(), name.to_owned()))
             .collect::<Vec<(String, String)>>()
     });
+    // Everything of a channel is only for those who are in it.
+    let joins = Memo::new(move |_| chosen.with(|chosen| chosen.as_ref().map(|own| own.joins)));
+    let hint = Signal::derive(move || {
+        let words = [joins.get().and_then(Joins::words), Some(MEANT_IS)];
+        Some(words.into_iter().flatten().collect::<Vec<_>>().join(" "))
+    });
+    let off = Signal::derive(move || (joins.get() == Some(Joins::Refused)).then_some("all"));
     let everyone = Signal::derive(move || {
         chosen.with(|chosen| {
             let no = chosen.as_ref().map(|chosen| chosen.no_broadcasts);
@@ -128,7 +138,14 @@ pub(crate) fn place(shell: Shell, scope: Scope) -> AnyView {
             when=move || chosen.with(Option::is_some)
             fallback=|| view! { <p class="hint">"Your choices aren't here yet."</p> }
         >
-            <Choice label="Notify me about" options=levels value=level_now on_change=set_level />
+            <Choice
+                label="Notify me about"
+                options=levels
+                value=level_now
+                on_change=set_level
+                off
+                hint
+            />
             <Choice label="Mute" options=mutes value=mute_now on_change=set_mute />
             <Toggle
                 label="Also @everyone and @here"
