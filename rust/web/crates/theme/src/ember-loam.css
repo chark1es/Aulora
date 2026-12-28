@@ -307,3 +307,14 @@ dialog::backdrop { background: var(--scrim); }
 @media (forced-colors: active) {
   .directory a[aria-current="page"] { border: 1px solid Highlight; }
 }
+
+/* Calls: the bar and the way in, above every view. */
+.call-bar, .call-strip, .ringing {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
+  padding: 0.5rem 1rem; border-bottom: 1px solid var(--border); background: var(--surface-1);
+}
+.ringing { background: var(--accent-soft); }
+.call-place { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.call-place, .call-strip > p, .ringing > p { flex: 1; min-width: 10rem; }
+.call-bar .button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.row.speaking { box-shadow: inset 0.1875rem 0 var(--accent); padding-left: 0.5rem; }

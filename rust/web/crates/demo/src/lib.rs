@@ -2,6 +2,7 @@
 //! tests. It also shows how a feature is written. It is never part of a
 //! release, and its `demo` command and query aren't product types.
 #![cfg(target_family = "wasm")]
+mod calls;
 mod room;
 mod sign_in;
 
@@ -12,10 +13,17 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
 pub fn start() {
-    run(Options::new(
-        vec![Box::new(room::Room), Box::new(Pads), Box::new(SwitchedOff)],
-        sign_in::sign_in,
-    ));
+    let features: Vec<Box<dyn View>> = vec![
+        Box::new(room::Room),
+        Box::new(Pads),
+        Box::new(SwitchedOff),
+        Box::new(aulora_web_calls::Calls),
+    ];
+    run(Options {
+        begin: calls::begin,
+        above: calls::above,
+        ..Options::new(features, sign_in::sign_in)
+    });
 }
 
 /// Views with text of their own, to test what a visit elsewhere keeps.

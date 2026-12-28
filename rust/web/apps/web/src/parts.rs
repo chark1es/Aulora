@@ -1,6 +1,7 @@
 //! What is loaded after the first screen. `build.sh` cuts the client apart at
 //! these functions: whatever only they reach goes into the part, which has the
 //! name of the attribute. Reach it from anywhere else, and it moves back.
+use aulora_web_calls::{Engine, Open};
 use aulora_web_shell::{Draw, Loading, Part, View};
 use leptos::{
     prelude::*,
@@ -60,3 +61,14 @@ part!(
     ADMIN,
     feature!(aulora_web_workspace::Admin)
 );
+part!(calls, draw_calls, CALLS, |shell, _| {
+    aulora_web_calls::everywhere(shell)
+});
+part!(calls, draw_call, CALL, feature!(aulora_web_calls::Calls));
+
+/// Sound and pictures, for whoever joins a call. It draws nothing.
+#[wasm_split(call, wasm_split_path = leptos::wasm_split, fallible)]
+fn call_engine() -> Result<Open, SplitLoaderError> {
+    Ok(aulora_web_calls::engine())
+}
+pub const CALL_ENGINE: Engine = || Box::pin(async { call_engine().await.ok() });

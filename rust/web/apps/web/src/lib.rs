@@ -2,14 +2,18 @@
 #![cfg(target_family = "wasm")]
 mod parts;
 
+use aulora_web_calls::{Names, Room};
 use aulora_web_shell::{Later, Options, Route, Shell, View, later, run};
+use aulora_api::access::ChannelKind;
 use leptos::prelude::*;
+use aulora_web_workspace::workspace;
 use wasm_bindgen::prelude::*;
 
 /// Each package adds its lines, in the order of the rail.
 fn features() -> Vec<Box<dyn View>> {
     vec![
         Box::new(aulora_web_chat::Chat),
+        Box::new(Later(aulora_web_calls::Calls, parts::CALL)),
         Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
         Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
         Box::new(Later(aulora_web_identity::Preferences, parts::PREFERENCES)),
@@ -23,6 +27,22 @@ fn begin(shell: Shell) {
     aulora_web_identity::begin(shell);
     aulora_web_workspace::begin(shell);
     aulora_web_chat::begin(shell);
+    aulora_web_calls::begin(shell, names(), parts::CALL_ENGINE);
+}
+
+/// What calls show of people and channels.
+fn names() -> Names {
+    Names {
+        person: |id| workspace().name(id),
+        channel: |id| {
+            let channel = workspace().channel(id)?;
+            Some(Room {
+                title: workspace().title(&channel),
+                voice: channel.kind == ChannelKind::Voice,
+                direct: channel.kind.is_direct(),
+            })
+        },
+    }
 }
 
 fn sign_in(shell: Shell) -> AnyView {
@@ -30,7 +50,12 @@ fn sign_in(shell: Shell) -> AnyView {
 }
 
 fn above(shell: Shell) -> AnyView {
-    view! { {aulora_web_identity::above(shell)} {aulora_web_workspace::above(shell)} }.into_any()
+    view! {
+        {aulora_web_identity::above(shell)}
+        {aulora_web_workspace::above(shell)}
+        {aulora_web_calls::above(shell, parts::CALLS)}
+    }
+    .into_any()
 }
 
 #[wasm_bindgen(start)]

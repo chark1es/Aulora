@@ -1,0 +1,37 @@
+[package]
+name = "aulora-web-calls"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+aulora-api.workspace = true
+aulora-client-calls.workspace = true
+aulora-web-call.workspace = true
+aulora-web-client.workspace = true
+aulora-web-shell.workspace = true
+aulora-web-storage.workspace = true
+aulora-web-ui.workspace = true
+js-sys.workspace = true
+leptos.workspace = true
+serde = "1"
+serde_json = "1"
+wasm-bindgen.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies.web-sys]
+workspace = true
+features = [
+    "AudioContext",
+    "AudioContextState",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioParam",
+    "Document",
+    "Element",
+    "GainNode",
+    "HtmlElement",
+    "MediaStream",
+    "OscillatorNode",
+    "Storage",
+    "Window",
+]
