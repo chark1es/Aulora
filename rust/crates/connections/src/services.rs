@@ -115,6 +115,7 @@ impl Services {
         };
         let step = this.act(accounts, now, |this, ctx| {
             this.links.begin(ctx);
+            this.drafts.begin(ctx);
             this.agenda.begin(ctx);
             this.meetings.begin(ctx);
             let account = ctx.accounts.account(ctx.number);
@@ -997,6 +998,13 @@ impl Services {
     /// Nothing until the device has said what it has.
     pub fn draft(&self, name: &str) -> Option<&str> {
         self.drafts.get(name)
+    }
+
+    /// Whether something is written in any draft of this account, also in one that nobody has
+    /// opened since the start. For the question before someone signs out, which takes them all.
+    /// Nothing until the device has said it.
+    pub fn has_drafts(&self) -> Option<bool> {
+        self.drafts.is_any()
     }
 
     /// Whether everything of it is written down.

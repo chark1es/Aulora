@@ -1,11 +1,13 @@
 //! What someone is writing: a comment, or the form for an event or a meeting. All windows
 //! share it, and it is still there after a restart.
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use crate::{Ctx, Part, cabinet::Came, cabinet::Job};
 
 const PREFIX: &str = "connections.draft.";
+/// The names of those that aren't empty, because the store finds a draft only by its name.
+const WRITTEN: &str = "connections.drafts";
 const UNKEPT: &str = "What you write here can’t be saved on this device. It’s gone when you quit.";
 
 #[derive(Default)]
@@ -19,6 +21,10 @@ struct Draft {
 #[derive(Default)]
 pub(crate) struct Drafts {
     all: BTreeMap<String, Draft>,
+    /// Where something is written, also in those that nobody has opened.
+    written: BTreeSet<String>,
+    /// Whether the device has said what was written before this start.
+    known: bool,
     /// It was said once that nothing can be saved.
     said: bool,
 }
@@ -26,7 +32,25 @@ pub(crate) struct Drafts {
 impl Drafts {
     /// Whether a slot in the store is one of these.
     pub fn is_own(slot: &str) -> bool {
-        slot.starts_with(PREFIX)
+        slot.starts_with(PREFIX) || slot == WRITTEN
+    }
+
+    pub fn begin(&self, ctx: &mut Ctx<'_>) {
+        ctx.step.jobs.push(Job::read(WRITTEN));
+    }
+
+    /// Nothing until the device has said it.
+    pub fn is_any(&self) -> Option<bool> {
+        (self.known || !self.written.is_empty()).then_some(!self.written.is_empty())
+    }
+
+    fn list(&self) -> Job {
+        let text = if self.written.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&self.written).unwrap_or_default()
+        };
+        Job::write(WRITTEN, text)
     }
 
     pub fn open(&mut self, ctx: &mut Ctx<'_>, name: &str) {
@@ -55,11 +79,25 @@ impl Drafts {
         }
         draft.writing += 1;
         draft.text = Some(text.clone());
-        ctx.step.jobs.push(Job::write(slot, text));
+        // The list has a draft for at least as long as it is there.
+        let gone = text.is_empty();
+        if !gone && self.written.insert(slot.clone()) {
+            ctx.step.jobs.push(self.list());
+        }
+        ctx.step.jobs.push(Job::write(slot.clone(), text));
+        if gone && self.written.remove(&slot) {
+            ctx.step.jobs.push(self.list());
+        }
         ctx.changed(Part::Drafts);
     }
 
     pub fn came(&mut self, ctx: &mut Ctx<'_>, slot: &str, came: Came) {
+        if slot == WRITTEN {
+            if let Came::Found(text) = came {
+                self.recall(ctx, &text);
+            }
+            return;
+        }
         let Some(draft) = self.all.get_mut(slot) else {
             return;
         };
@@ -75,6 +113,23 @@ impl Drafts {
                     ctx.tell(UNKEPT);
                 }
             }
+        }
+        ctx.changed(Part::Drafts);
+    }
+
+    /// What was written before this start. What somebody has typed since then counts more.
+    fn recall(&mut self, ctx: &mut Ctx<'_>, text: &str) {
+        let before = serde_json::from_str::<BTreeSet<String>>(text).unwrap_or_default();
+        let empty = |slot: &String| {
+            let draft = self.all.get(slot);
+            draft.is_some_and(|draft| draft.text.as_deref() == Some(""))
+        };
+        let missing: Vec<_> = before.into_iter().filter(|slot| !empty(slot)).collect();
+        let mine = !self.written.is_empty();
+        self.written.extend(missing);
+        self.known = true;
+        if mine {
+            ctx.step.jobs.push(self.list());
         }
         ctx.changed(Part::Drafts);
     }

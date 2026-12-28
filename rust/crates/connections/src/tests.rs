@@ -838,6 +838,26 @@ fn whoever_wrote_a_comment_decides_when_nobody_knows_whether_it_arrived() {
 }
 
 #[test]
+fn a_draft_that_nobody_has_opened_is_known_after_a_start() {
+    let mut app = App::connected();
+    assert_eq!(app.services.has_drafts(), Some(false));
+    let name = comment_draft(&subject());
+    app.call(|services, accounts, now| services.typed(accounts, &name, "Fine.".into(), now));
+    assert_eq!(app.services.has_drafts(), Some(true));
+    app.restart();
+    assert_eq!(app.services.has_drafts(), Some(true));
+    assert_eq!(app.services.draft(&name), None);
+    app.call(|services, accounts, now| services.typed(accounts, "meeting", "{}".into(), now));
+    app.call(|services, accounts, now| services.typed(accounts, &name, String::new(), now));
+    assert_eq!(app.services.has_drafts(), Some(true));
+    app.restart();
+    app.call(|services, accounts, now| services.typed(accounts, "meeting", String::new(), now));
+    assert_eq!(app.services.has_drafts(), Some(false));
+    app.restart();
+    assert_eq!(app.services.has_drafts(), Some(false));
+}
+
+#[test]
 fn a_refusal_of_the_outbox_can_be_given_up() {
     let mut app = App::connected();
     let draft = Draft {

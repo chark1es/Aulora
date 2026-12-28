@@ -36,7 +36,8 @@ Tell it what happens:
 - **It never says that something is done which isn't.** `letters` has every comment and every change of an event,
   until GitHub or Google has it. `Standing` tells how far it is, and why it was refused. If GitHub's answer got
   lost, nobody knows whether a comment arrived: it says so, and the person looks and sends it again or not.
-- **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON.
+- **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON. `has_drafts` says whether
+  anything is written anywhere, for the question before someone signs out.
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 
 A meeting is planned and changed with `plan` and `replan`. They return an ID: keep the form and its draft until
