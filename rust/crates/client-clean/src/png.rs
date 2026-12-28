@@ -40,7 +40,9 @@ fn chunk(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
 /// Looks at a chunk that goes.
 async fn told(source: &mut Source, name: &[u8; 4], body: Range<u64>) -> Result<(), Why> {
     source.listen(body.clone()).await?;
-    let start = source.read(body.start, (body.end - body.start).min(80)).await?;
+    let start = source
+        .read(body.start, (body.end - body.start).min(80))
+        .await?;
     // Packed. Some programs put all notes of a camera there, under a name of their own.
     let packed = name == b"zTXt" && start.starts_with(b"Raw profile")
         || name == b"iTXt" && start.starts_with(b"XML:com.adobe.xmp\0\x01");

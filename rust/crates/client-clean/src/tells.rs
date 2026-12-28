@@ -1,6 +1,6 @@
 //! What a file tells about the moment in which it was made, and how to ask people whether
 //! others may know that. If something can't be read for sure, it counts as told.
-use crate::{Kind, exif::Notes};
+use crate::{Kind, WARNING, exif::Notes};
 
 /// What [`Plan`](crate::Plan) takes out of a file. Both can be false: then it was only
 /// something like a comment.
@@ -139,11 +139,28 @@ pub enum Doing {
 }
 
 impl Doing {
-    /// The answer that changes nothing. It fits [`WARNING`](crate::WARNING) too.
+    /// The answer that changes nothing, also for [`warning`](Self::warning).
     pub fn as_it_is(self) -> &'static str {
         match self {
             Self::Add => "Add as it is",
             Self::Share => "Share as it is",
+        }
+    }
+
+    /// What to say about one file that can't be cleaned: [`WARNING`], and what else would
+    /// be shared.
+    pub fn warning(self) -> String {
+        format!("{WARNING}{}", self.older(1))
+    }
+
+    /// A clean copy has no past. The file itself has.
+    fn older(self, files: usize) -> &'static str {
+        match (self, files) {
+            (Self::Add, _) => "",
+            (Self::Share, 1) => " If you share it as it is, they can read its older versions too.",
+            (Self::Share, _) => {
+                " If you share them as they are, their older versions can be read too."
+            }
         }
     }
 }
@@ -161,11 +178,7 @@ pub struct Question {
 pub fn question(files: &[(Kind, Tells)], doing: Doing) -> Option<Question> {
     let place = files.iter().any(|(_, tells)| tells.place);
     let telling = |tells: &Tells| {
-        if place {
-            tells.place
-        } else {
-            tells.camera
-        }
+        if place { tells.place } else { tells.camera }
     };
     let count = files.iter().filter(|(_, tells)| telling(tells)).count();
     if count == 0 {
@@ -194,7 +207,10 @@ pub fn question(files: &[(Kind, Tells)], doing: Doing) -> Option<Question> {
         }
     };
     Some(Question {
-        text: format!("{says} Others will be able to see that."),
+        text: format!(
+            "{says} Others will be able to see that.{}",
+            doing.older(files.len())
+        ),
         clean: match (doing, place) {
             (Doing::Add, true) => "Add without the place",
             (Doing::Add, false) => "Add without this data",
@@ -222,49 +238,39 @@ mod tests {
         camera: true,
     };
 
-    fn text(files: &[(Kind, Tells)]) -> String {
-        question(files, Doing::Add).unwrap().text
+    fn asks(files: &[(Kind, Tells)], wanted: &str) {
+        let text = question(files, Doing::Add).unwrap().text;
+        assert_eq!(text, format!("{wanted} Others will be able to see that."));
     }
 
     #[test]
     fn the_question_fits_the_files() {
-        let end = "Others will be able to see that.";
-        for (files, wanted) in [
-            (
-                &[(Kind::Heif, PLACE)][..],
-                "This picture says where it was taken.",
-            ),
-            (&[(Kind::Film, PLACE)], "This film says where it was taken."),
-            (
-                &[(Kind::Sound, PLACE)],
-                "This recording says where it was made.",
-            ),
-            (
-                &[(Kind::Jpeg, CAMERA)],
-                "This picture says when and with what it was taken.",
-            ),
-            (
-                &[(Kind::Jpeg, PLACE), (Kind::Png, CAMERA)],
-                "One of these files says where it was taken or made.",
-            ),
-            (
-                &[
-                    (Kind::Jpeg, PLACE),
-                    (Kind::Film, PLACE),
-                    (Kind::Png, NOTHING),
-                ],
-                "2 of these files say where they were taken or made.",
-            ),
-            (
-                &[(Kind::Jpeg, CAMERA), (Kind::Film, CAMERA)],
-                "These 2 files say when and with what they were taken or made.",
-            ),
-        ] {
-            assert_eq!(text(files), format!("{wanted} {end}"));
-        }
-        for files in [&[][..], &[(Kind::Jpeg, NOTHING)]] {
-            assert_eq!(question(files, Doing::Share), None);
-        }
+        let (photo, film) = ((Kind::Heif, PLACE), (Kind::Film, PLACE));
+        asks(&[photo], "This picture says where it was taken.");
+        asks(&[film], "This film says where it was taken.");
+        asks(
+            &[(Kind::Sound, PLACE)],
+            "This recording says where it was made.",
+        );
+        let (dated, plain) = ((Kind::Jpeg, CAMERA), (Kind::Png, NOTHING));
+        asks(
+            &[dated],
+            "This picture says when and with what it was taken.",
+        );
+        asks(
+            &[photo, dated],
+            "One of these files says where it was taken or made.",
+        );
+        asks(
+            &[photo, film, plain],
+            "2 of these files say where they were taken or made.",
+        );
+        asks(
+            &[dated, dated],
+            "These 2 files say when and with what they were taken or made.",
+        );
+        assert_eq!(question(&[], Doing::Share), None);
+        assert_eq!(question(&[plain], Doing::Share), None);
     }
 
     #[test]
@@ -277,6 +283,20 @@ mod tests {
         assert_eq!(answers(PLACE, Doing::Add), add);
         let share = ("Share a copy without this data", "Share as it is");
         assert_eq!(answers(CAMERA, Doing::Share), share);
+    }
+
+    #[test]
+    fn who_shares_a_file_hears_of_its_older_versions() {
+        let one = question(&[(Kind::Jpeg, PLACE)], Doing::Share).unwrap().text;
+        assert_eq!(
+            one,
+            "This picture says where it was taken. Others will be able to see that. \
+             If you share it as it is, they can read its older versions too."
+        );
+        let two = question(&[(Kind::Jpeg, PLACE); 2], Doing::Share).unwrap();
+        assert!(two.text.ends_with("their older versions can be read too."));
+        assert_eq!(Doing::Add.warning(), WARNING);
+        assert!(Doing::Share.warning().ends_with("older versions too."));
     }
 
     #[test]

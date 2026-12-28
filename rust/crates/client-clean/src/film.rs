@@ -2,7 +2,7 @@
 //! track of its own that says for each moment where the camera was.
 use crate::{
     Why,
-    boxes::{Part, blank, list, unname, within},
+    boxes::{Part, blank, hide, list, unname, within},
     edits::Edits,
     source::{Source, be32, be64},
 };
@@ -41,6 +41,9 @@ async fn undate(source: &mut Source, part: &Part, edits: &mut Edits) -> Result<(
     if to > part.end {
         return Err(Why::Damaged);
     }
+    if !source.is_blank(from, to - from).await? {
+        source.tells.camera = true;
+    }
     edits.zeros(from..to)
 }
 
@@ -62,13 +65,13 @@ async fn notes(
         if NEEDED_NOTES.contains(&&note.kind) || named && names(source, note, &mut own).await? {
             kept = true;
         } else {
-            blank(note, &mut own)?;
+            hide(source, note, &mut own).await?;
         }
     }
     if kept {
         edits.append(own)
     } else {
-        blank(part, edits)
+        hide(source, part, edits).await
     }
 }
 
@@ -96,11 +99,11 @@ async fn fields(source: &mut Source, part: &Part, edits: &mut Edits) -> Result<b
                         continue;
                     }
                     if !MUSIC.contains(&&field.kind) {
-                        blank(&field, edits)?;
+                        hide(source, &field, edits).await?;
                     }
                 }
             }
-            _ => blank(&part, edits)?,
+            _ => hide(source, &part, edits).await?,
         }
     }
     Ok(music)
@@ -160,7 +163,7 @@ pub async fn movie(
             b"mvex" | b"iods" | b"pssh" | b"ctab" | b"clip" => {}
             // Packed, or a film that is somewhere else.
             b"cmov" | b"rmra" => return Err(Why::Unsupported),
-            _ => blank(&part, edits)?,
+            _ => hide(source, &part, edits).await?,
         }
     }
     Ok(())
@@ -173,11 +176,11 @@ pub async fn fragment(source: &mut Source, part: &Part, edits: &mut Edits) -> Re
             b"traf" => {
                 for part in list(source, part.body..part.end, edits).await? {
                     if matches!(&part.kind, b"udta" | b"meta" | b"free" | b"skip") {
-                        blank(&part, edits)?;
+                        hide(source, &part, edits).await?;
                     }
                 }
             }
-            _ => blank(&part, edits)?,
+            _ => hide(source, &part, edits).await?,
         }
     }
     Ok(())
@@ -220,6 +223,7 @@ async fn track(
         for range in samples(source, &tables, data).await? {
             edits.zeros(range)?;
         }
+        measured(source, &tables, words).await?;
         return blank(track, edits);
     }
 
@@ -229,7 +233,7 @@ async fn track(
             b"udta" => notes(source, part, false, &mut own).await?,
             b"mdia" | b"tref" | b"trgr" | b"edts" | b"tapt" | b"load" | b"matt" | b"clip"
             | b"txas" | b"imap" => {}
-            _ => blank(part, &mut own)?,
+            _ => hide(source, part, &mut own).await?,
         }
     }
     for part in &media {
@@ -237,7 +241,7 @@ async fn track(
             b"mdhd" => undate(source, part, &mut own).await?,
             b"hdlr" => unname(part, &mut own)?,
             b"minf" | b"elng" => {}
-            _ => blank(part, &mut own)?,
+            _ => hide(source, part, &mut own).await?,
         }
     }
     for part in info.iter().chain(&tables) {
@@ -245,11 +249,24 @@ async fn track(
             b"hdlr" => unname(part, &mut own)?,
             b"dinf" => origin(source, part, &mut own).await?,
             b"stsd" if &kind == b"vide" => encoder(source, part, &mut own).await?,
-            b"udta" | b"meta" | b"uuid" | b"free" | b"skip" => blank(part, &mut own)?,
+            b"udta" | b"meta" | b"uuid" | b"free" | b"skip" => {
+                hide(source, part, &mut own).await?;
+            }
             _ => {}
         }
     }
     edits.append(own)
+}
+
+/// What a track with data of the camera tells. Phones have some without a place, for faces
+/// or for the moment of a Live Photo, and describe in words what is in them.
+async fn measured(source: &mut Source, tables: &[Part], words: bool) -> Result<(), Why> {
+    let described = table(source, tables, b"stsd").await?.unwrap_or_default();
+    source.tells.words(&described);
+    source.tells.camera = true;
+    let known = described.windows(4).any(|part| part == b"mebx");
+    source.tells.place |= words || !known;
+    Ok(())
 }
 
 /// Where the data of a track is. It has to be this file, and the name of the folder in
