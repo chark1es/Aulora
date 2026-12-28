@@ -321,11 +321,11 @@ dialog::backdrop { background: var(--scrim); }
 .emoji-strip { display: flex; flex-wrap: wrap; gap: 0.125rem; }
 .emoji-strip .icon-button { font-size: 1.125rem; }
 .emoji-grid {
-  --row: 2.5rem; position: relative; height: calc(7.5 * var(--row)); overflow-y: auto;
+  position: relative; height: 18.75rem; overflow-y: auto;
   overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 0.5rem;
 }
 .emoji-grid > div { position: relative; }
-.emoji-grid [role="row"], .emoji-grid .heading { position: absolute; right: 0; left: 0; height: var(--row); }
+.emoji-grid [role="row"], .emoji-grid .heading { position: absolute; right: 0; left: 0; height: 2.5rem; }
 .emoji-grid .heading {
   display: flex; align-items: end; padding: 0 0.5rem 0.25rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600;
 }
