@@ -401,7 +401,7 @@ fn ticks() -> u64 {
 mod tests {
     use std::sync::Mutex;
 
-    use aulora_api::{Command as _, Id, Server, identity::DeleteAccount};
+    use aulora_api::{Id, Server, identity::DeleteAccount};
     use aulora_api_client::{Origin, Secret};
     use aulora_storage::{KeyError, VaultKeys};
     use zeroize::Zeroizing;

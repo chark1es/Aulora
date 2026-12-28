@@ -328,9 +328,9 @@ impl Client {
             } => {
                 // It has nothing to write down any more.
                 self.rested(number);
-                let ended = *why == Gone::ByServer;
+                let ended = why == Gone::ByServer;
                 let ended = ended.then(|| format!("You were signed out of {name}."));
-                self.notice = why.farewell(name).or(ended);
+                self.notice = why.farewell(&name).or(ended);
                 self.forget();
                 if self.accounts.all().is_empty() && self.accounts.enter().is_none() {
                     self.begin();
