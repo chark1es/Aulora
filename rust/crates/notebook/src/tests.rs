@@ -543,7 +543,7 @@ fn an_earlier_version_is_compared_and_comes_back() {
     let mut hand = Hand::new(library(vec![summary("a", 3)]));
     hand.open(&note("a", 3, "one\nthree"));
     hand.call(|book, now| book.look_back(&id("a"), now));
-    hand.answer(&vec![entry(3), entry(2), entry(1)]);
+    hand.answer(&[entry(3), entry(2), entry(1)]);
     let history = |hand: &Hand| hand.page("a").history().unwrap().entries().unwrap().len();
     assert_eq!(history(&hand), 3);
     hand.call(|book, now| book.compare(&id("a"), 2, Against::Before, now));
@@ -584,7 +584,7 @@ fn an_earlier_version_is_compared_and_comes_back() {
     hand.answer(&note("a", 4, "one\ntwo"));
     assert_eq!(hand.page("a").body(), "one\ntwo");
     assert!(hand.page("a").version() > version);
-    hand.answer(&vec![entry(4), entry(3), entry(2), entry(1)]);
+    hand.answer(&[entry(4), entry(3), entry(2), entry(1)]);
     assert_eq!(history(&hand), 4);
 }
 
@@ -656,7 +656,9 @@ fn a_long_list_comes_in_pages() {
     let mut hand = Hand::new(first);
     assert!(!hand.book.is_whole());
     let (ask, question) = hand.question();
-    assert!(matches!(question, Question::ListNotes(question) if question.before == Some(next)));
+    assert!(
+        matches!(question, Question::ListNotes(question) if question.before.as_ref() == Some(&next))
+    );
     // The connection fails, and it asks again later.
     let gone = failure(Code::Unavailable, "Not now.");
     hand.call(|book, now| book.answered(ask, Err(gone), now));

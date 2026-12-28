@@ -12,7 +12,7 @@ use aulora_feature::{
     fixtures::{Played, SERVER, id, workspace},
 };
 use aulora_notebook::{Notebook, State};
-use gpui::{Context, Entity, TestAppContext};
+use gpui::{App, Context, Entity, TestAppContext};
 use serde_json::json;
 
 use crate::{
@@ -54,7 +54,7 @@ impl Stage {
         let rescued: Rc<RefCell<Vec<String>>> = Rc::default();
         let words = rescued.clone();
         cx.update(|cx| {
-            let rescue = move |own: Vec<String>, _: &mut _| words.borrow_mut().extend(own);
+            let rescue = move |own: Vec<String>, _: &mut App| words.borrow_mut().extend(own);
             cx.set_global(Rescue(Rc::new(rescue)));
         });
         let access = cx.update(|cx| account(SERVER, cx).unwrap());
@@ -78,8 +78,8 @@ impl Stage {
         // Nothing is unsaved, so nothing was asked for.
         cx.update(|cx| {
             let server = server.read(cx);
-            let about = |frame: &&serde_json::Value| frame["stream"] == "notes";
-            assert!(server.frames.iter().find(about).is_none());
+            let mut frames = server.frames.iter();
+            assert!(!frames.any(|frame| frame["stream"] == "notes"));
             assert!(!server.is_asked("notes.note"));
         });
         cx.update(|cx| model.update(cx, |model, cx| model.with(cx, Notebook::open_library)));

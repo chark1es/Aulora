@@ -6,7 +6,10 @@ use aulora_api::{
     notes::{CreateNote, GetNote, Note, NoteHistory},
 };
 use aulora_client_chat::document::{Tick, ticked};
-use aulora_client_notes::{Editing, Next, Text, applied, edit::PAUSE_MS};
+use aulora_client_notes::{
+    Editing, Next, Text,
+    edit::{PAUSE_MS, applied},
+};
 
 use crate::{
     Doing, Notebook, Now, Out, Page, Saving, Say, Want,

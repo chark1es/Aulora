@@ -443,7 +443,7 @@ mod tests {
     #[test]
     fn long_texts_are_drawn_in_parts_and_lose_nothing() {
         let line = "a line of a long text, with é in it";
-        let long = vec![line; 1000].join("\n");
+        let long = [line; 1000].join("\n");
         let found = rows(&long);
         assert!(found.len() > 10);
         let whole = found.iter().map(|row| match row {

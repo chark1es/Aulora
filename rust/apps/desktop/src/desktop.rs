@@ -446,7 +446,7 @@ impl Desktop {
         let desktop = Rc::downgrade(self);
         let rescue = move |words: Vec<String>, cx: &mut App| {
             if let Some(desktop) = desktop.upgrade() {
-                let words = words.into_iter().map(Into::into);
+                let words = words.into_iter().map(SharedString::from);
                 desktop.refused.borrow_mut().extend(words);
                 desktop.go_on(cx);
             }

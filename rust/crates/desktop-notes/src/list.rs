@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn a_color_is_read_as_the_server_writes_it() {
-        assert_eq!(tint("#ff0080"), Some(rgb(0xff_0080)));
+        assert_eq!(tint("#ff0080"), Some(rgb(0xff0080)));
         for odd in ["ff0080", "#ff008", "#ff00800", "#gg0080", ""] {
             assert_eq!(tint(odd), None, "{odd}");
         }

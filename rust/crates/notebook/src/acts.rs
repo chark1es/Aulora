@@ -207,8 +207,7 @@ impl Notebook {
                 Ok(value) => {
                     let page = self.pages.get(&from);
                     // Someone can have gone on writing here.
-                    let same =
-                        |page: &Page| (page.title(), page.body()) == (&text.title, &text.body);
+                    let same = |page: &Page| page.title() == text.title && page.body() == text.body;
                     if page.is_some_and(same) {
                         out = self.discard(&from, now);
                     }

@@ -425,7 +425,7 @@ fn another_look_is_shaped_as_a_whole() {
         })
     };
     assert_eq!(new(&mut view, &|_, _| {}), 1);
-    assert_eq!(new(&mut view, &|_, width| *width = *width * 0.5), 21);
+    assert_eq!(new(&mut view, &|_, width| *width *= 0.5), 21);
     let larger = |style: &mut TextStyle, _: &mut Pixels| style.font_size = px(31.).into();
     assert_eq!(new(&mut view, &larger), 21);
     let light = |style: &mut TextStyle, _: &mut Pixels| style.color = gpui::red();

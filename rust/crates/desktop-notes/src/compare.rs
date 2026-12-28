@@ -27,7 +27,7 @@ pub(crate) fn spoken(row: &Row) -> String {
             let text = if text.trim().is_empty() {
                 "an empty line"
             } else {
-                text
+                text.as_str()
             };
             match kind {
                 Kind::Same => text.to_owned(),
@@ -107,7 +107,7 @@ fn line(id: SharedString, row: &Row, colors: &'static Palette) -> AnyElement {
                 Kind::Added => "+",
             };
             // An empty line needs its height.
-            let text = if text.is_empty() { " " } else { text };
+            let text = if text.is_empty() { " " } else { text.as_str() };
             (mark, text.to_owned())
         }
         Row::Skipped(_) => ("⋯", spoken(row)),
