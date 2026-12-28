@@ -54,7 +54,7 @@ fn addressed(target: &str) -> Result<(), Refusal> {
     let mut kinds = ["https://", "http://", "mailto:"].into_iter();
     let rest = kinds.find_map(|kind| lower.strip_prefix(kind));
     let sound = |c: char| writable(c) && !c.is_control() && !c.is_whitespace();
-    if !rest.is_some_and(|rest| !rest.is_empty()) || !target.chars().all(sound) {
+    if rest.is_none_or(str::is_empty) || !target.chars().all(sound) {
         return Err(Refusal("a link leads to https://, http:// or mailto:"));
     }
     if target.len() > LONGEST {

@@ -258,7 +258,7 @@ impl Chosen<'_> {
             return Join::No(why);
         }
         let first = self.area.first();
-        let others = self.table.filled(&self.area).into_iter();
+        let others = self.table.held_in(&self.area).into_iter();
         let others: Vec<_> = others.filter(|(place, _)| *place != first).collect();
         if others.iter().any(|(_, cell)| cell.locked) {
             return Join::No(

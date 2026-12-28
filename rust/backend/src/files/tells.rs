@@ -8,10 +8,7 @@ use super::{
     log,
 };
 use crate::{Caller, Error, Result, State, limit};
-use aulora_api::{
-    Id,
-    files::{self as api, Finding, Format, Saved, Told},
-};
+use aulora_api::files::{self as api, Finding, Format, Saved, Told};
 use aulora_client_clean::{Outcome, plan};
 use aulora_files::Revision;
 use std::{collections::BTreeSet, io::Cursor};

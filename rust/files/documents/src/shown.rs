@@ -83,7 +83,7 @@ impl Shown {
             for link in self.links.extract_if(.., |link| touches(link)) {
                 let inside = link.start..link.end;
                 let cut = self.runs.iter().flat_map(|run| pieces(run, &inside, plain));
-                self.runs = joined(cut.collect::<Vec<_>>().into_iter());
+                self.runs = joined(cut);
             }
         } else if let Some(link) = self.links.iter_mut().find(|link| touches(link)) {
             link.target = target.to_owned();

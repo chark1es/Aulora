@@ -4,7 +4,7 @@ use aulora_api::documents::Content;
 use aulora_client_files::steps::Go;
 use aulora_drive::Drive;
 use aulora_ui_gpui::kit;
-use gpui::{Context, Div, KeyDownEvent, Stateful, Window, div, prelude::*};
+use gpui::{Context, Div, KeyDownEvent, Stateful, div, prelude::*};
 
 use super::FileView;
 use crate::paper::Shows as _;

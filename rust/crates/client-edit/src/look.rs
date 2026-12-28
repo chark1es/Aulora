@@ -592,7 +592,7 @@ impl Table {
     }
 
     /// The cells of a sheet that hold something there, from the first to the last.
-    pub fn filled(&self, area: &Area) -> Vec<((usize, usize), &TableCell)> {
+    pub fn held_in(&self, area: &Area) -> Vec<((usize, usize), &TableCell)> {
         let is = |cell: &TableCell| !matches!(cell.holds, None | Some(CellContent::Empty));
         let mut all: Vec<_> = if area.count() <= self.cells.len() {
             let rows = area.rows.clone();
