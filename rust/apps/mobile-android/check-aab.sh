@@ -42,7 +42,7 @@ need(not any(f.endswith("/dependencies.pb") for f in files), "it has a list of t
 # The manifest is in the store's own format, which has every name as plain text.
 manifest = bundle.read("base/manifest/AndroidManifest.xml")
 for name in [
-    "dev.spwnd.aulora.rustspike.MainActivity",
+    "dev.spwnd.aulora.MainActivity",
     "com.google.firebase.messaging.FirebaseMessagingService",
     "com.google.firebase.provider.FirebaseInitProvider",
 ]:

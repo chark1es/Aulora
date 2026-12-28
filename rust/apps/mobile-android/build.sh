@@ -2,19 +2,23 @@
 # Builds the app as it is released: optimized Rust, a few generated Java classes, and
 # Gradle to package both with the libraries, shrink them and sign them.
 #
-# Usage: apps/mobile-android/build.sh [--device-tests] [<abi>...]
+# Usage: apps/mobile-android/build.sh [--device-tests | --ship] [--calls] [<abi>...]
 #   Without an ABI it builds for all of arm64-v8a, armeabi-v7a and x86_64.
+#   Without --ship it is the preview: an app of its own beside the released one, signed with
+#     a test key, and with the trial of M7.
 #   --device-tests also builds the tests' APK, and lets the app load synthetic messages.
+#   --ship builds what replaces 1.x: its name and ID, optimized as a whole, without the
+#     trial. It isn't signed, because no key belongs where so much code of others runs. See
+#     sign.sh.
+#   --calls has voice calls in it, with what the system has to know for them.
 #
 # From outside, as in the release workflow:
-#   BUILD_NUMBER, RELEASE_VERSION   the version code and name
-#   ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
-#   ANDROID_KEY_PASSWORD            the owner's key. Without it, a test key signs
-#   ANDROID_CERT_SHA256             its fingerprint, for the checks. See signer.sh
-#   AULORA_RELEASE_BUILD=true       refuses to build without all of them
+#   BUILD_NUMBER, RELEASE_VERSION   the version code and name. --ship needs both
+#   GOOGLE_VALUES                   a folder that google.py made: the Firebase project
 #
-# The results are in target/android-spike/release, or in device-tests: aulora-spike.apk
-# for a phone, aulora-spike.aab for the store, and device-tests.apk.
+# The results are in target/android-spike/release, device-tests or ship: aulora-spike.apk
+# for a phone, aulora-spike.aab for the store, device-tests.apk, and in `symbols` what turns
+# the addresses in a crash report into names.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -23,15 +27,18 @@ cd ../..
 rust=$PWD
 fail() { echo "build.sh: $*" >&2; exit 1; }
 
-tests=
+tests= ships= calls=
 abis=()
 for argument in "$@"; do
     case $argument in
     --device-tests) tests=yes ;;
+    --ship) ships=yes ;;
+    --calls) calls=yes ;;
     arm64-v8a | armeabi-v7a | x86_64) abis+=("$argument") ;;
     *) fail "unknown argument $argument" ;;
     esac
 done
+[[ -z $tests || -z $ships ]] || fail "what ships has no hook for the device tests"
 [[ ${#abis[@]} -gt 0 ]] || abis=(arm64-v8a armeabi-v7a x86_64)
 
 # shellcheck source-path=SCRIPTDIR
@@ -48,30 +55,30 @@ export CARGO_TARGET_DIR=$target
 root=$target/android-spike
 out=$root/release
 [[ -z $tests ]] || out=$root/device-tests
+[[ -z $ships ]] || out=$root/ship
 # What Gradle packages. Made anew, so that nothing of an earlier build gets in.
 made=$out/made
 rm -rf "$out"
-mkdir -p "$made/assets/fonts"
+mkdir -p "$made/assets/fonts" "$made/google" "$out/symbols"
 
-owner=(ANDROID_KEYSTORE_PATH ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD)
-missing=()
-for name in "${owner[@]}"; do [[ -n ${!name:-} ]] || missing+=("$name"); done
-if [[ ${AULORA_RELEASE_BUILD:-} = true ]]; then
-    for name in BUILD_NUMBER RELEASE_VERSION ANDROID_CERT_SHA256; do [[ -n ${!name:-} ]] || missing+=("$name"); done
-    [[ ${#missing[@]} -eq 0 ]] || fail "a release needs ${missing[*]}"
-    [[ -z $tests ]] || fail "a release has no hook for the device tests"
-elif [[ ${#missing[@]} -eq ${#owner[@]} ]]; then
-    # A throwaway key, made here and reused so that reinstalling keeps working.
-    export ANDROID_KEYSTORE_PATH=$root/test.keystore ANDROID_KEYSTORE_PASSWORD=android
-    export ANDROID_KEY_ALIAS=test ANDROID_KEY_PASSWORD=android
-    [[ -f $ANDROID_KEYSTORE_PATH ]] || keytool -genkeypair -keystore "$ANDROID_KEYSTORE_PATH" \
-        -storepass android -alias test -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=Aulora spike test key" >/dev/null
-elif [[ ${#missing[@]} -gt 0 ]]; then
-    fail "a part of the owner's key is missing: ${missing[*]}"
+# shellcheck source-path=SCRIPTDIR
+source "$app/signer.sh"
+test_key "$root/test.keystore"
+if [[ $ships ]]; then
+    for name in BUILD_NUMBER RELEASE_VERSION; do
+        [[ -n ${!name:-} ]] || fail "what ships needs $name"
+    done
+    id=dev.spwnd.aulora name=Aulora manifests=${calls:+calls}
+    # Slower to build, and smaller to download.
+    export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+else
+    id=dev.spwnd.aulora.preview name="Aulora Preview" manifests=calls,trial
 fi
 export BUILD_NUMBER=${BUILD_NUMBER:-1} RELEASE_VERSION=${RELEASE_VERSION:-preview}
 [[ $BUILD_NUMBER =~ ^[1-9][0-9]*$ ]] || fail "BUILD_NUMBER has to be a whole number"
+[[ -z ${GOOGLE_VALUES:-} ]] || cp -R "$GOOGLE_VALUES"/. "$made/google/"
+# Which function and which line, for reading crash reports. It leaves the package again below.
+export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
 
 # compile <module> <file that Cargo makes> <Cargo's arguments>...
 compile() {
@@ -85,14 +92,20 @@ compile() {
         esac
         # Devices with 16 KB memory pages need the library's segments aligned to them.
         cargo rustc --release --locked -p aulora-mobile-android --target "$triple" "$@" -- \
-            -C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols
+            -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--build-id=sha1
         mkdir -p "$made/$module/native/$abi"
-        cp "$target/$triple/release/$library" "$made/$module/native/$abi/"
+        "$ndk/llvm-strip" --strip-all -o "$made/$module/native/$abi/${library##*/}" \
+            "$target/$triple/release/$library"
+        [[ $module != app ]] || {
+            mkdir -p "$out/symbols/$abi"
+            cp "$target/$triple/release/$library" "$out/symbols/$abi/"
+        }
     done
 }
 
 # The one difference to the app that ships: a hook that fills a conversation.
-compile app libaulora_mobile_android.so --lib ${tests:+--features archive}
+features=$(IFS=,; set -- ${tests:+archive} ${calls:+calls}; echo "$*")
+compile app libaulora_mobile_android.so --lib --features "$features"
 cargo run --quiet --locked -p aulora-bridge-generator -- aulora_mobile_android "$made/app"
 fonts=$rust/crates/ui-gpui/assets/fonts
 cp "$fonts"/{dmsans-400.ttf,dmsans-600.ttf,spacegrotesk-600.ttf} \
@@ -100,7 +113,8 @@ cp "$fonts"/{dmsans-400.ttf,dmsans-600.ttf,spacegrotesk-600.ttf} \
 
 tasks=(:app:assembleRelease :app:bundleRelease)
 options=(-Paulora.made="$made" -Paulora.minApi="$min_api"
-    -Paulora.abis="$(IFS=,; echo "${abis[*]}")")
+    -Paulora.abis="$(IFS=,; echo "${abis[*]}")" -Paulora.id="$id" -Paulora.name="$name"
+    -Paulora.manifests="$manifests" -Paulora.ships="${ships:-no}" -Paulora.testKey="$root/test.keystore")
 if [[ $tests ]]; then
     compile device-tests examples/libdevice_tests.so --example device_tests
     cargo run --quiet --locked -p aulora-bridge-generator -- device_tests "$made/device-tests"
@@ -143,7 +157,7 @@ for wait in 45 120 none; do
     sleep "$wait"
 done
 
-cp "$made/gradle/app/outputs/apk/release/app-release.apk" "$out/aulora-spike.apk"
+cp "$made/gradle/app/outputs/apk/release/app-release${ships:+-unsigned}.apk" "$out/aulora-spike.apk"
 if [[ $tests ]]; then
     cp "$made/gradle/device-tests/outputs/apk/release/device-tests-release.apk" \
         "$out/device-tests.apk"

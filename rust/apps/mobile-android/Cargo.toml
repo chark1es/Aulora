@@ -32,6 +32,8 @@ zeroize = "1"
 [features]
 # Lets the device tests fill a conversation. build.sh sets it for them, and only then.
 archive = []
+# Voice calls. build.sh --calls sets it, together with what the system has to know.
+calls = []
 
 [build-dependencies]
 aulora-bridge-generator = { path = "../../crates/bridge-generator" }

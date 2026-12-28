@@ -2,7 +2,9 @@
 # Checks that an APK from build.sh is a signed, shrunk release build in which Rust can
 # still find everything it names, and that the libraries' own parts are in it. Every
 # failure says which check it was.
-# Usage: apps/mobile-android/check-apk.sh <apk> <its generated keep.pro> <abi>...
+# Usage: apps/mobile-android/check-apk.sh [--ships] [--calls] <apk> <its generated keep.pro> <abi>...
+#   --ships    it replaces 1.x, so it needs what 1.x had and must not have the trial
+#   --calls    it has voice calls. One that ships without them must not ask for anything of theirs
 set -euo pipefail
 
 fail() {
@@ -12,6 +14,15 @@ fail() {
 }
 trap 'fail "line $LINENO stopped: $BASH_COMMAND"' ERR
 
+ships= calls=
+while [[ ${1:-} = --* ]]; do
+    case $1 in
+    --ships) ships=yes ;;
+    --calls) calls=yes ;;
+    *) fail "unknown argument $1" ;;
+    esac
+    shift
+done
 apk=$1 rules=$2
 shift 2
 [[ $# -gt 0 ]] || fail "say which ABIs it is for"
@@ -76,9 +87,47 @@ for part in androidx.core.content.FileProvider \
     grep -qF "\"$part\"" "$work/manifest" || fail "the manifest lacks $part"
 done
 
+if [[ $ships ]]; then
+    read -r id code < <(sed -nE "s/^package: name='([^']*)' versionCode='([^']*)'.*/\1 \2/p" "$work/badging")
+    [[ $id = dev.spwnd.aulora ]] || fail "it is $id, which doesn't replace 1.x"
+    # 1.x counts its runs from 1, and Android never goes back to a lower number.
+    ((code >= 1000000)) || fail "its version code $code isn't above every one of 1.x"
+    grep -qx "application-label:'Aulora'" "$work/badging" || fail "its name isn't Aulora"
+    # Another name, and the icon goes from the home screens. Another one beside it, and there
+    # are two.
+    starts=$(sed -nE "s/^launchable-activity: name='([^']*)'.*/\1/p" "$work/badging")
+    [[ $starts = dev.spwnd.aulora.MainActivity ]] || fail "launchers show ${starts:-nothing}"
+    grep -qE "^application: .* icon='[^']+'" "$work/badging" || fail "it has no icon"
+    grep -qF '="aulora"' "$work/manifest" || fail "it doesn't take links with aulora:"
+    unwanted=(SpikeActivity)
+    [[ $calls ]] || unwanted+=(VoiceService permission.RECORD_AUDIO permission.MODIFY_AUDIO_SETTINGS
+        permission.FOREGROUND_SERVICE)
+    for part in "${unwanted[@]}"; do
+        ! grep -F "$part" "$work/manifest" || fail "the manifest still names $part"
+    done
+fi
+if [[ $calls || -z $ships ]]; then
+    grep -qF '"dev.spwnd.aulora.VoiceService"' "$work/manifest" || fail "calls have no service"
+fi
+
 mkdir "$work/apk"
 file=$(realpath "$apk")
 (cd "$work/apk" && jar --extract --file "$file")
+python3 - "$work/apk/lib" <<'PYTHON' || fail "see above"
+import pathlib, struct, sys
+
+# A symbol table shows how the app is built, and is a good part of its size.
+for library in pathlib.Path(sys.argv[1]).glob("*/libaulora_mobile_android.so"):
+    data = library.read_bytes()
+    wide = data[4] == 2
+    start, = struct.unpack_from("<Q" if wide else "<I", data, 0x28 if wide else 0x20)
+    size, count = struct.unpack_from("<HH", data, 0x3A if wide else 0x2E)
+    kinds = {struct.unpack_from("<I", data, start + n * size + 4)[0] for n in range(count)}
+    if 11 not in kinds:
+        sys.exit(f"check-apk: {library} has no table for the linker, so it is read wrongly")
+    if 2 in kinds:
+        sys.exit(f"check-apk: {library} still has its symbols")
+PYTHON
 # Our library and one from an AndroidX archive, for the ABIs that were asked for only. A
 # phone picks its folder by what is there, and would miss ours in any other.
 for abi in "$@"; do
