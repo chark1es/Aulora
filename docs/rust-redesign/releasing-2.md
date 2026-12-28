@@ -23,12 +23,14 @@ previews hear of it.
    So set that first, for each one that you want to try. It publishes nothing by itself. Then
    `gh workflow run rust-release.yml --ref main -f signed=true` signs with the real identities. Set it back if that fails.
 4. **What we ship of others.** Before each release, [look for newer versions](#before-each-release-what-is-behind).
-5. **The notes,** as `docs/release-notes-aulora-2.0.0-rc.1.md`. [A draft](../release-notes-2.0-draft.md) is there.
-6. **The recordings.** `rust-shell.yml` is red until [they are made again](../../rust/m0b/README.md#recording-when-a-group-of-milestones-has-settled),
+5. **The offer of the source.** The owner reads [it](../../rust/deploy/licenses/source-offer.txt), fills in an address and removes
+   the first line, and that gets onto `main`. It is in every image and in the AppImage, so it can't be done after the tag.
+6. **The notes,** as `docs/release-notes-aulora-2.0.0-rc.1.md`. [A draft](../release-notes-2.0-draft.md) is there.
+7. **The recordings.** `rust-shell.yml` is red until [they are made again](../../rust/m0b/README.md#recording-when-a-group-of-milestones-has-settled),
    and no release goes out while it is. Make them last: a change of any app, crate, server or lock file makes them old.
-7. **The tag,** on the commit of `main` with the recordings:
+8. **The tag,** on the commit of `main` with the recordings:
    `git tag aulora-2.0.0-rc.1 <commit> && git push origin aulora-2.0.0-rc.1`. Never one that [begins with `v2`](#tags).
-8. **Every required workflow on that tag.** They take some hours:
+9. **Every required workflow on that tag.** They take some hours:
 
    ```sh
    for name in $(cd rust/deploy/release && python3 -B -c 'import release; print(*release.WORKFLOWS)'); do
@@ -36,12 +38,12 @@ previews hear of it.
    done
    ```
 
-9. **Publish:** `gh workflow run rust-release.yml --ref aulora-2.0.0-rc.1 -f publish=aulora-2.0.0-rc.1`. Look at the files of
+10. **Publish:** `gh workflow run rust-release.yml --ref aulora-2.0.0-rc.1 -f publish=aulora-2.0.0-rc.1`. Look at the files of
    the run, and then agree.
-10. **The first time it stops after the push of the images,** because GitHub makes new packages private. Make
+11. **The first time it stops after the push of the images,** because GitHub makes new packages private. Make
    all five public: `aulora-server`, `aulora-tools`, `aulora-proxy`, `aulora-push` and `aulora-speech`. Then run the failed
    job again, and agree again.
-11. **Install it like a stranger,** on a fresh machine, with `install.sh` from the page `server-beta` and
+12. **Install it like a stranger,** on a fresh machine, with `install.sh` from the page `server-beta` and
     `--set AULORA_UPDATE_CHANNEL=beta`. Without that setting it looks for a finished version, and there is none yet. Then
     go through [the checks for a first server](first-server-checks.md).
 
@@ -254,14 +256,17 @@ Everything begins at the repository, under **Settings**.
       pattern is `v[2-9]*`. Tick *Restrict creations* and *Restrict updates*, then *Create*. Releases of 1.x go on as before.
 - [ ] **The identities of the apps.** *Environments → release-signing → Deployment branches and tags → Add deployment branch
       or tag rule*, **Tag**, `aulora-*`. It allows only `main` now, which is enough for a signed dry run and not for a release.
+      Then tick *Required reviewers* there too, choose yourself, and *Save protection rules*. Its keys sign for every app, and
+      without a reviewer any run on `main` gets them. A release then waits for you twice, and one of 1.x waits too
 - [ ] **After the first push of the images:** open your profile, *Packages*, and then each of `aulora-server`,
       `aulora-tools`, `aulora-proxy`, `aulora-push` and `aulora-speech`: *Package settings → Change visibility → Public*. GitHub
       makes them private, and `publish` stops until they aren't. A public package can't be made private again
 
-This shows whether it is right, and changes nothing. The first line has to name a reviewer, and the second only `aulora-*`:
+This shows whether it is right, and changes nothing. The first two lines have to name a reviewer, and the third only `aulora-*`:
 
 ```sh
 gh api repos/chark1es/Aulora/environments/rust-release --jq '.protection_rules'
+gh api repos/chark1es/Aulora/environments/release-signing --jq '.protection_rules'
 gh api repos/chark1es/Aulora/environments/rust-release/deployment-branch-policies --jq '.branch_policies[] | .type + " " + .name'
 gh api repos/chark1es/Aulora/rulesets --jq '.[] | .target + " " + .name + " " + .enforcement'
 gh variable list

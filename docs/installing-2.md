@@ -22,6 +22,10 @@ that it is a copy, and it sends nothing until you run `auloractl go-live`.
 Get `install.sh` from [the newest release for servers][servers]. On Windows it is `install.ps1`. What GitHub
 calls the latest release is still one of 1.x, so don't take it from there.
 
+> **That page isn't there?** Then 2.0 has no finished version yet, only previews, and those can have faults. Take the
+> installer from [the page for previews][previews], and add `--set AULORA_UPDATE_CHANNEL=beta` to the command below. The
+> server then looks for its updates there too.
+
 ```sh
 sh install.sh
 ```
@@ -121,3 +125,4 @@ You can run `auloractl install` as often as you like. It keeps every setting and
 [All settings](../rust/deploy/SETTINGS.md) · [The whole guide for operators](../rust/deploy/README.md)
 
 [servers]: https://github.com/chark1es/Aulora/releases/tag/server-stable
+[previews]: https://github.com/chark1es/Aulora/releases/tag/server-beta

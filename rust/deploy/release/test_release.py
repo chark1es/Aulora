@@ -684,6 +684,22 @@ class Files(unittest.TestCase):
         # 1.x looks for this name in whatever is the latest release.
         self.assertFalse((out / "latest.json").exists())
 
+    def test_the_first_server_is_tried_with_previews_only(self):
+        # Before 2.0.0 nothing is at the addresses for finished versions.
+        checks = (release.ROOT / "docs/rust-redesign/first-server-checks.md").read_text()
+        self.assertIn("sh install.sh --set AULORA_UPDATE_CHANNEL=beta", checks)
+        for asked in re.findall(r"`(auloractl release show[^`]*)`", checks):
+            self.assertIn("/releases/download/server-beta/aulora-server.json", asked)
+        self.assertNotRegex(checks, r"releases/(tag|download)/(server|apps)-stable")
+        # The version and each image.
+        self.assertEqual(len(release.IMAGES) + 1, 6)
+        self.assertIn("Six lines that begin with `AULORA_`", checks)
+        for names in re.findall(r"for name in ([\w ]+); do", checks):
+            self.assertEqual(sorted(names.split()), sorted(release.IMAGES))
+        guide = (release.ROOT / "docs/installing-2.md").read_text()
+        self.assertIn("releases/tag/server-beta", guide)
+        self.assertIn("--set AULORA_UPDATE_CHANNEL=beta", guide)
+
     def test_what_is_missing_stops_it(self):
         with self.assertRaisesRegex(Refused, "at once"):
             self.assemble("2.0.0", ready=False)

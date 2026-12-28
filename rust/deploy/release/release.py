@@ -803,7 +803,11 @@ def front(facts, absent):
         "",
     ]
     if preview:
-        lines += ["The setting is for previews. The server is offered the next ones too.", ""]
+        lines += [
+            "The setting is for previews. The server is offered the next ones too, and the newest is always on "
+            f"[this page](https://github.com/{facts['repo']}/releases/tag/server-beta).",
+            "",
+        ]
     lines += [
         "## Check what you download",
         "",
