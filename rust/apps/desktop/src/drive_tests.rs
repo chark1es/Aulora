@@ -744,6 +744,42 @@ fn slides_and_paragraphs_are_added_with_the_keyboard_alone(cx: &mut TestAppConte
     );
 }
 
+#[gpui::test]
+fn a_text_from_windows_is_typed_into_and_keeps_its_line_ends(cx: &mut TestAppContext) {
+    let opened = json!({"file": file(1), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &opened, cx);
+    let content = json!({"kind": "text", "holds": {"kind": "text", "text": ["one\r\ntwo\r\n"]}});
+    let part = json!({"revision": 1, "parts": 1, "content": content});
+    stage.answer("files/view", &part, cx);
+    says(&mut stage, "Text of the file", cx);
+    tab_until(&stage, "Text of the file", cx);
+    // Behind the first line, all before anything is saved.
+    let top = if cfg!(target_os = "macos") {
+        "cmd-up"
+    } else {
+        "ctrl-home"
+    };
+    stage.press(top, cx);
+    stage.press("end enter", cx);
+    type_in(stage.window, "xy", cx);
+    settles(cx);
+    stage.wait("an edit", cx, |this, _| {
+        this.question("files/edit").is_some()
+    });
+    let edits = &stage.question("files/edit").unwrap()["edits"];
+    let mut text = "one\r\ntwo\r\n".to_owned();
+    for step in edits["steps"].as_array().unwrap() {
+        let place = |name: &str| step[name].as_u64().unwrap() as usize;
+        let (start, end) = (place("start"), place("end"));
+        assert_eq!(&text[start..end], step["seen"].as_str().unwrap());
+        text.replace_range(start..end, step["new"].as_str().unwrap());
+    }
+    assert_eq!(text, "one\r\nxy\r\ntwo\r\n", "{edits}");
+}
+
 /// How wide and how high the slides of these tests are.
 const SLIDE: (i64, i64) = (9_144_000, 6_858_000);
 
