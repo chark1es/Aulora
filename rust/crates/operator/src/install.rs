@@ -708,6 +708,13 @@ impl Installer<'_> {
             }
         }
         let to = env.get("OWNER_EMAIL").context("OWNER_EMAIL is missing")?;
+        // An older server doesn't know the question, and then the letter shows it.
+        let held = self.server(&["held"]).unwrap_or_default();
+        if let Some((what, why)) = held.trim().split_once('\n') {
+            let site = env.get("AULORA_SITE_URL").unwrap_or_default();
+            self.say_held(what, why, site, to);
+            return Ok(());
+        }
         machine.say(&format!("Sending a test mail to {to}"));
         if let Err(e) = self.server(&["test-mail", to]) {
             return Err(Unfinished(format!(
@@ -736,6 +743,32 @@ impl Installer<'_> {
             );
         }
         Ok(())
+    }
+
+    /// A copy and a rehearsal send nothing on purpose, so a letter that doesn't leave
+    /// is no fault, and there is something else to do next.
+    fn say_held(&self, what: &str, why: &str, site: &str, to: &str) {
+        let next = if what == "rehearsal" {
+            format!(
+                "It can never become the real server. Look at it as long as you like. For the real \
+                 move, first remove its data, in {}:\n\n    \
+                 docker compose --profile '*' down --volumes\n\n\
+                 Take AULORA_OPEN_REHEARSAL out of .env, and import the final export without \
+                 --rehearsal.",
+                self.folder.path().display()
+            )
+        } else {
+            format!(
+                "Look at it as long as you like. To make it the real server, turn off the other one, \
+                 if it still runs, and then:\n\n    \
+                 auloractl go-live\n    auloractl test-mail {to}"
+            )
+        };
+        self.machine.say(&format!(
+            "\nAulora runs at {site}\n\n\
+             It sends no mail, notifications or webhooks, because {why}. That is on purpose, so \
+             no test mail was sent.\n{next}"
+        ));
     }
 
     fn gate(&self) -> anyhow::Result<()> {
@@ -1002,6 +1035,54 @@ mod tests {
         assert!(error.to_string().contains("refused the username"));
         works.set(true);
         run(&fake, &place.0, &answers(&[])).unwrap();
+    }
+
+    #[test]
+    fn a_server_that_is_held_gets_no_test_mail_and_is_no_failure() {
+        for (held, says, never) in [
+            (
+                "copy\nit was restored from the backup one",
+                "auloractl go-live\n    auloractl test-mail mira@example.com",
+                "--volumes",
+            ),
+            (
+                "rehearsal\nit is a rehearsal of the move from 1.x",
+                "down --volumes",
+                "go-live",
+            ),
+        ] {
+            let fake = Fake::new(move |call| {
+                ensure!(!call.contains("test-mail"), "no letter may be tried");
+                Ok(if call.starts_with("compose version") {
+                    "2.30.1".into()
+                } else if call.ends_with("/aulora held") {
+                    held.into()
+                } else {
+                    String::new()
+                })
+            });
+            let place = Temporary::create();
+            run(&fake, &place.0, &answers(&[])).unwrap();
+            let said = fake.said.borrow().join("\n");
+            let why = held.split_once('\n').unwrap().1;
+            assert!(said.contains(why) && said.contains(says), "{said}");
+            assert!(
+                !said.contains(never) && !said.contains("isn't complete"),
+                "{said}"
+            );
+        }
+        // A server from before the question gets its letter.
+        let fake = Fake::new(|call| {
+            ensure!(!call.ends_with("/aulora held"), "usage: aulora [command]");
+            Ok(if call.starts_with("compose version") {
+                "2.30.1".into()
+            } else {
+                String::new()
+            })
+        });
+        let place = Temporary::create();
+        run(&fake, &place.0, &answers(&[])).unwrap();
+        assert_eq!(fake.count("test-mail"), 1);
     }
 
     #[test]

@@ -127,14 +127,15 @@ fn version(state: &State) -> Finding {
     let what = format!("Aulora {} at {}", settings.version, settings.origin);
     match state.held() {
         None => finding("server", Level::Ok, what),
-        Some(reason) => finding(
-            "server",
-            Level::Warning,
-            format!(
-                "{what}. It sends nothing to the outside, because {reason}. Check it, then run \
-                 `aulora go-live` and restart it"
-            ),
-        ),
+        Some(reason) => {
+            let next = if state.is_rehearsal() {
+                "It can never become the real server"
+            } else {
+                "Check it, then run `aulora go-live` and restart it"
+            };
+            let why = format!("{what}. It sends nothing to the outside, because {reason}. {next}");
+            finding("server", Level::Warning, why)
+        }
     }
 }
 

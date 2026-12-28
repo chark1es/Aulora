@@ -13,7 +13,8 @@ auloractl install --dry-run         # what it would do
 It asks for the public address, the first owner's address and a mail relay. Whoever types a password
 there gets the owner's account at once. Without one, the installer prints a token, and the account is made
 in the app. It makes up every other password and key. It ends with a test mail, and until a relay has accepted one nobody but the owner
-can join (exit code 3). Run it again to repair an installation or finish the setup: it keeps the
+can join (exit code 3). A restored copy and a rehearsal send nothing on purpose: there it skips the
+letter and says what comes next. Run it again to repair an installation or finish the setup: it keeps the
 settings that are there. [SETTINGS.md](SETTINGS.md) lists every setting.
 
 Every value arrives as it was given, also with `$`, `#`, quotes and spaces. In a file for `--answers`, put
@@ -141,11 +142,12 @@ own.
 
 [Moving your server](../../docs/moving-to-2.md) leads through it, step by step. What the commands do:
 
-- `import --old-env` compares the push keys, addresses, mail, sign-in, encryption keys, a storage or
-  LiveKit somewhere else, and the clients for GitHub and Google. It lists by name what is missing here or
-  different, never shows a value, and copies nothing without a question. Encryption keys can only change
-  before anything has run here. Settings that an owner saved in the old app aren't in that file, and the
-  import brings those by itself. A value with a `$` it leaves to you, because Compose may have replaced it.
+- `import --old-env` compares the push keys, addresses, mail, sign-in, encryption keys, limits, the nightly
+  backup, a storage or LiveKit somewhere else, and the clients for GitHub and Google. It lists by name what
+  is missing here or different, never shows a value, and copies nothing without a question. Encryption keys
+  can only change before anything has run here. Settings that an owner saved in the old app aren't in that
+  file, and the import brings those by itself. A value with a `$` it leaves to you, because Compose may
+  have replaced it.
 - `import` keeps the server and the backups stopped and shows the export to the importer read-only. If it
   is interrupted, run the same command again.
 - No server starts on an import that isn't finished and verified. `install`, `check` and `update` say so
