@@ -1,5 +1,5 @@
 //! An empty database, an export beside it, and the server that comes of both.
-use crate::{export::FROZEN, support::KEY};
+use crate::{bucket::Bucket, export::FROZEN, support::KEY};
 use aulora_backend::{
     Caller, Clock, Env, Module, Settings, State,
     import::{self, Import, Old, Options, Release, Report, Target},
@@ -50,7 +50,6 @@ stubs! {
     Storage = "files", "_storage";
     ServerFiles = "files", "server";
     ServerAdmin = "admin", "server";
-    InstanceFiles = "files", "instanceSettings";
     InstancePeople = "people", "instanceSettings";
     InstanceAdmin = "admin", "instanceSettings";
     Overrides = "admin", "envOverrides";
@@ -126,6 +125,8 @@ pub struct World {
     pub pool: PgPool,
     pub settings: Settings,
     pub directory: PathBuf,
+    /// The new server's storage, and its only network.
+    pub bucket: Arc<Bucket>,
     clock: Arc<AtomicI64>,
     admin: PgPool,
     database: String,
@@ -156,7 +157,7 @@ impl World {
             .unwrap();
         let clock = Arc::new(AtomicI64::new(FROZEN + 60_000));
         let recorded = crate::content::fixtures();
-        let settings = Settings {
+        let mut settings = Settings {
             clock: Clock::Manual(clock.clone()),
             env: Env::new([
                 ("AULORA_ENCRYPTION_KEY", KEY),
@@ -171,7 +172,10 @@ impl World {
             ]),
             ..Settings::new(crate::support::ORIGIN)
         };
+        let bucket = Arc::new(Bucket::default());
+        bucket.install(&mut settings);
         Some(Self {
+            bucket,
             pool,
             settings,
             directory: std::env::temp_dir().join(&database),
@@ -251,6 +255,10 @@ impl World {
                 "factors" => "- 'totp_secret' - 'backup_codes'",
                 "encryption_keys" => "- 'key_check'",
                 "channels" => "- 'name'",
+                "attachments" => "- 'mime' - 'detected'",
+                "attachment_objects" => "- 'key' - 'sha256'",
+                "attachment_parts" => "- 'key'",
+                "attachment_import_name" => "- 'salt'",
                 "invites" => "- 'code_mac'",
                 "invite_secret" => "- 'sealed'",
                 _ => "",

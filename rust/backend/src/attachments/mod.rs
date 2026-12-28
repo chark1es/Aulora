@@ -1,6 +1,9 @@
 //! Uploaded files: chat attachments, card files, profile pictures and the logo.
 //! See the README for how another feature uses them.
 mod content;
+mod drawing;
+mod import;
+mod import_bytes;
 pub(crate) mod link;
 mod messages;
 mod places;
@@ -14,6 +17,7 @@ pub(crate) mod tests;
 mod upload;
 
 #[allow(unused_imports)] // Some wait for the features that will call them.
+pub(crate) use import_bytes::problem as import_problem;
 pub(crate) use serve::describe;
 #[allow(unused_imports)]
 pub(crate) use store::{Holder, attach, copy, held, release};
@@ -40,11 +44,16 @@ pub fn module() -> Module {
             put(upload::receive),
         )
         .layer(DefaultBodyLimit::max(api::PART as usize));
-    Module::new()
+    import::importers(Module::new())
         .migration(
             500,
             "attachments",
             include_str!("../../migrations/0500_attachments.sql"),
+        )
+        .migration(
+            501,
+            "attachment imports",
+            include_str!("../../migrations/0501_attachment_imports.sql"),
         )
         .command::<api::Start>()
         .command::<api::Finish>()

@@ -3,13 +3,14 @@
 //! in one go.
 use super::{
     Options,
+    meter::{Counted, Meter},
     sealed::{sealed, version},
     source::{
         Archive, MANIFEST, Manifest, SNAPSHOT, STORAGE, Source, TableInfo, digest as digest_of, hex,
     },
     tables::{Plan, TABLES},
 };
-use crate::{Settings, keys};
+use crate::{Settings, attachments, keys};
 use anyhow::{Context as _, anyhow};
 use aulora_crypto::{
     Context, FactorError, FileHead, KeyState, Keyring, LegacyFactor, ProviderKind, Providers,
@@ -132,6 +133,12 @@ pub(super) async fn check(
     complete(&manifest, &mut problems);
     unclaimed(&manifest, options, plan, &mut problems);
     sign_in(&manifest, settings, &mut problems);
+    if manifest.storage.objects > 0
+        && plan.steps.iter().any(|entry| entry.table == STORAGE)
+        && let Some(problem) = attachments::import_problem(settings).await
+    {
+        problems.add(problem);
+    }
     let keyed = open_keys(&manifest, settings, &mut problems).await;
 
     let path = directory.join(SNAPSHOT);
@@ -157,9 +164,8 @@ pub(super) async fn check(
     let Some((providers, ring)) = keyed.filter(|_| problems.0.is_empty()) else {
         return Err(problems.into());
     };
-    let env = settings.env.clone();
     Ok(Checked {
-        source: Source::new(directory, digest, manifest, ring, env)?,
+        source: Source::new(directory, digest, manifest, ring, settings.clone())?,
         providers,
     })
 }
@@ -396,6 +402,11 @@ impl Scan {
     fn read(&mut self, path: &Path) -> anyhow::Result<()> {
         let expected = self.manifest.artifacts.snapshot.clone();
         let file = File::open(path).with_context(|| format!("can't open {}", path.display()))?;
+        let mut meter = Meter::new("checking the export", 0, expected.bytes);
+        let file = Counted {
+            from: file,
+            meter: &mut meter,
+        };
         let (bytes, digest) =
             digest_of(file).with_context(|| format!("can't read {}", path.display()))?;
         if (bytes, digest) != (expected.bytes, expected.sha256) {
@@ -561,10 +572,15 @@ impl Scan {
             self.problems
                 .add("the list of stored files doesn't match the manifest");
         }
+        let mut meter = Meter::new("checking the stored files", 0, total);
         for (id, (size, digest)) in stored {
             let found = match archive.object(id)? {
                 Some(object) => Some(
-                    digest_of(object).with_context(|| format!("stored file {id} can't be read"))?,
+                    digest_of(Counted {
+                        from: object,
+                        meter: &mut meter,
+                    })
+                    .with_context(|| format!("stored file {id} can't be read"))?,
                 ),
                 None => None,
             };
