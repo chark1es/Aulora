@@ -164,6 +164,32 @@ pub fn choice(
         .child(tiny(about).text_color(c(colors.text_muted)))
 }
 
+/// One sign of many, such as an emoji in a grid. The keyboard stays with the grid, so say what
+/// is `chosen` with [`spoken`]. `name` is for screen readers.
+pub fn cell(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    sign: impl Into<SharedString>,
+    name: impl Into<SharedString>,
+    chosen: bool,
+) -> Stateful<Div> {
+    let id = id.into();
+    super::row()
+        .id(id.clone())
+        .stable(id)
+        .role(Role::GridCell)
+        .aria_label(name)
+        .aria_selected(chosen)
+        .cursor_pointer()
+        .flex_none()
+        .justify_center()
+        .rounded(s(1))
+        .text_size(fs(FontSize::Title))
+        .hover(|x| x.bg(c(colors.surface_2)))
+        .when(chosen, |x| x.bg(c(colors.surface_3)))
+        .child(sign.into())
+}
+
 /// A button that shows what the caller puts into it, such as a picture. `spoken` says what a
 /// press does.
 pub fn frame(
