@@ -288,7 +288,10 @@ impl Render for FindView {
         });
         let notes = search.cut_short.then(|| TOO_MANY.to_owned());
         let notes = notes.into_iter().chain(missing(people.searched(number)));
-        let notes: Vec<_> = notes.map(|note| kit::muted(colors, note)).collect();
+        let notes = notes
+            .enumerate()
+            .map(|(at, note)| kit::note(colors, self.id(&format!("note.{at}")), note));
+        let notes: Vec<_> = notes.collect();
         page.child(
             div()
                 .flex()

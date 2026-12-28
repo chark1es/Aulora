@@ -15,6 +15,7 @@ Only [`outbox`](src/outbox.rs) uses the [store](../storage/README.md), and it to
 | [`typing`](src/typing.rs) | Who is typing, and when to say so |
 | [`outbox`](src/outbox.rs) | How an unsent message is stored, which one leaves next, and what an answer means |
 | [`merge`](src/merge.rs) | A text that two people change at once: one text of both, and where the caret goes |
+| [`outbox`](src/outbox.rs) | How an unsent message, or any other command, is stored, which one leaves next, and what an answer means |
 | [`text`](src/text.rs) | Which part of a text is prose, its length, and positions in UTF-16 |
 
 ## Use it
