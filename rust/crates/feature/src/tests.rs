@@ -295,6 +295,7 @@ fn the_app_itself_hears_of_every_account(cx: &mut TestAppContext) {
     stage.play(cx, Played::sign_out);
     assert_eq!(bell.read_with(cx, |bell, _| bell.heard), 1);
     cx.update(|cx| assert!(numbered(number, cx).is_none()));
+}
 
 #[gpui::test]
 fn whoever_begins_late_finds_the_connection_at_the_account(cx: &mut TestAppContext) {
