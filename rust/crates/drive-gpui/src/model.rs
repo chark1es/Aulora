@@ -295,6 +295,12 @@ impl Files {
         cx.spawn(async move |this, cx| {
             let result = written.await.map_err(|_| NOT_WRITTEN.to_owned());
             let _ = this.update(cx, |this, cx| {
+                // A file that is there is never replaced, so the name can be another one.
+                if let Ok(Some(target)) = &result {
+                    let name = target.file_name().unwrap_or_default().to_string_lossy();
+                    cx.emit(Heard(Say::Speak(format!("Saved as {name}."))));
+                }
+                let result = result.map(drop);
                 this.call(cx, |drive, now| drive.wrote(load, result, now));
             });
         })
@@ -503,8 +509,8 @@ fn there(to: &To, name: &str) -> u64 {
     }
 }
 
-/// Writes one part. The file gets its name only with the last one.
-fn put(targets: &Mutex<HashMap<u64, PathBuf>>, part: &Part) -> std::io::Result<()> {
+/// Writes one part. With the last one the file gets its name, and this says where it is.
+fn put(targets: &Mutex<HashMap<u64, PathBuf>>, part: &Part) -> std::io::Result<Option<PathBuf>> {
     let mut targets = targets.lock().unwrap_or_else(PoisonError::into_inner);
     let known = targets.get(&part.load).cloned();
     let target = match (known, &part.to) {
@@ -522,7 +528,7 @@ fn put(targets: &Mutex<HashMap<u64, PathBuf>>, part: &Part) -> std::io::Result<(
     }
     // Others may write meanwhile.
     drop(targets);
-    download::write(&target, part.from, &part.bytes.0, part.is_last).map(drop)
+    download::write(&target, part.from, &part.bytes.0, part.is_last)
 }
 
 fn source(picked: aulora_conversation::Picked) -> Source {

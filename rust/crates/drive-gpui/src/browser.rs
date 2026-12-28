@@ -214,6 +214,7 @@ impl Browser {
                 self.say(why.clone(), true);
             }
             Say::Tell(why) => self.say(why.clone(), true),
+            Say::Speak(words) => self.say(words.clone(), false),
             _ => return,
         }
         cx.notify();

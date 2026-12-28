@@ -208,6 +208,7 @@ impl FileView {
                 (self.looking, self.beside) = (None, None);
                 self.said = Some(("Done.".into(), false));
             }
+            Say::Speak(words) => self.said = Some((words.clone().into(), false)),
             // Others' changes are in it. What is on screen is no longer what is saved.
             Say::Reread(file) if *file == self.id => self.held = None,
             // The words are nowhere else any more. They stay on screen until someone took them.
