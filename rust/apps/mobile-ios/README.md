@@ -26,8 +26,8 @@ A field belongs to whoever types. While a form is open, the app changes the word
 buttons, and never a field. Text goes to the client only with a tap, or when the app is put away, and the
 client keeps no password.
 
-The checks in [`device`](device/lib.rs) look at an app from outside. [`prove.sh`](device/prove.sh) shows whether
-they can be built like that.
+The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's test runner.
+[`prove.sh`](device/prove.sh) runs them on simulators, with the iOS versions that it is given.
 
 # The demo
 

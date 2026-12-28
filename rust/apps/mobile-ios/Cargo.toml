@@ -17,7 +17,7 @@ path = "device/probe.rs"
 [[example]]
 name = "checks"
 path = "device/lib.rs"
-crate-type = ["cdylib", "staticlib"]
+crate-type = ["cdylib"]
 
 [dependencies]
 aulora-account = { path = "../../crates/account" }

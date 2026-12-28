@@ -85,10 +85,10 @@ under 20 minutes with a warm cache.
 
 What it can't show: real keyboards, VoiceOver by ear, sound, push, smoothness. Those stay with the phones.
 
-**Two things to prove first,** because the documentation doesn't settle them: that a test bundle which Rust
-built runs in Apple's test runner, and that the keychain works in an app that is only signed ad hoc. If the
-first fails, the smallest wrapper in Objective-C is generated. If the second fails, the checks use a
-signature with made-up entitlements.
+**Proven on 28 December 2026, on iOS 18.5 and 26.2:** Apple's test runner runs a bundle that is only Rust, with a
+test case that no compiler has listed, and reports its failure. An app that is only signed ad hoc is refused by
+the keychain (-34018). It works with made-up entitlements in a section of the program, which is what Xcode does
+for the simulator too. `simulator.sh` adds them.
 
 ## What only the owner can provide
 

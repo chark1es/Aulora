@@ -32,7 +32,23 @@ CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
 export CARGO_TARGET_DIR
 
 rustup target add "$triple"
-cargo build --locked -p "$name" "${what[@]}" --target "$triple"
+# Without these the simulator has no keychain for the app (-34018). They are a part of the
+# program, as Xcode does it, and not of the signature, which has no team to allow them.
+mkdir -p "$CARGO_TARGET_DIR"
+entitlements=$CARGO_TARGET_DIR/$bundle_id.entitlements
+cat > "$entitlements" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>application-identifier</key><string>AULORASIM0.$bundle_id</string>
+	<key>keychain-access-groups</key><array><string>AULORASIM0.$bundle_id</string></array>
+</dict>
+</plist>
+PLIST
+plutil -lint -s "$entitlements"
+cargo rustc --locked -p "$name" "${what[@]}" --target "$triple" -- \
+  -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$entitlements"
 
 out=$CARGO_TARGET_DIR/$triple/debug
 app=$out/$folder

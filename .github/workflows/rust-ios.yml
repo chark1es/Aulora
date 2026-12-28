@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   simulator:
-    # For now it only proves that the checks can be built the way they are planned.
+    # For now it proves what the checks stand on, and that the app opens.
     runs-on: macos-15
     timeout-minutes: 30
     env:
@@ -43,5 +43,5 @@ jobs:
         with:
           workspaces: rust
           key: ios-v1
-      - name: Prove the test runner and the keychain
+      - name: Check the keychain, the test runner and the app
         run: apps/mobile-ios/device/prove.sh 18.5 26.2
