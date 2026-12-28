@@ -39,6 +39,8 @@ Rust dependency versions are in `apps/desktop/src-tauri/Cargo.lock`. iOS depende
 
 Docker image references live in `infra/docker/docker-compose.yml` and the Dockerfiles. Postgres, nginx, Bun, Convex, MinIO, the MinIO client, optional LiveKit, and optional Vault are separate upstream products. In particular, the bundled MinIO community image carries AGPL obligations; inspect its upstream source and license before redistributing images or modifying that service. Operating a paid Aulora deployment does not waive third-party obligations. Keep upstream source references for the exact image revisions distributed.
 
+**Aulora 2.0's own images** contain packages of Debian, Alpine Linux, the PostgreSQL project, nginx and Python, some of them under the GPL or LGPL. The build lists each one with its version and the place of its source (`/licenses/system/packages.txt` in the image, `aulora-<image>-<processor>-packages.txt` in the release). [The written offer of the source](rust/deploy/licenses/source-offer.txt) lies beside it, with the texts of these licences.
+
 ## Project assets
 
 Before release, verify ownership or redistribution permission for logos, application icons, avatar assets, and notification sounds. Record any required third-party attribution here and include its license in the release notices. Files in `spikes/` are experiments and are not part of the supported release.

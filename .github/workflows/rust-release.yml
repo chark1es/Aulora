@@ -136,6 +136,12 @@ jobs:
               --label org.opencontainers.image.revision="$GITHUB_SHA" \
               --label org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0 \
               --output "type=oci,dest=$RUNNER_TEMP/images/$target-$ARCH.tar" rust
+            # The list that is in the image too: its packages, and where their source is.
+            docker buildx build -f rust/deploy/Dockerfile --target "$target-packages" \
+              --platform "linux/$ARCH" --provenance=false --build-context infra=infra \
+              --output "type=local,dest=$RUNNER_TEMP/packages/$target" rust
+            mkdir -p "$RUNNER_TEMP/inventory"
+            cp "$RUNNER_TEMP/packages/$target/packages.txt" "$RUNNER_TEMP/inventory/aulora-$target-$ARCH-packages.txt"
           done
           ls -lh "$RUNNER_TEMP/images"
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -147,7 +153,6 @@ jobs:
           SYFT: ${{ steps.syft.outputs.cmd }}
           ARCH: ${{ matrix.arch }}
         run: |
-          mkdir -p "$RUNNER_TEMP/inventory"
           for target in proxy push server speech tools; do
             "$SYFT" scan "oci-archive:$RUNNER_TEMP/images/$target-$ARCH.tar" \
               -o "spdx-json=$RUNNER_TEMP/inventory/aulora-$target-$ARCH.spdx.json"

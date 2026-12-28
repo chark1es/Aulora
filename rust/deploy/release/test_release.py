@@ -26,7 +26,7 @@ def facts(**changes):
         "version": "2.0.0", "tag": "aulora-2.0.0", "ref": "refs/tags/aulora-2.0.0",
         "confirmed": "aulora-2.0.0", "strays": [], "stores": STORES,
         "old_track": "alpha", "stores_serve_2": False,
-        "on_main": True, "published": ["aulora-2.0.0-rc.1"], "notes": True,
+        "on_main": True, "published": ["aulora-2.0.0-rc.1"], "notes": True, "offer": True,
         "checks": dict.fromkeys(release.WORKFLOWS, "success"), "reviewers": [1], "keys": "key",
         "parts": parts, **changes,
     }
@@ -52,6 +52,7 @@ class Plan(unittest.TestCase):
             ({"stores": {**STORES, "AULORA_IOS_GROUP": ""}}, "where ios gets 2.x: AULORA_IOS_GROUP"),
             ({"checks": {**checks, "rust-deploy.yml": "failure"}}, "rust-deploy.yml is failure"),
             ({"checks": {}}, "ci.yml is missing"),
+            ({"offer": False}, "source-offer.txt"),
             ({"reviewers": []}, "asks nobody"),
             ({"keys": ""}, "AULORA_RELEASE_KEYS"),
             ({"parts": release.read_parts()}, "desktop isn't ready"),
@@ -106,6 +107,16 @@ class Plan(unittest.TestCase):
         self.assertTrue(release.front(about, []).startswith(said))
         self.assertTrue(release.front({**about, "silent": []}, []).startswith("What is new"))
         self.assertIn(said, release.page("2.0.0", "b", "r", ready, STORES, ["Android"]))
+
+    def test_the_offer_of_the_source_has_to_be_read_first(self):
+        text = release.OFFER.read_text()
+        self.assertFalse(release.offered("TO BE READ BY THE OWNER. More\n\nThe source\n"))
+        self.assertFalse(release.offered("The source\nWrite to: [ADDRESS OF THE OWNER]\n"))
+        self.assertTrue(release.offered("The source\nWrite to: source@example.com\n"))
+        # As long as it is a draft, both marks are there.
+        self.assertEqual("TO BE READ" in text, "[ADDRESS" in text)
+        for image in release.IMAGES:
+            self.assertIn(f"aulora-{image}", text)
 
     def test_every_workflow_exists_and_can_be_started_by_hand(self):
         folder = release.ROOT / ".github/workflows"
@@ -386,7 +397,8 @@ class Files(unittest.TestCase):
             (given / "programs" / name).write_text(name)
         names = [f"{p}{end}" for p in ("aulora-backend", "aulora-operator", "aulora-web")
                  for end in ("-licenses.txt", ".cdx.json")]
-        names += [f"aulora-{i}-{a}.spdx.json" for i in release.IMAGES for a in release.ARCHES]
+        names += [f"aulora-{i}-{a}{end}" for i in release.IMAGES for a in release.ARCHES
+                  for end in (".spdx.json", "-packages.txt")]
         for name in names:
             (given / "inventory" / name).write_text("{}")
         digests = {image: "sha256:" + "ab" * 32 for image in release.IMAGES}

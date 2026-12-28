@@ -63,7 +63,7 @@ gh workflow run rust-release.yml --ref aulora-2.0.0 -f publish=aulora-2.0.0 # th
 | --- | --- |
 | `plan` | Decides whether this may go out, and says everything that stands against it |
 | `web` | The web client, once for both processors |
-| `images` | `server`, `tools`, `proxy`, `push` and `speech` for amd64 and arm64, on machines of that kind, with an SBOM each |
+| `images` | `server`, `tools`, `proxy`, `push` and `speech` for amd64 and arm64, on machines of that kind, with an SBOM each and [the list of their packages](../../rust/deploy/release/sources.py) with the place of each source |
 | `programs` | `auloractl` for Linux, macOS and Windows |
 | `inventory` | Compares the licence inventory, then writes the licence texts and an SBOM of our programs |
 | `desktop`, `android`, `ios` | [Their places](#the-other-platforms) |
@@ -231,7 +231,8 @@ owners read before they update.
 **Decisions**
 
 - [ ] The program for bots, which is still open
-- [ ] The licences of what our images contain beside our own programs: BusyBox in `proxy` and Debian's
-      packages in `tools` are under the GPL, which asks for an offer of their source. 1.x ships such images
-      too, and nobody has reviewed it
+- [ ] **Read [the offer to send people the source](../../rust/deploy/licenses/source-offer.txt)** of what our images
+      contain under the GPL, such as BusyBox and Debian's packages. It is a draft, and it binds you for three years. Fill in
+      an address and remove the first line. No release goes out before that. The addresses in the lists belong to Debian,
+      Alpine and others. If one of them disappears, you still owe the source, so consider keeping a copy
 - [ ] [The evidence that needs you](execution.md#owner-evidence): real devices, accounts and screen readers

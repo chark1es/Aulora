@@ -143,6 +143,8 @@ def read_parts():
     return json.loads((HERE / "parts.json").read_text())
 
 
+# It is in every image, and beside the files of a release.
+OFFER = HERE.parent / "licenses/source-offer.txt"
 # How people call the apps.
 APPS = {"desktop": "Mac, Windows and Linux", "android": "Android", "ios": "iPhone and iPad"}
 
@@ -162,6 +164,11 @@ def silent(parts, env):
 def no_calls(apps):
     """For whoever approves a release, and for whoever downloads it."""
     return f"**No calls in the apps for {', '.join(apps)}.** People can join calls in a browser."
+
+
+def offered(text):
+    """Whether the owner has read the offer to send the source, and filled in where to ask."""
+    return "TO BE READ BY THE OWNER" not in text and "[" not in text
 
 
 def decide(facts):
@@ -198,6 +205,10 @@ def decide(facts):
                 f"{name} is {state or 'missing'} on this commit. Run: gh workflow run {name} "
                 f"--ref {tag}"
             )
+    if not facts["offer"]:
+        why.append(
+            "the owner hasn't read rust/deploy/licenses/source-offer.txt. Its first line says what to do"
+        )
     if not facts["reviewers"]:
         why.append(
             f"the environment {ENVIRONMENT} asks nobody. Give it a required reviewer, because "
@@ -300,6 +311,7 @@ def plan():
         "stores_serve_2": env.get("STORES_SERVE_2") == "true",
         "notes": (ROOT / f"docs/release-notes-{tag}.md").is_file(),
         "checks": checks,
+        "offer": offered(OFFER.read_text()),
         "reviewers": reviewers,
         "keys": env.get("AULORA_RELEASE_KEYS", "").strip(),
         "parts": read_parts(),
@@ -674,10 +686,12 @@ def assemble(given, out, facts, parts):
         shutil.copyfile(HERE.parent / name, out / f"aulora-{name}")
     for name in ("LICENSE", "NOTICE", "COMMERCIAL.md"):
         shutil.copyfile(ROOT / name, out / name)
+    shutil.copyfile(OFFER, out / "aulora-source-offer.txt")
     listed = sorted((given / "inventory").iterdir())
     expected = {f"{p}{end}" for p in ("aulora-backend", "aulora-operator", "aulora-web")
                 for end in ("-licenses.txt", ".cdx.json")}
-    expected |= {f"aulora-{image}-{arch}.spdx.json" for image in IMAGES for arch in ARCHES}
+    expected |= {f"aulora-{image}-{arch}{end}" for image in IMAGES for arch in ARCHES
+                 for end in (".spdx.json", "-packages.txt")}
     missing = expected - {path.name for path in listed}
     if missing:
         raise Refused(f"the inventory lacks {', '.join(sorted(missing))}")
@@ -753,6 +767,12 @@ def front(facts, absent):
         "",
         "`install.sh` and `install.ps1` check the program that they fetch. `auloractl` checks the "
         "signature of `aulora-server.json`, which names each image by its digest.",
+        "",
+        "## Licences",
+        "",
+        "`aulora-…-licenses.txt` has those of the parts inside of our programs, and `aulora-…-packages.txt` the "
+        "packages of the system in each image, with the place of their source. `aulora-source-offer.txt` says how "
+        "to get that source from us.",
     ]
     return "\n".join(lines) + "\n"
 

@@ -1,0 +1,25 @@
+TO BE READ BY THE OWNER. This is a draft, no lawyer has seen it, and it binds whoever publishes. Fill in the address below, and then remove this line and the empty one after it. Until then no release goes out.
+
+The source of the free software in Aulora's images
+
+The images aulora-server, aulora-tools, aulora-proxy, aulora-push and aulora-speech contain
+programs and libraries of others beside Aulora's own. Some of those are under the GNU General
+Public License or the GNU Lesser General Public License, for example BusyBox, Bash and the C
+library of Debian. This offer is for them. Aulora's own programs have another licence, and
+this offer doesn't cover them.
+
+packages.txt beside this file names each package in this image, its exact version, and where
+its source is. We took all of them as their distributions made them, and changed none.
+
+If you can't get a source there, we send it to you: for at least three years after we last
+gave out the image that you have, and for as long as we offer support for it, we give anyone
+who asks a complete machine-readable copy of the corresponding source code of these parts, on
+a medium customarily used for software interchange. We charge no more than what it costs us
+to send it. The offer holds for everybody who has this text, not only for our customers.
+
+Write to: [ADDRESS OF THE OWNER]
+Say which image you have, and its version. `docker image inspect` shows it as
+org.opencontainers.image.version.
+
+The texts of these licences are in the folder common/ beside this file. They come without any
+warranty, as they say themselves.

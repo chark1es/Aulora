@@ -98,8 +98,24 @@ RUN node /parts.mjs /client && node /budget.mjs /client --warn && node /pack.mjs
 FROM scratch AS web
 COPY --from=web-files /out/ /
 
+# What each image contains of a system: every package with its version and the place of its
+# source, the texts of the GNU licences, and our offer to send the source. Whoever adds a
+# package to an image does it in its stage `-base`, so that it is on the list.
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS python
+FROM python AS packages
+COPY deploy/release/sources.py /
+COPY deploy/licenses/source-offer.txt /out/
+RUN mkdir /out/common && cd /usr/share/common-licenses \
+  && cp -L GPL-1 GPL-2 GPL-3 LGPL-2 LGPL-2.1 LGPL-3 /out/common/ && chmod -R a+rX /out
+
 # No shell, no package manager, and an account without rights.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS server
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS server-base
+FROM packages AS server-list
+RUN --mount=type=bind,from=server-base,target=/image python3 -B /sources.py aulora-server /image /out
+FROM scratch AS server-packages
+COPY --from=server-list /out/ /
+FROM server-base AS server
+COPY --from=server-packages / /licenses/system/
 COPY --from=build /aulora /aulora
 COPY --from=pdfium /out/ /
 COPY crates/ui-gpui/assets/fonts/dmsans-OFL.txt /licenses/dmsans-OFL.txt
@@ -108,7 +124,13 @@ EXPOSE 38200
 ENTRYPOINT ["/aulora"]
 
 # The same program next to pg_dump and pg_restore of the bundled Postgres.
-FROM postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f AS tools
+FROM postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f AS tools-base
+FROM packages AS tools-list
+RUN --mount=type=bind,from=tools-base,target=/image python3 -B /sources.py aulora-tools /image /out
+FROM scratch AS tools-packages
+COPY --from=tools-list /out/ /
+FROM tools-base AS tools
+COPY --from=tools-packages / /licenses/system/
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /aulora /aulora
 COPY crates/ui-gpui/assets/fonts/dmsans-OFL.txt /licenses/dmsans-OFL.txt
@@ -117,7 +139,13 @@ USER postgres
 ENTRYPOINT ["/aulora"]
 CMD ["help"]
 
-FROM nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e8546840f86e0de20a884bb17d2c924883 AS proxy
+FROM nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e8546840f86e0de20a884bb17d2c924883 AS proxy-base
+FROM packages AS proxy-list
+RUN --mount=type=bind,from=proxy-base,target=/image python3 -B /sources.py aulora-proxy /image /out
+FROM scratch AS proxy-packages
+COPY --from=proxy-list /out/ /
+FROM proxy-base AS proxy
+COPY --from=proxy-packages / /licenses/system/
 COPY deploy/proxy/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/proxy/assets.conf deploy/proxy/files.conf deploy/proxy/fresh.conf deploy/proxy/headers.conf \
   deploy/proxy/legacy.conf deploy/proxy/legacy-host.conf deploy/proxy/page.conf deploy/proxy/server.conf \
@@ -132,7 +160,13 @@ ENTRYPOINT ["/start.sh"]
 CMD []
 
 # Wakes phones through Apple and Google. It has no package but Node, and writes nothing.
-FROM node:22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202 AS push
+FROM node:22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202 AS push-base
+FROM packages AS push-list
+RUN --mount=type=bind,from=push-base,target=/image python3 -B /sources.py aulora-push /image /out
+FROM scratch AS push-packages
+COPY --from=push-list /out/ /
+FROM push-base AS push
+COPY --from=push-packages / /licenses/system/
 WORKDIR /app
 COPY --from=infra push-relay/package.json ./
 COPY --from=infra push-relay/src ./src
@@ -142,7 +176,7 @@ EXPOSE 8790
 CMD ["node", "src/server.mjs"]
 
 # Turns voices into text. The model isn't in it: an owner downloads that into a volume.
-FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS speech
+FROM python AS speech-base
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 \
   MODELS_DIR=/models HF_HOME=/models/hf-cache XDG_CACHE_HOME=/models/hf-cache
 RUN groupadd --system --gid 10002 transcriber \
@@ -152,6 +186,12 @@ WORKDIR /app
 COPY --from=infra transcriber/requirements.txt ./
 # The build fails here, and not the first download of a model, if these can't be loaded.
 RUN pip install --no-cache-dir -r requirements.txt && python -c "import onnx_asr, huggingface_hub, numpy"
+FROM packages AS speech-list
+RUN --mount=type=bind,from=speech-base,target=/image python3 -B /sources.py aulora-speech /image /out
+FROM scratch AS speech-packages
+COPY --from=speech-list /out/ /
+FROM speech-base AS speech
+COPY --from=speech-packages / /licenses/system/
 COPY --from=infra --chown=transcriber:transcriber transcriber/app ./app
 USER transcriber
 EXPOSE 8787

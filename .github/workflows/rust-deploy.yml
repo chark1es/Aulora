@@ -35,7 +35,7 @@ jobs:
       - name: Releases of 2.x stay invisible to 1.x
         run: |
           git fetch -q --depth=1 origin '+refs/tags/v1.*:refs/tags/v1.*'
-          python3 -B -m unittest -v test_release test_old_installers
+          python3 -B -m unittest -v test_release test_old_installers test_sources
         working-directory: rust/deploy/release
       - run: cargo fmt -p aulora-operator -p aulora-backend -- --check
       - run: cargo clippy -p aulora-operator -p aulora-backend --all-targets --locked -- -D warnings

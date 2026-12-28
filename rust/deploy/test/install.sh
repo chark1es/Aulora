@@ -204,6 +204,16 @@ for name in 'DM Sans' 'Space Grotesk' leptos; do
   grep -q "^$name" "$work/web-client.txt" || fail "the licences of the client lack $name"
 done
 
+step 'the images say what they contain, and where its source is'
+for service in proxy server; do
+  docker cp "$(compose ps -q "$service"):/licenses/system" "$work/$service-system"
+  grep "^What aulora-$service contains" "$work/$service-system/packages.txt" > /dev/null || fail "$service has no list"
+  [ -s "$work/$service-system/source-offer.txt" ] || fail "$service has no offer of the source"
+  [ -s "$work/$service-system/common/GPL-2" ] || fail "$service has no text of the GPL"
+done
+grep '^busybox ' "$work/proxy-system/packages.txt" > /dev/null || fail 'BusyBox is not on the list'
+grep '^libc6 ' "$work/server-system/packages.txt" > /dev/null || fail "Debian's C library is not on the list"
+
 step 'after an update an old tab still gets its files'
 # Two versions, by the real bundler and with next to nothing in them.
 client() {
