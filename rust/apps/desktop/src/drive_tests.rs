@@ -2646,8 +2646,9 @@ fn a_film_plays_while_it_loads_until_its_file_is_out_of_reach(cx: &mut TestAppCo
     // It goes on as if nothing had happened.
     assert_eq!((fixtures::played().len(), player.is_open()), (1, true));
     assert!(player.orders().is_empty());
-    let copy = player.path();
-    assert!(copy.exists());
+    // The whole copy has a name that says what is in it, in the same folder.
+    let folder = player.path().parent().unwrap().to_owned();
+    assert!(fs::read(folder.join("Aulora.mp4")).unwrap() == film);
 
     stage.wait("the file's stream", cx, |this, _| {
         let own = |frame: &Value| frame["stream"] == "file:lake";
@@ -2664,7 +2665,7 @@ fn a_film_plays_while_it_loads_until_its_file_is_out_of_reach(cx: &mut TestAppCo
         this.page(cx);
         !player.is_open()
     });
-    assert!(!copy.exists(), "nothing of it stays on this computer");
+    assert!(!folder.exists(), "nothing of it stays on this computer");
 }
 
 /// Somebody closes the player, or stops the loading. The next Play begins anew.
