@@ -284,29 +284,18 @@ pub(crate) async fn newest_head(
 pub(crate) struct Revision {
     pub id: String,
     pub first_seq: i64,
-    pub md5: Option<String>,
-    pub size: Option<u64>,
     pub attributed_to: Option<String>,
     pub imported: Option<i64>,
 }
 
-type RevisionRow = (
-    String,
-    i64,
-    Option<String>,
-    Option<i64>,
-    Option<String>,
-    Option<i64>,
-);
-const REVISION: &str = "SELECT revision_id,first_seq,md5,size,attributed_to,imported
+type RevisionRow = (String, i64, Option<String>, Option<i64>);
+const REVISION: &str = "SELECT revision_id,first_seq,attributed_to,imported
     FROM drive_revisions WHERE link_id=$1";
 
-fn revision((id, first_seq, md5, size, attributed_to, imported): RevisionRow) -> Revision {
+fn revision((id, first_seq, attributed_to, imported): RevisionRow) -> Revision {
     Revision {
         id,
         first_seq,
-        md5,
-        size: size.map(|s| s as u64),
         attributed_to,
         imported,
     }
