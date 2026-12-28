@@ -2,13 +2,13 @@
 //! wrong and what to do.
 use super::{
     backup,
-    relay::{self, Address, LiveKit},
+    relay::{self, Address, LiveKit, Told},
     store::Store,
 };
 use crate::{
     Env, Outbound, Reply, Request, State, TranscriberHealth, WorkerHealth, access, administration,
     attachments::room,
-    connections, examine_workers,
+    calls, connections, examine_pages, examine_workers,
     keys::{explain, may_pass},
     mail::{self, Seen},
     meetings,
@@ -22,8 +22,14 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    time::Duration,
+};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const FIRST_LOOK: Duration = Duration::from_secs(3);
+const NEXT_LOOK: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,7 +61,7 @@ fn finding(what: &'static str, level: Level, detail: impl Into<String>) -> Findi
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Effort {
     /// Someone asked: it signs in to the mail relay and sends data through the
-    /// call relay, for which it joins an empty LiveKit room.
+    /// call relay, for which it joins an empty LiveKit room. It asks for the codecs too.
     Full,
     /// By itself, every now and then. It joins no room, and says nothing about
     /// a call relay that could only be judged by trying it.
@@ -70,26 +76,34 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
         None => state.outbound().clone(),
     };
     let env = environment(state).await;
-    let (stored, documents, relayed, livekit, turn, transcripts) = tokio::join!(
+    let full = effort == Effort::Full;
+    let (stored, documents, pages, relayed, livekit, codecs, media, turn, transcripts) = tokio::join!(
         storage(state),
         documents(state),
+        pages(state),
         push(state, &env, &outbound),
-        calls(state, &outbound),
-        relays(state, &env, effort == Effort::Full),
+        media_server(state, &outbound),
+        codecs(state, &outbound, full),
+        media(state, full),
+        relays(state, &env, full),
         transcripts(state, &outbound),
     );
     let mut findings = vec![version(state)];
     findings.extend(trial(state).await);
     findings.extend(database(state).await);
     findings.extend(encryption(state));
+    findings.extend(limits());
     findings.push(queue(state).await);
     findings.push(stored);
     findings.extend(deleted_files(state).await);
     findings.push(documents);
+    findings.push(pages);
     let sign_in = !matches!(effort, Effort::Regular { sign_in: false });
     findings.push(smtp(state, sign_in).await);
     findings.extend(letters(state).await);
     findings.extend([relayed, livekit]);
+    findings.extend(codecs);
+    findings.extend(media);
     findings.extend(turn);
     findings.push(transcripts);
     findings.extend(summaries(state).await);
@@ -113,14 +127,15 @@ fn version(state: &State) -> Finding {
     let what = format!("Aulora {} at {}", settings.version, settings.origin);
     match state.held() {
         None => finding("server", Level::Ok, what),
-        Some(reason) => finding(
-            "server",
-            Level::Warning,
-            format!(
-                "{what}. It sends nothing to the outside, because {reason}. Check it, then run \
-                 `aulora go-live` and restart it"
-            ),
-        ),
+        Some(reason) => {
+            let next = if state.is_rehearsal() {
+                "It can never become the real server"
+            } else {
+                "Check it, then run `aulora go-live` and restart it"
+            };
+            let why = format!("{what}. It sends nothing to the outside, because {reason}. {next}");
+            finding("server", Level::Warning, why)
+        }
     }
 }
 
@@ -240,6 +255,16 @@ pub(crate) fn encryption(state: &State) -> Vec<Finding> {
     findings
 }
 
+/// Of this container alone. `auloractl check` looks at the others from outside.
+fn limits() -> Option<Finding> {
+    let usage = aulora_operator::limits::Usage::here()?;
+    let setting = aulora_operator::limits::setting("server")?;
+    Some(match usage.problem(setting) {
+        Some(why) => finding("limits", Level::Warning, format!("the server: {why}")),
+        None => finding("limits", Level::Ok, usage.summary()),
+    })
+}
+
 async fn queue(state: &State) -> Finding {
     let now = state.now();
     let counts = sqlx::query_as::<_, (i64, i64, Option<i64>)>(
@@ -319,12 +344,21 @@ async fn deleted_files(state: &State) -> Option<Finding> {
 /// Starts the process that reads documents once, and says what it could still open.
 async fn documents(state: &State) -> Finding {
     let (health, said) = examine_workers(state).await;
-    let level = match health {
+    finding("documents", level(health), said)
+}
+
+/// The same for the one that draws pages.
+async fn pages(state: &State) -> Finding {
+    let (health, said) = examine_pages(state).await;
+    finding("pages", level(health), said)
+}
+
+fn level(health: WorkerHealth) -> Level {
+    match health {
         WorkerHealth::Ok => Level::Ok,
         WorkerHealth::Warning => Level::Warning,
         WorkerHealth::Broken => Level::Broken,
-    };
-    finding("documents", level, said)
+    }
 }
 
 /// What became of real letters. The relay can take the sign-in and still refuse
@@ -433,9 +467,12 @@ pub(super) fn livekit_token(key: &str, secret: &str, now: i64, who: &str, may: &
     format!("{signed}.{}", URL_SAFE_NO_PAD.encode(tag))
 }
 
-/// How to reach LiveKit, if it is set up.
+/// How to reach LiveKit, if it is set up and has an address for apps.
 fn livekit(state: &State) -> Option<LiveKit<'_>> {
     let env = state.env();
+    if calls::missing_address(env) {
+        return None;
+    }
     Some(LiveKit {
         url: env.get("LIVEKIT_API_URL")?,
         key: env.get("LIVEKIT_API_KEY")?,
@@ -443,13 +480,11 @@ fn livekit(state: &State) -> Option<LiveKit<'_>> {
     })
 }
 
-async fn calls(state: &State, outbound: &Outbound) -> Finding {
+async fn media_server(state: &State, outbound: &Outbound) -> Finding {
     let Some(LiveKit { url, key, secret }) = livekit(state) else {
-        return finding(
-            "calls",
-            Level::Off,
-            "LiveKit isn't set up, so calls are turned off",
-        );
+        let why = calls::why_none(state);
+        let why = why.unwrap_or_else(|| "LiveKit isn't set up, so calls are turned off".into());
+        return finding("calls", Level::Off, why);
     };
     let url = format!(
         "{}/twirp/livekit.RoomService/ListRooms",
@@ -470,7 +505,11 @@ async fn calls(state: &State, outbound: &Outbound) -> Finding {
             if reply.ok()
                 && serde_json::from_slice::<Value>(&reply.body).is_ok_and(|it| it.is_object()) =>
         {
-            finding("calls", Level::Ok, "LiveKit answers and knows the key")
+            // The server itself asked, and then refuses every call.
+            match calls::why_none(state) {
+                Some(why) => finding("calls", Level::Broken, format!("calls are off. {why}")),
+                None => finding("calls", Level::Ok, "LiveKit answers and knows the key"),
+            }
         }
         Ok(reply) if reply.ok() || matches!(reply.status, 404 | 405) => finding(
             "calls",
@@ -497,6 +536,172 @@ async fn calls(state: &State, outbound: &Outbound) -> Finding {
             "LiveKit can't be reached. Start it with the calls profile",
         ),
     }
+}
+
+/// What LiveKit lets people send. It says so only of a room, so this makes an empty
+/// one for a moment. `None` if it says nothing, and then `calls` knows why.
+async fn codecs(state: &State, outbound: &Outbound, try_it: bool) -> Option<Finding> {
+    let LiveKit { url, key, secret } = livekit(state).filter(|_| try_it)?;
+    let room = format!("aulora-doctor-{}", relay::letters(12));
+    let ask = async |method: &str, body: Value| {
+        let url = url.trim_end_matches('/');
+        let url = format!("{url}/twirp/livekit.RoomService/{method}");
+        let may = json!({"roomCreate": true});
+        let token = livekit_token(key, secret, state.now(), "doctor", &may);
+        let request = Request::post(url, "application/json", body.to_string())
+            .header("authorization", format!("Bearer {token}"));
+        outbound.send(request).await.ok().filter(|reply| reply.ok())
+    };
+    let made = ask("CreateRoom", json!({"name": room, "empty_timeout": 10})).await?;
+    // It would go by itself too.
+    ask("DeleteRoom", json!({"room": room})).await;
+    let made: Value = serde_json::from_slice(&made.body).ok()?;
+    let (level, detail) = judge_codecs(&made)?;
+    Some(finding("call codecs", level, detail))
+}
+
+/// Where LiveKit tells apps to send media, and whom to ask for their own address. It
+/// joins an empty room for that. `None` if it couldn't.
+async fn media(state: &State, try_it: bool) -> Option<Finding> {
+    let livekit = livekit(state).filter(|it| try_it && it.url.starts_with("http://"))?;
+    let told = relay::what_apps_hear(&livekit, state.now()).await?;
+    let container = containers(livekit.url).await;
+    let node = state.env().get("NODE_IP");
+    let chosen = state.env().get("LIVEKIT_STUN_SERVERS").unwrap_or_default();
+    let (level, detail) = match unreachable(&told, &container, node) {
+        Some(why) => (Level::Broken, why),
+        None => judge_stun(&told, chosen),
+    };
+    Some(finding("call address", level, detail))
+}
+
+/// Where a name of one word leads. In a deployment that is a container.
+async fn containers(url: &str) -> Vec<IpAddr> {
+    let place = url.trim_start_matches("http://");
+    let place = place.split('/').next().unwrap_or_default();
+    let (host, port) = place.split_once(':').unwrap_or((place, "80"));
+    let port = port.parse().unwrap_or(80);
+    if host.contains('.') || host == "localhost" {
+        return Vec::new();
+    }
+    let found = tokio::net::lookup_host((host, port)).await;
+    found.map_or_else(|_| Vec::new(), |all| all.map(|one| one.ip()).collect())
+}
+
+/// Why no app can send media there. Only what is certain counts, and never an address
+/// that the operator set: a computer in an office can have a name of one word too.
+fn unreachable(told: &Told, container: &[IpAddr], node: Option<&str>) -> Option<String> {
+    let media = *told.media.ip();
+    let set = node.and_then(|node| node.trim().parse::<Ipv4Addr>().ok());
+    if set == Some(media) || !container.contains(&media.into()) {
+        return None;
+    }
+    Some(format!(
+        "LiveKit doesn't know the address of this machine. It tells apps {media}, which only \
+         containers reach, so calls would connect and stay silent. Set NODE_IP to the address that \
+         apps reach, which is the public one behind a router, and start LiveKit and the server \
+         again. A LiveKit of your own needs the same address as its rtc.node_ip"
+    ))
+}
+
+/// Asks LiveKit where it sends apps, and turns calls off as long as nobody can reach
+/// that. Returns whether there is nothing more to ask.
+async fn look_at_calls(state: &State) -> bool {
+    let livekit = livekit(state).filter(|it| it.url.starts_with("http://"));
+    // A restored copy has the settings of the real server, and leaves its LiveKit alone.
+    let (Some(livekit), None) = (livekit, state.held()) else {
+        return true;
+    };
+    let Some(told) = relay::what_apps_hear(&livekit, state.now()).await else {
+        return false;
+    };
+    let container = containers(livekit.url).await;
+    let wrong = unreachable(&told, &container, state.env().get("NODE_IP"));
+    let right = wrong.is_none();
+    match calls::judge_address(state, wrong).await {
+        Ok(()) => right,
+        Err(e) => {
+            drop(e.into_failure());
+            false
+        }
+    }
+}
+
+/// Before anyone can start a call. LiveKit answers at once or isn't there yet, and then
+/// this goes on asking without holding up the server.
+pub async fn watch_calls(state: &State) {
+    let first = tokio::time::timeout(FIRST_LOOK, look_at_calls(state)).await;
+    if first == Ok(true) {
+        return;
+    }
+    let state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(NEXT_LOOK).await;
+            if state.pool().is_closed() || look_at_calls(&state).await {
+                return;
+            }
+        }
+    });
+}
+
+fn judge_stun(told: &Told, chosen: &str) -> (Level, String) {
+    let media = told.media;
+    let chosen: Vec<&str> = chosen.split(',').map(str::trim).collect();
+    let mut others: Vec<&str> = told.stun.iter().map(String::as_str).collect();
+    // An app that asks its own machine asks nobody.
+    others.retain(|server| !server.starts_with("127."));
+    others.sort_unstable();
+    others.dedup();
+    let named = others.join(", ");
+    if others.iter().any(|server| !chosen.contains(server)) {
+        let why = format!(
+            "LiveKit tells every app to ask {named}, and whoever runs that learns the addresses of \
+             your people. Name a server that you trust in its rtc.stun_servers, or 127.0.0.1:9 for \
+             none"
+        );
+        return (Level::Warning, why);
+    }
+    let mut detail = format!("apps send sound and pictures to {media}");
+    if !others.is_empty() {
+        detail = format!("{detail}, and ask {named} for their own address, as you chose");
+    }
+    (Level::Ok, detail)
+}
+
+fn judge_codecs(room: &Value) -> Option<(Level, String)> {
+    let list = room.get("enabled_codecs").or(room.get("enabledCodecs"))?;
+    let named: Vec<String> = list
+        .as_array()?
+        .iter()
+        .filter_map(|codec| Some(codec["mime"].as_str()?.to_ascii_lowercase()))
+        .collect();
+    let video = |name: &str| named.iter().any(|mime| mime == &format!("video/{name}"));
+    let shown = ["vp8", "vp9", "av1"].into_iter().filter(|name| video(name));
+    let shown: Vec<_> = shown.map(str::to_uppercase).collect();
+    Some(if !video("vp8") {
+        (
+            Level::Broken,
+            "LiveKit doesn't allow VP8, which every camera uses. Add video/vp8 to its \
+             enabled_codecs"
+                .into(),
+        )
+    } else if video("h264") || video("h265") {
+        (
+            Level::Warning,
+            "LiveKit lets people send H.264 or H.265, and not every app can show that. Leave it out \
+             of LIVEKIT_VIDEO_CODECS, or of enabled_codecs in a LiveKit of your own"
+                .into(),
+        )
+    } else if !video("rtx") {
+        (
+            Level::Warning,
+            "LiveKit doesn't repair lost video. Add video/rtx to its enabled_codecs".into(),
+        )
+    } else {
+        let shown = shown.join(", ");
+        (Level::Ok, format!("cameras and shares may use {shown}"))
+    })
 }
 
 /// The addresses of `TURN_URLS` that can be tried: over UDP, and over TLS,
@@ -785,6 +990,75 @@ mod tests {
         assert_eq!(level, Level::Warning);
         assert!(why.contains("http://llm.home"), "{why}");
         server.close().await;
+    }
+
+    #[test]
+    fn apps_hear_a_real_address_and_of_nobody_else() {
+        let told = |stun: &[&str]| Told {
+            media: "192.168.1.20:7882".parse().unwrap(),
+            stun: stun.iter().map(|server| (*server).to_owned()).collect(),
+        };
+        let judge = |stun: &[&str], chosen: &str| judge_stun(&told(stun), chosen);
+        let ours = "apps send sound and pictures to 192.168.1.20:7882";
+        assert_eq!(judge(&["127.0.0.1:9"], ""), (Level::Ok, ours.into()));
+        let google = ["stun.l.google.com:19302"];
+        let (level, why) = judge(&google, "");
+        assert!(level == Level::Warning && why.contains(google[0]), "{why}");
+        // Whoever chose it knows it, and still sees it.
+        let (level, why) = judge(&google, "a.example:1, stun.l.google.com:19302");
+        assert!(level == Level::Ok && why.contains(google[0]), "{why}");
+        assert_eq!(judge(&google, "a.example:1").0, Level::Warning);
+
+        let reach = |container: &str, node: Option<&str>| {
+            unreachable(&told(&[]), &[container.parse().unwrap()], node)
+        };
+        assert_eq!(reach("172.31.238.9", None), None);
+        for node in [None, Some("203.0.113.7"), Some("")] {
+            let why = reach("192.168.1.20", node).unwrap();
+            assert!(
+                why.contains("192.168.1.20") && why.contains("NODE_IP"),
+                "{why}"
+            );
+        }
+        // A LiveKit on another computer of an office, which the operator names.
+        assert_eq!(reach("192.168.1.20", Some("192.168.1.20")), None);
+    }
+
+    #[tokio::test]
+    async fn only_names_of_one_word_lead_to_containers() {
+        for url in [
+            "http://127.0.0.1:7880",
+            "http://a.example",
+            "http://localhost:7880/",
+        ] {
+            assert!(containers(url).await.is_empty(), "{url}");
+        }
+    }
+
+    #[test]
+    fn every_app_has_to_see_what_livekit_allows() {
+        let judge = |mimes: &[&str]| {
+            let list: Vec<_> = mimes.iter().map(|mime| json!({"mime": mime})).collect();
+            judge_codecs(&json!({"enabled_codecs": list})).unwrap()
+        };
+        let ours = ["audio/opus", "video/VP8", "video/vp9", "video/rtx"];
+        assert_eq!(
+            judge(&ours),
+            (Level::Ok, "cameras and shares may use VP8, VP9".into())
+        );
+        for (mimes, level, word) in [
+            (&["video/h264", "video/rtx"][..], Level::Broken, "VP8"),
+            (
+                &["video/vp8", "video/H264", "video/rtx"],
+                Level::Warning,
+                "H.264",
+            ),
+            (&["video/vp8"], Level::Warning, "video/rtx"),
+        ] {
+            let (found, why) = judge(mimes);
+            assert!(found == level && why.contains(word), "{mimes:?}: {why}");
+        }
+        assert_eq!(judge_codecs(&json!({"name": "a page"})), None);
     }
 
     #[test]

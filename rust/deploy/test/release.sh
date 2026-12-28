@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Pushes the images to the run's registry and signs four releases of them:
-# `first`, `next`, `broken`, whose server never answers, and `unwell`, whose
+# Pushes the images to the run's registry and signs five releases of them:
+# `previous`, which was written before the others, `first`, `next`, `broken`, whose server never answers, and `unwell`, whose
 # server is ready for a moment only. Only the build job runs this. The private
 # key is made here and ends with this script.
 set -Eeuo pipefail
@@ -39,6 +39,7 @@ private=$(sed -n 's/^AULORA_RELEASE_PRIVATE_KEY=//p' <<<"$keys")
 echo "::add-mask::$private"
 sed -n 's/^AULORA_RELEASE_PUBLIC_KEY=//p' <<<"$keys" > "$share/public-key"
 
+release previous "${PREVIOUS:?}" previous previous
 release first "${FROM:?}" first first
 release next "${TO:?}" next next
 release broken "$TO" broken next

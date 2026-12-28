@@ -553,6 +553,7 @@ impl Desk {
                     client,
                     takeover,
                     claim,
+                    decodes: vec![],
                 };
                 self.enter(&command, meeting_entry, move |session, answer, now| {
                     session.entered_meeting(ask, answer, now)
@@ -641,6 +642,8 @@ impl Desk {
                     ring: None,
                     client,
                     takeover,
+                    // The server takes that for VP8 alone, which every browser shows.
+                    decodes: vec![],
                 };
                 self.enter(&command, entry, entered);
             }
@@ -649,6 +652,7 @@ impl Desk {
                     call,
                     client,
                     takeover,
+                    decodes: vec![],
                 };
                 self.enter(&command, entry, entered);
             }

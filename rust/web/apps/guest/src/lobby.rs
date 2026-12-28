@@ -223,6 +223,8 @@ pub async fn ask(http: Http, code: &str) -> Result<String, End> {
                     name: who,
                     affiliation: (!from.is_empty()).then_some(from),
                     client: store::browser(),
+                    // The server takes that for VP8 alone, which every browser shows.
+                    decodes: vec![],
                 };
                 store::keep_token(&secret);
                 let answer = http.call_as::<()>(&secret, path::KNOCK, &knock).await;

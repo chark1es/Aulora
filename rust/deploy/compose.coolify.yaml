@@ -17,6 +17,8 @@
 #   `auloractl release show` prints after it has checked the signature
 # For transcripts of calls, set TRANSCRIBER_TOKEN too, from `openssl rand -hex 32`.
 # It takes up to 2 GB of memory.
+# For calls, set NODE_IP to the public IPv4 address of this machine. Without it, or a
+# server of your choice in LIVEKIT_STUN_SERVERS, there are no calls.
 # Then open 7881/tcp and 7882/udp for calls, and 3478 for the relay once
 # TURN_URLS points at it.
 #
@@ -120,10 +122,19 @@ x-backups: &backups
   BACKUP_S3_ACCESS_KEY: ${BACKUP_S3_ACCESS_KEY:-}
   BACKUP_S3_SECRET_KEY: ${BACKUP_S3_SECRET_KEY:-}
 
+
+# Limits. `mem_limit` is where a service that went wrong stops, not what it needs, so
+# they may add up to more than the machine has. `cpus: 0` lets a service use what is
+# free, and `cpu_shares` says who goes first when there isn't enough: calls, then
+# people, then backups and transcripts. README.md says how the numbers were chosen.
+
 services:
   postgres:
     <<: *service
     image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+    mem_limit: ${POSTGRES_MEMORY_LIMIT:-1g}
+    cpus: ${POSTGRES_CPUS:-0}
+    cpu_shares: 1024
     environment:
       POSTGRES_PASSWORD: ${SERVICE_PASSWORD_64_POSTGRES}
     volumes: ["postgres:/var/lib/postgresql/data"]
@@ -140,6 +151,9 @@ services:
   minio:
     <<: *service
     image: sourcemation/minio:RELEASE.2025-10-15T17-29-55Z-20260920@sha256:538065d2dd0ef360fe3f22f25d2384e6bae9075b6d2603cb5587193bd73e6276
+    mem_limit: ${MINIO_MEMORY_LIMIT:-1g}
+    cpus: ${MINIO_CPUS:-0}
+    cpu_shares: 512
     command: ["server", "/data"]
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:-aulora}
@@ -166,6 +180,9 @@ services:
   setup:
     <<: *sealed
     image: ${AULORA_TOOLS_IMAGE:?take it from the release}
+    mem_limit: ${AULORA_OPERATOR_MEMORY_LIMIT:-2g}
+    cpus: ${AULORA_OPERATOR_CPUS:-0}
+    cpu_shares: 512
     restart: "no"
     command: ["setup-database"]
     environment:
@@ -183,6 +200,9 @@ services:
   server:
     <<: *sealed
     image: ${AULORA_SERVER_IMAGE:?take it from the release}
+    mem_limit: ${AULORA_SERVER_MEMORY_LIMIT:-2g}
+    cpus: ${AULORA_SERVER_CPUS:-0}
+    cpu_shares: 1024
     environment:
       <<: [*serving, *storage, *keys, *people]
       AULORA_LISTEN: 0.0.0.0:38200
@@ -217,6 +237,8 @@ services:
       DOCUMENT_MEMORY_MB: ${DOCUMENT_MEMORY_MB:-}
       DOCUMENT_SECONDS: ${DOCUMENT_SECONDS:-}
       DOCUMENT_WORKER: ${DOCUMENT_WORKER:-}
+      PDF_PREVIEWS: ${PDF_PREVIEWS:-}
+      PDFIUM_LIBRARY: ${PDFIUM_LIBRARY:-}
       TRANSCRIBER_TOKEN: ${TRANSCRIBER_TOKEN:-}
       TRANSCRIBER_URL: ${TRANSCRIBER_URL:-}
       PUSH_RELAY_URL: ${PUSH_RELAY_URL:-}
@@ -239,6 +261,10 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-aulora}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-${SERVICE_PASSWORD_64_LIVEKIT}}
       AULORA_CALL_ALONE_TIMEOUT_SECONDS: ${AULORA_CALL_ALONE_TIMEOUT_SECONDS:-}
+      # The same as LiveKit's, so that nobody shares in a codec that it refuses.
+      LIVEKIT_VIDEO_CODECS: ${LIVEKIT_VIDEO_CODECS:-}
+      LIVEKIT_STUN_SERVERS: ${LIVEKIT_STUN_SERVERS:-}
+      NODE_IP: ${NODE_IP:-}
       TURN_URLS: ${TURN_URLS:-}
       TURN_SECRET: ${SERVICE_PASSWORD_64_TURN}
       TURN_TTL_SECONDS: ${TURN_TTL_SECONDS:-}
@@ -272,6 +298,9 @@ services:
   proxy:
     <<: *sealed
     image: ${AULORA_PROXY_IMAGE:?take it from the release}
+    mem_limit: ${AULORA_PROXY_MEMORY_LIMIT:-256m}
+    cpus: ${AULORA_PROXY_CPUS:-1}
+    cpu_shares: 1024
     environment:
       AULORA_TLS: "off"
       AULORA_MAX_UPLOAD: ${AULORA_MAX_UPLOAD:-100m}
@@ -297,6 +326,9 @@ services:
   backup:
     <<: *sealed
     image: ${AULORA_TOOLS_IMAGE:?take it from the release}
+    mem_limit: ${BACKUP_MEMORY_LIMIT:-512m}
+    cpus: ${BACKUP_CPUS:-1}
+    cpu_shares: 128
     command: ["backup", "watch"]
     environment:
       <<: [*reading, *storage, *backups]
@@ -309,6 +341,9 @@ services:
   operator:
     <<: *sealed
     image: ${AULORA_TOOLS_IMAGE:?take it from the release}
+    mem_limit: ${AULORA_OPERATOR_MEMORY_LIMIT:-2g}
+    cpus: ${AULORA_OPERATOR_CPUS:-0}
+    cpu_shares: 512
     profiles: [operator]
     restart: "no"
     command: ["help"]
@@ -327,17 +362,53 @@ services:
   livekit:
     <<: *sealed
     image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
+    mem_limit: ${LIVEKIT_MEMORY_LIMIT:-1g}
+    cpus: ${LIVEKIT_CPUS:-0}
+    cpu_shares: 2048
+    # Without an address, calls would connect and stay silent. So LiveKit doesn't start
+    # then, and says what to add. The server offers no calls, and tells owners why. It
+    # waits instead of ending, because Docker would start it again and again.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -n "$$NODE_IP$$STUN_SERVERS" ]; then
+          # LiveKit listens in every network that it is in, and answers from any of them.
+          # Docker forwards 7882/udp only to the one with the default route, so apps would
+          # hear nothing by chance. Coolify and compose.override.yaml can add networks.
+          way=
+          while read -r name to _; do
+            if [ "$$to" = 00000000 ]; then way=$$name; break; fi
+          done < /proc/net/route
+          case $$LIVEKIT_CONFIG in
+            *THE_WAY_OUT*)
+              export LIVEKIT_CONFIG="$${LIVEKIT_CONFIG%%THE_WAY_OUT*}$$way$${LIVEKIT_CONFIG#*THE_WAY_OUT}" ;;
+          esac
+          exec /livekit-server
+        fi
+        echo "Calls are off, because nobody said at which address apps reach this machine." >&2
+        echo "To turn them on, add this line to the variables in Coolify and deploy again:" >&2
+        echo "  NODE_IP=<public IPv4 address>" >&2
+        trap 'exit 0' TERM INT
+        while :; do sleep 86400 & wait; done
     environment:
       NODE_IP: ${NODE_IP:-}
+      STUN_SERVERS: ${LIVEKIT_STUN_SERVERS:-}
       LIVEKIT_KEYS: "aulora: ${SERVICE_PASSWORD_64_LIVEKIT}"
       LIVEKIT_CONFIG: |
         port: 7880
         rtc:
           tcp_port: 7881
           udp_port: 7882
-          # LiveKit asks the Internet for its address and then ignores NODE_IP,
-          # so this becomes "false #true" once NODE_IP is set.
-          use_external_ip: ${NODE_IP:+false #}true
+          # Filled in above.
+          interfaces: { includes: [THE_WAY_OUT] }
+          # With "true" LiveKit asks STUN servers for its address, and ignores NODE_IP.
+          # So it is "false #…" with NODE_IP, "true #false" with a STUN server alone, and
+          # "false" without both.
+          use_external_ip: ${NODE_IP:+false #}${LIVEKIT_STUN_SERVERS:+true #}false
+          # Every app hears of these. Without any, LiveKit names those of Twilio and
+          # Google. This one is the app's own machine, where nobody answers.
+          stun_servers: [${LIVEKIT_STUN_SERVERS:-127.0.0.1:9}]
         # Without this a removed member can come back until their token ends. It
         # has to be longer than the ten minutes of a token.
         token_revocation:
@@ -352,14 +423,9 @@ services:
           auto_create: true
           empty_timeout: 60
           # No H.264 or H.265: a client without them couldn't show the picture.
-          # LiveKit gives whoever asks for another codec the first video one.
-          enabled_codecs:
-            - mime: audio/opus
-            - mime: audio/red
-            - mime: video/vp8
-            - mime: video/vp9
-            - mime: video/av1
-            - mime: video/rtx
+          # LiveKit gives whoever asks for another codec VP8. The last one repairs
+          # lost video.
+          enabled_codecs: [mime: audio/opus, mime: audio/red, ${LIVEKIT_VIDEO_CODECS:-mime: video/vp8, mime: video/vp9, mime: video/av1}, mime: video/rtx]
         logging:
           level: info
     ports: ["7881:7881/tcp", "7882:7882/udp"]
@@ -369,24 +435,31 @@ services:
   coturn:
     <<: *service
     image: coturn/coturn:4.18.0-r0@sha256:bbefd3e1fdfdc0d58770fe01b581fd8b00d9f3a5580d00acb77cf719a6bc78e3
+    mem_limit: ${TURN_MEMORY_LIMIT:-256m}
+    cpus: ${TURN_CPUS:-1}
+    cpu_shares: 2048
     environment:
       TURN_SECRET: ${SERVICE_PASSWORD_64_TURN}
+      TURN_REALM: ${TURN_REALM:-aulora}
       NODE_IP: ${NODE_IP:-}
-    # The image's entrypoint expands each argument in a shell, so the secret
-    # and the address are filled in there.
+    # The image's entrypoint runs each argument through a shell. So values come from
+    # the environment, in quotes. Compose would put them into the text of a command.
     command:
       - --log-file=stdout
       - --fingerprint
       - --lt-cred-mech
       - --use-auth-secret
       - '--static-auth-secret="$$TURN_SECRET"'
-      - --realm=${TURN_REALM:-aulora}
-      - --server-name=${TURN_REALM:-aulora}
+      - '--realm="$$TURN_REALM"'
+      - '--server-name="$$TURN_REALM"'
       - --stale-nonce=600
       - --listening-port=3478
       - --no-tls
-      - --min-port=49160
-      - --max-port=49200
+      # One for each address that an app asks for: for both of its connections, in each of
+      # its networks and for each entry of TURN_URLS, also if the call then goes another way.
+      # They stay in this container. Nothing has to be opened for them.
+      - --min-port=49152
+      - --max-port=65535
       - --no-tcp-relay
       - --no-multicast-peers
       - --no-software-attribute
@@ -439,6 +512,7 @@ services:
     pids_limit: 512
     mem_limit: ${TRANSCRIBER_MEMORY_LIMIT:-2g}
     cpus: ${TRANSCRIBER_CPUS:-2}
+    cpu_shares: 256
     # The same network as the proxy and the server, and only that one. With a
     # network of its own, the proxy would have two addresses, and the server
     # believes only one.

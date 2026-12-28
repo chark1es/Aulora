@@ -4,8 +4,11 @@
 //! what Google would give. What it was sent is kept for the tests to look at.
 #![allow(dead_code)]
 
+pub mod docs;
 mod fields;
 mod routes;
+pub mod sheets;
+pub mod slides;
 mod uploads;
 
 use axum::{
@@ -50,6 +53,15 @@ pub struct File {
     pub revisions: Vec<Rev>,
     pub version: i64,
     pub permissions: Vec<Value>,
+}
+
+/// What only a Google Docs, Sheets or Slides file has.
+#[derive(Clone, Debug)]
+pub struct Native {
+    pub modified: String,
+    pub locked: bool,
+    /// What an export into each type gives.
+    pub exports: BTreeMap<String, Vec<u8>>,
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +127,16 @@ pub struct State {
     pub tokens: Vec<String>,
     /// Requests that were cut off before they were answered.
     pub cut: u64,
+    /// Google Docs, Sheets and Slides by ID. Each is among `files` too.
+    pub natives: BTreeMap<String, Native>,
+    /// What the Docs among them hold.
+    pub docs: BTreeMap<String, docs::Document>,
+    /// What the Sheets among them hold.
+    pub books: BTreeMap<String, sheets::Book>,
+    /// What the Slides among them hold.
+    pub decks: BTreeMap<String, slides::Presentation>,
+    /// Why requests to change one were refused.
+    pub refusals: Vec<String>,
     /// Another user's write, made just before the final chunk is taken.
     pub before_final: VecDeque<(String, Vec<u8>)>,
 }
@@ -179,6 +201,70 @@ impl Google {
         self.write(id, bytes, "account-mira");
     }
 
+    /// A Google Docs, Sheets or Slides file, which has no revisions with bytes.
+    pub fn create_native(&self, id: &str, drive: Option<&str>, kind: &str, name: &str) {
+        self.create(id, drive, b"");
+        let mut state = self.state();
+        let file = state.files.get_mut(id).unwrap();
+        file.name = name.into();
+        file.mime = format!("application/vnd.google-apps.{kind}");
+        file.revisions.clear();
+        let native = Native {
+            modified: "2027-01-01T00:00:00.000Z".into(),
+            locked: false,
+            exports: BTreeMap::new(),
+        };
+        state.natives.insert(id.into(), native);
+    }
+
+    /// A Google Doc with these tabs, each a title and its paragraphs.
+    pub fn create_doc(&self, id: &str, name: &str, tabs: &[(&str, &[&str])]) {
+        self.create_native(id, None, "document", name);
+        let doc = docs::Document::new(tabs);
+        self.state().docs.insert(id.into(), doc);
+    }
+
+    /// A Google Sheet with these sheets.
+    pub fn create_book(&self, id: &str, name: &str, sheets: Vec<sheets::Sheet>) {
+        self.create_native(id, None, "spreadsheet", name);
+        let book = sheets::Book {
+            sheets,
+            ..sheets::Book::default()
+        };
+        self.state().books.insert(id.into(), book);
+    }
+
+    /// A Google Slides presentation.
+    pub fn create_deck(&self, id: &str, name: &str, deck: slides::Presentation) {
+        self.create_native(id, None, "presentation", name);
+        self.state().decks.insert(id.into(), deck);
+    }
+
+    /// Something that happens to a presentation in Google.
+    pub fn in_deck<T>(&self, id: &str, what: impl FnOnce(&mut slides::Presentation) -> T) -> T {
+        what(self.state().decks.get_mut(id).unwrap())
+    }
+
+    /// Something that happens to a Sheet in Google.
+    pub fn in_book<T>(&self, id: &str, what: impl FnOnce(&mut sheets::Book) -> T) -> T {
+        let mut state = self.state();
+        state.touch(id);
+        what(state.books.get_mut(id).unwrap())
+    }
+
+    /// Something that happens to a Doc in Google.
+    pub fn in_doc<T>(&self, id: &str, what: impl FnOnce(&mut docs::Document) -> T) -> T {
+        what(self.state().docs.get_mut(id).unwrap())
+    }
+
+    /// Somebody writes in it. From then on an export into `mime` gives these bytes.
+    pub fn write_native(&self, id: &str, second: u32, mime: &str, bytes: &[u8]) {
+        let mut state = self.state();
+        let native = state.natives.get_mut(id).unwrap();
+        native.modified = format!("2027-01-01T00:00:{second:02}.000Z");
+        native.exports.insert(mime.into(), bytes.to_vec());
+    }
+
     /// A content write. Gives the new revision's ID.
     pub fn write(&self, file: &str, bytes: &[u8], user: &str) -> String {
         self.state().write(file, bytes, user)
@@ -202,6 +288,20 @@ impl Google {
 }
 
 impl State {
+    /// Its content changed just now.
+    pub fn touch(&mut self, id: &str) {
+        self.next += 1;
+        let second = self.next;
+        if let Some(native) = self.natives.get_mut(id) {
+            native.modified = format!(
+                "2027-01-02T{:02}:{:02}:{:02}.000Z",
+                second / 3600 % 24,
+                second / 60 % 60,
+                second % 60
+            );
+        }
+    }
+
     pub fn id(&mut self, prefix: &str) -> String {
         self.next += 1;
         format!("{prefix}{:05}", self.next)
@@ -278,11 +378,18 @@ pub struct Asked {
     pub method: Method,
     pub path: String,
     pub query: BTreeMap<String, String>,
+    /// With names that come more than once.
+    pub pairs: Vec<(String, String)>,
     pub headers: HeaderMap,
     pub body: Vec<u8>,
 }
 
 impl Asked {
+    pub fn all(&self, name: &str) -> Vec<String> {
+        let found = self.pairs.iter().filter(|(known, _)| known == name);
+        found.map(|(_, value)| value.clone()).collect()
+    }
+
     pub fn get(&self, name: &str) -> Option<&str> {
         self.query.get(name).map(String::as_str)
     }
@@ -323,10 +430,12 @@ async fn asked(request: Request) -> Asked {
     let (parts, body) = request.into_parts();
     let query = parts.uri.query().unwrap_or_default();
     let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+    let pairs: Vec<_> = pairs.map(|(k, v)| (decoded(k), decoded(v))).collect();
     Asked {
         method: parts.method,
         path: parts.uri.path().to_owned(),
-        query: pairs.map(|(k, v)| (decoded(k), decoded(v))).collect(),
+        query: pairs.iter().cloned().collect(),
+        pairs,
         headers: parts.headers,
         body: to_bytes(body, usize::MAX)
             .await

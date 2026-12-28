@@ -1,0 +1,9 @@
+plugins {
+    id 'com.android.application' version '9.2.1' apply false
+}
+
+// Nothing is written beside the sources.
+def made = file(providers.gradleProperty('aulora.made').get())
+allprojects {
+    layout.buildDirectory = new File(made, "gradle/${project.name}")
+}

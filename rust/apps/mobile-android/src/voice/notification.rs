@@ -2,7 +2,7 @@
 
 use jni::{Env, errors::Result, refs::Reference, sys::jint};
 
-use super::END;
+use super::{END, OPEN};
 use crate::{android::*, model::voice::Phase};
 
 pub const ID: jint = 1;
@@ -63,7 +63,8 @@ pub fn build<'local>(
     manager(env, context)?.create_notification_channel(env, &channel)?;
 
     let icon = icon(env, context)?;
-    let open = intent::<SpikeActivity>(env, context)?;
+    let open = env.new_string(OPEN)?;
+    let open = intent::<SpikeActivity>(env, context)?.set_action(env, &open)?;
     let open = PendingIntent::get_activity(env, context, 0, &open, FLAG_IMMUTABLE)?;
     let end = service_intent(env, context, Some(END))?;
     let end = PendingIntent::get_service(env, context, 0, &end, FLAG_IMMUTABLE)?;
@@ -75,15 +76,18 @@ pub fn build<'local>(
         Phase::Interrupted => "Paused while another app uses the audio",
         _ => "The microphone is in use",
     })?;
-    NotificationBuilder::new(env, context, &channel_id)?
+    let mut builder = NotificationBuilder::new(env, context, &channel_id)?
         .set_small_icon(env, icon)?
         .set_content_title(env, &title)?
         .set_content_text(env, &text)?
         .set_content_intent(env, &open)?
-        .set_foreground_service_behavior(env, FOREGROUND_SERVICE_IMMEDIATE)?
         .set_ongoing(env, true)?
-        .add_action(env, &stop)?
-        .build(env)
+        .add_action(env, &stop)?;
+    if since(31) {
+        // Older versions never wait.
+        builder = builder.set_foreground_service_behavior(env, FOREGROUND_SERVICE_IMMEDIATE)?;
+    }
+    builder.build(env)
 }
 
 pub fn update(env: &mut Env, context: &Context, phase: Phase) -> Result<()> {

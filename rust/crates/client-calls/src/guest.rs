@@ -4,7 +4,7 @@
 use crate::{Effect, Session, Target};
 use aulora_api::{
     Id,
-    calls::{Call, CallChange, CallKind, Entry, Participant},
+    calls::{Call, CallChange, CallKind, Entry, Participant, VideoCodec},
     guests::{
         GuestRoom, GuestStatus, LINK_PREFIX, MAX_AFFILIATION, MAX_NAME, Preview, TOKEN_PREFIX,
         well_formed,
@@ -206,6 +206,8 @@ pub fn call(room: &GuestRoom, version: i64) -> Call {
         ended_because: None,
         transcript: room.transcript.clone(),
         put_out: None,
+        // A guest shares nothing, so nobody asks for more.
+        codecs: vec![VideoCodec::Vp8],
         report: room.report,
         server_now: 0,
     }

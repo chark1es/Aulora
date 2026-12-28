@@ -69,6 +69,33 @@ memory-unsafe parser there. The server appends an incremental update with safe
 Rust of its own, and PDFium judges the result from a locked-down container, as
 LibreOffice judges the Office edits.
 
+**Reviewer decision · 28 December 2026.** The server may draw pages of a PDF with
+PDFium, for the web, iOS and Android, which then need no renderer of their own.
+The desktop keeps drawing by itself. These conditions hold:
+
+1. PDFium never runs in the server's own process. Each open file has a process
+   that gives up files, network, programs and unlisted system calls before it
+   gets the file. Where the system can't hold it, nothing is drawn, and
+   `aulora doctor` says which of the two it is and why.
+2. `PDF_PREVIEWS=false` turns it off. The web then offers the history and saving
+   to disk.
+3. PDFium still writes no PDF in the server.
+4. The version is pinned by checksum. Whoever publishes a release looks at
+   PDFium's and Chrome's security notices first, and at any other time once they
+   hear of a flaw that is being used. For such a flaw the project aims to ship a
+   release of its own within three days; the owner hasn't confirmed that time yet.
+   Until the release is out, the notice to operators says to turn pages off. Any other fix comes with the next release. CI warns
+   once the pinned version is older than 60 days.
+5. Pages are kept in memory only, and are gone as soon as anybody's access ends
+   or a file is deleted.
+
+Measured in CI in the server's base image with 2 processors and 4 GB: a page of a
+report takes 36 ms and 18 MiB with a new process, a scan 75 ms and 40 MiB, one of
+60 scans in 68 MB 157 ms and 104 MiB, and a map of 100,000 lines 566 ms and
+47 MiB. Two processes at once draw 30, 13, 8 and 2 of them in a second, and more
+processes draw no more. The image grows by about 4.3 MB compressed. See
+[the trial](../../rust/pdf-pages/README.md#as-a-small-server).
+
 ### Drive and Microsoft pause, 24 December 2026
 
 **Owner decision · 24 December 2026.** Drive and Microsoft integration is paused,
@@ -226,9 +253,9 @@ Stage the following paths on test channels in M5. Release through the existing c
 
 | Client | In-place replacement and recovery |
 | --- | --- |
-| macOS, Windows and Linux AppImage | Publish Tauri-compatible GPUI update artifacts through the existing [`latest.json` feed](../../apps/desktop/README.md#updates). Sign with the same updater key and preserve OS signing identity, application identity, install location, profile directory and deep links. Verify download, signature, restart and the next GPUI update. |
+| macOS, Windows and Linux AppImage | Publish [Tauri-compatible GPUI update artifacts](desktop-packages.md) through [a feed of their own](releasing-2.md#where-servers-and-apps-look), never through 1.x’s `latest.json`, which reaches people whose server still runs 1.x. The bridge uses the new feed once a server requires 2.0.0. Sign with the same updater key and preserve OS signing identity, application identity, install location, profile directory and deep links. Verify download, signature, restart and the next GPUI update. |
 | Linux | Install the Debian package verified against the signed release manifest via the signed apt repository. Test an in-place upgrade preserving package name, paths and user data. |
-| iOS and Android | Replace Expo in place on the same store listings. Preserve the [iOS bundle ID and Android package name](../../apps/mobile/app.json) (`dev.spwnd.aulora` on both), signing team, entitlements and Android app signing key. Increase build numbers and version codes. Verify sandbox continuity and store deep links. |
+| iOS and Android | Replace Expo in place on the same store listings, in [the channels that the owner sets](releasing-2.md#the-channels-in-the-stores). Preserve the [iOS bundle ID and Android package name](../../apps/mobile/app.json) (`dev.spwnd.aulora` on both), signing team, entitlements and Android app signing key. Increase build numbers and version codes. Verify sandbox continuity and store deep links. |
 | Web | Export drafts and unresolved sends through the bridge before reloading on the same origin. Retire stale service-worker assets and import the saved profiles. The 2.0 web client cannot recover unexported 1.x drafts or sends. |
 
 **Profile handoff.** The bridge reads `aulora.profiles.v1` and `aulora.activeProfile.v1` from [WebView or browser localStorage](../../packages/core/src/profiles.ts) and [Expo AsyncStorage](../../apps/mobile/src/lib/profiles.ts). On native clients atomically refresh a versioned, app-private `migration/v1/profiles.json` under the existing app data directory at startup and on changes. In 2.0 import once transactionally, preserving normalized server addresses, display names and active selection. Revalidate each origin under the [version gate](#discovery-and-version-gate), report malformed entries, deduplicate on retry and require fresh login. Never carry over cookies, tokens or cached endpoints. Web reads only the two profile keys for this handoff. For missed native bridge launches, use a one-time local reader of the preserved WebView origin or Expo store before cleanup. Offer manual profile import or re-entry if storage is unavailable.
@@ -250,7 +277,7 @@ Use a transactional store per native account. Encrypt records, journal, search i
 
 ## Voice, video and meetings
 
-**Proposed 2.0 scope** includes desktop and web audio/video, browser guests and foreground audio on both phones. Include device selection, Bluetooth, interruptions, mute, join, leave, reconnect, TURN and desktop PiP. Qualify desktop screen/system audio sharing separately. Scheduling grants no room access. Add explicit host mute, removal and room lock with server checks, audit and rejoin tests.
+**Proposed 2.0 scope** includes desktop and web audio/video, browser guests and calls on both phones with everything that 1.x has: sound that goes on when the phone is locked or another app is in front, others' cameras and shared screens, the own camera, PiP and sharing the phone's screen. Include device selection, Bluetooth, interruptions, mute, join, leave, reconnect, TURN and desktop PiP. Qualify desktop screen/system audio sharing separately. Scheduling grants no room access. Add explicit host mute, removal and room lock with server checks, audit and rejoin tests.
 
 **D6 retires [peer mesh](../../apps/docs/content/self-hosting.md).** Self-hosted LiveKit carries all media, including two-party calls and shares. Without it advertise calling disabled, disable join and ringing, and refuse room grants. Test chat in that configuration. During outages report unavailability and never fall back to direct media.
 
@@ -260,7 +287,7 @@ Use a transactional store per native account. Encrypt records, journal, search i
 - On access loss deny reissue, persist the revocation and call [`UpdateParticipant` or `RemoveParticipant`](https://docs.livekit.io/reference/other/roomservice-api/) to narrow permissions or eject. Retry failures, reconcile joins and reject stale seats. Test original and refreshed stale tokens before and after expiry. A valid token can briefly rejoin. For strict exclusion, move authorized peers to a new room generation and stop media in the old one. Block release if revoked users can receive new protected media.
 - Prototype the [Rust SDK](https://github.com/livekit/rust-sdks) and [mobile audio](https://github.com/livekit/rust-sdks/blob/main/examples/mobile/src/lib.rs) on real devices. Rust owns seats, ringing, capture and audio focus. Keep only the latest decoded frame per visible tile. Measure BGRA copies, drops, memory and battery. Keep audio independent of rendering.
 
-**Media estimates** in person-weeks. The first three are proposed post-2.0 extensions. The browser SDK is included in M9.
+**Media estimates** in person-weeks. The first one is part of 2.0 now, as is the service with its notification on Android. Neither is in the totals of M6 and M8 yet, and nobody has estimated PiP and sharing the screen of a phone. CallKit, PushKit and ConnectionService are post-2.0 extensions. The browser SDK is included in M9.
 
 | Work | Effort |
 | --- | --- |
@@ -628,8 +655,8 @@ These are **planning floors**. The tables below map [audited capabilities](featu
 | M1 | D01–D02, D04–D07 | Feature rail, server switcher, optional server list, Chat tabs, recursive splits, theme, diagnostics, menus, links and window restoration |
 | M2 | A01–A16, O07–O08, I02, I04–I05, I13 | Identity, access policies, SMTP, encryption, sync, installer foundation, Compose, Coolify baseline, proxy, migrations and bridge import (16–26 weeks) |
 | M2 legacy protocol | Part of A04–A05 | Additional **2–4 weeks** for the read-only adapter, captured old-client fixtures and 401 recovery |
-| M6 and M8 | M01–M06, M08–M11 | Native adaptations of all required [matrix rows](#m6-m8-and-m9-work-breakdown), review mode and in-place store upgrades. Test the foreground-only boundary in both builds. |
-| Post-2.0 mobile media, pending Q16 | M06 (advanced capture), M07 | Camera, screen capture, PiP, background calling and OS integration. See [media estimates](#voice-video-and-meetings). |
+| M6 and M8 | M01–M06, M08–M11 | Native adaptations of all required [matrix rows](#m6-m8-and-m9-work-breakdown), review mode and in-place store upgrades. Test in both builds that a call goes on when the app isn't in front, and that nothing else keeps the app running. |
+| Post-2.0 mobile media | M07 (system calling) | OS integration such as CallKit. Camera, screen capture, PiP and calls in the background are part of M6 and M8 now, because 1.x has them. See [the iPhone's plan](ios-client.md#calls) and [media estimates](#voice-video-and-meetings). |
 | M9 | N04, V15, H06 | Web Push, browser PiP, visitor lobby and guest calls plus web adaptations of all required rows below |
 | M10 | All required rows | Final bridge, distribution and coordinated acceptance |
 
@@ -691,7 +718,7 @@ M0 measures feasibility. M1–M5 implement shared behavior and desktop delivery.
 
 ### M6, M8 and M9 work breakdown
 
-Price the [release matrix](feature-audit.md#platform-release-matrix) after shared behavior and desktop delivery. Split the first two matrix rows into their component features. Each estimate includes platform views, integration and acceptance tests. Dashes exclude deferred or unsupported work. Rows deferred or unsupported across all three targets add zero here, including D4 editing, other file editing, native system audio capture, mobile background calling and peer mesh.
+Price the [release matrix](feature-audit.md#platform-release-matrix) after shared behavior and desktop delivery. Split the first two matrix rows into their component features. Each estimate includes platform views, integration and acceptance tests. Dashes exclude deferred or unsupported work. Rows deferred or unsupported across all three targets add zero here, including D4 editing, other file editing, native system audio capture, system calling on phones and peer mesh. Camera, PiP, sharing and calls in the background on phones aren't priced here yet.
 
 | Platform work and required matrix coverage | M6 iOS | M8 Android | M9 GPUI web | M9 Leptos |
 | --- | --- | --- | --- | --- |

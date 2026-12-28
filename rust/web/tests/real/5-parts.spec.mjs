@@ -86,6 +86,22 @@ test.describe("without a service worker", () => {
     });
   }
 
+  test("a card that can't be loaded leaves its board alone", async ({ owner }) => {
+    await owner.run("access.set_addon", { addon: "kanban", enabled: true });
+    const board = await owner.run("board.create", { name: "Parts" });
+    await owner.run("board.create_card", { board, column: "todo", title: "Oil the hinges" });
+    await stage(owner.context, "lose", { file: "part-card" });
+    const page = await owner.open(`/board/${board}`);
+    const card = view(page).getByRole("link", { name: "Oil the hinges" });
+    await card.click();
+    await expect(failed(page)).toBeVisible();
+    await expect(heading(page)).toHaveText("Parts");
+    await stage(owner.context, "lose");
+    await view(page).getByRole("button", { name: "Try again" }).click();
+    await expect(view(page).getByRole("region", { name: "Oil the hinges" })).toBeVisible();
+    await owner.run("board.delete", { board });
+  });
+
   test("the page for signing in is a part too", async ({ owner, page }) => {
     await stage(owner.context, "lose", { file: "part-sign_in" });
     await page.goto(SITE);

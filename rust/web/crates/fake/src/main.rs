@@ -192,12 +192,14 @@ async fn legacy(State(shared): App) -> Response {
 }
 
 async fn config(State(shared): App) -> Json<Config> {
+    // Locked once. Twice in one expression, and the second waits for the first.
+    let world = shared.world();
     Json(Config {
         api_version: aulora_api::API_VERSION,
         version: "2.0.0".into(),
-        min_client_version: shared.world().minimum.clone(),
+        min_client_version: world.minimum.clone(),
         recommended_client_version: None,
-        capabilities: shared.world().script.capabilities(),
+        capabilities: world.script.capabilities(),
     })
 }
 

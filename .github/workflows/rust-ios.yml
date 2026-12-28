@@ -1,0 +1,57 @@
+name: Rust iPhone app
+
+# Only for changes to the iPhone app itself, because Macs are few. rust-shell.yml compiles and
+# lints it for every other change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/apps/mobile-ios/**"
+      - "rust/crates/ui-uikit/**"
+      - ".github/workflows/rust-ios.yml"
+  pull_request:
+    paths:
+      - "rust/apps/mobile-ios/**"
+      - "rust/crates/ui-uikit/**"
+      - ".github/workflows/rust-ios.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: rust-ios-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    # For now it proves what the checks stand on, and that the app opens.
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      # One that knows both the oldest iOS that is checked and the newest on this machine.
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: ios-v1
+      - name: Check the keychain, the test runner and the app
+        run: apps/mobile-ios/device/prove.sh 18.5 26.2
+        env:
+          AULORA_EVIDENCE: ${{ runner.temp }}/ios-evidence
+      # Only the app without anyone signed in, so there is nothing private in it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ios-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ios-evidence
+          retention-days: 7
+          if-no-files-found: warn

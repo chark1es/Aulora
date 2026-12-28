@@ -9,14 +9,14 @@ use super::{
     watch::{self, CallInfo, CallMoment},
 };
 use crate::{
-    Ctx, Error, Result, State,
+    Ctx, Env, Error, Result, State,
     access::{self, Member, Permission, Scope},
     administration, stored_id,
 };
 use aulora_api::{
     Code, Id,
     access::Settings,
-    calls::{CallKind, CallStatus, EndedBecause, Media, RING_MS, Rights},
+    calls::{CallKind, CallStatus, EndedBecause, Media, RING_MS, Rights, VideoCodec},
 };
 use serde_json::json;
 use sqlx::{PgConnection, Row as _, postgres::PgRow};
@@ -241,6 +241,8 @@ pub(super) struct Seat {
     pub key: Id,
     /// Sealed. Whoever has one is a guest.
     pub guest_name: Option<String>,
+    /// What the client said that it can show.
+    pub decodes: Vec<VideoCodec>,
 }
 
 impl Seat {
@@ -255,7 +257,7 @@ impl Seat {
 
 const SEAT: &str = "SELECT call_id, user_id, client, session_id, generation, joined_at, muted,
     deafened, camera, sharing, may_speak, may_use_camera, may_share, missing_since,
-    reported_at, renew_at, key, guest_name FROM call_seats";
+    reported_at, renew_at, key, guest_name, decodes FROM call_seats";
 
 fn seat(raw: PgRow) -> Result<Seat> {
     Ok(Seat {
@@ -281,7 +283,68 @@ fn seat(raw: PgRow) -> Result<Seat> {
         renew_at: raw.try_get("renew_at")?,
         key: id(&raw, "key")?,
         guest_name: raw.try_get("guest_name")?,
+        decodes: codecs(&raw.try_get::<Vec<String>, _>("decodes")?),
     })
+}
+
+/// As they are stored: only those that a call can use, and each once.
+pub(crate) fn codec_names(codecs: &[VideoCodec]) -> Vec<&'static str> {
+    VideoCodec::USED
+        .into_iter()
+        .filter(|codec| codecs.contains(codec))
+        .filter_map(codec_name)
+        .collect()
+}
+
+fn codec_name(codec: VideoCodec) -> Option<&'static str> {
+    match codec {
+        VideoCodec::Vp8 => Some("vp8"),
+        VideoCodec::Vp9 => Some("vp9"),
+        VideoCodec::Av1 => Some("av1"),
+        VideoCodec::Other => None,
+    }
+}
+
+pub(crate) fn codecs(names: &[String]) -> Vec<VideoCodec> {
+    let is_stored = |codec: &VideoCodec| {
+        codec_name(*codec).is_some_and(|name| names.iter().any(|stored| stored == name))
+    };
+    VideoCodec::USED.into_iter().filter(is_stored).collect()
+}
+
+/// What LiveKit lets through, as `LIVEKIT_VIDEO_CODECS` says to both. Whoever has a
+/// LiveKit of their own says it there too. VP8 is always allowed, and every other
+/// codec that a call can use if the setting is empty.
+pub(super) fn allowed(env: &Env) -> Vec<VideoCodec> {
+    let setting = env.get("LIVEKIT_VIDEO_CODECS").unwrap_or_default();
+    if setting.trim().is_empty() {
+        return VideoCodec::USED.to_vec();
+    }
+    let mut names = vec!["vp8".to_owned()];
+    for part in setting.split(',') {
+        // `mime: video/vp9`, as LiveKit's own list has it, or only `vp9`.
+        let name = part.trim().to_ascii_lowercase();
+        let name = name.strip_prefix("mime:").unwrap_or(&name).trim();
+        names.push(name.strip_prefix("video/").unwrap_or(name).to_owned());
+    }
+    codecs(&names)
+}
+
+/// What all of these can show, of what is allowed. VP8 is what everybody can, also
+/// whoever didn't say.
+pub(super) fn common<'a>(
+    allowed: &[VideoCodec],
+    seats: impl IntoIterator<Item = &'a Seat>,
+) -> Vec<VideoCodec> {
+    let mut seats = seats.into_iter().peekable();
+    if seats.peek().is_none() {
+        return vec![VideoCodec::Vp8];
+    }
+    let mut common = allowed.to_vec();
+    for seat in seats {
+        common.retain(|codec| *codec == VideoCodec::Vp8 || seat.decodes.contains(codec));
+    }
+    common
 }
 
 pub(super) async fn seat_of(db: &mut PgConnection, user: &Id) -> Result<Option<Seat>> {
@@ -306,13 +369,14 @@ pub(super) async fn put_seat(db: &mut PgConnection, seat: &Seat) -> Result<()> {
     sqlx::query(
         "INSERT INTO call_seats (call_id, user_id, client, session_id, generation, joined_at,
             muted, deafened, camera, sharing, may_speak, may_use_camera, may_share, missing_since,
-            reported_at, renew_at, key, guest_name)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+            reported_at, renew_at, key, guest_name, decodes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+            $19)
          ON CONFLICT (user_id) DO UPDATE SET call_id = $1, client = $3, session_id = $4,
             generation = $5, joined_at = $6, muted = $7, deafened = $8, camera = $9,
             sharing = $10, may_speak = $11, may_use_camera = $12, may_share = $13,
             missing_since = $14, reported_at = $15, renew_at = $16,
-            key = $17, guest_name = $18",
+            key = $17, guest_name = $18, decodes = $19",
     )
     .bind(seat.call.as_str())
     .bind(seat.user.as_str())
@@ -332,6 +396,7 @@ pub(super) async fn put_seat(db: &mut PgConnection, seat: &Seat) -> Result<()> {
     .bind(seat.renew_at)
     .bind(seat.key.as_str())
     .bind(&seat.guest_name)
+    .bind(codec_names(&seat.decodes))
     .execute(db)
     .await?;
     Ok(())
@@ -400,6 +465,7 @@ pub(super) async fn limits(db: &mut PgConnection, call: &Id, user: &Id) -> Resul
 /// Whether this server can carry such a call and the workspace wants it to.
 pub(super) fn available(state: &State, settings: &Settings, kind: CallKind) -> bool {
     livekit::configured(state.env())
+        && state.call_address().is_right()
         && settings.voice_enabled
         && (kind == CallKind::Voice || settings.video_enabled)
 }
@@ -693,4 +759,23 @@ pub(super) async fn remind(ctx: &mut Ctx, call: &Row) -> Result<()> {
         call: call.id.clone(),
     };
     ctx.enqueue(&job, Some(call.id.as_str()), due).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use VideoCodec::{Av1, Vp8, Vp9};
+
+    #[test]
+    fn the_setting_is_read_as_livekit_reads_it() {
+        let read = |text: &str| allowed(&Env::new([("LIVEKIT_VIDEO_CODECS", text)]));
+        assert_eq!(allowed(&Env::new([("LIVEKIT_URL", "")])), [Vp8, Vp9, Av1]);
+        assert_eq!(read(" "), [Vp8, Vp9, Av1]);
+        assert_eq!(read("mime: video/vp8, mime: video/av1"), [Vp8, Av1]);
+        assert_eq!(read("mime: video/vp8"), [Vp8]);
+        assert_eq!(read("VP8,vp9"), [Vp8, Vp9]);
+        // Not every client can show it, whatever LiveKit would let through.
+        assert_eq!(read("mime: video/vp8, mime: video/h264"), [Vp8]);
+        assert_eq!(read("vp9"), [Vp8, Vp9], "a camera needs VP8");
+    }
 }

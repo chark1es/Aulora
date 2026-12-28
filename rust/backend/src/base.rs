@@ -70,6 +70,11 @@ pub fn module() -> Module {
             "session details",
             include_str!("../migrations/0102_session_details.sql"),
         )
+        .migration(
+            113,
+            "sealing again",
+            include_str!("../migrations/0113_sealing_again.sql"),
+        )
         .migration(300, "core", include_str!("../migrations/0300_core.sql"))
         .migration(
             301,
@@ -82,6 +87,8 @@ pub fn module() -> Module {
             include_str!("../migrations/1600_installation.sql"),
         )
         .migration(1602, "trial", include_str!("../migrations/1602_trial.sql"))
+        .marked("receipts", "digest")
+        .marked_for_now("rate_limits", "key")
         .kept("encryption_keys")
         .kept("reseal_cursors")
         .kept("installation")
