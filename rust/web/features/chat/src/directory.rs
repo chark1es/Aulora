@@ -272,7 +272,7 @@ fn GroupView(kind: Kind, all: Memo<Vec<Group>>, arranging: Arranging, folds: Fol
                     <For each=channels key=Clone::clone let(id)>
                         <li data-channel=id.to_string()>
                             <Entry id=id.clone() />
-                            {under(id)}
+                            {under(id.clone())}
                         </li>
                     </For>
                 </ul>
