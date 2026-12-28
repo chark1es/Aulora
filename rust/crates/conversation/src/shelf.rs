@@ -129,6 +129,24 @@ impl Slot {
     }
 }
 
+/// Whether someone has written something here and not sent it: a message, a reply, another text
+/// for a message, or files. `own` is the person's own stream. Ask before all of it is deleted.
+/// Can wait for the disk.
+pub fn has_unsent_words(store: &Store, own: &str, channels: &[Id]) -> bool {
+    let files = store.draft(own, FILES).unwrap_or_default();
+    let files: Waiting = serde_json::from_str(&files.text).unwrap_or_default();
+    let written = |channel: &Id| {
+        let stream = stream(channel);
+        let mut texts = store.drafts(&stream).unwrap_or_default();
+        // This one names what is quoted, too, which nobody has written.
+        let unfinished = store.draft(&stream, UNFINISHED).unwrap_or_default().text;
+        texts.retain(|text| *text != unfinished);
+        let unfinished: Unfinished = serde_json::from_str(&unfinished).unwrap_or_default();
+        !unfinished.edits.is_empty() || texts.iter().any(|text| !text.trim().is_empty())
+    };
+    !files.is_empty() || channels.iter().any(written)
+}
+
 impl Shelf {
     /// The last event of the stream that is kept.
     pub fn cursor(&self, store: &Store, channel: &Id) -> Option<i64> {

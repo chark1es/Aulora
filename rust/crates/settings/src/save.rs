@@ -191,10 +191,24 @@ impl Settings {
     /// Sends everything that isn't saved on this page. What is wrong with it is in
     /// [`Settings::problem`], and then nothing was sent.
     pub fn save(&mut self, accounts: &mut Accounts, page: &Page, now: Now) -> Step {
+        let changed = self.changed(page);
+        self.save_some(accounts, page, &changed, now)
+    }
+
+    /// The same for these fields only, for a view that shows a part of the page. What someone
+    /// left unsaved in another part isn't sent without them seeing it.
+    pub fn save_some(
+        &mut self,
+        accounts: &mut Accounts,
+        page: &Page,
+        fields: &[Field],
+        now: Now,
+    ) -> Step {
         let Some(account) = accounts.account(self.number) else {
             return Step::default();
         };
-        let changed = self.changed(page);
+        let mut changed = self.changed(page);
+        changed.retain(|field| fields.contains(field));
         let written = |field: &Field| self.field(account, page, field);
         if changed
             .iter()

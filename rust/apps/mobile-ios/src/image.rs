@@ -213,6 +213,18 @@ pub fn take_photo(from: &Path, into: &Path) -> Option<About> {
     })
 }
 
+/// The longest side of a picture for a profile that is drawn again. Nobody sees it larger.
+const PORTRAIT: u32 = 1024;
+
+/// A smaller JPEG of a picture, upright, for a profile.
+pub fn portrait(path: &Path) -> Option<Vec<u8>> {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    autoreleasepool(|_| {
+        let image = Source::file(path)?.draw(PORTRAIT)?;
+        pack(&image, JPEG)
+    })
+}
+
 /// The size of a picture, and the small one for it.
 pub type Inspected = ((u32, u32), Option<Vec<u8>>);
 
