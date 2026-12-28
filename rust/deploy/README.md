@@ -49,6 +49,8 @@ if it owns its tables, or if the database has other migrations than its own.
   `auloractl reload-certificate` with the same options, for example as certbot's deploy hook. The proxy
   and the relay take it over without ending a call. The key stays readable for you alone: each of the
   two gets a copy that only its own account can read, in a volume that only root can enter.
+  `auloractl` never makes a certificate. With an authority of your own, let yours be valid for
+  825 days at most, because iPhones refuse a longer one.
 - **Another proxy has it** (Caddy, Traefik, a tunnel): send it to `127.0.0.1:8080` with WebSockets, and
   put its address into `AULORA_OUTER_PROXIES` as the bundled proxy sees it. That is usually the first
   address of the `front` network, `172.31.238.1`. Without it everyone shares one rate limit.
@@ -115,16 +117,7 @@ own.
 
 ## Moving from Aulora 1
 
-[The guide](../../docs/rust-redesign/import.md) says what to export, which old settings to bring, and
-what changes for people. On the new machine:
-
-```sh
-auloractl install --no-start                       # asks for the new address and mail relay
-auloractl import --old-env /path/to/old/.env       # takes over what you allow
-auloractl import /path/to/export --digest <sha256>
-auloractl import /path/to/export --verify
-auloractl install                                  # starts it. Look at it before you send anyone there
-```
+[Moving your server](../../docs/moving-to-2.md) leads through it, step by step. What the commands do:
 
 - `import --old-env` compares the push keys, addresses, mail, sign-in, encryption keys, a storage or
   LiveKit somewhere else, and the clients for GitHub and Google. It lists by name what is missing here or
@@ -231,12 +224,46 @@ doesn't know the key, the server ends and says so. If only an older key version 
 serves what it can, keeps trying, and reads that version's data as soon as the key is there. Backups need
 no key and go on.
 
+## Memory and processor
+
+Each service has a limit for memory, which is where one that went wrong stops. It isn't what a service
+needs, so together they may be more than the machine has. [SETTINGS.md](SETTINGS.md#memory-and-processor) has
+a setting for each.
+
+| Service | Memory | Why |
+| --- | --- | --- |
+| `server` | 2 GB | Half is for the processes that read documents, which look at this limit. The other half holds four large files that are saved at once (4 × 100 MB, plain and sealed), four password checks (4 × 51 MB) and 150 MB for the rest, which is just enough. Sixteen slow downloads of 100 MB at the same time need more: set 4 GB |
+| `postgres` | 1 GB | 128 MB of shared buffers, 36 connections with some megabytes each, 256 MB of shared memory. What is left is its cache |
+| `minio` | 1 GB | It takes its own share from this limit |
+| `livekit` | 1 GB | It forwards and doesn't encode. Large calls need a processor before they need memory |
+| `backup` | 512 MB | It copies in pieces of 1 MB, beside one `pg_dump` |
+| `operator`, `setup` | 2 GB | A restore reads files of 100 MB, and the import whole tables |
+| `proxy`, `coturn` | 256 MB | They pass everything on as it comes |
+| `vault` | 512 MB | |
+| `transcriber` | 2 GB | Its model takes up to 1.5 GB |
+
+**Processors** are shared by weight, and only when there aren't enough: calls first (2048), then people
+(1024), storage (512), transcripts (256) and backups (128). A fixed limit would leave processors idle, so
+there is none for the server, Postgres, the storage and LiveKit. The small services get one processor, because
+Docker refuses more than a machine has.
+
+**These numbers are calculated.** `test/limits.sh` measures them under load when
+[the workflow](../../.github/workflows/rust-deploy.yml) is started by hand. Compare its table with the limits
+before 2.0.
+
+`aulora doctor` and the owners' overview say when the server came close to its limit, lost a process to it, or
+waited for a processor. `auloractl check` says the same of every other service, and names those that ended and
+were started again. The kernel counts from the start of a container.
+
 ## Publishing a release
 
+[Releasing 2.0](../../docs/rust-redesign/releasing-2.md) explains the workflow. Whoever builds images of
+their own signs a manifest with a key of their own, and gives servers its public half in
+`AULORA_RELEASE_PUBLIC_KEY`:
+
 ```sh
-auloractl release new-key                       # once. The public half goes into the build
-docker build -f rust/deploy/Dockerfile --target server \
-  --build-arg AULORA_VERSION=2.0.0 --build-arg AULORA_RELEASE_KEYS=<public key> rust
+auloractl release new-key
+docker build -f rust/deploy/Dockerfile --target server --build-arg AULORA_VERSION=2.0.0 rust
 AULORA_RELEASE_PRIVATE_KEY=… auloractl release sign aulora-server.json
 ```
 

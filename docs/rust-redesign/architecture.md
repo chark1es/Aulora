@@ -69,6 +69,33 @@ memory-unsafe parser there. The server appends an incremental update with safe
 Rust of its own, and PDFium judges the result from a locked-down container, as
 LibreOffice judges the Office edits.
 
+**Reviewer decision · 28 December 2026.** The server may draw pages of a PDF with
+PDFium, for the web, iOS and Android, which then need no renderer of their own.
+The desktop keeps drawing by itself. These conditions hold:
+
+1. PDFium never runs in the server's own process. Each open file has a process
+   that gives up files, network, programs and unlisted system calls before it
+   gets the file. Where the system can't hold it, nothing is drawn, and
+   `aulora doctor` says which of the two it is and why.
+2. `PDF_PREVIEWS=false` turns it off. The web then offers the history and saving
+   to disk.
+3. PDFium still writes no PDF in the server.
+4. The version is pinned by checksum. Whoever publishes a release looks at
+   PDFium's and Chrome's security notices first, and at any other time once they
+   hear of a flaw that is being used. A fix for such a flaw reaches servers in a
+   release of its own within three days, and until then the notice to operators
+   says to turn pages off. Any other fix comes with the next release. CI warns
+   once the pinned version is older than 60 days.
+5. Pages are kept in memory only, and are gone as soon as anybody's access ends
+   or a file is deleted.
+
+Measured in CI in the server's base image with 2 processors and 4 GB: a page of a
+report takes 36 ms and 18 MiB with a new process, a scan 75 ms and 40 MiB, one of
+60 scans in 68 MB 157 ms and 104 MiB, and a map of 100,000 lines 566 ms and
+47 MiB. Two processes at once draw 30, 13, 8 and 2 of them in a second, and more
+processes draw no more. The image grows by about 4.3 MB compressed. See
+[the trial](../../rust/pdf-pages/README.md#as-a-small-server).
+
 ### Drive and Microsoft pause, 24 December 2026
 
 **Owner decision · 24 December 2026.** Drive and Microsoft integration is paused,
@@ -226,9 +253,9 @@ Stage the following paths on test channels in M5. Release through the existing c
 
 | Client | In-place replacement and recovery |
 | --- | --- |
-| macOS, Windows and Linux AppImage | Publish Tauri-compatible GPUI update artifacts through the existing [`latest.json` feed](../../apps/desktop/README.md#updates). Sign with the same updater key and preserve OS signing identity, application identity, install location, profile directory and deep links. Verify download, signature, restart and the next GPUI update. |
+| macOS, Windows and Linux AppImage | Publish [Tauri-compatible GPUI update artifacts](desktop-packages.md) through [a feed of their own](releasing-2.md#where-servers-and-apps-look), never through 1.x’s `latest.json`, which reaches people whose server still runs 1.x. The bridge uses the new feed once a server requires 2.0.0. Sign with the same updater key and preserve OS signing identity, application identity, install location, profile directory and deep links. Verify download, signature, restart and the next GPUI update. |
 | Linux | Install the Debian package verified against the signed release manifest via the signed apt repository. Test an in-place upgrade preserving package name, paths and user data. |
-| iOS and Android | Replace Expo in place on the same store listings. Preserve the [iOS bundle ID and Android package name](../../apps/mobile/app.json) (`dev.spwnd.aulora` on both), signing team, entitlements and Android app signing key. Increase build numbers and version codes. Verify sandbox continuity and store deep links. |
+| iOS and Android | Replace Expo in place on the same store listings, in [the channels that the owner sets](releasing-2.md#the-channels-in-the-stores). Preserve the [iOS bundle ID and Android package name](../../apps/mobile/app.json) (`dev.spwnd.aulora` on both), signing team, entitlements and Android app signing key. Increase build numbers and version codes. Verify sandbox continuity and store deep links. |
 | Web | Export drafts and unresolved sends through the bridge before reloading on the same origin. Retire stale service-worker assets and import the saved profiles. The 2.0 web client cannot recover unexported 1.x drafts or sends. |
 
 **Profile handoff.** The bridge reads `aulora.profiles.v1` and `aulora.activeProfile.v1` from [WebView or browser localStorage](../../packages/core/src/profiles.ts) and [Expo AsyncStorage](../../apps/mobile/src/lib/profiles.ts). On native clients atomically refresh a versioned, app-private `migration/v1/profiles.json` under the existing app data directory at startup and on changes. In 2.0 import once transactionally, preserving normalized server addresses, display names and active selection. Revalidate each origin under the [version gate](#discovery-and-version-gate), report malformed entries, deduplicate on retry and require fresh login. Never carry over cookies, tokens or cached endpoints. Web reads only the two profile keys for this handoff. For missed native bridge launches, use a one-time local reader of the preserved WebView origin or Expo store before cleanup. Offer manual profile import or re-entry if storage is unavailable.

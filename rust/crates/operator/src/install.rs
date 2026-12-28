@@ -452,6 +452,9 @@ impl Installer<'_> {
         if !problems.is_empty() {
             bail!("the settings aren't complete:\n- {}", problems.join("\n- "));
         }
+        if old.is_empty() {
+            self.alone(&env)?;
+        }
         self.choose_images(&mut env)?;
         self.ports(&env, &old)?;
         if options.dry_run {
@@ -521,6 +524,24 @@ impl Installer<'_> {
         machine
             .docker(&psql, Some(sql))
             .context("Postgres didn't take POSTGRES_PASSWORD")?;
+        Ok(())
+    }
+
+    /// Compose knows an installation by its name. Under one name two of them, such as
+    /// 1.x and 2.0, take each other's containers for leftovers and remove them.
+    fn alone(&self, env: &EnvFile) -> anyhow::Result<()> {
+        let name = env.get("COMPOSE_PROJECT_NAME").unwrap_or("aulora");
+        let filter = format!("label=com.docker.compose.project={name}");
+        let format = "{{.Label \"com.docker.compose.project.working_dir\"}}";
+        let list = ["ps", "--all", "--filter", &filter, "--format", format];
+        let there = self.machine.docker(&list, None)?;
+        if let Some(folder) = there.lines().next() {
+            bail!(
+                "this machine already has an installation called {name}, in {folder}. If it is \
+                 another one, such as Aulora 1, add --set COMPOSE_PROJECT_NAME=aulora2. If it is \
+                 this one, use its folder with --dir, because its .env has the passwords of its data"
+            );
+        }
         Ok(())
     }
 
@@ -741,6 +762,48 @@ mod tests {
         })
     }
 
+    /// Everyone on a machine can read arguments, and a program takes one that begins
+    /// with a dash for an option. So secrets go only through `.env`.
+    #[test]
+    fn no_secret_is_an_argument_whatever_it_begins_with() {
+        let names = [
+            "POSTGRES_PASSWORD",
+            "AULORA_DB_OWNER_PASSWORD",
+            "AULORA_DB_SERVER_PASSWORD",
+            "AULORA_DB_BACKUP_PASSWORD",
+            "S3_SECRET_KEY",
+            "AULORA_ENCRYPTION_KEY",
+            "SMTP_PASSWORD",
+            "LIVEKIT_API_SECRET",
+            "TURN_SECRET",
+            "OWNER_PASSWORD",
+        ];
+        let secret = |name: &str| format!("--synthetic-{name}");
+        let values = names.map(secret);
+        let given: Vec<_> = names
+            .into_iter()
+            .zip(values.iter().map(String::as_str))
+            .chain([("SMTP_USER", "mira")])
+            .collect();
+        let options = Options {
+            calls: true,
+            relay: true,
+            ..answers(&given)
+        };
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        run(&fake, &place.0, &options).unwrap();
+        let env = place.0.load().unwrap();
+        for name in names.iter().filter(|name| **name != "OWNER_PASSWORD") {
+            assert_eq!(env.exact(name), Some(secret(name).as_str()));
+        }
+        // Again, because then Postgres is told its password.
+        run(&fake, &place.0, &options).unwrap();
+        for text in fake.calls.borrow().iter().chain(fake.said.borrow().iter()) {
+            assert!(!text.contains("--synthetic"), "{text}");
+        }
+    }
+
     #[test]
     fn a_new_installation_gets_its_own_secrets_and_a_token() {
         let fake = docker(Rc::new(Cell::new(true)));
@@ -791,6 +854,35 @@ mod tests {
         run(&fake, &place.0, &answers(&[])).unwrap();
         let env = place.0.load().unwrap();
         assert_eq!(env.get("AULORA_ENCRYPTION_KEY"), None);
+    }
+
+    #[test]
+    fn two_installations_never_share_a_name() {
+        let fake = Fake::new(|call| {
+            Ok(if call.starts_with("compose version") {
+                "2.30.1".into()
+            } else if call.contains("compose.project=aulora ") {
+                "/srv/aulora/infra/docker\n/srv/aulora/infra/docker".into()
+            } else {
+                String::new()
+            })
+        });
+        let place = Temporary::create();
+        let mut options = answers(&[]);
+        options.no_start = true;
+        let error = run(&fake, &place.0, &options).unwrap_err().to_string();
+        assert!(
+            error.contains("infra/docker") && error.contains("aulora2"),
+            "{error}"
+        );
+        assert!(!place.0.env().exists());
+        let mut options = answers(&[("COMPOSE_PROJECT_NAME", "aulora2")]);
+        options.no_start = true;
+        run(&fake, &place.0, &options).unwrap();
+        // Its own containers are no reason to refuse a repair.
+        let mut options = answers(&[("COMPOSE_PROJECT_NAME", "aulora")]);
+        options.no_start = true;
+        run(&fake, &place.0, &options).unwrap();
     }
 
     #[test]

@@ -31,7 +31,7 @@ fn odd() -> Refusal {
 }
 
 /// The items in order, a part's worth at a time. At least one part, which can be empty.
-fn split<T: Serialize>(items: Vec<T>) -> Result<Vec<Vec<T>>, Refusal> {
+pub(in crate::files) fn split<T: Serialize>(items: Vec<T>) -> Result<Vec<Vec<T>>, Refusal> {
     let (mut parts, mut size) = (vec![Vec::new()], 0);
     for item in items {
         let more = serde_json::to_vec(&item).map_err(|_| odd())?.len();

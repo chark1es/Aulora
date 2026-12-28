@@ -134,6 +134,8 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `DOCUMENT_MEMORY_MB` | half of the machine's | Memory for reading documents, all together, from 128 to 2048. |
 | `DOCUMENT_SECONDS` | 30 | How long reading or changing one document may take. |
 | `DOCUMENT_WORKER` | the server itself | The program that reads documents. Only for tests and special builds. |
+| `PDF_PREVIEWS` | true | `false` draws no pages of a PDF for the web and phones. They then offer to save the file. |
+| `PDFIUM_LIBRARY` | the one in the image | PDFium, which draws pages for the web and phones. Without the file no pages are drawn. |
 
 ## Calls
 
@@ -233,6 +235,29 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `AULORA_COOLIFY_URL` |  | Coolify's address. |
 | `AULORA_COOLIFY_APPLICATION_UUID` |  | This server's application there. |
 | `AULORA_COOLIFY_API_TOKEN` 🔒 |  | A token that may change and deploy it. |
+
+## Memory and processor
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `POSTGRES_MEMORY_LIMIT` | 1g | Memory for this service, such as `512m` or `2g`. `0` sets no limit. Postgres. Its buffers take 128 MB, and each connection some. |
+| `POSTGRES_CPUS` | 0 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `MINIO_MEMORY_LIMIT` | 1g | Memory for this service, such as `512m` or `2g`. `0` sets no limit. The file storage. |
+| `MINIO_CPUS` | 0 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `AULORA_SERVER_MEMORY_LIMIT` | 2g | Memory for this service, such as `512m` or `2g`. `0` sets no limit. The server. Reading documents gets half of its memory. Give it `4g` if people often work on files of 100 MB at the same time. |
+| `AULORA_SERVER_CPUS` | 0 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `AULORA_PROXY_MEMORY_LIMIT` | 256m | Memory for this service, such as `512m` or `2g`. `0` sets no limit. The proxy, and the service that copies its certificate. |
+| `AULORA_PROXY_CPUS` | 1 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `BACKUP_MEMORY_LIMIT` | 512m | Memory for this service, such as `512m` or `2g`. `0` sets no limit. The backups. |
+| `BACKUP_CPUS` | 1 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `AULORA_OPERATOR_MEMORY_LIMIT` | 2g | Memory for this service, such as `512m` or `2g`. `0` sets no limit. `setup`, and single commands such as a restore or the import from 1.x. |
+| `AULORA_OPERATOR_CPUS` | 0 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `LIVEKIT_MEMORY_LIMIT` | 1g | Memory for this service, such as `512m` or `2g`. `0` sets no limit. LiveKit. |
+| `LIVEKIT_CPUS` | 0 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `TURN_MEMORY_LIMIT` | 256m | Memory for this service, such as `512m` or `2g`. `0` sets no limit. The call relay. |
+| `TURN_CPUS` | 1 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `VAULT_MEMORY_LIMIT` | 512m | Memory for this service, such as `512m` or `2g`. `0` sets no limit. The bundled Vault. |
+| `VAULT_CPUS` | 1 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
 
 ## Commercial license
 

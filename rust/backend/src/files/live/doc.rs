@@ -1,0 +1,789 @@
+//! A Google Doc as the Docs API gives it, and as the wire's Word model.
+//!
+//! Google counts places in UTF-16 units over the whole tab, with one more for each table,
+//! row and cell. The wire counts paragraphs, and characters in each. So the tree here keeps
+//! the size of everything. If the sizes don't add up to the places that Google gave, the
+//! tab is shown and can't be edited: a wrong place would change something else.
+use super::super::edit::Refusal;
+use aulora_api::documents::{
+    Align, Block, ListItem, ListKind, Locked, Paragraph, Run, Style, Table, TableCell, TableRow,
+    TextFormat,
+};
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap};
+
+/// Reads as this character: a picture, a mention and so on.
+pub(super) const OBJECT: char = '\u{fffc}';
+/// Google's break inside a paragraph. The wire has `\n`, as in a Word file.
+pub(super) const BREAK: char = '\u{b}';
+pub(super) const NORMAL: &str = "NORMAL_TEXT";
+const SUGGESTED: &str = "a suggestion in Google Docs waits there";
+const BY_SUGGESTION: &str = "a suggestion in Google Docs changes this paragraph";
+
+// --- What Google sends, as far as it is used ---
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RawDocument {
+    revision_id: Option<String>,
+    #[serde(default)]
+    tabs: Vec<RawTab>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTab {
+    #[serde(default)]
+    tab_properties: RawTabProperties,
+    #[serde(default)]
+    child_tabs: Vec<RawTab>,
+    #[serde(default)]
+    document_tab: RawDocumentTab,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawTabProperties {
+    tab_id: String,
+    title: String,
+    nesting_level: u32,
+    index: usize,
+    parent_tab_id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawDocumentTab {
+    body: RawBody,
+    lists: HashMap<String, RawList>,
+    named_styles: RawStyles,
+    named_ranges: BTreeMap<String, RawRanges>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawBody {
+    content: Vec<RawElement>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawRanges {
+    named_ranges: Vec<RawRange>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawRange {
+    named_range_id: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawList {
+    list_properties: RawListProperties,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawListProperties {
+    nesting_levels: Vec<RawLevel>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawLevel {
+    glyph_type: String,
+    glyph_symbol: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawStyles {
+    styles: Vec<RawStyle>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawStyle {
+    named_style_type: String,
+    text_style: RawText,
+}
+
+/// Google leaves out what is 0.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawElement {
+    start_index: u32,
+    end_index: u32,
+    paragraph: Option<RawParagraph>,
+    table: Option<RawTable>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawParagraph {
+    elements: Vec<RawPiece>,
+    paragraph_style: RawParagraphStyle,
+    bullet: Option<RawBullet>,
+    suggested_paragraph_style_changes: serde_json::Map<String, serde_json::Value>,
+    suggested_bullet_changes: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawParagraphStyle {
+    named_style_type: Option<String>,
+    alignment: Option<String>,
+    direction: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawBullet {
+    list_id: String,
+    nesting_level: u8,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawPiece {
+    start_index: u32,
+    end_index: u32,
+    text_run: Option<RawRun>,
+    #[serde(flatten)]
+    other: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawRun {
+    content: String,
+    text_style: RawText,
+    suggested_insertion_ids: Vec<String>,
+    suggested_deletion_ids: Vec<String>,
+    suggested_text_style_changes: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawText {
+    bold: Option<bool>,
+    italic: Option<bool>,
+    underline: Option<bool>,
+    strikethrough: Option<bool>,
+    font_size: Option<RawSize>,
+    foreground_color: Option<RawOptionalColor>,
+    weighted_font_family: Option<RawFont>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawSize {
+    magnitude: f64,
+    unit: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawOptionalColor {
+    color: Option<RawColor>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawColor {
+    rgb_color: RawRgb,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawRgb {
+    red: f64,
+    green: f64,
+    blue: f64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawFont {
+    font_family: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawTable {
+    columns: u32,
+    table_rows: Vec<RawRow>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawRow {
+    table_cells: Vec<RawCell>,
+    suggested_insertion_ids: Vec<String>,
+    suggested_deletion_ids: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCell {
+    content: Vec<RawElement>,
+    table_cell_style: RawCellStyle,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCellStyle {
+    row_span: Option<u32>,
+    column_span: Option<u32>,
+}
+
+// --- The tree ---
+
+#[derive(Clone, Debug)]
+pub(super) struct Doc {
+    /// None if the person may only read it.
+    pub revision: Option<String>,
+    /// Each after its parent, in the order that Google shows.
+    pub tabs: Vec<Tab>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Tab {
+    pub id: String,
+    pub title: String,
+    pub level: u32,
+    pub index: usize,
+    pub parent: Option<String>,
+    pub styles: Vec<Style>,
+    pub looks: Vec<TextFormat>,
+    pub body: Vec<Node>,
+    /// Names and IDs of the ranges that Aulora left, see `Plan::mark`.
+    pub marks: Vec<(String, String)>,
+    /// All places are what Google says they are.
+    pub exact: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Node {
+    Paragraph(Par),
+    Table(Grid),
+    /// A section break or a table of contents.
+    Fixed(u32),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Par {
+    pub units: Vec<Unit>,
+    pub style: Option<String>,
+    pub align: Option<Align>,
+    pub right_to_left: bool,
+    pub list: Option<ListItem>,
+    /// Why all of it can't be edited.
+    pub closed: Option<&'static str>,
+    /// This edit changed it.
+    pub touched: bool,
+}
+
+/// One character, or one thing that isn't text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Unit {
+    pub letter: char,
+    /// In Google's units.
+    pub size: u32,
+    /// Its place in [`Tab::looks`].
+    pub look: u32,
+    pub lock: Option<&'static str>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Grid {
+    pub rows: Vec<Vec<Cell>>,
+    pub columns: usize,
+    /// Cells that are merged or missing, so a row or column isn't one of each.
+    pub uneven: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Cell {
+    pub across: u32,
+    /// By a merged cell to its left. Nothing of it is shown.
+    pub hidden: bool,
+    /// By a merged cell above it.
+    pub continues: bool,
+    pub body: Vec<Node>,
+}
+
+pub(super) fn sizes(body: &[Node]) -> u32 {
+    body.iter().map(Node::size).sum()
+}
+
+impl Node {
+    pub fn size(&self) -> u32 {
+        match self {
+            Self::Paragraph(par) => par.size(),
+            // One for the table and one for its end, one for each row and each cell.
+            Self::Table(grid) => {
+                let cells = |row: &Vec<Cell>| {
+                    let each = row.iter().map(|cell| 1 + sizes(&cell.body));
+                    1 + each.sum::<u32>()
+                };
+                2 + grid.rows.iter().map(cells).sum::<u32>()
+            }
+            Self::Fixed(size) => *size,
+        }
+    }
+}
+
+impl Par {
+    /// With the line end.
+    pub fn size(&self) -> u32 {
+        self.offset(self.units.len()) + 1
+    }
+
+    /// Google's units before this character.
+    pub fn offset(&self, at: usize) -> u32 {
+        self.units[..at].iter().map(|unit| unit.size).sum()
+    }
+
+    pub fn text(&self) -> String {
+        self.units.iter().map(|unit| unit.letter).collect()
+    }
+}
+
+// --- Reading ---
+
+fn read_format(raw: &RawText) -> TextFormat {
+    let size = raw.font_size.as_ref();
+    let size = size.filter(|size| size.unit == "PT" && size.magnitude > 0.0);
+    let color = raw.foreground_color.as_ref();
+    let part = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    TextFormat {
+        bold: raw.bold,
+        italic: raw.italic,
+        underline: raw.underline,
+        strike: raw.strikethrough,
+        size: size.map(|size| (size.magnitude * 2.0).round() as u32),
+        color: color.and_then(|color| color.color.as_ref()).map(|color| {
+            let RawRgb { red, green, blue } = color.rgb_color;
+            format!("{:02x}{:02x}{:02x}", part(red), part(green), part(blue))
+        }),
+        font: raw
+            .weighted_font_family
+            .as_ref()
+            .map(|font| font.font_family.clone())
+            .filter(|name| !name.is_empty()),
+    }
+}
+
+/// What a piece that isn't text is.
+fn object(names: &HashMap<String, serde_json::Value>) -> &'static str {
+    for (name, reason) in [
+        ("inlineObjectElement", "a picture is there"),
+        ("footnoteReference", "a footnote is there"),
+        ("pageBreak", "a page break is there"),
+        ("columnBreak", "a column break is there"),
+        ("horizontalRule", "a line is there"),
+        ("equation", "an equation is there"),
+        ("person", "somebody is mentioned there"),
+        ("richLink", "a link with a card is there"),
+        ("dateElement", "a date is there"),
+        ("dropdown", "a list to choose from is there"),
+        ("autoText", "a page number is there"),
+    ] {
+        if names.contains_key(name) {
+            return reason;
+        }
+    }
+    "something that can't be edited here is there"
+}
+
+struct Reader<'a> {
+    looks: Vec<TextFormat>,
+    lists: &'a HashMap<String, RawList>,
+    exact: bool,
+}
+
+impl Reader<'_> {
+    fn look(&mut self, raw: &RawText) -> u32 {
+        let format = read_format(raw);
+        // The same few come again and again, mostly one after another.
+        let known = self.looks.iter().rposition(|look| *look == format);
+        let at = known.unwrap_or_else(|| {
+            self.looks.push(format);
+            self.looks.len() - 1
+        });
+        u32::try_from(at).unwrap_or(0)
+    }
+
+    fn paragraph(&mut self, raw: &RawParagraph) -> Par {
+        let mut units = Vec::new();
+        let mut end = false;
+        for piece in &raw.elements {
+            // Nothing follows the line end.
+            self.exact &= !end;
+            let Some(run) = &piece.text_run else {
+                units.push(Unit {
+                    letter: OBJECT,
+                    size: piece.end_index.saturating_sub(piece.start_index),
+                    look: 0,
+                    lock: Some(object(&piece.other)),
+                });
+                continue;
+            };
+            let look = self.look(&run.text_style);
+            let waits = !run.suggested_insertion_ids.is_empty()
+                || !run.suggested_deletion_ids.is_empty()
+                || !run.suggested_text_style_changes.is_empty();
+            for letter in run.content.chars() {
+                self.exact &= !end;
+                if letter == '\n' {
+                    end = true;
+                    continue;
+                }
+                units.push(Unit {
+                    letter: if letter == BREAK { '\n' } else { letter },
+                    size: letter.len_utf16() as u32,
+                    look,
+                    lock: waits.then_some(SUGGESTED),
+                });
+            }
+        }
+        self.exact &= end;
+        let style = &raw.paragraph_style;
+        let right_to_left = style.direction.as_deref() == Some("RIGHT_TO_LEFT");
+        let changing = !raw.suggested_paragraph_style_changes.is_empty()
+            || !raw.suggested_bullet_changes.is_empty();
+        Par {
+            units,
+            style: style.named_style_type.clone(),
+            align: style
+                .alignment
+                .as_deref()
+                .and_then(|name| match (name, right_to_left) {
+                    ("START", false) | ("END", true) => Some(Align::Left),
+                    ("END", false) | ("START", true) => Some(Align::Right),
+                    ("CENTER", _) => Some(Align::Center),
+                    ("JUSTIFIED", _) => Some(Align::Justify),
+                    _ => None,
+                }),
+            right_to_left,
+            list: raw.bullet.as_ref().map(|bullet| self.list(bullet)),
+            closed: changing.then_some(BY_SUGGESTION),
+            touched: false,
+        }
+    }
+
+    fn list(&self, bullet: &RawBullet) -> ListItem {
+        let level = usize::from(bullet.nesting_level);
+        let list = self.lists.get(&bullet.list_id);
+        let known = list.and_then(|list| list.list_properties.nesting_levels.get(level));
+        let kind = match known {
+            Some(raw) if !raw.glyph_symbol.is_empty() => ListKind::Bullet,
+            Some(raw) if matches!(raw.glyph_type.as_str(), "" | "GLYPH_TYPE_UNSPECIFIED") => {
+                ListKind::Check
+            }
+            Some(raw) if raw.glyph_type != "NONE" => ListKind::Number,
+            _ => ListKind::Bullet,
+        };
+        ListItem {
+            kind,
+            level: bullet.nesting_level,
+        }
+    }
+
+    fn table(&mut self, raw: &RawTable) -> Grid {
+        let columns = raw.columns as usize;
+        // For each column, how many rows a cell above still covers.
+        let mut above = vec![0u32; columns];
+        let mut uneven = false;
+        let mut rows = Vec::with_capacity(raw.table_rows.len());
+        for row in &raw.table_rows {
+            uneven |= row.table_cells.len() != columns;
+            // Google says which rows are only suggested, and they count all the same.
+            uneven |= !row.suggested_insertion_ids.is_empty();
+            uneven |= !row.suggested_deletion_ids.is_empty();
+            let (mut cells, mut left) = (Vec::with_capacity(columns), 0u32);
+            for (column, cell) in row.table_cells.iter().enumerate() {
+                let style = &cell.table_cell_style;
+                let across = style.column_span.unwrap_or(1).max(1);
+                let down = style.row_span.unwrap_or(1).max(1);
+                uneven |= across > 1 || down > 1;
+                let hidden = left > 0;
+                left = left.saturating_sub(1);
+                let covered = above.get(column).copied().unwrap_or(0) > 0;
+                if let Some(rest) = above.get_mut(column) {
+                    *rest = rest.saturating_sub(1);
+                }
+                if !hidden && !covered {
+                    left = across - 1;
+                    for rest in above.iter_mut().skip(column).take(across as usize) {
+                        *rest = down - 1;
+                    }
+                }
+                cells.push(Cell {
+                    across,
+                    hidden: hidden && !covered,
+                    continues: covered,
+                    body: self.body(&cell.content),
+                });
+            }
+            rows.push(cells);
+        }
+        Grid {
+            rows,
+            columns,
+            uneven,
+        }
+    }
+
+    fn body(&mut self, raw: &[RawElement]) -> Vec<Node> {
+        let mut nodes = Vec::with_capacity(raw.len());
+        for element in raw {
+            let node = match (&element.paragraph, &element.table) {
+                (Some(paragraph), _) => Node::Paragraph(self.paragraph(paragraph)),
+                (None, Some(table)) => Node::Table(self.table(table)),
+                (None, None) => Node::Fixed(element.end_index.saturating_sub(element.start_index)),
+            };
+            self.exact &= u64::from(element.start_index) + u64::from(node.size())
+                == u64::from(element.end_index);
+            nodes.push(node);
+        }
+        nodes
+    }
+}
+
+/// `HEADING_2` is `Heading 2`.
+fn style_name(id: &str) -> String {
+    let mut name = id.replace('_', " ").to_lowercase();
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    name
+}
+
+fn read_style(raw: &RawStyle) -> Style {
+    let id = raw.named_style_type.clone();
+    let heading = id.strip_prefix("HEADING_");
+    Style {
+        name: style_name(&id),
+        kind: "paragraph".into(),
+        based_on: (id != NORMAL).then(|| NORMAL.into()),
+        heading: heading.and_then(|level| level.parse().ok()),
+        format: read_format(&raw.text_style),
+        id,
+    }
+}
+
+fn read_tab(raw: &RawTab, tabs: &mut Vec<Tab>) {
+    let inside = &raw.document_tab;
+    let mut reader = Reader {
+        looks: vec![TextFormat::default()],
+        lists: &inside.lists,
+        exact: true,
+    };
+    let body = reader.body(&inside.body.content);
+    let mut at = 0;
+    for (element, node) in inside.body.content.iter().zip(&body) {
+        reader.exact &= element.start_index == at;
+        at += node.size();
+    }
+    let marks = inside.named_ranges.iter().flat_map(|(name, found)| {
+        let ours = found
+            .named_ranges
+            .iter()
+            .filter(|_| super::docs::is_marker(name));
+        ours.map(|range| (name.clone(), range.named_range_id.clone()))
+    });
+    let known = &raw.tab_properties;
+    tabs.push(Tab {
+        id: known.tab_id.clone(),
+        title: known.title.clone(),
+        level: known.nesting_level,
+        index: known.index,
+        parent: known.parent_tab_id.clone().filter(|id| !id.is_empty()),
+        styles: inside.named_styles.styles.iter().map(read_style).collect(),
+        marks: marks.collect(),
+        exact: reader.exact,
+        looks: reader.looks,
+        body,
+    });
+    for child in &raw.child_tabs {
+        read_tab(child, tabs);
+    }
+}
+
+pub(super) fn read(bytes: &[u8]) -> Result<Doc, Refusal> {
+    let raw: RawDocument = serde_json::from_slice(bytes)
+        .map_err(|_| Refusal::No("Google's answer can't be read".into()))?;
+    let mut tabs = Vec::new();
+    for tab in &raw.tabs {
+        read_tab(tab, &mut tabs);
+    }
+    if tabs.is_empty() {
+        return Err(Refusal::No("the document has no tabs".into()));
+    }
+    Ok(Doc {
+        revision: raw.revision_id.filter(|id| !id.is_empty()),
+        tabs,
+    })
+}
+
+// --- For the wire ---
+
+pub(super) fn shown(par: &Par, looks: &[TextFormat], index: usize) -> Paragraph {
+    let (mut runs, mut locked): (Vec<Run>, Vec<Locked>) = (Vec::new(), Vec::new());
+    let mut last: Option<Unit> = None;
+    for (at, unit) in par.units.iter().enumerate() {
+        match runs.last_mut() {
+            Some(run) if last.is_some_and(|last| last.look == unit.look) => run.end = at + 1,
+            _ => runs.push(Run {
+                start: at,
+                end: at + 1,
+                format: looks.get(unit.look as usize).cloned().unwrap_or_default(),
+            }),
+        }
+        if let Some(reason) = unit.lock.or(par.closed) {
+            match locked.last_mut() {
+                Some(part) if part.end == at && part.reason == reason => part.end = at + 1,
+                _ => locked.push(Locked {
+                    start: at,
+                    end: at + 1,
+                    reason: reason.into(),
+                }),
+            }
+        }
+        last = Some(*unit);
+    }
+    Paragraph {
+        index,
+        text: par.text(),
+        locked,
+        runs,
+        style: par.style.clone(),
+        align: par.align,
+        list: par.list,
+    }
+}
+
+#[derive(Default)]
+struct Count {
+    paragraphs: usize,
+    tables: usize,
+}
+
+fn block(node: &Node, looks: &[TextFormat], count: &mut Count) -> Block {
+    match node {
+        Node::Paragraph(par) => {
+            let index = count.paragraphs;
+            count.paragraphs += 1;
+            Block::Paragraph(shown(par, looks, index))
+        }
+        Node::Table(grid) => {
+            let index = count.tables;
+            count.tables += 1;
+            let mut rows = Vec::with_capacity(grid.rows.len());
+            for row in &grid.rows {
+                let mut cells = Vec::with_capacity(row.len());
+                for cell in row {
+                    // Counted also where nothing is shown, as the edits count.
+                    let blocks: Vec<Block> = cell
+                        .body
+                        .iter()
+                        .map(|node| block(node, looks, count))
+                        .collect();
+                    if !cell.hidden {
+                        cells.push(TableCell {
+                            span: cell.across,
+                            continues: cell.continues,
+                            blocks: if cell.continues { Vec::new() } else { blocks },
+                        });
+                    }
+                }
+                rows.push(TableRow { cells });
+            }
+            Block::Table(Table { index, rows })
+        }
+        Node::Fixed(_) => Block::Other,
+    }
+}
+
+impl Tab {
+    pub fn blocks(&self) -> Vec<Block> {
+        // The first section has a break of its own that nobody sees.
+        let first = matches!(self.body.first(), Some(Node::Fixed(1)));
+        let mut count = Count::default();
+        let nodes = self.body.iter().skip(usize::from(first));
+        nodes
+            .map(|node| block(node, &self.looks, &mut count))
+            .collect()
+    }
+
+    /// The text of every paragraph, in the order that the wire counts them.
+    pub fn texts(&self) -> Vec<(String, bool)> {
+        fn walk(body: &[Node], found: &mut Vec<(String, bool)>) {
+            for node in body {
+                match node {
+                    Node::Paragraph(par) => found.push((par.text(), par.touched)),
+                    Node::Table(grid) => {
+                        for cell in grid.rows.iter().flatten() {
+                            walk(&cell.body, found);
+                        }
+                    }
+                    Node::Fixed(_) => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(&self.body, &mut found);
+        found
+    }
+
+    /// What each table holds, in the order that the wire counts them.
+    pub fn tables(&self) -> Vec<String> {
+        fn walk(body: &[Node], found: &mut Vec<String>) {
+            for node in body {
+                let Node::Table(grid) = node else { continue };
+                let own = found.len();
+                found.push(String::new());
+                let mut all = String::new();
+                for row in &grid.rows {
+                    all.push('\u{1e}');
+                    for cell in row {
+                        all.push('\u{1f}');
+                        for node in &cell.body {
+                            if let Node::Paragraph(par) = node {
+                                all.push('\u{1d}');
+                                all.push_str(&par.text());
+                            }
+                        }
+                        walk(&cell.body, found);
+                    }
+                }
+                found[own] = all;
+            }
+        }
+        let mut found = Vec::new();
+        walk(&self.body, &mut found);
+        found
+    }
+
+    /// About how much memory it takes.
+    pub fn weight(&self) -> usize {
+        fn walk(body: &[Node]) -> usize {
+            let each = body.iter().map(|node| match node {
+                Node::Paragraph(par) => {
+                    size_of::<Node>() + par.units.len() * size_of::<Unit>() + 64
+                }
+                Node::Table(grid) => {
+                    let cells = grid.rows.iter().flatten();
+                    cells.map(|cell| 96 + walk(&cell.body)).sum::<usize>() + 128
+                }
+                Node::Fixed(_) => size_of::<Node>(),
+            });
+            each.sum()
+        }
+        walk(&self.body) + self.looks.len() * size_of::<TextFormat>() + 1024
+    }
+}

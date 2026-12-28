@@ -28,6 +28,10 @@ AULORA_LEGACY_HOSTS=convex.example.com
 AULORA_LEGACY_ORIGIN=https://convex.example.com:8443
 AULORA_OUTER_PROXIES=203.0.113.7
 SETTINGS
+# Secrets that look like options. Everything below runs with them.
+dashed='POSTGRES_PASSWORD AULORA_DB_OWNER_PASSWORD AULORA_DB_SERVER_PASSWORD AULORA_DB_BACKUP_PASSWORD
+  S3_SECRET_KEY LIVEKIT_API_SECRET TURN_SECRET'
+for name in $dashed; do echo "$name=--synthetic-0123456789abcdef-$name"; done >> "$work/answers"
 # 1.x had a key pair for browser notifications, and without it nothing starts.
 if ctl install --yes --no-start --answers "$work/answers" 2> "$work/errors"; then
   fail 'it ended the notifications of every browser'
@@ -58,6 +62,12 @@ ask https://team.example.com:8443/v2/config | has '"apiVersion":2'
 ask -D - -o /dev/null https://team.example.com:8443/ | has -i '^strict-transport-security: max-age=31536000'
 [ "$(status http://localhost:8080/v2/config)" = 308 ]
 if ask --tls-max 1.1 https://team.example.com:8443/ 2>/dev/null; then fail 'it speaks TLS 1.1'; fi
+
+step 'secrets may look like options'
+for name in $dashed; do
+  [ "$(setting "$name")" = "--synthetic-0123456789abcdef-$name" ] || fail "$name didn't arrive"
+done
+sql 'SELECT 1'
 
 step 'the health check goes through the same door'
 proxy_asks_itself

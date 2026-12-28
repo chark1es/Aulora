@@ -3,7 +3,7 @@ resolver = "3"
 members = ["apps/*", "crates/*", "licenses", "server", "import", "backend"]
 # Workspaces of their own: the file log with its editors and Drive sync, which the
 # server uses, and the call engine, which downloads and links libwebrtc.
-exclude = ["files", "crates/media"]
+exclude = ["files", "crates/media", "pdf-pages"]
 
 [workspace.package]
 version = "0.1.0"

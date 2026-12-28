@@ -8,7 +8,7 @@ use super::{
 use crate::{
     Env, Outbound, Reply, Request, State, TranscriberHealth, WorkerHealth, access, administration,
     attachments::room,
-    connections, examine_workers,
+    connections, examine_pages, examine_workers,
     keys::{explain, may_pass},
     mail::{self, Seen},
     meetings,
@@ -70,9 +70,10 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
         None => state.outbound().clone(),
     };
     let env = environment(state).await;
-    let (stored, documents, relayed, livekit, turn, transcripts) = tokio::join!(
+    let (stored, documents, pages, relayed, livekit, turn, transcripts) = tokio::join!(
         storage(state),
         documents(state),
+        pages(state),
         push(state, &env, &outbound),
         calls(state, &outbound),
         relays(state, &env, effort == Effort::Full),
@@ -82,10 +83,12 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.extend(trial(state).await);
     findings.extend(database(state).await);
     findings.extend(encryption(state));
+    findings.extend(limits());
     findings.push(queue(state).await);
     findings.push(stored);
     findings.extend(deleted_files(state).await);
     findings.push(documents);
+    findings.push(pages);
     let sign_in = !matches!(effort, Effort::Regular { sign_in: false });
     findings.push(smtp(state, sign_in).await);
     findings.extend(letters(state).await);
@@ -240,6 +243,16 @@ pub(crate) fn encryption(state: &State) -> Vec<Finding> {
     findings
 }
 
+/// Of this container alone. `auloractl check` looks at the others from outside.
+fn limits() -> Option<Finding> {
+    let usage = aulora_operator::limits::Usage::here()?;
+    let setting = aulora_operator::limits::setting("server")?;
+    Some(match usage.problem(setting) {
+        Some(why) => finding("limits", Level::Warning, format!("the server: {why}")),
+        None => finding("limits", Level::Ok, usage.summary()),
+    })
+}
+
 async fn queue(state: &State) -> Finding {
     let now = state.now();
     let counts = sqlx::query_as::<_, (i64, i64, Option<i64>)>(
@@ -319,12 +332,21 @@ async fn deleted_files(state: &State) -> Option<Finding> {
 /// Starts the process that reads documents once, and says what it could still open.
 async fn documents(state: &State) -> Finding {
     let (health, said) = examine_workers(state).await;
-    let level = match health {
+    finding("documents", level(health), said)
+}
+
+/// The same for the one that draws pages.
+async fn pages(state: &State) -> Finding {
+    let (health, said) = examine_pages(state).await;
+    finding("pages", level(health), said)
+}
+
+fn level(health: WorkerHealth) -> Level {
+    match health {
         WorkerHealth::Ok => Level::Ok,
         WorkerHealth::Warning => Level::Warning,
         WorkerHealth::Broken => Level::Broken,
-    };
-    finding("documents", level, said)
+    }
 }
 
 /// What became of real letters. The relay can take the sign-in and still refuse

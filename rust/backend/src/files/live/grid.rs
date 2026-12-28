@@ -1,0 +1,628 @@
+//! A Google Sheet as the Sheets API gives it, a window at a time, and as the wire's
+//! workbook. Rows and columns count from zero here, and the end of an area isn't in it.
+use super::super::edit::Refusal;
+use aulora_api::documents::{self as wire, Cell, CellContent, CellFormat, CellResult, Horizontal};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+/// The structure of a spreadsheet, without its cells.
+pub(super) const STRUCTURE: &str = "sheets(properties(sheetId,title,index,sheetType,hidden,\
+    gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),merges),\
+    developerMetadata(metadataId,metadataKey,metadataValue)";
+/// A window with what is in it.
+pub(super) const WINDOW: &str = "sheets(properties(sheetId),data(startRow,startColumn,\
+    rowData(values(userEnteredValue,effectiveValue,userEnteredFormat(numberFormat,\
+    backgroundColorStyle,horizontalAlignment,wrapStrategy,textFormat(foregroundColorStyle,\
+    fontFamily,fontSize,bold,italic,strikethrough,underline)))),\
+    rowMetadata(pixelSize,hiddenByUser,hiddenByFilter),\
+    columnMetadata(pixelSize,hiddenByUser,hiddenByFilter)))";
+/// The key of what edits leave behind.
+pub(super) const KEY: &str = "aulora";
+/// How wide a column and how high a row is that nobody has changed, in pixels.
+pub(super) const USUAL: (u32, u32) = (100, 21);
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawBook {
+    sheets: Vec<RawSheet>,
+    developer_metadata: Vec<RawMetadata>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawMetadata {
+    metadata_id: i64,
+    metadata_key: String,
+    metadata_value: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawSheet {
+    properties: RawProperties,
+    merges: Vec<RawArea>,
+    data: Vec<RawData>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawProperties {
+    sheet_id: i64,
+    title: String,
+    index: usize,
+    sheet_type: String,
+    hidden: bool,
+    grid_properties: RawGrid,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawGrid {
+    row_count: u32,
+    column_count: u32,
+    frozen_row_count: u32,
+    frozen_column_count: u32,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawArea {
+    start_row_index: u32,
+    end_row_index: u32,
+    start_column_index: u32,
+    end_column_index: u32,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawData {
+    start_row: u32,
+    start_column: u32,
+    row_data: Vec<RawRow>,
+    row_metadata: Vec<RawSize>,
+    column_metadata: Vec<RawSize>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawRow {
+    values: Vec<RawCell>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawSize {
+    pixel_size: Option<u32>,
+    hidden_by_user: bool,
+    hidden_by_filter: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCell {
+    user_entered_value: Option<RawValue>,
+    effective_value: Option<RawValue>,
+    user_entered_format: Option<RawFormat>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawValue {
+    number_value: Option<f64>,
+    string_value: Option<String>,
+    bool_value: Option<bool>,
+    formula_value: Option<String>,
+    error_value: Option<RawError>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawError {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawFormat {
+    number_format: Option<RawNumber>,
+    background_color_style: Option<RawColor>,
+    horizontal_alignment: Option<String>,
+    wrap_strategy: Option<String>,
+    text_format: RawText,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawNumber {
+    pattern: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawColor {
+    rgb_color: Option<RawRgb>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawRgb {
+    red: f64,
+    green: f64,
+    blue: f64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawText {
+    foreground_color_style: Option<RawColor>,
+    font_family: Option<String>,
+    font_size: Option<f64>,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    strikethrough: Option<bool>,
+    underline: Option<bool>,
+}
+
+// --- Places ---
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Area {
+    pub top: u32,
+    pub left: u32,
+    pub bottom: u32,
+    pub right: u32,
+}
+
+impl Area {
+    pub fn holds(&self, row: u32, column: u32) -> bool {
+        (self.top..self.bottom).contains(&row) && (self.left..self.right).contains(&column)
+    }
+
+    pub fn cells(&self) -> u64 {
+        let side = |from: u32, to: u32| u64::from(to.saturating_sub(from));
+        side(self.top, self.bottom) * side(self.left, self.right)
+    }
+
+    /// Such as `B2:C5`.
+    pub fn name(&self) -> String {
+        let first = cell_name(self.top, self.left);
+        let last = cell_name(self.bottom - 1, self.right - 1);
+        if first == last {
+            first
+        } else {
+            format!("{first}:{last}")
+        }
+    }
+}
+
+/// `A` is 0.
+fn letters(mut column: u32) -> String {
+    let mut name = Vec::new();
+    loop {
+        name.push(b'A' + (column % 26) as u8);
+        match (column / 26).checked_sub(1) {
+            Some(rest) => column = rest,
+            None => break,
+        }
+    }
+    name.iter().rev().map(|b| char::from(*b)).collect()
+}
+
+pub(super) fn cell_name(row: u32, column: u32) -> String {
+    format!("{}{}", letters(column), row + 1)
+}
+
+/// The letters and digits of `B7`, `B` or `7`, either of which can be missing.
+fn corner(text: &str) -> Option<(Option<u32>, Option<u32>)> {
+    let split = text
+        .find(|c: char| !c.is_ascii_uppercase())
+        .unwrap_or(text.len());
+    let (name, digits) = text.split_at(split);
+    if text.is_empty() || name.len() > 3 || digits.len() > 8 {
+        return None;
+    }
+    let column = name
+        .bytes()
+        .fold(0u32, |sum, b| sum * 26 + u32::from(b - b'A') + 1);
+    let row = match digits {
+        "" => None,
+        digits if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) => {
+            return None;
+        }
+        digits => Some(digits.parse::<u32>().ok()? - 1),
+    };
+    Some((row, column.checked_sub(1)))
+}
+
+pub(super) const PLACE: &str = "that place isn't in the sheet";
+
+fn no<T>(why: &'static str) -> Result<T, Refusal> {
+    Err(Refusal::No(why.into()))
+}
+
+pub(super) fn cell(text: &str) -> Result<(u32, u32), Refusal> {
+    match corner(text) {
+        Some((Some(row), Some(column))) => Ok((row, column)),
+        _ => no(PLACE),
+    }
+}
+
+/// Such as `B2:C5`, or one cell.
+pub(super) fn area(text: &str) -> Result<Area, Refusal> {
+    let (first, last) = text.split_once(':').unwrap_or((text, text));
+    let ((top, left), (bottom, right)) = (cell(first)?, cell(last)?);
+    if top > bottom || left > right {
+        return no(PLACE);
+    }
+    Ok(Area {
+        top,
+        left,
+        bottom: bottom + 1,
+        right: right + 1,
+    })
+}
+
+/// Such as `3:4`, or `B:D` for columns.
+pub(super) fn span(text: &str, columns: bool) -> Result<(u32, u32), Refusal> {
+    let (first, last) = text.split_once(':').unwrap_or((text, text));
+    let one = |text: &str| match (corner(text), columns) {
+        (Some((Some(row), None)), false) => Ok(row),
+        (Some((None, Some(column))), true) => Ok(column),
+        _ => no(PLACE),
+    };
+    let (first, last) = (one(first)?, one(last)?);
+    if first > last {
+        return no(PLACE);
+    }
+    Ok((first, last + 1))
+}
+
+/// A sheet's name in front of a range, as Google reads it.
+pub(super) fn within(title: &str, area: &Area) -> String {
+    format!("'{}'!{}", title.replace('\'', "''"), area.name())
+}
+
+// --- What was read ---
+
+#[derive(Clone, Debug)]
+pub(super) struct Info {
+    pub id: i64,
+    pub title: String,
+    pub hidden: bool,
+    /// False for a chart that has a sheet of its own.
+    pub grid: bool,
+    pub rows: u32,
+    pub columns: u32,
+    pub frozen: (u32, u32),
+    pub merges: Vec<Area>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Book {
+    /// In the order of their tabs.
+    pub sheets: Vec<Info>,
+    /// What edits left, by ID and value.
+    pub marks: Vec<(i64, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Held {
+    pub content: CellContent,
+    result: Option<CellResult>,
+    /// Its place in [`Window::formats`]. The first is none.
+    format: u32,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Window {
+    pub sheet: i64,
+    pub area: Area,
+    pub cells: BTreeMap<(u32, u32), Held>,
+    formats: Vec<CellFormat>,
+    columns: Vec<wire::Column>,
+    rows: Vec<wire::Row>,
+}
+
+fn color(raw: Option<&RawColor>) -> Option<String> {
+    let rgb = raw?.rgb_color.as_ref()?;
+    let part = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let (red, green, blue) = (part(rgb.red), part(rgb.green), part(rgb.blue));
+    Some(format!("{red:02x}{green:02x}{blue:02x}"))
+}
+
+fn format(raw: &RawFormat) -> CellFormat {
+    let text = &raw.text_format;
+    CellFormat {
+        number: raw.number_format.as_ref().and_then(|it| it.pattern.clone()),
+        bold: text.bold,
+        italic: text.italic,
+        underline: text.underline,
+        strike: text.strikethrough,
+        size: text.font_size,
+        color: color(text.foreground_color_style.as_ref()),
+        font: text.font_family.clone(),
+        fill: color(raw.background_color_style.as_ref()),
+        align: raw
+            .horizontal_alignment
+            .as_deref()
+            .and_then(|name| match name {
+                "LEFT" => Some(Horizontal::Left),
+                "CENTER" => Some(Horizontal::Center),
+                "RIGHT" => Some(Horizontal::Right),
+                _ => None,
+            }),
+        wrap: raw.wrap_strategy.as_deref().map(|name| name == "WRAP"),
+    }
+}
+
+/// As a spreadsheet writes it.
+fn error(kind: &str) -> &'static str {
+    match kind {
+        "NULL_VALUE" => "#NULL!",
+        "DIVIDE_BY_ZERO" => "#DIV/0!",
+        "VALUE" => "#VALUE!",
+        "REF" => "#REF!",
+        "NAME" => "#NAME?",
+        "NUM" => "#NUM!",
+        "N_A" => "#N/A",
+        _ => "#ERROR!",
+    }
+}
+
+fn content(raw: Option<&RawValue>) -> CellContent {
+    let Some(raw) = raw else {
+        return CellContent::Empty;
+    };
+    if let Some(formula) = &raw.formula_value {
+        let formula = formula.strip_prefix('=').unwrap_or(formula);
+        CellContent::Formula(formula.to_owned())
+    } else if let Some(number) = raw.number_value {
+        CellContent::Number(number)
+    } else if let Some(text) = &raw.string_value {
+        CellContent::Text(text.clone())
+    } else if let Some(value) = raw.bool_value {
+        CellContent::Bool(value)
+    } else if let Some(found) = &raw.error_value {
+        CellContent::Error(error(&found.kind).into())
+    } else {
+        CellContent::Empty
+    }
+}
+
+fn result(raw: Option<&RawValue>) -> CellResult {
+    let loading = raw.and_then(|raw| raw.error_value.as_ref());
+    if loading.is_some_and(|found| found.kind == "LOADING") {
+        return CellResult::Unknown {
+            why: "Google is still working it out".into(),
+        };
+    }
+    CellResult::Known {
+        value: content(raw),
+        differs: Vec::new(),
+    }
+}
+
+fn odd<E>(_: E) -> Refusal {
+    Refusal::No("Google's answer can't be read".into())
+}
+
+pub(super) fn read_book(bytes: &[u8]) -> Result<Book, Refusal> {
+    let raw: RawBook = serde_json::from_slice(bytes).map_err(odd)?;
+    let mut sheets: Vec<(usize, Info)> = Vec::new();
+    for sheet in raw.sheets {
+        let known = sheet.properties;
+        let grid = known.grid_properties;
+        let merges = sheet.merges.iter().map(|it| Area {
+            top: it.start_row_index,
+            left: it.start_column_index,
+            bottom: it.end_row_index,
+            right: it.end_column_index,
+        });
+        let info = Info {
+            id: known.sheet_id,
+            title: known.title,
+            hidden: known.hidden,
+            grid: matches!(known.sheet_type.as_str(), "" | "GRID"),
+            rows: grid.row_count,
+            columns: grid.column_count,
+            frozen: (grid.frozen_row_count, grid.frozen_column_count),
+            merges: merges.filter(|area| area.cells() > 0).collect(),
+        };
+        sheets.push((known.index, info));
+    }
+    sheets.sort_by_key(|(index, _)| *index);
+    let marks = raw.developer_metadata.into_iter();
+    let marks = marks.filter(|it| it.metadata_key == KEY);
+    Ok(Book {
+        sheets: sheets.into_iter().map(|(_, info)| info).collect(),
+        marks: marks
+            .map(|it| (it.metadata_id, it.metadata_value))
+            .collect(),
+    })
+}
+
+/// What was read of the areas that were asked for, in the same order.
+pub(super) fn read_windows(bytes: &[u8], asked: &[(i64, Area)]) -> Result<Vec<Window>, Refusal> {
+    let raw: RawBook = serde_json::from_slice(bytes).map_err(odd)?;
+    let mut windows = Vec::with_capacity(asked.len());
+    for (at, (sheet, area)) in asked.iter().enumerate() {
+        // Each sheet has as many as were asked for of it, in that order.
+        let earlier = asked[..at].iter().filter(|(other, _)| other == sheet);
+        let mut found = raw.sheets.iter();
+        let found = found.find(|it| it.properties.sheet_id == *sheet);
+        let data = found.and_then(|it| it.data.get(earlier.count()));
+        let data = data.filter(|it| (it.start_row, it.start_column) == (area.top, area.left));
+        windows.push(window(*sheet, *area, data.ok_or(()).map_err(odd)?));
+    }
+    Ok(windows)
+}
+
+fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
+    let mut formats = vec![CellFormat::default()];
+    let mut cells = BTreeMap::new();
+    for (row, found) in (area.top..area.bottom).zip(&raw.row_data) {
+        for (column, cell) in (area.left..area.right).zip(&found.values) {
+            let look = cell.user_entered_format.as_ref().map(format);
+            let look = look.unwrap_or_default();
+            let known = formats.iter().rposition(|it| *it == look);
+            let look = known.unwrap_or_else(|| {
+                formats.push(look);
+                formats.len() - 1
+            });
+            let content = content(cell.user_entered_value.as_ref());
+            if content == CellContent::Empty && look == 0 {
+                continue;
+            }
+            let result = matches!(content, CellContent::Formula(_))
+                .then(|| result(cell.effective_value.as_ref()));
+            let held = Held {
+                content,
+                result,
+                format: u32::try_from(look).unwrap_or(0),
+            };
+            cells.insert((row, column), held);
+        }
+    }
+    let hidden = |size: &RawSize| size.hidden_by_user || size.hidden_by_filter;
+    let columns = (area.left..area.right).zip(&raw.column_metadata);
+    let columns = columns.filter_map(|(column, size)| {
+        let pixels = size.pixel_size.filter(|size| *size != USUAL.0);
+        (pixels.is_some() || hidden(size)).then(|| wire::Column {
+            first: column + 1,
+            last: column + 1,
+            // A letter is about seven pixels wide, with five around all of them.
+            width: pixels.map(|pixels| (f64::from(pixels) - 5.0).max(0.0) / 7.0),
+            hidden: hidden(size),
+        })
+    });
+    let rows = (area.top..area.bottom).zip(&raw.row_metadata);
+    let rows = rows.filter_map(|(row, size)| {
+        let pixels = size.pixel_size.filter(|size| *size != USUAL.1);
+        (pixels.is_some() || hidden(size)).then(|| wire::Row {
+            row: row + 1,
+            // In points.
+            height: pixels.map(|pixels| f64::from(pixels) * 0.75),
+            hidden: hidden(size),
+        })
+    });
+    Window {
+        sheet,
+        area,
+        columns: columns.collect(),
+        rows: rows.collect(),
+        cells,
+        formats,
+    }
+}
+
+impl Window {
+    pub fn content(&self, row: u32, column: u32) -> CellContent {
+        let held = self.cells.get(&(row, column));
+        held.map_or(CellContent::Empty, |held| held.content.clone())
+    }
+
+    /// What each row holds, or each column, to see whether any was added or taken away.
+    pub fn lines(&self, columns: bool) -> Vec<String> {
+        let (from, to) = match columns {
+            true => (self.area.left, self.area.right),
+            false => (self.area.top, self.area.bottom),
+        };
+        let mut lines = vec![String::new(); (to - from) as usize];
+        for ((row, column), held) in &self.cells {
+            if held.content == CellContent::Empty {
+                continue;
+            }
+            let (at, other) = if columns {
+                (column, row)
+            } else {
+                (row, column)
+            };
+            let line = &mut lines[(at - from) as usize];
+            line.push_str(&format!("{other}:{:?}\u{1f}", held.content));
+        }
+        lines
+    }
+
+    pub fn weight(&self) -> usize {
+        let text = |held: &Held| match &held.content {
+            CellContent::Text(text) | CellContent::Formula(text) => text.len(),
+            _ => 0,
+        };
+        self.cells
+            .values()
+            .map(|held| 160 + text(held))
+            .sum::<usize>()
+            + 1024
+    }
+}
+
+/// All sheets, and what the window shows of one of them.
+pub(super) fn workbook(book: &Book, window: &Window) -> wire::Workbook {
+    let at = book.sheets.iter().position(|it| it.id == window.sheet);
+    let sheets = book.sheets.iter().map(|info| {
+        let shown = info.id == window.sheet;
+        wire::Sheet {
+            name: info.title.clone(),
+            hidden: info.hidden,
+            cells: info.grid,
+            columns: if shown {
+                window.columns.clone()
+            } else {
+                Vec::new()
+            },
+            rows: if shown {
+                window.rows.clone()
+            } else {
+                Vec::new()
+            },
+            merged: info.merges.iter().map(Area::name).collect(),
+            frozen: info.frozen,
+        }
+    });
+    let cells = window.cells.iter().map(|((row, column), held)| Cell {
+        at: cell_name(*row, *column),
+        holds: held.content.clone(),
+        result: held.result.clone(),
+        format: held.format,
+    });
+    wire::Workbook {
+        sheets: sheets.collect(),
+        formats: window.formats.clone(),
+        cells: vec![wire::Cells {
+            sheet: at.unwrap_or(0),
+            cells: cells.collect(),
+        }],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_are_read_and_written_as_in_a_spreadsheet() {
+        for (name, row, column) in [
+            ("A1", 0, 0),
+            ("Z9", 8, 25),
+            ("AA10", 9, 26),
+            ("ZZZ1", 0, 18277),
+        ] {
+            assert_eq!(cell(name).unwrap(), (row, column));
+            assert_eq!(cell_name(row, column), name);
+        }
+        for odd in [
+            "", "A", "1", "a1", "A0", "A01", "AAAA1", "A1:", "A-1", "Ä1", "A1 ",
+        ] {
+            assert!(cell(odd).is_err(), "{odd}");
+        }
+        assert_eq!(area("B2:C5").unwrap().name(), "B2:C5");
+        assert_eq!(area("B2").unwrap().cells(), 1);
+        assert!(area("C5:B2").is_err());
+        assert_eq!(span("3:4", false).unwrap(), (2, 4));
+        assert_eq!(span("B", true).unwrap(), (1, 2));
+        assert!(span("3:4", true).is_err() && span("B:3", true).is_err());
+        let quoted = within("It's", &area("A1").unwrap());
+        assert_eq!(quoted, "'It''s'!A1");
+    }
+}

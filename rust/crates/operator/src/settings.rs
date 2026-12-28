@@ -91,6 +91,7 @@ pub(crate) const CONNECTED: &str = "Connected accounts";
 const BOTS: &str = "Bots";
 const BACKUPS: &str = "Backups";
 const UPDATES: &str = "Versions and updates";
+const LIMITS: &str = "Memory and processor";
 pub(crate) const LICENSE: &str = "Commercial license";
 
 /// What the installer makes up if it isn't set.
@@ -697,6 +698,20 @@ pub const SETTINGS: &[Setting] = &[
         "The program that reads documents. Only for tests and special builds.",
     ),
     set(
+        OBJECTS,
+        "PDF_PREVIEWS",
+        "true",
+        SERVER,
+        "`false` draws no pages of a PDF for the web and phones. They then offer to save the file.",
+    ),
+    set(
+        OBJECTS,
+        "PDFIUM_LIBRARY",
+        "the one in the image",
+        SERVER,
+        "PDFium, which draws pages for the web and phones. Without the file no pages are drawn.",
+    ),
+    set(
         CALLS,
         "LIVEKIT_URL",
         "the site's `/livekit`",
@@ -1133,6 +1148,132 @@ pub const SETTINGS: &[Setting] = &[
         "A token that may change and deploy it.",
     ),
     set(
+        LIMITS,
+        "POSTGRES_MEMORY_LIMIT",
+        "1g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. Postgres. Its buffers take 128 MB, and each connection some.",
+    ),
+    set(
+        LIMITS,
+        "POSTGRES_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "MINIO_MEMORY_LIMIT",
+        "1g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The file storage.",
+    ),
+    set(
+        LIMITS,
+        "MINIO_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_SERVER_MEMORY_LIMIT",
+        "2g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The server. Reading documents gets half of its memory. Give it `4g` if people often work on files of 100 MB at the same time.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_SERVER_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_PROXY_MEMORY_LIMIT",
+        "256m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The proxy, and the service that copies its certificate.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_PROXY_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "BACKUP_MEMORY_LIMIT",
+        "512m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The backups.",
+    ),
+    set(
+        LIMITS,
+        "BACKUP_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_OPERATOR_MEMORY_LIMIT",
+        "2g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. `setup`, and single commands such as a restore or the import from 1.x.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_OPERATOR_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "LIVEKIT_MEMORY_LIMIT",
+        "1g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. LiveKit.",
+    ),
+    set(
+        LIMITS,
+        "LIVEKIT_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "TURN_MEMORY_LIMIT",
+        "256m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The call relay.",
+    ),
+    set(
+        LIMITS,
+        "TURN_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "VAULT_MEMORY_LIMIT",
+        "512m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The bundled Vault.",
+    ),
+    set(
+        LIMITS,
+        "VAULT_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
         LICENSE,
         "AULORA_LICENSE_SERVER_URL",
         "the Aulora licensing server",
@@ -1403,6 +1544,22 @@ mod tests {
     }
 
     #[test]
+    fn every_service_has_limits_with_a_setting_each() {
+        for file in [COMPOSE, COOLIFY] {
+            for (service, block) in services(file) {
+                let setting = crate::limits::setting(service).unwrap();
+                for (key, end) in [("mem_limit", "MEMORY_LIMIT"), ("cpus", "CPUS")] {
+                    let name = format!("{setting}_{end}");
+                    let default = find(&name).unwrap().default;
+                    let line = format!("    {key}: ${{{name}:-{default}}}\n");
+                    assert!(block.contains(&line), "{service} lacks {line}");
+                }
+                assert!(block.contains("    cpu_shares: "), "{service}");
+            }
+        }
+    }
+
+    #[test]
     fn every_foreign_image_is_pinned() {
         for file in [COMPOSE, COOLIFY] {
             for line in file.lines() {
@@ -1419,7 +1576,56 @@ mod tests {
         }
     }
 
-    /// The relay's image expands each argument with `eval "echo …"`.
+    /// Its image makes one argument of each with `eval "echo …"`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_value_becomes_an_option_or_a_command_of_the_relay() {
+        for file in [COMPOSE, COOLIFY] {
+            let relay = &services(file)["coturn"];
+            let list = relay.split("    command:\n").nth(1).unwrap();
+            let lines = list.lines().take_while(|line| line.starts_with("      "));
+            let given: Vec<String> = lines
+                .filter_map(|line| line.trim().strip_prefix("- "))
+                .map(|line| line.trim_matches('\'').replace("$$", "$"))
+                .collect();
+            assert!(given.len() > 25, "{given:?}");
+            for text in &given {
+                assert!(!text.contains("${"), "Compose fills in {text}");
+            }
+            for value in [
+                "--synthetic",
+                "a --no-auth",
+                "$(echo b)",
+                "`echo c`",
+                "d; echo e",
+                "\"f",
+            ] {
+                let script = r#"for i in "$@"; do printf '%s\0' "$(eval "echo $i")"; done"#;
+                let run = std::process::Command::new("bash")
+                    .args(["-c", script, "bash"])
+                    .args(&given)
+                    .env("TURN_SECRET", value)
+                    .env("TURN_REALM", value)
+                    .env("NODE_IP", value)
+                    .env("AULORA_TLS", value)
+                    .output()
+                    .unwrap();
+                assert!(run.stderr.is_empty(), "{run:?}");
+                let made = String::from_utf8(run.stdout).unwrap();
+                let made: Vec<&str> = made.trim_end_matches('\0').split('\0').collect();
+                assert_eq!(made.len(), given.len(), "{value}");
+                for name in ["static-auth-secret", "realm", "server-name"] {
+                    assert!(
+                        made.contains(&format!("--{name}={value}").as_str()),
+                        "{made:?}"
+                    );
+                }
+                let own = made.iter().filter(|text| text.contains(value)).count();
+                assert_eq!(own, 3, "{value} is somewhere else too: {made:?}");
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn the_relay_reaches_one_private_address_and_never_a_range() {

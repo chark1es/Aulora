@@ -584,12 +584,14 @@ dependencies = [
  "aulora-legacy",
  "aulora-operator",
  "aulora-pdf",
+ "aulora-pdf-pages",
  "aulora-plain",
  "axum",
  "base64 0.22.1",
  "futures-util",
  "http-body",
  "httpdate",
+ "image",
  "jiff 0.2.46",
  "landlock",
  "lettre",
@@ -660,6 +662,15 @@ dependencies = [
  "serde",
  "serde_json",
  "zeroize",
+]
+
+[[package]]
+name = "aulora-client-files"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -861,6 +872,20 @@ dependencies = [
  "flate2",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aulora-pdf-pages"
+version = "0.1.0"
+dependencies = [
+ "landlock",
+ "libc",
+ "libloading",
+ "rustix",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
