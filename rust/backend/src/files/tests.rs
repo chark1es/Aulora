@@ -1,0 +1,755 @@
+//! Files with a history on a real server: the log over this server's members, roles and
+//! channels, with a store in memory.
+mod drive;
+mod restore;
+
+use super::{
+    edit::{Editor, Refusal, use_editors},
+    rights, *,
+};
+use crate::{Ctx, State, attachments::tests as attached, run_next};
+use attached::{World, code, id, world};
+use aulora_api::{
+    Code, Failure, Id, Query, Server,
+    attachments::Place,
+    files::{
+        Action, Create, Decision, Edit, File, FilePlace, Format, History, List, Move, Once, Open,
+        Opened, Outline, Person, Rename, Resolve, Restore, Save, Saved, Share, Shelf, Side, Way,
+    },
+};
+use serde_json::{Value, json};
+
+const HOUR: i64 = 60 * 60 * 1000;
+const DAY: i64 = 24 * HOUR;
+
+fn pdf(text: &str) -> Vec<u8> {
+    format!("%PDF-1.7\n{text}\n%%EOF\n").into_bytes()
+}
+
+/// A file ID as a client makes it.
+fn file(n: u32) -> Id {
+    id(&format!("{n:032x}"))
+}
+
+fn once(world: &World, save: &str) -> Once {
+    Once {
+        save: id(save),
+        epoch: world.server.now(),
+    }
+}
+
+fn open_channel() -> FilePlace {
+    FilePlace::Channel(id("open"))
+}
+
+fn secret() -> FilePlace {
+    FilePlace::Channel(id("secret"))
+}
+
+fn person(name: &str, edit: bool) -> Person {
+    Person {
+        user: id(name),
+        edit,
+    }
+}
+
+impl World {
+    async fn act<A: Action>(&self, user: &str, action: &A) -> Result<A::Output, Failure> {
+        let (_, token) = self.server.sign_in(user).await;
+        self.act_as(&token, action).await
+    }
+
+    async fn act_as<A: Action>(&self, token: &str, action: &A) -> Result<A::Output, Failure> {
+        let url = format!("http://{}{}", self.server.address, A::PATH);
+        let body = serde_json::to_vec(action).unwrap();
+        let sent = self.http.post(url).bearer_auth(token);
+        let sent = sent.header("content-type", "application/json").body(body);
+        let answer = sent.send().await.unwrap();
+        let ok = answer.status().is_success();
+        let body = answer.bytes().await.unwrap();
+        if ok {
+            Ok(serde_json::from_slice(&body).unwrap())
+        } else {
+            Err(serde_json::from_slice(&body).unwrap())
+        }
+    }
+
+    async fn upload_own(&self, user: &str, bytes: &[u8]) -> Id {
+        self.upload(user, Place::Own, "application/pdf", bytes)
+            .await
+    }
+
+    /// A new PDF.
+    async fn make(&self, user: &str, n: u32, place: FilePlace, people: Vec<Person>) -> Saved {
+        let create = Create {
+            file: file(n),
+            once: once(self, "make"),
+            name: "Plan.pdf".into(),
+            format: Format::Pdf,
+            place,
+            people,
+            upload: self.upload_own(user, &pdf("one")).await,
+        };
+        self.act(user, &create).await.unwrap()
+    }
+
+    async fn save_as(
+        &self,
+        user: &str,
+        n: u32,
+        save: &str,
+        base: i64,
+        bytes: &[u8],
+    ) -> Result<Saved, Failure> {
+        let save = Save {
+            file: file(n),
+            once: once(self, save),
+            base,
+            upload: self.upload_own(user, bytes).await,
+        };
+        self.act(user, &save).await
+    }
+
+    async fn question<Q: Query>(&self, user: &str, question: Q) -> Result<Q::Output> {
+        let (caller, _) = self.server.sign_in(user).await;
+        self.ask(&caller, question).await
+    }
+
+    async fn open(&self, user: &str, n: u32) -> Result<Opened> {
+        self.question(user, Open { file: file(n) }).await
+    }
+
+    async fn read(&self, user: &str, n: u32) -> Vec<u8> {
+        let opened = self.open(user, n).await.unwrap();
+        self.get(&opened.url.unwrap(), None).await.body
+    }
+
+    async fn job(&self, kind: &str) {
+        self.sql(&format!(
+            "UPDATE jobs SET run_at = CASE WHEN kind = '{kind}' THEN 0 ELSE 9000000000000000 END"
+        ))
+        .await;
+        assert!(run_next(&self.server.state).await.unwrap());
+        let failed = "SELECT count(*) FROM jobs WHERE error IS NOT NULL";
+        assert_eq!(self.count(failed).await, 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_keeps_every_version_and_nothing_readable() {
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, open_channel(), vec![]).await;
+    assert_eq!((made.revision, made.conflict), (made.head, None));
+    let second = world
+        .save_as("theo", 1, "s1", made.head, &pdf("two"))
+        .await
+        .unwrap();
+    assert_eq!(second.head, second.revision);
+    let opened = world.open("vera", 1).await.unwrap();
+    assert_eq!(opened.file.name.as_deref(), Some("Plan.pdf"));
+    assert_eq!(
+        (opened.file.saved_by, opened.file.owner),
+        (id("theo"), id("mira"))
+    );
+    let url = opened.url.unwrap();
+    let got = world.get(&url, None).await;
+    assert_eq!((got.status, got.body), (200, pdf("two")));
+    assert_eq!(got.headers["content-type"], "application/octet-stream");
+    let got = world.get(&url, Some("bytes=0-4")).await;
+    assert_eq!((got.status, got.body), (206, b"%PDF-".to_vec()));
+
+    let versions = world
+        .question(
+            "vera",
+            History {
+                file: file(1),
+                after: 0,
+            },
+        )
+        .await
+        .unwrap();
+    let seen: Vec<_> = versions
+        .iter()
+        .map(|v| (v.revision, v.parents.clone(), v.kept))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (made.head, vec![], true),
+            (second.head, vec![made.head], true)
+        ]
+    );
+    let restore = Restore {
+        file: file(1),
+        once: once(&world, "back"),
+        base: second.head,
+        revision: made.head,
+    };
+    let third = world.act("mira", &restore).await.unwrap();
+    assert_eq!(third.head, third.revision);
+    assert_eq!(world.read("vera", 1).await, pdf("one"));
+
+    // Neither the name nor a digest of the content can be found in the database.
+    let name: String = sqlx::query_scalar("SELECT name FROM files")
+        .fetch_one(world.server.state.pool())
+        .await
+        .unwrap();
+    assert!(!name.contains("Plan"));
+    use sha2::{Digest, Sha256};
+    for text in ["one", "two"] {
+        let plain = Sha256::digest(pdf(text)).to_vec();
+        for table in ["file_revisions", "file_objects"] {
+            let sql = format!("SELECT count(*) FROM {table} WHERE digest = $1");
+            let found: i64 = sqlx::query_scalar(&sql)
+                .bind(&plain)
+                .fetch_one(world.server.state.pool())
+                .await
+                .unwrap();
+            assert_eq!(found, 0, "{table}");
+        }
+    }
+    // Backups find each object, with the digest of what is stored.
+    let rows: Vec<(String, Vec<u8>, i64)> =
+        sqlx::query_as("SELECT key, sha256, bytes FROM stored_objects_files")
+            .fetch_all(world.server.state.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 3);
+    for (key, sha256, bytes) in rows {
+        let object = world.bucket.object(&key).unwrap();
+        assert_eq!(
+            (sha256, bytes),
+            (Sha256::digest(&object).to_vec(), object.len() as i64)
+        );
+    }
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_counts_once_however_often_it_comes() {
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, FilePlace::Private, vec![]).await;
+    let save = Save {
+        file: file(1),
+        once: once(&world, "s1"),
+        base: made.head,
+        upload: world.upload_own("mira", &pdf("two")).await,
+    };
+    // Two at once, and one after both.
+    let (a, b) = tokio::join!(world.act("mira", &save), world.act("mira", &save));
+    let first = a.unwrap();
+    assert_eq!(b.unwrap(), first);
+    // Two weeks later the answer is the same, from another upload of the same bytes.
+    world.server.advance(15 * DAY);
+    let again = Save {
+        upload: world.upload_own("mira", &pdf("two")).await,
+        ..save.clone()
+    };
+    assert_eq!(world.act("mira", &again).await.unwrap(), first);
+    let other = Save {
+        upload: world.upload_own("mira", &pdf("three")).await,
+        ..save.clone()
+    };
+    assert_eq!(
+        world.act("mira", &other).await.unwrap_err().code,
+        Code::Conflict
+    );
+    // Something new under the old epoch is refused, and so is one from the future.
+    let mut new = other;
+    new.once.save = id("s2");
+    assert_eq!(
+        world.act("mira", &new).await.unwrap_err().code,
+        Code::Expired
+    );
+    new.once.epoch = world.server.now() + DAY;
+    assert_eq!(
+        world.act("mira", &new).await.unwrap_err().code,
+        Code::Invalid
+    );
+    assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 2);
+    // Another process has the same key for digests, so it recognizes them too.
+    let state = &world.server.state;
+    let (one, two) = (
+        Keys::load(state.pool(), state.keys()).await.unwrap(),
+        Keys::load(state.pool(), state.keys()).await.unwrap(),
+    );
+    assert_eq!(*one.digest_key(), *two.digest_key());
+    assert!(one.key(0).is_none(), "the digests' key seals nothing");
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_save_waits_beside_the_file_for_a_decision() {
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, open_channel(), vec![]).await;
+    let (_, token) = world.server.sign_in("vera").await;
+    let mut socket = world.server.connect(&token).await;
+    socket.subscribe(&format!("file:{}", file(1)), None).await;
+    let Some(Server::Snapshot { data, .. }) = socket.next().await else {
+        panic!("no snapshot");
+    };
+    assert_eq!(data["file"]["name"], "Plan.pdf");
+    assert!(matches!(socket.next().await, Some(Server::Ready { .. })));
+
+    let first = world
+        .save_as("mira", 1, "a", made.head, &pdf("mira's"))
+        .await
+        .unwrap();
+    let stale = world
+        .save_as("theo", 1, "b", made.head, &pdf("theo's"))
+        .await
+        .unwrap();
+    assert_eq!(stale.head, first.head, "the file stays as it is");
+    let conflict = stale.conflict.unwrap();
+    for expected in ["head", "conflict"] {
+        let Some(Server::Event { kind, data, .. }) = socket.next().await else {
+            panic!("no event");
+        };
+        assert_eq!(kind, expected);
+        assert!(data.unwrap()["revision"].is_i64());
+    }
+    assert_eq!(world.open("vera", 1).await.unwrap().file.conflicts, 1);
+    let decide = |save: &str, tip, decision| Resolve {
+        file: file(1),
+        once: once(&world, save),
+        conflict,
+        head: first.head,
+        tip,
+        decision,
+    };
+    // Only over the versions that were compared.
+    let keep = Decision::Keep { side: Side::Other };
+    let wrong = world
+        .act("mira", &decide("r0", first.head, keep.clone()))
+        .await;
+    assert_eq!(wrong.unwrap_err().code, Code::Conflict);
+    let both = Decision::KeepBoth {
+        side: Side::Other,
+        file: file(2),
+        name: "Mira's plan.pdf".into(),
+        place: FilePlace::Private,
+        people: vec![person("theo", false)],
+    };
+    let done = world
+        .act("mira", &decide("r1", stale.revision, both))
+        .await
+        .unwrap();
+    assert_eq!(done.fork, Some(file(2)));
+    assert_eq!(world.read("vera", 1).await, pdf("theo's"));
+    assert_eq!(world.read("theo", 2).await, pdf("mira's"));
+    let forked = world.open("theo", 2).await.unwrap().file;
+    assert_eq!((forked.owner, forked.can_edit), (id("mira"), false));
+    assert_eq!(code(world.open("vera", 2).await), Code::NotFound);
+    let late = world.act("mira", &decide("r2", stale.revision, keep)).await;
+    assert_eq!(late.unwrap_err().code, Code::Conflict);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_place_and_the_people_decide_who_may_do_what() {
+    let Some(world) = world().await else { return };
+    let made = world
+        .make("mira", 1, secret(), vec![person("vera", false)])
+        .await;
+    let rights = async |user: &str| {
+        let file = world.open(user, 1).await.ok()?.file;
+        Some((file.can_edit, file.can_manage))
+    };
+    assert_eq!(rights("mira").await, Some((true, true)));
+    assert_eq!(rights("theo").await, Some((true, false)), "in the channel");
+    assert_eq!(rights("vera").await, Some((false, false)), "shared to read");
+    assert_eq!(
+        rights("owner").await,
+        None,
+        "not even an owner of the server"
+    );
+    assert_eq!(rights("stranger").await, None);
+    let refused = world.save_as("vera", 1, "v", made.head, &pdf("x")).await;
+    assert_eq!(refused.unwrap_err().code, Code::NotFound);
+    let refused = world.save_as("owner", 1, "o", made.head, &pdf("x")).await;
+    assert_eq!(refused.unwrap_err().code, Code::NotFound);
+    // A timeout leaves reading. An archived channel is closed for changes.
+    world
+        .sql("UPDATE members SET timeout_until = 9000000000000 WHERE user_id = 'theo'")
+        .await;
+    assert_eq!(rights("theo").await, Some((false, false)));
+    world.sql("UPDATE members SET timeout_until = NULL").await;
+    world
+        .sql("UPDATE channels SET archived = true WHERE id = 'secret'")
+        .await;
+    assert_eq!(rights("theo").await, Some((false, false)));
+    world.sql("UPDATE channels SET archived = false").await;
+    // Whoever leaves the workspace has nothing, though the file was shared by name.
+    world
+        .sql("DELETE FROM members WHERE user_id = 'vera'")
+        .await;
+    assert_eq!(rights("vera").await, None);
+
+    // Not into a channel that one doesn't see, and only by who manages the file.
+    let into = |place| Move {
+        file: file(1),
+        place,
+    };
+    assert_eq!(
+        code(world.run("theo", into(open_channel())).await),
+        Code::Denied
+    );
+    let hidden = FilePlace::Channel(id("nowhere"));
+    assert_eq!(code(world.run("mira", into(hidden)).await), Code::NotFound);
+    world.run("mira", into(FilePlace::Private)).await.unwrap();
+    assert_eq!(rights("theo").await, None);
+    let share = Share {
+        file: file(1),
+        people: vec![person("theo", true)],
+    };
+    world.run("mira", share.clone()).await.unwrap();
+    assert_eq!(rights("theo").await, Some((true, false)));
+    assert_eq!(code(world.run("theo", share).await), Code::Denied);
+    let unknown = Share {
+        file: file(1),
+        people: vec![person("stranger", true)],
+    };
+    assert_eq!(code(world.run("mira", unknown).await), Code::Invalid);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lost_access_ends_the_stream_the_address_and_the_save() {
+    let Some(world) = world().await else { return };
+    let made = world
+        .make("mira", 1, FilePlace::Private, vec![person("theo", true)])
+        .await;
+    let (_, token) = world.server.sign_in("theo").await;
+    let mut socket = world.server.connect(&token).await;
+    socket.subscribe(&format!("file:{}", file(1)), None).await;
+    assert!(matches!(socket.next().await, Some(Server::Snapshot { .. })));
+    assert!(matches!(socket.next().await, Some(Server::Ready { .. })));
+    let url = world.open("theo", 1).await.unwrap().url.unwrap();
+    assert_eq!(world.get(&url, None).await.status, 200);
+    let nobody = Share {
+        file: file(1),
+        people: vec![],
+    };
+    world.run("mira", nobody).await.unwrap();
+    loop {
+        match socket.next().await {
+            Some(Server::Closed { .. }) => break,
+            Some(Server::Event { .. }) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(world.get(&url, None).await.status, 404);
+    let save = world.save_as("theo", 1, "t", made.head, &pdf("x")).await;
+    assert_eq!(save.unwrap_err().code, Code::NotFound);
+    // Signing out ends an address as well.
+    let url = world.open("mira", 1).await.unwrap().url.unwrap();
+    world.sql("UPDATE sessions SET revoked_at = 1").await;
+    assert_eq!(world.get(&url, None).await.status, 404);
+    world.server.close().await;
+}
+
+/// The log's snapshot is older than its wait for the policy. Without the row that every
+/// change of policy moves on, it would go on with rights that are gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_policy_starts_a_commit_again() {
+    let Some(world) = world().await else { return };
+    world.make("mira", 1, open_channel(), vec![]).await;
+    let pool = world.server.state.pool();
+    for change in [
+        "UPDATE roles SET permissions = 0",
+        "DELETE FROM channel_members WHERE user_id = 'theo'",
+        "INSERT INTO bans (user_id, at) VALUES ('theo', 1)",
+        "UPDATE file_details SET generation = generation + 1",
+    ] {
+        let mut db = pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        // The snapshot is taken here.
+        sqlx::query("SELECT 1").execute(&mut *db).await.unwrap();
+        world.sql(change).await;
+        let hold = rights::Hold::Yes;
+        let now = world.server.now();
+        let answer = rights::reads(&mut db, &id("mira"), file(1).as_str(), hold, now).await;
+        let Err(e) = answer else {
+            panic!("it went on after: {change}");
+        };
+        assert!(e.lost_race(), "{change}: {e:?}");
+    }
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_show_what_somebody_may_see_and_go_on() {
+    let Some(world) = world().await else { return };
+    world.make("mira", 1, secret(), vec![]).await;
+    world
+        .make("mira", 2, FilePlace::Private, vec![person("vera", false)])
+        .await;
+    let names = async |user: &str, place: Shelf| -> Result<Vec<Id>> {
+        let page = world.question(user, List { place, after: None }).await?;
+        Ok(page.files.into_iter().map(|f: File| f.id).collect())
+    };
+    let channel = || Shelf::Channel(id("secret"));
+    assert_eq!(names("theo", channel()).await.unwrap(), [file(1)]);
+    assert_eq!(code(names("vera", channel()).await), Code::NotFound);
+    assert_eq!(names("vera", Shelf::Mine).await.unwrap(), [file(2)]);
+    assert_eq!(names("mira", Shelf::Mine).await.unwrap().len(), 2);
+    assert!(names("theo", Shelf::Mine).await.unwrap().is_empty());
+    // Sixty more: the second page has the rest, and none twice.
+    world
+        .sql(
+            "INSERT INTO files SELECT md5(i::text), 'workspace', '', 'pdf' FROM generate_series(1, 60) i;
+             INSERT INTO file_details SELECT md5(i::text), 'mira', NULL, 1 FROM generate_series(1, 60) i;
+             INSERT INTO file_objects (key, file_id, state, lease_until)
+                SELECT 'x/' || i, md5(i::text), 'staged', 0 FROM generate_series(1, 60) i;
+             INSERT INTO file_revisions (file_id, author, save_id, object_key, digest, length, created_at)
+                SELECT md5(i::text), 'mira', 's', 'x/' || i, decode(repeat('00', 32), 'hex'), 1, i
+                FROM generate_series(1, 60) i;
+             INSERT INTO file_heads SELECT file_id, id, 0 FROM file_revisions WHERE save_id = 's'",
+        )
+        .await;
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let list = List {
+            place: Shelf::Mine,
+            after,
+        };
+        let page = world.question("mira", list).await.unwrap();
+        seen.extend(page.files.into_iter().map(|f| f.id));
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 62);
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 62);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_file_comes_back_for_a_month_and_then_its_bytes_go() {
+    let Some(world) = world().await else { return };
+    world.make("mira", 1, open_channel(), vec![]).await;
+    let rename = Rename {
+        file: file(1),
+        name: "Better plan.pdf".into(),
+    };
+    assert_eq!(code(world.run("theo", rename.clone()).await), Code::Denied);
+    world.run("mira", rename).await.unwrap();
+    let name = world.open("theo", 1).await.unwrap().file.name;
+    assert_eq!(name.as_deref(), Some("Better plan.pdf"));
+    let delete = api::Delete { file: file(1) };
+    let undelete = api::Undelete { file: file(1) };
+    assert_eq!(code(world.run("theo", delete.clone()).await), Code::Denied);
+    for back in [true, false] {
+        world.run("mira", delete.clone()).await.unwrap();
+        assert_eq!(code(world.open("mira", 1).await), Code::NotFound);
+        let gone = List {
+            place: Shelf::Deleted,
+            after: None,
+        };
+        assert_eq!(
+            world
+                .question("mira", gone.clone())
+                .await
+                .unwrap()
+                .files
+                .len(),
+            1
+        );
+        assert!(world.question("theo", gone).await.unwrap().files.is_empty());
+        assert_eq!(
+            code(world.run("theo", undelete.clone()).await),
+            Code::NotFound
+        );
+        if back {
+            world.run("mira", undelete.clone()).await.unwrap();
+            assert_eq!(world.read("theo", 1).await, pdf("one"));
+        }
+    }
+    let objects = || {
+        world
+            .bucket
+            .keys()
+            .iter()
+            .filter(|k| k.starts_with("o/"))
+            .count()
+    };
+    world.server.advance(29 * DAY);
+    world.job("files.keep").await;
+    assert_eq!(objects(), 1);
+    world.server.advance(DAY);
+    assert_eq!(code(world.run("mira", undelete).await), Code::NotFound);
+    world.job("files.keep").await;
+    assert_eq!(objects(), 1, "a backup may still name it");
+    assert_eq!(
+        world
+            .count("SELECT count(*) FROM stored_objects_files")
+            .await,
+        0
+    );
+    assert_eq!(
+        world
+            .count("SELECT count(*) FROM files WHERE name <> ''")
+            .await,
+        0
+    );
+    world.server.advance(7 * DAY);
+    world.job("files.keep").await;
+    assert_eq!(objects(), 0);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_kind_of_file_is_what_it_says() {
+    let Some(world) = world().await else { return };
+    let png = b"\x89PNG\r\n\x1a\nsynthetic".to_vec();
+    let cases = [
+        (
+            1,
+            "note.md",
+            Format::Text,
+            "# Grüße".as_bytes().to_vec(),
+            Way::EditOriginal,
+        ),
+        (2, "cat.png", Format::Png, png, Way::View),
+        (3, "plan.pdf", Format::Pdf, pdf("x"), Way::View),
+    ];
+    for (n, name, format, bytes, way) in cases {
+        let create = Create {
+            file: file(n),
+            once: once(&world, "c"),
+            name: name.into(),
+            format,
+            place: open_channel(),
+            people: vec![],
+            upload: world.upload_own("mira", &bytes).await,
+        };
+        world.act("mira", &create).await.unwrap();
+        let opened = world.open("theo", n).await.unwrap();
+        assert_eq!((opened.way, opened.file.format), (way, format), "{name}");
+        assert_eq!(opened.reason.is_none(), way == Way::EditOriginal);
+        assert_eq!(world.get(&opened.url.unwrap(), None).await.body, bytes);
+    }
+    // A page isn't a picture, an archive isn't a Word file, and an ID is 128 bits.
+    let upload = world.upload_own("mira", b"<script>").await;
+    let mut create = Create {
+        file: file(4),
+        once: once(&world, "c"),
+        name: "a.png".into(),
+        format: Format::Png,
+        place: open_channel(),
+        people: vec![],
+        upload,
+    };
+    for format in [Format::Png, Format::Docx, Format::Pdf] {
+        create.format = format;
+        let refused = world.act("mira", &create).await.unwrap_err();
+        assert_eq!(refused.code, Code::Invalid);
+    }
+    create.format = Format::Text;
+    create.file = id("short");
+    assert_eq!(
+        world.act("mira", &create).await.unwrap_err().code,
+        Code::Invalid
+    );
+    // Nobody takes a file over by its ID, or learns that it is there.
+    create.once.save = id("other");
+    create.upload = world.upload_own("vera", b"mine").await;
+    world.make("mira", 9, FilePlace::Private, vec![]).await;
+    create.file = file(9);
+    let taken = world.act("vera", &create).await.unwrap_err();
+    assert_eq!(taken.code, Code::NotFound);
+    world.server.close().await;
+}
+
+/// Edits are texts to put before the end of the file.
+struct Appending;
+
+impl Editor for Appending {
+    fn edits(&self, format: Format) -> bool {
+        format == Format::Pdf
+    }
+    fn outline(&self, _: Format, bytes: &[u8]) -> Result<Value, Refusal> {
+        Ok(json!({"bytes": bytes.len()}))
+    }
+    fn apply(&self, _: Format, bytes: &[u8], edits: &Value) -> Result<Vec<u8>, Refusal> {
+        let text = edits["add"]
+            .as_str()
+            .ok_or(Refusal("nothing was asked for"))?;
+        let end = bytes.len() - b"%%EOF\n".len();
+        Ok([&bytes[..end], text.as_bytes(), b"\n%%EOF\n"].concat())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_editor_on_the_server_saves_like_anybody_else() {
+    let Some(world) = world().await else { return };
+    let made = world
+        .make("mira", 1, open_channel(), vec![person("vera", false)])
+        .await;
+    let edit = |save: &str, edits| Edit {
+        file: file(1),
+        once: once(&world, save),
+        base: made.head,
+        edits,
+    };
+    let add = json!({"add": "more"});
+    let without = world.act("mira", &edit("e", add.clone())).await;
+    assert_eq!(without.unwrap_err().code, Code::Invalid);
+    use_editors(&world.server.state, vec![std::sync::Arc::new(Appending)]);
+    assert_eq!(world.open("mira", 1).await.unwrap().way, Way::EditOriginal);
+    let outline = Outline {
+        file: file(1),
+        revision: made.head,
+    };
+    let found = world.act("vera", &outline).await.unwrap();
+    assert_eq!(found["bytes"], pdf("one").len());
+    assert!(world.act("stranger", &outline).await.is_err());
+    // The answer is lost, and the client sends the same edits again.
+    let first = world.act("mira", &edit("e", add.clone())).await.unwrap();
+    assert_eq!(
+        world.act("mira", &edit("e", add.clone())).await.unwrap(),
+        first
+    );
+    assert_eq!(world.read("mira", 1).await, b"%PDF-1.7\none\nmore\n%%EOF\n");
+    let empty = world.act("mira", &edit("f", json!({}))).await.unwrap_err();
+    assert_eq!(empty.code, Code::Invalid);
+    // Over an old version it is a conflict like any other save.
+    let other = json!({"add": "different"});
+    let stale = world.act("theo", &edit("g", other)).await.unwrap();
+    assert!(stale.conflict.is_some());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_account_leaves_shared_files_and_takes_its_own() {
+    let Some(world) = world().await else { return };
+    world.make("mira", 1, open_channel(), vec![]).await;
+    world
+        .make("mira", 2, FilePlace::Private, vec![person("theo", true)])
+        .await;
+    world
+        .make("mira", 3, FilePlace::Private, vec![person("theo", false)])
+        .await;
+    let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+    ctx.account_ended(&id("mira")).await.unwrap();
+    ctx.commit().await.unwrap();
+    assert_eq!(world.read("theo", 1).await, pdf("one"));
+    let heir = world.open("theo", 2).await.unwrap().file;
+    assert_eq!((heir.owner, heir.can_manage), (id("theo"), true));
+    assert_eq!(code(world.open("theo", 3).await), Code::NotFound);
+    world.job("files.keep").await;
+    assert_eq!(
+        world
+            .count("SELECT count(*) FROM stored_objects_files")
+            .await,
+        2
+    );
+    world.server.close().await;
+}

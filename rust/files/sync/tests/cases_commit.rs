@@ -2,7 +2,7 @@
 
 mod common;
 
-use aulora_sync::LinkState;
+use aulora_drive_sync::LinkState;
 use common::{Lie, *};
 
 const U: &str = "synthetic-U";

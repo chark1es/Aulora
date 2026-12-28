@@ -645,10 +645,31 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         OBJECTS,
+        "FILE_RETENTION_DAYS",
+        "",
+        SERVER,
+        "For how many days replaced versions of a file keep their content, at least 30. Without it they stay.",
+    ),
+    set(
+        OBJECTS,
         "UPLOAD_MAX_BYTES",
         "26214400",
         SERVER,
         "The largest upload, until an owner saves a limit in the app.",
+    ),
+    set(
+        OBJECTS,
+        "UPLOAD_RATE_LIMIT",
+        "30",
+        SERVER,
+        "How many uploads somebody can begin in a burst.",
+    ),
+    set(
+        OBJECTS,
+        "UPLOAD_RATE_WINDOW_MS",
+        "60000",
+        SERVER,
+        "In how many milliseconds that many can begin again.",
     ),
     set(
         CALLS,

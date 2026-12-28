@@ -27,7 +27,7 @@ Convex. Nothing from the rebuild has shipped.
 | Board and Notes | Add, move and filter cards. Edit itinerary and packing entries, check off items. Changes last for the desktop session |
 | Calendar and Meetings | Inspect and add entries to a shared sample schedule. No invitations or provider sync |
 | For you and GitHub | Inbox links to chats and an expandable sample review queue. No GitHub account connection |
-| Drive | Integration resumed 28 December, not connected yet |
+| Drive | Integration resumed 28 December. The server has it, the app not yet |
 | [iOS](../../rust/apps/mobile-ios/README.md) and [Android](../../rust/apps/mobile-android/README.md) | Offline previews with ten conversations, quoted replies, system themes, search with navigation among matching messages, copying and editing local sends. Each device caches drafts, pending quotes, recent sends and the selected chat. Android is still a spike |
 | Web | Not started |
 
@@ -37,8 +37,8 @@ Convex. Nothing from the rebuild has shipped.
 | --- | --- | --- |
 | Message server and sync | `rust/server`, `rust/crates/sync` | Merged. Speed measured on Linux only |
 | Import from 1.9.1 | `rust/import`, `rust/m0c` | Merged. Tested on made-up data only |
-| File history, and engines that read and edit Word, Excel, PowerPoint, PDF, images and text | `rust/files` | Merged, not connected to the server or the app. No result has been opened in Microsoft Office yet |
-| Drive sync, and an adapter for Google Drive | `rust/files/sync` | Merged. Tested only against fakes, never Google |
+| File history, and engines that read and edit Word, Excel, PowerPoint, PDF, images and text | `rust/files` | The history is in the server (`rust/backend/src/files`). The engines and the app aren't connected to it. No result has been opened in Microsoft Office yet |
+| Drive sync, and an adapter for Google Drive | `rust/files/sync` | In the server, without accounts until the connections package. Tested only against fakes, never Google |
 
 ## Drive and Microsoft
 

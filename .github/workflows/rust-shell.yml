@@ -4,10 +4,22 @@ on:
   push:
     branches: [main]
     # The excluded folders are Cargo workspaces of their own with their own
-    # workflows. Nothing in this workspace reads them.
+    # workflows. Nothing in this workspace reads them, except what the backend is built
+    # and tested with of `rust/files`.
     paths:
       - "rust/**"
       - "!rust/files/**"
+      - "rust/files/Cargo.toml"
+      - "rust/files/src/**"
+      - "rust/files/migrations/**"
+      - "rust/files/documents/Cargo.toml"
+      - "rust/files/documents/src/**"
+      - "rust/files/sync/Cargo.toml"
+      - "rust/files/sync/src/**"
+      - "rust/files/sync/migrations/**"
+      - "rust/files/sync/google/Cargo.toml"
+      - "rust/files/sync/google/src/**"
+      - "rust/files/sync/google/tests/google/**"
       - "!rust/web/**"
       - "!rust/crates/media/**"
       - "!rust/m0e/**"
@@ -15,10 +27,22 @@ on:
       - ".github/workflows/rust-shell.yml"
   pull_request:
     # The excluded folders are Cargo workspaces of their own with their own
-    # workflows. Nothing in this workspace reads them.
+    # workflows. Nothing in this workspace reads them, except what the backend is built
+    # and tested with of `rust/files`.
     paths:
       - "rust/**"
       - "!rust/files/**"
+      - "rust/files/Cargo.toml"
+      - "rust/files/src/**"
+      - "rust/files/migrations/**"
+      - "rust/files/documents/Cargo.toml"
+      - "rust/files/documents/src/**"
+      - "rust/files/sync/Cargo.toml"
+      - "rust/files/sync/src/**"
+      - "rust/files/sync/migrations/**"
+      - "rust/files/sync/google/Cargo.toml"
+      - "rust/files/sync/google/src/**"
+      - "rust/files/sync/google/tests/google/**"
       - "!rust/web/**"
       - "!rust/crates/media/**"
       - "!rust/m0e/**"

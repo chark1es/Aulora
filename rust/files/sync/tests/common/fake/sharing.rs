@@ -6,7 +6,7 @@ use super::{
     state::{Ended, Exposure, File, Session},
     world::account_of,
 };
-use aulora_sync::{
+use aulora_drive_sync::{
     Account, Call, DriveError, Grant, Grantee, NewFile, Permission, PermissionPage, Reply, Role,
     SessionUri,
 };

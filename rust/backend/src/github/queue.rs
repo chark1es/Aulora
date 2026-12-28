@@ -293,7 +293,7 @@ pub(crate) async fn waiting(
 impl Answer for GetQueue {
     async fn run(self, view: &mut View) -> Result<Queue> {
         let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
-        access::member(view.db(), &user, now).await?;
+        access::member(view.db(), &user, false, now).await?;
         let sync = sqlx::query_as::<_, (String, Option<i64>)>(
             "SELECT c.id, s.synced_at FROM connections c
              JOIN github_syncs s ON s.connection_id = c.id
@@ -352,7 +352,7 @@ pub(super) async fn own(ctx: &mut Ctx) -> Result<Id> {
 impl Handle for RefreshQueue {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (user, now) = (ctx.user()?, ctx.now);
-        access::member(ctx.db(), &user, now).await?;
+        access::member(ctx.db(), &user, false, now).await?;
         let connection = own(ctx).await?;
         limit::take(ctx.db(), now, &format!("github-refresh:{user}"), 3, 6).await?;
         ask(ctx, &connection, now).await

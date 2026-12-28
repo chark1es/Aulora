@@ -1,0 +1,323 @@
+//! Files with a history: Office files, PDFs, pictures and text, and the same files in
+//! Google Drive. The history and the sync are in `rust/files`. This module mounts them:
+//! their tables, their jobs, who may use a file, and who hears of a change. See the
+//! README.
+mod act;
+mod change;
+mod drive;
+mod edit;
+mod grants;
+mod host;
+mod keep;
+mod list;
+mod restore;
+mod rights;
+mod stream;
+#[cfg(test)]
+mod tests;
+
+#[allow(unused_imports)] // The document engines implement this.
+pub(crate) use edit::{Editor, Refusal, use_editors};
+#[allow(unused_imports)] // For the connections package.
+pub(crate) use grants::{Grants, TokenError, disconnecting, picked, use_grants};
+#[allow(unused_imports)] // For the installer's restore.
+pub(crate) use restore::{Checked, mark_restored, verify_restore};
+
+use crate::{
+    Error, Inner, Module, Result, Settings, State,
+    attachments::{
+        GRACE_MS,
+        storage::{Fault, Storage},
+    },
+};
+use aulora_api::{Code, files as api};
+use aulora_crypto::{Context, Keyring};
+use aulora_files::{Clock, Files, KeyProvider, ObjectStore, Policy, StoreError};
+use sqlx::PgPool;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock, Weak},
+    time::Duration,
+};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
+use zeroize::Zeroizing;
+
+/// The largest file with a history. All of it is in memory while it is checked, sealed
+/// or edited.
+const MAX_FILE: usize = 100 * 1024 * 1024;
+/// How many changes may hold a whole file in memory at once.
+const AT_ONCE: usize = 4;
+/// And how many downloads. A slow reader keeps its place, so changes don't wait here.
+const DOWNLOADS: usize = 16;
+/// How long a request waits for its place.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+pub fn module() -> Module {
+    Module::new()
+        .migration(1300, "file log", aulora_files::SCHEMA)
+        .migration(1301, "drive sync", aulora_drive_sync::SCHEMA)
+        .migration(
+            1310,
+            "files on the server",
+            include_str!("../../migrations/1310_files_server.sql"),
+        )
+        .command::<api::Rename>()
+        .command::<api::Move>()
+        .command::<api::Share>()
+        .command::<api::Delete>()
+        .command::<api::Undelete>()
+        .query::<api::List>()
+        .query::<api::Open>()
+        .query::<api::History>()
+        .query::<api::Conflicts>()
+        .query::<api::Content>()
+        .query::<api::GetTerms>()
+        .query::<api::PreviewDisconnect>()
+        .query::<api::GetNotices>()
+        .stream::<stream::OneFile>()
+        .stream::<stream::Shelf>()
+        .job::<keep::Keep>()
+        .job::<drive::Turn>()
+        .job::<drive::Now>()
+        .job::<grants::Picked>()
+        .cleanup::<keep::Personal>()
+        .routes(act::routes())
+}
+
+/// What this module keeps for the life of the process.
+#[derive(Default)]
+pub(crate) struct Cache {
+    log: OnceCell<Log>,
+    sync: OnceCell<drive::Syncing>,
+    grants: OnceLock<Arc<dyn Grants>>,
+    editors: OnceLock<Vec<Arc<dyn Editor>>>,
+    changes: OnceLock<Arc<Semaphore>>,
+    downloads: OnceLock<Arc<Semaphore>>,
+}
+
+impl Cache {
+    /// A place among the changes that hold a whole file.
+    async fn room(&self) -> Result<OwnedSemaphorePermit> {
+        place(&self.changes, AT_ONCE).await
+    }
+    async fn download(&self) -> Result<OwnedSemaphorePermit> {
+        place(&self.downloads, DOWNLOADS).await
+    }
+}
+
+async fn place(among: &OnceLock<Arc<Semaphore>>, most: usize) -> Result<OwnedSemaphorePermit> {
+    let places = among.get_or_init(|| Arc::new(Semaphore::new(most)));
+    match tokio::time::timeout(PATIENCE, places.clone().acquire_owned()).await {
+        Ok(place) => Ok(place.map_err(anyhow::Error::from)?),
+        Err(_) => Err(Error::new(
+            Code::Unavailable,
+            "The server is busy with other files. Try again in a moment.",
+        )),
+    }
+}
+
+type Log = Files<Bucket>;
+
+/// The log on this server's tables, storage and keys, opened on first use.
+async fn log(state: &State) -> Result<&Log> {
+    state
+        .files()
+        .log
+        .get_or_try_init(|| async {
+            let storage = Storage::of(state)?;
+            let server = Arc::downgrade(&state.0);
+            open(
+                state.pool(),
+                state.keys(),
+                state.settings(),
+                Some(storage),
+                server,
+            )
+            .await
+        })
+        .await
+}
+
+/// The log on a database. Without a server only what asks for nobody's rights works.
+async fn open(
+    pool: &PgPool,
+    ring: &Keyring,
+    settings: &Settings,
+    storage: Option<Storage>,
+    server: Weak<Inner>,
+) -> Result<Log> {
+    let days = settings.env.get("FILE_RETENTION_DAYS");
+    let retention = days
+        .and_then(|days| days.parse::<u64>().ok())
+        .filter(|days| *days > 0)
+        .map(|days| Duration::from_secs(days.max(30) * 24 * 60 * 60));
+    let grace = Duration::from_millis(GRACE_MS.unsigned_abs());
+    let policy = Policy::new(retention, grace).map_err(from_log)?;
+    let opened = Files::hosted(
+        pool.clone(),
+        Arc::new(host::Desk(server)),
+        Arc::new(Bucket(storage)),
+        Arc::new(Keys::load(pool, ring).await?),
+        Arc::new(Now(settings.clock.clone())),
+        policy.max_bytes(MAX_FILE),
+    );
+    opened.await.map_err(from_log)
+}
+
+/// The bucket, in the log's words. None only where a restore finds no storage set up:
+/// it is empty then, and nothing can be read from it.
+pub(super) struct Bucket(Option<Storage>);
+
+impl Bucket {
+    fn there(&self) -> Result<&Storage, StoreError> {
+        let missing = || StoreError::Failed("no storage is set up".into());
+        self.0.as_ref().ok_or_else(missing)
+    }
+}
+
+fn fault(fault: Fault) -> StoreError {
+    match fault {
+        Fault::Exists => StoreError::Exists,
+        Fault::TooLarge => StoreError::TooLarge,
+        Fault::Failed => StoreError::Failed("no answer or a refusal".into()),
+    }
+}
+
+impl ObjectStore for Bucket {
+    async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), StoreError> {
+        self.there()?.put(key, bytes).await.map_err(fault)
+    }
+    async fn get(&self, key: &str, max: usize) -> Result<Option<Vec<u8>>, StoreError> {
+        self.there()?.get(key, max).await.map_err(fault)
+    }
+    async fn delete(&self, key: &str) -> Result<(), StoreError> {
+        self.there()?.delete(key).await.map_err(fault)
+    }
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        match &self.0 {
+            Some(storage) => storage.list(prefix).await.map_err(fault),
+            None => Ok(Vec::new()),
+        }
+    }
+}
+
+struct Now(crate::Clock);
+
+impl Clock for Now {
+    fn now_ms(&self) -> i64 {
+        self.0.now()
+    }
+}
+
+/// The log's keys: random ones in `file_keys`, sealed like everything else, so that a
+/// rotation of the server's key only seals them again. Version 0 is the key of the
+/// digests, and never changes.
+struct Keys(BTreeMap<u32, Zeroizing<[u8; 32]>>);
+
+fn key_context(version: i32) -> Context {
+    Context::new("file.log.key").record(version.to_string())
+}
+
+impl Keys {
+    async fn load(pool: &PgPool, ring: &Keyring) -> Result<Self> {
+        for version in [0, 1] {
+            let key = Zeroizing::new(rand::random::<[u8; 32]>());
+            let text = Zeroizing::new(key.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            let sealed = ring.seal_string(&key_context(version), &text);
+            // Of several processes that start at once, the first one's key is kept.
+            sqlx::query("INSERT INTO file_keys VALUES ($1, $2) ON CONFLICT DO NOTHING")
+                .bind(version)
+                .bind(sealed.map_err(anyhow::Error::from)?)
+                .execute(pool)
+                .await?;
+        }
+        let rows: Vec<(i32, String)> = sqlx::query_as("SELECT version, sealed FROM file_keys")
+            .fetch_all(pool)
+            .await?;
+        let mut keys = BTreeMap::new();
+        for (version, sealed) in rows {
+            let text = ring.open_string(&key_context(version), &sealed);
+            let text = Zeroizing::new(text.map_err(anyhow::Error::from)?);
+            let key = unhex(&text).ok_or_else(|| anyhow::anyhow!("a file key is malformed"))?;
+            keys.insert(version.unsigned_abs(), key);
+        }
+        Ok(Self(keys))
+    }
+}
+
+fn unhex(text: &str) -> Option<Zeroizing<[u8; 32]>> {
+    let mut key = Zeroizing::new([0; 32]);
+    if text.len() != 64 {
+        return None;
+    }
+    for (byte, digits) in key.iter_mut().zip(text.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
+    }
+    Some(key)
+}
+
+impl KeyProvider for Keys {
+    fn current(&self) -> u32 {
+        self.0.keys().next_back().copied().unwrap_or(1)
+    }
+    fn key(&self, version: u32) -> Option<Zeroizing<[u8; 32]>> {
+        self.0.get(&version).filter(|_| version > 0).cloned()
+    }
+    fn digest_key(&self) -> Zeroizing<[u8; 32]> {
+        self.0[&0].clone()
+    }
+}
+
+/// A restore couldn't bring this back.
+const LOST: &str = "The content of this version was lost before a backup was restored. \
+     Restore an older version, or save the file again.";
+
+/// What the log answers, in words for people.
+fn from_log(e: aulora_files::Error) -> Error {
+    use aulora_files::Error as Log;
+    let later = |why: &str| Error::new(Code::Unavailable, why);
+    match e {
+        Log::Denied => Error::not_found(),
+        Log::Reused => Error::conflict("That save ID was already used for something else."),
+        Log::Expired => Error::new(
+            Code::Expired,
+            "This was never saved, and it's too old to save now.",
+        ),
+        Log::Moved => {
+            Error::conflict("Somebody changed the file meanwhile. Look at it again first.")
+        }
+        Log::Gone => Error::invalid("The content of that version is no longer kept."),
+        Log::Lost => Error::invalid(LOST),
+        Log::StageLost | Log::Unknown => later("That took too long. Try again."),
+        Log::Closed => later("Files can't be changed while the server is being restored."),
+        Log::Store(_) => later("The file storage didn't answer. Try again."),
+        Log::Invalid(why) => Error::invalid(format!("That doesn't work: {why}.")),
+        Log::Db(e) => Error::Database(e),
+        e @ (Log::Missing
+        | Log::Altered
+        | Log::NoKey(_)
+        | Log::Host(_)
+        | Log::Migrate(_)
+        | Log::Losses(_)) => Error::Internal(anyhow::anyhow!("the file log: {e}")),
+    }
+}
+
+fn format_of(name: &str) -> Result<api::Format> {
+    let value = serde_json::Value::from(name);
+    Ok(serde_json::from_value(value)?)
+}
+
+fn to_format(format: api::Format) -> aulora_files::Format {
+    use aulora_files::Format as Log;
+    match format {
+        api::Format::Docx => Log::Docx,
+        api::Format::Xlsx => Log::Xlsx,
+        api::Format::Pptx => Log::Pptx,
+        api::Format::Pdf => Log::Pdf,
+        api::Format::Png => Log::Png,
+        api::Format::Jpeg => Log::Jpeg,
+        api::Format::Gif => Log::Gif,
+        api::Format::Webp => Log::Webp,
+        api::Format::Text => Log::Text,
+    }
+}

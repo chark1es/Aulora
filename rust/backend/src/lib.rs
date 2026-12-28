@@ -6,6 +6,7 @@ extern crate self as aulora_backend;
 mod access;
 mod address;
 mod administration;
+mod attachments;
 mod base;
 mod board;
 mod bots;
@@ -17,6 +18,7 @@ mod connections;
 mod content;
 mod env;
 mod error;
+mod files;
 mod github;
 mod http;
 mod hub;
@@ -95,11 +97,13 @@ pub(crate) const VERSION: &str = match option_env!("AULORA_VERSION") {
 pub fn modules() -> Vec<Module> {
     let mut modules = vec![
         access::module(),
+        attachments::module(),
         calls::module(),
+        chat::module(),
+        files::module(),
         identity::module(),
         import::module(),
         mail::module(),
-        chat::module(),
         notifications::module(),
         people::module(),
         board::module(),
@@ -225,6 +229,7 @@ struct Inner {
     settings: Settings,
     keys: Keyring,
     providers: identity::Cache,
+    files: files::Cache,
     connections: people::Connections,
     held: Option<String>,
 }
@@ -259,6 +264,9 @@ impl State {
     }
     pub(crate) fn providers(&self) -> &identity::Cache {
         &self.0.providers
+    }
+    pub(crate) fn files(&self) -> &files::Cache {
+        &self.0.files
     }
     /// The sockets of this process, for presence.
     pub(crate) fn connections(&self) -> &people::Connections {
@@ -421,6 +429,7 @@ async fn build(
         settings,
         keys,
         providers: identity::Cache::default(),
+        files: files::Cache::default(),
         connections: people::Connections::default(),
         held,
     }));

@@ -40,7 +40,7 @@ deleted, and of each reaction. An error refuses the change. Keep it short, and e
 
 | Feature | Use |
 | --- | --- |
-| Attachments | Set `ATTACHMENTS`. On `Posted`, check that the author may use each upload in this channel and bind it to the message. On `Deleted`, release them. Until such a hook exists, nothing can be attached. A `Message` has only the IDs, so describe the files in a query of your own, and call `message_changed` when a thumbnail is ready |
+| Attachments | [Connected](../attachments/messages.rs), with `ATTACHMENTS`, which only one feature sets. A `Message` has only the IDs. `attachments.get` describes the files. Without such a feature nothing can be attached |
 | Notifications | On `Posted`, enqueue a job. In the job, `recall` returns the message and whom it names, or `None` if it was deleted. Ask `readers_of` who may be told. `channels` and `categories` call the people there, and `here` only those who are online |
 | Webhooks | `post` with `Post::Text`, as [webhooks](../webhooks/README.md) do. It never names anyone |
 | Bots | They send the same commands as people, see [bots](../bots/README.md). A hook writes down what they may ask about |

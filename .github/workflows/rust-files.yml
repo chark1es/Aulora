@@ -96,7 +96,7 @@ jobs:
       - run: >-
           cargo test --locked --workspace --no-fail-fast
           --exclude aulora-documents --exclude aulora-pdf --exclude aulora-plain
-          --exclude aulora-sync
+          --exclude aulora-drive-sync
       # Here rather than with the engines: these are the revisions that the
       # tests above committed.
       - name: Compare each committed Office edit without the editor's code
@@ -256,9 +256,9 @@ jobs:
         run: |
           set -f
           # shellcheck disable=SC2086 # Each word is an argument, and Cargo reads the glob.
-          cargo test --locked -p aulora-sync --no-fail-fast $TESTS
+          cargo test --locked -p aulora-drive-sync --no-fail-fast $TESTS
       - if: matrix.suite == 'cases'
-        run: cargo test --locked -p aulora-sync --doc
+        run: cargo test --locked -p aulora-drive-sync --doc
       - name: Every test file is in one of the suites
         if: matrix.suite == 'cases'
         run: |
@@ -310,7 +310,7 @@ jobs:
           workspaces: rust/files
       - name: Start Postgres and MinIO
         run: ./ci-services.sh
-      - run: cargo test --locked -p aulora-sync --test ${{ matrix.test }} ${{ matrix.only }} -- --nocapture
+      - run: cargo test --locked -p aulora-drive-sync --test ${{ matrix.test }} ${{ matrix.only }} -- --nocapture
 
   replay:
     if: github.event_name == 'workflow_dispatch' && inputs.seed != ''
@@ -336,4 +336,4 @@ jobs:
           workspaces: rust/files
       - name: Start Postgres and MinIO
         run: ./ci-services.sh
-      - run: cargo test --locked -p aulora-sync --test "$SUITE" histories_keep_every_invariant -- --nocapture
+      - run: cargo test --locked -p aulora-drive-sync --test "$SUITE" histories_keep_every_invariant -- --nocapture

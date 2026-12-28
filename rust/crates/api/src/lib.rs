@@ -8,12 +8,14 @@ use serde_json::Value;
 #[macro_use]
 pub mod access;
 pub mod administration;
+pub mod attachments;
 pub mod board;
 pub mod bots;
 pub mod calendar;
 pub mod calls;
 pub mod chat;
 pub mod connections;
+pub mod files;
 mod frame;
 pub mod github;
 mod id;

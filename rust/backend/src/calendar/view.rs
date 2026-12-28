@@ -20,7 +20,7 @@ type CalendarRow = (String, String, String, String, bool, bool, Option<i64>);
 impl Answer for Calendars {
     async fn run(self, view: &mut View) -> Result<Vec<Calendar>> {
         let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
-        access::member(view.db(), &user, now).await?;
+        access::member(view.db(), &user, false, now).await?;
         let rows: Vec<CalendarRow> = sqlx::query_as(
             "SELECT c.id, c.details, c.time_zone, c.role, c.is_primary, c.selected, c.synced_at
              FROM calendars c JOIN connections n ON n.id = c.connection_id
@@ -133,7 +133,7 @@ impl Answer for Events {
             return Err(Error::invalid("Ask for a range of up to 62 days."));
         }
         let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
-        access::member(view.db(), &user, now).await?;
+        access::member(view.db(), &user, false, now).await?;
         let rows: Vec<(String, String, String, Option<i64>)> = sqlx::query_as(
             "SELECT c.id, c.time_zone, c.role, c.since FROM calendars c
              JOIN connections n ON n.id = c.connection_id
