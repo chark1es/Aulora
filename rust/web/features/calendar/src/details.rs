@@ -100,9 +100,11 @@ fn about(face: Face, desk: Desk, entry: &Entry, asks: RwSignal<bool>) -> AnyView
 }
 
 fn of_meeting(face: Face, meeting: &Meeting) -> AnyView {
-    let door = face.door(meeting);
+    let own = meeting.clone();
+    // It changes with the time, and the rest has to stay for whoever is at the link.
+    let door = move || face.door(&own).map(|words| view! { <p>{words}</p> });
     view! {
-        {door.map(|words| view! { <p>{words}</p> })}
+        {door}
         <div class="actions">
             <a
                 class="button primary"
