@@ -93,7 +93,7 @@ async function listens() {
   const [other] = window.seat?.room.remoteParticipants.values() ?? [];
   const publication = other?.getTrackPublication("microphone");
   const track = publication?.track;
-  if (!track) return { packets: 0, mutedThere: publication?.isMuted ?? null };
+  if (!track?.receiver) return { packets: 0, mutedThere: publication?.isMuted ?? null };
   const packets = async () => {
     const all = [...(await track.receiver.getStats()).values()];
     return all.find((entry) => entry.type === "inbound-rtp")?.packetsReceived ?? 0;
@@ -107,6 +107,8 @@ async function listens() {
   const bins = new Float32Array(analyser.frequencyBinCount);
   analyser.getFloatFrequencyData(bins);
   source.disconnect();
+  // It can end within that second, and then nothing comes any more.
+  if (!track.receiver) return { packets: 0, mutedThere: null };
   let peak = 1;
   for (let at = 1; at < bins.length; at += 1) if (bins[at] > bins[peak]) peak = at;
   return {
@@ -123,13 +125,16 @@ async function listens() {
 async function watches() {
   const [other] = window.seat?.room.remoteParticipants.values() ?? [];
   const track = other?.getTrackPublication("camera")?.track;
-  if (!track) return { frames: 0, width: 0, height: 0 };
+  const nothing = { frames: 0, width: 0, height: 0 };
+  if (!track?.receiver) return nothing;
   const frames = async () => {
     const all = [...(await track.receiver.getStats()).values()];
     return all.find((entry) => entry.type === "inbound-rtp")?.framesDecoded ?? 0;
   };
   const before = await frames();
   await new Promise((done) => setTimeout(done, 1000));
+  // It can end within that second, such as when the phone takes its other camera.
+  if (!track.receiver) return nothing;
   const [video] = track.attachedElements;
   return {
     frames: (await frames()) - before,
