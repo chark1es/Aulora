@@ -1,0 +1,361 @@
+// The page of the trial. It plays several people at once, each with an engine of
+// their own, and answers what the driver asks. It only uses the interface that
+// the real pages have, so another engine can take the same trial.
+import init, { Call } from "/engine/call.js";
+
+const people = new Map();
+const sounds = [];
+const devices = [];
+let audio;
+
+// To find the elements that the engine plays sound with.
+window.Audio = class extends window.Audio {
+  constructor() {
+    super();
+    sounds.push(this);
+  }
+};
+
+const media = navigator.mediaDevices;
+if (media) {
+  for (const name of ["getUserMedia", "getDisplayMedia"]) {
+    const real = media[name]?.bind(media);
+    if (!real) continue;
+    media[name] = async (options) => {
+      const stream = await real(options);
+      devices.push(...stream.getTracks());
+      return stream;
+    };
+  }
+}
+
+const later = (ms) => new Promise((done) => setTimeout(done, ms));
+
+class Person {
+  constructor(name, { identity = name, relayOnly = false }) {
+    this.identity = identity;
+    this.name = name;
+    this.log = [];
+    this.now = { state: "", people: {}, tracks: {}, mine: {}, speaking: {}, blocked: false };
+    this.grants = 0;
+    this.pictures = new Map();
+    this.made = new Map();
+    this.call = new Call(this, relayOnly);
+  }
+
+  note(...what) {
+    this.log.push([Math.round(performance.now()), ...what]);
+  }
+
+  // What the engine tells a page.
+
+  grant() {
+    this.grants += 1;
+    this.note("grant");
+    fetch(`/test/grant?name=${encodeURIComponent(this.name)}`)
+      .then(async (reply) => {
+        if (reply.status === 403) return this.call.refuse();
+        const { path, token, relays } = await reply.json();
+        this.call.grant(`${location.origin.replace("http", "ws")}${path}`, token, relays);
+      })
+      // The engine asks again after a while.
+      .catch(() => this.note("no answer about a grant"));
+  }
+
+  state(state) {
+    this.note("state", state);
+    this.now.state = state;
+  }
+
+  person(who, here) {
+    this.note("person", who, here);
+    if (here) this.now.people[who] = true;
+    else delete this.now.people[who];
+  }
+
+  track(who, source, state) {
+    this.note("track", who, source, state);
+    this.now.tracks[`${who} ${source}`] = state;
+  }
+
+  picture(who, source, stream) {
+    this.note("picture", who, source, Boolean(stream));
+    const key = `${who} ${source}`;
+    this.pictures.get(key)?.remove();
+    this.pictures.delete(key);
+    if (!stream) return;
+    const video = document.createElement("video");
+    Object.assign(video, { muted: true, autoplay: true, playsInline: true, srcObject: stream });
+    video.width = 160;
+    document.querySelector("#tiles").append(video);
+    video.play().catch(() => {});
+    this.pictures.set(key, video);
+  }
+
+  speaking(who, level) {
+    this.now.speaking[who] = level;
+  }
+
+  connection() {}
+
+  mine(source, state) {
+    this.note("mine", source, state);
+    this.now.mine[source] = state;
+  }
+
+  blocked() {
+    this.now.blocked = true;
+  }
+}
+
+const find = (name) => {
+  const person = people.get(name);
+  if (!person) throw new Error(`nobody is called ${name}`);
+  return person;
+};
+
+const RATE = 15;
+const COLORS = { red: [220, 30, 30], green: [30, 200, 30], blue: [40, 60, 230], yellow: [225, 215, 40] };
+
+function paint(color, width, height) {
+  const canvas = Object.assign(document.createElement("canvas"), { width, height });
+  const context = canvas.getContext("2d");
+  let step = 0;
+  const draw = () => {
+    step += 1;
+    context.fillStyle = `rgb(${COLORS[color].join(",")})`;
+    context.fillRect(0, 0, width, height);
+    // Something has to move, or a small layer looks like a large one that stands still.
+    context.fillStyle = "white";
+    for (let each = 0; each < 12; each += 1) {
+      const x = (step * 9 + each * 97) % width;
+      context.fillRect(x, height * 0.5 + ((each * 53) % (height * 0.4)), width / 20, height / 30);
+    }
+  };
+  draw();
+  const timer = setInterval(draw, 1000 / RATE);
+  const [track] = canvas.captureStream(RATE).getVideoTracks();
+  return { track, end: () => (clearInterval(timer), track.stop()) };
+}
+
+function tone(hertz) {
+  const oscillator = new OscillatorNode(audio, { frequency: hertz });
+  const volume = new GainNode(audio, { gain: 0.4 });
+  const out = audio.createMediaStreamDestination();
+  oscillator.connect(volume).connect(out);
+  oscillator.start();
+  const [track] = out.stream.getAudioTracks();
+  return { track, end: () => (oscillator.stop(), track.stop()) };
+}
+
+/** The loudest frequency of a track, and how loud it is. */
+async function listen(track) {
+  const source = audio.createMediaStreamSource(new MediaStream([track]));
+  const analyser = new AnalyserNode(audio, { fftSize: 8192, smoothingTimeConstant: 0 });
+  source.connect(analyser);
+  await later(450);
+  const bins = new Float32Array(analyser.frequencyBinCount);
+  analyser.getFloatFrequencyData(bins);
+  source.disconnect();
+  let peak = 0;
+  for (let at = 1; at < bins.length; at += 1) if (bins[at] > bins[peak]) peak = at;
+  return { hertz: Math.round((peak * audio.sampleRate) / 8192), level: Math.round(bins[peak]) };
+}
+
+const stats = async (from, type) =>
+  [...(await from.getStats()).values()].filter((entry) => entry.type === type);
+
+const kindOf = (source) => (source === "camera" || source === "share" ? "video" : "audio");
+
+function senderOf(person, source) {
+  const [sending] = person.call.connections();
+  const made = person.made.get(source)?.track;
+  return sending
+    .getSenders()
+    .find((sender) => (made ? sender.track === made : sender.track?.kind === kindOf(source)));
+}
+
+const trial = {
+  /** After a click, so that the browser allows sound. */
+  async ready() {
+    await init();
+    audio = new AudioContext();
+    await audio.resume();
+    const list = (await media?.enumerateDevices()) ?? [];
+    return {
+      agent: navigator.userAgent,
+      calls: typeof RTCPeerConnection === "function",
+      devices: Boolean(media?.getUserMedia),
+      picker: Boolean(media?.getDisplayMedia),
+      sound: audio.state,
+      inputs: list.filter((device) => device.kind.endsWith("input")).length,
+    };
+  },
+
+  async open(name, options) {
+    const person = new Person(name, options);
+    people.set(name, person);
+    person.call.allow(options.allow);
+    person.call.join();
+  },
+
+  async look(name) {
+    const person = find(name);
+    return { ...person.now, grants: person.grants };
+  },
+
+  async log(name) {
+    return people.get(name)?.log ?? [];
+  },
+
+  async names() {
+    return [...people.keys()];
+  },
+
+  /** Any method of the call by its name. */
+  async does(name, method, ...options) {
+    return find(name).call[method](...options);
+  },
+
+  async paints(name, source, color, width, height) {
+    const { call, made } = find(name);
+    const old = made.get(source);
+    const picture = paint(color, width, height);
+    made.set(source, picture);
+    call.send(source, picture.track, width, height, RATE);
+    if (old) setTimeout(old.end, 1000);
+  },
+
+  async plays(name, source, hertz) {
+    const { call, made } = find(name);
+    const old = made.get(source);
+    const sound = tone(hertz);
+    made.set(source, sound);
+    call.send(source, sound.track, 0, 0, 0);
+    if (old) setTimeout(old.end, 1000);
+  },
+
+  /** Sends what another call already sends. */
+  async lends(name, to, source, width, height) {
+    find(to).call.send(source, find(name).made.get(source).track, width, height, RATE);
+  },
+
+  /** What somebody sees: size, colour, and pictures decoded in half a second. */
+  async sees(name, who, source) {
+    const person = find(name);
+    const video = person.pictures.get(`${who} ${source}`);
+    if (!video) return null;
+    const [track] = video.srcObject.getVideoTracks();
+    const [, receiving] = person.call.connections();
+    const receiver = receiving?.getReceivers().find((each) => each.track === track);
+    if (!receiver) return null;
+    const decoded = async () => (await stats(receiver, "inbound-rtp"))[0]?.framesDecoded ?? 0;
+    const before = await decoded();
+    await later(500);
+    const frames = (await decoded()) - before;
+    const canvas = Object.assign(document.createElement("canvas"), { width: 16, height: 16 });
+    const context = canvas.getContext("2d");
+    context.drawImage(video, 0, 0, 16, 16);
+    const [red, green, blue] = context.getImageData(2, 2, 1, 1).data;
+    const far = ([r, g, b]) => (r - red) ** 2 + (g - green) ** 2 + (b - blue) ** 2;
+    const [color] = Object.entries(COLORS).sort((one, two) => far(one[1]) - far(two[1]))[0];
+    return { frames, width: video.videoWidth, height: video.videoHeight, color };
+  },
+
+  /** Every sound that arrives and isn't silent, with the volume it has here. */
+  async hears(name) {
+    const [, receiving] = find(name).call.connections();
+    if (!receiving) return [];
+    const tracks = receiving
+      .getReceivers()
+      .map((receiver) => receiver.track)
+      .filter((track) => track.kind === "audio" && track.readyState === "live");
+    const heard = await Promise.all(
+      tracks.map(async (track) => {
+        const element = sounds.findLast((sound) => sound.srcObject?.getTracks().includes(track));
+        if (!element) return null;
+        const { hertz, level } = await listen(track);
+        return { hertz, level, volume: element.muted ? 0 : element.volume, paused: element.paused };
+      }),
+    );
+    return heard.filter((sound) => sound && sound.level > -65);
+  },
+
+  /** Which sizes somebody sends: pictures in half a second for each. */
+  async sends(name, source) {
+    const sender = senderOf(find(name), source);
+    if (!sender) return [];
+    const read = async () =>
+      new Map((await stats(sender, "outbound-rtp")).map((entry) => [entry.rid ?? "", entry]));
+    const before = await read();
+    await later(500);
+    return [...(await read())].map(([rid, entry]) => ({
+      rid,
+      width: entry.frameWidth ?? 0,
+      frames: (entry.framesSent ?? 0) - (before.get(rid)?.framesSent ?? 0),
+      bytes: (entry.bytesSent ?? 0) - (before.get(rid)?.bytesSent ?? 0),
+    }));
+  },
+
+  /** How the media goes: the kind of our end for each connection in use. */
+  async routes(name) {
+    const found = [];
+    for (const connection of find(name).call.connections()) {
+      const all = await connection.getStats();
+      const pairs = [...all.values()].filter((entry) => entry.type === "candidate-pair");
+      const transport = [...all.values()].find((entry) => entry.selectedCandidatePairId);
+      const pair = transport
+        ? all.get(transport.selectedCandidatePairId)
+        : (pairs.find((each) => each.selected) ??
+          pairs.find((each) => each.nominated && each.state === "succeeded"));
+      if (pair) found.push(all.get(pair.localCandidateId)?.candidateType ?? "?");
+    }
+    return found;
+  },
+
+  /** As if the device was pulled out. */
+  async unplugs(name, source) {
+    senderOf(find(name), source).track.dispatchEvent(new Event("ended"));
+  },
+
+  /** Devices that are on, which is what the browser shows its mark for. */
+  async open_devices() {
+    return devices.filter((track) => track.readyState === "live").map((track) => track.kind);
+  },
+
+  async inputs(kind) {
+    return (await media.enumerateDevices())
+      .filter((device) => device.kind === kind)
+      .map((device) => device.deviceId);
+  },
+
+  async shares(name, options, rate) {
+    const before = devices.length;
+    await find(name).call.share(options, rate);
+    return devices.slice(before).map((track) => track.kind);
+  },
+
+  async clear() {
+    for (const person of people.values()) {
+      person.call.leave();
+      for (const made of person.made.values()) made.end();
+    }
+    await later(300);
+    for (const person of people.values()) {
+      for (const video of person.pictures.values()) video.remove();
+    }
+    people.clear();
+    sounds.length = 0;
+    const left = devices.filter((track) => track.readyState === "live").length;
+    for (const track of devices) track.stop();
+    devices.length = 0;
+    return left;
+  },
+};
+
+window.trial = trial;
+document.querySelector("#begin").addEventListener("click", () => {
+  // Later clicks only show the browser that somebody is there.
+  window.begun ??= trial.ready();
+});
+document.body.dataset.loaded = "yes";

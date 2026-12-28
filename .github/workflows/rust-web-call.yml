@@ -1,0 +1,239 @@
+name: Rust web call engine
+
+# The trial of our own LiveKit client. It has a workflow of its own, so that it
+# doesn't wait for the other tests of the web client.
+on:
+  pull_request:
+    paths:
+      - "rust/web/crates/call/**"
+      - "rust/web/tests/call/**"
+      - "rust/web/Cargo.lock"
+      - "rust/rust-toolchain.toml"
+      - ".github/workflows/rust-web-call.yml"
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: How often every scenario is done
+        default: "3"
+      only:
+        description: A part of the name of the scenarios to do
+        default: ""
+
+concurrency:
+  group: rust-web-call-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  ROUNDS: ${{ inputs.rounds || '3' }}
+  ONLY: ${{ inputs.only }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/web
+          key: call-check
+      # Each of these says everything that it finds, also after another failed.
+      - run: cargo fmt -p aulora-web-call --check
+      - run: cargo test --locked -p aulora-web-call --no-fail-fast
+        if: ${{ !cancelled() }}
+      - run: cargo clippy --locked -p aulora-web-call --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo clippy --locked -p aulora-web-call --target wasm32-unknown-unknown -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: for file in tests/call/*js; do node --check "$file" || status=1; done; exit "${status:-0}"
+        if: ${{ !cancelled() }}
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/web
+          key: call-build
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: wasm-bindgen@0.2.131
+      - run: cargo build --locked --profile web --target wasm32-unknown-unknown -p aulora-web-call
+      - run: >
+          wasm-bindgen --target web --no-typescript --out-name call --out-dir dist/call
+          target/wasm32-unknown-unknown/web/aulora_web_call.wasm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine
+          path: rust/web/dist/call/
+          retention-days: 7
+          if-no-files-found: error
+
+  # Apart from the trial, so that both say what they find.
+  size:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine
+          path: engine
+      - name: Hold the engine to its budget
+        shell: bash
+        run: node rust/web/tests/call/size.mjs engine | tee -a "$GITHUB_STEP_SUMMARY"
+
+  linux:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        browsers: [chromium, firefox, chromium+firefox, chromium-picker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.23.4
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine
+          path: rust/web/dist/call
+      - name: Take LiveKit out of the image that a deployment runs
+        run: |
+          image=livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
+          docker create --name livekit "$image"
+          docker cp livekit:/livekit-server "$RUNNER_TEMP/livekit-server"
+          docker rm livekit
+      - name: Install the pinned Playwright and the browsers
+        env:
+          BROWSERS: ${{ matrix.browsers }}
+        run: |
+          bun install --frozen-lockfile --filter @aulora/web
+          ln -s ../../apps/web/node_modules rust/web/node_modules
+          for browser in chromium firefox; do
+            if [[ $BROWSERS == *$browser* ]]; then
+              rust/web/node_modules/.bin/playwright install --with-deps "$browser"
+            fi
+          done
+      - name: Try it
+        working-directory: rust/web
+        env:
+          BROWSERS: ${{ matrix.browsers }}
+        run: node tests/call/trial.mjs dist/call "$RUNNER_TEMP/livekit-server" results/call "$BROWSERS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: call-${{ matrix.browsers }}
+          path: rust/web/results/call/
+          retention-days: 7
+
+  # LiveKit has no program for macOS, so it is built from the same version. The
+  # sum is the one that Go's public log has for it.
+  livekit:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: livekit-server
+          key: livekit-server-1.14.1-${{ runner.os }}-${{ runner.arch }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          # What LiveKit's go.mod names.
+          go-version: 1.26.9
+          cache: false
+      - name: Build LiveKit
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          got=$(go mod download -json github.com/livekit/livekit-server@v1.14.1)
+          test "$(jq -r .Sum <<< "$got")" = "h1:UuU2WK68ponc0LPBgeTQtwX1clbmyeSHFevI3Dm9ffM="
+          cp -R "$(jq -r .Dir <<< "$got")" "$RUNNER_TEMP/livekit"
+          chmod -R u+w "$RUNNER_TEMP/livekit"
+          cd "$RUNNER_TEMP/livekit"
+          go build -trimpath -o "$GITHUB_WORKSPACE/livekit-server" ./cmd/server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: livekit-macos
+          path: livekit-server
+          retention-days: 7
+          if-no-files-found: error
+
+  # Safari itself. Playwright's WebKit isn't it, and has no calls.
+  safari:
+    needs: [build, livekit]
+    strategy:
+      fail-fast: false
+      matrix:
+        browsers: [safari, safari+chromium]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.23.4
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine
+          path: rust/web/dist/call
+      - uses: actions/download-artifact@v8
+        with:
+          name: livekit-macos
+          path: ${{ runner.temp }}/livekit
+      - name: Install the pinned Playwright, and let Safari be driven
+        env:
+          BROWSERS: ${{ matrix.browsers }}
+        run: |
+          chmod +x "$RUNNER_TEMP/livekit/livekit-server"
+          bun install --frozen-lockfile --filter @aulora/web
+          ln -s ../../apps/web/node_modules rust/web/node_modules
+          if [[ $BROWSERS == *chromium* ]]; then
+            rust/web/node_modules/.bin/playwright install chromium
+          fi
+          sudo safaridriver --enable
+      - name: Try it
+        working-directory: rust/web
+        env:
+          BROWSERS: ${{ matrix.browsers }}
+        run: node tests/call/trial.mjs dist/call "$RUNNER_TEMP/livekit/livekit-server" results/call "$BROWSERS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: call-${{ matrix.browsers }}
+          path: rust/web/results/call/
+          retention-days: 7

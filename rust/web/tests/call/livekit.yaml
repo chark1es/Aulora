@@ -1,0 +1,25 @@
+# LiveKit as a deployment runs it, on ports of its own. The key is public test
+# material. `--node-ip` comes from the command line.
+port: 7880
+keys:
+  fixture: fixture-for-tests-only-0123456789
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+turn:
+  enabled: true
+  udp_port: 3478
+  # Everything here has a private address, which a relay refuses by default.
+  allow_restricted_peer_cidrs: ["0.0.0.0/0", "::/0"]
+room:
+  auto_create: true
+  empty_timeout: 60
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: video/vp8
+    - mime: video/vp9
+    - mime: video/av1
+    - mime: video/rtx
+logging:
+  level: info

@@ -1,0 +1,171 @@
+# Calls and meetings on the web: plan
+
+Written 28 December 2026, against `rust/web-chat` (`cfbe6ef5`) and the server on `rust/meetings-calendar`. Of the
+code, only the trial of the engine exists. Where this disagrees with [the architecture](architecture.md), the architecture wins.
+
+## Which LiveKit client
+
+| | Brotli | What it means |
+| --- | --- | --- |
+| `livekit-client` 2.23.0, JavaScript, Apache-2.0 | 127 kB, measured on its minified file | Complete and tested. Alone it is twice the guest page's limit. [D5](architecture.md) doesn't list it as an approved dependency |
+| LiveKit's Rust SDK | — | Links the native WebRTC library and has no build for browsers |
+| **A small client of our own, in Rust** | Not known. Limit 60 kB, checked in step 1 | The browser does media, codecs, echo and congestion. What remains is one WebSocket, the peer connections, and coming back after a loss |
+
+**Decided: our own, if it passes a trial that can fail it.** It needs about 15 of LiveKit's message kinds: no
+data channels and no regions. 1.x encrypts media only as WebRTC always does, so there is nothing more to carry
+over. It sends VP8, and shows VP9 and AV1 from others where the browser can. The deployment pins LiveKit 1.14.1, so
+the protocol changes only when we change it. The risk is in reconnects and in differences between browsers.
+
+The trial is [its own workflow](../../.github/workflows/rust-web-call.yml) with
+[these scenarios](../../rust/web/tests/call/trial.mjs), each done three times against the real LiveKit, in
+Chromium, Firefox and Safari itself, and between two of them. If something basic isn't reliable, `livekit-client`
+takes its place behind [the same interface](../../rust/web/crates/call/src/call.rs), loaded on demand, and the pages
+don't change.
+
+## What is downloaded, and when
+
+The last measured build (run 52227740094) has 800 kB for the signed-in client, with a limit of 400, and 43 of
+60 kB for the guest page, which has no lobby yet. So nothing here may join the first download except what
+rings and the call bar.
+
+| Part | When | Limit, Brotli |
+| --- | --- | --- |
+| Ringing, Join, the call bar | With the client | As small as it gets. It needs the client's own split first |
+| **The call engine,** a Wasm file of its own that both pages use | The first Join. For a guest, while they wait in the lobby | 60 kB |
+| Stage, device settings | With the engine | 60 kB |
+| Meetings and transcripts | When first opened | 60 kB |
+| Guest page with the lobby | At once | 60 kB, as today |
+
+- The engine is a separate program and not a part that a splitter cuts out, because two different pages load
+  it. It gets a grant and sends back states, levels and tracks. The price is a second copy of the allocator.
+- `boot.js` gets one function that loads such a part. The page's policy stays as it is.
+- The service worker doesn't fetch these parts ahead. It keeps them after their first use.
+- If a part can't be loaded, the page says so and offers to try again. Nobody has a seat before the engine runs.
+- The guest page has 16.6 kB left. If the lobby doesn't fit, it stops using the client's address parser: in
+  the signed-in client, `url` and `idna` weigh 16 kB.
+
+## Crates
+
+| Crate | What |
+| --- | --- |
+| `crates/client-calls` | The rules that every client shares, without network or clock: joining, takeover, new grants, moving rooms, reports, notices. It starts from `session.rs` of the desktop engine, which was written before the server was. Heartbeats go, identities are opaque, and `inUse`, `putOut` and `report` are new |
+| `web/crates/call` | The engine: signalling, peer connections, devices, levels |
+| `web/features/calls` | Ringing, call bar, stage, device settings |
+| `web/features/meetings` | Meetings and transcripts |
+| `web/apps/guest` | The guest page, with the stage but without Leptos |
+
+The routes exist: `/calls/<id>`, `/meetings`, `/meetings/<id>` and `/transcripts/<id>`. After a restart, a call
+never opens by itself. The page offers to go back.
+
+## Screens
+
+**1. Joining.** A voice channel shows who is in it. Join asks for the microphone, and says how to allow it if
+the browser refuses. One can join without one, to listen. The answers `elsewhere`, `full`, `off`, `ended` and
+`inUse` each have their own text. `elsewhere` and `inUse` ask first.
+
+**2. Ringing.** A card over every view, with a sound, a focus that doesn't jump, Answer, Answer without camera,
+and Decline. Push wakes a closed page.
+
+**3. Call bar.** Above all views, for as long as the call lasts: where, how long, who speaks, mute, deafen,
+camera, share, leave, and back to the stage. It also has the countdown for someone alone, with Stay, and the
+mark that the call is being transcribed. The call belongs to the page and not to a view, so moving through the
+app never ends it.
+
+**4. Stage.** Tiles, one shared screen large, names, guests with a badge, muted and connection marks. Whoever
+may, finds silence, remove, let in again, and End in a person's menu.
+
+**5. Who is speaking.** LiveKit says it for everyone, which works for people who aren't in view too. One's own
+level comes from the microphone, so a muted person who talks is told. It is a ring and a mark, and a screen
+reader finds it in the person's name. It isn't announced.
+
+**6. Devices,** in the settings and on the stage: microphone with a level, camera with a preview, speakers where
+the browser lets a page choose them. If a device goes, the default takes over and a notice says so.
+
+**7. Sharing.** The browser's own picker. The button is missing where the browser can't share, as on phones.
+Sound is offered only where the browser gives it. One person shares at a time, and the server decides.
+
+**8. Guest page.** Name and company, device check, the lobby with its state, then the stage. It polls with
+`watch`, and shows only what `GuestRoom` has. It says `denied`, `removed`, `displaced`, `left` and `expired` in
+words that name nobody.
+
+**9. Meetings.** Next and past, plan, change, cancel, invite people and roles, the door with who waits, guest
+links that are shown once, the calendar copy, and the lock. Times are in the reader's zone, with its name.
+
+**10. Transcripts.** The live text in the call, the list, one transcript with summary, corrections, search in
+parts, export, and the operator's settings. Everyone in the call sees the notice for 3 seconds before any sound
+is sent, and can keep their voice out.
+
+## Rules for all of them
+
+- **Play only identities that are in the newest `Call`.** Everything else stays silent.
+- **A new grant for every connection.** The token that LiveKit offers for reconnecting isn't used, so that the
+  server decides each time. The proxy's log leaves out the query, which has the token.
+- **When `room` grows,** connect to the new room, then leave the old one.
+- **While `report` is set,** send `calls.report` each minute, but only with a connection that really works.
+- **One client ID for each tab,** held by a Web Lock. A duplicated tab gets a new one, or it would take the
+  seat without a question.
+- **Leaving the page** sends the leave with `keepalive`. The unload warning appears only for unsaved text.
+- **An update of the client** waits until the call is over.
+- **Only what is seen is received.** A tile asks for the size that it has, and a hidden page gets no video.
+- **Tracks stop as soon as they aren't used,** so that the browser's recording mark tells the truth.
+- **A guest's token stays until the tab closes,** in `sessionStorage` with the browser's ID, so that a reload in the
+  middle of a call doesn't mean knocking again. Leaving, being removed and being refused delete both.
+- Diagnostics get no names, tokens or addresses.
+
+## Order of work
+
+1. **Trial of the engine,** as above. It passes under 60 kB, or `livekit-client` is taken.
+2. **Shared rules** in `client-calls`, with the desktop engine moved onto them.
+3. **Joining, ringing, call bar, devices.** Voice only. Waits for the split of the client.
+4. **Guest page.** Early, because its limit is the tightest.
+5. **Stage, cameras, sharing, moderation.**
+6. **Meetings:** list, planning, the door, guest links.
+7. **Transcripts:** notice, opt-out and live text first, then the library and the settings.
+
+Each step is one PR with tests for refusal, retry, two tabs, a restart, a takeover and access lost in the middle.
+
+**Tests.** The [stage](../../rust/web/tests/real/stage.mjs) gets a LiveKit container, as the job `calls` has. Chromium
+and Firefox have devices that aren't real, and a test reads from the receiver whether sound and pictures arrive.
+Playwright's WebKit isn't Safari, so the trial drives Safari on a Mac through WebDriver.
+
+**Only real devices show:** Safari on a Mac and an iPhone, Bluetooth, a phone call that interrupts, echo between
+two machines in one room, battery, and a strict company network.
+
+## Missing outside the client
+
+- **The proxy** on `rust/server-packages` sends `/call/guest` to the signed-in client, and has no way to
+  `/transcribe/`. Guests and transcripts can't work until `site.conf` has both.
+- **Codecs.** The desktop engine shares in VP9 or AV1 only if every client can show them, and asks for a list from
+  each. The server has no such list. Without one, a desktop has to share in VP8, or some browsers see nothing.
+- **`budget.mjs`** has to know the new parts. Now it counts every Wasm file that doesn't begin with `guest` as
+  the first download.
+
+## Features of 1.x that come after the first call
+
+Nothing of 1.x is left out for lack of time. The rows are those of the [feature audit](feature-audit.md). The size
+is the work: S is days, M about a week, L more. "Order" is within this table, and each is loaded when it is first
+turned on.
+
+| Order | Row | What | Needs | Size | Waits for a decision |
+| --- | --- | --- | --- | --- | --- |
+| With step 3 | V10 | Choice of devices and resolution, echo cancellation, automatic gain, mirroring, join defaults | The browser's own constraints, and `Call.speaker` where a browser has it | M | No |
+| With step 5 | V08 | Resolution, rate and sound of a share | The engine has it | S | No |
+| 1 | V14 | Camera down and then off on a bad network, with undo | `getStats` every 3 seconds, in the engine | S | No |
+| 2 | V10 | Input gain, levels, noise gate, push-to-talk | An audio worklet of our own in Rust. `Call.send` takes its track | M | No |
+| 3 | V15 | Picture in picture: a document where the browser has it, else a drawn video | A second window with the stage's styles, and a canvas for Safari and Firefox | M | No |
+| 4 | V11 | Enhanced noise suppression, RNNoise in 1.x | The worklet of 2, and a small network in plain Rust, about 100 kB. Its crate and weights go into the license inventory | M | **No runtime,** but it has learned weights. I read Q1 as allowing it. Please confirm |
+| 5 | V13 | Built-in and own backgrounds, blur: the drawing, the settings, the pictures | A canvas between camera and `Call.send`, tested with a made-up mask | M | No |
+| 6 | V13 | Finding the person in the picture | A segmentation model and what runs it. 1.x uses MediaPipe and a model of 250 kB | L | **Q1** |
+| 7 | V12 | Voice isolation (Hush), with consent, download, cache and deletion | A model of 8.6 MB, a runtime of 6 MB and the worklet of 2 | L | **Q8, and then Q1** |
+
+So only two really hang on Q1: finding the person (6), and Hush (7), which Q8 decides first. The transcriber's
+runtime is Q1 as well, but on the server.
+
+Not on the web, by the audit's own matrix: the system's sound without a tab, calls in the background, and the peer
+mesh, which LiveKit replaces on every client (V05, V07).
+
+## Decided
+
+1. Our own client, after the trial.
+2. The guest page may keep its token until the tab closes.
+3. Every feature of 1.x is built. Only what the audit leaves open waits.
