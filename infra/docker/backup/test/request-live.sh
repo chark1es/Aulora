@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # Single quotes keep code for a shell in a container.
 # One backup from the owner's request to the finished files, on a real stack:
 # the pinned Convex engine, Postgres, MinIO, setup's deployment and the runner.
 #

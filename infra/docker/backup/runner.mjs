@@ -118,6 +118,8 @@ export function createRunner({ now, hourUtc, server, backup, every, log }) {
 /** The runner's three calls, over Convex's HTTP API: starting its CLI costs far more. */
 export function connect(url, token) {
   const call = async (kind, name, args = {}) => {
+    // The address of the server's own engine, from the operator's Compose file.
+    // nosemgrep: rules_lgpl_javascript_ssrf_rule-node-ssrf
     const response = await fetch(`${url}/api/${kind}`, {
       method: "POST",
       headers: { "content-type": "application/json" },

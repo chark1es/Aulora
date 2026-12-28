@@ -91,6 +91,7 @@ export function parseAllowedHosts(text = "") {
   const hosts = new Set();
   const invalid = [];
   for (const entry of text.split(/[\s,]+/).filter((part) => part.length > 0)) {
+    // eslint-disable-next-line security/detect-unsafe-regex -- Anchored, without nested repetition, and it only reads the operator's own setting.
     const match = /^(\[[0-9a-f:.]+\]|[a-z0-9_.-]+)(?::(\d{1,5}))?$/i.exec(entry);
     let hostname;
     try {
