@@ -12,6 +12,7 @@ mod world;
 use super::{seams::drive_token, *};
 use crate::{
     Error,
+    attachments::tests::bucket,
     calendar::{Meeting, drop_meeting, put_meeting},
     github::{link, shared, waiting},
     support,
@@ -20,10 +21,20 @@ use aulora_api::{
     Code,
     github::{GetPreview, Preview, Reason},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::sync::Mutex;
 use world::{HOUR, MINUTE, Person, World};
 
 const GOOGLE: &str = "g-mira";
 const MAIN: &str = "mira@example.com";
+
+/// Every review request that notifications heard of, with whose it is.
+static HEARD: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+pub(super) fn heard(user: &Id, entry: &str) {
+    let news = (user.to_string(), entry.to_owned());
+    HEARD.lock().unwrap().push(news);
+}
 
 async fn prepared() -> Option<(World, Person)> {
     let world = World::new().await?;
@@ -183,18 +194,87 @@ async fn a_notification_reads_its_entry_for_its_owner() {
     world.drain().await;
     let state = &world.server.state;
     let mut db = state.pool().acquire().await.unwrap();
-    let key: String = sqlx::query_scalar("SELECT key FROM github_queue")
+    let entry: String = sqlx::query_scalar("SELECT id FROM github_queue")
         .fetch_one(&mut *db)
         .await
         .unwrap();
-    let found = waiting(state, &mut db, &mira.id, &key).await.unwrap();
+    let entry = Id::new(entry).unwrap();
+    let found = waiting(state, &mut db, &mira.id, &entry).await.unwrap();
     let found = found.unwrap();
     assert_eq!(found.reason, Reason::ReviewRequested);
     assert_eq!(found.item.title, "A change");
     let theo = world.member("theo").await;
-    let other = waiting(state, &mut db, &theo.id, &key).await.unwrap();
+    let other = waiting(state, &mut db, &theo.id, &entry).await.unwrap();
     assert!(other.is_none());
     drop(db);
+    world.server.close().await;
+}
+
+/// The queue names its entries by a keyed fingerprint, which another key makes
+/// anew. That isn't a new review request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_encryption_key_announces_nothing_again() {
+    let Some((world, _)) = prepared().await else {
+        return;
+    };
+    // The news is kept for all tests at once, so this one has its own person.
+    let nora = world.member("nora").await;
+    let state = &world.server.state;
+    let news = || -> Vec<String> {
+        let heard = HEARD.lock().unwrap();
+        let hers = heard.iter().filter(|(user, _)| user == "nora");
+        hers.map(|(_, entry)| entry.clone()).collect()
+    };
+    let names = async || -> (String, String) {
+        sqlx::query_as("SELECT key, id FROM github_queue")
+            .fetch_one(state.pool())
+            .await
+            .unwrap()
+    };
+    world
+        .connect(&nora, Service::Github, Access::Write, "1")
+        .await;
+    world.drain().await;
+    let ask = |number: u64| {
+        let mut octo = world.net.octo.lock().unwrap();
+        let hers = json!([{"id": 1, "login": "mira"}]);
+        octo.change("octo/app", number, "requested_reviewers", hers);
+    };
+    ask(2);
+    world.advance(15 * MINUTE);
+    world.drain().await;
+    let (before, entry) = names().await;
+    assert_eq!(news(), [entry.as_str()]);
+
+    let old = format!(r#"{{"1":{{"AULORA_ENCRYPTION_KEY":"{}"}}}}"#, support::KEY);
+    let env = state
+        .env()
+        .with("AULORA_ENCRYPTION_KEY", &STANDARD.encode([1; 32]))
+        .with("AULORA_ENCRYPTION_KEY_VERSION", "2")
+        .with("AULORA_RETIRED_KEYS", &old);
+    crate::keys::rotate_to(state, &env).await.unwrap();
+    world.advance(15 * MINUTE);
+    world.drain().await;
+    // One entry with a new fingerprint. A notice from before still finds it.
+    let (after, same) = names().await;
+    assert_ne!(before, after);
+    assert_eq!(entry, same);
+    let mut db = state.pool().acquire().await.unwrap();
+    let id = Id::new(same).unwrap();
+    let found = waiting(state, &mut db, &nora.id, &id).await.unwrap();
+    assert_eq!(found.unwrap().item.title, "A change");
+    drop(db);
+    assert_eq!(news(), [entry.as_str()]);
+
+    // A new request is still news.
+    {
+        let mut octo = world.net.octo.lock().unwrap();
+        octo.open("octo/app", 3, true, 1, "Another change");
+    }
+    ask(3);
+    world.advance(15 * MINUTE);
+    world.drain().await;
+    assert_eq!(news().len(), 2);
     world.server.close().await;
 }
 
@@ -267,6 +347,18 @@ async fn a_meeting_has_one_copy_that_follows_it() {
     world.drain().await;
     assert!(titles().is_empty());
     assert_eq!(world.count("calendar_meetings").await, 0);
+
+    // While the addon is off, the copy waits.
+    world.switch(&mira, Addon::Calendar, false).await;
+    assert!(put(&world, &mira, "Later").await);
+    world.drain().await;
+    assert!(titles().is_empty());
+    world.switch(&mira, Addon::Calendar, true).await;
+    world.drain().await;
+    assert_eq!(titles(), ["Later"]);
+    cancel(&world).await;
+    world.drain().await;
+    assert!(titles().is_empty());
 
     // Whoever deletes the copy keeps the meeting, and gets no new copy.
     put(&world, &mira, "Again").await;

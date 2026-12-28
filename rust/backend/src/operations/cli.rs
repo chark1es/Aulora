@@ -2,7 +2,7 @@
 //! it runs with `docker compose exec server /aulora …` or, for what needs the
 //! owner of the database, `docker compose run --rm operator …`.
 use super::{backup, database, doctor, host, jobs, restore, restore::Mode, store::Store};
-use crate::{Env, State, installation, mail};
+use crate::{Clock, Env, State, installation, mail};
 use anyhow::{anyhow, bail, ensure};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -34,9 +34,13 @@ In a container of its own:
   restore <name> --replace        put it in place of the live database
   restore <name> --rewind         the same, after a failed update
       --force                     even if the backup isn't whole
-  restore forget                  remove databases that a restore replaced
+  restore undo                    go back to the database from before a restore
+      --force                     even if stored files are lost, for good
+  restore forget                  remove databases that restores replaced
+  trial begin|end                 let a new version prove itself, or accept it
 
   health                          exit with 0 if the server is ready
+      --open                      and lets people in, so isn't on trial
   settings                        every setting, as Markdown
   files                           the files of this version's deployment";
 
@@ -48,7 +52,10 @@ pub async fn alone(args: &[&str]) -> Option<anyhow::Result<()>> {
             println!("{USAGE}");
             Ok(())
         }
-        ["health"] => health(&env).await,
+        ["health"] => health(&env, false).await,
+        ["health", "--open"] => health(&env, true).await,
+        ["trial", "begin"] => trial(&env, Some(Clock::System.now())).await,
+        ["trial", "end"] => trial(&env, None).await,
         ["settings"] => {
             print!("{}", aulora_operator::settings::markdown());
             Ok(())
@@ -131,6 +138,20 @@ async fn restores(env: &Env, args: &[&str]) -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    if let ["undo", rest @ ..] = args {
+        let force = match rest {
+            [] => false,
+            ["--force"] => true,
+            _ => bail!("{USAGE}"),
+        };
+        let report = restore::Restore::new(env).await?.undo(force).await?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        ensure!(
+            report.passed() || force,
+            "stored files are missing, so nothing was changed. --force gives them up for good"
+        );
+        return Ok(());
+    }
     let mut mode = Mode::Trial;
     let (mut name, mut force) = (None, false);
     for arg in args {
@@ -158,8 +179,15 @@ async fn restores(env: &Env, args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Asks the server in this container, which has no other program to do it.
-async fn health(env: &Env) -> anyhow::Result<()> {
+/// What `auloractl` says about a new version. See `waiting.rs`.
+async fn trial(env: &Env, since: Option<i64>) -> anyhow::Result<()> {
+    let owner = database::Connection::from_env(env, "AULORA_MIGRATION_DATABASE_URL")?;
+    installation::set_trial(&owner.pool().await?, since).await
+}
+
+/// Asks the server in this container, which has no other program to do it. One
+/// that is on trial is well, but not `open`.
+async fn health(env: &Env, open: bool) -> anyhow::Result<()> {
     let listen = env.get("AULORA_LISTEN").unwrap_or("127.0.0.1:38200");
     let port = listen.rsplit(':').next().unwrap_or("38200");
     let ask = async {
@@ -172,7 +200,8 @@ async fn health(env: &Env) -> anyhow::Result<()> {
     };
     let answer = tokio::time::timeout(Duration::from_secs(4), ask).await??;
     let status = answer.split(|byte| *byte == b' ').nth(1);
-    ensure!(status == Some(b"200".as_slice()), "not ready");
+    let on_trial = !open && status == Some(b"202".as_slice());
+    ensure!(on_trial || status == Some(b"200".as_slice()), "not ready");
     Ok(())
 }
 

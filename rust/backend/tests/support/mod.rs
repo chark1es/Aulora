@@ -139,7 +139,12 @@ impl Fixture {
     }
 
     pub async fn connect(&self, token: &str) -> Socket {
-        let mut request = format!("ws://{}/v2/sync", self.address)
+        Self::connect_to(&self.address, token).await
+    }
+
+    /// For a second server on the same database.
+    pub async fn connect_to(address: &str, token: &str) -> Socket {
+        let mut request = format!("ws://{address}/v2/sync")
             .into_client_request()
             .unwrap();
         let bearer = format!("Bearer {token}").parse().unwrap();

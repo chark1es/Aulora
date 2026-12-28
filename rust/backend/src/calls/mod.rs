@@ -3,6 +3,7 @@
 mod enter;
 mod grant;
 mod livekit;
+mod meet;
 mod moderate;
 mod rooms;
 mod seat;
@@ -12,6 +13,7 @@ mod unheard;
 mod watch;
 mod webhook;
 
+pub(crate) use meet::*;
 pub use unheard::{Silencer, Unheard, without_speak};
 pub(crate) use watch::WatchEntry;
 pub use watch::{Admission, CallInfo, CallMoment, CallWatch};
@@ -33,6 +35,11 @@ pub fn module() -> Module {
             700,
             "calls",
             include_str!("../../migrations/0700_calls.sql"),
+        )
+        .migration(
+            701,
+            "call rooms",
+            include_str!("../../migrations/0701_call_rooms.sql"),
         )
         .capability_if("calls", livekit::configured)
         .stream::<stream::Feed>()

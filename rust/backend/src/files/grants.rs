@@ -1,7 +1,7 @@
 //! The seam for the connections package, which keeps the Google tokens: whose
 //! connection it is, what happens when files are picked again, and its end.
 use super::{
-    drive::{from_sync, soon, sync},
+    drive::{Now, from_sync, on, soon, sync},
     from_log,
 };
 use crate::{Answer, Ctx, Error, Job, Result, Run, State, View, stored_id};
@@ -63,6 +63,18 @@ pub(crate) async fn picked(
     ctx.enqueue(&job, None, now).await
 }
 
+/// The addon is on again. The engine goes on where it was, and picks that waited
+/// are looked at.
+pub(crate) async fn switched_on(ctx: &mut Ctx) -> Result<()> {
+    let now = ctx.now;
+    sqlx::query("UPDATE jobs SET run_at = least(run_at, $2) WHERE kind = $1 AND state = 'queued'")
+        .bind(Picked::KIND)
+        .bind(now)
+        .execute(ctx.db())
+        .await?;
+    ctx.enqueue(&Now {}, Some("now"), now).await
+}
+
 /// The user disconnects, and was shown the links in `reviewed`. Refused if there are
 /// others by now. The links stop with the caller's commit.
 pub(crate) async fn disconnecting(ctx: &mut Ctx, user: &Id, reviewed: &[String]) -> Result<()> {
@@ -84,6 +96,9 @@ pub(super) async fn ended(ctx: &mut Ctx, user: &Id) -> Result<()> {
     Ok(())
 }
 
+/// How often a pick looks whether the addon is on again.
+const LATER_MS: i64 = 60 * 60 * 1000;
+
 /// Files that somebody picked again.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Picked {
@@ -96,6 +111,13 @@ impl Job for Picked {
     const KIND: &'static str = "files.drive.picked";
 
     async fn run(self, run: &Run) -> Result<()> {
+        if !on(&run.state).await? {
+            // `switched_on` brings it forward.
+            let mut ctx = run.begin().await?;
+            let later = ctx.now + LATER_MS;
+            ctx.enqueue(&self, None, later).await?;
+            return ctx.commit().await;
+        }
         match self.go_on(&run.state).await {
             // Drive may answer the next time. After that they pick the file again.
             Ok(false) if run.attempt < 4 => Err(Error::new(

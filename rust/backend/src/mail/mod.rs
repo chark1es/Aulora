@@ -14,7 +14,11 @@ pub(crate) use settings::{configured, fingerprint};
 use crate::{
     Address, Caller, Ctx, Error, Job, Module, Result, Run, State, access, http::Body, limit,
 };
-use aulora_api::identity::{ChangeMail, GetMailSettings, TestMail, path};
+use aulora_api::{
+    Id,
+    access::InviteMail,
+    identity::{ChangeMail, GetMailSettings, TestMail, path},
+};
 use aulora_crypto::Context;
 use axum::{Json, Router, extract::State as Shared, routing::post};
 use serde::{Deserialize, Serialize};
@@ -27,6 +31,15 @@ fn context(id: &str) -> Context {
 /// Sends a letter soon after this transaction commits, and tries again if the
 /// relay is down. Refuses if no relay is configured.
 pub(crate) async fn enqueue(ctx: &mut Ctx, letter: &Letter) -> Result<()> {
+    queue(ctx, letter, None).await
+}
+
+/// Like [`enqueue`]. What becomes of it is noted at the invite.
+pub(crate) async fn enqueue_invite(ctx: &mut Ctx, letter: &Letter, invite: &Id) -> Result<()> {
+    queue(ctx, letter, Some(invite.clone())).await
+}
+
+async fn queue(ctx: &mut Ctx, letter: &Letter, invite: Option<Id>) -> Result<()> {
     let state = ctx.state.clone();
     configured(&state, ctx.db()).await?;
     let id = ctx.new_id().to_string();
@@ -35,7 +48,8 @@ pub(crate) async fn enqueue(ctx: &mut Ctx, letter: &Letter) -> Result<()> {
         .seal_string(&context(&id), &serde_json::to_string(letter)?)
         .map_err(anyhow::Error::from)?;
     let now = ctx.now;
-    ctx.enqueue(&Outgoing { id, sealed }, None, now).await
+    let job = Outgoing { id, sealed, invite };
+    ctx.enqueue(&job, None, now).await
 }
 
 /// Like [`enqueue`], for news that isn't worth failing over.
@@ -52,13 +66,41 @@ pub(crate) async fn notify(ctx: &mut Ctx, letter: &Letter) -> Result<()> {
 struct Outgoing {
     id: String,
     sealed: String,
+    /// The one that this letter brings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    invite: Option<Id>,
 }
 
 impl Job for Outgoing {
     const KIND: &'static str = "mail.send";
 
     async fn run(self, run: &Run) -> Result<()> {
-        let state = &run.state;
+        let sent = self.send(&run.state).await;
+        let Some(invite) = &self.invite else {
+            return sent;
+        };
+        let failure = sent.err().map(Error::into_failure);
+        let mail = match &failure {
+            None => InviteMail::Sent,
+            Some(failure) => {
+                let reason = failure.message.clone();
+                if run.attempt >= Self::ATTEMPTS {
+                    InviteMail::Failed { reason }
+                } else {
+                    let reason = Some(reason);
+                    InviteMail::Waiting { reason }
+                }
+            }
+        };
+        let mut ctx = run.begin().await?;
+        access::invite_mailed(&mut ctx, invite, &mail).await?;
+        ctx.commit().await?;
+        failure.map_or(Ok(()), |failure| Err(Error::Failure(failure)))
+    }
+}
+
+impl Outgoing {
+    async fn send(&self, state: &State) -> Result<()> {
         let text = state
             .keys()
             .open_string(&context(&self.id), &self.sealed)

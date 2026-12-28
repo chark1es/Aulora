@@ -6,6 +6,7 @@ mod code;
 mod events;
 mod manage;
 mod mcp;
+mod sdk;
 #[path = "../support/mod.rs"]
 mod support;
 mod world;

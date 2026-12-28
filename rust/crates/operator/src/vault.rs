@@ -2,9 +2,10 @@
 //! the clear. Whoever has both `.env` and `vault-unseal.json` still has the
 //! key, so the second file belongs somewhere else.
 use crate::{
-    env_file::write_private,
+    env_file::{EnvFile, write_private},
     host::{Folder, Machine},
     install::random_key,
+    update::Updater,
 };
 use anyhow::{Context, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -54,6 +55,34 @@ impl Vault<'_> {
 
 fn unseal_file(folder: &Folder) -> std::path::PathBuf {
     folder.path().join("vault-unseal.json")
+}
+
+fn is_on(env: &EnvFile) -> bool {
+    let profiles = env.get("COMPOSE_PROFILES").unwrap_or_default();
+    profiles.split(',').any(|profile| profile.trim() == "vault")
+}
+
+/// Whether the bundled Vault runs and has to be opened.
+pub fn is_closed(machine: &dyn Machine, env: &EnvFile) -> bool {
+    is_on(env)
+        && Vault { machine }
+            .status()
+            .is_ok_and(|status| status["sealed"] == true)
+}
+
+/// Opens Vault again if Compose has just replaced it, as after an update or on a
+/// machine that started. The server waits for it.
+pub fn reopen(machine: &dyn Machine, folder: &Folder) {
+    let env = folder.load();
+    if !env.is_ok_and(|env| is_closed(machine, &env)) {
+        return;
+    }
+    if unseal(machine, folder, None).is_err() {
+        machine.say(
+            "Vault is closed, and its key isn't here. Run auloractl vault unseal --ask in another \
+             window. The server waits for that",
+        );
+    }
 }
 
 /// Starts Vault, makes its key, and moves this installation's root key there.
@@ -122,17 +151,37 @@ pub fn setup(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
     env.set("VAULT_TOKEN", token.trim());
     add_profile(&mut env, "vault");
     env.save(&folder.env())?;
+    machine.say("Vault holds the new key. Starting the server with both keys");
+    take_over(machine, folder).context(
+        "the new key is ready, and new data still gets the old one. Once the server runs again, \
+         run docker compose exec server /aulora rotate-key and docker compose restart server",
+    )?;
     machine.say(&format!(
-        "Vault holds the new key. Move {} to another machine: together with .env it opens \
-         everything. After each restart of Vault run auloractl vault unseal.\n\
-         Now run these in the installation's folder, one after the other:\n  docker compose up -d\n  \
-         docker compose exec server /aulora rotate-key\n  docker compose restart server",
+        "New data gets the new key. Move {} to another machine: together with .env it opens \
+         everything. After each restart of Vault run auloractl vault unseal",
         unseal_file(folder).display()
     ));
     Ok(())
 }
 
-pub fn add_profile(env: &mut crate::env_file::EnvFile, name: &str) {
+/// The server first has to know both keys, and reads which one is in use only when
+/// it starts.
+fn take_over(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
+    let updater = Updater {
+        machine,
+        folder,
+        progress: &|_| {},
+    };
+    let started = machine.show(&["compose", "up", "-d"]);
+    started.map_err(|e| updater.explained(e))?;
+    updater.gate()?;
+    let rotate = ["compose", "exec", "-T", "server", "/aulora", "rotate-key"];
+    machine.docker(&rotate, None)?;
+    machine.docker(&["compose", "restart", "server"], None)?;
+    updater.gate()
+}
+
+pub fn add_profile(env: &mut EnvFile, name: &str) {
     let old = env.get("COMPOSE_PROFILES").unwrap_or_default().to_owned();
     if !old.split(',').any(|profile| profile.trim() == name) {
         let new = if old.is_empty() {
@@ -142,6 +191,13 @@ pub fn add_profile(env: &mut crate::env_file::EnvFile, name: &str) {
         };
         env.set("COMPOSE_PROFILES", &new);
     }
+}
+
+pub fn remove_profile(env: &mut EnvFile, name: &str) {
+    let old = env.get("COMPOSE_PROFILES").unwrap_or_default();
+    let others = old.split(',').filter(|profile| profile.trim() != name);
+    let others = others.collect::<Vec<_>>().join(",");
+    env.set("COMPOSE_PROFILES", &others);
 }
 
 /// Opens Vault with the key from the file or, if that is elsewhere, `key`.
@@ -172,10 +228,7 @@ pub fn unseal(machine: &dyn Machine, folder: &Folder, key: Option<String>) -> an
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        env_file::EnvFile,
-        host::fake::{Fake, Temporary},
-    };
+    use crate::host::fake::{Fake, Temporary};
 
     #[test]
     fn an_existing_key_stays_readable_and_no_secret_is_an_argument() {
@@ -208,10 +261,28 @@ mod tests {
         );
         assert_eq!(env.get("VAULT_TOKEN"), Some("server-token"));
         assert_eq!(env.get("COMPOSE_PROFILES"), Some("calls,vault"));
+        // The server knows both keys before the new one is used, and then reads it.
+        let order = [
+            "compose up -d",
+            "health --open",
+            "rotate-key",
+            "restart server",
+        ];
+        assert!(order.map(|part| fake.position(part)).is_sorted());
+        assert_eq!(fake.count("health --open"), 2);
         let calls = fake.calls.borrow().join("\n");
         for secret in ["old-key", "dW5zZWFs", "root-token", "server-token"] {
             assert!(!calls.contains(secret), "{secret}");
         }
         assert!(setup(&fake, &place.0).is_err());
+
+        // Replaced by an update, it is opened with the key that is still here.
+        let before = fake.count("sys/unseal");
+        reopen(&fake, &place.0);
+        assert_eq!(fake.count("sys/unseal"), before + 1);
+        std::fs::remove_file(unseal_file(&place.0)).unwrap();
+        reopen(&fake, &place.0);
+        assert_eq!(fake.count("sys/unseal"), before + 1);
+        assert!(fake.said.borrow().last().unwrap().contains("--ask"));
     }
 }

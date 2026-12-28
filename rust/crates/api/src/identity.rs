@@ -37,7 +37,9 @@ pub mod path {
     /// [`Reset`](super::Reset) → [`Removed`](super::Removed) or `null`. Ends
     /// every session.
     pub const RESET_FINISH: &str = "/v2/auth/reset/finish";
-    /// Signed in, `{}` → `null`.
+    /// Signed in, `{}` → `null`, right after the session has ended. Its sockets
+    /// can still get what was on its way for two seconds, so close them first.
+    /// The browser keeps a cookie that opens nothing any more.
     pub const SIGN_OUT: &str = "/v2/auth/sign-out";
     /// Signed in. [`Confirm`](super::Confirm) → `null`.
     pub const CONFIRM: &str = "/v2/auth/confirm";

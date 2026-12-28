@@ -31,8 +31,13 @@ impl Env {
 
     /// The trimmed value. An empty one counts as unset.
     pub fn get(&self, name: &str) -> Option<&str> {
-        let value = self.0.get(name)?.trim();
-        (!value.is_empty()).then_some(value)
+        self.exact(name).map(str::trim)
+    }
+
+    /// The value with spaces around it, which can belong to a password.
+    pub fn exact(&self, name: &str) -> Option<&str> {
+        let value = self.0.get(name)?.as_str();
+        (!value.trim().is_empty()).then_some(value)
     }
 }
 
@@ -51,6 +56,8 @@ mod tests {
     fn blank_is_unset_and_nothing_is_printed() {
         let env = Env::new([("A", " secret "), ("B", "  ")]);
         assert_eq!(env.get("A"), Some("secret"));
+        assert_eq!(env.exact("A"), Some(" secret "));
+        assert_eq!(env.exact("B"), None);
         assert_eq!((env.get("B"), env.get("C")), (None, None));
         assert!(!format!("{env:?}").contains("secret"));
     }

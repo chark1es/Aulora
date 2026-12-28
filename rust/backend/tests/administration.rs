@@ -125,7 +125,7 @@ async fn the_overview_counts_and_says_what_is_missing() {
         (new.counts.members, new.counts.channels),
         (exact(5), exact(1))
     );
-    assert_eq!(new.counts.devices, None);
+    assert_eq!(new.counts.devices, Some(exact(0)));
     assert_eq!(new.counts.files, Some(exact(0)));
     assert_eq!(new.storage.used_bytes, Some(exact(0)));
     assert_eq!(new.storage.deleted_bytes, Some(exact(0)));
