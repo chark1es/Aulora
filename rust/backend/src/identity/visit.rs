@@ -389,7 +389,7 @@ pub(super) async fn exchange(
             sign_in::proven(&mut ctx, &user, sessions::Proof::Provider, &wire.device).await?
         }
         Resolved::Unproven(email) => {
-            proof::limit_mail(&state, &email).await?;
+            proof::limit_mail(ctx.db(), now, &email).await?;
             let mailed = proof::ask(&mut ctx, &email, Purpose::Provider(&identity)).await?;
             SignIn::Verify(mailed)
         }

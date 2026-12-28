@@ -291,6 +291,24 @@ async fn changing_the_password_ends_the_other_sessions() {
     world.server.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_can_flood_a_mailbox() {
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    let forgot = || world.post(path::RESET, json!({"email": MIRA}));
+    let mut sent = 0;
+    for _ in 0..12 {
+        for answer in [world.register(MIRA).await, forgot().await] {
+            sent += u32::from(answer.status == 200);
+        }
+        world.server.advance(MINUTE);
+    }
+    // Five at once, and then one every ten minutes, whatever they are for.
+    assert_eq!(sent, 6);
+    world.server.close().await;
+}
+
 async fn forgot(world: &World, email: &str) -> String {
     world.post(path::RESET, json!({"email": email})).await.ok();
     world.letter(email).await.token().unwrap()
