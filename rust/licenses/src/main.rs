@@ -132,6 +132,7 @@ const REVIEWED: &[&str] = &[
     "AndroidX RecyclerView",
     "Droid Sans Fallback",
     "PDFium",
+    "Liberation Sans Regular",
 ];
 const PLANNED: &[&str] = &["LibreOffice", "LiveKit"];
 const REQUIREMENTS: &str = include_str!("../../m0b/requirements.txt");
