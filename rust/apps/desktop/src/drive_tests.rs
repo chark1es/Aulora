@@ -257,6 +257,84 @@ fn an_editor_sees_whom_a_moved_file_waits_for(cx: &mut TestAppContext) {
     assert!(!page.contains("Go on"), "the server would refuse it");
 }
 
+/// Before a link ends, somebody reads what that does and what is still open.
+#[gpui::test]
+fn a_link_to_google_drive_is_ended_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    let opened = |links: Value| {
+        json!({"file": file(1), "way": "edit_original", "reason": null,
+            "url": "/v2/files/content/a", "links": links})
+    };
+    stage.answer("files.open", &opened(json!(["l1"])), cx);
+    let link = |ending: Value| {
+        json!({"state": "active", "reasons": [], "notices": [], "audience": null, "revision": 1,
+            "gaps": [], "copy": null, "ending": ending})
+    };
+    // Whoever may not end it finds no button.
+    stage.answer("drive/status", &link(Value::Null), cx);
+    says(&mut stage, "Both are kept the same", cx);
+    assert!(!stage.page(cx).contains("End the link"));
+    // The app has asked for Mira's own stream once more, before that of the file. Until its answer
+    // is here, the connection takes no event of it.
+    stage.wait("the file's stream", cx, |this, _| {
+        this.frames
+            .iter()
+            .any(|frame| frame["stream"] == "file:lake")
+    });
+    let mira = aulora_account::fixtures::user(true, &[], false);
+    stage.snapshot("user:mira", 2, mira, cx);
+    let news = Server::Event {
+        stream: "user:mira".into(),
+        seq: 3,
+        kind: "file_notice".into(),
+        data: Some(json!({"id": "n1", "file": "lake"})),
+    };
+    stage.hear(news, cx);
+    stage.answer("files.open", &opened(json!(["l1"])), cx);
+    stage.answer("drive/status", &link(json!({})), cx);
+    says(&mut stage, "End the link…", cx);
+
+    press_on(&stage, "End the link…", cx);
+    assert_eq!(stage.focused(cx), "End the link to Google Drive");
+    says(&mut stage, "Both files stay as they are", cx);
+    // Escape is no.
+    stage.press("escape", cx);
+    assert!(!stage.page(cx).contains("Both files stay as they are"));
+    press_on(&stage, "End the link…", cx);
+    // Somebody has saved meanwhile.
+    let unsent = json!({"unsent": true, "uncertain": false, "missing": false, "conflict": false,
+        "copy": false});
+    stage.answer("drive/status", &link(unsent.clone()), cx);
+    says(&mut stage, "isn’t in Google Drive yet", cx);
+    says(&mut stage, "You can wait until that is done", cx);
+    press_on(&stage, "End it all the same", cx);
+    stage.wait("the decision", cx, |this, _| {
+        this.question("drive/decide").is_some()
+    });
+    assert_eq!(
+        stage.question("drive/decide"),
+        Some(&json!({"link": "l1", "step": {"do": "end", "seen": unsent}}))
+    );
+    // The server didn't take it, so the question is still there.
+    refuse(&mut stage, "drive/decide", Code::Invalid, cx);
+    says(&mut stage, "Not like this.", cx);
+    press_on(&stage, "End it all the same", cx);
+    stage.answer("drive/decide", &Value::Null, cx);
+    says(&mut stage, "The link to Google Drive has ended", cx);
+    let news = Server::Event {
+        stream: "user:mira".into(),
+        seq: 4,
+        kind: "file_notice".into(),
+        data: Some(json!({"id": "n2", "file": "lake"})),
+    };
+    stage.hear(news, cx);
+    stage.answer("files.open", &opened(json!([])), cx);
+    stage.wait("no link", cx, |this, cx| {
+        !this.page(cx).contains("End the link")
+    });
+}
+
 fn lines_of(lines: &[&str]) -> Content {
     let block = |(index, text): (usize, &&str)| {
         Block::Paragraph(Paragraph {

@@ -48,6 +48,8 @@ async fn the_list_is_what_everyone_shares_and_follows_who_is_there() {
     // Boss isn't in the call and sees it all the same.
     let mut socket = world.server.connect(&boss.token).await;
     socket.subscribe("calls", None).await;
+    // A call that starts before this is in the snapshot, and no event tells of it.
+    while !matches!(socket.next().await.unwrap(), Server::Ready { .. }) {}
     let start = StartCall {
         decodes: vec![Av1, Vp9, Vp8],
         ..voice(&mira, "voice")

@@ -10,13 +10,13 @@ use super::{
 use crate::{
     Clock, Env, Settings, administration, attachments,
     files::{self, Checked},
-    installation, keys, migrations_of, modules,
+    installation, keys, migrations_of, modules, stopping,
 };
 use anyhow::{Context, anyhow, bail, ensure};
 use aulora_crypto::{FileHead, KeyState, Keyring};
 use aulora_files::Loss;
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
@@ -98,6 +98,7 @@ pub(super) async fn sealed_versions(pool: &PgPool) -> anyhow::Result<BTreeSet<St
     .await?;
     let mut versions = BTreeSet::new();
     for (table, column, json) in columns {
+        // Postgres quoted both names.
         let sql = if json {
             format!(
                 r#"SELECT DISTINCT m[1] FROM {table},
@@ -109,7 +110,9 @@ pub(super) async fn sealed_versions(pool: &PgPool) -> anyhow::Result<BTreeSet<St
                  WHERE {column} LIKE 'aulora-sse-v1.%'"
             )
         };
-        let found: Vec<String> = sqlx::query_scalar(&sql).fetch_all(pool).await?;
+        let found: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
+            .fetch_all(pool)
+            .await?;
         versions.extend(found);
     }
     Ok(versions)
@@ -413,7 +416,7 @@ impl<'a> Restore<'a> {
         // Nobody wrote since the backup before a failed update, so that needs none
         // of this.
         if mode == Mode::Replace && !self.settle(&pool, force, &gone, &mut report).await? {
-            pool.close().await;
+            stopping::close(&pool).await;
             return Ok(report);
         }
         // Whoever restores has decided already.
@@ -428,7 +431,7 @@ impl<'a> Restore<'a> {
                     .into(),
             );
         }
-        pool.close().await;
+        stopping::close(&pool).await;
         let kept = self.swap(copy, mode).await?;
         report.exchanged = true;
         report.notes.push(if mode == Mode::Replace {
@@ -482,7 +485,7 @@ impl<'a> Restore<'a> {
                 bail!("migration {version} of this backup isn't from an official version")
             }
         }
-        pool.close().await;
+        stopping::close(&pool).await;
         self.accounts.prepare(copy).await
     }
 
@@ -519,7 +522,7 @@ impl<'a> Restore<'a> {
             manifest.objects.len(),
             used.len()
         ));
-        pool.close().await;
+        stopping::close(&pool).await;
         Ok(())
     }
 
@@ -684,7 +687,7 @@ impl<'a> Restore<'a> {
         let name = name.context("there is no database from before a restore any more")?;
         let pool = self.accounts.owner.with_database(&name).pool().await?;
         let schema = installation::schema(&pool, &migrations_of(modules())?).await;
-        pool.close().await;
+        stopping::close(&pool).await;
         match schema? {
             installation::Schema::Current | installation::Schema::Behind(_) => {}
             installation::Schema::Ahead(_) | installation::Schema::Changed(_) => bail!(
@@ -702,7 +705,7 @@ impl<'a> Restore<'a> {
             .settle(&pool, force, &BTreeSet::new(), &mut report)
             .await;
         let renewed = renew_streams(&pool).await;
-        pool.close().await;
+        stopping::close(&pool).await;
         if whole? {
             renewed?;
             let kept = self.swap(&name, Mode::Replace).await?;

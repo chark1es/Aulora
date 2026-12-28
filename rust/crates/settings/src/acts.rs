@@ -9,8 +9,13 @@ use aulora_api_client::{Secret, sign_in::Request};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::{Field, Page, Say, Settings, Step, making::Then};
+use crate::{
+    Field, Page, Say, Settings, Step,
+    making::{Stage, Then},
+};
 
+/// How often the bytes of a picture go again if nobody says why they didn't arrive.
+const TRIES: u32 = 3;
 const OFFLINE: &str = "You’re offline, so nothing was changed. Try again once you’re connected.";
 const NOT_SENT: &str = "This device couldn’t send that. Nothing was changed.";
 const UNSURE: &str = "The server didn’t answer, so this may have worked or not. Look at what it \
@@ -54,9 +59,28 @@ pub(crate) struct Act {
     pub then: Then,
     send: Box<Way>,
     sent: Option<Sent>,
+    /// How often it failed, and when it goes again. See [`Act::later`].
+    tries: u32,
+    due: Option<u64>,
 }
 
 impl Act {
+    /// The bytes of a picture can go again: the server has nothing of them before it says so.
+    /// One that says when to come back is only busy, however often that happens.
+    fn later(&mut self, failure: &Failure, now: Now) -> bool {
+        let is_part = matches!(self.then, Then::Picture(_, Stage::Sent(_)));
+        let said = failure.retry_after_ms;
+        if !is_part || failure.code != Code::Unavailable || (self.tries >= TRIES && said.is_none())
+        {
+            return false;
+        }
+        self.tries = TRIES.min(self.tries + 1);
+        let own = 1000 << (self.tries - 1);
+        self.due = Some(now.ticks + said.unwrap_or(0).max(own));
+        self.sent = None;
+        true
+    }
+
     pub fn command<C: Command>(page: &Page, command: C) -> Self {
         let args = serde_json::to_string(&command).unwrap_or_default();
         Self {
@@ -70,6 +94,8 @@ impl Act {
                 Some((Sent::Op(op), dos))
             }),
             sent: None,
+            tries: 0,
+            due: None,
         }
     }
 
@@ -86,6 +112,8 @@ impl Act {
                 Some((Sent::Ticket(ticket), dos))
             }),
             sent: None,
+            tries: 0,
+            due: None,
         }
     }
 
@@ -123,6 +151,8 @@ impl Act {
             then: Then::Nothing,
             send: Box::new(send),
             sent: None,
+            tries: 0,
+            due: None,
         }
     }
 
@@ -359,8 +389,24 @@ impl Settings {
             return;
         };
         step.dos.extend(dos);
-        act.sent = Some(sent);
+        (act.sent, act.due) = (Some(sent), None);
         self.going.push(act);
+    }
+
+    /// Sends what waited for its time.
+    pub(crate) fn send_again(&mut self, accounts: &mut Accounts, now: Now, step: &mut Step) {
+        let is_due = |act: &Act| act.due.is_some_and(|due| due <= now.ticks);
+        let all = std::mem::take(&mut self.going).into_iter();
+        let (due, others): (Vec<Act>, Vec<Act>) = all.partition(is_due);
+        self.going = others;
+        for act in due {
+            self.send(accounts, act, now, step);
+        }
+    }
+
+    /// When that is.
+    pub(crate) fn next_again(&self) -> Option<u64> {
+        self.going.iter().filter_map(|act| act.due).min()
     }
 
     /// The server has answered a change.
@@ -376,7 +422,7 @@ impl Settings {
         let Some(at) = self.going.iter().position(own) else {
             return;
         };
-        let act = self.going.remove(at);
+        let mut act = self.going.remove(at);
         let failure = match came {
             Ok(came) => {
                 for (field, text) in &act.saves {
@@ -394,6 +440,10 @@ impl Settings {
             }
             Err(failure) => failure,
         };
+        if act.later(&failure, now) {
+            self.going.push(act);
+            return;
+        }
         step.dos.extend(self.give_up(accounts, &act.then, now));
         match failure.code {
             Code::ConfirmRequired => {

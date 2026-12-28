@@ -5,7 +5,7 @@ use aulora_drive_sync::{Delivery, Engine, Inbox, Notice, Setup, Unreached};
 use aulora_files::{Actor, Files, KeyProvider, Policy, S3};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, postgres::PgConnectOptions, postgres::PgPoolOptions};
+use sqlx::{AssertSqlSafe, PgPool, postgres::PgConnectOptions, postgres::PgPoolOptions};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, atomic::AtomicU64, atomic::Ordering::SeqCst},
@@ -142,7 +142,7 @@ async fn create_database(how: &str) -> String {
         .unwrap();
     let database = format!("s{:032x}", rand::random::<u128>());
     // Only locally generated hexadecimal names are interpolated.
-    sqlx::query(&format!("CREATE DATABASE {database} {how}"))
+    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {database} {how}")))
         .execute(&admin)
         .await
         .unwrap();
@@ -178,23 +178,39 @@ impl Base {
 
     /// Open a database and bucket that exist, as a restarted process does.
     pub async fn open(database: String, bucket: String, keys: Arc<Keys>) -> Self {
-        Self::open_as(database, bucket, keys, "main").await
+        Self::open_as(database, bucket, keys, "main", None).await
     }
 
     /// The same database and bucket through connections of their own, which
     /// Postgres reports under `name`.
     pub async fn named(&self, name: &str) -> Self {
         let (database, bucket) = (self.database.clone(), self.bucket.clone());
-        let opened = Self::open_as(database, bucket, self.keys.clone(), name).await;
+        let opened = Self::open_as(database, bucket, self.keys.clone(), name, None).await;
         Self {
             inboxes: self.inboxes.clone(),
             ..opened
         }
     }
 
-    async fn open_as(database: String, bucket: String, keys: Arc<Keys>, name: &str) -> Self {
+    /// The same, where no version may have more than so many bytes.
+    pub async fn at_most(&self, bytes: usize) -> Self {
+        let (database, bucket) = (self.database.clone(), self.bucket.clone());
+        Self::open_as(database, bucket, self.keys.clone(), "small", Some(bytes)).await
+    }
+
+    async fn open_as(
+        database: String,
+        bucket: String,
+        keys: Arc<Keys>,
+        name: &str,
+        most: Option<usize>,
+    ) -> Self {
         let pool = pool(&database, name).await;
         let policy = Policy::new(None, Duration::from_secs(7 * 24 * 60 * 60)).unwrap();
+        let policy = match most {
+            Some(bytes) => policy.max_bytes(bytes),
+            None => policy,
+        };
         let store = Arc::new(s3(&bucket));
         let files = Files::open(pool.clone(), store, keys.clone(), Arc::new(Steady), policy)
             .await
@@ -301,10 +317,13 @@ impl Base {
             .await
             .unwrap();
         // Only locally generated hexadecimal names are interpolated.
-        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
-            .execute(&admin)
-            .await
-            .unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP DATABASE {} WITH (FORCE)",
+            self.database
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
         admin.close().await;
     }
 

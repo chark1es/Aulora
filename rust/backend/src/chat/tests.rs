@@ -9,6 +9,7 @@ use aulora_api::{
     access::{Permissions, SetPrivate},
     chat::{Mentions, SendMessage, Sent, System},
 };
+use sqlx::AssertSqlSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn id(name: &str) -> Id {
@@ -65,7 +66,7 @@ async fn workspace_of(all: Vec<Module>) -> Option<Fixture> {
             ('general', 'text', false, 1), ('random', 'text', false, 1), ('old', 'text', true, 1);
          INSERT INTO bot_channels VALUES ('bot', 'random'), ('bot', 'old');"
     );
-    sqlx::raw_sql(&setup)
+    sqlx::raw_sql(AssertSqlSafe(setup))
         .execute(server.state.pool())
         .await
         .unwrap();
@@ -84,7 +85,7 @@ async fn run<C: Command>(server: &Fixture, user: &str, command: &C) -> Result<C:
 }
 
 async fn count(server: &Fixture, sql: &str) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(AssertSqlSafe(sql))
         .fetch_one(server.state.pool())
         .await
         .unwrap()
@@ -230,7 +231,7 @@ async fn a_deleted_channel_is_emptied_in_steps() {
          FROM generate_series(1, 1100) n",
         root.id
     );
-    sqlx::raw_sql(&many)
+    sqlx::raw_sql(AssertSqlSafe(many))
         .execute(server.state.pool())
         .await
         .unwrap();
@@ -312,10 +313,10 @@ async fn nothing_can_be_attached_until_a_feature_checks_it() {
     let Some(server) = workspace_of(all).await else {
         return;
     };
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(AssertSqlSafe(format!(
         "UPDATE roles SET permissions = permissions | {}",
         Permissions::of(&[Permission::AttachFiles]).bits()
-    ))
+    )))
     .execute(server.state.pool())
     .await
     .unwrap();
@@ -338,7 +339,7 @@ async fn asking_for_all_channels_agrees_with_asking_for_each() {
     };
     let bits = |permission| Permissions::of(&[permission]).bits();
     let (sees, reads) = (bits(Permission::ViewChannel), bits(Permission::ReadHistory));
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(AssertSqlSafe(format!(
         "INSERT INTO categories (id, name, position) VALUES ('k', 'k', 0);
          INSERT INTO channels (id, kind, category_id, private, dm_key, created_at) VALUES
             ('hers', 'text', NULL, true, NULL, 1), ('hidden', 'text', 'k', false, NULL, 1),
@@ -347,7 +348,7 @@ async fn asking_for_all_channels_agrees_with_asking_for_each() {
          INSERT INTO overrides VALUES ('k', NULL, 'team', NULL, 0, {sees}),
             (NULL, 'unread', 'everyone', NULL, 0, {reads}),
             (NULL, 'hidden', NULL, 'theo', {sees}, 0);"
-    ))
+    )))
     .execute(server.state.pool())
     .await
     .unwrap();
@@ -370,5 +371,21 @@ async fn asking_for_all_channels_agrees_with_asking_for_each() {
         }
     }
     assert_eq!(kinds.len(), 4, "the fixture shows too little");
+
+    // The same with the counts, also in an order that isn't the database's.
+    let (mira, _) = server.sign_in("mira").await;
+    let sent = message("random", "hello");
+    run(&server, "theo", &sent).await.unwrap();
+    let (entry, _) = server.state.registry().stream("activity").unwrap();
+    let mut view = View::open(&server.state, &mira).await.unwrap();
+    let keys = ["random", "hers", "general"].map(str::to_owned);
+    let all = (entry.snapshots)(&mut view, &keys).await.unwrap();
+    for (key, at_once) in keys.iter().zip(all) {
+        let alone = (entry.snapshot)(&mut view, key).await.unwrap();
+        assert_eq!(at_once["channel"], key.as_str());
+        assert_eq!(at_once, alone);
+    }
+    // The end of the test waits for every connection.
+    drop(view);
     server.close().await;
 }

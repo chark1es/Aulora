@@ -15,13 +15,12 @@ use aulora_api::{
     files::{self as api, DriveHistory, Format, Picked, PickedFile, PickedUse, Saved},
 };
 use aulora_drive_sync::{DriveError, Metadata};
+use aulora_files::fitting_name;
 use futures_util::future::join_all;
 use std::collections::HashMap;
 
 /// How many files Drive is asked about at the same time.
 const AT_ONCE: usize = 8;
-/// As the log has it, in bytes.
-const LONGEST: usize = 255;
 
 /// What the end of a name says. `None` can still be text, such as a script.
 fn by_name(name: &str) -> Option<Format> {
@@ -49,7 +48,7 @@ fn judge(meta: &Metadata) -> (PickedUse, Option<&'static str>) {
         let why = "Google's own files stay in Google Drive.";
         return (PickedUse::Nothing, Some(why));
     }
-    match by_name(&meta.name) {
+    match by_name(&fitting_name(&meta.name)) {
         Some(Format::Docx | Format::Xlsx | Format::Pptx | Format::Pdf) => (PickedUse::Link, None),
         Some(_) => {
             let why = "Only Office files and PDFs can stay the same here and in Google Drive.";
@@ -102,7 +101,8 @@ async fn linked(
     let files: Vec<&str> = picks.iter().map(|pick| pick.file.as_str()).collect();
     let mut db = state.pool().acquire().await?;
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT drive_file_id, file_id FROM drive_links WHERE drive_file_id = ANY($1) ORDER BY id",
+        "SELECT drive_file_id, file_id FROM drive_links WHERE drive_file_id = ANY($1)
+         AND ended_at IS NULL ORDER BY id",
     )
     .bind(files)
     .fetch_all(&mut *db)
@@ -202,28 +202,6 @@ pub(super) async fn may_link(state: &State, caller: &Caller, link: &api::Link) -
     connections::require_pick(&mut db, user, &link.connection, &link.drive_file, now).await
 }
 
-/// Drive takes names that the log doesn't.
-pub(super) fn name_of(name: &str) -> String {
-    let name: String = name.chars().filter(|c| !c.is_control()).collect();
-    let name = name.trim();
-    if name.is_empty() {
-        return "File".into();
-    }
-    if name.len() <= LONGEST {
-        return name.to_owned();
-    }
-    // The end says what it is, unless it is no ending at all.
-    let (stem, end) = match name.rfind('.') {
-        Some(at) if name.len() - at <= 16 => name.split_at(at),
-        _ => (name, ""),
-    };
-    let mut most = LONGEST - end.len();
-    while !stem.is_char_boundary(most) {
-        most -= 1;
-    }
-    format!("{}{end}", stem[..most].trim_end())
-}
-
 impl Act for api::Import {
     async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
         throttle(state, caller).await?;
@@ -260,12 +238,13 @@ impl Act for api::Import {
         let _room = state.files().room(&caller.user).await?;
         let fetched = engine.fetch(self.connection.as_str(), &self.drive_file);
         let (meta, bytes) = fetched.await.map_err(from_sync)?;
+        let name = fitting_name(&meta.name);
         let command = aulora_files::Create {
             file: self.file.to_string(),
             save,
             epoch: self.once.epoch,
-            name: name_of(&meta.name),
-            format: to_format(by_name(&meta.name).unwrap_or(Format::Text)),
+            format: to_format(by_name(&name).unwrap_or(Format::Text)),
+            name,
             access: access(&caller.user, &self.place, &self.people),
         };
         let made = log.create(&actor, command, &bytes).await;
@@ -313,17 +292,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_from_drive_fits_the_log_and_keeps_its_end() {
-        assert_eq!(name_of(" Plan\u{7}\n.pdf "), "Plan.pdf");
-        assert_eq!(name_of("\n \t"), "File");
-        let long = name_of(&format!("{}.docx", "é".repeat(300)));
-        assert!(long.len() <= LONGEST && long.len() > LONGEST - 3);
-        assert!(long.ends_with("é.docx"));
-        let odd = name_of(&format!("a.{}", "b".repeat(300)));
-        assert_eq!(odd.len(), LONGEST);
-    }
-
-    #[test]
     fn only_office_files_and_pdfs_can_be_linked() {
         let meta = |name: &str| Metadata {
             name: name.into(),
@@ -336,6 +304,8 @@ mod tests {
         for (name, can) in [
             ("a.DOCX", PickedUse::Link),
             ("a.b.pdf", PickedUse::Link),
+            // The log has it without the line break.
+            ("a.pdf\n", PickedUse::Link),
             ("a.jpg", PickedUse::Copy),
             ("a.csv", PickedUse::Copy),
             ("Makefile", PickedUse::Copy),

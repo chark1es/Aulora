@@ -21,6 +21,7 @@ pub use services::{Base, Keys};
 
 use aulora_drive_sync::{Engine, Ids, JobKind, LinkStatus, Outcome, Pick, Time};
 use aulora_files::{Actor, Member, S3, Save};
+use sqlx::AssertSqlSafe;
 use std::{
     pin::Pin,
     sync::{
@@ -483,7 +484,7 @@ impl World {
     }
 
     pub async fn count(&self, query: &str) -> i64 {
-        sqlx::query_scalar(query)
+        sqlx::query_scalar(AssertSqlSafe(query))
             .bind(&self.link)
             .fetch_one(&self.base.pool)
             .await
@@ -491,7 +492,7 @@ impl World {
     }
 
     pub async fn texts(&self, query: &str) -> Vec<String> {
-        sqlx::query_scalar(query)
+        sqlx::query_scalar(AssertSqlSafe(query))
             .bind(&self.link)
             .fetch_all(&self.base.pool)
             .await

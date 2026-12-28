@@ -31,6 +31,7 @@ const MAX_UPCOMING_EACH: i64 = 50;
 
 pub(super) fn changed(ctx: &mut Ctx, meeting: &Id) {
     ctx.emit(STREAM, "meeting", json!({"id": meeting}));
+    ctx.guests_look(meeting);
 }
 
 /// Text that people typed: trimmed, and not too long.

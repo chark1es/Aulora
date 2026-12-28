@@ -6,6 +6,7 @@ use aulora_backend::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use sqlx::AssertSqlSafe;
 
 /// What everyone may do in a new workspace, as far as chat asks for it.
 pub const EVERYONE_MAY: &[Permission] = &[
@@ -156,21 +157,21 @@ pub async fn workspace_with(env: impl FnOnce(&Env) -> Env) -> Option<Fixture> {
 }
 
 pub async fn sql(server: &Fixture, text: &str) {
-    sqlx::raw_sql(text)
+    sqlx::raw_sql(AssertSqlSafe(text))
         .execute(server.state.pool())
         .await
         .unwrap();
 }
 
 pub async fn count(server: &Fixture, text: &str) -> i64 {
-    sqlx::query_scalar(text)
+    sqlx::query_scalar(AssertSqlSafe(text))
         .fetch_one(server.state.pool())
         .await
         .unwrap()
 }
 
 pub async fn strings(server: &Fixture, text: &str) -> Vec<String> {
-    sqlx::query_scalar(text)
+    sqlx::query_scalar(AssertSqlSafe(text))
         .fetch_all(server.state.pool())
         .await
         .unwrap()

@@ -1,7 +1,7 @@
 //! The model of an account's people, with a server that is the test. Whole pages are tested in
 //! `apps/desktop`.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use aulora_feature::{
     account,
@@ -141,6 +141,19 @@ fn an_uploaded_picture_takes_the_place_of_the_generated_one(cx: &mut TestAppCont
         assert_eq!(server.fetches.len(), 1);
     });
     assert_eq!(has(cx), 0);
+    // The server has no place for it just now, twice.
+    for pause in [2, 4] {
+        stage.play(cx, |server, cx| {
+            server.refuse_part(cx);
+            assert!(server.fetches.is_empty(), "not at once");
+        });
+        cx.executor().advance_clock(Duration::from_secs(pause));
+        cx.run_until_parked();
+        stage.play(cx, |server, cx| {
+            server.answer("attachments.get", &about("f1", "image/png", 90), cx);
+        });
+        assert_eq!(has(cx), 0);
+    }
     stage.play(cx, |server, cx| server.give_part(&png(), cx));
     assert_eq!(has(cx), 1);
     // Neither is asked for again.

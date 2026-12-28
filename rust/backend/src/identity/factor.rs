@@ -420,10 +420,10 @@ async fn recover(ctx: &mut Ctx, user: &Id, actor: &str, why: Removal) -> Result<
         Removal::Operator => "operator",
         _ => "owner",
     };
+    // Before the factor goes, because a sign-in in its last step still needs it.
+    sessions::end_replaced(ctx, user, Which::All).await?;
     delete(ctx, user, actor, why).await?;
     access::audit(ctx, "factor.recover", Some(user), json!({"by": by})).await?;
-    sessions::end(ctx, user, Which::All).await?;
-    super::password::end_unfinished(ctx, user).await?;
     let email = email(ctx, user).await?;
     mail::notify(ctx, &removed_letter(&email)).await
 }

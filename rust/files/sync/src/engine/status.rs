@@ -4,7 +4,7 @@ use super::{Engine, access::AUDIENCE};
 use crate::{
     Drive, Error,
     rules::{EARLY_PURGE, PIN_HEADROOM, PUSH_DEADLINE_MS},
-    store::{self, Link, LinkState},
+    store::{self, Ending, Link, LinkState},
 };
 use aulora_files::{Actor, Host, ObjectStore};
 use sqlx::PgConnection;
@@ -36,6 +36,9 @@ pub struct LinkStatus {
     pub pins: Pins,
     /// The conflicted copy, once there is one.
     pub copy: Option<CopyStatus>,
+    /// What is still open if the link ends now, to be handed to `end_link`. Only for
+    /// those who may end it.
+    pub ending: Option<Ending>,
 }
 
 /// The one conflicted copy of a file.
@@ -240,6 +243,13 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if store::unreachable(&mut db, link).await? > 0 {
             notices.push("a notice about this file could not reach anybody".into());
         }
+        let ends = !found.ended
+            && found.copy_of.is_none()
+            && self.may_end(&mut db, &found, &actor.member).await?;
+        let ending = match ends {
+            true => Some(store::ending(&mut db, link).await?),
+            false => None,
+        };
         let now = self.now();
         let waiting_since = match found.state {
             LinkState::Stopped => None,
@@ -247,6 +257,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         };
         Ok(LinkStatus {
             waiting_since,
+            ending,
             audience,
             state: found.state,
             reasons: reasons.bind(link).fetch_all(&mut *db).await?,
@@ -296,10 +307,16 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let found = self.editable(&mut db, actor, link).await?;
         drop(db);
         let mut db = self.begin().await?;
+        // Here and not before: somebody can move the file at the same moment. It stays
+        // where it is until this is over.
+        let host = self.files.host();
+        let agrees = host.agrees(&mut db, &found.file, &actor.member).await?;
         store::lock_ledger(&mut db, &found.id).await?;
         // A grant that changes from here on differs from what is stored, and
         // stops the link again.
-        let refused = if self.files.host().audience(&mut db, &found.file).await? != reviewed {
+        let refused = if !agrees {
+            Some("only somebody who manages the workspace can agree to this")
+        } else if host.audience(&mut db, &found.file).await? != reviewed {
             Some("the audience changed: review it again")
         } else if !store::lift(&mut db, &found.id, AUDIENCE, self.now()).await? {
             Some("no audience is waiting for review")
@@ -343,6 +360,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         link: &str,
     ) -> Result<Link, Error> {
         let found = self.readable(db, actor, link).await?;
+        if found.ended {
+            return Err(Error::Invalid(super::access::ENDED));
+        }
         if self
             .files
             .host()

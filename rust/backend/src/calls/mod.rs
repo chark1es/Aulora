@@ -26,7 +26,7 @@ pub use watch::{Admission, CallInfo, CallMoment, CallWatch};
 use crate::{Module, Result};
 use aulora_api::{Id, calls as api};
 use aulora_crypto::scope;
-use axum::{Router, extract::DefaultBodyLimit, routing::post};
+use axum::{Router, routing::post};
 use sqlx::PgConnection;
 
 /// The stream of every call.
@@ -84,11 +84,7 @@ pub fn module() -> Module {
         .query::<api::GetRemoved>()
         .query::<api::GetGrant>()
         .query::<api::GetRelay>()
-        .routes(
-            Router::new()
-                .route(WEBHOOK, post(webhook::receive))
-                .layer(DefaultBodyLimit::max(MAX_WEBHOOK)),
-        )
+        .routes(Router::new().route(WEBHOOK, post(webhook::receive)))
 }
 
 /// How every room of this workspace begins. Several can share a LiveKit, and

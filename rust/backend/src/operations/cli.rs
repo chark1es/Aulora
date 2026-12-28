@@ -2,8 +2,8 @@
 //! it runs with `docker compose exec server /aulora …` or, for what needs the
 //! owner of the database, `docker compose run --rm operator …`.
 use super::{archive, backup, database, doctor, host, jobs, restore, restore::Mode, store::Store};
-use crate::{Clock, Env, State, installation, mail, reseal};
-use anyhow::{anyhow, bail, ensure};
+use crate::{Clock, Env, State, installation, mail, reseal, stopping};
+use anyhow::{Context as _, anyhow, bail, ensure};
 use serde_json::json;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -111,7 +111,11 @@ async fn backups(env: &Env, args: &[&str]) -> anyhow::Result<()> {
             let runner = backup::Runner::from_env(env).await?;
             tokio::select! {
                 result = runner.watch() => result,
-                () = crate::stopped() => runner.give_up().await,
+                () = crate::stopped() => {
+                    // Whoever makes the next one finds out by itself, only later.
+                    let noted = tokio::time::timeout(stopping::LAST_WORD, runner.give_up());
+                    noted.await.context("the database didn't answer")?
+                }
             }
         }
         ["run"] | ["run", "--update"] => {

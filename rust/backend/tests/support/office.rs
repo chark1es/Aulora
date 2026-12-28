@@ -11,6 +11,7 @@ use aulora_api::{
 };
 use aulora_backend::{Outbound, Result, execute, modules, query, run_next};
 use serde_json::Value;
+use sqlx::AssertSqlSafe;
 use std::sync::Arc;
 
 pub struct Office {
@@ -86,11 +87,13 @@ impl Answer {
 
 impl Office {
     pub async fn sql(&self, text: &str) {
-        let done = sqlx::raw_sql(text).execute(self.server.state.pool()).await;
+        let done = sqlx::raw_sql(AssertSqlSafe(text))
+            .execute(self.server.state.pool())
+            .await;
         done.unwrap_or_else(|e| panic!("{text}: {e}"));
     }
     pub async fn number(&self, text: &str) -> i64 {
-        sqlx::query_scalar(text)
+        sqlx::query_scalar(AssertSqlSafe(text))
             .fetch_one(self.server.state.pool())
             .await
             .unwrap()
@@ -98,7 +101,7 @@ impl Office {
     /// Everything in a table, to look for what mustn't be there.
     pub async fn dump(&self, table: &str) -> String {
         let sql = format!("SELECT coalesce(string_agg(t::text, E'\\n'), '') FROM {table} t");
-        sqlx::query_scalar(&sql)
+        sqlx::query_scalar(AssertSqlSafe(sql))
             .fetch_one(self.server.state.pool())
             .await
             .unwrap()

@@ -23,7 +23,7 @@ use aulora_api::{
     notifications::{Deed, NoticeKind},
 };
 use aulora_drive_sync::{
-    Delivery, DriveError, Engine, Ids, Inbox, LinkState, Pick, Setup, Time, Unreached,
+    Delivery, DriveError, Ending, Engine, Ids, Inbox, LinkState, Pick, Setup, Time, Unreached,
 };
 use aulora_google_drive::{AccessToken, Endpoint, GoogleDrive, NoTrace, Quota, TokenReply, Tokens};
 use serde::{Deserialize, Serialize};
@@ -315,11 +315,12 @@ pub(crate) async fn behind(
 
 /// Lets the engine look at a linked file soon.
 pub(super) async fn wake(state: &State, file: &Id) -> Result<()> {
-    let linked: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT FROM drive_links WHERE file_id = $1)")
-            .bind(file.as_str())
-            .fetch_one(state.pool())
-            .await?;
+    let linked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM drive_links WHERE file_id = $1 AND ended_at IS NULL)",
+    )
+    .bind(file.as_str())
+    .fetch_one(state.pool())
+    .await?;
     if linked { soon(state).await } else { Ok(()) }
 }
 
@@ -354,6 +355,9 @@ pub(super) async fn throttle(state: &State, caller: &Caller) -> Result<()> {
     limit::take(&mut db, state.now(), &key, 30, 30).await
 }
 
+/// Says no in words. What counts is [`aulora_files::Host::agrees`], which the engine asks in the
+/// transaction that lets the file go to Drive: until then it can be moved.
+///
 /// A file goes into a channel together with Drive only if somebody agrees who manages
 /// the workspace: whoever is in the channel then writes to that Drive file, in the name
 /// of the account's holder.
@@ -428,8 +432,8 @@ impl Act for api::Link {
     }
 }
 
-/// The Aulora file of a link that the caller may read.
-async fn file_of(state: &State, caller: &Caller, link: &Id) -> Result<FilePlace> {
+/// The Aulora file of a link that the caller may read, and where it is.
+async fn file_of(state: &State, caller: &Caller, link: &Id) -> Result<(Id, FilePlace)> {
     let mut db = state.pool().acquire().await?;
     let file: Option<String> = sqlx::query_scalar("SELECT file_id FROM drive_links WHERE id = $1")
         .bind(link.as_str())
@@ -438,14 +442,15 @@ async fn file_of(state: &State, caller: &Caller, link: &Id) -> Result<FilePlace>
     let file = file.ok_or_else(Error::not_found)?;
     rights::reads(&mut db, &caller.user, &file, Hold::No, state.now()).await?;
     let found = rights::details(&mut db, &file, Hold::No).await?;
-    Ok(found.ok_or_else(Error::not_found)?.place)
+    Ok((stored_id(file)?, found.ok_or_else(Error::not_found)?.place))
 }
 
 impl Act for api::Decide {
     async fn act(self, state: &State, caller: &Caller) -> Result<()> {
         throttle(state, caller).await?;
         let sync = sync(state).await?;
-        let place = file_of(state, caller, &self.link).await?;
+        let (file, place) = file_of(state, caller, &self.link).await?;
+        let ends = matches!(self.step, LinkStep::End { .. });
         let (actor, link) = (actor(caller, 0), self.link.as_str());
         let done = match self.step {
             LinkStep::Retry => sync.retry(&actor, link).await,
@@ -462,8 +467,25 @@ impl Act for api::Decide {
                 let bytes = take(state, &caller.user, &upload, MAX_FILE as u64).await?;
                 sync.supply(&actor, link, gap, &bytes).await.map(drop)
             }
+            // The engine knows who may.
+            LinkStep::End { seen } => {
+                let seen = Ending {
+                    unsent: seen.unsent,
+                    uncertain: seen.uncertain,
+                    missing: seen.missing,
+                    conflict: seen.conflict,
+                    copy: seen.copy,
+                };
+                sync.end_link(&actor, link, seen).await
+            }
         };
         done.map_err(from_sync)?;
+        if ends {
+            // Whoever has the file open sees that it isn't linked any more.
+            let mut ctx = Ctx::begin(state, None).await?;
+            super::change::announce(&mut ctx, &file, "details", Vec::new(), &place).await?;
+            ctx.commit().await?;
+        }
         soon(state).await
     }
 }
@@ -516,6 +538,13 @@ impl Act for api::GetLink {
                 .collect(),
             history: super::picked::history(&status.pins),
             copy: copy.transpose()?,
+            ending: status.ending.map(|open| api::Ending {
+                unsent: open.unsent,
+                uncertain: open.uncertain,
+                missing: open.missing,
+                conflict: open.conflict,
+                copy: open.copy,
+            }),
         })
     }
 }

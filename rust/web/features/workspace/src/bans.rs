@@ -7,14 +7,18 @@ use aulora_api::{
     Id,
     access::{Ban, BanUser, Bans, Unban},
 };
-use aulora_client_settings::terms::BANS;
+use aulora_client_settings::{terms::BANS, words::DELETED_ACCOUNT};
 use aulora_web_identity::{moment, run};
 use aulora_web_shell::Shell;
 use aulora_web_ui::{Dialog, TextField};
 use leptos::prelude::*;
 
 fn line(list: Paged<Ban>, ban: Ban) -> AnyView {
-    let name = workspace().name(&ban.user);
+    let name = if ban.deleted {
+        DELETED_ACCOUNT.to_owned()
+    } else {
+        workspace().name(&ban.user)
+    };
     let mut detail = vec![format!("Since {}", moment(ban.at))];
     detail.push(ban.expires_at.map_or_else(
         || "for good".to_owned(),

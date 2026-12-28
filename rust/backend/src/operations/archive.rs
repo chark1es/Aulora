@@ -614,7 +614,11 @@ mod tests {
         assert_eq!(archive.prune(1, Some("ours")).unwrap(), gone);
         // The dump is the run's name, and nothing else has a content of its own.
         assert!(archive.space().unwrap().0 > 16);
-        assert!(archive.room(1).is_ok() && archive.room(u64::MAX / 2).is_err());
+        assert!(archive.room(1).is_ok());
+        // Only Linux says how much is free, and the server runs nowhere else. Without an
+        // answer nothing is refused.
+        let is_known = cfg!(target_os = "linux");
+        assert_eq!(archive.room(u64::MAX / 2).is_err(), is_known);
         std::fs::remove_dir_all(root).unwrap();
     }
 
