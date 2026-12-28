@@ -62,6 +62,12 @@ pub struct Facts {
     pub switched_on: fn() -> Option<bool>,
     /// Whether this person owns the workspace.
     pub owner: fn() -> bool,
+    /// The title of the planned meeting that has this call.
+    pub meeting: fn(&Id) -> Option<String>,
+    /// Whether this person may invite guests to a call, by its ID and channel.
+    pub invites: fn(&Id, Option<&Id>) -> bool,
+    /// Shows the guest links of the same call.
+    pub invite: fn(Id, Option<Id>),
 }
 
 struct Connection {

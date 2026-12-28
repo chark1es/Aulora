@@ -145,6 +145,9 @@ pub fn begin(shell: Shell) {
         },
         switched_on: || Some(SWITCHED_ON.get()),
         owner: || true,
+        meeting: |id| (id.as_str() == "planned").then(|| "Trail review".into()),
+        invites: |_, _| false,
+        invite: |_, _| {},
     };
     aulora_web_calls::begin(shell, facts, ENGINE);
 }

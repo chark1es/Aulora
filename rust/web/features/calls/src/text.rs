@@ -47,7 +47,10 @@ pub fn state(desk: Desk, row: &Participant) -> String {
 /// Where a call is.
 pub fn title(desk: Desk, call: &Call) -> String {
     let place = call.channel.as_ref().and_then(desk.facts.channel);
-    place.map_or_else(|| "Meeting".to_owned(), |place| place.title)
+    let title = place.map(|place| place.title);
+    title
+        .or_else(|| (desk.facts.meeting)(&call.id))
+        .unwrap_or_else(|| "Meeting".to_owned())
 }
 
 /// How long something lasts, as `1:02:03` or `2:03`.

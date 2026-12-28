@@ -164,6 +164,21 @@ fn present(desk: Desk) -> AnyView {
                     "Share screen"
                 </button>
             </Show>
+            <Show when=move || {
+                call().is_some_and(|call| (desk.facts.invites)(&call.id, call.channel.as_ref()))
+            }>
+                <button
+                    class="button"
+                    type="button"
+                    on:click=move |_| {
+                        if let Some(call) = call() {
+                            (desk.facts.invite)(call.id, call.channel);
+                        }
+                    }
+                >
+                    "Guests"
+                </button>
+            </Show>
             <button
                 class="button danger"
                 type="button"

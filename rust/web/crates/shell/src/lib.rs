@@ -25,7 +25,7 @@ mod worker;
 #[cfg(target_family = "wasm")]
 pub use {
     frame::{Options, run},
-    part::{Draw, Later, Loading, Part, later, piece},
+    part::{Draw, Later, Loading, Part, later, overhead, piece},
     session::pause,
     shared::Shared,
     shell::{Phase, Shell, Storage},

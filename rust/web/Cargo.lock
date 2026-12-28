@@ -279,6 +279,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-connections"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-storage"
 version = "0.1.0"
 dependencies = [
@@ -313,6 +322,7 @@ dependencies = [
  "aulora-web-calls",
  "aulora-web-chat",
  "aulora-web-identity",
+ "aulora-web-meetings",
  "aulora-web-shell",
  "aulora-web-workspace",
  "leptos",
@@ -483,6 +493,25 @@ dependencies = [
  "serde",
  "serde_json",
  "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "aulora-web-meetings"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-client-calls",
+ "aulora-client-connections",
+ "aulora-web-calls",
+ "aulora-web-client",
+ "aulora-web-identity",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "aulora-web-workspace",
+ "js-sys",
+ "leptos",
+ "serde",
  "web-sys",
 ]
 

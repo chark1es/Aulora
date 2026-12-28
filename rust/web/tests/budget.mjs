@@ -19,8 +19,9 @@ for (const file of readdirSync(assets).filter((name) => /^app-parts\..*\.js$/.te
     users.set(chunk, names.split(", "));
   }
 }
+const around = new Set(["calls", "stage", "meetings"]);
 const ofCalls = {
-  test: (file) => users.get(file)?.every((name) => name === "calls" || name === "stage") ?? false,
+  test: (file) => users.get(file)?.every((name) => around.has(name)) ?? false,
 };
 
 // Each file counts for the first line that it matches.
@@ -38,7 +39,8 @@ const limits = [
   ["Later: calls", /^part-calls\./, 40_000],
   ["With the first call: its engine", /^part-call\./, 38_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
-  ["Later: what calls and their stage share", ofCalls, 62_000],
+  ["Later: meetings", /^part-meetings\./, 45_000],
+  ["Later: what calls, their stage and meetings share", ofCalls, 80_000],
   ["Later: what the others share", /^part-chunk_/, 50_000],
 ];
 console.log("| part | brotli | limit |\n|---|---|---|");

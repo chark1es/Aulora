@@ -1,7 +1,7 @@
 //! Parts of the client that come after the first screen. Each is loaded when
 //! someone opens it, or a little later in the background, so that it also
 //! opens without a connection.
-use crate::{Badge, Feature, Place, Route, Shell, View, shell::heading_focused};
+use crate::{Badge, Feature, Place, Route, Shell, View, session::pause, shell::heading_focused};
 use aulora_api::Config;
 use aulora_web_client::Link;
 use leptos::{prelude::*, task::spawn_local};
@@ -160,6 +160,29 @@ pub fn piece(shell: Shell, part: Part, class: &'static str) -> AnyView {
         .into_any(),
     })
     .into_any()
+}
+
+/// Draws a part above every view. It has nothing to say while it is on its way, and
+/// asks again with the next connection if that fails. It leaves the network to the
+/// first screen, unless `soon` says that the place needs it at once.
+pub fn overhead(shell: Shell, part: Part, soon: fn(&Route) -> bool) -> AnyView {
+    let draw = RwSignal::new(None::<Draw>);
+    let link = shell.link();
+    Effect::new(move |_| {
+        if link.get() == Link::Online && draw.with_untracked(Option::is_none) {
+            let place = shell.route().get_untracked();
+            let soon = place.is_some_and(|route| soon(&route.view()));
+            spawn_local(async move {
+                if !soon {
+                    pause(BACKGROUND).await;
+                }
+                if let Some(found) = part().await {
+                    draw.try_set(Some(found));
+                }
+            });
+        }
+    });
+    (move || draw.get().map(|draw| untrack(|| draw(shell, None)))).into_any()
 }
 
 /// Loads every part once someone is connected, one after the other. After a

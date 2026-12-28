@@ -14,6 +14,7 @@ fn features() -> Vec<Box<dyn View>> {
     vec![
         Box::new(aulora_web_chat::Chat),
         Box::new(Later(parts::CALL_PAGE, parts::CALL)),
+        Box::new(Later(aulora_web_meetings::Meetings, parts::MEETINGS)),
         Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
         Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
         Box::new(Later(aulora_web_identity::Preferences, parts::PREFERENCES)),
@@ -28,9 +29,10 @@ fn begin(shell: Shell) {
     aulora_web_workspace::begin(shell);
     aulora_web_chat::begin(shell);
     aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE);
+    aulora_web_meetings::begin(shell);
 }
 
-/// What calls need to know of the workspace.
+/// What calls need to know of the workspace and of meetings.
 fn facts() -> Facts {
     Facts {
         person: |id| workspace().name(id),
@@ -47,6 +49,9 @@ fn facts() -> Facts {
             about.with(|about| about.as_ref().map(|about| about.voice_enabled))
         },
         owner: || workspace().is_owner(),
+        meeting: aulora_web_meetings::title,
+        invites: aulora_web_meetings::invites,
+        invite: aulora_web_meetings::invite,
     }
 }
 
@@ -59,6 +64,7 @@ fn above(shell: Shell) -> AnyView {
         {aulora_web_identity::above(shell)}
         {aulora_web_workspace::above(shell)}
         {aulora_web_calls::above(shell, parts::CALLS)}
+        {aulora_web_meetings::above(shell, parts::DOORS)}
     }
     .into_any()
 }

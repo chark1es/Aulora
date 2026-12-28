@@ -21,13 +21,9 @@ pub use line::{Engine, Line, Open, Opening, engine};
 pub use stage::stage;
 
 use aulora_api::Id;
-use aulora_web_client::Link;
-use aulora_web_shell::{Draw, Feature, Part, Place, Route, Shell, View, pause};
-use leptos::{prelude::*, task::spawn_local};
-use std::time::Duration;
-
-/// Leaves the network to the first screen, unless that has something of a call.
-const LATER: Duration = Duration::from_secs(3);
+use aulora_client_calls::{Off, Target};
+use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, overhead};
+use leptos::prelude::*;
 
 /// `stage` is the part that draws [`stage`](stage()). It is for whoever is in a
 /// call, so it comes with the engine.
@@ -54,29 +50,38 @@ impl View for Calls {
 }
 
 /// Above every view: what rings, the present call, and the way into the call of
-/// the channel that is open. It has nothing to say while its part is on its way,
-/// and asks again with the next connection if that fails. A server without calls
-/// gets it too: it says so, and it can have calls a moment later.
+/// the channel that is open. A server without calls gets it too: it says so, and it
+/// can have calls a moment later.
 pub fn above(shell: Shell, part: Part) -> AnyView {
-    let draw = RwSignal::new(None::<Draw>);
-    let link = shell.link();
-    Effect::new(move |_| {
-        if link.get() == Link::Online && draw.with_untracked(Option::is_none) {
-            let soon = shell.route().with_untracked(|route| {
-                let place = route.as_ref().map(Route::view);
-                matches!(place, Some(Route::Channel(_) | Route::Call(_)))
-            });
-            spawn_local(async move {
-                if !soon {
-                    pause(LATER).await;
-                }
-                if let Some(found) = part().await {
-                    draw.try_set(Some(found));
-                }
-            });
-        }
-    });
-    (move || draw.get().map(|draw| untrack(|| draw(shell, None)))).into_any()
+    overhead(shell, part, |place| {
+        matches!(place, Route::Channel(_) | Route::Call(_))
+    })
+}
+
+// For the parts of other features. Like everything here, it belongs to a part.
+
+/// Joins a planned meeting, and starts its call if this is the first person. `call` is
+/// the one that the meeting names now. Everything that can be said or asked about it
+/// is shown above every view.
+pub fn join_meeting(meeting: Id, call: Option<Id>) {
+    desk::desk().join(Target::Meeting { meeting, call });
+}
+
+/// The call that this person is in. Tracks it.
+pub fn present() -> Option<Id> {
+    desk::desk()
+        .read(|session| session.call().map(|call| call.id.clone()))
+        .flatten()
+}
+
+/// Whether this person is about to be in a call. Tracks it.
+pub fn is_joining() -> bool {
+    join::is_busy(desk::desk())
+}
+
+/// Why nobody can join a call, once that is certain. Tracks it.
+pub fn no_calls() -> Option<&'static str> {
+    desk::desk().off().map(Off::sentence)
 }
 
 /// What [`above`] draws. Reach it only from its part.

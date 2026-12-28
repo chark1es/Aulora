@@ -66,6 +66,15 @@ part!(
     ADMIN,
     feature!(aulora_web_workspace::Admin)
 );
+part!(
+    meetings,
+    draw_meetings,
+    MEETINGS,
+    feature!(aulora_web_meetings::Meetings)
+);
+part!(meetings, draw_doors, DOORS, |shell, _| {
+    aulora_web_meetings::everywhere(shell)
+});
 part!(calls, draw_calls, CALLS, |shell, _| {
     aulora_web_calls::everywhere(shell)
 });
