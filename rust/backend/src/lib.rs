@@ -6,6 +6,7 @@ extern crate self as aulora_backend;
 mod access;
 mod address;
 mod base;
+mod calls;
 mod command;
 mod env;
 mod error;
@@ -24,6 +25,7 @@ mod socket;
 mod view;
 
 pub use address::{Address, Proxies};
+pub use calls::{CallInfo, CallMoment, CallWatch};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
 pub use error::{Error, Result};
@@ -58,7 +60,12 @@ const _: () = assert!(SETTLE.as_millis() >= socket::WRITE.as_millis() + 1000);
 
 /// Every feature of the product, one line each.
 pub fn modules() -> Vec<Module> {
-    vec![access::module(), identity::module(), mail::module()]
+    vec![
+        access::module(),
+        calls::module(),
+        identity::module(),
+        mail::module(),
+    ]
 }
 
 #[derive(Clone, Debug)]

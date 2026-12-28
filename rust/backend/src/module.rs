@@ -1,6 +1,6 @@
 //! How a feature plugs in. Each feature exports one [`Module`] and lists it in
 //! [`crate::modules`]. Two features never share a file.
-use crate::{Ctx, Env, Error, Result, Run, State, View};
+use crate::{CallWatch, Ctx, Env, Error, Result, Run, State, View, calls::WatchEntry};
 use aulora_api::Id;
 use axum::Router;
 use serde::{Serialize, de::DeserializeOwned};
@@ -216,6 +216,7 @@ pub struct Module {
     pub(crate) cleanups: Vec<CleanupEntry>,
     pub(crate) append_only: Vec<&'static str>,
     pub(crate) capabilities: Vec<(&'static str, fn(&Env) -> bool)>,
+    pub(crate) call_watches: Vec<WatchEntry>,
     pub(crate) routes: Option<Router<State>>,
 }
 
@@ -291,6 +292,11 @@ impl Module {
         self.capabilities.push((name, ready));
         self
     }
+    /// Follows calls, and may have a say in them.
+    pub fn watch_calls<W: CallWatch>(mut self) -> Self {
+        self.call_watches.push(WatchEntry::new::<W>());
+        self
+    }
     /// Plain HTTP, for what can't be a command: sign-in, uploads, callbacks.
     /// Each route checks access itself.
     pub fn routes(mut self, routes: Router<State>) -> Self {
@@ -309,6 +315,7 @@ pub(crate) struct Registry {
     pub jobs: HashMap<&'static str, JobEntry>,
     pub cleanups: Vec<CleanupEntry>,
     pub capabilities: Vec<String>,
+    pub call_watches: Vec<WatchEntry>,
 }
 
 fn index<T>(
@@ -355,6 +362,10 @@ impl Registry {
                 .flat_map(|m| m.cleanups.drain(..))
                 .collect(),
             capabilities,
+            call_watches: modules
+                .iter_mut()
+                .flat_map(|m| m.call_watches.drain(..))
+                .collect(),
         }
     }
 
