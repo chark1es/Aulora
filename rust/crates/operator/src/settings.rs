@@ -750,7 +750,7 @@ pub const SETTINGS: &[Setting] = &[
         CALLS,
         "LIVEKIT_VIDEO_CODECS",
         "mime: video/vp8, mime: video/vp9, mime: video/av1",
-        &[To::LiveKit],
+        &[To::Server, To::LiveKit],
         "The codecs for cameras and shares, as LiveKit's configuration names them. Every camera uses VP8, so it comes first. Not every app can show H.264, so it isn't there. `auloractl install --set LIVEKIT_VIDEO_CODECS=vp8,vp9` writes this form itself.",
     ),
     set(
@@ -1504,6 +1504,9 @@ mod tests {
                  ${{LIVEKIT_VIDEO_CODECS:-{default}}}, mime: video/rtx]\n"
             );
             assert!(livekit.contains(&list), "{list}");
+            // The server tells the apps what LiveKit lets through.
+            let server = &services(file)["server"];
+            assert!(server.contains("LIVEKIT_VIDEO_CODECS: ${LIVEKIT_VIDEO_CODECS:-}\n"));
             assert!(!livekit.to_lowercase().contains("mime: video/h26"));
             let revocation = livekit.split("token_revocation:").nth(1).unwrap();
             let next: Vec<&str> = revocation.lines().skip(1).take(2).map(str::trim).collect();
