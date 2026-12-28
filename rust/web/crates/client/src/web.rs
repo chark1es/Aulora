@@ -4,7 +4,7 @@ use aulora_api::{
     Code, Command, Failure, Id, MAX_CLIENT_FRAME, QUERY, Query, SYNC, Server, identity::GetMe,
 };
 use futures_channel::oneshot;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -21,6 +21,8 @@ use web_sys::{
 /// How long a stream stays open after its last view, for a quick return.
 const GRACE: i32 = 20_000;
 const REQUEST_LIMIT: u32 = 20_000;
+/// The server tries a mail relay for up to 45 seconds, for example.
+const CALL_LIMIT: u32 = 60_000;
 
 fn window() -> Window {
     web_sys::window().expect("the client runs in a page")
@@ -47,13 +49,19 @@ impl Http {
         }
     }
 
-    async fn send(&self, method: &str, path: &str, body: Option<&str>) -> Option<Reply> {
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        limit: u32,
+    ) -> Option<Reply> {
         let options = RequestInit::new();
         options.set_method(method);
         options.set_credentials(self.credentials);
         options.set_redirect(RequestRedirect::Error);
         options.set_cache(RequestCache::NoStore);
-        options.set_signal(Some(&AbortSignal::timeout_with_u32(REQUEST_LIMIT)));
+        options.set_signal(Some(&AbortSignal::timeout_with_u32(limit)));
         if let Some(body) = body {
             let headers = Headers::new().ok()?;
             headers.set("content-type", "application/json").ok()?;
@@ -70,30 +78,47 @@ impl Http {
     }
 
     pub async fn post(&self, path: &str, body: &str) -> Option<Reply> {
-        self.send("POST", path, Some(body)).await
+        self.send("POST", path, Some(body), REQUEST_LIMIT).await
     }
 
     /// A read that needs no stream.
     pub async fn ask<Q: Query>(&self, query: &Q) -> Result<Q::Output, Failure> {
         let body = serde_json::to_string(query).map_err(|_| unreadable())?;
         let path = format!("{QUERY}/{}", Q::NAME);
-        let Some(reply) = self.post(&path, &body).await else {
-            return Err(failure(
-                Code::Unavailable,
-                "The server can't be reached. Try again.",
-            ));
-        };
-        if reply.status == 200 {
-            read(&reply.body)
-        } else {
-            Err(serde_json::from_str(&reply.body).unwrap_or_else(|_| unreadable()))
-        }
+        answered(self.post(&path, &body).await)
+    }
+
+    /// For routes that carry a password, a code or a token. None of these is a
+    /// command, because the server keeps a receipt of each command.
+    pub async fn call<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T, Failure> {
+        let body = serde_json::to_string(body).map_err(|_| unreadable())?;
+        answered(self.send("POST", path, Some(&body), CALL_LIMIT).await)
+    }
+
+    /// Public facts, such as how one can sign in here.
+    pub async fn read<T: DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
+        answered(self.send("GET", path, None, REQUEST_LIMIT).await)
     }
 }
 
 impl Fetch for Http {
     async fn get(&self, path: &str) -> Option<Reply> {
-        self.send("GET", path, None).await
+        self.send("GET", path, None, REQUEST_LIMIT).await
+    }
+}
+
+fn answered<T: DeserializeOwned>(reply: Option<Reply>) -> Result<T, Failure> {
+    match reply {
+        Some(reply) if reply.status == 200 => read(&reply.body),
+        Some(reply) => Err(serde_json::from_str(&reply.body).unwrap_or_else(|_| unreadable())),
+        None => Err(failure(
+            Code::Unavailable,
+            "The server can't be reached. Try again.",
+        )),
     }
 }
 

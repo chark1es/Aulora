@@ -1,8 +1,8 @@
 use crate::{Kept, View, worker::Worker};
-use aulora_api::{Config, Failure, Id};
-use aulora_storage::{Account, Store, Window};
+use aulora_api::{Code, Config, Failure, Id};
+use aulora_storage::{Account, Purged, Store, Window};
 use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
-use aulora_web_storage::Local;
+use aulora_web_storage::{Local, Saving};
 use leptos::{prelude::*, task::spawn_local};
 use std::{collections::BTreeSet, rc::Rc, time::Duration};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -59,6 +59,9 @@ pub struct Shell {
     unsaved: RwSignal<BTreeSet<u64>>,
     next_hold: StoredValue<u64>,
     announcement: RwSignal<String>,
+    saving: RwSignal<Saving>,
+    told: RwSignal<Option<String>>,
+    start: StoredValue<Option<Route>>,
     worker: Worker,
 }
 
@@ -67,7 +70,7 @@ fn here() -> Option<Route> {
 }
 
 impl Shell {
-    pub(crate) fn new(features: Vec<Box<dyn View>>) -> Self {
+    pub(crate) fn new(features: Vec<Box<dyn View>>, start: Option<Route>) -> Self {
         Self {
             live: StoredValue::new_local(Live::new()),
             features: StoredValue::new_local(features.into()),
@@ -83,6 +86,9 @@ impl Shell {
             unsaved: RwSignal::new(BTreeSet::new()),
             next_hold: StoredValue::new(0),
             announcement: RwSignal::new(String::new()),
+            saving: RwSignal::new(Saving::Saved),
+            told: RwSignal::new(None),
+            start: StoredValue::new(start),
             worker: Worker::new(),
         }
     }
@@ -124,6 +130,20 @@ impl Shell {
         self.user.into()
     }
 
+    /// The account whose data can be used: someone is signed in, and the store
+    /// is open or known not to work. State that isn't part of a view starts
+    /// and ends with this.
+    pub fn account(&self) -> Signal<Option<Id>> {
+        let (user, storage) = (self.user, self.storage);
+        Signal::derive(move || user.get().filter(|_| storage.get() != Storage::Opening))
+    }
+
+    /// Whether what the reader wrote is safe. After `Saved`, ask the outbox
+    /// again what is due.
+    pub fn saving(&self) -> Signal<Saving> {
+        self.saving.into()
+    }
+
     pub fn link(&self) -> Signal<Link> {
         self.link.into()
     }
@@ -157,6 +177,12 @@ impl Shell {
     /// private text here that isn't on screen.
     pub fn say(&self, text: impl Into<String>) {
         self.announcement.set(text.into());
+    }
+
+    /// Shows a message until the reader dismisses it, on every page. For a
+    /// refusal or a loss that nothing else on screen explains.
+    pub fn tell(&self, text: impl Into<String>) {
+        self.told.set(Some(text.into()));
     }
 
     /// While `unsaved` is true, the browser asks before it closes the page,
@@ -216,6 +242,10 @@ impl Shell {
 
     pub(crate) fn announcement(&self) -> Signal<String> {
         self.announcement.into()
+    }
+
+    pub(crate) fn told(&self) -> RwSignal<Option<String>> {
+        self.told
     }
 
     pub(crate) fn worker(&self) -> Worker {
@@ -283,14 +313,39 @@ impl Shell {
                 }
             }
             News::Welcome { user, .. } => self.welcome(user.clone()),
-            News::Closed { stream, .. } => {
-                if let Some(local) = self.local() {
-                    // Access ended, so what was cached goes too. An unfinished
-                    // purge keeps the stream hidden and runs again later.
-                    let _ = local.with(|store| store.purge(&[stream.as_str()]));
-                }
+            // Only these two mean that access ended. A busy server also closes
+            // streams, and that must not cost anyone a draft.
+            News::Closed { stream, error }
+                if matches!(error.code, Code::Denied | Code::NotFound) =>
+            {
+                self.purge(&[stream.as_str()]);
             }
             _ => {}
+        }
+    }
+
+    /// Deletes what was stored for streams that this account may not read any
+    /// more, and says so if something unsent was among it. An unfinished purge
+    /// keeps a stream hidden and runs again later.
+    pub fn purge(&self, streams: &[&str]) {
+        let Some(local) = self.local() else { return };
+        self.lost(&local.with(|store| store.purge(streams)));
+    }
+
+    /// Deletes every stored stream that isn't in this list of all that this
+    /// account may read.
+    pub fn retain(&self, streams: &BTreeSet<&str>) {
+        let Some(local) = self.local() else { return };
+        self.lost(&local.with(|store| store.retain(streams)));
+    }
+
+    fn lost(&self, purged: &Purged) {
+        match purged.operations.len() {
+            0 => {}
+            1 => self.tell("An unsent message was deleted, because you can't open its channel."),
+            n => self.tell(format!(
+                "{n} unsent messages were deleted, because you can't open their channels."
+            )),
         }
     }
 
@@ -300,6 +355,7 @@ impl Shell {
         self.user.set(None);
         self.local.set_value(None);
         self.storage.set(Storage::Opening);
+        self.saving.set(Saving::Saved);
     }
 
     fn welcome(&self, user: Id) {
@@ -351,6 +407,8 @@ impl Shell {
                 return;
             };
             let _ = local.with(Store::authorize);
+            let saving = shell.saving;
+            local.on_saving(move |now| saving.set(now.clone()));
             let state = if local.memory_only().is_some() {
                 Storage::MemoryOnly
             } else {
@@ -393,7 +451,7 @@ impl Shell {
             .and_then(|windows| windows.into_iter().find(|(id, _)| id == WINDOW))
             .and_then(|(_, window)| Route::parse(window.layout.strip_prefix(FORMAT)?))
             .filter(|route| route.restore() == Restore::Reopen);
-        if let Some(route) = saved {
+        if let Some(route) = saved.or_else(|| self.start.get_value()) {
             self.replace(&route);
         }
     }

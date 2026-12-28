@@ -47,6 +47,18 @@ mod view {
             Signal::derive(Badge::default)
         }
 
+        /// Whether the rail names it for this person now. This only hides it.
+        fn shown(&self, _shell: Shell) -> Signal<bool> {
+            Signal::derive(|| true)
+        }
+
+        /// A list beside the feature's views, such as its channels. It is
+        /// drawn once and shown with every view of the feature. A narrow page
+        /// has no room for it, so draw the same list in the home view too.
+        fn pane(&self, _shell: Shell) -> Option<AnyView> {
+            None
+        }
+
         /// Draws one view, with exactly one `<h1>`. The shell moves focus there
         /// and uses its text as the page's title.
         fn view(&self, shell: Shell, place: Place) -> AnyView;

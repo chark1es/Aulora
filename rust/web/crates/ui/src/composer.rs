@@ -9,6 +9,19 @@ pub fn sends(event: &KeyboardEvent) -> bool {
         && !(event.shift_key() || event.ctrl_key() || event.alt_key() || event.meta_key())
 }
 
+/// What a view adds to a composer, such as suggestions for a name.
+#[derive(Clone, Copy)]
+pub struct Assist {
+    /// Sees each key first. `true` means that it was used up.
+    pub key: Callback<KeyboardEvent, bool>,
+    /// The caret moved, or the text changed. In UTF-16 units.
+    pub caret: Callback<u32>,
+    /// The ID of the list of suggestions while it is shown.
+    pub list: Signal<Option<String>>,
+    /// The ID of the chosen suggestion in it.
+    pub chosen: Signal<Option<String>>,
+}
+
 /// The browser owns the text while it is edited. `draft` follows it, and
 /// writes back only when the two differ, which would end a composition.
 #[component]
@@ -17,7 +30,16 @@ pub fn Composer(
     draft: RwSignal<String>,
     on_send: Callback<()>,
     #[prop(optional)] node: NodeRef<Textarea>,
+    #[prop(optional)] assist: Option<Assist>,
+    #[prop(default = "Send")] action: &'static str,
 ) -> impl IntoView {
+    let caret = move || {
+        if let (Some(assist), Some(area)) = (assist, node.get_untracked())
+            && let Ok(Some(caret)) = area.selection_end()
+        {
+            assist.caret.run(caret);
+        }
+    };
     Effect::new(move |_| {
         let text = draft.get();
         if let Some(area) = node.get()
@@ -42,15 +64,25 @@ pub fn Composer(
                 aria-label=label
                 enterkeyhint="send"
                 node_ref=node
-                on:input=move |event| draft.set(event_target_value(&event))
+                aria-autocomplete=assist.map(|_| "list")
+                aria-controls=move || assist.and_then(|a| a.list.get())
+                aria-activedescendant=move || assist.and_then(|a| a.chosen.get())
+                on:input=move |event| {
+                    draft.set(event_target_value(&event));
+                    caret();
+                }
+                on:keyup=move |_| caret()
+                on:click=move |_| caret()
                 on:keydown=move |event| {
-                    if sends(&event) {
+                    if assist.is_some_and(|a| a.key.run(event.clone())) {
+                        event.prevent_default();
+                    } else if sends(&event) {
                         event.prevent_default();
                         on_send.run(());
                     }
                 }
             ></textarea>
-            <button class="button primary" type="submit">"Send"</button>
+            <button class="button primary" type="submit">{action}</button>
         </form>
     }
 }
