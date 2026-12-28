@@ -20,7 +20,6 @@ Everything here is for owners. Changing a variable also needs a recent confirmat
 | Who | What |
 | --- | --- |
 | files | `limits(state, db)` for the quota and the largest upload. Check both on the server for each upload. Add `files` with its size column to `COUNTED`. |
-| people | `push_relay(&environment(state, db).await?, origin)` for every wake, and tell clients its `server`. Add `devices` to `COUNTED`. |
 | calls | `environment(state, db)` in place of `state.env()` for `TURN_URLS`, `TURN_TTL_SECONDS` and `AULORA_CALL_ALONE_TIMEOUT_SECONDS`. |
 | any | `changed(ctx, "overview")` after something that the overview shows. |
 

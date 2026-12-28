@@ -124,7 +124,10 @@ async fn the_overview_counts_and_says_what_is_missing() {
         (new.counts.members, new.counts.channels),
         (exact(5), exact(1))
     );
-    assert_eq!((new.counts.devices, new.counts.files), (None, None));
+    assert_eq!(
+        (new.counts.devices, new.counts.files),
+        (Some(exact(0)), None)
+    );
     assert_eq!(new.api_version, aulora_api::API_VERSION);
     assert!(!new.database_version.is_empty() && new.schema >= 1601);
     assert_eq!(new.checked_at, None);

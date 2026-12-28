@@ -152,6 +152,11 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `PUSH_RELAY_TOKEN` 🔒 |  | The token for it. |
 | `PUSH_RELAY_ENABLED` | true | `false` wakes no phones, although a relay is set up. |
 | `AULORA_SERVER_ID` | the public address | The name of this server in a wake. Phones learn it from the server. |
+| `VAPID_PUBLIC_KEY` |  | The public half of the key pair for Web Push, in base64url. Without a pair, browsers are only notified while Aulora is open. Changing it ends the notifications of every browser until Aulora is opened there again. |
+| `VAPID_PRIVATE_KEY` 🔒 |  | The private half. |
+| `VAPID_SUBJECT` | mailto:owner@example.com | A `mailto:` or `https:` address where the browsers' push services can reach you. |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` |  | Push servers of UnifiedPush that may use `http` or a private address, as `host` or `host:port` with commas between them. Set the same list for the relay. |
+| `DEVICE_RETENTION_DAYS` | 180 | How long a device that isn't used stays registered for notifications. `0` keeps it forever. |
 
 ## Backups
 

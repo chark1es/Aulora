@@ -26,6 +26,8 @@ use std::{
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 24 * 60 * MINUTE;
 const RELAY: &str = "http://push-relay:8790/v1/wake";
+/// What an owner enters later.
+const OTHER: &str = "https://relay.example.com/push";
 
 fn id(name: &str) -> Id {
     Id::new(name).unwrap()
@@ -44,6 +46,7 @@ enum Answer {
 }
 
 struct Seen {
+    url: String,
     to: String,
     headers: HashMap<&'static str, String>,
     body: Vec<u8>,
@@ -74,8 +77,13 @@ impl Services {
     }
 
     fn note(&self, request: Request) -> Answer {
+        let wake = request.url.ends_with("/v1/wake");
+        // The checkup asks whether the relay is well. That wakes nobody.
+        if !wake && !request.url.starts_with("https://push.example.com/") {
+            return Answer::Status(200);
+        }
         let mut to = request.url.clone();
-        if request.url == RELAY {
+        if wake {
             let body: Value = serde_json::from_slice(&request.body).unwrap();
             to = body["token"].as_str().unwrap().into();
         }
@@ -84,6 +92,7 @@ impl Services {
             .to_owned();
         let answer = self.answers.lock().unwrap().get(&to).copied();
         self.seen.lock().unwrap().push(Seen {
+            url: request.url,
             to,
             headers: request.headers.into_iter().collect(),
             body: request.body,
@@ -292,6 +301,32 @@ impl World {
         let args = serde_json::to_value(question)?;
         let output = query(&self.server.state, &caller, Q::NAME, args).await?;
         Ok(serde_json::from_value(output)?)
+    }
+
+    /// What an owner saves in the app.
+    async fn settings(&self, set: Value, clear: Value) {
+        let (_, token) = self.server.sign_in("owner").await;
+        let reply = reqwest::Client::new()
+            .post(format!(
+                "http://{}{}",
+                self.server.address,
+                aulora_api::administration::path::SETTINGS
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(json!({"set": set, "clear": clear}).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert!(reply.status().is_success(), "{}", reply.status());
+    }
+
+    /// Where the relay's requests went since the last time, and with which token.
+    fn relayed(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.services.seen.lock().unwrap())
+            .into_iter()
+            .map(|seen| (seen.url, seen.headers["authorization"].clone()))
+            .collect()
     }
 
     async fn sql(&self, text: &str) {
@@ -1260,5 +1295,61 @@ async fn whoever_unfollowed_a_thread_hears_only_of_their_own_name() {
     follow(true).await;
     reply(nobody()).await;
     assert_eq!(woken().await, ["mira", "zoe"]);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_that_an_owner_changes_counts_from_the_next_wake() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let ios = PushTarget::Ios {
+        token: "apns-1".into(),
+    };
+    let phone = world.device("mira", ios).await;
+    let deployed = [(RELAY.to_owned(), "Bearer synthetic".to_owned())];
+    let owned = [(format!("{OTHER}/v1/wake"), "Bearer owner-token".to_owned())];
+    world.services.set("apns-1", Answer::Status(503));
+    world.send(message("m1", members())).await;
+    drain(&world.server.state).await;
+    assert_eq!(world.relayed(), deployed);
+
+    // The wake is still waiting for its second try. Another process makes it.
+    world.services.set("apns-1", Answer::Status(202));
+    let set = json!([
+        ["PUSH_RELAY_URL", OTHER],
+        ["PUSH_RELAY_TOKEN", "owner-token"],
+        ["AULORA_SERVER_ID", "server-2"],
+    ]);
+    world.settings(set, json!([])).await;
+    let settings = world.server.state.settings().clone();
+    let pool = world.server.state.pool().clone();
+    let (_, other) = crate::start(pool, settings, modules()).await.unwrap();
+    world.server.advance(3_000);
+    drain(&other).await;
+    assert_eq!(world.relayed(), owned);
+    let told = world.ask(&phone, GetPushSettings {}).await.unwrap();
+    assert_eq!((told.relay, told.server.as_str()), (true, "server-2"));
+
+    // Turned off, also for what is on its way.
+    world.send(message("m2", members())).await;
+    let off = json!([["PUSH_RELAY_ENABLED", "false"]]);
+    world.settings(off, json!([])).await;
+    drain(&world.server.state).await;
+    assert!(world.relayed().is_empty());
+    let told = world.ask(&phone, GetPushSettings {}).await.unwrap();
+    assert!(!told.relay && told.web_key.is_some());
+
+    // Back to what the deployment says.
+    let all = json!([
+        "PUSH_RELAY_ENABLED",
+        "PUSH_RELAY_URL",
+        "PUSH_RELAY_TOKEN",
+        "AULORA_SERVER_ID"
+    ]);
+    world.settings(json!([]), all).await;
+    world.send(message("m3", members())).await;
+    drain(&world.server.state).await;
+    assert_eq!(world.relayed(), deployed);
     world.server.close().await;
 }

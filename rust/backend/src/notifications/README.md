@@ -95,8 +95,9 @@ may use HTTP and a private address. The relay makes that request, looks the name
 | `UNIFIEDPUSH_ALLOWED_HOSTS` | `host` or `host:port`, separated by commas. The same value as for the relay. Without a port, only 80 and 443 |
 | `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Phones, as in 1.x. The relay may be inside of the network |
 
-`push::environment` is the only place that reads them. It gives way to `administration::environment`, which
-adds the values that an owner changed in the app.
+An owner can change the relay and `AULORA_SERVER_ID` in the app, and turn the relay off there. Every batch of
+wakes reads [`administration::environment`](../administration/README.md) again, so a change counts for the
+next one, also for wakes that are waiting for another try. The other variables belong to the deployment.
 
 ## For clients
 

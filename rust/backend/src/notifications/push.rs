@@ -3,6 +3,7 @@
 use crate::{
     Answer, Env, Reply, Request, Result, State, Undelivered, View,
     address::{is_local, is_public},
+    administration::{self, PushRelay},
     outbound::public_url,
 };
 use aulora_api::{
@@ -63,11 +64,6 @@ struct Vapid {
     pair: EcdsaKeyPair,
     public: String,
     subject: String,
-}
-
-struct Relay {
-    url: String,
-    token: String,
 }
 
 /// `UNIFIEDPUSH_ALLOWED_HOSTS`, with the meaning that it has for the relay: a
@@ -148,7 +144,7 @@ impl Hosts {
 /// The operator's push settings. Has no `Debug`, because it holds secrets.
 pub(super) struct Push {
     vapid: Option<Vapid>,
-    relay: Option<Relay>,
+    relay: Option<PushRelay>,
     hosts: Hosts,
     server: String,
 }
@@ -182,33 +178,34 @@ fn vapid(env: &Env) -> Result<Option<Vapid>, &'static str> {
     }))
 }
 
-/// The operator chose the relay, so it may be inside of the server's network.
-fn relay(env: &Env) -> Result<Option<Relay>, &'static str> {
-    let (Some(url), Some(token)) = (env.get("PUSH_RELAY_URL"), env.get("PUSH_RELAY_TOKEN")) else {
+/// The deployment or an owner chose the relay. The deployment's may be inside of
+/// the server's network.
+fn relay(env: &Env, origin: &str) -> Result<Option<PushRelay>, &'static str> {
+    let Some(relay) = administration::push_relay(env, origin) else {
         return Ok(None);
     };
-    let valid = url::Url::parse(url).is_ok_and(|url| {
+    let valid = url::Url::parse(&relay.url).is_ok_and(|url| {
         matches!(url.scheme(), "http" | "https") && url.query().is_none() && url.has_host()
     });
     if !valid {
         return Err("PUSH_RELAY_URL must be an http or https address");
     }
-    Ok(Some(Relay {
-        url: url.trim_end_matches('/').into(),
-        token: token.into(),
-    }))
+    Ok(Some(relay))
 }
 
-/// Every setting of this feature is read from here, and nowhere else.
-/// Async, because an owner's own values will come from the database.
-pub(super) async fn environment(state: &State, _: &mut PgConnection) -> Result<Env> {
-    Ok(state.env().clone())
+/// Every setting of this feature is read from here, and nowhere else. An owner
+/// can change the relay at any time, so don't keep what this returns.
+pub(super) async fn environment(state: &State, db: &mut PgConnection) -> Result<Env> {
+    administration::environment(state, db).await
 }
 
 /// What an operator should know about the settings. Said from time to time and
 /// not for each message.
 pub(super) fn complain(env: &Env) {
-    for problem in [vapid(env).err(), relay(env).err()].into_iter().flatten() {
+    for problem in [vapid(env).err(), relay(env, "").err()]
+        .into_iter()
+        .flatten()
+    {
         eprintln!("push is off: {problem}");
     }
     let (_, invalid) = Hosts::parse(env.get(Hosts::VARIABLE).unwrap_or_default());
@@ -229,7 +226,7 @@ impl Push {
     pub fn of(env: &Env, origin: &str) -> Self {
         Self {
             vapid: vapid(env).unwrap_or_default(),
-            relay: relay(env).unwrap_or_default(),
+            relay: relay(env, origin).unwrap_or_default(),
             hosts: Hosts::parse(env.get(Hosts::VARIABLE).unwrap_or_default()).0,
             server: env.get("AULORA_SERVER_ID").unwrap_or(origin).into(),
         }
@@ -261,7 +258,7 @@ impl Push {
             Kind::Web => self.vapid.as_ref()?.request(wake, now)?,
             // The operator may have changed the list since it registered.
             kind if !self.takes(kind, &wake.address) => return None,
-            _ => self.relay.as_ref()?.request(wake, &self.server),
+            _ => phone(self.relay.as_ref()?, wake),
         };
         request.timeout = TIMEOUT;
         request.max_reply = MAX_REPLY;
@@ -326,28 +323,27 @@ impl Vapid {
     }
 }
 
-impl Relay {
-    fn request(&self, wake: &Wake, server: &str) -> Request {
-        let kind = match wake.about {
-            NoticeKind::Ring => "call",
-            _ => "message",
-        };
-        let body = json!({
-            "v": 1,
-            "kind": kind,
-            "serverId": server,
-            "channelId": NO_CHANNEL,
-            "messageId": wake.notice,
-            "platform": wake.kind.platform(),
-            "token": wake.address,
-        });
-        let request = Request::post(
-            format!("{}/v1/wake", self.url),
-            "application/json",
-            body.to_string(),
-        );
-        request.header("authorization", format!("Bearer {}", self.token))
-    }
+/// Asks the relay to wake a phone.
+fn phone(relay: &PushRelay, wake: &Wake) -> Request {
+    let kind = match wake.about {
+        NoticeKind::Ring => "call",
+        _ => "message",
+    };
+    let body = json!({
+        "v": 1,
+        "kind": kind,
+        "serverId": relay.server,
+        "channelId": NO_CHANNEL,
+        "messageId": wake.notice,
+        "platform": wake.kind.platform(),
+        "token": wake.address,
+    });
+    Request::post(
+        format!("{}/v1/wake", relay.url),
+        "application/json",
+        body.to_string(),
+    )
+    .header("authorization", format!("Bearer {}", relay.token))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -482,6 +478,7 @@ mod tests {
         assert!(vapid(&env).is_err());
         assert!(matches!(vapid(&Env::default()), Ok(None)));
         let env = Env::new([("PUSH_RELAY_URL", "ftp://a"), ("PUSH_RELAY_TOKEN", "b")]);
+        let relay = |env: &Env| super::relay(env, "https://team.example");
         assert!(relay(&env).is_err());
         let env = Env::new([
             ("PUSH_RELAY_URL", "http://push-relay:8790/"),
