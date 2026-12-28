@@ -25,7 +25,7 @@ use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Shelf, Slot, Talks,
 };
 use aulora_from_1x::{Part, Past, Places, Work};
-use aulora_media::{control::JoinTarget, engine::Command};
+use aulora_media::{control::JoinTarget, engine::Command, video::covers::Own};
 use aulora_preferences::ThemeFile;
 use aulora_storage::{
     Account as Owner, CLEAR_FAILED, KeyError, SecretVault, Store, SystemVault, VaultKeys,
@@ -114,6 +114,8 @@ pub struct People {
     talking: BTreeMap<u64, Talking>,
     /// The calls of everyone here, and the engine for the one that someone is in.
     calls: Calls,
+    /// The picture that the person has put behind themselves in calls.
+    cover: Own,
     /// Where this app keeps what belongs to no account. Nothing is kept without it.
     folder: Option<PathBuf>,
     /// What the 1.x app has left. Nothing until it is read, and without a folder of our own.
@@ -266,10 +268,11 @@ impl People {
             keys: || VaultKeys(KeyStore),
             vault: KeyStore,
         };
+        let cover = Own::default();
         let people = Self::with_desk(
             Desk::new(setup, tell)?,
             happened,
-            (client, crate::calls::engine()),
+            (client, crate::calls::engine(cover.clone()), cover),
             (own.clone(), copies),
             cx,
         );
@@ -298,7 +301,7 @@ impl People {
     /// A test plays the network, the key store and the server.
     #[cfg(test)]
     pub fn played(cx: &mut App) -> Entity<Self> {
-        Self::played_with(crate::calls::engine(), cx)
+        Self::played_with(crate::calls::engine(Own::default()), cx)
     }
 
     /// The same with these devices for calls.
@@ -307,7 +310,8 @@ impl People {
         let (sender, happened) = async_channel::unbounded();
         let desk = Desk::played(move |it| drop(sender.try_send(it)));
         let places = (None, std::env::temp_dir());
-        Self::with_desk(desk, happened, (client(None), hosts), places, cx)
+        let calls = (client(None), hosts, Own::default());
+        Self::with_desk(desk, happened, calls, places, cx)
     }
 
     /// What would have gone to the network and the key store.
@@ -332,7 +336,7 @@ impl People {
     fn with_desk(
         desk: Desk<VaultKeys<KeyStore>>,
         happened: async_channel::Receiver<Happened>,
-        (client, hosts): (Id, Option<aulora_calls::MakeHosts>),
+        (client, hosts, cover): (Id, Option<aulora_calls::MakeHosts>, Own),
         (folder, copies): (Option<PathBuf>, PathBuf),
         cx: &mut App,
     ) -> Entity<Self> {
@@ -353,6 +357,7 @@ impl People {
             spare: false,
             talking: BTreeMap::new(),
             calls,
+            cover,
             folder,
             past: None,
             moving: BTreeSet::new(),
@@ -647,6 +652,11 @@ impl People {
         &self.calls
     }
 
+    /// The picture behind the person in calls. All copies are the same one.
+    pub fn cover(&self) -> Own {
+        self.cover.clone()
+    }
+
     /// For what changes only the calls themselves, such as their settings.
     pub fn calls_mut(&mut self) -> &mut Calls {
         &mut self.calls
@@ -715,7 +725,8 @@ impl People {
                 number,
                 move |store| aulora_conversation::has_unsent_words(store, &own, &channels),
                 move |has| {
-                    if has || whole {
+                    // If the store can't be read, nobody knows either.
+                    if let Some(has) = has.ok().filter(|has| *has || whole) {
                         let _ = sender.try_send(has);
                     }
                 },
@@ -848,7 +859,8 @@ impl People {
                 let text = work.text.clone();
                 let look = move |store: &mut Store| {
                     let draft = Shelf::default().draft(store, &channel, &slot);
-                    draft.contains(&text)
+                    // If nobody can tell, it isn't there yet, and stays in the list.
+                    draft.is_ok_and(|draft| draft.contains(&text))
                 };
                 let asks = this.update(cx, |this, _| {
                     this.desk.store(number, look, move |found| {

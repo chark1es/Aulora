@@ -226,6 +226,10 @@ pub struct Settings {
     pub voice_enabled: bool,
     pub video_enabled: bool,
     pub screen_share_enabled: bool,
+    /// See [`Workspace::pip_video_enabled`].
+    pub pip_video_enabled: bool,
+    /// See [`Workspace::video_reduction_enabled`].
+    pub video_reduction_enabled: bool,
     pub max_call_participants: u32,
     /// How long the audit log is kept. Zero keeps it forever. `None` means that
     /// nobody has decided yet, as after an import, and nothing is deleted.
@@ -243,11 +247,17 @@ impl Default for Settings {
             voice_enabled: true,
             video_enabled: true,
             screen_share_enabled: true,
+            pip_video_enabled: true,
+            video_reduction_enabled: true,
             max_call_participants: 10,
             audit_days: None,
             addons: BTreeSet::new(),
         }
     }
+}
+
+fn on() -> bool {
+    true
 }
 
 /// What every member may know about the workspace.
@@ -264,6 +274,15 @@ pub struct Workspace {
     pub voice_enabled: bool,
     pub video_enabled: bool,
     pub screen_share_enabled: bool,
+    /// Whether an app may show pictures of a call outside its own window. This and the next
+    /// one are for emergencies: they turn a part off that has a fault, in every app, without
+    /// a new version. Every app that has the part has to follow them, also during a call.
+    #[serde(default = "on")]
+    pub pip_video_enabled: bool,
+    /// Whether an app may lower or turn off someone's camera by itself, because their
+    /// connection is poor.
+    #[serde(default = "on")]
+    pub video_reduction_enabled: bool,
     pub max_call_participants: u32,
     pub addons: BTreeSet<Addon>,
 }
@@ -708,6 +727,10 @@ requests! { Command:
         video_enabled: Option<bool>,
         #[serde(default)]
         screen_share_enabled: Option<bool>,
+        #[serde(default)]
+        pip_video_enabled: Option<bool>,
+        #[serde(default)]
+        video_reduction_enabled: Option<bool>,
         #[serde(default)]
         max_call_participants: Option<u32>,
         #[serde(default)]

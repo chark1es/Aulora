@@ -238,7 +238,7 @@ impl Seen<'_> {
         let act = |act| action(account, act);
         let mut buttons = vec![];
         if contested {
-            buttons.push(Button::main(act(Act::Replace(text.clone())), "Use mine"));
+            buttons.push(Button::other(act(Act::Replace(text.clone())), "Use mine"));
             buttons.push(Button::other(act(Act::Discard(text.clone())), "Use theirs"));
         } else {
             if may && long.is_none() {

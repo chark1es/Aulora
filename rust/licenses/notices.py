@@ -62,6 +62,7 @@ COMPONENTS = {
     "gemoji": ("crates/client-emoji/licenses/GEMOJI.txt", EVERYWHERE),
     "Blobatar": ("crates/client-avatars/LICENSE-blobatar.txt", EVERYWHERE),
     "GPUI input example": ("crates/ui-gpui/GPUI-LICENSE-APACHE", DESKTOP),
+    "Selfie Segmenter weights": ("crates/person/licenses/SELFIE_SEGMENTER.txt", DESKTOP),
 }
 BROUGHT_BY = {
     "ring native crypto": "ring",

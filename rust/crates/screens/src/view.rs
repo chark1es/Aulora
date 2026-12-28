@@ -175,8 +175,10 @@ pub enum Action {
     Services(u64, services::Act),
     /// Everything that waits for someone in a workspace.
     OpenForYou(u64),
-    /// Where an entry of that leads.
-    GoTo(u64, Place),
+    /// Where an entry of that leads, with its own ID. It is seen then.
+    GoTo(u64, Place, String),
+    /// Loads older threads there.
+    OlderThreads(u64),
     /// Marks everything there as seen.
     SeeAll(u64),
     /// Brings the system's question about notices, or its settings if it can't ask again.
@@ -201,7 +203,8 @@ pub enum Action {
 pub struct Button {
     pub action: Action,
     pub label: String,
-    /// There is one at most, and it stands out.
+    /// There is one at most, and it stands out. The keyboard can press it, so it is never the
+    /// one that replaces what somebody else wrote.
     pub main: bool,
     /// It takes something away, or can't be undone. Red, and the keyboard never presses it.
     pub is_danger: bool,

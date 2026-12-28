@@ -24,6 +24,8 @@ use crate::{
 };
 
 const STREAM: &str = "calls";
+/// It says what the workspace allows in a call.
+const WORKSPACE: &str = "workspace";
 /// How long the ringtone waits to learn whether the person wants to hear it.
 const PATIENCE_MS: u64 = 3_000;
 
@@ -36,7 +38,7 @@ pub fn concerns(told: &Told) -> bool {
             News::Welcome { .. } | News::Done { .. } | News::Failed { .. } => true,
             News::Snapshot { stream, .. }
             | News::Event { stream, .. }
-            | News::Closed { stream, .. } => stream == STREAM,
+            | News::Closed { stream, .. } => stream == STREAM || stream == WORKSPACE,
             _ => false,
         },
         _ => false,

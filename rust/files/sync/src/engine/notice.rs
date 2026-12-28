@@ -4,6 +4,7 @@
 
 use super::{
     Engine,
+    access::AUDIENCE,
     worker::{Claim, Outcome},
 };
 use crate::{
@@ -161,6 +162,25 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let notice = store::notice(db, &copy.id, "access", &copy.id, at).await?;
         store::say(db, notice, &lines).await?;
         self.route_all(db, &copy.id, notice, vec![("holder", copy.holder.clone())])
+            .await
+    }
+
+    /// Somebody else can use the file now. Only whoever's account the link uses can agree to
+    /// them, so they are told, once for each time that it stops.
+    pub(crate) async fn tell_of_audience(
+        &self,
+        db: &mut PgConnection,
+        link: &Link,
+    ) -> Result<(), Error> {
+        let Some(since) = store::halted_since(db, &link.id, AUDIENCE).await? else {
+            return Ok(());
+        };
+        let subject = format!("audience:{since}");
+        let notice = store::notice(db, &link.id, "access", &subject, self.now()).await?;
+        let line = "Other people can use this file now. Nothing goes to Drive in your name until \
+                    you agree. Open the file to look at that";
+        store::say(db, notice, &[line.into()]).await?;
+        self.route_all(db, &link.id, notice, vec![("holder", link.holder.clone())])
             .await
     }
 

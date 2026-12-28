@@ -306,6 +306,8 @@ fn phone(relay: &PushRelay, about: &str, id: &Id, kind: Kind, address: &str) -> 
 pub(super) enum Outcome {
     /// It arrived, or it may have. Either way it isn't sent again.
     Done,
+    /// The same, but the address didn't answer in time.
+    Unsure,
     /// It certainly didn't arrive.
     Later,
     /// The address doesn't exist any more.
@@ -332,8 +334,13 @@ fn missing(error: Undelivered) -> Outcome {
     }
 }
 
+/// The address is one that the browser named, so its silence says something about it.
 fn web_outcome(result: Result<Reply, Undelivered>) -> Outcome {
-    result.map_or_else(missing, |reply| service(reply.status))
+    match result {
+        Ok(reply) => service(reply.status),
+        Err(Undelivered::Unknown) => Outcome::Unsure,
+        Err(e) => missing(e),
+    }
 }
 
 #[derive(Deserialize)]
@@ -403,7 +410,7 @@ mod tests {
             assert_eq!(web_outcome(reply(status, "")), outcome, "{status}");
         }
         assert_eq!(web_outcome(Err(Undelivered::NotSent)), Outcome::Later);
-        assert_eq!(web_outcome(Err(Undelivered::Unknown)), Outcome::Done);
+        assert_eq!(web_outcome(Err(Undelivered::Unknown)), Outcome::Unsure);
         assert_eq!(relay_outcome(Err(Undelivered::Unknown)), Outcome::Done);
     }
 

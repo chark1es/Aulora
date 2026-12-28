@@ -4,12 +4,16 @@
 //! row and cell. The wire counts paragraphs, and characters in each. So the tree here keeps
 //! the size of everything. If the sizes don't add up to the places that Google gave, the
 //! tab is shown and can't be edited: a wrong place would change something else.
-use super::super::edit::Refusal;
+use super::{
+    super::edit::Refusal,
+    whole::{Whole, whole},
+};
 use aulora_api::documents::{
     Align, Block, ListItem, ListKind, Locked, Paragraph, Run, Style, Table, TableCell, TableRow,
-    TextFormat,
+    TextFormat, WordEdit,
 };
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 /// Reads as this character: a picture, a mention and so on.
@@ -126,6 +130,7 @@ struct RawParagraph {
     elements: Vec<RawPiece>,
     paragraph_style: RawParagraphStyle,
     bullet: Option<RawBullet>,
+    positioned_object_ids: Vec<String>,
     suggested_paragraph_style_changes: serde_json::Map<String, serde_json::Value>,
     suggested_bullet_changes: serde_json::Map<String, serde_json::Value>,
 }
@@ -263,6 +268,8 @@ pub(super) struct Tab {
     pub marks: Vec<(String, String)>,
     /// All places are what Google says they are.
     pub exact: bool,
+    /// Everything that Google said of it, also of its headers and footnotes.
+    pub whole: Whole,
 }
 
 #[derive(Clone, Debug)]
@@ -282,8 +289,12 @@ pub(super) struct Par {
     pub list: Option<ListItem>,
     /// Why all of it can't be edited.
     pub closed: Option<&'static str>,
+    /// Pictures beside the text hang on it, which aren't shown here and would go with it.
+    pub holds: bool,
     /// This edit changed it.
     pub touched: bool,
+    /// Everything that Google said of it, before this edit.
+    pub whole: Whole,
 }
 
 /// One character, or one thing that isn't text.
@@ -471,7 +482,9 @@ impl Reader<'_> {
             right_to_left,
             list: raw.bullet.as_ref().map(|bullet| self.list(bullet)),
             closed: changing.then_some(BY_SUGGESTION),
+            holds: !raw.positioned_object_ids.is_empty(),
             touched: false,
+            whole: Whole::default(),
         }
     }
 
@@ -576,14 +589,58 @@ fn read_style(raw: &RawStyle) -> Style {
     }
 }
 
-fn read_tab(raw: &RawTab, tabs: &mut Vec<Tab>) {
+fn list(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Each paragraph with the pictures that are in it or hang on it, in the order of the tree.
+fn wholes(content: &Value, tab: &Value, found: &mut Vec<Whole>) {
+    for element in list(content) {
+        let paragraph = &element["paragraph"];
+        if paragraph.is_object() {
+            let inside = list(&paragraph["elements"]).iter().filter_map(|piece| {
+                let id = piece["inlineObjectElement"]["inlineObjectId"].as_str()?;
+                Some(&tab["inlineObjects"][id])
+            });
+            let beside = list(&paragraph["positionedObjectIds"]).iter();
+            let beside = beside.filter_map(|id| Some(&tab["positionedObjects"][id.as_str()?]));
+            found.push(whole([paragraph].into_iter().chain(inside).chain(beside)));
+            continue;
+        }
+        for row in list(&element["table"]["tableRows"]) {
+            for cell in list(&row["tableCells"]) {
+                wholes(&cell["content"], tab, found);
+            }
+        }
+    }
+}
+
+fn set_wholes(body: &mut [Node], from: &mut impl Iterator<Item = Whole>) {
+    for node in body {
+        match node {
+            Node::Paragraph(par) => par.whole = from.next().unwrap_or_default(),
+            Node::Table(grid) => {
+                for cell in grid.rows.iter_mut().flatten() {
+                    set_wholes(&mut cell.body, from);
+                }
+            }
+            Node::Fixed(_) => {}
+        }
+    }
+}
+
+fn read_tab(raw: &RawTab, all: &Value, tabs: &mut Vec<Tab>) {
     let inside = &raw.document_tab;
     let mut reader = Reader {
         looks: vec![TextFormat::default()],
         lists: &inside.lists,
         exact: true,
     };
-    let body = reader.body(&inside.body.content);
+    let mut body = reader.body(&inside.body.content);
+    let own = &all["documentTab"];
+    let mut found = Vec::new();
+    wholes(&own["body"]["content"], own, &mut found);
+    set_wholes(&mut body, &mut found.into_iter());
     let mut at = 0;
     for (element, node) in inside.body.content.iter().zip(&body) {
         reader.exact &= element.start_index == at;
@@ -608,18 +665,20 @@ fn read_tab(raw: &RawTab, tabs: &mut Vec<Tab>) {
         exact: reader.exact,
         looks: reader.looks,
         body,
+        whole: whole([own]),
     });
-    for child in &raw.child_tabs {
-        read_tab(child, tabs);
+    for (at, child) in raw.child_tabs.iter().enumerate() {
+        read_tab(child, &all["childTabs"][at], tabs);
     }
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Doc, Refusal> {
-    let raw: RawDocument = serde_json::from_slice(bytes)
-        .map_err(|_| Refusal::No("Google's answer can't be read".into()))?;
+    let odd = |_| Refusal::No("Google's answer can't be read".into());
+    let raw: RawDocument = serde_json::from_slice(bytes).map_err(odd)?;
+    let all: Value = serde_json::from_slice(bytes).map_err(odd)?;
     let mut tabs = Vec::new();
-    for tab in &raw.tabs {
-        read_tab(tab, &mut tabs);
+    for (at, tab) in raw.tabs.iter().enumerate() {
+        read_tab(tab, &all["tabs"][at], &mut tabs);
     }
     if tabs.is_empty() {
         return Err(Refusal::No("the document has no tabs".into()));
@@ -767,6 +826,57 @@ impl Tab {
         let mut found = Vec::new();
         walk(&self.body, &mut found);
         found
+    }
+
+    /// Everything that a removed paragraph, row or column takes with it. None for any other
+    /// step, and for a place that isn't there.
+    pub fn loses(&self, edit: &WordEdit) -> Option<Vec<Whole>> {
+        fn paragraphs<'a>(body: &'a [Node], found: &mut Vec<&'a Par>) {
+            for node in body {
+                match node {
+                    Node::Paragraph(par) => found.push(par),
+                    Node::Table(grid) => {
+                        for cell in grid.rows.iter().flatten() {
+                            paragraphs(&cell.body, found);
+                        }
+                    }
+                    Node::Fixed(_) => {}
+                }
+            }
+        }
+        fn tables<'a>(body: &'a [Node], found: &mut Vec<&'a Grid>) {
+            for node in body {
+                let Node::Table(grid) = node else { continue };
+                found.push(grid);
+                for cell in grid.rows.iter().flatten() {
+                    tables(&cell.body, found);
+                }
+            }
+        }
+        let grid = |table: usize| {
+            let mut all = Vec::new();
+            tables(&self.body, &mut all);
+            all.get(table).copied()
+        };
+        let mut gone = Vec::new();
+        match edit {
+            WordEdit::RemoveParagraph { paragraph, .. } => {
+                paragraphs(&self.body, &mut gone);
+                gone = vec![gone.get(*paragraph).copied()?];
+            }
+            WordEdit::RemoveRow { table, row, .. } => {
+                for cell in grid(*table)?.rows.get(*row)? {
+                    paragraphs(&cell.body, &mut gone);
+                }
+            }
+            WordEdit::RemoveColumn { table, column, .. } => {
+                for row in &grid(*table)?.rows {
+                    paragraphs(&row.get(*column)?.body, &mut gone);
+                }
+            }
+            _ => return None,
+        }
+        Some(gone.into_iter().map(|par| par.whole).collect())
     }
 
     /// About how much memory it takes.

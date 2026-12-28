@@ -10,6 +10,7 @@ use super::{
     drive::{from_sync, google, throttle},
     edit, from_log,
     host::access,
+    live::ANSWER,
     log,
     picked::{done, name_of},
     rights::{self, Hold},
@@ -350,17 +351,24 @@ impl Act for api::ViewGoogle {
         let files = state.files();
         let key = |at: i64| (entry.id.clone(), at, TextKind::Text);
         // The next part of what they have just seen, a few minutes at most.
-        let known = |at: i64| files.viewed(&key(at), state.now()).map(|parts| (at, parts));
-        let (modified_at, parts) = match self.modified_at.and_then(known) {
+        let known = |at: i64| {
+            let parts = files.viewed(&key(at), state.now())?;
+            Ok::<_, Error>(parts.map(|parts| (at, parts)))
+        };
+        let seen = match self.modified_at {
+            Some(at) => known(at)?,
+            None => None,
+        };
+        let (modified_at, parts) = match seen {
             Some(found) => found,
             None => {
                 throttle(state, caller).await?;
                 let _turn = files.turn(format!("google:{}", entry.id)).await?;
                 let (native, at) = look(state, connection, &entry.drive_file).await?;
-                match known(at) {
+                match known(at)? {
                     Some(found) => found,
                     None => {
-                        let _room = files.room().await?;
+                        let _room = files.room(&caller.user).await?;
                         let bytes = export(state, connection, &entry.drive_file, &native, format);
                         let bytes = bytes.await?;
                         let made =
@@ -382,8 +390,51 @@ impl Act for api::ViewGoogle {
     }
 }
 
+/// That a refresh found nothing new, if it did, and the time that it said. A repeat has to
+/// hear the same, also if somebody has written in Google since. It stands with the answers to
+/// edits: under the name of the request, sealed, and gone after a month.
+async fn unchanged(db: &mut PgConnection, state: &State, save: &str) -> Result<Option<i64>> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT google_id, answer FROM google_edits WHERE save_id = $1 AND answer IS NOT NULL",
+    )
+    .bind(save)
+    .fetch_optional(db)
+    .await?;
+    let Some((google, answer)) = row else {
+        return Ok(None);
+    };
+    let context = Context::new(ANSWER).record(format!("{google}:{save}"));
+    let answer = state.keys().open_string(&context, &answer);
+    let answer = serde_json::from_str(&answer.map_err(anyhow::Error::from)?)?;
+    Ok(match answer {
+        Refreshed::Unchanged { modified_at } => Some(modified_at),
+        Refreshed::Saved { .. } => None,
+    })
+}
+
+async fn keep_unchanged(state: &State, google: &Id, save: &str, modified_at: i64) -> Result<()> {
+    let context = Context::new(ANSWER).record(format!("{google}:{save}"));
+    let answer = serde_json::to_string(&Refreshed::Unchanged { modified_at })?;
+    let answer = state.keys().seal_string(&context, &answer);
+    let digest = log(state).await?.digests();
+    sqlx::query(
+        "INSERT INTO google_edits (google_id, save_id, digest, base, sent_at, answer)
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+    )
+    .bind(google.as_str())
+    .bind(save)
+    .bind(digest.tag("google", save.as_bytes()))
+    .bind(modified_at.to_string())
+    .bind(state.now())
+    .bind(answer.map_err(anyhow::Error::from)?)
+    .execute(state.pool())
+    .await?;
+    Ok(())
+}
+
 /// The row of a copy, written together with the version that Google wrote.
 struct Fetched<'a> {
+    save: &'a str,
     google: &'a Id,
     file: &'a Id,
     /// The version that Google wrote before. None for a new copy.
@@ -397,6 +448,15 @@ impl Attach for Fetched<'_> {
     /// would else wait beside each other, though nobody has changed anything.
     fn lock<'a>(&'a self, db: &'a mut PgConnection) -> Step<'a> {
         Box::pin(async move {
+            // The same request, on another server, has said that nothing is new.
+            let said: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT FROM google_edits WHERE save_id = $1)")
+                    .bind(self.save)
+                    .fetch_one(&mut *db)
+                    .await?;
+            if said {
+                return Err(aulora_files::Error::Moved);
+            }
             let revision: Option<i64> = sqlx::query_scalar(
                 "SELECT revision FROM google_copies WHERE file_id = $1 FOR UPDATE",
             )
@@ -467,7 +527,7 @@ impl Act for api::CopyGoogle {
                 "A copy is an Office file of the same kind, or a PDF.",
             ));
         }
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         // Its time first: what changes while Google writes then counts as newer, and is
         // fetched the next time.
         let (native, modified_at) = look(state, connection, &entry.drive_file).await?;
@@ -475,13 +535,14 @@ impl Act for api::CopyGoogle {
         let format = to_format(self.format);
         let command = aulora_files::Create {
             file: self.file.to_string(),
-            save,
+            save: save.clone(),
             epoch: self.once.epoch,
             name: name_of(&format!("{}.{}", native.name, format.as_str())),
             format,
             access: access(&caller.user, &self.place, &self.people),
         };
         let row = Fetched {
+            save: &save,
             google: &entry.id,
             file: &self.file,
             before: None,
@@ -518,6 +579,12 @@ impl Act for api::RefreshCopy {
         let _turn = state.files().turn(format!("edit:{}", self.file)).await?;
         if let Some(saved) = done(state, caller, &self.file, &save).await? {
             return Ok(Refreshed::Saved { saved });
+        }
+        {
+            let mut db = state.pool().acquire().await?;
+            if let Some(modified_at) = unchanged(&mut db, state, &save).await? {
+                return Ok(Refreshed::Unchanged { modified_at });
+            }
         }
         if actor.epoch != self.once.epoch {
             return Err(from_log(aulora_files::Error::Expired));
@@ -559,19 +626,21 @@ impl Act for api::RefreshCopy {
         };
         let entry = own(state, caller, &google).await?;
         let connection = entry.connection()?;
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         let (native, modified_at) = look(state, connection, &entry.drive_file).await?;
         if modified_at == seen_at {
+            keep_unchanged(state, &entry.id, &save, modified_at).await?;
             return Ok(Refreshed::Unchanged { modified_at });
         }
         let bytes = export(state, connection, &entry.drive_file, &native, format).await?;
         let command = aulora_files::Save {
             file: self.file.to_string(),
-            save,
+            save: save.clone(),
             epoch: self.once.epoch,
             base,
         };
         let row = Fetched {
+            save: &save,
             google: &entry.id,
             file: &self.file,
             before: Some(wrote),

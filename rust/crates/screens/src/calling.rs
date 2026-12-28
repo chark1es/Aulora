@@ -464,7 +464,11 @@ impl Client {
                 None => title(account, channel.as_ref()),
             },
             state: match view.phase {
-                Phase::Connected => trouble(&view),
+                // What is wrong now comes first, because it passes.
+                Phase::Connected => trouble(&view).or_else(|| {
+                    let is_unrung = live.is_some_and(|live| live.unrung);
+                    is_unrung.then_some(words::UNRUNG)
+                }),
                 phase => words::phase(phase),
             },
             since: live.map(|live| live.started_at),

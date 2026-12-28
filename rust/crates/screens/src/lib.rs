@@ -59,7 +59,7 @@ use aulora_account::{
 use aulora_api::{Id, chat::Unread, identity::Device};
 use aulora_client_chat::unread::{describe, label};
 use aulora_connections::Order;
-use aulora_conversation::Slot;
+use aulora_conversation::{Slot, Talks};
 use aulora_notices::Notices;
 use aulora_settings::Page;
 use serde::{Deserialize, Serialize};
@@ -1005,6 +1005,7 @@ impl Client {
             Action::OpenForYou(_)
             | Action::GoTo(..)
             | Action::SeeAll(_)
+            | Action::OlderThreads(_)
             | Action::AllowNotices
             | Action::NoNotices
             | Action::OpenNoticeSettings
@@ -1224,6 +1225,9 @@ impl Client {
             Pane::Room(room) => {
                 let status = account.status();
                 let status = status.map(|status| state(status, self.authority).to_owned());
+                // What someone writes here would be gone with the app.
+                let trouble = self.rooms.talks(account.number).and_then(Talks::trouble);
+                let status = trouble.map(str::to_owned).or(status);
                 self.room(room, notice, status)
             }
             Pane::Message(room, message) => self.choices(room, message, self.now),

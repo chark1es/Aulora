@@ -137,7 +137,7 @@ picture-in-picture, but the owner wants every feature. Each part is a pull reque
 2. **Seeing others:** their cameras and shared screens, on the stage of `client-calls`. A shared screen can be made
    larger, and each picture is only loaded as large as its tile.
 3. **The own camera,** front and back. It is off while the app is in the background, and the others see that.
-4. **Picture-in-picture** while another app is in front.
+4. **Picture-in-picture** while another app is in front, unless `Workspace::pip_video_enabled` is off.
 5. **Sharing the phone's screen.** iOS runs this in a process of its own, a broadcast extension, which may use about
    50 MB of memory and reaches the app only through a shared folder. A proposal comes before the work. If it can't be
    done well for 2.0, the owner decides on this one point.
@@ -164,8 +164,9 @@ part, on both phones. 1.9.2 leaves the choices for calls in `migration/v1/choice
   and the app asks: "Leave it off", or "Turn on the camera anyway".
 - A yes is kept beside the choice, which stays as it was for the day when effects arrive.
 - A test shows that nothing goes on by itself, and that nothing is sent before the yes.
-- Until an app has said what 1.x left, with `Client::calls_from_1x`, the camera asks as well. "Nothing" is an answer too,
-  so an app says it at every start.
+- Until an app has said what 1.x left, with `Client::choices_from_1x`, the camera asks as well, and also if that can't be
+  read. "Nothing" is an answer too, so an app says it at every start. Only without 1.x, or if nobody hid anything there,
+  does the camera go on without this question.
 
 ### When the app isn't in front
 

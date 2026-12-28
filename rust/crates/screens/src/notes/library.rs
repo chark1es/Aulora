@@ -271,7 +271,7 @@ impl Seen<'_> {
         };
         let mut add = |key: &str, name: String, parent: Option<Id>, inside: usize| {
             let here = own.parent == parent;
-            let act = self.act(Act::MoveFolder(folder.clone(), parent));
+            let act = self.act(Act::MoveFolder(folder.clone(), own.revision, parent));
             let row = list.tap(key, name, "", act, "Move here");
             row.check = Some(here);
             row.sign = Sign::One;
@@ -286,7 +286,8 @@ impl Seen<'_> {
             }
         }
         let title = format!("Move “{}”", words::named(&own.name, "folder"));
-        listed(title, vec![], list.rows)
+        let moved = self.desk.was_moved(folder).then(|| words::MOVED.to_owned());
+        listed(title, moved.into_iter().collect(), list.rows)
     }
 
     pub(super) fn search(&self, mut list: List<'_>) -> View {

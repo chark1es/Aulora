@@ -7,7 +7,7 @@ use std::rc::Rc;
 use aulora_client_chat::{
     document::Tick,
     markup::Span,
-    rows::{Row, rows, words},
+    rows::{Row, plain_rows, rows, words},
 };
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{features::Host, kit};
@@ -49,11 +49,20 @@ impl Prose {
 
     /// Shows this text. What is in view stays there as well as it can.
     pub fn set(&mut self, text: &str) {
-        if self.text == text {
+        if self.text == text && !text.is_empty() {
             return;
         }
         self.text = SharedString::from(text.to_owned());
-        let rows = rows(text);
+        self.take(rows(text));
+    }
+
+    /// Shows these texts as they are, each under its name. Nothing in them is Markdown.
+    pub fn set_texts<'a>(&mut self, texts: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        self.text = SharedString::default();
+        self.take(plain_rows(texts));
+    }
+
+    fn take(&mut self, rows: Vec<Row>) {
         let same = |(a, b): &(&Row, &Row)| a == b;
         let head = self.rows.iter().zip(&rows).take_while(same).count();
         let left = self.rows[head..]

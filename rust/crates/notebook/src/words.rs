@@ -1,6 +1,6 @@
 //! What an app says about notes, in the words that the web client uses.
 
-use aulora_api::notes::RevisionAction;
+use aulora_api::notes::{RevisionAction, Tag};
 use aulora_client_notes::{Refusal, Which};
 
 use crate::{Notebook, Saving, Search};
@@ -22,6 +22,9 @@ pub const UNREADABLE: &str = "This version can’t be read.";
 /// Who can read a note.
 pub const READERS: &str = "Everyone in the workspace who may see notes can read this note.";
 
+/// Somebody else moved the folder that someone chooses a place for.
+pub const MOVED: &str = "Someone else has moved this folder meanwhile. The list shows where it is.";
+
 /// The colors on offer for tags, with names for those who can't see them.
 pub const COLORS: [(&str, &str); 8] = [
     ("Orange", "#c2410c"),
@@ -41,6 +44,23 @@ pub fn named(name: &str, what: &str) -> String {
     } else {
         name.to_owned()
     }
+}
+
+/// Somebody else gave a folder this name while someone was renaming it.
+pub fn renamed(other: &str) -> String {
+    let name = named(other, "folder");
+    format!("Someone else has renamed this folder to “{name}” meanwhile.")
+}
+
+/// Somebody else changed the same of a tag as someone here. This is the tag now.
+pub fn retagged(now: &Tag) -> String {
+    let name = named(&now.name, "tag");
+    let known = COLORS.iter().find(|(_, code)| *code == now.color);
+    let color = known.map_or(now.color.as_str(), |(color, _)| *color);
+    format!(
+        "Someone else has changed this tag meanwhile. Its name is “{name}” now, and its color is \
+         {color}."
+    )
 }
 
 /// What a list of notes is called.
