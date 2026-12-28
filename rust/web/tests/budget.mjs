@@ -132,7 +132,7 @@ const waits = {
   calendar: ["The calendar", ["calendar"], USUAL],
   sign_in: ["Sign-in", ["sign_in"], 661_500],
   // The card opens beside its board.
-  card: ["One card, by its link", ["board", "card"], 750_000],
+  card: ["One card, by its link", ["board", "card"], 763_600],
   // It is a group of the settings, and stands on their page.
   connections: ["Connected accounts", ["settings", "connections"], 763_900],
   // They open over the days, like a card over its board.

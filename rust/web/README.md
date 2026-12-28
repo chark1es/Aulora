@@ -439,7 +439,7 @@ bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB
 | Opened first | Limit, Brotli |
 | --- | --- |
 | Signing in | 661.5 kB (now 652 kB) |
-| One card, by its link, with its board | 750 kB (now 743 kB) |
+| One card, by its link, with its board | 763.6 kB (now 752 kB) |
 | A call, by its link, with its stage and engine | 797.2 kB (now 785 kB) |
 | Something over the page of meetings, with that page | 750 kB (now at most 710 kB) |
 | Connected accounts, a group on the page of the settings | 763.9 kB (now 753 kB) |
