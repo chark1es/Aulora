@@ -61,14 +61,17 @@ ATTRIBUTES = (
 ).split()
 
 
-def entries(before, after, changed, removed):
-    """Untouched entries are identical, and exactly the declared ones differ."""
+def entries(before, after, changed, removed, added=()):
+    """Untouched entries are identical, exactly the declared ones differ, and
+    new ones come after them all."""
     old_data, new_data = before.read_bytes(), after.read_bytes()
     with zipfile.ZipFile(before) as old, zipfile.ZipFile(after) as new:
         require(old.comment == new.comment, "archive comment differs")
         kept = [i for i in old.infolist() if i.filename not in removed]
         names = [i.filename for i in new.infolist()]
-        require([i.filename for i in kept] == names, "entry names or order differ")
+        wanted = [i.filename for i in kept] + list(added)
+        require(wanted == names, "entry names or order differ")
+        require(new.testzip() is None, "an entry is damaged")
         gone = [i.filename for i in old.infolist() if i.filename not in names]
         require(sorted(gone) == sorted(removed), f"removed {gone}, declared {removed}")
         differing = []
@@ -271,6 +274,55 @@ def sheet_part(after, sheet):
     raise Failure(f"no sheet {sheet}")
 
 
+def targets(archive, name):
+    """The parts a relationships part names, inside the package."""
+    folder = posixpath.dirname(posixpath.dirname(name))
+    for link in parse(archive.read(name)):
+        if link.get("TargetMode") == "External":
+            continue
+        joined = posixpath.join("/" + folder, link.get("Target"))
+        yield link.get("Id"), posixpath.normpath(joined).lstrip("/")
+
+
+def wired(before, after):
+    """Every relationship leads to a part, each has an ID of its own, and every
+    new part has a type and something that leads to it."""
+    with zipfile.ZipFile(before) as old, zipfile.ZipFile(after) as new:
+        names = set(new.namelist())
+        broken_before = set()
+        for name in filter(lambda n: n.endswith(".rels"), old.namelist()):
+            found = targets(old, name)
+            broken_before |= {(name, t) for _, t in found if t not in old.namelist()}
+        reached = set()
+        for name in filter(lambda n: n.endswith(".rels"), names):
+            found = list(targets(new, name))
+            require(len({i for i, _ in found}) == len(found), f"{name}: an ID twice")
+            for _, target in found:
+                known = target in names or (name, target) in broken_before
+                require(known, f"{name}: {target} isn't there")
+                reached.add(target)
+        types = parse(new.read("[Content_Types].xml"))
+        stated = {t.get("PartName", "").lstrip("/") for t in types}
+        for name in names - set(old.namelist()):
+            if not name.endswith(".rels"):
+                require(name in stated, f"{name} has no type")
+                require(name in reached, f"nothing leads to {name}")
+        for name in stated - {""}:
+            gone = name not in names and name in old.namelist()
+            require(not gone, f"{name} went, and its type didn't")
+
+
+def structure(parts, expect):
+    """A changed structure: the paragraphs' text as the test wrote it down, and
+    nothing said of an element that isn't there twice."""
+    name = expect["part"]
+    if name in parts:
+        found = [p for p in paragraphs(parse(parts[name][1]))]
+    else:
+        raise Failure(f"{name} didn't change")
+    require(found == expect["paragraphs"], f"{name} reads {found}")
+
+
 def workbook_parts(after, parts, expect, removed):
     target = sheet_part(after, expect["sheet"])
     require(target in parts, f"{target} didn't change")
@@ -292,8 +344,12 @@ def workbook_parts(after, parts, expect, removed):
 def check(directory):
     case = json.loads((directory / "case.json").read_text())
     before, after = directory / case["before"], directory / case["after"]
-    parts = entries(before, after, case["changed"], case["removed"])
-    if case["kind"] == "xlsx":
+    added = case.get("added", [])
+    parts = entries(before, after, case["changed"], case["removed"], added)
+    wired(before, after)
+    if "paragraphs" in case["expect"]:
+        structure(parts, case["expect"])
+    elif case["kind"] == "xlsx":
         workbook_parts(after, parts, case["expect"], case["removed"])
     else:
         require(not case["removed"], "a part went")

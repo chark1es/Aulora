@@ -2,7 +2,7 @@
 //! its relationship, and the paragraphs of their shapes and table cells.
 
 use crate::{
-    Edit, Outline, Paragraph, Plan, Refusal, TextChange,
+    Edit, Expected, Outline, Paragraph, Plan, Refusal, TextChange,
     parts::Parts,
     text::{self, Item, Runs},
     word::relocked,
@@ -10,14 +10,14 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Shape {
     pub name: String,
     pub title: bool,
     pub paragraphs: Vec<Paragraph>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Slide {
     pub shapes: Vec<Shape>,
 }
@@ -39,6 +39,7 @@ fn item(xml: &Xml, node: usize, locked: Option<&'static str>) -> Option<Item> {
     let text = |lock| {
         xml.child(node, Ns::Drawing, "t").map(|t| Item {
             node: Some(t),
+            place: Some((node, t)),
             text: xml.nodes[t].text.clone(),
             lock,
         })
@@ -267,7 +268,8 @@ pub(crate) fn plan(parts: &Parts, main: usize, edits: &[Edit]) -> Result<Option<
     Ok(Some(Plan {
         replace,
         remove: Vec::new(),
+        add: Vec::new(),
         stale_caches: Vec::new(),
-        expected: Outline::Slides(expected),
+        expected: Expected::Outline(Outline::Slides(expected)),
     }))
 }

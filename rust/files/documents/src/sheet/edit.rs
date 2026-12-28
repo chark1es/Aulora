@@ -14,7 +14,7 @@ use super::{
     write::{self, Added, New},
 };
 use crate::{
-    Edit, Outline, Plan, Refusal,
+    Edit, Expected, Outline, Plan, Refusal,
     parts::Parts,
     xml::{Ns, Splices, Xml},
 };
@@ -464,7 +464,8 @@ pub(crate) fn plan(parts: &Parts, main: usize, edits: &[Edit]) -> Result<Option<
     Ok(Some(Plan {
         replace,
         remove: removed.into_iter().collect(),
+        add: Vec::new(),
         stale_caches: stale.parts,
-        expected: Outline::Sheets(expected(now, &changes, &stale.cells)),
+        expected: Expected::Outline(Outline::Sheets(expected(now, &changes, &stale.cells))),
     }))
 }

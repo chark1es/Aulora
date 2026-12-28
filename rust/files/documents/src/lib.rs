@@ -6,28 +6,36 @@
 mod check;
 #[cfg(test)]
 mod corpus;
+mod draft;
 mod opc;
 mod package;
 mod parts;
+mod session;
 mod sheet;
 mod slides;
 mod text;
 mod verify;
 mod word;
+mod wordml;
 mod write;
 mod xml;
 
 pub use check::Format;
+pub use session::{Done, Session};
 pub use sheet::{Cell, CellContent, CellEdit, Sheet};
 pub use slides::{Shape, Slide};
 pub use text::{Locked, Paragraph, TextChange};
+pub use wordml::{
+    Align, Block, CellModel, ListItem, ListKind, ParagraphModel, RowModel, Style, TableModel,
+    TextFormat, TextRun, WordEdit, WordModel,
+};
 
 use parts::Parts;
 use write::{Change, Changes};
 
 /// Why something was not done. The message can be shown to a user: it is one
 /// of a fixed set and carries nothing from the file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, thiserror::Error)]
 #[error("{0}")]
 pub struct Refusal(pub &'static str);
 
@@ -65,7 +73,8 @@ impl Default for Limits {
 
 /// One change, with what the caller saw where it is to be made. Addresses are
 /// those of the [`Outline`], and count from zero.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "edit", rename_all = "snake_case")]
 pub enum Edit {
     /// A paragraph of a Word document's body.
     Word {
@@ -80,10 +89,14 @@ pub enum Edit {
         change: TextChange,
     },
     Cell(CellEdit),
+    /// A change to a Word document's structure or look. It must be the only
+    /// edit in its call.
+    WordStructure(WordEdit),
 }
 
 /// What a file holds that an edit can address.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "format", content = "holds", rename_all = "snake_case")]
 pub enum Outline {
     Word(Vec<Paragraph>),
     Slides(Vec<Slide>),
@@ -96,19 +109,30 @@ pub struct Applied {
     /// The parts rewritten and removed, in the package's order.
     pub changed: Vec<String>,
     pub removed: Vec<String>,
+    /// The parts that weren't there before.
+    pub added: Vec<String>,
     /// Charts and pivot caches that cover a cell whose value changed, or may
     /// have. Their stored values were left as they were.
     pub stale_caches: Vec<String>,
 }
+
+const ALONE: Refusal = Refusal("a change to the structure has to be made by itself");
 
 /// What an editor wants done to a package.
 pub(crate) struct Plan {
     /// Entries to rewrite, with their new text.
     pub replace: Vec<(usize, String)>,
     pub remove: Vec<usize>,
+    /// New entries: names and content.
+    pub add: Vec<(String, Vec<u8>)>,
     pub stale_caches: Vec<String>,
-    /// What the outline of the result must be.
-    pub expected: Outline,
+    pub expected: Expected,
+}
+
+/// What the result must read back as.
+pub(crate) enum Expected {
+    Outline(Outline),
+    Word(WordModel),
 }
 
 pub struct Document<'a> {
@@ -139,6 +163,15 @@ impl<'a> Document<'a> {
         self.read_outline()
     }
 
+    /// A Word document as blocks, for a client to show.
+    pub fn word(&self) -> Result<WordModel, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Docx {
+            return Err(Refusal("not a Word document"));
+        }
+        wordml::read(&self.parts, self.main)
+    }
+
     fn read_outline(&self) -> Result<Outline, Refusal> {
         match self.format {
             Format::Docx => word::outline(&self.parts, self.main),
@@ -159,6 +192,12 @@ impl<'a> Document<'a> {
         }
         self.parts.reset();
         let plan = match self.format {
+            Format::Docx if edits.iter().any(|e| matches!(e, Edit::WordStructure(_))) => {
+                let [Edit::WordStructure(edit)] = edits else {
+                    return Err(ALONE);
+                };
+                wordml::plan(&self.parts, self.main, edit)?
+            }
             Format::Docx => word::plan(&self.parts, self.main, edits)?,
             Format::Pptx => slides::plan(&self.parts, self.main, edits)?,
             _ => sheet::plan(&self.parts, self.main, edits)?,
@@ -177,6 +216,7 @@ impl<'a> Document<'a> {
             bytes: self.parts.bytes.to_vec(),
             changed: Vec::new(),
             removed: Vec::new(),
+            added: Vec::new(),
             stale_caches: Vec::new(),
         }
     }
@@ -189,8 +229,8 @@ impl<'a> Document<'a> {
         for part in &plan.remove {
             changes.insert(*part, Change::Remove);
         }
-        let bytes = write::rewrite(self.parts.bytes, &self.parts.archive, &changes)?;
-        verify::check(self, &bytes, &changes, &plan.expected)?;
+        let bytes = write::rewrite(self.parts.bytes, &self.parts.archive, &changes, &plan.add)?;
+        verify::check(self, &bytes, &changes, &plan)?;
         let mut order: Vec<usize> = changes.keys().copied().collect();
         order.sort_unstable();
         let named = |removed: bool| {
@@ -201,6 +241,7 @@ impl<'a> Document<'a> {
         Ok(Applied {
             changed: named(false),
             removed: named(true),
+            added: plan.add.into_iter().map(|(name, _)| name).collect(),
             stale_caches: plan.stale_caches,
             bytes,
         })

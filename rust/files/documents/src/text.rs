@@ -5,6 +5,7 @@ use crate::{
     Refusal,
     xml::{Ns, Splices, Xml, escape, writable},
 };
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Stands for anything that is not text, such as a drawing or a field mark.
@@ -13,7 +14,7 @@ pub(crate) const OBJECT: char = '\u{fffc}';
 const MAX_WORK: usize = 20_000_000;
 
 /// A stretch of a paragraph's text that no edit may touch, and why.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Locked {
     pub start: usize,
     pub end: usize,
@@ -22,14 +23,14 @@ pub struct Locked {
 
 /// Offsets count Unicode scalar values. A tab or line break is one, and so is
 /// anything that is not text, which reads as U+FFFC.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Paragraph {
     pub text: String,
     pub locked: Vec<Locked>,
 }
 
 /// Replace `start..end` of a paragraph the caller saw as `seen`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextChange {
     pub seen: String,
     pub start: usize,
@@ -40,6 +41,8 @@ pub struct TextChange {
 pub(crate) struct Item {
     /// The text element an edit would rewrite.
     pub node: Option<usize>,
+    /// The run it stands in and the element it is there.
+    pub place: Option<(usize, usize)>,
     pub text: String,
     pub lock: Option<&'static str>,
 }
@@ -48,6 +51,7 @@ impl Item {
     pub fn object(reason: &'static str) -> Self {
         Self {
             node: None,
+            place: None,
             text: OBJECT.to_string(),
             lock: Some(reason),
         }
@@ -56,12 +60,13 @@ impl Item {
     pub fn fixed(c: char, reason: &'static str) -> Self {
         Self {
             node: None,
+            place: None,
             text: c.to_string(),
             lock: Some(reason),
         }
     }
 
-    fn length(&self) -> usize {
+    pub fn length(&self) -> usize {
         self.text.chars().count()
     }
 }
@@ -98,7 +103,7 @@ impl Runs {
     }
 
     /// Where each item starts and ends.
-    fn spans(&self) -> Vec<(usize, usize)> {
+    pub fn spans(&self) -> Vec<(usize, usize)> {
         let mut at = 0;
         let each = self.0.iter().map(|item| {
             let start = at;
@@ -110,7 +115,7 @@ impl Runs {
 
     /// The item new text goes to when the range is empty: the run that ends at
     /// or holds the point, else the one that starts there.
-    fn typing(&self, spans: &[(usize, usize)], at: usize) -> Result<usize, Refusal> {
+    pub fn typing(&self, spans: &[(usize, usize)], at: usize) -> Result<usize, Refusal> {
         let open = |i: &usize| self.0[*i].lock.is_none() && self.0[*i].node.is_some();
         let all = || 0..self.0.len();
         if let Some(i) = all().find(|&i| spans[i].0 < at && at < spans[i].1) {
@@ -228,7 +233,7 @@ impl Runs {
     }
 }
 
-fn new_text(text: &str) -> Result<(), Refusal> {
+pub(crate) fn new_text(text: &str) -> Result<(), Refusal> {
     if !text.chars().all(writable) {
         return Err(Refusal(
             "the new text holds a character the file can't store",

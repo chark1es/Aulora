@@ -1,0 +1,89 @@
+# Editing Office files
+
+`aulora-documents` takes a package's bytes and gives new ones. [The parent
+README](../README.md#targeted-office-edits) says how a package is rewritten, what
+stays byte for byte, which edits of text and cells there are, and the limits.
+This page is about what a client needs on top: models to show, structural edits
+and undo.
+
+## A session
+
+```rust
+let mut session = Session::open(Format::Docx, bytes, Limits::default())?;
+let model = session.document()?.word()?;
+session.apply(group, &[edit])?;
+session.undo();
+save(session.bytes());
+```
+
+`apply` makes a list of edits, all or none, as one step of the undo group
+`group`, a number the caller picks. Steps made one after another in the same
+group are undone and redone together, so typing a word can be one undo. The file
+is written, checked and ready to save after every step.
+
+Undo keeps only the entries a step changed, and gives back **the very bytes**
+there were, not an equivalent package. It keeps up to 256 MiB, the oldest going
+first.
+
+Edits, models and refusals serialize with `serde`. Edits also read back, so they
+can come from another process. A refusal is one of a fixed set of sentences and
+carries nothing from the file.
+
+## Structural edits
+
+Text and cell edits can be made many at a time. An edit of the structure or the
+look must be the only one in its call. It is worked out twice: as changes to the
+XML, and as what the model must be afterwards. The result is read again and must
+be that model, or the edit is refused.
+
+A structural edit can add a part, such as `word/numbering.xml`. New entries go
+after all the others, whose bytes stay as they were.
+
+## Word
+
+`Document::word` gives paragraphs, tables and styles. A paragraph has its text,
+what of it is locked and why, stretches of text that look alike, its style,
+alignment and list. Paragraphs and tables are named by their place in document
+order, those inside tables included. The formatting told is what the text states
+itself; a style's own is told with the style.
+
+| `WordEdit` | Does |
+| --- | --- |
+| `FormatText` | Bold, italic, underline, strike, size, colour and font for a range, cutting runs where it starts and ends; or clears them |
+| `FormatParagraph` | Style, alignment, bulleted or numbered list and its level |
+| `SplitParagraph`, `JoinParagraphs`, `RemoveParagraph` | What Enter, Backspace at the start and deleting a line need |
+| `InsertTable` | An empty table after a paragraph |
+| `InsertRow`, `RemoveRow`, `InsertColumn`, `RemoveColumn` | New cells look like their neighbours |
+
+An empty paragraph takes text, formatted as its mark says.
+
+A paragraph put in a list joins the list beside it if that is of the same kind,
+and otherwise starts one of its own.
+
+### What Word edits refuse
+
+- A document that is signed, protected or has tracked changes switched on.
+- Formatting across a field, a tracked change, a locked control or an object.
+- Splitting inside a link, a control or a field.
+- Joining or removing a paragraph that ends a section, or that holds half of a
+  bookmark, comment or field; removing one that holds a note, a comment or a
+  control, or the last one a cell needs.
+- Adding or removing a row or column that merged cells reach into.
+- A document whose markup uses no prefix for WordprocessingML, which no known
+  writer makes.
+
+## Checks
+
+As for [the other edits](../README.md#independent-checks), in the same run.
+`compare.py` also checks that every relationship leads somewhere and every new
+part has a type, and reads the paragraphs against a list written by hand.
+`looks.py` asks LibreOffice how the text, paragraphs and tables look.
+
+`../fuzz.sh documents 60` fuzzes packages, and structural edits of any document
+body: what is written must pass the editor's own check.
+
+## Not covered
+
+Word, Excel and PowerPoint have not opened any output. Headers, footers, notes,
+comments and text boxes can't be edited. Pictures can't be added or moved. New
+text can't hold a tab or a line break.

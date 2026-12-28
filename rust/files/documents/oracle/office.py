@@ -28,6 +28,7 @@ from com.sun.star.beans import PropertyValue
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import grammar  # noqa: E402
 import judging  # noqa: E402
+import looks  # noqa: E402
 import shared  # noqa: E402
 import stored  # noqa: E402
 
@@ -254,9 +255,17 @@ def read(desktop, folder, directory, case):
             document.close(True)
     if case["kind"] == "xlsx":
         return workbook(desktop, directory, case)
-    new = case["expect"]["text"]
-    text = text_of(desktop, directory / case["after"], case["kind"], folder)
-    return {"found": new in text}
+    found = {}
+    if "looks" in case["expect"]:
+        document = load(desktop, directory / case["after"])
+        try:
+            found["looks"] = looks.problems(document, case["kind"], case["expect"]["looks"])
+        finally:
+            document.close(True)
+    if new := case["expect"].get("text"):
+        text = text_of(desktop, directory / case["after"], case["kind"], folder)
+        found["found"] = new in text
+    return found
 
 
 class Office:

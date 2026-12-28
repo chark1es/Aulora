@@ -30,6 +30,8 @@ def judge(case, line):
         return f"a stale result went unreported: {missed}" if missed else None
     if line.get("stale"):
         return f"{line['stale_count']} stale results, such as {line['stale']}"
+    if line.get("looks"):
+        return f"it doesn't look as asked: {line['looks'][:4]}"
     if line.get("found") is False:
         return "the new text wasn't found"
     probe = case.get("probe")

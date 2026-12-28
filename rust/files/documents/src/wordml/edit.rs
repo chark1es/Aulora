@@ -1,0 +1,740 @@
+//! Works out a structural edit twice: as splices of the XML, and as what the
+//! model must then be. The two are compared when the result is read again.
+
+use super::model::{
+    self, Align, Block, CellModel, ListItem, Lists, ParagraphModel, RowModel, TableModel,
+    TextFormat, TextRun, WordModel,
+};
+use super::props::{self, Kind, NO_PREFIX};
+use super::tables::{self, SECTION, Table, removable};
+use super::{WordEdit, lists, runs};
+use crate::{
+    Expected, Plan, Refusal,
+    draft::{Draft, append},
+    parts::Parts,
+    text::Locked,
+    word::{self, Body},
+    xml::{Ns, Splices, Xml},
+};
+use std::ops::Range;
+
+const NO_PARAGRAPH: Refusal = Refusal("no such paragraph");
+const NO_RANGE: Refusal = Refusal("the range isn't in the paragraph");
+const TRACKED: Refusal = Refusal("the range crosses a tracked change");
+
+/// The document part and what stands in it.
+struct Editing<'a, 'x> {
+    xml: &'a Xml<'x>,
+    body: Body,
+}
+
+impl<'a, 'x> Editing<'a, 'x> {
+    fn new(xml: &'a Xml<'x>) -> Result<Self, Refusal> {
+        let body = word::body(xml)?;
+        Ok(Self { xml, body })
+    }
+
+    /// A paragraph that is as the caller saw it and free to change.
+    fn paragraph(&self, index: usize, seen: Option<&str>) -> Result<usize, Refusal> {
+        let &(node, lock) = self.body.paragraphs.get(index).ok_or(NO_PARAGRAPH)?;
+        if seen.is_some_and(|seen| self.body.runs[index].paragraph().text != seen) {
+            return Err(Refusal("the paragraph changed since it was read"));
+        }
+        if let Some(reason) = lock {
+            return Err(Refusal(reason));
+        }
+        if self.xml.nodes[node].prefix().is_empty() {
+            return Err(NO_PREFIX);
+        }
+        Ok(node)
+    }
+
+    fn properties(&self, paragraph: usize) -> Option<usize> {
+        self.xml.child(paragraph, Ns::Word, "pPr")
+    }
+
+    fn source(&self, node: Option<usize>) -> &'x str {
+        node.map_or("", |n| &self.xml.source[self.xml.nodes[n].span.clone()])
+    }
+
+    /// The paragraph's mark must not be a tracked change of its own, since that
+    /// says how the paragraph joins the next.
+    fn settled(&self, paragraph: usize) -> Result<Option<usize>, Refusal> {
+        let props = self.properties(paragraph);
+        let tracked = |n: usize| {
+            let name = self.xml.nodes[n].local();
+            let own = ["ins", "del", "moveFrom", "moveTo", "pPrChange", "rPrChange"];
+            self.xml.nodes[n].ns == Ns::Word && own.contains(&name)
+        };
+        if props.is_some_and(|p| self.xml.descendants(p).any(tracked)) {
+            return Err(TRACKED);
+        }
+        Ok(props)
+    }
+
+    fn ends_section(&self, props: Option<usize>) -> bool {
+        props.is_some_and(|p| self.xml.child(p, Ns::Word, "sectPr").is_some())
+    }
+
+    /// The element around a paragraph, and the paragraph's place in it.
+    fn around(&self, node: usize) -> Result<(usize, usize), Refusal> {
+        let holds = |n: &usize| self.xml.nodes[*n].children.contains(&node);
+        let parent = (0..node).rev().find(holds).ok_or(NO_PARAGRAPH)?;
+        let mut children = self.xml.children(parent);
+        let place = children.position(|n| n == node);
+        Ok((parent, place.ok_or(NO_PARAGRAPH)?))
+    }
+
+    fn format_text(
+        &self,
+        index: usize,
+        range: &Range<usize>,
+        (format, clear): (&TextFormat, bool),
+        out: &mut Splices,
+    ) -> Result<(), Refusal> {
+        let found = &self.body.runs[index];
+        runs::locked(found, range)?;
+        for (node, made) in runs::formatted(self.xml, found, range, format, clear)? {
+            out.replace(self.xml.nodes[node].span.clone(), made);
+        }
+        Ok(())
+    }
+
+    fn format_paragraph(
+        &self,
+        node: usize,
+        sets: &[props::Set],
+        out: &mut Splices,
+    ) -> Result<(), Refusal> {
+        let p = self.xml.nodes[node].prefix();
+        let own = self.properties(node);
+        let made = props::rebuilt(self.xml, own, p, Kind::Paragraph, sets)?;
+        match own {
+            Some(own) => out.replace(self.xml.nodes[own].span.clone(), made),
+            None => crate::draft::prepend(self.xml, node, &made, out),
+        }
+        Ok(())
+    }
+
+    /// The offsets a paragraph's child covers, from the runs under it.
+    fn extent(&self, index: usize, child: usize, at: usize) -> Range<usize> {
+        let span = &self.xml.nodes[child].span;
+        let inside = runs::listed(&self.body.runs[index]).into_iter();
+        let inside = inside.filter(|r| span.contains(&self.xml.nodes[r.node].span.start));
+        let ends: Vec<(usize, usize)> = inside.map(|r| (r.start, r.end)).collect();
+        match (ends.first(), ends.last()) {
+            (Some(first), Some(last)) => first.0..last.1,
+            _ => at..at,
+        }
+    }
+
+    fn split(
+        &self,
+        index: usize,
+        node: usize,
+        at: usize,
+        out: &mut Splices,
+    ) -> Result<(), Refusal> {
+        let (xml, found) = (self.xml, &self.body.runs[index]);
+        let element = &xml.nodes[node];
+        let shown = found.paragraph();
+        if at > shown.text.chars().count() {
+            return Err(NO_RANGE);
+        }
+        if let Some(inside) = shown.locked.iter().find(|l| l.start < at && at < l.end) {
+            return Err(Refusal(inside.reason));
+        }
+        let props = self.settled(node)?;
+        let p = element.prefix();
+        let between = format!("</{0}><{0}>{1}", element.qname, self.source(props));
+        if self.ends_section(props) {
+            // The section ends with the later of the two.
+            self.format_paragraph(node, &[("sectPr", None)], out)?;
+        }
+        let (mut offset, mut place) = (0, element.content.end);
+        for child in xml.children(node).filter(|&n| Some(n) != props) {
+            let extent = self.extent(index, child, offset);
+            let span = &xml.nodes[child].span;
+            offset = extent.end;
+            if extent.start < at && at < extent.end {
+                if !xml.is(child, Ns::Word, "r") {
+                    let why = "a paragraph can't be split inside a link or a control";
+                    return Err(Refusal(why));
+                }
+                let run = runs::Run {
+                    node: child,
+                    start: extent.start,
+                    end: extent.end,
+                };
+                let own = runs::properties(xml, child);
+                let before = runs::part(xml, found, &run, &(extent.start..at), own)?;
+                let after = runs::part(xml, found, &run, &(at..extent.end), own)?;
+                out.replace(span.clone(), format!("{before}{between}{after}"));
+                return Ok(());
+            }
+            // What closes a range stays with what it closes.
+            let closes = xml.nodes[child].local().ends_with("End");
+            if extent.start >= at && !(extent.is_empty() && closes) {
+                place = span.start;
+                break;
+            }
+        }
+        if at < shown.text.chars().count() {
+            out.replace(place..place, between);
+            return Ok(());
+        }
+        // Nothing follows, so the new one gets a run to type in, like the last.
+        let last = runs::listed(found);
+        let last = last.last().map_or("", |r| runs::properties(xml, r.node));
+        let run = format!("<{p}r>{last}<{p}t></{p}t></{p}r>");
+        if element.empty {
+            let end = element.span.end;
+            out.replace(end..end, format!("<{0}>{run}</{0}>", element.qname));
+        } else {
+            out.replace(place..place, format!("{between}{run}"));
+        }
+        Ok(())
+    }
+
+    fn join(&self, node: usize, index: usize, out: &mut Splices) -> Result<(), Refusal> {
+        let (parent, place) = self.around(node)?;
+        let next = self.xml.nodes[parent].children.get(place + 1).copied();
+        let next = next.filter(|&n| self.xml.is(n, Ns::Word, "p"));
+        let next = next.ok_or(Refusal("no paragraph follows that one directly"))?;
+        self.paragraph(index + 1, None)?;
+        let (own, theirs) = (self.settled(node)?, self.settled(next)?);
+        if self.ends_section(own) || self.ends_section(theirs) {
+            return Err(SECTION);
+        }
+        let element = &self.xml.nodes[next];
+        let from = theirs.map_or(element.content.start, |t| self.xml.nodes[t].span.end);
+        let moved = &self.xml.source[from..element.content.end];
+        append(self.xml, node, moved, out);
+        out.replace(element.span.clone(), "");
+        Ok(())
+    }
+
+    fn remove(&self, node: usize, out: &mut Splices) -> Result<(), Refusal> {
+        let (parent, place) = self.around(node)?;
+        removable(self.xml, node)?;
+        let siblings = &self.xml.nodes[parent].children;
+        let is = |n: Option<&usize>, name: &str| n.is_some_and(|&n| self.xml.is(n, Ns::Word, name));
+        // A cell, like the document itself, ends with a paragraph.
+        let before = place.checked_sub(1).and_then(|b| siblings.get(b));
+        let needed = match siblings.get(place + 1) {
+            None => true,
+            after => is(after, "sectPr"),
+        };
+        if needed && !is(before, "p") {
+            return Err(Refusal("a paragraph has to stay there"));
+        }
+        out.replace(self.xml.nodes[node].span.clone(), "");
+        Ok(())
+    }
+
+    /// Whether a paragraph already follows, as one must after a new table.
+    fn followed(&self, node: usize) -> Result<bool, Refusal> {
+        let (parent, place) = self.around(node)?;
+        let next = self.xml.nodes[parent].children.get(place + 1);
+        Ok(next.is_some_and(|&n| self.xml.is(n, Ns::Word, "p")))
+    }
+}
+
+/// The new state of a paragraph's look, as properties.
+fn paragraph_sets(
+    p: &str,
+    style: Option<&String>,
+    align: Option<Align>,
+    list: Option<Option<(String, u8)>>,
+) -> Vec<props::Set> {
+    let mut sets: Vec<props::Set> = Vec::new();
+    if let Some(style) = style {
+        let made = format!("<{p}pStyle {p}val=\"{}\"/>", crate::xml::escape(style));
+        sets.push(("pStyle", (!style.is_empty()).then_some(made)));
+    }
+    if let Some(list) = list {
+        // Nought takes away a list that the style gives.
+        let (number, level) = list.unwrap_or_else(|| ("0".to_owned(), 0));
+        let made = format!(
+            "<{p}numPr><{p}ilvl {p}val=\"{level}\"/><{p}numId {p}val=\"{number}\"/></{p}numPr>"
+        );
+        sets.push(("numPr", Some(made)));
+    }
+    if let Some(align) = align {
+        sets.push(("jc", Some(props::align(p, align))));
+    }
+    sets
+}
+
+/// The lists the paragraphs beside one are in, those it is in itself first.
+fn near(editing: &Editing, index: usize) -> Vec<String> {
+    let around = [Some(index), index.checked_sub(1), Some(index + 1)];
+    let nodes = around
+        .into_iter()
+        .filter_map(|i| editing.body.paragraphs.get(i?));
+    let lists = nodes.filter_map(|&(node, _)| {
+        let props = editing.properties(node);
+        model::numbered(editing.xml, props).map(|(number, _)| number.to_owned())
+    });
+    lists.collect()
+}
+
+fn known_lists(draft: &Draft, main: &str) -> Result<Lists, Refusal> {
+    let links = draft.links(main)?;
+    let part = links.into_iter().find(|l| l.kind == "numbering");
+    let Some(part) = part.and_then(|l| l.target) else {
+        return Ok(Lists::new());
+    };
+    let source = draft.text(&part)?;
+    Ok(model::lists(&Xml::parse(&source, draft.parts)?))
+}
+
+pub(crate) fn plan(parts: &Parts, main: usize, edit: &WordEdit) -> Result<Option<Plan>, Refusal> {
+    let mut expected = model::read(parts, main)?;
+    let name = parts.name(main);
+    let mut draft = Draft::new(parts);
+    let mut number = None;
+    if let WordEdit::FormatParagraph {
+        paragraph,
+        list: Some(list),
+        ..
+    } = edit
+    {
+        if list.level > 8 {
+            return Err(Refusal("a list has nine levels"));
+        }
+        let source = parts.text(main)?;
+        let xml = Xml::parse(&source, parts)?;
+        let near = near(&Editing::new(&xml)?, *paragraph);
+        let known = known_lists(&draft, &name)?;
+        number = Some(lists::number(&mut draft, &name, *list, &near, &known)?);
+    }
+    let mut followed = true;
+    draft.change(&name, |xml, out| {
+        followed = make(&Editing::new(xml)?, edit, number.as_deref(), out)?;
+        Ok(())
+    })?;
+    expect(&mut expected, edit, followed)?;
+    let plan = draft.plan(Vec::new(), Expected::Word(expected))?;
+    if plan.replace.is_empty() && plan.add.is_empty() {
+        return Ok(None);
+    }
+    word::allowed(parts, main)?;
+    Ok(Some(plan))
+}
+
+/// The splices. Returns whether a paragraph follows where a table goes.
+fn make(
+    editing: &Editing,
+    edit: &WordEdit,
+    number: Option<&str>,
+    out: &mut Splices,
+) -> Result<bool, Refusal> {
+    match edit {
+        WordEdit::FormatText {
+            paragraph,
+            seen,
+            start,
+            end,
+            format,
+            clear,
+        } => {
+            editing.paragraph(*paragraph, Some(seen))?;
+            if start > end || *end > seen.chars().count() {
+                return Err(NO_RANGE);
+            }
+            editing.format_text(*paragraph, &(*start..*end), (format, *clear), out)?;
+        }
+        WordEdit::FormatParagraph {
+            paragraph,
+            seen,
+            style,
+            align,
+            list,
+            no_list,
+        } => {
+            let node = editing.paragraph(*paragraph, Some(seen))?;
+            editing.settled(node)?;
+            let p = editing.xml.nodes[node].prefix();
+            let list = match (list, no_list) {
+                (Some(_), true) => {
+                    return Err(Refusal("a paragraph is either in a list or not"));
+                }
+                (Some(list), false) => {
+                    let number = number.unwrap_or_default().to_owned();
+                    Some(Some((number, list.level)))
+                }
+                (None, true) => Some(None),
+                (None, false) => None,
+            };
+            let sets = paragraph_sets(p, style.as_ref(), *align, list);
+            if !sets.is_empty() {
+                editing.format_paragraph(node, &sets, out)?;
+            }
+        }
+        WordEdit::SplitParagraph {
+            paragraph,
+            seen,
+            at,
+        } => {
+            let node = editing.paragraph(*paragraph, Some(seen))?;
+            editing.split(*paragraph, node, *at, out)?;
+        }
+        WordEdit::JoinParagraphs { paragraph, seen } => {
+            let node = editing.paragraph(*paragraph, Some(seen))?;
+            editing.join(node, *paragraph, out)?;
+        }
+        WordEdit::RemoveParagraph { paragraph, seen } => {
+            let node = editing.paragraph(*paragraph, Some(seen))?;
+            editing.remove(node, out)?;
+        }
+        WordEdit::InsertTable {
+            paragraph,
+            seen,
+            rows,
+            columns,
+        } => {
+            let node = editing.paragraph(*paragraph, Some(seen))?;
+            let followed = editing.followed(node)?;
+            let p = editing.xml.nodes[node].prefix();
+            let mut made = tables::new(p, *rows, *columns)?;
+            if !followed {
+                made += &format!("<{p}p></{p}p>");
+            }
+            let end = editing.xml.nodes[node].span.end;
+            out.replace(end..end, made);
+            return Ok(followed);
+        }
+        WordEdit::InsertRow { table, seen, row } => {
+            Table::open(editing.xml, &editing.body, *table)?.insert_row(*seen, *row, out)?;
+        }
+        WordEdit::RemoveRow { table, seen, row } => {
+            Table::open(editing.xml, &editing.body, *table)?.remove_row(*seen, *row, out)?;
+        }
+        WordEdit::InsertColumn {
+            table,
+            seen,
+            column,
+        } => {
+            let table = Table::open(editing.xml, &editing.body, *table)?;
+            table.insert_column(*seen, *column, out)?;
+        }
+        WordEdit::RemoveColumn {
+            table,
+            seen,
+            column,
+        } => {
+            let table = Table::open(editing.xml, &editing.body, *table)?;
+            table.remove_column(*seen, *column, out)?;
+        }
+    }
+    Ok(true)
+}
+
+// What the model must be after an edit.
+
+/// The blocks a paragraph is among, and its place there.
+fn siblings(blocks: &mut Vec<Block>, index: usize) -> Option<(&mut Vec<Block>, usize)> {
+    let own = |b: &Block| matches!(b, Block::Paragraph(p) if p.index == index);
+    if let Some(at) = blocks.iter().position(own) {
+        return Some((blocks, at));
+    }
+    let tables = blocks.iter_mut().filter_map(|b| match b {
+        Block::Table(table) => Some(table),
+        _ => None,
+    });
+    let mut cells = tables
+        .flat_map(|t| &mut t.rows)
+        .flat_map(|row| &mut row.cells);
+    cells.find_map(|cell| siblings(&mut cell.blocks, index))
+}
+
+fn paragraph(model: &mut WordModel, index: usize) -> Result<&mut ParagraphModel, Refusal> {
+    let (blocks, at) = siblings(&mut model.blocks, index).ok_or(NO_PARAGRAPH)?;
+    match &mut blocks[at] {
+        Block::Paragraph(found) => Ok(found),
+        _ => Err(NO_PARAGRAPH),
+    }
+}
+
+fn table(blocks: &mut [Block], index: usize) -> Option<&mut TableModel> {
+    for block in blocks {
+        let Block::Table(found) = block else { continue };
+        if found.index == index {
+            return Some(found);
+        }
+        let mut cells = found.rows.iter_mut().flat_map(|row| &mut row.cells);
+        if let Some(inner) = cells.find_map(|cell| table(&mut cell.blocks, index)) {
+            return Some(inner);
+        }
+    }
+    None
+}
+
+/// Addresses are places in document order.
+fn renumber(blocks: &mut [Block], next: &mut (usize, usize)) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(found) => {
+                found.index = next.0;
+                next.0 += 1;
+            }
+            Block::Table(found) => {
+                found.index = next.1;
+                next.1 += 1;
+                for cell in found.rows.iter_mut().flat_map(|row| &mut row.cells) {
+                    renumber(&mut cell.blocks, next);
+                }
+            }
+            Block::Other => {}
+        }
+    }
+}
+
+/// Stretches side by side that say the same are one.
+fn joined_runs(runs: impl Iterator<Item = TextRun>) -> Vec<TextRun> {
+    let mut found: Vec<TextRun> = Vec::new();
+    for run in runs.filter(|r| r.start < r.end) {
+        match found.last_mut().filter(|last| last.format == run.format) {
+            Some(last) => last.end = run.end,
+            None => found.push(run),
+        }
+    }
+    found
+}
+
+fn over(format: &TextFormat, set: &TextFormat, clear: bool) -> TextFormat {
+    let had = if clear {
+        TextFormat::default()
+    } else {
+        format.clone()
+    };
+    let color = set.color.as_ref().map(|c| c.to_ascii_uppercase());
+    TextFormat {
+        bold: set.bold.or(had.bold),
+        italic: set.italic.or(had.italic),
+        underline: set.underline.or(had.underline),
+        strike: set.strike.or(had.strike),
+        size: set.size.or(had.size),
+        color: color.or(had.color),
+        font: set.font.clone().or(had.font),
+    }
+}
+
+fn formatted(found: &mut ParagraphModel, range: &Range<usize>, set: &TextFormat, clear: bool) {
+    let cut = |run: &TextRun| {
+        let start = range.start.clamp(run.start, run.end);
+        let end = range.end.clamp(run.start, run.end);
+        let piece = |start, end, format: &TextFormat| TextRun {
+            start,
+            end,
+            format: format.clone(),
+        };
+        let inside = if start < end {
+            over(&run.format, set, clear)
+        } else {
+            run.format.clone()
+        };
+        [
+            piece(run.start, start, &run.format),
+            piece(start, end, &inside),
+            piece(end, run.end, &run.format),
+        ]
+    };
+    found.runs = joined_runs(found.runs.iter().flat_map(cut));
+}
+
+fn split(found: &mut ParagraphModel, at: usize) -> ParagraphModel {
+    let mut after = found.clone();
+    after.text = found.text.chars().skip(at).collect();
+    found.text = found.text.chars().take(at).collect();
+    let back = |n: usize| n.saturating_sub(at);
+    for run in &mut after.runs {
+        (run.start, run.end) = (back(run.start), back(run.end));
+    }
+    for locked in &mut after.locked {
+        (locked.start, locked.end) = (back(locked.start), back(locked.end));
+    }
+    for run in &mut found.runs {
+        (run.start, run.end) = (run.start.min(at), run.end.min(at));
+    }
+    for locked in &mut found.locked {
+        (locked.start, locked.end) = (locked.start.min(at), locked.end.min(at));
+    }
+    for paragraph in [found, &mut after] {
+        paragraph.runs.retain(|r| r.start < r.end);
+        paragraph.locked.retain(|l| l.start < l.end);
+    }
+    after
+}
+
+fn join(found: &mut ParagraphModel, next: ParagraphModel) {
+    let by = found.text.chars().count();
+    found.text += &next.text;
+    let moved = next.runs.into_iter().map(|run| TextRun {
+        start: run.start + by,
+        end: run.end + by,
+        format: run.format,
+    });
+    let runs = std::mem::take(&mut found.runs);
+    found.runs = joined_runs(runs.into_iter().chain(moved));
+    for locked in next.locked {
+        let (start, end) = (locked.start + by, locked.end + by);
+        match found.locked.last_mut() {
+            Some(last) if last.end == start && last.reason == locked.reason => last.end = end,
+            _ => found.locked.push(Locked {
+                start,
+                end,
+                reason: locked.reason,
+            }),
+        }
+    }
+}
+
+/// An empty paragraph like another, or like none.
+fn blank(like: Option<&ParagraphModel>) -> Block {
+    Block::Paragraph(ParagraphModel {
+        index: 0,
+        text: String::new(),
+        locked: Vec::new(),
+        runs: Vec::new(),
+        style: like.and_then(|l| l.style.clone()),
+        align: like.and_then(|l| l.align),
+        list: like.and_then(|l| l.list),
+    })
+}
+
+fn blank_cell(like: &CellModel) -> CellModel {
+    let first = like.blocks.iter().find_map(|b| match b {
+        Block::Paragraph(found) => Some(found),
+        _ => None,
+    });
+    CellModel {
+        span: like.span,
+        continues: false,
+        blocks: vec![blank(first)],
+    }
+}
+
+fn expect_table(model: &mut WordModel, edit: &WordEdit) -> Result<(), Refusal> {
+    let (WordEdit::InsertRow { table: index, .. }
+    | WordEdit::RemoveRow { table: index, .. }
+    | WordEdit::InsertColumn { table: index, .. }
+    | WordEdit::RemoveColumn { table: index, .. }) = edit
+    else {
+        return Ok(());
+    };
+    let found = table(&mut model.blocks, *index).ok_or(Refusal("no such table"))?;
+    match edit {
+        WordEdit::InsertRow { row, .. } => {
+            let like = &found.rows[(*row).min(found.rows.len() - 1)];
+            let cells = like.cells.iter().map(blank_cell).collect();
+            found.rows.insert(*row, RowModel { cells });
+        }
+        WordEdit::RemoveRow { row, .. } => drop(found.rows.remove(*row)),
+        WordEdit::InsertColumn { column, .. } => {
+            for row in &mut found.rows {
+                let made = blank_cell(&row.cells[(*column).min(row.cells.len() - 1)]);
+                row.cells.insert(*column, made);
+            }
+        }
+        WordEdit::RemoveColumn { column, .. } => {
+            for row in &mut found.rows {
+                row.cells.remove(*column);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn expect(model: &mut WordModel, edit: &WordEdit, followed: bool) -> Result<(), Refusal> {
+    match edit {
+        WordEdit::FormatText {
+            paragraph: index,
+            start,
+            end,
+            format,
+            clear,
+            ..
+        } => {
+            let found = paragraph(model, *index)?;
+            formatted(found, &(*start..*end), format, *clear);
+        }
+        WordEdit::FormatParagraph {
+            paragraph: index,
+            style,
+            align,
+            list,
+            no_list,
+            ..
+        } => {
+            if let Some(style) = style.as_ref().filter(|s| !s.is_empty()) {
+                let mut styles = model.styles.iter();
+                if !styles.any(|s| s.id == *style && s.kind == "paragraph") {
+                    return Err(Refusal("the document has no such style"));
+                }
+            }
+            let found = paragraph(model, *index)?;
+            if let Some(style) = style {
+                found.style = (!style.is_empty()).then(|| style.clone());
+            }
+            found.align = align.or(found.align);
+            let kept: Option<ListItem> = found.list.filter(|_| !no_list);
+            found.list = list.or(kept);
+        }
+        WordEdit::SplitParagraph {
+            paragraph: index,
+            at,
+            ..
+        } => {
+            let (blocks, place) = siblings(&mut model.blocks, *index).ok_or(NO_PARAGRAPH)?;
+            if let Block::Paragraph(found) = &mut blocks[place] {
+                let after = split(found, *at);
+                blocks.insert(place + 1, Block::Paragraph(after));
+            }
+        }
+        WordEdit::JoinParagraphs {
+            paragraph: index, ..
+        } => {
+            let (blocks, place) = siblings(&mut model.blocks, *index).ok_or(NO_PARAGRAPH)?;
+            let next = blocks.remove(place + 1);
+            if let (Block::Paragraph(found), Block::Paragraph(next)) = (&mut blocks[place], next) {
+                join(found, next);
+            }
+        }
+        WordEdit::RemoveParagraph {
+            paragraph: index, ..
+        } => {
+            let (blocks, place) = siblings(&mut model.blocks, *index).ok_or(NO_PARAGRAPH)?;
+            blocks.remove(place);
+        }
+        WordEdit::InsertTable {
+            paragraph: index,
+            rows,
+            columns,
+            ..
+        } => {
+            let cell = CellModel {
+                span: 1,
+                continues: false,
+                blocks: vec![blank(None)],
+            };
+            let row = RowModel {
+                cells: vec![cell; *columns],
+            };
+            let made = Block::Table(TableModel {
+                index: 0,
+                rows: vec![row; *rows],
+            });
+            let (blocks, place) = siblings(&mut model.blocks, *index).ok_or(NO_PARAGRAPH)?;
+            if !followed {
+                blocks.insert(place + 1, blank(None));
+            }
+            blocks.insert(place + 1, made);
+        }
+        _ => expect_table(model, edit)?,
+    }
+    renumber(&mut model.blocks, &mut (0, 0));
+    Ok(())
+}

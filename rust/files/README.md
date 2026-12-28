@@ -352,6 +352,9 @@ refused is `xlsx-corrupted.xlsx`.
 
 ## Targeted Office edits
 
+[The model a client edits with, undo and structural edits](documents/README.md)
+build on what follows.
+
 `aulora-documents` takes a package's bytes and returns new ones. It has no
 database, network, clock or async code.
 
@@ -627,8 +630,8 @@ The other 40 were refused:
 ### Not covered
 
 - Word, Excel and PowerPoint have not opened any output.
-- Adding or removing paragraphs, runs, rows, columns, sheets or slides, and any
-  formatting change.
+- Adding or removing rows, columns, sheets or slides, and formatting cells and
+  shapes. [Word's structure and formatting](documents/README.md) are.
 - Text boxes, headers, footers, notes, comments, slide notes, layouts, masters.
 - Excel's data validation is not enforced, and ranges a protected sheet lets
   some users edit are treated as locked.
