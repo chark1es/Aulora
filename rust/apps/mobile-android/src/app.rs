@@ -19,7 +19,8 @@ use aulora_screens::{
     Client,
     calling::{Act, Call, Output, Sound},
     chat::{Board, Hint, Room, Said},
-    paper::{Page, Typing},
+    input::Change,
+    paper::{Format, Page, Typing},
     pictures::{Key, Pictures},
     reacting::{Picker, Support, Tone},
     stores::Stores,
@@ -860,7 +861,7 @@ impl App {
     ) -> Result<()> {
         match at {
             Some((account, paper)) => self.run(env, |client, now| {
-                client.wrote((*account, paper, field), typing, now)
+                client.wrote_page((*account, paper, field), typing, now)
             }),
             None => Ok(()),
         }
@@ -872,6 +873,13 @@ impl App {
             let mut client = self.client.borrow_mut();
             client.chose((*account, paper, field), chosen);
         }
+    }
+
+    /// What a button for Markdown changes in the field. Nothing while a word is being composed.
+    pub fn mark(&self, at: &ui::At, field: usize, format: Format) -> Option<Change> {
+        let (account, paper) = at.as_ref()?;
+        let mut client = self.client.borrow_mut();
+        client.mark((*account, paper, field), format)
     }
 
     pub fn take_offer(

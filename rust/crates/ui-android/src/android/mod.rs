@@ -32,6 +32,7 @@ macro_rules! bind {
                 Context => "android.content.Context",
                 Cursor => "android.database.Cursor",
                 DisplayMetrics => "android.util.DisplayMetrics",
+                Editable => "android.text.Editable",
                 Drawable => "android.graphics.drawable.Drawable",
                 Executor => "java.util.concurrent.Executor",
                 File => "java.io.File",

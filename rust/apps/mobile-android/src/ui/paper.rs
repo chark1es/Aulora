@@ -9,8 +9,8 @@ use std::{
 };
 
 use aulora_screens::{
-    input::Fill,
-    paper::{self, Paper, Typing},
+    input::{Change, Fill},
+    paper::{self, FORMATS, Paper, Typing},
     view::{self, Action, Row, Typed},
 };
 use aulora_tokens::Size;
@@ -25,6 +25,8 @@ use super::{
 };
 use crate::{android::*, app::App};
 
+/// The first of the buttons for Markdown.
+const FIRST_FORMAT: jint = 150;
 /// The names that are offered for the first field. Those for the next ones follow.
 const FIRST_NAME: jint = 200;
 /// The rows, and the buttons at their ends.
@@ -131,6 +133,21 @@ impl Field {
         self.typing(env)
     }
 
+    /// Changes a part of the text as if someone had typed it, so that Android can undo it.
+    fn change(&self, env: &mut Env, change: &Change) -> Result<()> {
+        let view: &TextView = self.edit.as_ref();
+        let content = view.get_text(env)?;
+        let content = env.cast_local::<Editable>(content)?;
+        let with = env.new_string(&change.with)?;
+        let place = |at: usize| jint::try_from(at).unwrap_or(jint::MAX);
+        let (start, end) = (place(change.place.start), place(change.place.end));
+        content.replace(env, start, end, &with)?;
+        let end = units(&text_of(env, view)?);
+        let from = place(change.chosen.start).min(end);
+        self.edit
+            .select(env, from, place(change.chosen.end).min(end))
+    }
+
     /// Everything but the text itself.
     fn show(&self, env: &mut Env, host: &Host, new: paper::Field) -> Result<()> {
         let palette = host.style.palette;
@@ -155,6 +172,27 @@ impl Field {
     }
 }
 
+/// The buttons for Markdown, in one line that scrolls sideways.
+fn new_formats<'local>(
+    env: &mut Env<'local>,
+    host: &Host,
+    click: &ButtonListener,
+) -> Result<HorizontalScrollView<'local>> {
+    let context: &Context = host.activity.as_ref();
+    let scroll = HorizontalScrollView::new(env, context)?;
+    let line = LinearLayout::new(env, context)?;
+    for (id, (_, label)) in (FIRST_FORMAT..).zip(&FORMATS) {
+        let button = host.style.button(env, context, id, label, None, click)?;
+        add(env, &line, &button, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+    }
+    let layout = LayoutParams::new(env, WRAP_CONTENT, WRAP_CONTENT)?;
+    let group: &ViewGroup = scroll.as_ref();
+    let child: &View = line.as_ref();
+    group.add_view(env, child, &layout)?;
+    show_if(env, scroll.as_ref(), false)?;
+    Ok(scroll)
+}
+
 /// What is selected, in the order of the text. There is nothing before Android has a caret.
 fn chosen(start: jint, end: jint) -> Range<usize> {
     let place = |at: jint| usize::try_from(at).unwrap_or_default();
@@ -169,6 +207,9 @@ pub struct PaperScreen {
     status: Global<TextView<'static>>,
     fields: Vec<Field>,
     buttons: Buttons,
+    /// For Markdown in the last field, right above the keyboard.
+    formats: Global<HorizontalScrollView<'static>>,
+    has_formats: Cell<bool>,
     /// Below the fields, and in the same scroll. They aren't recycled, so that nothing takes a
     /// field away from under the keyboard.
     column: Global<LinearLayout<'static>>,
@@ -225,6 +266,8 @@ impl PaperScreen {
         let column = LinearLayout::new(env, context)?;
         column.set_orientation(env, VERTICAL)?;
         add(env, &all, &column, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let formats = new_formats(env, host, &frame.click)?;
+        add(env, &frame.root, &formats, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         let later = Later::new(env, host.id, number)?;
         Ok(Self {
             app,
@@ -233,6 +276,8 @@ impl PaperScreen {
             status: env.new_global_ref(&status)?,
             fields,
             buttons,
+            formats: env.new_global_ref(&formats)?,
+            has_formats: Cell::new(false),
             column: env.new_global_ref(&column)?,
             rows: RefCell::default(),
             views: RefCell::default(),
@@ -305,6 +350,21 @@ impl PaperScreen {
         Ok(())
     }
 
+    fn mark(&self, env: &mut Env, at: jint) -> Result<()> {
+        let found = usize::try_from(at).ok().and_then(|at| FORMATS.get(at));
+        let last = self.fields.len().checked_sub(1);
+        let (Some((format, _)), Some(last)) = (found, last) else {
+            return Ok(());
+        };
+        // It goes around what is selected now.
+        self.tell(env)?;
+        let Some(change) = self.app.mark(&self.at, last, *format) else {
+            return Ok(());
+        };
+        self.fields[last].change(env, &change)?;
+        self.tell(env)
+    }
+
     fn row(&self, at: jint) -> Option<Row> {
         let at = usize::try_from(at).ok()?;
         self.rows.borrow().get(at).cloned()
@@ -328,6 +388,16 @@ impl Screen for PaperScreen {
 
     fn line_pressed(&self, env: &mut Env, _: &Host) -> Result<()> {
         self.app.open_call(env)
+    }
+
+    /// The field that someone writes in, and the buttons below it.
+    fn room(&self, style: &Style) -> jint {
+        let formats = if self.has_formats.get() {
+            style.px(TARGET)
+        } else {
+            0
+        };
+        style.bar() + formats
     }
 
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
@@ -387,6 +457,7 @@ impl Screen for PaperScreen {
                 self.tell(env)?;
                 return self.app.take_offer(env, &self.at, at, &name);
             }
+            FIRST_FORMAT..FIRST_NAME => return self.mark(env, id - FIRST_FORMAT),
             _ => self.buttons.action(id),
         };
         match action {
@@ -431,6 +502,10 @@ impl Screen for PaperScreen {
             field.show(env, host, new)?;
         }
         self.buttons.show(env, host, &page.buttons)?;
+        if self.has_formats.replace(page.has_marks) != page.has_marks {
+            show_if(env, self.formats.as_ref(), page.has_marks)?;
+            self.base.root.request_apply_insets(env)?;
+        }
         let Some(view) = self.app.view() else {
             return Ok(());
         };
