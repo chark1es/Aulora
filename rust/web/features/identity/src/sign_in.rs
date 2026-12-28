@@ -1,14 +1,25 @@
 //! The pages of someone who isn't signed in. Every step is decided in
 //! `aulora-api-client`. This draws it, carries out what it says, and adds the
 //! claim of a new server, which only happens in a browser.
-use crate::visits::{self, SIGN_IN, arrived, leave, now, origin, random, remembered};
-use aulora_api::identity::{
-    Claim, Device, Methods, Provider, Removed, Reset, Return, Setup, SignIn as Progress, path,
+use crate::{
+    NOTHING,
+    visits::{self, SIGN_IN, arrived, leave, now, origin, random, remembered},
 };
-use aulora_web_client::sign_in::{Effect as Todo, SignIn, Step};
+use aulora_api::{
+    Code,
+    identity::{
+        Claim, Device, Methods, Provider, Removed, Reset, Return, Setup, SignIn as Progress, path,
+    },
+};
+use aulora_web_client::{
+    Reply,
+    sign_in::{Effect as Todo, SignIn, Step, Ticket},
+};
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
 use aulora_web_ui::TextField;
+use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
+use std::cell::RefCell;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
 
@@ -62,6 +73,20 @@ fn lost(removed: &Removed) -> Option<String> {
              {}. You can set them up again in the settings.",
             parts.join(", ")
         )
+    })
+}
+
+thread_local! {
+    /// Over once the last request that can bring a session has its answer.
+    static LAST: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
+}
+
+/// Whether the browser has a new session cookie with this answer. It takes it
+/// from any answer, also from one that nobody waits for any more.
+fn opens(reply: Option<&Reply>) -> bool {
+    reply.is_some_and(|reply| {
+        let progress = serde_json::from_str(&reply.body);
+        reply.status == 200 && matches!(progress, Ok(Progress::Session { .. }))
     })
 }
 
@@ -134,12 +159,25 @@ impl Flow {
     fn carry_out(&self, todo: Todo) {
         let flow = *self;
         match todo {
-            Todo::Send(ticket, request) => spawn_local(async move {
-                let reply = flow.shell.http().carry(&request).await;
-                if flow.changed.try_get_untracked().is_some() {
-                    flow.go_on(|rules| rules.reply(ticket, reply));
-                }
-            }),
+            Todo::Send(ticket, request) => {
+                // One at a time, or the cookie of a slow one that was given up
+                // could take the place of the next one's.
+                let turn = request.body.is_some().then(|| {
+                    let (done, over) = oneshot::channel::<()>();
+                    (LAST.replace(Some(over)), done)
+                });
+                spawn_local(async move {
+                    let (before, done) = turn.unzip();
+                    if let Some(before) = before.flatten() {
+                        let _ = before.await;
+                    }
+                    if flow.expects(ticket) == Some(true) {
+                        let reply = flow.shell.http().carry(&request).await;
+                        flow.answered(ticket, reply).await;
+                    }
+                    drop(done);
+                });
+            }
             Todo::Open { page, visit } => {
                 if !leave(SIGN_IN, &visit, &page) {
                     self.act(|rules| {
@@ -157,6 +195,32 @@ impl Flow {
                 }
                 self.shell.signed_in();
             }
+        }
+    }
+}
+
+impl Flow {
+    /// Whether someone still waits for this answer. `None` once the page went
+    /// elsewhere.
+    fn expects(&self, ticket: Ticket) -> Option<bool> {
+        self.rules.try_with_value(|rules| rules.expects(ticket))
+    }
+
+    async fn answered(&self, ticket: Ticket, reply: Option<Reply>) {
+        match self.expects(ticket) {
+            Some(true) => self.go_on(|rules| rules.reply(ticket, reply)),
+            _ if !opens(reply.as_ref()) => {}
+            // They went back, so this session isn't wanted.
+            Some(false) => {
+                let http = self.shell.http();
+                let ended = http.call::<()>(path::SIGN_OUT, &NOTHING).await;
+                if ended.is_err_and(|failure| failure.code != Code::SignInRequired) {
+                    // This goes on until the server has done it.
+                    self.shell.sign_out().await;
+                }
+            }
+            // Another tab has signed in. Every tab goes by the cookie.
+            None => self.shell.signed_in(),
         }
     }
 }

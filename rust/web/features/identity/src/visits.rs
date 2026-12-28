@@ -1,10 +1,11 @@
 //! The way to an identity provider and back. The page is gone in between, so
 //! what it has to remember waits in `sessionStorage`, which only this tab sees.
 use crate::{account, with_proof};
-use aulora_api::identity::Return;
+use aulora_api::{Id, identity::Return};
 use aulora_web_client::{Origin, sign_in::PendingVisit};
 use aulora_web_shell::Shell;
 use leptos::{prelude::*, task::spawn_local};
+use serde::{Serialize, de::DeserializeOwned};
 use std::cell::RefCell;
 use wasm_bindgen::JsValue;
 
@@ -66,7 +67,7 @@ pub(crate) fn now() -> i64 {
 
 /// Remembers the visit and leaves for the provider. False if this browser
 /// can't remember it, because the way back would lead nowhere.
-pub(crate) fn leave(kind: &str, visit: &PendingVisit, page: &str) -> bool {
+pub(crate) fn leave(kind: &str, visit: &impl Serialize, page: &str) -> bool {
     let Ok(Some(storage)) = window().session_storage() else {
         return false;
     };
@@ -80,7 +81,7 @@ pub(crate) fn leave(kind: &str, visit: &PendingVisit, page: &str) -> bool {
 }
 
 /// What this tab remembers of a visit. It is forgotten with this.
-pub(crate) fn remembered(kind: &str) -> Option<PendingVisit> {
+pub(crate) fn remembered<T: DeserializeOwned>(kind: &str) -> Option<T> {
     let storage = window().session_storage().ok()??;
     let text = storage.get_item(kind).ok()??;
     let _ = storage.remove_item(kind);
@@ -92,18 +93,30 @@ pub(crate) fn connect(shell: Shell, provider: &str) {
     let begun = origin().zip(random()).and_then(|(origin, random)| {
         PendingVisit::to_connect(&origin, Return::Web, provider, now(), random)
     });
-    let left = begun.is_some_and(|(page, visit)| leave(CONNECT, &visit, &page));
+    let user = shell.user().get_untracked();
+    let left = begun
+        .zip(user)
+        .is_some_and(|((page, visit), user)| leave(CONNECT, &(user, visit), &page));
     if !left {
         shell.tell("This browser couldn't start a secure visit to the provider.");
     }
 }
 
-/// Back from the provider, with someone signed in.
-pub(crate) fn finish_connecting(shell: Shell) {
-    let Some(visit) = remembered(CONNECT) else {
+/// Back from the provider, with someone signed in. Another tab can have changed
+/// who that is.
+pub(crate) fn finish(shell: Shell, user: &Id) {
+    let address = arrived("/");
+    // A visit that was to sign in is over. It would sign its person in as soon
+    // as this one signs out.
+    let _ = remembered::<PendingVisit>(SIGN_IN);
+    let Some((own, visit)) = remembered::<(Id, PendingVisit)>(CONNECT) else {
         return;
     };
-    let Some(address) = arrived("/") else { return };
+    let Some(address) = address else { return };
+    if own != *user {
+        shell.tell("The provider wasn't connected, because someone else is signed in now.");
+        return;
+    }
     let Some(result) = visit.connect(&address, now()) else {
         shell.tell("The visit to the provider didn't work. Try again.");
         return;

@@ -186,6 +186,14 @@ impl Shell {
         self.show(Some(route.clone()));
     }
 
+    /// Opens what an answer brought, unless the reader has gone elsewhere since
+    /// they were at `from`.
+    pub fn follow(&self, from: Option<&Route>, to: &Route) {
+        if self.route.with_untracked(|now| now.as_ref() == from) {
+            self.go(to);
+        }
+    }
+
     /// Changes the address of the present view without a new history entry.
     pub fn replace(&self, route: &Route) {
         if let Ok(history) = window().history() {

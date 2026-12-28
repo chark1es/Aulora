@@ -1,10 +1,14 @@
 // Whose session it is. Every tab has the same cookie, and no page can read it.
 import {
+  CODE,
   PASSWORD,
+  Person,
   choose,
   composer,
   expect,
+  fresh,
   heading,
+  mailed,
   row,
   stage,
   test,
@@ -168,4 +172,81 @@ test("a tab says when another one has changed the account", async ({ member }) =
   await become(theo, nora);
   await second.evaluate(() => localStorage.setItem("aulora.signed-in", "another"));
   await expect(title(first)).toHaveText("Someone else is signed in now", { timeout: 30_000 });
+});
+
+test("a sign-in that was given up signs nobody in later", async ({ member, page, context }) => {
+  const nora = await member("Nora Finch");
+  const browser = new Person(context);
+  const field = (name) => page.getByRole("textbox", { name, exact: true });
+  const press = (name) => page.getByRole("button", { name, exact: true }).click();
+  /** Proves a new address, and goes back before the server has answered. */
+  const giveUp = async () => {
+    const email = fresh("theo");
+    await press("Create an account");
+    await field("Name").fill("Theo Park");
+    await field("Email").fill(email);
+    await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+    await press("Create account");
+    await expect(title(page)).toHaveText("Confirm your address");
+    await field("Code from the mail").fill(await mailed(context, email, CODE));
+    await stage(context, "hold", { path: "/v2/auth/verify" });
+    const asked = page.waitForRequest((one) => one.url().endsWith("/v2/auth/verify"));
+    await press("Continue");
+    await asked;
+    await press("Back");
+    await expect(title(page)).toHaveText("Sign in to Aulora");
+  };
+  await page.goto("/");
+  await giveUp();
+  const ended = page.waitForResponse((one) => one.url().endsWith("/v2/auth/sign-out"));
+  await stage(context, "hold");
+  await ended;
+  await expect(browser.ask("identity.me")).rejects.toThrow(/401/);
+  await expect(title(page)).toHaveText("Sign in to Aulora");
+
+  // The next person is quicker than that answer.
+  await giveUp();
+  await signIn(page, nora);
+  await stage(context, "hold");
+  await expect(heading(page)).toHaveText("Chat", { timeout: 30_000 });
+  await page.waitForTimeout(4_000);
+  expect((await browser.ask("identity.me")).email).toBe(nora.email);
+  await rail(page).getByRole("link", { name: "Settings" }).click();
+  await expect(view(page).getByText(nora.email)).toBeVisible();
+});
+
+test("a visit to a provider ends when someone else signs in meanwhile", async ({
+  member,
+  page,
+  context,
+}) => {
+  const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
+  const visitor = { sub: fresh("sso"), email: fresh("sam"), name: "Sam Vale", email_verified: true };
+  await stage(context, "person", visitor);
+  /** Goes to the provider with this button. Meanwhile another tab signs in. */
+  const visit = async (page, name, browser, other) => {
+    await stage(context, "hold", { path: "/v2/auth/start" });
+    const left = page.waitForRequest((one) => one.url().includes("/v2/auth/start?"));
+    await page.getByRole("button", { name }).click({ noWaitAfter: true });
+    await left;
+    await become(browser, other);
+    await stage(context, "hold");
+  };
+  await page.goto("/");
+  await visit(page, "Continue with Trail SSO", new Person(context), nora);
+  await expect(heading(page)).toHaveText("Chat", { timeout: 30_000 });
+  await signOut(page);
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  // It would go on at once if the page still knew of it.
+  await expect(page.getByRole("button", { name: "Continue with Trail SSO" })).toBeVisible();
+  await page.waitForTimeout(2_000);
+  await expect(title(page)).toHaveText("Sign in to Aulora");
+  await expect(new Person(context).ask("identity.me")).rejects.toThrow(/401/);
+
+  // The same with a provider that Theo wanted to connect.
+  const own = await theo.open("/settings");
+  await visit(own, "Connect Trail SSO", theo, nora);
+  await expect(own.getByText(/The provider wasn't connected/)).toBeVisible({ timeout: 30_000 });
+  const me = await theo.ask("identity.me");
+  expect([me.email, me.providers]).toEqual([nora.email, []]);
 });
