@@ -4,6 +4,21 @@ import { expect, heading, measure, test, view } from "./people.mjs";
 const CARDS = 500;
 const NOTES = 2000;
 
+/**
+ * One of thousands of commands. Nobody does so much at once, so the server may say that it
+ * is too often, and for how long. Then this waits, and tries it as a new operation. Every
+ * other refusal fails the test.
+ */
+async function patiently(person, name, args) {
+  for (;;) {
+    try {
+      return await person.run(name, args);
+    } catch (error) {
+      if (error.failure?.code !== "rate_limited") throw error;
+      await new Promise((done) => setTimeout(done, error.failure.retryAfterMs ?? 1_000));
+    }
+  }
+}
 /** Runs all of these, a few at a time. */
 async function all(jobs) {
   const left = jobs.entries();
@@ -30,7 +45,7 @@ test("a board with 500 cards opens and moves", async ({ owner }) => {
   await all(
     Array.from({ length: CARDS }, (_, n) => () => {
       const column = columns[n % columns.length];
-      return owner.run("board.create_card", { board, column, title: `Card number ${n}` });
+      return patiently(owner, "board.create_card", { board, column, title: `Card number ${n}` });
     }),
   );
   const page = await owner.open("/board");
@@ -68,7 +83,11 @@ test("a library with 2,000 notes opens and is filed", async ({ owner }) => {
   await all(
     Array.from({ length: NOTES - notes.length }, (_, n) => async () => {
       made.push(
-        await owner.run("notes.create", { title: `Note number ${n}`, body: `Line ${n}`, folder }),
+        await patiently(owner, "notes.create", {
+          title: `Note number ${n}`,
+          body: `Line ${n}`,
+          folder,
+        }),
       );
     }),
   );
@@ -90,6 +109,6 @@ test("a library with 2,000 notes opens and is filed", async ({ owner }) => {
   await expect(view(page).getByRole("list", { name: "Everything" }).getByRole("link")).toHaveCount(
     made.length,
   );
-  await all(made.map((note) => () => owner.run("notes.delete", { note })));
+  await all(made.map((note) => () => patiently(owner, "notes.delete", { note })));
   await owner.run("notes.delete_folder", { folder });
 });

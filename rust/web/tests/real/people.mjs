@@ -67,7 +67,10 @@ export class Person {
       headers: { origin: SITE },
     });
     const body = await answer.json();
-    if (!answer.ok()) throw new Error(`${path}: ${answer.status()} ${JSON.stringify(body)}`);
+    if (!answer.ok()) {
+      const error = new Error(`${path}: ${answer.status()} ${JSON.stringify(body)}`);
+      throw Object.assign(error, { failure: body });
+    }
     return body;
   }
   ask(name, args = {}) {
