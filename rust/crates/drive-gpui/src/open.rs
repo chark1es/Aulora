@@ -8,7 +8,7 @@ use aulora_api::{
 };
 use aulora_client_edit::{
     find::Phrase,
-    look::{text_change, with_steps},
+    look::{text_change, typed_change, with_plain_breaks, with_steps},
     told::{did, fits_anywhere},
 };
 use aulora_client_files::{
@@ -117,7 +117,8 @@ enum Beside {
 /// Someone types into a text.
 struct Writing {
     field: Field,
-    /// What the shared state knows of it.
+    /// What the shared state knows of it, with the line breaks of the file. The field has only
+    /// one kind.
     known: String,
     _follows: Subscription,
 }
@@ -422,14 +423,15 @@ impl FileView {
             self.writing = None;
             return;
         }
-        let shown = steps.unwrap_or_else(|| text.clone());
+        let known = steps.unwrap_or_else(|| text.clone());
+        let shown = with_plain_breaks(&known);
         let field = match &self.writing {
             Some(writing) => writing.field.clone(),
             None => Field::text(self.id("text"), "Text of the file", LINES, cx),
         };
         // Known first, so that this isn't taken for typing.
         if let Some(writing) = &mut self.writing {
-            writing.known.clone_from(&shown);
+            writing.known.clone_from(&known);
         }
         if *field.value(cx) != *shown {
             field.set_value(shown.clone(), cx);
@@ -442,7 +444,7 @@ impl FileView {
             let follows = field.observe(cx, Self::typed);
             self.writing = Some(Writing {
                 field,
-                known: shown,
+                known,
                 _follows: follows,
             });
         }
@@ -453,16 +455,22 @@ impl FileView {
             return;
         };
         let value = writing.field.value(cx);
-        let Some(edits) = text_change(&writing.known, &value) else {
-            return;
+        let before = writing.known.clone();
+        let sent = match typed_change(&before, &value) {
+            Ok(None) => return,
+            Ok(Some((edits, after))) => {
+                writing.known = after;
+                self.edit(edits, cx)
+            }
+            Err(why) => Err(why.to_owned()),
         };
-        let before = std::mem::replace(&mut writing.known, value.to_string());
-        if let Err(why) = self.edit(edits, cx) {
+        if let Err(why) = sent {
             // It can't be kept, so it must not look as if it were.
             if let Some(writing) = &mut self.writing {
-                writing.known.clone_from(&before);
+                let shown = with_plain_breaks(&before);
+                writing.known = before;
                 let field = writing.field.clone();
-                field.set_value(before, cx);
+                field.set_value(shown, cx);
             }
             self.said = Some((why.into(), true));
         }
@@ -1284,7 +1292,7 @@ impl FileView {
     /// The text that is shown, and whether somebody can write in it.
     fn text(&self) -> Option<(String, bool)> {
         if let Some(writing) = self.writing.as_ref().filter(|_| self.looking.is_none()) {
-            return Some((writing.known.clone(), true));
+            return Some((with_plain_breaks(&writing.known), true));
         }
         match &self.paper.held.as_ref()?.content {
             Content::Text(text) => Some((text.text.concat(), false)),
