@@ -4,7 +4,7 @@ use aulora_api::{
     Id,
     bots::{Author, Bot, Language, Status},
 };
-use sqlx::{FromRow, PgConnection, Row, postgres::PgRow};
+use sqlx::{AssertSqlSafe, FromRow, PgConnection, Row, postgres::PgRow};
 
 const SELECT: &str = "SELECT b.id, b.user_id, b.name, b.description, v.language,
         u.disabled_at IS NULL AS enabled, coalesce(m.bot_grants, 0) AS grants,
@@ -86,7 +86,9 @@ impl FromRow<'_, PgRow> for Stored {
 /// All of them as this person may see them, oldest first. There are never many.
 pub(super) async fn list(db: &mut PgConnection, user: &Id, now: i64) -> Result<Vec<Bot>> {
     let sql = format!("{SELECT} ORDER BY b.created_at, b.id");
-    let rows: Vec<Stored> = sqlx::query_as(&sql).fetch_all(&mut *db).await?;
+    let rows: Vec<Stored> = sqlx::query_as(AssertSqlSafe(sql))
+        .fetch_all(&mut *db)
+        .await?;
     let mut bots: Vec<Bot> = rows.into_iter().map(|row| row.0).collect();
     super::reach::discreet(db, user, &mut bots, now).await?;
     Ok(bots)
@@ -94,7 +96,7 @@ pub(super) async fn list(db: &mut PgConnection, user: &Id, now: i64) -> Result<V
 
 pub(super) async fn find(db: &mut PgConnection, bot: &Id) -> Result<Bot> {
     let sql = format!("{SELECT} AND b.id = $1");
-    let row: Option<Stored> = sqlx::query_as(&sql)
+    let row: Option<Stored> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(bot.as_str())
         .fetch_optional(db)
         .await?;

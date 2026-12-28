@@ -93,7 +93,13 @@ One leased job for each notice writes down 100 people's devices, wakes those tha
 back of the queue. The row in `wakes` keeps a device from being woken twice.
 
 - **At most once.** A wake is marked as sent just before its request. If the server stops there, or the
-  connection breaks after the request has left, it isn't repeated. A crash can lose up to 25 wakes.
+  connection breaks after the request has left, it isn't repeated. A crash can lose the wakes that are under
+  way, which are 192 at most.
+- **Nobody holds up the others.** Members name the addresses, and one can answer slowly on purpose. A job waits
+  one second for its answers, and the others are written down when they come. One person has at most 8 wakes
+  under way, and 8 rings. Rings have workers and places of their own.
+- **Left alone:** an address in a browser or of UnifiedPush that gives no answer, or one after more than 3
+  seconds, three times in a row, gets nothing for 15 minutes. One quick answer makes up for the slow ones.
 - **Again** only after a certain failure: no connection, or 429, 500, 502 or 503 from the push service. The
   pause doubles from two seconds up to an hour, for at most 12 tries.
 - **Gone** (404 or 410) removes the device. Other refusals drop the wake and are logged as a number.

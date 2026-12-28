@@ -12,6 +12,7 @@ mod channels;
 mod codes;
 mod directs;
 mod invites;
+mod marks;
 mod members;
 mod owners;
 mod policy;
@@ -36,6 +37,7 @@ pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
 pub(crate) use codes::CodeKey;
 pub(crate) use directs::{bot_leaves, bot_left};
 pub(crate) use invites::mailed as invite_mailed;
+pub(crate) use marks::{Way, keep_out, refuse_banned};
 #[allow(unused_imports)]
 pub(crate) use settings::{
     addon_on, for_legacy, load as settings, require_addon, set_logo, switched_off, welcome,
@@ -74,6 +76,11 @@ pub fn module() -> Module {
             203,
             "conversations that a bot has left",
             include_str!("../../migrations/0203_bots_leave.sql"),
+        )
+        .migration(
+            204,
+            "bans of deleted accounts",
+            include_str!("../../migrations/0204_ban_marks.sql"),
         )
         .sealed("channels", "name", seal::NAME, "''")
         .sealed("channels", "topic", seal::TOPIC, "''")

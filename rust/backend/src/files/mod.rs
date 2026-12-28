@@ -40,6 +40,7 @@ use crate::{
         GRACE_MS,
         storage::{Fault, Storage},
     },
+    seats::{PATIENCE, Seat, Seats},
 };
 use aulora_api::{Code, Failure, Id, documents::TextKind, files as api};
 use aulora_crypto::{Context, Keyring};
@@ -50,7 +51,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
     time::Duration,
 };
-use tokio::sync::{OnceCell, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OnceCell, OwnedMutexGuard};
 use zeroize::Zeroizing;
 
 /// The largest file with a history. All of it is in memory while it is checked, sealed
@@ -71,8 +72,6 @@ const VIEW_MS: i64 = 5 * 60 * 1000;
 /// So many versions that can't be shown are remembered too, so that nobody has an engine fail at
 /// the same one again and again.
 const UNVIEWED: usize = 1_000;
-/// How long a request waits for its place.
-const PATIENCE: Duration = Duration::from_secs(30);
 
 pub fn module() -> Module {
     Module::new()
@@ -103,6 +102,7 @@ pub fn module() -> Module {
             "entries of file notices",
             include_str!("../../migrations/1314_file_notice_entries.sql"),
         )
+        .migration(1315, "ended links to drive", aulora_drive_sync::ENDS)
         // The bytes of versions and what Drive's sync remembers are sealed with the
         // log's own keys. Those are sealed here, so nothing else has to change.
         .sealed("file_keys", "sealed", LOG_KEY, "version::text")
@@ -194,11 +194,11 @@ impl Cache {
     /// A place among the changes that hold a whole file.
     async fn room(&self, user: &Id) -> Result<Seat> {
         let seats = || Seats::new(AT_ONCE, AT_ONCE_EACH);
-        self.changes.get_or_init(seats).take(user).await
+        self.changes.get_or_init(seats).take(user.as_str()).await
     }
     async fn download(&self, user: &Id) -> Result<Seat> {
         let seats = || Seats::new(DOWNLOADS, DOWNLOADS_EACH);
-        self.downloads.get_or_init(seats).take(user).await
+        self.downloads.get_or_init(seats).take(user.as_str()).await
     }
 
     /// Waits until nobody else in this process does the same.
@@ -260,55 +260,6 @@ impl Cache {
             views.pop_front();
         }
         parts
-    }
-}
-
-/// Places for what costs the server much. One person never has all of them, so that somebody who
-/// is slow, or means harm, doesn't stand in everybody's way.
-struct Seats {
-    all: Arc<Semaphore>,
-    each: usize,
-    own: Mutex<HashMap<Id, Weak<Semaphore>>>,
-}
-
-/// It is free again when this goes.
-struct Seat {
-    _own: OwnedSemaphorePermit,
-    _all: OwnedSemaphorePermit,
-}
-
-impl Seats {
-    fn new(all: usize, each: usize) -> Self {
-        Self {
-            all: Arc::new(Semaphore::new(all)),
-            each,
-            own: Mutex::default(),
-        }
-    }
-
-    fn of(&self, user: &Id) -> Arc<Semaphore> {
-        let mut own = hold(&self.own);
-        own.retain(|_, seats| seats.strong_count() > 0);
-        let known = own.get(user).and_then(Weak::upgrade);
-        known.unwrap_or_else(|| {
-            let seats = Arc::new(Semaphore::new(self.each));
-            own.insert(user.clone(), Arc::downgrade(&seats));
-            seats
-        })
-    }
-
-    async fn take(&self, user: &Id) -> Result<Seat> {
-        let wait = async {
-            // One's own first, so that nobody waits with a place of everybody's in hand.
-            let own = self.of(user).acquire_owned().await;
-            let all = self.all.clone().acquire_owned().await;
-            Ok::<_, Error>(Seat {
-                _own: own.map_err(anyhow::Error::from)?,
-                _all: all.map_err(anyhow::Error::from)?,
-            })
-        };
-        let seat = tokio::time::timeout(PATIENCE, wait).await;
-        seat.map_err(|_| busy())?
     }
 }
 

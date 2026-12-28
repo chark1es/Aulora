@@ -74,6 +74,8 @@ pub enum Fault {
     Ended,
     /// The system ended it for something that it may not do.
     Forbidden,
+    /// This system can't close the process, so it never got the file.
+    Unguarded,
     /// It answered something else than it was asked.
     Nonsense,
     /// PDFium isn't there or isn't the right one.
@@ -89,6 +91,7 @@ impl fmt::Display for Fault {
             Self::TooMuchMemory => f.write_str("this needs too much memory"),
             Self::Ended => f.write_str("the process that reads the file ended"),
             Self::Forbidden => f.write_str("the process that reads the file was stopped"),
+            Self::Unguarded => f.write_str("this system can't close the process that reads files"),
             Self::Nonsense => f.write_str("the process that reads the file makes no sense"),
             Self::Broken(why) => f.write_str(why),
             Self::Io(e) => write!(f, "the process that reads the file: {e}"),
@@ -250,6 +253,10 @@ pub struct Pages {
 impl Pages {
     pub fn open(setup: &Setup, bytes: &[u8], password: Option<&str>) -> Result<Self, Fault> {
         let mut process = Process::start(setup)?;
+        // It says so before it has seen anything of the file.
+        if !process.guard.closed {
+            return Err(Fault::Unguarded);
+        }
         let ask = Ask::Open {
             password: password.map(str::to_owned),
         };

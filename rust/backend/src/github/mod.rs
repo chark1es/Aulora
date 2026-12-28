@@ -25,7 +25,7 @@ use aulora_api::{
         SendComment, ShareLink, UnshareLink,
     },
 };
-use axum::{Router, extract::DefaultBodyLimit, routing::post};
+use axum::{Router, routing::post};
 use read::{Live, fetch};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -124,8 +124,7 @@ fn live<F: Live>(router: Router<State>) -> Router<State> {
 }
 
 pub fn module() -> Module {
-    let webhook = post(webhook::receive).layer(DefaultBodyLimit::max(webhook::MAX_BODY));
-    let mut routes = Router::new().route(WEBHOOK, webhook);
+    let mut routes = Router::new().route(WEBHOOK, post(webhook::receive));
     for add in [
         live::<Installations>,
         live::<Repositories>,

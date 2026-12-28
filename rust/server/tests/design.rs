@@ -1,6 +1,6 @@
 use aulora_protocol::{Reply, Send};
 use aulora_server::{Session, check, migrate, page, send};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 
 #[tokio::test]
 async fn private_stream() -> anyhow::Result<()> {
@@ -10,7 +10,7 @@ async fn private_stream() -> anyhow::Result<()> {
     let admin = PgPool::connect(&url).await?;
     let schema = format!("test_{:032x}", rand::random::<u128>());
     // Only the locally generated hexadecimal identifier is interpolated.
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+    sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
         .execute(&admin)
         .await?;
     let options = url
@@ -19,7 +19,7 @@ async fn private_stream() -> anyhow::Result<()> {
     let db = PgPool::connect_with(options).await?;
     exercise(&db).await?;
     db.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+    sqlx::query(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)
         .await?;
     Ok(())

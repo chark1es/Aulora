@@ -1,11 +1,11 @@
 //! Accounts, and which provider identities may sign in to them.
 use super::{
-    password::end_unfinished,
     sessions::{self, Which},
     settings, setup,
 };
 use crate::{
-    Answer, Ctx, Error, Handle, Result, View, access,
+    Answer, Ctx, Error, Handle, Result, View,
+    access::{self, Way},
     mail::{self, Letter},
     stored_id,
 };
@@ -83,17 +83,45 @@ pub(super) async fn by_email(db: &mut PgConnection, email: &str) -> Result<Optio
 }
 
 async fn by_identity(db: &mut PgConnection, identity: &Identity) -> Result<Option<Id>> {
-    sqlx::query_scalar::<_, String>("SELECT user_id FROM logins WHERE issuer = $1 AND subject = $2")
-        .bind(&identity.issuer)
-        .bind(&identity.subject)
-        .fetch_optional(db)
-        .await?
-        .map(stored_id)
-        .transpose()
+    // Whoever removes this identity waits until the sign-in with it has its session, and
+    // can end that. Or this waits, and doesn't find it any more.
+    sqlx::query_scalar::<_, String>(
+        "SELECT user_id FROM logins WHERE issuer = $1 AND subject = $2 FOR SHARE",
+    )
+    .bind(&identity.issuer)
+    .bind(&identity.subject)
+    .fetch_optional(db)
+    .await?
+    .map(stored_id)
+    .transpose()
 }
 
-/// Creates an account. The caller holds [`lock_email`] and found the address free.
+/// Every way in that this account has: its address, and its accounts at providers.
+pub(crate) async fn ways_in(db: &mut PgConnection, user: &Id) -> Result<Vec<Way>> {
+    let email: Option<String> = sqlx::query_scalar("SELECT email FROM accounts WHERE user_id = $1")
+        .bind(user.as_str())
+        .fetch_optional(&mut *db)
+        .await?;
+    let logins: Vec<(String, String)> =
+        sqlx::query_as("SELECT issuer, subject FROM logins WHERE user_id = $1")
+            .bind(user.as_str())
+            .fetch_all(db)
+            .await?;
+    let mut ways: Vec<Way> = email.iter().map(|email| Way::address(email)).collect();
+    ways.extend(identities(&logins));
+    Ok(ways)
+}
+
+fn identities(logins: &[(String, String)]) -> impl Iterator<Item = Way> {
+    logins
+        .iter()
+        .map(|(issuer, subject)| Way::identity(issuer, subject))
+}
+
+/// Creates an account. The caller holds [`lock_email`] and found the address free. Not for
+/// somebody who was banned with this address and has deleted that account.
 pub(super) async fn create(ctx: &mut Ctx, new: NewAccount<'_>) -> Result<Id> {
+    access::refuse_banned(ctx, None, &[Way::address(new.email)]).await?;
     let (now, user) = (ctx.now, ctx.new_id());
     let verified_at = new.verified.then_some(now);
     sqlx::query("INSERT INTO users (id, created_at) VALUES ($1, $2)")
@@ -125,6 +153,8 @@ pub(super) async fn create(ctx: &mut Ctx, new: NewAccount<'_>) -> Result<Id> {
 }
 
 async fn link(ctx: &mut Ctx, user: &Id, identity: &Identity) -> Result<()> {
+    let way = Way::identity(&identity.issuer, &identity.subject);
+    access::refuse_banned(ctx, Some(user), &[way]).await?;
     let now = ctx.now;
     sqlx::query(
         "INSERT INTO logins (issuer, subject, provider, user_id, created_at)
@@ -276,6 +306,9 @@ pub(super) async fn claim_address(
         .bind(user.as_str())
         .execute(ctx.db())
         .await?;
+    // Without the lock for policy, because this holds the account already.
+    let ways = ways_in(ctx.db(), user).await?;
+    access::keep_out(ctx, user, &ways).await?;
     let mut providers: Vec<String> =
         sqlx::query_scalar("DELETE FROM logins WHERE user_id = $1 RETURNING provider")
             .bind(user.as_str())
@@ -283,8 +316,7 @@ pub(super) async fn claim_address(
             .await?;
     providers.sort();
     providers.dedup();
-    let sessions = sessions::end(ctx, user, Which::All).await?;
-    end_unfinished(ctx, user).await?;
+    let sessions = sessions::end_replaced(ctx, user, Which::All).await?;
     verified_now(ctx, user, email).await?;
     let removed = Removed {
         password,
@@ -358,6 +390,8 @@ impl Handle for Unlink {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         sessions::confirmed(ctx).await?;
         let (user, state) = (ctx.user()?, ctx.state.clone());
+        // Before the account's row, as when an account is deleted.
+        access::change(ctx.db()).await?;
         // The lock makes two of these take turns, so that both can't go.
         let password: Option<String> =
             sqlx::query_scalar("SELECT password_hash FROM accounts WHERE user_id = $1 FOR UPDATE")
@@ -383,12 +417,16 @@ impl Handle for Unlink {
                  first.",
             ));
         }
-        sqlx::query("DELETE FROM logins WHERE user_id = $1 AND provider = $2")
-            .bind(user.as_str())
-            .bind(&self.provider)
-            .execute(ctx.db())
-            .await?;
-        Ok(())
+        // Whoever is banned can't take an identity out first, and come back with it.
+        let gone: Vec<(String, String)> = sqlx::query_as(
+            "DELETE FROM logins WHERE user_id = $1 AND provider = $2 RETURNING issuer, subject",
+        )
+        .bind(user.as_str())
+        .bind(&self.provider)
+        .fetch_all(ctx.db())
+        .await?;
+        let gone: Vec<Way> = identities(&gone).collect();
+        access::keep_out(ctx, &user, &gone).await
     }
 }
 

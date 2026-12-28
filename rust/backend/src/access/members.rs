@@ -115,6 +115,12 @@ impl Handle for BanUser {
         check_outranks(&actor, &target)?;
         let reason = maybe(self.reason.as_deref(), "The reason", 500, true)?;
         let expires_at = self.duration_ms.map(|ms| after(now, ms)).transpose()?;
+        // One that has ended doesn't come back with what it kept.
+        sqlx::query("DELETE FROM bans WHERE user_id = $1 AND expires_at <= $2")
+            .bind(self.user.as_str())
+            .bind(now)
+            .execute(ctx.db())
+            .await?;
         sqlx::query(
             "INSERT INTO bans (user_id, actor, reason, at, expires_at) VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (user_id) DO UPDATE SET actor = $2, reason = $3, at = $4, expires_at = $5",
@@ -152,16 +158,29 @@ impl Handle for Unban {
     }
 }
 
+type BanRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    i64,
+    Option<i64>,
+    bool,
+);
+
 impl Answer for Bans {
     async fn run(self, view: &mut View) -> Result<Page<Ban>> {
         let (user, now) = (view.caller.user.clone(), view.now);
         store::allowed(view.db(), &user, Permission::Ban, &Scope::Workspace, now).await?;
         let (at, id) = views::position(self.before);
-        let rows = sqlx::query_as::<_, (String, Option<String>, Option<String>, i64, Option<i64>)>(
-            "SELECT user_id, actor, reason, at, expires_at FROM bans
-             WHERE (expires_at IS NULL OR expires_at > $1)
-             AND ($2::bigint IS NULL OR (at, user_id) < ($2, $3))
-             ORDER BY at DESC, user_id DESC LIMIT $4",
+        let rows = sqlx::query_as::<_, BanRow>(
+            "SELECT b.user_id, b.actor, b.reason, b.at, b.expires_at,
+                u.disabled_at IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM accounts WHERE user_id = b.user_id)
+                    AND NOT EXISTS (SELECT 1 FROM bots WHERE user_id = b.user_id)
+             FROM bans b JOIN users u ON u.id = b.user_id
+             WHERE (b.expires_at IS NULL OR b.expires_at > $1)
+             AND ($2::bigint IS NULL OR (b.at, b.user_id) < ($2, $3))
+             ORDER BY b.at DESC, b.user_id DESC LIMIT $4",
         )
         .bind(now)
         .bind(at)
@@ -171,13 +190,14 @@ impl Answer for Bans {
         .await?;
         let bans = rows
             .into_iter()
-            .map(|(user, actor, reason, at, expires_at)| {
+            .map(|(user, actor, reason, at, expires_at, deleted)| {
                 Ok(Ban {
                     user: crate::stored_id(user)?,
                     actor: actor.map(crate::stored_id).transpose()?,
                     reason,
                     at,
                     expires_at,
+                    deleted,
                 })
             })
             .collect::<Result<Vec<_>>>()?;

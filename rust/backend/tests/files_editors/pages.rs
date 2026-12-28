@@ -182,6 +182,36 @@ async fn a_file_that_breaks_its_process_breaks_nothing_else() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn one_person_never_has_every_process() {
+    let (gate, program) = Gate::new();
+    let Some(world) = drawing(&[("DOCUMENT_WORKER", program.as_str())]).await else {
+        return;
+    };
+    let first = world.pdf(1, &simple("")).await;
+    let second = world.pdf(2, &simple("")).await;
+    let theirs = world.pdf(3, &simple("")).await;
+    let pages = world.pages("theo", 3, theirs).await.unwrap();
+    // Two files of Mira's take their time.
+    gate.shut();
+    let (one, two, ()) = tokio::join!(
+        world.pages("mira", 1, first),
+        world.pages("mira", 2, second),
+        async {
+            gate.reached().await;
+            // The other one has taken what it could get by then.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let drawn = world.drawn(&pages, 0, 640);
+            let drawn = tokio::time::timeout(std::time::Duration::from_secs(10), drawn);
+            drawn.await.expect("it waited for Mira's files");
+            gate.open();
+        }
+    );
+    assert!(one.is_ok() && two.is_ok());
+    world.server.close().await;
+    std::fs::remove_dir_all(gate.0).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn whoever_loses_access_gets_no_more_pages() {
     let (gate, program) = Gate::new();
     let Some(world) = drawing(&[("DOCUMENT_WORKER", program.as_str())]).await else {

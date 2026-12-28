@@ -1,7 +1,13 @@
 //! When a series happens: RRULE, RDATE and EXDATE of RFC 5545, as far as
 //! calendars use them. A rule with a part that isn't known here is reported, so
 //! that nobody takes the times that are missing for free ones.
-use super::wire::{instant, midnight, zone};
+//!
+//! Others write these rules, also into calendars that they only share. So nothing here grows
+//! with what a rule says: a time is a number until somebody needs it, and [`Work`] ends.
+use super::{
+    DAY_MS,
+    wire::{midnight, zone},
+};
 use aulora_api::calendar::When;
 use jiff::{
     Span, Timestamp,
@@ -11,20 +17,34 @@ use jiff::{
 
 /// A daily event reaches a hundred years with it.
 const MAX_PERIODS: i64 = 40_000;
+/// More than any rule needs that people make.
+const MAX_LIST: usize = 100;
 
-/// One time of the series.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Time {
-    pub start: When,
-    pub end: When,
-    pub starts_at: i64,
-    pub ends_at: i64,
+/// How many days one request may still look at, for all its series together. A rule that
+/// begins long ago and counts, or that never fits, is cheap to write and slow to follow.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Work(u64);
+
+impl Work {
+    pub fn new(days: u64) -> Self {
+        Self(days)
+    }
+
+    /// Nothing is left, so times can be missing.
+    pub fn is_spent(self) -> bool {
+        self.0 == 0
+    }
+
+    fn take(&mut self, days: u64) -> bool {
+        self.0 = self.0.saturating_sub(days);
+        !self.is_spent()
+    }
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Times {
-    /// In order, without a double.
-    pub times: Vec<Time>,
+    /// When each of them starts. In order, without a double.
+    pub starts: Vec<i64>,
     /// The rule has something that isn't understood.
     pub unknown: bool,
 }
@@ -108,7 +128,9 @@ fn stamp(text: &str) -> Option<Until> {
 }
 
 fn numbers<T: std::str::FromStr>(list: &str) -> Option<Vec<T>> {
-    list.split(',').map(|text| text.parse().ok()).collect()
+    let some = list.split(',').take(MAX_LIST + 1);
+    let all: Vec<T> = some.map(|text| text.parse().ok()).collect::<Option<_>>()?;
+    (all.len() <= MAX_LIST).then_some(all)
 }
 
 fn rule(text: &str) -> Option<Rule> {
@@ -154,6 +176,9 @@ fn rule(text: &str) -> Option<Rule> {
                         number => number.parse::<i16>().ok().filter(|n| *n != 0)?,
                     };
                     rule.days.push((number, weekday(name)?));
+                    if rule.days.len() > MAX_LIST {
+                        return None;
+                    }
                 }
             }
             "BYMONTHDAY" => rule.month_days = numbers(value)?,
@@ -176,6 +201,10 @@ fn plus_months(date: Date, months: i64) -> Option<Date> {
     let year = i16::try_from(total.div_euclid(12)).ok()?;
     let month = i8::try_from(total.rem_euclid(12) + 1).ok()?;
     Date::new(year, month, 1).ok()
+}
+
+fn days_between(from: Date, to: Date) -> i64 {
+    from.until(to).map_or(0, |span| i64::from(span.get_days()))
 }
 
 /// Every day from `first` on, for this many days.
@@ -231,12 +260,57 @@ impl Rule {
             .collect()
     }
 
-    /// The days of the nth period, in order. `None` once dates end.
-    fn period(&self, start: Date, n: i64) -> Option<Vec<Date>> {
+    /// The first day of the nth period. `None` once dates end.
+    fn begins(&self, start: Date, n: i64) -> Option<Date> {
         let step = n.checked_mul(self.interval)?;
+        match self.freq {
+            Freq::Daily => plus_days(start, step),
+            Freq::Weekly => {
+                let back = i64::from(self.week_start.until(start.weekday()));
+                plus_days(start, step.checked_mul(7)? - back)
+            }
+            Freq::Monthly => plus_months(start, step),
+            Freq::Yearly => {
+                let year = i16::try_from(i64::from(start.year()) + step).ok()?;
+                Date::new(year, 1, 1).ok()
+            }
+        }
+    }
+
+    /// How many periods surely are over before this day. A rule that counts needs all of them.
+    fn over_before(&self, start: Date, day: Date) -> i64 {
+        if self.count.is_some() || day <= start {
+            return 0;
+        }
+        let months = |date: Date| i64::from(date.year()) * 12 + i64::from(date.month());
+        let units = match self.freq {
+            Freq::Daily => days_between(start, day),
+            Freq::Weekly => days_between(start, day) / 7,
+            Freq::Monthly => months(day) - months(start),
+            Freq::Yearly => i64::from(day.year() - start.year()),
+        };
+        (units / self.interval - 1).max(0)
+    }
+
+    /// How many days [`Self::period`] looks at.
+    fn cost(&self) -> u64 {
+        match self.freq {
+            Freq::Daily => 1,
+            Freq::Weekly => 7,
+            Freq::Monthly => 31,
+            Freq::Yearly => {
+                let is_plain =
+                    self.months.is_empty() && self.month_days.is_empty() && self.days.is_empty();
+                if is_plain { 1 } else { 366 }
+            }
+        }
+    }
+
+    /// The days of the period that begins with `first`, in order.
+    fn period(&self, start: Date, first: Date) -> Vec<Date> {
         let days = match self.freq {
             Freq::Daily => {
-                let date = plus_days(start, step)?;
+                let date = first;
                 let first = date.first_of_month();
                 let days = i64::from(date.days_in_month());
                 let fits = self.in_months(date)
@@ -244,19 +318,14 @@ impl Rule {
                     && self.in_days(date, first, days);
                 if fits { vec![date] } else { vec![] }
             }
-            Freq::Weekly => {
-                let back = i64::from(self.week_start.until(start.weekday()));
-                let first = plus_days(start, step.checked_mul(7)? - back)?;
-                span(first, 7)
-                    .filter(|date| self.in_months(*date))
-                    .filter(|date| match self.days.is_empty() {
-                        true => date.weekday() == start.weekday(),
-                        false => self.days.iter().any(|(_, day)| *day == date.weekday()),
-                    })
-                    .collect()
-            }
+            Freq::Weekly => span(first, 7)
+                .filter(|date| self.in_months(*date))
+                .filter(|date| match self.days.is_empty() {
+                    true => date.weekday() == start.weekday(),
+                    false => self.days.iter().any(|(_, day)| *day == date.weekday()),
+                })
+                .collect(),
             Freq::Monthly => {
-                let first = plus_months(start, step)?;
                 if self.in_months(first) {
                     self.of_month(first, start)
                 } else {
@@ -264,12 +333,10 @@ impl Rule {
                 }
             }
             Freq::Yearly => {
-                let year = i16::try_from(i64::from(start.year()) + step).ok()?;
-                let first = Date::new(year, 1, 1).ok()?;
                 if self.months.is_empty() && self.month_days.is_empty() {
                     if self.days.is_empty() {
                         // The 29th of February comes only in leap years.
-                        Date::new(year, start.month(), start.day())
+                        Date::new(first.year(), start.month(), start.day())
                             .into_iter()
                             .collect()
                     } else {
@@ -288,23 +355,21 @@ impl Rule {
             }
         };
         if self.positions.is_empty() {
-            return Some(days);
+            return days;
         }
         let count = i16::try_from(days.len()).unwrap_or(i16::MAX);
-        Some(
-            days.iter()
-                .zip(1..)
-                .filter(|(_, at)| {
-                    self.positions.contains(at) || self.positions.contains(&(at - count - 1))
-                })
-                .map(|(date, _)| *date)
-                .collect(),
-        )
+        days.iter()
+            .zip(1..)
+            .filter(|(_, at)| {
+                self.positions.contains(at) || self.positions.contains(&(at - count - 1))
+            })
+            .map(|(date, _)| *date)
+            .collect()
     }
 }
 
 /// The start of a series and how long each time is.
-struct Series<'a> {
+pub(super) struct Series<'a> {
     first: DateTime,
     /// `None` for whole days.
     zone: Option<(&'a str, TimeZone)>,
@@ -313,8 +378,8 @@ struct Series<'a> {
     length: i64,
 }
 
-impl Series<'_> {
-    fn new<'a>(start: &'a When, end: &When, calendar_zone: &str) -> Option<Series<'a>> {
+impl<'a> Series<'a> {
+    pub fn new(start: &'a When, end: &When, calendar_zone: &str) -> Option<Self> {
         let calendar = zone(calendar_zone);
         match (start, end) {
             (When::Day { date }, When::Day { date: end }) => {
@@ -341,42 +406,56 @@ impl Series<'_> {
         }
     }
 
+    /// The day on which this moment is here, or on which it would be.
+    fn day(&self, at: i64) -> Option<Date> {
+        let zone = self.zone.as_ref().map_or(&self.calendar, |(_, tz)| tz);
+        let at = Timestamp::from_millisecond(at).ok()?;
+        Some(zone.to_datetime(at).date())
+    }
+
     /// The time that begins at this local date and hour. An hour that a clock
     /// change skips moves on by the change, and one that comes twice is the
     /// first of them, as RFC 5545 says.
-    fn time(&self, local: DateTime) -> Option<Time> {
+    fn at(&self, local: DateTime) -> Option<i64> {
         match &self.zone {
-            Some((name, tz)) => {
-                let at = tz.to_zoned(local).ok()?.timestamp().as_millisecond();
-                self.moment(name, at)
-            }
-            None => {
-                let (first, last) = (local.date(), plus_days(local.date(), self.length)?);
-                let day = |date: Date| When::Day {
-                    date: date.to_string(),
-                };
-                Some(Time {
-                    start: day(first),
-                    end: day(last),
-                    starts_at: midnight(first, &self.calendar)?,
-                    ends_at: midnight(last, &self.calendar)?,
-                })
-            }
+            Some((_, tz)) => Some(tz.to_zoned(local).ok()?.timestamp().as_millisecond()),
+            None => midnight(local.date(), &self.calendar),
         }
     }
 
-    fn moment(&self, name: &str, at: i64) -> Option<Time> {
-        let end = at.checked_add(self.length)?;
-        let time = |at| When::Time {
-            at,
-            zone: name.to_owned(),
-        };
-        Some(Time {
-            start: time(at),
-            end: time(end),
-            starts_at: at,
-            ends_at: end,
-        })
+    /// The time that an RDATE names. A whole day begins at midnight, whatever it says.
+    fn settled(&self, at: i64) -> Option<i64> {
+        match &self.zone {
+            Some(_) => Some(at),
+            None => midnight(self.day(at)?, &self.calendar),
+        }
+    }
+
+    fn ends_at(&self, at: i64) -> Option<i64> {
+        match &self.zone {
+            Some(_) => at.checked_add(self.length),
+            None => midnight(plus_days(self.day(at)?, self.length)?, &self.calendar),
+        }
+    }
+
+    /// The start and the end of the time that starts at this moment, in words.
+    pub fn time(&self, at: i64) -> Option<(When, When)> {
+        match &self.zone {
+            Some((name, _)) => {
+                let time = |at| When::Time {
+                    at,
+                    zone: (*name).to_owned(),
+                };
+                Some((time(at), time(at.checked_add(self.length)?)))
+            }
+            None => {
+                let first = self.day(at)?;
+                let day = |date: Date| When::Day {
+                    date: date.to_string(),
+                };
+                Some((day(first), day(plus_days(first, self.length)?)))
+            }
+        }
     }
 
     /// The moments that an RDATE or EXDATE line names.
@@ -393,9 +472,7 @@ impl Series<'_> {
                     (Until::Moment(at), _) => at,
                     (Until::Day(date), None) => midnight(date, &self.calendar)?,
                     // Without a time it means the usual one.
-                    (Until::Day(date), Some(_)) => {
-                        self.time(date.to_datetime(self.first.time()))?.starts_at
-                    }
+                    (Until::Day(date), Some(_)) => self.at(date.to_datetime(self.first.time()))?,
                     (Until::Local(local), None) => midnight(local.date(), &self.calendar)?,
                     (Until::Local(local), Some((_, own))) => {
                         let zone = zone.as_ref().unwrap_or(own);
@@ -407,7 +484,7 @@ impl Series<'_> {
     }
 
     /// Whether the rule has ended before this time.
-    fn over(&self, until: Until, local: DateTime, time: &Time) -> bool {
+    fn over(&self, until: Until, local: DateTime, at: i64) -> bool {
         match until {
             Until::Day(last) => local.date() > last,
             Until::Local(last) => local > last,
@@ -415,32 +492,55 @@ impl Series<'_> {
             Until::Moment(last) if self.zone.is_none() => local
                 .to_zoned(TimeZone::UTC)
                 .map_or(true, |utc| utc.timestamp().as_millisecond() > last),
-            Until::Moment(last) => time.starts_at > last,
+            Until::Moment(last) => at > last,
         }
     }
 
-    /// Hands every time of the rule to `take`, in order, until that is false.
-    fn follow(&self, rule: &Rule, take: &mut dyn FnMut(Time) -> bool) {
+    /// The days on which a time can begin that touches the range, and some around them.
+    fn around(&self, (from, to): (i64, i64)) -> (Date, Date) {
+        let length = match &self.zone {
+            Some(_) => self.length / DAY_MS + 1,
+            None => self.length,
+        };
+        let first = self.day(from).and_then(|day| plus_days(day, -length - 2));
+        let last = self.day(to).and_then(|day| plus_days(day, 2));
+        (first.unwrap_or(Date::MIN), last.unwrap_or(Date::MAX))
+    }
+
+    /// Hands the times of the rule that can touch the range to `take`, in order, until that
+    /// is false.
+    fn follow(
+        &self,
+        rule: &Rule,
+        range: (i64, i64),
+        work: &mut Work,
+        take: &mut dyn FnMut(i64) -> bool,
+    ) {
         let (start, clock) = (self.first.date(), self.first.time());
+        let (early, late) = self.around(range);
+        let skipped = rule.over_before(start, early);
         let mut count = 0;
-        for n in 0..MAX_PERIODS {
-            let Some(days) = rule.period(start, n) else {
+        for n in skipped..skipped.saturating_add(MAX_PERIODS) {
+            let Some(first) = rule.begins(start, n) else {
                 return;
             };
+            if first > late || !work.take(rule.cost()) {
+                return;
+            }
+            let days = rule.period(start, first);
             for date in days.into_iter().filter(|date| *date >= start) {
-                let local = date.to_datetime(clock);
-                let Some(time) = self.time(local) else { return };
-                if rule
-                    .until
-                    .is_some_and(|until| self.over(until, local, &time))
-                {
-                    return;
-                }
-                if rule.count.is_some_and(|max| count >= max) {
+                if date > late || rule.count.is_some_and(|max| count >= max) {
                     return;
                 }
                 count += 1;
-                if !take(time) {
+                // An end before the range shows with the first day that isn't.
+                if date < early {
+                    continue;
+                }
+                let local = date.to_datetime(clock);
+                let Some(at) = self.at(local) else { return };
+                let is_over = rule.until.is_some_and(|until| self.over(until, local, at));
+                if is_over || !work.take(1) || !take(at) {
                     return;
                 }
             }
@@ -448,25 +548,40 @@ impl Series<'_> {
     }
 }
 
-/// The times of a series that touch `from..to`, at most `max` of them.
+/// Keeps the first ones.
+fn tidy(all: &mut Vec<i64>, max: usize) {
+    all.sort_unstable();
+    all.dedup();
+    all.truncate(max);
+}
+
+/// The first `max` times of a series that touch the range, without these.
 pub(super) fn times(
-    start: &When,
-    end: &When,
+    series: &Series<'_>,
     lines: &[String],
-    calendar_zone: &str,
+    without: &[i64],
     (from, to): (i64, i64),
     max: usize,
+    work: &mut Work,
 ) -> Times {
     let mut found = Times::default();
-    let Some(series) = Series::new(start, end, calendar_zone) else {
-        found.unknown = true;
-        return found;
+    let mut without = without.to_vec();
+    for line in lines {
+        if let Some((head, values)) = line.split_once(':')
+            && head.split(';').next() == Some("EXDATE")
+        {
+            match series.listed(head, values) {
+                Some(moments) => without.extend(moments),
+                None => found.unknown = true,
+            }
+        }
+    }
+    without.sort_unstable();
+    let fits = |at: i64| {
+        let touches = at < to && (at >= from || series.ends_at(at).is_some_and(|end| end > from));
+        touches && without.binary_search(&at).is_err()
     };
-    let mut without = Vec::new();
     let mut all = Vec::new();
-    let mut ruled = false;
-    let touches =
-        |time: &Time| time.starts_at < to && (time.ends_at > from || time.starts_at >= from);
     for line in lines {
         let Some((head, values)) = line.split_once(':') else {
             found.unknown = true;
@@ -475,47 +590,33 @@ pub(super) fn times(
         match head.split(';').next().unwrap_or_default() {
             "RRULE" => match rule(values) {
                 Some(rule) => {
-                    ruled = true;
-                    series.follow(&rule, &mut |time| {
-                        let goes_on = time.starts_at < to && all.len() < max;
-                        if touches(&time) {
-                            all.push(time);
+                    let mut own = 0;
+                    series.follow(&rule, (from, to), work, &mut |at| {
+                        if fits(at) {
+                            all.push(at);
+                            own += 1;
                         }
-                        goes_on
+                        at < to && own < max
                     });
                 }
-                None => found.unknown = true,
-            },
-            "EXDATE" => match series.listed(head, values) {
-                Some(moments) => without.extend(moments),
                 None => found.unknown = true,
             },
             "RDATE" => match series.listed(head, values) {
                 Some(moments) => {
-                    let times = moments.into_iter().filter_map(|at| match &series.zone {
-                        Some((name, _)) => series.moment(name, at),
-                        None => {
-                            let day = Timestamp::from_millisecond(at).ok()?;
-                            series.time(series.calendar.to_datetime(day))
-                        }
-                    });
-                    all.extend(times.filter(touches));
+                    let times = moments.into_iter().filter_map(|at| series.settled(at));
+                    all.extend(times.filter(|at| fits(*at)));
                 }
                 None => found.unknown = true,
             },
+            "EXDATE" => {}
             _ => found.unknown = true,
         }
+        tidy(&mut all, max);
     }
     // The first time counts, also if no rule names it or none is understood.
-    let first = instant(start, &series.calendar);
-    if !ruled || !all.iter().any(|time| Some(time.starts_at) == first) {
-        all.extend(series.time(series.first).filter(touches));
-    }
-    all.retain(|time| !without.contains(&time.starts_at));
-    all.sort_by_key(|time| time.starts_at);
-    all.dedup_by_key(|time| time.starts_at);
-    all.truncate(max);
-    found.times = all;
+    all.extend(series.at(series.first).filter(|at| fits(*at)));
+    tidy(&mut all, max);
+    found.starts = all;
     found
 }
 
@@ -525,6 +626,28 @@ mod tests {
 
     fn at(text: &str) -> i64 {
         text.parse::<Timestamp>().unwrap().as_millisecond()
+    }
+
+    fn time(at: i64) -> When {
+        When::Time {
+            at,
+            zone: "UTC".into(),
+        }
+    }
+
+    /// With enough work for all of them.
+    fn found(
+        (start, end): (&When, &When),
+        lines: &[String],
+        zone: &str,
+        range: (i64, i64),
+        max: usize,
+    ) -> Times {
+        let series = Series::new(start, end, zone).unwrap();
+        let mut work = Work::new(1_000_000);
+        let found = times(&series, lines, &[], range, max, &mut work);
+        assert!(!work.is_spent());
+        found
     }
 
     /// Local starts from 2026 to 2032, in Los Angeles, for an hour each.
@@ -538,20 +661,14 @@ mod tests {
         };
         let lines: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
         let range = (at("2026-01-01T00:00:00Z"), at("2032-01-01T00:00:00Z"));
-        let found = times(
-            &time(begin),
-            &time(begin + 3_600_000),
-            &lines,
-            "UTC",
-            range,
-            500,
-        );
+        let both = (&time(begin), &time(begin + 3_600_000));
+        let found = found(both, &lines, "UTC", range, 500);
         assert!(!found.unknown, "{lines:?}");
         found
-            .times
+            .starts
             .iter()
-            .map(|time| {
-                let start = Timestamp::from_millisecond(time.starts_at).unwrap();
+            .map(|at| {
+                let start = Timestamp::from_millisecond(*at).unwrap();
                 let local = zone(name).to_datetime(start);
                 local.strftime("%Y-%m-%d %H:%M").to_string()
             })
@@ -690,28 +807,23 @@ mod tests {
             "EXDATE;VALUE=DATE:20270708".to_owned(),
         ];
         let range = (at("2027-07-01T00:00:00Z"), at("2027-08-01T00:00:00Z"));
-        let found = times(
-            &day("2027-07-01"),
-            &day("2027-07-03"),
-            &lines,
-            "Europe/Berlin",
-            range,
-            500,
-        );
-        let starts: Vec<_> = found.times.iter().map(|time| &time.start).collect();
+        let (start, end) = (day("2027-07-01"), day("2027-07-03"));
+        let found = found((&start, &end), &lines, "Europe/Berlin", range, 500);
+        let series = Series::new(&start, &end, "Europe/Berlin").unwrap();
+        let times: Vec<_> = found.starts.iter().map(|at| series.time(*at)).collect();
+        let both = |start, end| Some((day(start), day(end)));
         assert_eq!(
-            starts,
-            [&day("2027-07-01"), &day("2027-07-15"), &day("2027-07-22")]
+            times,
+            [
+                both("2027-07-01", "2027-07-03"),
+                both("2027-07-15", "2027-07-17"),
+                both("2027-07-22", "2027-07-24"),
+            ]
         );
-        assert_eq!(found.times[1].end, day("2027-07-17"));
     }
 
     #[test]
     fn an_unknown_rule_says_so_and_shows_the_first_time() {
-        let time = |at| When::Time {
-            at,
-            zone: "UTC".into(),
-        };
         let start = at("2027-07-01T10:00:00Z");
         let range = (start - 1, start + 1_000_000_000);
         for line in [
@@ -722,34 +834,116 @@ mod tests {
             "junk",
         ] {
             let lines = [line.to_owned()];
-            let found = times(&time(start), &time(start + 1), &lines, "UTC", range, 500);
+            let both = (&time(start), &time(start + 1));
+            let found = found(both, &lines, "UTC", range, 500);
             assert!(found.unknown, "{line}");
-            assert_eq!(found.times.len(), 1, "{line}");
+            assert_eq!(found.starts, [start], "{line}");
         }
     }
 
     #[test]
     fn only_the_asked_range_and_number_come_back() {
-        let time = |at| When::Time {
-            at,
-            zone: "UTC".into(),
-        };
         let lines = ["RRULE:FREQ=DAILY".to_owned()];
         let start = at("2010-01-01T23:30:00Z");
         let range = (at("2027-07-02T00:00:00Z"), at("2027-07-04T00:00:00Z"));
         let hour = 3_600_000;
-        let found = times(&time(start), &time(start + hour), &lines, "UTC", range, 500);
+        let both = (&time(start), &time(start + hour));
         // The one that began the evening before still runs.
-        let starts: Vec<_> = found.times.iter().map(|time| time.starts_at).collect();
-        assert_eq!(
-            starts,
-            [
-                at("2027-07-01T23:30:00Z"),
-                at("2027-07-02T23:30:00Z"),
-                at("2027-07-03T23:30:00Z"),
-            ]
-        );
-        let found = times(&time(start), &time(start + hour), &lines, "UTC", range, 2);
-        assert_eq!(found.times.len(), 2);
+        let starts = [
+            at("2027-07-01T23:30:00Z"),
+            at("2027-07-02T23:30:00Z"),
+            at("2027-07-03T23:30:00Z"),
+        ];
+        assert_eq!(found(both, &lines, "UTC", range, 500).starts, starts);
+        assert_eq!(found(both, &lines, "UTC", range, 2).starts, starts[..2]);
+    }
+
+    /// A range far from the start gives the same as following the rule from its beginning.
+    #[test]
+    fn what_is_skipped_changes_nothing() {
+        let start = at("2024-01-31T22:00:00Z");
+        let both = (&time(start), &time(start + 5 * 3_600_000));
+        let all = (start, at("2031-01-01T00:00:00Z"));
+        for rule in [
+            "FREQ=DAILY;INTERVAL=3",
+            "FREQ=DAILY;BYDAY=MO,FR",
+            "FREQ=DAILY;UNTIL=20280615T220000Z",
+            "FREQ=DAILY;COUNT=1300",
+            "FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SU;WKST=SU",
+            "FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SU;WKST=MO",
+            "FREQ=WEEKLY;INTERVAL=5",
+            "FREQ=MONTHLY",
+            "FREQ=MONTHLY;INTERVAL=5;BYDAY=-1FR",
+            "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
+            "FREQ=YEARLY;INTERVAL=2;BYMONTH=6;BYMONTHDAY=1,-1",
+            "FREQ=YEARLY;BYDAY=20MO",
+        ] {
+            let lines = [format!("RRULE:{rule}")];
+            let every = found(both, &lines, "UTC", all, 5000).starts;
+            assert!(every.len() > 3, "{rule}");
+            for week in 0..350 {
+                let from = start + week * 7 * DAY_MS;
+                let to = from + 30 * DAY_MS;
+                let mut expected = every.clone();
+                expected.retain(|at| *at < to && at + 5 * 3_600_000 > from);
+                let some = found(both, &lines, "UTC", (from, to), 5000).starts;
+                assert_eq!(some, expected, "{rule} in week {week}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rule_can_take_only_so_much_work() {
+        let start = at("1990-01-01T09:00:00Z");
+        let (from, hour) = (at("2027-07-01T00:00:00Z"), 3_600_000);
+        let both = (time(start), time(start + hour));
+        let series = Series::new(&both.0, &both.1, "UTC").unwrap();
+        let range = (from, from + 62 * DAY_MS);
+        let look = |line: &str, days: u64| {
+            let mut work = Work::new(days);
+            let lines = [line.to_owned()];
+            let found = times(&series, &lines, &[], range, 2001, &mut work);
+            (found.starts.len(), work.is_spent())
+        };
+        // Its first 37 years cost nothing.
+        assert_eq!(look("RRULE:FREQ=DAILY", 200), (62, false));
+        // This one never comes, and ends with the range.
+        let never = "RRULE:FREQ=MONTHLY;BYMONTH=2;BYMONTHDAY=30";
+        assert_eq!(look(never, 400), (0, false));
+        // One that counts has to be followed from its beginning, as far as there is work.
+        let counted = "RRULE:FREQ=DAILY;COUNT=20000";
+        assert_eq!(look(counted, 20_000), (62, false));
+        assert_eq!(look(counted, 5_000), (0, true));
+        // A list that nobody needs is refused.
+        let long = format!("RRULE:FREQ=DAILY;BYDAY={}MO", "MO,".repeat(500));
+        assert_eq!(look(&long, 200), (0, false));
+    }
+
+    #[test]
+    fn many_dates_and_exceptions_leave_the_earliest() {
+        let start = at("2027-07-01T10:00:00Z");
+        let both = (time(start), time(start + 1));
+        let series = Series::new(&both.0, &both.1, "UTC").unwrap();
+        let day = |n: i64| {
+            let at = Timestamp::from_millisecond(start + n * DAY_MS).unwrap();
+            at.strftime("%Y%m%dT%H%M%SZ").to_string()
+        };
+        let list = |days: std::ops::Range<i64>| days.rev().map(day).collect::<Vec<_>>().join(",");
+        let lines = [
+            format!("RDATE:{}", list(0..60)),
+            // Its first times are all left out, and that doesn't use up the limit.
+            "RRULE:FREQ=DAILY".to_owned(),
+            format!("EXDATE:{}", list(0..20)),
+        ];
+        let range = (start, start + 60 * DAY_MS);
+        let mut work = Work::new(10_000);
+        let changed = [start + 21 * DAY_MS];
+        let found = times(&series, &lines, &changed, range, 5, &mut work);
+        let days: Vec<_> = found
+            .starts
+            .iter()
+            .map(|at| (at - start) / DAY_MS)
+            .collect();
+        assert_eq!(days, [20, 22, 23, 24, 25]);
     }
 }

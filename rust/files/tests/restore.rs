@@ -2,6 +2,7 @@ mod common;
 
 use aulora_files::{Choice, Clock, Command, Error, Files, ObjectStore, Resolve, Restored};
 use common::*;
+use sqlx::AssertSqlSafe;
 use std::sync::{Arc, atomic::AtomicI64};
 
 struct Backup {
@@ -26,10 +27,13 @@ async fn copy_database(env: &Env) -> String {
         .execute(&env.admin)
         .await
         .unwrap();
-    sqlx::query(&format!("CREATE DATABASE {copy} TEMPLATE {}", env.database))
-        .execute(&env.admin)
-        .await
-        .unwrap();
+    sqlx::query(AssertSqlSafe(format!(
+        "CREATE DATABASE {copy} TEMPLATE {}",
+        env.database
+    )))
+    .execute(&env.admin)
+    .await
+    .unwrap();
     copy
 }
 
@@ -105,10 +109,13 @@ impl Backup {
 
     async fn drop_all(self, pool: sqlx::PgPool) {
         within(pool.close()).await;
-        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
-            .execute(&self.env.admin)
-            .await
-            .unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP DATABASE {} WITH (FORCE)",
+            self.database
+        )))
+        .execute(&self.env.admin)
+        .await
+        .unwrap();
         self.env.drop_database().await;
     }
 }
@@ -175,7 +182,13 @@ async fn a_restore_ends_every_stage_for_good() {
     assert_eq!(state, "void");
     for back in ["staged", "verified", "live"] {
         let change = format!("UPDATE file_objects SET state='{back}' WHERE state='void'");
-        assert!(sqlx::query(&change).execute(&pool).await.is_err(), "{back}");
+        assert!(
+            sqlx::query(AssertSqlSafe(change))
+                .execute(&pool)
+                .await
+                .is_err(),
+            "{back}"
+        );
     }
     backup.drop_all(pool).await;
 }

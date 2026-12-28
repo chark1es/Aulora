@@ -9,8 +9,9 @@ use aulora_backend::{
     Unreachable, new_id, start, token_hash,
 };
 use futures_util::{SinkExt, StreamExt};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::{
+    io::Write as _,
     net::SocketAddr,
     sync::{
         Arc,
@@ -45,6 +46,31 @@ pub struct Fixture {
     database: String,
 }
 
+/// Longer than any test takes that CI runs with the others.
+const LONGEST: Duration = Duration::from_secs(5 * 60);
+
+/// Ends the whole program if this test still runs after [`LONGEST`], and says which one it was.
+/// Otherwise the job would run until its own limit, and its log would name nobody. It ends with
+/// the test's runtime. Whatever sets up a database for a test calls it.
+pub fn watch() {
+    // Those that are `ignore`d take long, and are asked for by themselves.
+    if std::env::args().any(|arg| arg.ends_with("ignored")) {
+        return;
+    }
+    // The harness names the thread of a test after it.
+    let name = std::thread::current().name().unwrap_or("a test").to_owned();
+    tokio::spawn(async move {
+        tokio::time::sleep(LONGEST).await;
+        // The harness keeps back what `eprintln` prints, but not this.
+        let minutes = LONGEST.as_secs() / 60;
+        let _ = writeln!(
+            std::io::stderr(),
+            "\n{name} hangs: it runs for {minutes} minutes"
+        );
+        std::process::exit(101);
+    });
+}
+
 /// `None` without a test database. CI's quick job always has one.
 pub async fn server(modules: Vec<Module>) -> Option<Fixture> {
     server_with(modules, |_| {}).await
@@ -62,10 +88,11 @@ pub async fn server_with(
             return None;
         }
     };
+    watch();
     let admin = PgPool::connect(&url).await.unwrap();
     let database = format!("test_{:032x}", rand::random::<u128>());
     // Only the generated hexadecimal name goes into the statement.
-    sqlx::query(&format!("CREATE DATABASE {database}"))
+    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .execute(&admin)
         .await
         .unwrap();
@@ -176,7 +203,7 @@ impl Fixture {
                  WHERE strpos(lower(c.value), lower(w)) > 0
                     OR strpos(c.value, encode(convert_to(w, 'UTF8'), 'hex')) > 0"
             );
-            let hits: Vec<String> = sqlx::query_scalar(&sql)
+            let hits: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
                 .bind(words)
                 .fetch_all(self.state.pool())
                 .await
@@ -191,12 +218,23 @@ impl Fixture {
     pub async fn close(self) {
         let unnamed = aulora_backend::unnamed_seals(&self.state).await;
         assert_eq!(unnamed.unwrap(), Vec::<String>::new(), "name these places");
-        self.state.pool().close().await;
-        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
-            .execute(&self.admin)
-            .await
-            .unwrap();
+        assert!(
+            close(self.state.pool()).await,
+            "something in this test still has a connection of the pool, perhaps a variable"
+        );
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP DATABASE {} WITH (FORCE)",
+            self.database
+        )))
+        .execute(&self.admin)
+        .await
+        .unwrap();
     }
+}
+
+/// Longer than a slow machine needs for its last statements.
+pub async fn close(pool: &PgPool) -> bool {
+    aulora_backend::stopping::close_within(pool, Duration::from_secs(20)).await
 }
 
 pub fn call<C: Command>(op: &str, epoch: i64, command: &C) -> Call {
@@ -211,6 +249,15 @@ pub struct Socket {
 impl Socket {
     pub async fn send(&mut self, frame: &Client) {
         self.send_text(serde_json::to_string(frame).unwrap()).await;
+    }
+
+    /// All at once, so that they arrive together.
+    pub async fn send_all(&mut self, frames: &[Client]) {
+        for frame in frames {
+            let text = serde_json::to_string(frame).unwrap();
+            self.ws.feed(Message::Text(text.into())).await.unwrap();
+        }
+        self.ws.flush().await.unwrap();
     }
 
     /// Something that no client would send.

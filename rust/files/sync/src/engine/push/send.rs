@@ -132,7 +132,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let link = self
             .fence(&mut db, claim, session, timeout, Request::Status)
             .await?;
-        if link.grant_revoked {
+        if link.cut_off {
             db.rollback().await?;
             return Ok(false);
         }

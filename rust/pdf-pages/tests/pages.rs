@@ -278,6 +278,40 @@ fn another_program_in_its_place_is_not_believed() {
     assert!(matches!(found, Err(Fault::Io(_))), "{found:?}");
 }
 
+/// It says so before it could do anything with a file from a stranger.
+#[cfg(unix)]
+#[test]
+fn a_process_that_is_not_closed_never_gets_the_file() {
+    let folder = std::env::temp_dir().join(format!("aulora-pdf-open-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let [script, answer, seen] = ["script", "answer", "seen"].map(|name| folder.join(name));
+    let ready = br#"{"Ready":{"closed":false,"memory":true,"ends":false}}"#;
+    let lengths = [(ready.len() as u64).to_le_bytes(), [0; 8]].concat();
+    std::fs::write(&answer, [&lengths[..], ready].concat()).unwrap();
+    let says = format!(
+        "/bin/cat '{}'\nexec /bin/cat > '{}'\n",
+        answer.display(),
+        seen.display()
+    );
+    std::fs::write(&script, says).unwrap();
+    let setup = Setup {
+        worker: "/bin/sh".into(),
+        argument: Some(&*String::leak(script.display().to_string())),
+        library: "/nowhere".into(),
+        fallback: None,
+        letters: None,
+        limits: Limits {
+            open: Duration::from_secs(5),
+            ..Limits::default()
+        },
+    };
+    let found = Pages::open(&setup, &simple(""), None).map(drop);
+    assert!(matches!(found, Err(Fault::Unguarded)), "{found:?}");
+    let seen = std::fs::read(&seen).unwrap_or_default();
+    assert!(!seen.windows(4).any(|it| it == b"%PDF"));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// The process starts in another folder than the one that this test runs in.
 #[cfg(unix)]
 #[test]

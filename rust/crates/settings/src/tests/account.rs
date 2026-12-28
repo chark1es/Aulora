@@ -242,12 +242,36 @@ fn a_picture_goes_up_and_then_onto_the_profile() {
         })
     );
 
-    // The bytes don't arrive. What had begun is given up at the server too.
+    // The server has no place for the bytes. That is no failure, however often it says so.
+    set(&mut app, photo(9));
+    app.done("attachments.start", started.clone());
+    let busy = json!({"code": "unavailable", "message": "Busy.", "retryAfterMs": 2_000});
+    for _ in 0..8 {
+        let (ticket, ..) = app.puts.pop().unwrap();
+        app.replied(ticket, 503, busy.to_string());
+        app.settle();
+        assert!(app.puts.is_empty(), "not at once");
+        assert!(app.settings.is_busy(&Page::Profile));
+        assert_eq!(app.settings.problem(&Page::Profile), None);
+        app.pass(4_000);
+        assert_eq!(app.puts.len(), 1);
+    }
+    let (ticket, ..) = app.puts.pop().unwrap();
+    app.replied(ticket, 204, String::new());
+    app.settle();
+    app.done("attachments.finish", json!("a1"));
+    app.done("attachments.setAvatar", Value::Null);
+
+    // The bytes don't arrive, and nobody says why. What had begun is given up at the server too.
     set(&mut app, photo(9));
     app.done("attachments.start", started);
-    let (ticket, ..) = app.puts.pop().unwrap();
-    app.replied(ticket, 503, String::new());
-    app.settle();
+    for _ in 0..4 {
+        let (ticket, ..) = app.puts.pop().unwrap();
+        app.replied(ticket, 503, String::new());
+        app.settle();
+        app.pass(4_000);
+    }
+    assert!(app.puts.is_empty());
     assert_eq!(app.last("attachments.discard").1["id"], "a1");
     assert!(app.settings.problem(&Page::Profile).is_some());
     assert!(!app.settings.is_busy(&Page::Profile));

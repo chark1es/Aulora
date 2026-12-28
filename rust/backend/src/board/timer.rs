@@ -10,17 +10,17 @@ use aulora_api::{
     access::Addon,
     board::{StartTimer, StopTimer},
 };
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use std::collections::HashMap;
 
 /// Adds the time that has passed and stops. The clock can't run backwards.
 const STOP: &str = "UPDATE cards SET tracked_ms = tracked_ms + greatest(0, $1 - timer_since),
     timer_user = NULL, timer_since = NULL WHERE timer_user IS NOT NULL AND";
 
-async fn stop(ctx: &mut Ctx, only: &str, of: Vec<String>) -> Result<()> {
+async fn stop(ctx: &mut Ctx, only: &'static str, of: Vec<String>) -> Result<()> {
     let now = ctx.now;
     let sql = format!("{STOP} {only} = ANY($2) RETURNING id, board_id");
-    let stopped: Vec<(String, String)> = sqlx::query_as(&sql)
+    let stopped: Vec<(String, String)> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(now)
         .bind(of)
         .fetch_all(ctx.db())

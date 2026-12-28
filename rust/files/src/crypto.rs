@@ -4,11 +4,6 @@
 //!
 //! Each segment's nonce ends with its number and with whether it is the last. So none opens in
 //! another place, and an object that was cut off doesn't open as a shorter one.
-//!
-//! Before that, `"AUF1" | key version | nonce | ciphertext and tag` was one piece. No release
-//! ever wrote it. It is still read for test servers with files from then, and has to go before
-//! 2.0 is released, once none of them needs it: here [`WHOLE`] with what asks for it, and
-//! `Body::Whole` in `read.rs`.
 
 use crate::Error;
 use chacha20poly1305::{KeyInit, Tag, XChaCha20Poly1305, XNonce, aead::AeadInPlace};
@@ -32,7 +27,6 @@ pub struct Binding<'a> {
     pub digest: &'a [u8],
 }
 
-const WHOLE: &[u8; 4] = b"AUF1";
 const SEGMENTS: &[u8; 4] = b"AUF2";
 /// The magic and the version of the key.
 const KIND: usize = 4 + 4;
@@ -50,13 +44,13 @@ fn segments(length: usize) -> usize {
     length.div_ceil(SEGMENT).max(1)
 }
 
-/// The most that an object of this many bytes takes, in either format.
+/// What an object of this many bytes takes.
 pub(crate) fn largest(length: usize) -> usize {
-    KIND + NONCE + length + segments(length) * TAG
+    HEADER + length + segments(length) * TAG
 }
 
-fn associated(name: &[u8], binding: &Binding, version: u32) -> Vec<u8> {
-    let mut data = name.to_vec();
+fn associated(binding: &Binding, version: u32) -> Vec<u8> {
+    let mut data = b"aulora-file-v2".to_vec();
     for part in [
         binding.key.as_bytes(),
         binding.file.as_bytes(),
@@ -94,25 +88,21 @@ impl Segments {
         Ok(Self {
             cipher: cipher(keys, version)?,
             start,
-            associated: associated(b"aulora-file-v2", binding, version),
+            associated: associated(binding, version),
             length,
         })
     }
 
-    /// For an object that begins with these bytes and holds this many. `None` if it is one
-    /// piece.
+    /// For an object that begins with these bytes and holds this many.
     pub fn of(
         keys: &dyn KeyProvider,
         binding: &Binding,
         envelope: &[u8],
         length: usize,
-    ) -> Result<Option<Self>, Error> {
-        let (magic, version, rest) = kind(envelope)?;
-        if magic == *WHOLE {
-            return Ok(None);
-        }
+    ) -> Result<Self, Error> {
+        let (version, rest) = kind(envelope)?;
         let (start, _) = rest.split_first_chunk::<START>().ok_or(Error::Altered)?;
-        Self::new(keys, binding, version, *start, length).map(Some)
+        Self::new(keys, binding, version, *start, length)
     }
 
     fn nonce(&self, index: usize) -> Result<XNonce, Error> {
@@ -157,14 +147,14 @@ impl Segments {
     }
 }
 
-/// The magic, the version of the key, and what follows.
-fn kind(envelope: &[u8]) -> Result<([u8; 4], u32, &[u8]), Error> {
+/// The version of the key, and what follows it.
+fn kind(envelope: &[u8]) -> Result<(u32, &[u8]), Error> {
     let (magic, rest) = envelope.split_first_chunk::<4>().ok_or(Error::Altered)?;
     let (version, rest) = rest.split_first_chunk::<4>().ok_or(Error::Altered)?;
-    if magic != WHOLE && magic != SEGMENTS {
+    if magic != SEGMENTS {
         return Err(Error::Altered);
     }
-    Ok((*magic, u32::from_be_bytes(*version), rest))
+    Ok((u32::from_be_bytes(*version), rest))
 }
 
 pub fn seal(
@@ -208,25 +198,12 @@ pub(crate) fn open_all(
     binding: &Binding,
     mut envelope: Vec<u8>,
 ) -> Result<(Vec<u8>, u32), Error> {
-    let (magic, version, rest) = kind(&envelope)?;
-    if magic == *WHOLE {
-        let (nonce, _) = rest.split_first_chunk::<NONCE>().ok_or(Error::Altered)?;
-        let nonce = XNonce::from(*nonce);
-        let sealed = &mut envelope[KIND + NONCE..];
-        let (bytes, tag) = sealed.split_last_chunk_mut::<TAG>().ok_or(Error::Altered)?;
-        let associated = associated(b"aulora-file-v1", binding, version);
-        cipher(keys, version)?
-            .decrypt_in_place_detached(&nonce, &associated, bytes, &Tag::from(*tag))
-            .map_err(|_| Error::Altered)?;
-        envelope.truncate(envelope.len() - TAG);
-        envelope.drain(..KIND + NONCE);
-        return Ok((envelope, version));
-    }
+    let (version, _) = kind(&envelope)?;
     // How much it holds follows from its size. If that is wrong, the last one doesn't open.
     let sealed = envelope.len().checked_sub(HEADER).ok_or(Error::Altered)?;
     let count = sealed.div_ceil(SEGMENT + TAG).max(1);
     let length = sealed.checked_sub(count * TAG).ok_or(Error::Altered)?;
-    let object = Segments::of(keys, binding, &envelope, length)?.ok_or(Error::Altered)?;
+    let object = Segments::of(keys, binding, &envelope, length)?;
     if segments(length) != count {
         return Err(Error::Altered);
     }
@@ -301,6 +278,12 @@ mod tests {
             open(&Keys(1), &bound, &sealed),
             Err(Error::NoKey(2))
         ));
+        // Nothing but the one form is read.
+        let other = [&b"AUF1"[..], &sealed[4..]].concat();
+        assert!(matches!(
+            open(&Keys(2), &bound, &other),
+            Err(Error::Altered)
+        ));
         for short in [&b"AUF1"[..], b"AUF2", b"AUF2\0\0\0\x01", &sealed[..HEADER]] {
             assert!(open(&Keys(2), &bound, short).is_err());
         }
@@ -327,13 +310,13 @@ mod tests {
         ] {
             let plain = long(length);
             let (sealed, _) = seal(&Keys(1), &bound, &plain).unwrap();
-            assert!(sealed.len() <= largest(length));
+            assert_eq!(sealed.len(), largest(length));
             assert!(
                 open(&Keys(1), &bound, &sealed).unwrap().0 == plain,
                 "{length}"
             );
             let object = Segments::of(&Keys(1), &bound, &sealed[..HEADER], length);
-            let object = object.unwrap().unwrap();
+            let object = object.unwrap();
             let mut all = Vec::new();
             for index in 0..segments(length) {
                 let part = sealed[object.stored(index)].to_vec();
@@ -348,9 +331,7 @@ mod tests {
         let bound = binding("o/1", "file", b"digest");
         let length = 3 * SEGMENT;
         let (sealed, _) = seal(&Keys(1), &bound, &long(length)).unwrap();
-        let object = Segments::of(&Keys(1), &bound, &sealed, length)
-            .unwrap()
-            .unwrap();
+        let object = Segments::of(&Keys(1), &bound, &sealed, length).unwrap();
         let part = |index| sealed[object.stored(index)].to_vec();
         assert!(object.open(1, part(1)).is_ok());
         for (index, other) in [(0, 1), (1, 0), (1, 2), (2, 1)] {
@@ -363,9 +344,7 @@ mod tests {
         // Cut after a segment, it looks like a shorter object that is whole.
         let cut = &sealed[..object.stored(2).start];
         assert!(matches!(open(&Keys(1), &bound, cut), Err(Error::Altered)));
-        let shorter = Segments::of(&Keys(1), &bound, cut, 2 * SEGMENT)
-            .unwrap()
-            .unwrap();
+        let shorter = Segments::of(&Keys(1), &bound, cut, 2 * SEGMENT).unwrap();
         assert!(shorter.open(0, part(0)).is_ok());
         assert!(matches!(shorter.open(1, part(1)), Err(Error::Altered)));
         // Two in each other's place.
@@ -375,33 +354,6 @@ mod tests {
         swapped[second].copy_from_slice(&part(0));
         assert!(matches!(
             open(&Keys(1), &bound, &swapped),
-            Err(Error::Altered)
-        ));
-    }
-
-    #[test]
-    fn an_object_in_one_piece_still_opens() {
-        use chacha20poly1305::aead::{Aead, Payload};
-        let bound = binding("o/1", "file", b"digest");
-        let nonce = [3; NONCE];
-        let payload = Payload {
-            msg: b"from before",
-            aad: &associated(b"aulora-file-v1", &bound, 1),
-        };
-        let cipher = cipher(&Keys(1), 1).unwrap();
-        let sealed = cipher.encrypt(&XNonce::from(nonce), payload).unwrap();
-        let mut envelope = [&WHOLE[..], &1_u32.to_be_bytes(), &nonce, &sealed].concat();
-        assert!(envelope.len() <= largest(b"from before".len()));
-        let (opened, version) = open(&Keys(2), &bound, &envelope).unwrap();
-        assert_eq!((&opened[..], version), (&b"from before"[..], 1));
-        assert!(
-            Segments::of(&Keys(2), &bound, &envelope, 11)
-                .unwrap()
-                .is_none()
-        );
-        *envelope.last_mut().unwrap() ^= 1;
-        assert!(matches!(
-            open(&Keys(2), &bound, &envelope),
             Err(Error::Altered)
         ));
     }

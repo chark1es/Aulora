@@ -608,6 +608,16 @@ impl Drive {
         (act, self.finish(now))
     }
 
+    /// Asks how a link stands now, before somebody ends it.
+    pub fn look_at_link(&mut self, file: &Id, link: &Id, now: Now) -> Out {
+        if self.is_online() {
+            let order = aulora_api::files::GetLink { link: link.clone() };
+            let (file, link) = (file.clone(), link.clone());
+            self.hub.send(order, Asked::Link { file, link });
+        }
+        self.finish(now)
+    }
+
     /// Keeps a file on this device for reading without a connection, or no longer.
     pub fn keep(&mut self, file: &Id, keep: bool, now: Now) -> (Result<(), String>, Out) {
         let known = self.known(file).cloned();
