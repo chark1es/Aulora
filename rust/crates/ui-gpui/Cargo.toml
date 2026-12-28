@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# What an input method does, for the tests of whole windows.
+fixtures = []
+
 [dependencies]
 aulora-board = { path = "../board" }
 aulora-client-log = { path = "../client-log" }

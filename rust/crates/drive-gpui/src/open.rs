@@ -8,6 +8,7 @@ use aulora_api::{
     documents::{Content, Edits},
     files::{Decision, File, Side},
 };
+use aulora_client_chat::merge;
 use aulora_client_edit::{
     find::Phrase,
     look::{text_change, typed_change, with_plain_breaks, with_steps},
@@ -138,6 +139,8 @@ struct Writing {
     /// What the shared state knows of it, with the line breaks of the file. The field has only
     /// one kind.
     known: String,
+    /// Somebody else has saved while an input method was composing here.
+    waits: bool,
     _follows: Subscription,
 }
 
@@ -323,7 +326,12 @@ impl FileView {
                 self.said = Some((why.clone().into(), true));
             }
             // Others' changes are in it. What is on screen is no longer what is saved.
-            Say::Reread(file) if *file == self.id => self.paper.grows_old(cx),
+            Say::Reread(file) if *file == self.id => {
+                // Without its text the field would go too, in the middle of a word.
+                if !self.is_composing(cx) {
+                    self.paper.grows_old(cx);
+                }
+            }
             // The words are nowhere else any more. They stay on screen until someone took them.
             Say::Rescue(all) => {
                 let own = all.iter().find(|one| one.file == self.id);
@@ -342,6 +350,11 @@ impl FileView {
 
     /// Takes over what the shared state has: the title, and the content once it is whole.
     fn follow(&mut self, cx: &mut Context<Self>) {
+        let composes = self.is_composing(cx);
+        let writing = self.writing.as_mut();
+        if !composes && writing.is_some_and(|own| std::mem::take(&mut own.waits)) {
+            return self.join_texts(cx);
+        }
         let Some(sheet) = self.sheet(cx) else {
             // Nobody is signed in there any more.
             self.paper.clear();
@@ -392,6 +405,9 @@ impl FileView {
         let types = types || self.paper.is_changing(cx);
         let new = content.map(|(revision, content)| (revision.to_string(), content));
         let new = new.filter(|(version, _)| known.as_ref() != Some(version) && !types);
+        // A field that is composing takes no other text.
+        let waits = composes && new.is_some();
+        let new = new.filter(|_| !composes);
         let unsaved = sheet.unsaved();
         let may = sheet.shown().is_some_and(|shown| shown.edit);
         let picture = self.wanted_picture(sheet);
@@ -417,6 +433,9 @@ impl FileView {
             });
             self.picture = Some((revision, view));
             self.zoom = Zoom::default();
+        }
+        if waits && let Some(writing) = &mut self.writing {
+            writing.waits = true;
         }
         self.look_at_slide(cx);
         self.follow_frame(cx);
@@ -522,15 +541,51 @@ impl FileView {
             self.writing = Some(Writing {
                 field,
                 known,
+                waits: false,
                 _follows: follows,
             });
         }
     }
 
+    /// Whether an input method is composing a word in the text.
+    fn is_composing(&self, cx: &App) -> bool {
+        let writing = self.writing.as_ref();
+        writing.is_some_and(|own| own.field.is_composing(cx))
+    }
+
+    /// An input method is done with its word, and somebody else has saved meanwhile. Their
+    /// version comes into the field, with what was written here.
+    fn join_texts(&mut self, cx: &mut Context<Self>) {
+        let Some(writing) = &self.writing else {
+            return;
+        };
+        let field = writing.field.clone();
+        let had = with_plain_breaks(&writing.known);
+        let (mine, chosen) = (field.value(cx), field.selection(cx).unwrap_or_default());
+        self.follow(cx);
+        let Some(writing) = &self.writing else {
+            return;
+        };
+        let both = merge::carry(&had, &mine, &with_plain_breaks(&writing.known));
+        if *field.value(cx) != *both {
+            let chosen = merge::follow(&mine, &both, chosen);
+            field.set_value_at(both, chosen, cx);
+        }
+        self.typed(cx);
+    }
+
+    /// Someone typed, or only the caret moved. A word that they are still choosing stays here,
+    /// because what is typed is saved for everybody.
     fn typed(&mut self, cx: &mut Context<Self>) {
+        if self.is_composing(cx) {
+            return;
+        }
         let Some(writing) = &mut self.writing else {
             return;
         };
+        if std::mem::take(&mut writing.waits) {
+            return self.join_texts(cx);
+        }
         let value = writing.field.value(cx);
         let before = writing.known.clone();
         let sent = match typed_change(&before, &value) {

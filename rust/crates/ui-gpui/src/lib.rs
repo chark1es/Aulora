@@ -18,6 +18,8 @@ pub mod features;
 mod fields;
 pub use fields::Field;
 mod fixture;
+#[cfg(feature = "fixtures")]
+pub mod fixtures;
 mod input;
 pub mod kit;
 mod layout;

@@ -3,7 +3,10 @@
 use std::rc::Rc;
 
 use aulora_api::{Id, notes::ArchiveNote};
-use aulora_client_chat::{document::Tick, merge::follow};
+use aulora_client_chat::{
+    document::Tick,
+    merge::{carry, follow},
+};
 use aulora_client_notes::{Mark, mark};
 use aulora_notebook::{
     Act, Against, Age, Doing, Notebook, Now, Out, Page, Saving, Say, State, words,
@@ -59,6 +62,8 @@ pub(crate) struct NoteView {
     body: Field,
     /// The version of the page that the fields have.
     shown: Option<u64>,
+    /// The title and the text that the page and the fields both had last.
+    had: (SharedString, SharedString),
     /// Counts what someone typed here.
     typed: u64,
     preview: bool,
@@ -108,6 +113,7 @@ impl NoteView {
             title,
             body,
             shown: None,
+            had: Default::default(),
             typed: 0,
             preview: false,
             side: None,
@@ -206,19 +212,25 @@ impl NoteView {
             // Access has ended. Nothing may stay in the fields.
             self.prose.set("");
             self.shown = None;
+            self.had = Default::default();
             self.title.set_value("", cx);
             self.body.set_value("", cx);
             return self.name_tab("Note".into(), cx);
         };
+        let version = page.version();
+        let composing = self.is_composing(cx);
+        let is_new = self.shown != Some(version) && !composing;
+        if is_new && self.shown.is_some() && page.is_writing() && self.fields(cx) != self.had {
+            // Somebody has just finished a word, and it isn't in the page yet.
+            return self.field_changed(cx);
+        }
         let title = page.title().to_owned();
-        let (version, there) = (page.version(), page.note().is_some());
+        let there = page.note().is_some();
         // While someone types, nobody sees it, and reading a long text takes time.
         if !page.is_writing() || self.preview || page.is_gone() {
             self.prose.set(page.body());
         }
-        let composing = self.title.is_composing(cx) || self.body.is_composing(cx);
-        let new = self.shown != Some(version) && !composing;
-        let body = new.then(|| page.body().to_owned());
+        let body = is_new.then(|| page.body().to_owned());
         let conflict = page.conflict();
         let people = page.note().map(|note| note.summary.last_editor.clone());
         let history = page.history();
@@ -233,6 +245,7 @@ impl NoteView {
         self.compare.set(compared.as_ref());
         if let Some(body) = body {
             self.shown = Some(version);
+            self.had = (title.clone().into(), body.clone().into());
             let old = self.body.value(cx);
             let chosen = self.body.selection(cx).unwrap_or_default();
             let chosen = follow(&old, &body, chosen);
@@ -260,19 +273,43 @@ impl NoteView {
         }
     }
 
-    /// Someone typed, or only the caret moved.
+    /// Whether an input method is composing a word in one of the fields.
+    fn is_composing(&self, cx: &App) -> bool {
+        self.title.is_composing(cx) || self.body.is_composing(cx)
+    }
+
+    /// The title and the text, as they stand there.
+    fn fields(&self, cx: &App) -> (SharedString, SharedString) {
+        (self.title.value(cx), self.body.value(cx))
+    }
+
+    /// Someone typed, or only the caret moved. A word that they are still choosing stays here,
+    /// because the page would save it for everybody.
     fn field_changed(&mut self, cx: &mut Context<Self>) {
         let Some(page) = self.page(cx).filter(|page| page.is_writing()) else {
             return;
         };
-        if self.shown != Some(page.version()) {
-            // The fields don't have yet what somebody else wrote.
-            return self.sync(cx);
+        if self.is_composing(cx) {
+            return;
         }
-        let (title, body) = (self.title.value(cx), self.body.value(cx));
-        let titled = (page.title() != &*title).then(|| title.to_string());
-        let worded = (page.body() != &*body).then(|| body.to_string());
+        let is_behind = self.shown != Some(page.version());
+        let (title, body) = self.fields(cx);
+        let changed = |had: &str, mine: &str, there: &str| {
+            // What somebody else wrote meanwhile stays, and so does what was written here.
+            let both = if is_behind {
+                carry(had, mine, there)
+            } else {
+                mine.to_owned()
+            };
+            (both != there).then_some(both)
+        };
+        let titled = changed(&self.had.0, &title, page.title());
+        let worded = changed(&self.had.1, &body, page.body());
+        self.had = (title, body);
         if titled.is_none() && worded.is_none() {
+            if is_behind {
+                self.sync(cx);
+            }
             return;
         }
         self.typed += 1;
@@ -282,8 +319,14 @@ impl NoteView {
         if let Some(body) = worded {
             self.with(cx, |book, note, now| book.typed_body(note, body, now));
         }
-        // These fields have it already. Those of other views take it over.
-        self.shown = self.page(cx).map(Page::version);
+        let page = self.page(cx);
+        let is_same = |page: &&Page| *page.title() == *self.had.0 && *page.body() == *self.had.1;
+        if !is_behind || page.filter(is_same).is_some() {
+            // These fields have it already. Those of other views take it over.
+            self.shown = page.map(Page::version);
+        } else {
+            self.sync(cx);
+        }
     }
 
     fn begin(&mut self, cx: &mut Context<Self>) {

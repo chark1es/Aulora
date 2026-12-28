@@ -1,6 +1,10 @@
 //! The files of an account in a whole window, with nothing but the keyboard. The test plays the
 //! server, as in the tests of the chat.
-use crate::{chat::tests::Stage, desktop::tests::type_in, settings_tests::refuse};
+use crate::{
+    chat::tests::Stage,
+    desktop::tests::{compose, type_in},
+    settings_tests::refuse,
+};
 use aulora_account::{Bytes, Event, fixtures::id};
 use aulora_api::{
     Code, Failure, Server,
@@ -1772,6 +1776,48 @@ fn versions<'a>(all: &'a [(i64, &'a str)]) -> impl Fn(&Value) -> Value + 'a {
         let (at, text) = own.unwrap_or_else(|| panic!("nobody has {asked}"));
         version(*at, text)
     }
+}
+
+/// Whoever writes Japanese pauses while they choose a word, and typing saves by itself.
+#[gpui::test]
+fn a_word_is_saved_in_a_file_only_once_it_is_chosen(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    let opened = json!({"file": file(1), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    stage.answer("files.conflicts", &json!([]), cx);
+    stage.answer("files/view", &version(1, "tiles"), cx);
+    says(&mut stage, "Text of the file", cx);
+    tab_until(&stage, "Text of the file", cx);
+    compose(stage.window, Some("あお"), cx);
+    settles(cx);
+    stage.wait("the store", cx, |_, _| true);
+    assert!(stage.question("files/edit").is_none());
+    // Somebody else saves meanwhile.
+    stage.wait("the file's stream", cx, |this, _| {
+        let own = |frame: &Value| frame["stream"] == "file:lake";
+        this.frames.iter().any(own)
+    });
+    let news = json!({"file": file(2), "conflicts": []});
+    stage.snapshot("file:lake", 2, news, cx);
+    settles(cx);
+    let opened = json!({"file": file(2), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/b", "links": []});
+    stage.answer("files.open", &opened, cx);
+    stage.answer("files/view", &version(2, "tiles and slate"), cx);
+    compose(stage.window, Some("青い"), cx);
+    settles(cx);
+    stage.wait("the store", cx, |_, _| true);
+    assert!(stage.question("files/edit").is_none());
+    compose(stage.window, None, cx);
+    settles(cx);
+    stage.wait("the edit", cx, |this, _| {
+        this.question("files/edit").is_some()
+    });
+    let edits = stage.question("files/edit").unwrap()["edits"].clone();
+    let step = json!({"start": 0, "end": 0, "seen": "", "new": "青い"});
+    assert_eq!(edits, json!({"kind": "text", "steps": [step]}));
 }
 
 /// Mira has changed the first line, and somebody else the third and the end.

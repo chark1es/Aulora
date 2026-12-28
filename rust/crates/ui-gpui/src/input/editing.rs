@@ -20,6 +20,27 @@ impl TextInput {
         )
     }
 
+    /// Whoever goes on to something else has chosen the word that stands there. The system
+    /// doesn't say so, and the field would count as composing from then on.
+    pub(super) fn end_with_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let here = window.window_handle().window_id();
+        if self
+            .leaves
+            .as_ref()
+            .is_some_and(|(known, _)| *known == here)
+        {
+            return;
+        }
+        let focus = self.focus_handle.clone();
+        let leaves = cx.on_blur(&focus, window, |this, window, cx| {
+            // With another app in front, the input method goes on with the same word later.
+            if window.is_window_active() && this.marked_range.is_some() {
+                this.unmark_text(window, cx);
+            }
+        });
+        self.leaves = Some((here, leaves));
+    }
+
     /// Puts `new_text` in the place of `range`, or else of the composition or
     /// the selection.
     pub(super) fn replace(

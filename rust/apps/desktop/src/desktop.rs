@@ -2354,6 +2354,17 @@ pub(crate) mod tests {
         view.simulate_input(text);
         view.run_until_parked();
     }
+
+    /// An input method shows this unfinished word, or is done with it.
+    pub(crate) fn compose(
+        window: WindowHandle<Shell>,
+        word: Option<&str>,
+        cx: &mut TestAppContext,
+    ) {
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        view.update(|w, cx| aulora_ui_gpui::fixtures::compose(word, w, cx));
+        view.run_until_parked();
+    }
     fn unsent(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> bool {
         window.update(cx, |shell, _, _| shell.unsent()).unwrap()
     }
