@@ -54,8 +54,8 @@ define_class!(
                     );
                 }
             }
-            if self.is_search() {
-                self.add_search();
+            if let Some(kind) = self.search() {
+                self.add_search(kind);
             }
         }
 
@@ -131,7 +131,7 @@ define_class!(
 );
 
 /// Sets everything each time, because the cell may have been a row of another kind.
-fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
+pub fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
     let content = UIListContentConfiguration::subtitleCellConfiguration(mtm);
     // A paragraph of a longer text has no title.
     let filled = |text: &str| (!text.is_empty()).then(|| string(text));
@@ -236,19 +236,20 @@ impl List {
         );
     }
 
-    fn is_search(&self) -> bool {
+    fn search(&self) -> Option<Kind> {
         let view = self.ivars().view.borrow();
-        view.shape.fields.contains(&Kind::Search)
+        let mut fields = view.shape.fields.iter().copied();
+        fields.find(|kind| kind.is_search())
     }
 
-    fn add_search(&self) {
+    fn add_search(&self, kind: Kind) {
         let mtm = self.mtm();
         let search = UISearchController::initWithSearchResultsController(mtm.alloc(), None);
         // This list shows the results itself, so they must stay clear and tappable.
         search.setObscuresBackgroundDuringPresentation(false);
         search.setHidesNavigationBarDuringPresentation(false);
         let bar = search.searchBar();
-        let label = string(Kind::Search.label());
+        let label = string(kind.label());
         bar.setPlaceholder(Some(&label));
         bar.setText(Some(&string(&app::searched())));
         let field = bar.searchTextField();

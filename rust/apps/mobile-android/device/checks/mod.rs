@@ -39,6 +39,10 @@ const SERVER: &[(&str, Check)] = &[
         server::writes,
     ),
     (
+        "server: an emoji is found by its name, and said by it",
+        server::reacts,
+    ),
+    (
         "server: a photo is picked, sent without its place, and opened",
         server::sends_a_photo,
     ),

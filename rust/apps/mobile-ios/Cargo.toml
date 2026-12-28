@@ -19,6 +19,11 @@ name = "checks"
 path = "device/lib.rs"
 crate-type = ["cdylib"]
 
+[features]
+# Calls with LiveKit. It links a large libwebrtc and needs two settings for that, so only the
+# builds that people get and a job of its own have it. See crates/calls.
+calls = ["aulora-media/livekit"]
+
 [dependencies]
 aulora-account = { path = "../../crates/account" }
 aulora-api-client = { path = "../../crates/api-client" }
@@ -30,7 +35,9 @@ aulora-api = { path = "../../crates/api" }
 # UIKit, the keychain and the certificate check. The rest runs in host tests.
 [target.'cfg(target_os = "ios")'.dependencies]
 aulora-api = { path = "../../crates/api" }
+aulora-calls = { path = "../../crates/calls" }
 aulora-chat = { path = "../../crates/chat" }
+aulora-media = { path = "../../crates/media", default-features = false }
 aulora-screens = { path = "../../crates/screens" }
 aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
@@ -136,6 +143,7 @@ features = [
     "UIApplication",
     "UIBackgroundConfiguration",
     "UIBarAppearance",
+    "UIBarCommon",
     "UIBarButtonItem",
     "UIBarItem",
     "UIButton",
@@ -146,6 +154,7 @@ features = [
     "UIContentSizeCategoryAdjusting",
     "UIContextMenuConfiguration",
     "UIControl",
+    "UIDeferredMenuElement",
     "UIDevice",
     "UIDocumentPickerViewController",
     "UIFont",
@@ -170,6 +179,9 @@ features = [
     "UINavigationController",
     "UINavigationItem",
     "UIPasteboard",
+    "UIPopoverPresentationController",
+    "UIPopoverSupport",
+    "UIPresentationController",
     "UIResponder",
     "UIScene",
     "UISceneOptions",
