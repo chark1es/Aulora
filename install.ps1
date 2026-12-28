@@ -93,6 +93,8 @@ function Initialize-ReleaseCheckout {
   if ($LASTEXITCODE -ne 0) { Write-InstallError "could not check out $latest" }
   # The checkout replaced this script; run the release's installer instead.
   $forward = foreach ($entry in $ScriptParameters.GetEnumerator()) {
+    # Not as an argument, where quotes could get lost and others could read it.
+    if ($entry.Key -eq "OwnerPassword") { $env:AULORA_OWNER_PASSWORD = $entry.Value; continue }
     "-$($entry.Key)"
     if ($entry.Value -isnot [System.Management.Automation.SwitchParameter]) { [string]$entry.Value }
   }
@@ -119,7 +121,7 @@ if ($Help) {
 }
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$DockerDir = Join-Path $Root "infra\docker"
+$DockerDir = Join-Path $Root "infra/docker"
 $EnvFile = if ($env:AULORA_ENV_FILE) { $env:AULORA_ENV_FILE } else { Join-Path $DockerDir ".env" }
 $EnvExample = Join-Path $DockerDir ".env.example"
 
@@ -138,23 +140,50 @@ docker compose wait --help *> $null
 if ($LASTEXITCODE -ne 0) { Write-InstallError "update Docker Compose: the installer requires the wait command" }
 if (-not (Test-Path -LiteralPath $EnvExample)) { Write-InstallError "missing $EnvExample" }
 
-function Write-EnvValue([string]$Path, [string]$Key, [string]$Value) {
-  $pattern = "^\s*(export\s+)?$([regex]::Escape($Key))="
-  $found = $false
-  $updated = foreach ($line in (Get-Content -LiteralPath $Path)) {
-    if ($line -match $pattern) { $found = $true; "$Key=$Value" } else { $line }
+# Compose cuts at " #", reads quotes and backslashes, and replaces `$NAME`. This
+# writes a value so that Compose passes on exactly what was typed. Like env_quote
+# in infra/docker/helpers.sh.
+function ConvertTo-EnvValue([string]$Value) {
+  if ($Value -cmatch '^[A-Za-z0-9_@%+:,./=-]*$') { return $Value }
+  return '"' + $Value.Replace('\', '\\').Replace('"', '\"').Replace('$', '$$') + '"'
+}
+function ConvertFrom-EnvValue([string]$Written) {
+  $value = $Written.Trim()
+  if ($value -match '^"((?:[^"\\]|\\.)*)"') {
+    return [regex]::Replace($Matches[1], '\\(["\\$])|\$(\$)', { param($m) $m.Groups[1].Value + $m.Groups[2].Value })
   }
-  $updated = @($updated)
-  if (-not $found) { $updated += "$Key=$Value" }
+  if ($value -match "^'([^']*)'") { return $Matches[1] }
+  return ($value -split ' #', 2)[0].TrimEnd().Replace('$$', '$')
+}
+# Replaces the active line. Without one it takes the place of the commented
+# example, and without that it goes to the end.
+function Write-EnvValue([string]$Path, [string]$Key, [string]$Value) {
+  $name = [regex]::Escape($Key)
+  $new = "$Key=" + (ConvertTo-EnvValue $Value)
+  $lines = @(Get-Content -LiteralPath $Path)
+  $pattern = "^\s*(export\s+)?$name="
+  if (-not ($lines -match $pattern)) { $pattern = "^\s*#\s*$name=" }
+  $found = $false
+  $updated = @(foreach ($line in $lines) {
+    if ($line -notmatch $pattern) { $line }
+    elseif (-not $found) { $found = $true; $new }
+    elseif ($line -match '^\s*#') { $line }
+  })
+  if (-not $found) { $updated += $new }
   Set-Content -LiteralPath $Path -Value $updated -Encoding utf8
 }
 
 if (Test-Path -LiteralPath $EnvFile) {
   Write-Log "using the existing $EnvFile (idempotent re-run)"
+  if ($Email -or $OwnerPassword) {
+    Write-Log "keeping the owner of this installation; an email or password given now is not used"
+  }
+  $Email = ""
   foreach ($line in (Get-Content -LiteralPath $EnvFile)) {
     if ($line -match '^\s*(?:export\s+)?(SITE_URL|WEB_PORT|OWNER_EMAIL)=(.*)$') {
-      $value = $Matches[2].Trim().Trim('"').Trim("'")
-      switch ($Matches[1]) {
+      $key = $Matches[1]
+      $value = ConvertFrom-EnvValue $Matches[2]
+      switch ($key) {
         'SITE_URL' { $SiteUrl = $value }
         'WEB_PORT' { if ($value) { $Port = $value } }
         'OWNER_EMAIL' { $Email = $value }
@@ -168,7 +197,7 @@ if (Test-Path -LiteralPath $EnvFile) {
   if (-not $Email) { Write-InstallError "set -Email (or AULORA_OWNER_EMAIL) for the owner account" }
   if (-not $OwnerPassword) {
     $secure = Read-Host "Owner password (16+ chars)" -AsSecureString
-    $OwnerPassword = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+    $OwnerPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR(
       [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
     )
   }
@@ -178,6 +207,12 @@ if (Test-Path -LiteralPath $EnvFile) {
 
 if (-not $SiteUrl) { $SiteUrl = "http://localhost:$Port" }
 $OwnerName = if ($env:AULORA_OWNER_NAME) { $env:AULORA_OWNER_NAME } else { $Name }
+# .env has one line for each value.
+foreach ($given in @($Name, $Instance, $Email, $OwnerName, $OwnerPassword, $SiteUrl, $Port)) {
+  if ($given -match '[\x00-\x1f\x7f]') {
+    Write-InstallError "names, the email, the password, the URL and the port must not contain a line break or another control character"
+  }
+}
 
 function Invoke-Compose([string[]]$Arguments) {
   Push-Location $DockerDir
@@ -205,13 +240,15 @@ if ($DryRun) {
 
 if (-not (Test-Path -LiteralPath $EnvFile)) {
   Copy-Item -LiteralPath $EnvExample -Destination $EnvFile
-  # Generate the bot runner token now so Compose has it when it first creates the
-  # runner; `setup` keeps an existing value instead of generating its own.
-  $tokenBytes = New-Object byte[] 48
-  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-  try { $rng.GetBytes($tokenBytes) } finally { $rng.Dispose() }
-  $runnerToken = [Convert]::ToBase64String($tokenBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
-  Write-EnvValue $EnvFile "BOT_RUNNER_TOKEN" $runnerToken
+  # Generate the tokens of the bot runner and the transcriber now so Compose has
+  # them when it first creates both; `setup` keeps an existing value instead of
+  # generating its own.
+  foreach ($key in @("BOT_RUNNER_TOKEN", "TRANSCRIBER_TOKEN")) {
+    $tokenBytes = New-Object byte[] 48
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($tokenBytes) } finally { $rng.Dispose() }
+    Write-EnvValue $EnvFile $key ([Convert]::ToBase64String($tokenBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_'))
+  }
   Write-EnvValue $EnvFile "INSTANCE_NAME" $Instance
   Write-EnvValue $EnvFile "WORKSPACE_NAME" $Name
   Write-EnvValue $EnvFile "OWNER_EMAIL" $Email
@@ -259,5 +296,10 @@ if ($Backups) {
   Invoke-Compose @("--profile", "backups", "up", "-d", $UpFlag)
 }
 
-Write-Log "ready. Open $SiteUrl and sign in as $Email."
+if ($Email) {
+  Write-Log "ready. Open $SiteUrl and sign in as $Email."
+} else {
+  Write-Log "ready. Open $SiteUrl and sign in."
+  Write-Log "No owner yet? Create one there with the setup token from: (cd infra/docker; docker compose logs setup)"
+}
 Write-Log "Logs: (cd infra/docker; docker compose logs -f setup)"

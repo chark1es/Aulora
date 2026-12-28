@@ -7,6 +7,9 @@
 #
 # With tags, it also shows what the old call returns for their Compose files.
 #
+# Then it lets install.sh write .env files with difficult values, and checks that
+# Compose hands `setup` exactly what was typed.
+#
 # Checksums are those published with each release. Raise the last version now and
 # then; the first is the oldest one deploy.sh accepts.
 set -euo pipefail
@@ -41,6 +44,33 @@ web="$(sed -n '/^  web:$/,/^    image:/ s/^    image: //p' docker-compose.yml |
   sed 's/\${[A-Z_]*:-\([^}]*\)}/\1/g')"
 [[ "$engine" == *@sha256:* && "$web" == */aulora-web:* ]] || bad "read '$engine' and '$web'"
 
+# Dollar signs, quotes, comments, spaces and backslashes all mean something in
+# .env. The last one ends with a backslash, next to the closing quote.
+TYPED=(
+  "correct horse battery staple"
+  'costs $5, $HOME and ${PATH} or $$'
+  ' spaces "around" the #hash and it'"'"'s fine '
+  'back\slash \n \" \$x \\ and one more\'
+)
+OWNER="Théo O'Neil"
+TEAM='Theo "T" #1 $team'
+number=0
+for words in "${TYPED[@]}"; do
+  number=$((number + 1))
+  mkdir "$WORK/typed-$number"
+  cp docker-compose.yml "$WORK/typed-$number/"
+  AULORA_ENV_FILE="$WORK/typed-$number/.env" AULORA_ALLOW_ANY_BRANCH=1 AULORA_OWNER_NAME="$OWNER" \
+    "$DOCKER_DIR/../../install.sh" --no-start --name "$TEAM" --instance typed \
+    --email owner@example.test --password "$words" > "$WORK/log" 2>&1 ||
+    { cat "$WORK/log" >&2; bad "install.sh refused the values"; }
+done
+
+# What `setup` gets for a key. `config` doubles every dollar sign that it prints.
+received() {
+  docker compose config --format json 2> "$WORK/log" |
+    jq -j --arg key "$1" '.services.setup.environment[$key] | gsub("[$][$]"; "$")'
+}
+
 for entry in "${VERSIONS[@]}"; do
   read -r version checksum <<< "$entry"
   export DOCKER_CONFIG="$WORK/compose-$version"
@@ -72,6 +102,18 @@ for entry in "${VERSIONS[@]}"; do
     # Those releases' updaters stopped at more than one line.
     [ "$lines" -gt 1 ] || bad "$tag could have been installed with Compose $version"
   done
+  for number in $(seq "${#TYPED[@]}"); do
+    (
+      cd "$WORK/typed-$number"
+      # The added x keeps a value's spaces and line ends.
+      [ "$(received OWNER_PASSWORD; echo x)" = "${TYPED[number - 1]}x" ] ||
+        bad "Compose $version reads another password than the one typed (number $number)"
+      [ "$(received OWNER_NAME; echo x)" = "${OWNER}x" ] || bad "the owner's name changed"
+      [ "$(received OWNER_EMAIL)" = owner@example.test ] || bad "the owner's address changed"
+      [ "$(received WORKSPACE_NAME; echo x)" = "${TEAM}x" ] || bad "the workspace's name changed"
+    )
+  done
+  printf 'ok: setup gets all %s passwords and names as they were typed\n' "${#TYPED[@]}"
   if ./update/service-image.sh no-such-service > /dev/null 2>&1; then
     bad "service-image.sh accepted an unknown service"
   fi

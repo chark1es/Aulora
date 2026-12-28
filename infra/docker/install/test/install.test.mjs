@@ -7,12 +7,14 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { decodeEnvValue } from "../../update/env-value.mjs";
 
 // These tests exercise the bash installer's argument/plan handling. They are
 // skipped where bash is unavailable, and never run docker. A temp
@@ -675,5 +677,85 @@ test("Ctrl+C during a download ends the installer at once", {
     assert.doesNotMatch(result.stdout + result.stderr, /Trying again|from source/);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+// Every character that .env treats in its own way.
+const DIFFICULT = {
+  name: "Theo's #1 team",
+  email: "owner+first@example.test",
+  words: ` two $words, \${ONE} #more "quoted" and 'single' \\ at the end\\`,
+};
+
+/** The values of an .env file, each of which may stand there once. */
+function envValues(file) {
+  const values = new Map();
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const match = /^([A-Z0-9_]+)=(.*)$/.exec(line);
+    if (match === null) continue;
+    assert.ok(!values.has(match[1]), `${match[1]} is there twice`);
+    values.set(match[1], decodeEnvValue(match[2]));
+  }
+  return values;
+}
+
+test("everything that is given to the installer arrives in .env", { skip }, () => {
+  const dir = makeEnvDir();
+  try {
+    const { name, email, words } = DIFFICULT;
+    const given = ["--name", name, "--instance", "first-team", "--email", email];
+    given.push("--password", words, "--port", "9090", "--site-url", "https://chat.example.test");
+    const result = run([...given, "--no-start"], dir, { AULORA_OWNER_NAME: "Théo O'Neil" });
+    assert.equal(result.status, 0, result.stderr);
+    const file = join(dir, ".env");
+    const values = envValues(file);
+    assert.equal(values.get("OWNER_PASSWORD"), words);
+    assert.equal(values.get("OWNER_EMAIL"), email);
+    assert.equal(values.get("OWNER_NAME"), "Théo O'Neil");
+    assert.equal(values.get("WORKSPACE_NAME"), name);
+    assert.equal(values.get("INSTANCE_NAME"), "first-team");
+    assert.equal(values.get("WEB_PORT"), "9090");
+    assert.equal(values.get("SITE_URL"), "https://chat.example.test");
+    for (const key of ["BOT_RUNNER_TOKEN", "TRANSCRIBER_TOKEN"])
+      assert.match(values.get(key), /^[A-Za-z0-9_-]{48,}$/);
+    // In place of the commented example, not next to it.
+    assert.doesNotMatch(readFileSync(file, "utf8"), /^# *OWNER_/m);
+    assert.equal(statSync(file).mode & 0o077, 0, "only its owner can read it");
+    assert.ok(!result.stdout.includes(words), "the password is not printed");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a value with a line break is refused before anything is written", { skip }, () => {
+  const dir = makeEnvDir();
+  try {
+    const words = "two lines of\nsixteen characters";
+    const result = run(["--email", DIFFICULT.email, "--password", words, "--no-start"], dir);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /owner password must not contain a line break/);
+    assert.equal(existsSync(join(dir, ".env")), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("running it again on a server whose owner was made in the app adds no owner", {
+  skip,
+}, () => {
+  const dir = makeEnvDir();
+  try {
+    // As the installers up to 1.9.1 left it: the owner is only an example.
+    const file = join(dir, ".env");
+    const example = readFileSync(join(REPO_ROOT, "infra/docker/.env.example"), "utf8");
+    writeFileSync(file, example);
+    const result = run(["--email", DIFFICULT.email, "--password", DIFFICULT.words], dir);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(file, "utf8"), example);
+    assert.match(result.stdout, /keeping the owner of this installation/);
+    assert.match(result.stdout, /Open http:\/\/localhost:8080 and sign in\.\n/);
+    assert.doesNotMatch(result.stdout, /sign in as/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -2,7 +2,7 @@
 # Updates a real server from the published release 1.9.1 to this checkout, the
 # way an operator does, with the Compose version of this machine.
 #
-#   update-live.sh apply      ./update.sh --apply
+#   update-live.sh apply      ./update.sh --apply, then a new server with install.sh
 #   update-live.sh restart    ./update.sh --download, then --restart
 #
 # This checkout becomes a synthetic release in a scratch Git repository, with its
@@ -216,12 +216,56 @@ updated() {
   ok "a backup finished on the volume that $FROM left behind, and is recorded"
 }
 
+# Prints the status of a sign-in: sign_in <password>
+sign_in() {
+  jq -n --arg password "$1" '{email: "first@example.test", $password}' |
+    curl -sS -o "$WORK/sign-in.json" -w '%{http_code}' -H 'content-type: application/json' \
+      -H 'origin: http://localhost:8080' --data-binary @- \
+      http://127.0.0.1:3211/api/auth/sign-in/email
+}
+
+# The owner given to install.sh can sign in, also after it runs a second time.
+installed() {
+  local words team attempt started expected
+  # Everything that .env treats in its own way.
+  words=' two $words, ${ONE} #more "quoted" and '"'single'"' \ at the end\'
+  team='Theo "T" #1 $team'
+  step "a new server, with install.sh of $TO"
+  compose down --volumes --timeout 5 > /dev/null || bad "the first server did not stop"
+  SERVER="$WORK/new-server"
+  git clone --quiet --branch "v$TO" "$WORK/origin.git" "$SERVER"
+  for attempt in first second; do
+    started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    AULORA_IMAGE_REGISTRY="$MIRROR" "$SERVER/install.sh" --name "$team" \
+      --email first@example.test --password "$words" > "$WORK/new-$attempt.log" 2>&1 ||
+      bad "install.sh failed the $attempt time"
+    healthy
+    [ "$(sign_in "$words")" = 200 ] || bad "the owner can't sign in after the $attempt time"
+    jq -e '.user.email == "first@example.test"' "$WORK/sign-in.json" > /dev/null ||
+      bad "someone else signed in"
+    grep 'sign in as first@example.test' "$WORK/new-$attempt.log" || bad "it names another owner"
+    # Only this run: Compose may keep the container of the one before.
+    compose logs --no-color --since "$started" setup > "$WORK/setup-$attempt.log" 2>&1
+    expected='workspace initialized'
+    [ "$attempt" = first ] || expected='already initialized; skipping owner'
+    grep "$expected" "$WORK/setup-$attempt.log" || bad "setup did something else the $attempt time"
+  done
+  [ "$(sign_in "${words% *}")" = 401 ] || bad "another password was not refused"
+  [ "$(version)" = "$TO" ] || bad "the new server reports $(version)"
+  curl -fsS http://127.0.0.1:3210/api/query -H 'content-type: application/json' \
+    -d '{"path":"server:publicConfig","args":{},"format":"json"}' |
+    jq -e --arg team "$team" '.value.name == $team' > /dev/null || bad "the workspace has another name"
+  if grep -qF -- "$words" "$WORK"/new-*.log "$WORK"/setup-*.log; then bad "a log shows the password"; fi
+  ok "the owner given to install.sh signs in, and a second run changes nothing"
+}
+
 case "$SCENARIO" in
   apply)
     step "./update.sh --apply"
     server ./update.sh --apply > "$WORK/update.log" 2>&1 || bad "the update failed"
     tail -n 5 "$WORK/update.log"
     updated
+    installed
     ;;
   restart)
     step "./update.sh --download"

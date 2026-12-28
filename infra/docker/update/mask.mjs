@@ -1,4 +1,5 @@
 // The same rule as mask_secrets in ../helpers.sh, for logs of the updater.
+import { decodeEnvValue } from "./env-value.mjs";
 
 const SECRET_NAME = /TOKEN|SECRET|PASSWORD|KEY|JWK/i;
 const SECRET_LINE = /token|secret|password|key/i;
@@ -8,10 +9,12 @@ function secretValues(envText) {
   for (const line of envText.split("\n")) {
     const eq = line.indexOf("=");
     if (eq === -1 || line.trimStart().startsWith("#")) continue;
-    const value = line.slice(eq + 1).replace(/^[\s"']+|[\s"']+$/g, "");
-    if (SECRET_NAME.test(line.slice(0, eq)) && value.length >= 8) values.push(value);
+    if (!SECRET_NAME.test(line.slice(0, eq))) continue;
+    const written = line.slice(eq + 1);
+    // As it is written, too: Compose quotes a line that it cannot read.
+    values.push(decodeEnvValue(written), written.trim().replace(/^(["'])(.*)\1$/, "$2"));
   }
-  return values;
+  return values.filter((value) => value.length >= 8);
 }
 
 /**

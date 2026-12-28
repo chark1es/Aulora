@@ -85,30 +85,6 @@ lower_slug() {
     | sed 's/[^a-z0-9]\+/-/g; s/^-//; s/-$//'
 }
 
-env_set() {
-  local key="$1" value="$2" file="$3"
-  KEY="$key" VALUE="$value" awk '
-    BEGIN { k = ENVIRON["KEY"]; v = ENVIRON["VALUE"] }
-    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" k "=" { print k "=" v; next }
-    { print }
-  ' "$file" > "${file}.tmp"
-  mv "${file}.tmp" "$file"
-}
-
-env_get() {
-  local value
-  value="$(awk -v key="$1" '
-    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "=" {
-      sub(/^[^=]*=/, ""); value = $0
-    }
-    END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", value); print value }
-  ' "$2")"
-  case "$value" in
-    \"*\"|\'*\') value="${value:1:${#value}-2}" ;;
-  esac
-  printf '%s' "$value"
-}
-
 # --- release checkout -------------------------------------------------------
 
 # Installs come from a GitHub release: a checkout whose HEAD is exactly a stable
@@ -187,8 +163,18 @@ docker compose wait --help >/dev/null 2>&1 || die "update Docker Compose: the in
 
 [ -f "$ENV_EXAMPLE" ] || die "missing $ENV_EXAMPLE"
 
+# .env has one line for each value.
+check_line() {
+  case "$2" in
+    *[[:cntrl:]]*) die "the $1 must not contain a line break or another control character" ;;
+  esac
+}
+
 if [ -f "$ENV_FILE" ]; then
   log "using the existing $ENV_FILE (idempotent re-run)"
+  if [ -n "$OWNER_EMAIL$OWNER_PASSWORD" ]; then
+    log "keeping the owner of this installation; an email or password given now is not used"
+  fi
   SITE_URL="$(env_get SITE_URL "$ENV_FILE")"
   WEB_PORT="$(env_get WEB_PORT "$ENV_FILE")"
   WEB_PORT="${WEB_PORT:-8080}"
@@ -204,7 +190,8 @@ else
   fi
   [ -n "$OWNER_EMAIL" ] || die "set --email (or AULORA_OWNER_EMAIL) for the owner account"
   if [ -z "$OWNER_PASSWORD" ] && [ -t 0 ]; then
-    read -r -s -p "Owner password (16+ chars): " OWNER_PASSWORD
+    # Without IFS, spaces at both ends stay part of the password.
+    IFS= read -r -s -p "Owner password (16+ chars): " OWNER_PASSWORD
     printf '\n'
   fi
   [ -n "$OWNER_PASSWORD" ] || die "set --password (or AULORA_OWNER_PASSWORD)"
@@ -217,6 +204,13 @@ fi
 if [ -z "$OWNER_NAME" ]; then
   OWNER_NAME="$WORKSPACE_NAME"
 fi
+check_line "workspace name" "$WORKSPACE_NAME"
+check_line "instance name" "$INSTANCE_NAME"
+check_line "owner email" "$OWNER_EMAIL"
+check_line "owner name" "$OWNER_NAME"
+check_line "owner password" "$OWNER_PASSWORD"
+check_line "site URL" "$SITE_URL"
+check_line "web port" "$WEB_PORT"
 
 # --- plan -------------------------------------------------------------------
 
@@ -226,7 +220,8 @@ random_token() {
 }
 
 write_env() {
-  cp "$ENV_EXAMPLE" "$ENV_FILE"
+  # Private from the start: it is about to hold the owner's password.
+  ( umask 077 && cp "$ENV_EXAMPLE" "$ENV_FILE" )
   # Generate the bot runner token now so Compose has it when it first creates the
   # runner; `setup` keeps an existing value instead of generating its own.
   env_set BOT_RUNNER_TOKEN "$(random_token)" "$ENV_FILE"
@@ -247,7 +242,8 @@ compose() { ( cd "$DOCKER_DIR" && docker compose --env-file "$ENV_FILE" "$@" ); 
 # does, and it only names the step. Its log has the reason.
 start_failed() {
   printf '[install] The end of the log of the first steps, without secrets:\n' >&2
-  compose logs --no-color --tail=60 postgres-init minio-init setup 2>&1 | mask_secrets "$ENV_FILE" >&2 || true
+  compose logs --no-color --tail=60 postgres-init minio-init setup 2>&1 |
+    mask_secrets "$ENV_FILE" "$OWNER_PASSWORD" >&2 || true
   die "$1 Correct the reason above and run the installer again; it keeps your settings and data."
 }
 
@@ -280,11 +276,7 @@ if [ ! -f "$ENV_FILE" ]; then
 fi
 
 if [ "$AUTO_UPDATE" = "1" ]; then
-  if grep -qE '^[[:space:]]*(export[[:space:]]+)?AULORA_AUTO_UPDATE=' "$ENV_FILE"; then
-    env_set AULORA_AUTO_UPDATE true "$ENV_FILE"
-  else
-    printf 'AULORA_AUTO_UPDATE=true\n' >> "$ENV_FILE"
-  fi
+  env_set AULORA_AUTO_UPDATE true "$ENV_FILE"
   log "auto-update enabled in $ENV_FILE"
 fi
 
@@ -340,5 +332,11 @@ fi
 
 log "enable update controls in settings with: infra/docker/update.sh --watch"
 
-log "ready. Open ${SITE_URL} and sign in as ${OWNER_EMAIL}."
+if [ -n "$OWNER_EMAIL" ]; then
+  log "ready. Open ${SITE_URL} and sign in as ${OWNER_EMAIL}."
+else
+  # Installers up to 1.9.1 did not pass the owner on, so theirs was made in the app.
+  log "ready. Open ${SITE_URL} and sign in."
+  log "No owner yet? Create one there with the setup token from: (cd infra/docker && docker compose logs setup)"
+fi
 log "Logs: (cd infra/docker && docker compose logs -f setup)"

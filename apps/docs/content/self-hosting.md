@@ -36,8 +36,8 @@ Useful flags and environment variables:
 | Flag | Environment | Meaning |
 | --- | --- | --- |
 | `--name` / `-Name` | `AULORA_WORKSPACE_NAME` | workspace name |
-| `--email` / `-Email` | `AULORA_OWNER_EMAIL` | legacy: seed the owner from the environment |
-| `--password` / `-Password` | `AULORA_OWNER_PASSWORD` | legacy: seeded owner password (16+ chars) |
+| `--email` / `-Email` | `AULORA_OWNER_EMAIL` | the first owner's email; the installer asks for it otherwise |
+| `--password` / `-Password` | `AULORA_OWNER_PASSWORD` | the first owner's password (16+ chars); the installer asks for it otherwise |
 | `--port` / `-Port` | `AULORA_WEB_PORT` | host web port (default 8080) |
 | `--site-url` / `-SiteUrl` | `AULORA_SITE_URL` | public origin for a real domain |
 | `--backups` / `-Backups` | — | also start the nightly backup runner |
@@ -46,7 +46,26 @@ Useful flags and environment variables:
 | `--allow-any-branch` / `-AllowAnyBranch` | `AULORA_ALLOW_ANY_BRANCH` | install this checkout as is instead of the newest release; images are built locally |
 
 The installer is idempotent: re-running it reuses the existing `.env` and is a
-no-op for data.
+no-op for data. It keeps the owner, so an email or password given then is not used.
+
+The installer writes the owner's password into `infra/docker/.env`, which only the
+server's own user can read. Once you can sign in, you may delete the
+`OWNER_PASSWORD` line.
+
+**Installers up to 1.9.1 asked for an owner, but never passed it on.** If you can't
+sign in on such a server with the email and password you gave, it has no owner yet.
+Open the app, choose **Set up your instance** and enter the setup token:
+
+```sh
+cd infra/docker
+docker compose logs setup | grep "setup token"
+```
+
+If the token has expired or is gone from the log, print a new one with
+`docker compose run --rm -e SETUP_TOKEN_ROTATE=true setup`.
+
+In a hand-written `.env`, put a value with spaces, `#`, `$`, quotes or backslashes in
+double quotes, and write `\\` for a backslash, `\"` for a quote and `$$` for a dollar sign.
 
 ## Manual first run
 
