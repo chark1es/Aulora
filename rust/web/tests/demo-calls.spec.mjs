@@ -251,6 +251,22 @@ test("a browser that plays nothing yet asks for a click", async ({ page, server,
   expect((await calls.heard())[0].at(-1)).toEqual(["listen"]);
 });
 
+test("a computer without a sound output is told about it", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await calls.says(0, "nothing");
+  const problem = page.getByRole("alert").filter({ hasText: "You hear nothing" });
+  await expect(problem).toContainText("Check that speakers or headphones are connected");
+  await problem.getByRole("button", { name: "Try again" }).click();
+  expect((await calls.heard())[0].at(-1)).toEqual(["listen"]);
+  // It goes by itself too, once there is one.
+  await calls.says(0, "nothing");
+  await expect(problem).toBeVisible();
+  await calls.says(0, "plays");
+  await expect(problem).toHaveCount(0);
+  await expect(bar(page)).toBeVisible();
+});
+
 test("nobody gets a seat before the engine is here", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await rust("engine_missing", true);

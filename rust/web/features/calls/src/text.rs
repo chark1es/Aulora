@@ -100,5 +100,9 @@ pub fn trouble(trouble: Trouble) -> (&'static str, &'static str) {
             "This browser doesn't play any sound before you allow it.",
             "Play the call",
         ),
+        Trouble::Silent => (
+            "You hear nothing, because this browser doesn't start the sound. Check that speakers or headphones are connected, and try again.",
+            "Try again",
+        ),
     }
 }

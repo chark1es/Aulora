@@ -1,6 +1,6 @@
 //! Calls over the fake server, with an engine that a test plays. The functions
 //! here are what the test calls in the page.
-use aulora_web_call::{Mine, Over, Page, Source, State, Status};
+use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status};
 use aulora_web_calls::{Engine, Line, Names, Open, Opening, Room, everywhere};
 use aulora_web_shell::{Draw, Part, Shell};
 use js_sys::Array;
@@ -155,7 +155,9 @@ pub fn engine_says(line: usize, what: &str, who: &str) {
         "lost" => page.status(Status::Over(Over::Lost)),
         "loud" => page.speaking(who, 0.5),
         "silent" => page.speaking(who, 0.0),
-        "blocked" => page.blocked(),
+        "blocked" => page.sound(Sound::Blocked),
+        "nothing" => page.sound(Sound::Nothing),
+        "plays" => page.sound(Sound::Plays),
         "unplugged" => page.mine(Source::Microphone, Mine::Lost),
         _ => unreachable!("the test says something else: {what}"),
     }

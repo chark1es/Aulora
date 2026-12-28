@@ -9,7 +9,7 @@ use aulora_api::{
     },
 };
 use aulora_client_calls::{Effect, Line as Number, Session, Target};
-use aulora_web_call::{Mine, Over, Page, Source, State, Status, Track};
+use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status, Track};
 use aulora_web_client::{StreamUpdate, Subscription, new_id};
 use aulora_web_shell::{Shell, pause};
 use aulora_web_storage::Turn;
@@ -62,6 +62,8 @@ pub enum Trouble {
     Unknown,
     /// The browser waits for a click before it plays anything.
     Blocked,
+    /// It doesn't play, and doesn't say why.
+    Silent,
 }
 
 struct Connection {
@@ -353,7 +355,7 @@ impl Desk {
     pub fn try_again(self) {
         let was = self.trouble.get_untracked();
         self.trouble.set(None);
-        if was == Some(Trouble::Blocked) {
+        if matches!(was, Some(Trouble::Blocked | Trouble::Silent)) {
             self.each(|line| line.listen());
         } else {
             self.microphone.set_value(None);
@@ -687,9 +689,20 @@ impl Page for Listener {
         }
     }
 
-    fn blocked(&self) {
-        if self.desk.is_present(self.number) {
-            self.desk.trouble.set(Some(Trouble::Blocked));
+    fn sound(&self, sound: Sound) {
+        if !self.desk.is_present(self.number) {
+            return;
+        }
+        let trouble = self.desk.trouble;
+        match sound {
+            Sound::Blocked => trouble.set(Some(Trouble::Blocked)),
+            Sound::Nothing => trouble.set(Some(Trouble::Silent)),
+            // What is wrong with the microphone stays.
+            Sound::Plays => trouble.update(|now| {
+                if matches!(now, Some(Trouble::Blocked | Trouble::Silent)) {
+                    *now = None;
+                }
+            }),
         }
     }
 }
