@@ -338,7 +338,12 @@ impl Row {
                     (None, Some(number)) => div().child(format!("{number}.")).into_any_element(),
                     (None, None) => div().child("•").into_any_element(),
                 };
-                named(Role::ListItem, plain)
+                // Its number is only drawn, and nobody would hear it.
+                let spoken = match (tick, number) {
+                    (None, Some(number)) => format!("{number}. {plain}"),
+                    _ => plain,
+                };
+                named(Role::ListItem, spoken)
                     .pt_1()
                     .child(
                         div()

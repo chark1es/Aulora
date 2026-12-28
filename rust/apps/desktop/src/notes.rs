@@ -26,21 +26,25 @@ fn summary(name: &str, title: &str, revision: i64) -> NoteSummary {
     }
 }
 
+/// What the workspace is to Mira, with all rights to its notes or none.
+fn place(stage: &Stage, head: i64, rights: &[Permission], cx: &mut TestAppContext) {
+    let mut place = workspace(&[], &[]);
+    place["workspace"]["addons"] = json!(["notes"]);
+    place["access"]["me"]["permissions"] = json!(Permissions::of(rights));
+    stage.snapshot("workspace", head, place, cx);
+}
+
 /// Mira's window shows the library of a workspace with these notes.
 fn library(notes: &[NoteSummary], cx: &mut TestAppContext) -> Stage {
     let mut stage = Stage::new(cx);
-    let mut place = workspace(&[], &[]);
-    place["workspace"]["addons"] = json!(["notes"]);
-    place["access"]["me"]["permissions"] = json!(Permissions::of(&[
+    let all = [
         Permission::ViewNotes,
         Permission::CreateNotes,
         Permission::EditNotes,
         Permission::DeleteNotes,
-    ]));
-    stage.snapshot("workspace", 2, place, cx);
-    let server = stage.server(cx);
-    let link = format!("aulora://open/{server}/notes");
-    cx.update(|cx| stage.desktop.follow(&link, cx));
+    ];
+    place(&stage, 2, &all, cx);
+    stage.go("notes", cx);
     // Only now somebody needs it.
     stage.wait("the stream of the notes", cx, |this, _| {
         let own = |frame: &Value| frame["type"] == "subscribe" && frame["stream"] == "notes";
@@ -131,4 +135,83 @@ fn a_long_library_draws_only_what_is_in_view(cx: &mut TestAppContext) {
     stage.press("end", cx);
     let page = stage.page(cx);
     assert!(page.contains("Note 0.") && !page.contains("Note 1999."));
+}
+
+#[gpui::test]
+fn whoever_listens_to_the_library_hears_why_it_shows_nothing(cx: &mut TestAppContext) {
+    let stage = library(&[], cx);
+    assert!(stage.reads("There is no note here.", cx));
+    place(&stage, 3, &[], cx);
+    assert!(stage.reads("You can’t see any notes here.", cx));
+    assert!(!stage.reads("There is no note here.", cx));
+}
+
+#[gpui::test]
+fn whoever_listens_to_a_note_hears_what_is_said_about_it(cx: &mut TestAppContext) {
+    let mut stage = library(&[summary("a", "Autumn trip", 2)], cx);
+    stage.press("down enter", cx);
+    let note = |revision, body: &str| Note {
+        summary: summary("a", "Autumn trip", revision),
+        body: body.into(),
+    };
+    stage.answer("notes.note", &json!(note(2, "")), cx);
+    stage.wait("the note", cx, |this, cx| {
+        this.reads("This note is empty.", cx)
+    });
+    assert!(stage.page(cx).contains("Trips · Last changed by "));
+    stage.tab_to("Details", cx);
+    stage.press("enter", cx);
+    let readers = "Everyone in the workspace who may see notes can read this note.";
+    assert!(stage.reads(readers, cx));
+    stage.tab_to("History", cx);
+    stage.press("enter", cx);
+    assert!(stage.reads("The last 100 changes are kept.", cx));
+    // Somebody else changes the text that Mira is changing.
+    stage.press("escape", cx);
+    stage.tab_to("Edit", cx);
+    stage.press("enter", cx);
+    type_in(stage.window, "mine", cx);
+    let change = json!({"id": "a", "note": summary("a", "Autumn trip", 3)});
+    let stream = "notes".into();
+    let (seq, kind, data) = (11, "note".into(), Some(change));
+    stage.hear(
+        Server::Event {
+            stream,
+            seq,
+            kind,
+            data,
+        },
+        cx,
+    );
+    stage.answer("notes.note", &json!(note(3, "theirs")), cx);
+    let page = stage.page(cx);
+    for words in [
+        "Someone else has changed this meanwhile.",
+        "Not saved: someone else has changed the same text.",
+        "Removed: mine",
+        "Added: theirs",
+    ] {
+        assert!(page.contains(words), "{words} in {page}");
+    }
+}
+
+#[gpui::test]
+fn a_note_that_someone_may_not_see_any_more_says_only_that(cx: &mut TestAppContext) {
+    let mut stage = library(&[summary("a", "Autumn trip", 2)], cx);
+    stage.press("down enter", cx);
+    let note = Note {
+        summary: summary("a", "Autumn trip", 2),
+        body: "bring maps".into(),
+    };
+    stage.answer("notes.note", &json!(note), cx);
+    stage.wait("the text", cx, |this, cx| {
+        this.page(cx).contains("bring maps")
+    });
+    place(&stage, 3, &[], cx);
+    assert!(stage.reads(
+        "This note doesn’t exist, or you can’t open it any more.",
+        cx
+    ));
+    let page = stage.page(cx);
+    assert!(!page.contains("bring maps") && !page.contains("Autumn trip"));
 }

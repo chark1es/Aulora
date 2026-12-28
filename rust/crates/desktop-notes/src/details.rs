@@ -102,13 +102,17 @@ impl NoteView {
         let now = self.now(cx);
         let edits = book.now_may(Doing::Edit, now);
         let deletes = book.now_may(Doing::Delete, now);
-        let mut all: Vec<AnyElement> = vec![kit::muted(colors, words::READERS).into_any_element()];
+        let mut all: Vec<AnyElement> = vec![
+            kit::note(colors, self.control("details.readers"), words::READERS).into_any_element(),
+        ];
         let summary = book.summary(&self.id);
         let Some(note) = summary.or(page.note().map(|note| &note.summary)) else {
             return all;
         };
         if let Err(why) = &edits {
-            all.push(kit::muted(colors, why.clone()).into_any_element());
+            all.push(
+                kit::note(colors, self.control("details.why"), why.clone()).into_any_element(),
+            );
         }
         let edits = edits.is_ok();
         let head = |key: &str, words: &'static str| {
@@ -179,7 +183,7 @@ impl NoteView {
             }
             if more > 0 {
                 let words = format!("{more} more are in the text.");
-                all.push(kit::muted(colors, words).into_any_element());
+                all.push(kit::note(colors, self.control("links.more"), words).into_any_element());
             }
         }
         all.push(head("details.more", "More"));
@@ -216,7 +220,8 @@ impl NoteView {
 
     fn history(&self, page: &Page, cx: &Context<Self>) -> Vec<AnyElement> {
         let colors = self.host.colors(cx);
-        let hint = kit::muted(colors, "The last 100 changes are kept.");
+        let id = self.control("history.hint");
+        let hint = kit::note(colors, id, "The last 100 changes are kept.");
         let mut all = vec![hint.into_any_element()];
         let Some(history) = page.history() else {
             return all;

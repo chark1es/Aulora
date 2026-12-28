@@ -798,7 +798,7 @@ impl Library {
                 Some(words) => div()
                     .track_focus(&self.list.focus)
                     .p_6()
-                    .child(kit::muted(colors, words))
+                    .child(kit::note(colors, self.id("nothing"), words))
                     .into_any_element(),
                 None => self.list.show(name.into(), cx),
             })
@@ -839,7 +839,7 @@ impl Render for Library {
             return page.child(
                 kit::page(self.id("hidden"), "Notes")
                     .track_focus(&self.list.focus)
-                    .child(kit::column().child(kit::text(words))),
+                    .child(kit::column().child(kit::paragraph(self.id("hidden.why"), words))),
             );
         };
         let now = self.model.read(cx).now(cx);

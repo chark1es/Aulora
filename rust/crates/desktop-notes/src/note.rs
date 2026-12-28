@@ -533,7 +533,7 @@ impl NoteView {
                     .child(title.flex_1().min_w(kit::space(40)))
                     .children(buttons),
             )
-            .children(about.map(|about| kit::muted(colors, about)))
+            .children(about.map(|about| kit::note(colors, self.control("about"), about)))
             .children(self.notices(book, page, cx))
     }
 
@@ -551,7 +551,11 @@ impl NoteView {
             .gap_2()
             .py_3()
             .bg(kit::color(colors.surface_1))
-            .child(div().px_6().child(kit::text(words)))
+            .child(
+                div()
+                    .px_6()
+                    .child(kit::paragraph(self.control("conflict.about"), words)),
+            )
             .child(
                 div()
                     .h(kit::space(48))
@@ -722,7 +726,11 @@ impl NoteView {
             return div()
                 .track_focus(self.prose.focus_handle())
                 .p_6()
-                .child(kit::muted(colors, "This note is empty."))
+                .child(kit::note(
+                    colors,
+                    self.control("empty"),
+                    "This note is empty.",
+                ))
                 .into_any_element();
         }
         let this: WeakEntity<Self> = cx.weak_entity();
@@ -821,7 +829,9 @@ impl NoteView {
                                 ))
                                 .children(restore),
                         )
-                        .children(title.map(kit::text))
+                        .children(
+                            title.map(|title| kit::paragraph(self.control("compared.name"), title)),
+                        )
                         .children(state.map(|(words, problem)| {
                             kit::status(colors, self.control("compared.state"), words, problem)
                         })),
@@ -920,7 +930,7 @@ impl Render for NoteView {
             return whole.child(
                 kit::page(self.control("hidden"), "Note")
                     .track_focus(self.prose.focus_handle())
-                    .child(kit::column().child(kit::text(words))),
+                    .child(kit::column().child(kit::paragraph(self.control("hidden.why"), words))),
             );
         };
         let main = div()
