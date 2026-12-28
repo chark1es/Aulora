@@ -266,3 +266,37 @@ fn a_note_in_two_panes_keeps_what_is_typed_in_both(cx: &mut TestAppContext) {
     // Each caret stayed behind what was typed in front of it.
     assert_eq!(sent, "boots, rope, water, maps");
 }
+
+/// Two people rename one folder. The second one hears of the first before anything is sent.
+#[gpui::test]
+fn a_folder_that_somebody_else_renamed_is_asked_about(cx: &mut TestAppContext) {
+    let mut stage = library(&[summary("a", "Autumn trip", 2)], cx);
+    stage.tab_to("Trips, 1 note", cx);
+    stage.press("enter", cx);
+    stage.tab_to("Rename", cx);
+    stage.press("enter", cx);
+    type_in(stage.window, "Long ", cx);
+    let folder = json!({
+        "id": "trips", "parent": null, "name": "Walks", "position": 0, "revision": 1,
+    });
+    let event = Server::Event {
+        stream: "notes".into(),
+        seq: 11,
+        kind: "folder".into(),
+        data: Some(json!({"id": "trips", "folder": folder})),
+    };
+    stage.hear(event, cx);
+    let words = "Someone else has renamed this folder to “Walks” meanwhile.";
+    assert!(stage.page(cx).contains(words));
+    stage.press("enter", cx);
+    assert!(stage.left("notes.rename_folder").is_empty());
+    stage.tab_to("Replace it with mine", cx);
+    stage.press("enter", cx);
+    stage.wait("the new name", cx, |this, _| {
+        !this.left("notes.rename_folder").is_empty()
+    });
+    let sent = &stage.left("notes.rename_folder")[0]["args"];
+    assert_eq!(sent["revision"], 1);
+    let name = sent["name"].as_str().unwrap();
+    assert!(name.contains("Long") && name.contains("Trips"), "{name}");
+}

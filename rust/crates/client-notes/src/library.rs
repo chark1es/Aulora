@@ -32,6 +32,18 @@ pub struct Branch {
     pub notes: usize,
 }
 
+/// What became of a folder since someone looked at it. A new name over another new name needs
+/// a question first, and so does a move over another move. The one over the other doesn't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Since<'a> {
+    /// For the command.
+    pub revision: i64,
+    /// Somebody else's new name.
+    pub renamed: Option<&'a str>,
+    /// Somebody else has put it into another folder.
+    pub moved: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Shelves {
     folders: Vec<Folder>,
@@ -115,6 +127,20 @@ impl Shelves {
 
     pub fn folder(&self, id: &Id) -> Option<&Folder> {
         self.folders.iter().find(|folder| folder.id == *id)
+    }
+
+    /// For someone who renames or moves a folder, and who had it before them as `seen`.
+    pub fn folder_since(&self, seen: &Folder) -> Since<'_> {
+        let now = self.folder(&seen.id);
+        // The answer to one's own change can be here before its event.
+        let now = now.filter(|now| now.revision > seen.revision);
+        Since {
+            revision: now.map_or(seen.revision, |now| now.revision),
+            renamed: now
+                .filter(|now| now.name != seen.name)
+                .map(|now| now.name.as_str()),
+            moved: now.is_some_and(|now| now.parent != seen.parent),
+        }
     }
 
     /// By name.
@@ -255,6 +281,7 @@ pub(crate) mod tests {
             parent: parent.map(id),
             name: name.to_uppercase(),
             position,
+            revision: 0,
         }
     }
 
@@ -292,6 +319,42 @@ pub(crate) mod tests {
             assert_eq!(own.count(&which), expected.len(), "{which:?}");
             assert_eq!(names(own.notes(&which)), expected, "{which:?}");
         }
+    }
+
+    #[test]
+    fn a_folder_tells_what_others_did_with_it() {
+        let seen = folder("f", None, 0);
+        let mut own = shelves(vec![seen.clone(), folder("g", None, 1)], vec![]);
+        let quiet = |revision| Since {
+            revision,
+            renamed: None,
+            moved: false,
+        };
+        assert_eq!(own.folder_since(&seen), quiet(0));
+        let hear = |own: &mut Shelves, folder: &Folder| {
+            own.folder_changed(FolderChange {
+                id: folder.id.clone(),
+                folder: Some(folder.clone()),
+            });
+        };
+        let mut now = seen.clone();
+        (now.name, now.revision) = ("Walks".into(), 1);
+        hear(&mut own, &now);
+        let since = own.folder_since(&seen);
+        assert_eq!((since.revision, since.renamed), (1, Some("Walks")));
+        assert!(!since.moved);
+        // Someone who has seen that goes on from there.
+        assert_eq!(own.folder_since(&now), quiet(1));
+        let before = now.clone();
+        (now.parent, now.revision) = (Some(id("g")), 2);
+        hear(&mut own, &now);
+        let since = own.folder_since(&before);
+        assert_eq!((since.revision, since.renamed), (2, None));
+        assert!(since.moved);
+        // The answer to one's own change was faster than its event.
+        let mut mine = now.clone();
+        (mine.parent, mine.revision) = (None, 3);
+        assert_eq!(own.folder_since(&mine), quiet(3));
     }
 
     #[test]

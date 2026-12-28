@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use aulora_api::{
     Id,
     notes::{
-        CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteTag, MoveFolder, RenameFolder,
-        UpdateTag,
+        CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteTag, Folder, MoveFolder,
+        RenameFolder, UpdateTag,
     },
 };
 use aulora_client_notes::Which;
@@ -45,8 +45,9 @@ const COLORS: [(&str, &str); 8] = [
 enum Form {
     Note,
     Folder(Option<Id>),
-    Rename(Id),
-    Move(Id),
+    /// The folder as it was when someone began.
+    Rename(Folder),
+    Move(Folder),
     Tag,
     EditTag(Id),
 }
@@ -208,7 +209,7 @@ impl Library {
         let book = self.book(cx);
         let shelves = book.and_then(Notebook::shelves);
         let text = match &form {
-            Form::Rename(id) => shelves.and_then(|it| Some(it.folder(id)?.name.clone())),
+            Form::Rename(folder) => Some(folder.name.clone()),
             Form::EditTag(id) => {
                 let tags = shelves.map(|it| it.tags()).unwrap_or_default();
                 let tag = tags.into_iter().find(|tag| tag.id == *id).cloned();
@@ -281,7 +282,24 @@ impl Library {
                 );
             }
             Form::Folder(parent) => self.act(CreateFolder { name, parent }, cx),
-            Form::Rename(folder) => self.act(RenameFolder { folder, name }, cx),
+            Form::Rename(seen) => {
+                let shelves = self.book(cx).and_then(Notebook::shelves);
+                let since = shelves.map(|it| it.folder_since(&seen));
+                // The question about it stands under the field.
+                if since.is_some_and(|since| since.renamed.is_some_and(|other| *other != *name)) {
+                    return;
+                }
+                let revision = since.map_or(seen.revision, |since| since.revision);
+                let folder = seen.id;
+                self.act(
+                    RenameFolder {
+                        folder,
+                        revision,
+                        name,
+                    },
+                    cx,
+                );
+            }
             Form::Tag => self.act(CreateTag { name, color }, cx),
             Form::EditTag(tag) => {
                 let (name, color) = (Some(name), Some(color));
@@ -289,6 +307,19 @@ impl Library {
             }
             // Its buttons do that.
             Form::Move(_) => {}
+        }
+    }
+
+    /// Somebody else renamed the folder too, and this name takes the place of theirs.
+    fn keep_name(&mut self, cx: &mut Context<Self>) {
+        let shelves = self.book(cx).and_then(Notebook::shelves);
+        let now = match &self.form {
+            Some(Form::Rename(seen)) => shelves.and_then(|it| it.folder(&seen.id)).cloned(),
+            _ => None,
+        };
+        if let Some(now) = now {
+            self.form = Some(Form::Rename(now));
+            self.submit(cx);
         }
     }
 
@@ -506,9 +537,10 @@ impl Library {
                         Form::Folder(Some(id.clone())),
                     );
                 }
-                if edits {
-                    add("folder.rename", "Rename", Form::Rename(id.clone()));
-                    add("folder.move", "Move", Form::Move(id.clone()));
+                let folder = book.shelves().and_then(|it| it.folder(id));
+                if let Some(folder) = folder.filter(|_| edits) {
+                    add("folder.rename", "Rename", Form::Rename(folder.clone()));
+                    add("folder.move", "Move", Form::Move(folder.clone()));
                 }
                 let empty = book.shelves().is_some_and(|it| it.is_empty(id));
                 if deletes && empty {
@@ -570,12 +602,14 @@ impl Library {
                 .gap_2()
                 .child(self.name.show(colors, w, cx))
                 .children(with_color.then(|| self.colors(cx)))
-                .child(
-                    kit::button(colors, self.id("form.submit"), does, Kind::Main, !busy)
+                .child(match self.other_name(form, book, cx) {
+                    Some(other) => self.which_name(&other, cx),
+                    None => kit::button(colors, self.id("form.submit"), does, Kind::Main, !busy)
                         .when(!busy, |x| {
                             x.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
-                        }),
-                )
+                        })
+                        .into_any_element(),
+                })
                 .into_any_element()
         };
         div()
@@ -592,12 +626,64 @@ impl Library {
             .into_any_element()
     }
 
+    /// The name that somebody else gave this folder since someone began to rename it.
+    fn other_name(&self, form: &Form, book: &Notebook, cx: &App) -> Option<String> {
+        let Form::Rename(seen) = form else {
+            return None;
+        };
+        // One's own change can be here before its answer.
+        if self.act.is_some() {
+            return None;
+        }
+        let other = book.shelves()?.folder_since(seen).renamed?;
+        (*other != *self.name.value(cx).trim()).then(|| other.to_owned())
+    }
+
+    fn which_name(&self, other: &str, cx: &Context<Self>) -> AnyElement {
+        let colors = self.host.colors(cx);
+        let words = format!(
+            "Someone else has renamed this folder to “{}” meanwhile.",
+            named(other, "folder")
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(kit::status(colors, self.id("form.other"), words, true))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        self.button("form.mine", "Replace it with mine", Kind::Main, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.keep_name(cx))),
+                    )
+                    .child(
+                        self.button("form.theirs", "Take theirs", Kind::Other, cx)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_form();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// Everywhere that a folder can go.
-    fn targets(&self, folder: &Id, book: &Notebook, cx: &Context<Self>) -> AnyElement {
+    fn targets(&self, seen: &Folder, book: &Notebook, cx: &Context<Self>) -> AnyElement {
         let colors = self.host.colors(cx);
         let Some(shelves) = book.shelves() else {
             return div().into_any_element();
         };
+        let folder = &seen.id;
+        // Whoever chooses now does it with this in view.
+        let since = shelves.folder_since(seen);
+        let moved = (since.moved && self.act.is_none()).then(|| {
+            let words = "Someone else has moved this folder meanwhile. The list shows where it is.";
+            kit::status(colors, self.id("form.other"), words, true)
+        });
+        let revision = since.revision;
         let own = shelves.folder(folder).and_then(|own| own.parent.clone());
         let top = (None, "The top level".to_owned(), 0);
         let others = book.places().folders.iter();
@@ -628,14 +714,27 @@ impl Library {
                     .pl(kit::space(2 + depth * 3))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let (folder, parent) = (folder.clone(), parent.clone());
-                        this.act(MoveFolder { folder, parent }, cx);
+                        this.act(
+                            MoveFolder {
+                                folder,
+                                revision,
+                                parent,
+                            },
+                            cx,
+                        );
                     }))
             });
-        div()
+        let rows = div()
             .id(self.id("targets"))
             .max_h(kit::space(60))
             .overflow_y_scroll()
-            .children(rows.collect::<Vec<_>>())
+            .children(rows.collect::<Vec<_>>());
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(moved)
+            .child(rows)
             .into_any_element()
     }
 

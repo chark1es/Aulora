@@ -7,6 +7,7 @@ use aulora_api::{
         Folder, MoveFolder, NoteSummary, RenameFolder, Tag, UpdateTag,
     },
 };
+use aulora_client_notes::Shelves;
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
 use aulora_web_ui::{Choice, Confirm, Dialog, For, Show, TextField, Toggle};
@@ -285,22 +286,60 @@ pub fn FolderDialog(shelf: Shelf, chosen: RwSignal<Option<Folder>>) -> impl Into
     let open = follow(chosen);
     let name = RwSignal::new(String::new());
     let id = Memo::new(move |_| chosen.with(|own| own.as_ref().map(|own| own.id.clone())));
+    // The folder as someone saw it last.
+    let seen = RwSignal::new(None::<Folder>);
     Effect::new(move |_| {
         if let Some(own) = chosen.get() {
-            name.set(own.name);
+            name.set(own.name.clone());
+            seen.set(Some(own));
         }
     });
+    // The name that somebody else gave it since.
+    let renamed = Memo::new(move |_| {
+        let seen = seen.get()?;
+        let other = |shelves: &Shelves| {
+            let other = shelves.folder_since(&seen).renamed?;
+            name.with(|name| name.trim() != other)
+                .then(|| other.to_owned())
+        };
+        shelf.read(other).flatten()
+    });
+    // For a move too: its field always shows where the folder is now.
+    let revision = move || {
+        let revision = untrack(|| {
+            let seen = seen.get()?;
+            shelf.read(|shelves| shelves.folder_since(&seen).revision)
+        });
+        revision.unwrap_or_default()
+    };
     let edits = Memo::new(move |_| shelf.may(|rights| rights.edit().is_ok()));
     let deletes = Memo::new(move |_| shelf.may(|rights| rights.delete().is_ok()));
-    let rename = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
+    let send = move || {
         let Some(folder) = id.get_untracked() else {
             return;
         };
-        let name = name.get_untracked();
-        run(shell, RenameFolder { folder, name }, move |()| {
+        let command = RenameFolder {
+            folder,
+            revision: revision(),
+            name: name.get_untracked(),
+        };
+        run(shell, command, move |_| {
             open.try_set(false);
         });
+    };
+    let rename = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if renamed.with_untracked(Option::is_none) {
+            send();
+        }
+    };
+    let replace = move |_| {
+        let now = untrack(|| {
+            let id = id.get()?;
+            shelf.read(|shelves| shelves.folder(&id).cloned()).flatten()
+        });
+        seen.set(now);
+        send();
     };
     // Not into itself.
     let places = Signal::derive(move || {
@@ -323,7 +362,12 @@ pub fn FolderDialog(shelf: Shelf, chosen: RwSignal<Option<Folder>>) -> impl Into
     let relocate = Callback::new(move |to: String| {
         if let Some(folder) = id.get_untracked() {
             let parent = Id::new(to);
-            run(shell, MoveFolder { folder, parent }, |()| {});
+            let command = MoveFolder {
+                folder,
+                revision: revision(),
+                parent,
+            };
+            run(shell, command, |_| {});
         }
     });
     let empty = Memo::new(move |_| {
@@ -342,9 +386,35 @@ pub fn FolderDialog(shelf: Shelf, chosen: RwSignal<Option<Folder>>) -> impl Into
             <Show when=move || edits.get()>
                 <form on:submit=rename>
                     <TextField label="Name" value=name />
-                    <button class="button primary" type="submit">
-                        "Rename"
-                    </button>
+                    <Show
+                        when=move || renamed.with(Option::is_some)
+                        fallback=|| {
+                            view! {
+                                <button class="button primary" type="submit">
+                                    "Rename"
+                                </button>
+                            }
+                        }
+                    >
+                        <div class="theirs" role="status">
+                            <p>
+                                "Someone else has renamed this folder meanwhile, to "
+                                <strong>{move || renamed.get()}</strong>
+                            </p>
+                            <div class="actions">
+                                <button class="button" type="button" on:click=replace>
+                                    "Replace it with mine"
+                                </button>
+                                <button
+                                    class="button"
+                                    type="button"
+                                    on:click=move |_| open.set(false)
+                                >
+                                    "Take theirs"
+                                </button>
+                            </div>
+                        </div>
+                    </Show>
                 </form>
                 <Choice label="Inside" options=places value=parent on_change=relocate />
             </Show>
