@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trial of M7, only in the preview. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Only the device tests open it: they run as the shell, which has this permission,
+             and other apps can't get it. One activity at a time, because they would share one
+             saved session. -->
+        <activity
+            android:name="dev.spwnd.aulora.SpikeActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:permission="android.permission.DUMP"
+            android:taskAffinity="dev.spwnd.aulora.trial"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>

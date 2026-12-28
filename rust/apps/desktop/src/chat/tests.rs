@@ -7,7 +7,7 @@ use super::{
 use crate::{
     desktop::{
         Desktop,
-        tests::{start, type_in, windows},
+        tests::{BUSY, start, type_in, windows},
     },
     people::id_of,
 };
@@ -19,7 +19,7 @@ use aulora_api::{
     chat::{ChannelSnapshot, Located, Mentions, Replies, ThreadView, Window as Messages},
 };
 use aulora_api_client::{Origin, Reply, Secret};
-use aulora_client_chat::text::Unsendable;
+use aulora_client_chat::{text::Unsendable, unread::Total};
 use aulora_ui_gpui::Shell;
 use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
 use jiff::civil::date;
@@ -67,7 +67,7 @@ pub(crate) struct Stage {
     pub(crate) puts: Vec<(u64, Vec<u8>)>,
     /// Tickets of files that were asked for.
     pub(crate) fetches: Vec<u64>,
-    _events: async_channel::Receiver<crate::Event>,
+    pub(crate) events: async_channel::Receiver<crate::Event>,
 }
 
 impl Stage {
@@ -91,7 +91,7 @@ impl Stage {
             asked: vec![],
             puts: vec![],
             fetches: vec![],
-            _events: events,
+            events,
         };
         let mira = Kept {
             origin: Origin::parse("https://chat.example.org").unwrap(),
@@ -320,6 +320,17 @@ impl Stage {
             self.press("tab", cx);
         }
         panic!("Tab never came to {name}, only to {passed:?}");
+    }
+
+    /// What of the conversation someone sees, if they see it.
+    pub(crate) fn within(&self, cx: &mut TestAppContext) -> Option<Vec<String>> {
+        let window = self.window;
+        window.update(cx, |_, w, _| w.activate_window()).unwrap();
+        cx.run_until_parked();
+        let seen = window.update(cx, |shell, w, cx| shell.in_front(w, cx));
+        let seen = seen.unwrap().pop()?;
+        assert_eq!(seen.route.id(), Some("general"));
+        Some(seen.within)
     }
 
     /// The operations with this name that went out.
@@ -719,6 +730,50 @@ fn a_link_to_a_reply_opens_its_thread(cx: &mut TestAppContext) {
     assert!(page.contains("Where do we meet?"), "{page}");
     let there = stage.focused(cx);
     assert!(there.contains("At the boat house"), "{there}");
+    assert_eq!(stage.within(cx), Some(vec!["m1".to_owned()]));
+}
+
+#[gpui::test]
+fn the_app_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let quit = |cx: &mut TestAppContext| {
+        cx.update(|cx| stage.desktop.request_quit(cx));
+        cx.run_until_parked();
+    };
+    BUSY.set(Some("A card is still being moved."));
+    quit(cx);
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Quit Aulora before everything has arrived?");
+    assert_eq!(detail, "A card is still being moved.");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    // It has arrived, so there is nothing to ask any more.
+    BUSY.set(None);
+    quit(cx);
+    assert!(!cx.has_pending_prompt() && crate::session::has_agreed());
+}
+
+#[gpui::test]
+fn whoever_knows_more_says_what_waits(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let total = Total {
+        for_you: 3,
+        activity: true,
+    };
+    cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        let before = stage.people.read(cx).profile().servers[0].for_you;
+        assert_eq!(before, 0);
+        stage.people.update(cx, |people, cx| {
+            people.set_waiting(number, total, cx);
+            // Nobody has this one.
+            people.set_waiting(number + 1, total, cx);
+        });
+        let profile = stage.people.read(cx).profile();
+        assert_eq!(profile.servers[0].for_you, 3);
+        assert!(profile.servers[0].unread);
+    });
 }
 
 #[gpui::test]
@@ -942,6 +997,7 @@ fn a_picture_opens_in_place_of_the_conversation_and_leads_back(cx: &mut TestAppC
     stage.tab_to("Show lake.png", cx);
     stage.press("enter", cx);
     assert_eq!(stage.focused(cx), "Picture lake.png");
+    assert_eq!(stage.within(cx), None, "nobody sees the messages");
     let page = stage.page(cx);
     assert!(page.contains("1 of 2") && page.contains("Loading…"));
     assert!(

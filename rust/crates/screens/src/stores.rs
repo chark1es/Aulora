@@ -25,6 +25,8 @@ pub enum Stored {
         account: u64,
         backs: Backs,
     },
+    /// What this phone remembered of an account's notices.
+    Remembered(aulora_client_notices::Back),
     /// The earlier store of this account can't be opened. It stays as it is, and one in
     /// memory takes its place.
     Unopened(u64),
@@ -159,6 +161,21 @@ impl<K: KeyProvider + 'static> Stores<K> {
                     move |backs| {
                         if !backs.is_empty() {
                             desk.tell(Stored::Back { account, backs });
+                        }
+                    },
+                );
+            }
+            Errand::Remember { account, job } => {
+                let owner = self.owners.get(&account).map(|(owner, _)| owner);
+                let Some(shelf) = owner.and_then(|owner| self.shelves.get(owner)) else {
+                    return;
+                };
+                let desk = self.desk.clone();
+                shelf.run(
+                    move |store| job.run(store),
+                    move |back| {
+                        if let Some(back) = back {
+                            desk.tell(Stored::Remembered(back));
                         }
                     },
                 );

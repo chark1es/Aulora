@@ -892,12 +892,19 @@ impl Phone {
                 return spent;
             }
             for errand in errands {
-                let Errand::Run { account, work } = errand else {
-                    panic!("only work for a store: {errand:?}")
+                let stored = match errand {
+                    Errand::Run { account, work } => {
+                        let (store, hands) = self.stores.get_mut(&account).unwrap();
+                        let backs = hands.run(store, work);
+                        Some(Stored::Back { account, backs })
+                    }
+                    Errand::Remember { account, job } => {
+                        let (store, _) = self.stores.get_mut(&account).unwrap();
+                        job.run(store).map(Stored::Remembered)
+                    }
+                    _ => panic!("only work for a store: {errand:?}"),
                 };
-                let (store, hands) = self.stores.get_mut(&account).unwrap();
-                let backs = hands.run(store, work);
-                let stored = Stored::Back { account, backs };
+                let Some(stored) = stored else { continue };
                 let begun = Instant::now();
                 self.client.stored(stored, later(self.ticks));
                 spent += begun.elapsed();
@@ -931,11 +938,14 @@ fn how_long_a_key_takes() {
     phone.begin(&long);
     let (account, paper) = (phone.account, paper("n0"));
     let mut text = long.body.clone();
-    let (mut times, mut pauses) = (vec![], vec![]);
+    let (mut times, mut pauses, mut had) = (vec![], vec![], 0);
     for typed in 0..200 {
         let next = phone.ticks + 100;
-        // The timer comes between two letters.
-        if let Some(at) = phone.client.wake().filter(|at| *at < next) {
+        // Timers come between two letters. There are others than that of the notes.
+        for _ in 0..4 {
+            let Some(at) = phone.client.wake().filter(|at| *at < next) else {
+                break;
+            };
             phone.ticks = phone.ticks.max(at);
             let now = phone.now();
             let begun = Instant::now();
@@ -945,9 +955,12 @@ fn how_long_a_key_takes() {
             let begun = Instant::now();
             assert!(phone.client.open().is_some());
             spent += begun.elapsed();
-            // Everything that was typed so far was read again.
-            assert_eq!(phone.read_letters(), typed);
-            pauses.push(spent.as_micros().to_string());
+            // Only if everything that was typed so far was read again just now.
+            let read = phone.read_letters();
+            if read == typed && read != had {
+                pauses.push(spent.as_micros().to_string());
+            }
+            had = read;
         }
         phone.ticks = next;
         text.push('a');
