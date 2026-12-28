@@ -810,6 +810,34 @@ fn a_comment_is_never_lost_and_never_called_sent_too_early() {
 }
 
 #[test]
+fn whoever_wrote_a_comment_decides_when_nobody_knows_whether_it_arrived() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    app.call(|services, accounts, now| services.open_thread(accounts, &subject(), false, now));
+    let page = |all: &[u64]| {
+        let items: Vec<_> = all.iter().map(|number| comment(*number)).collect();
+        json!({"items": items, "more": false})
+    };
+    app.answer("/github/comments", page(&[1]));
+    app.call(|services, accounts, now| services.open_draft(accounts, &name, now));
+    app.call(|services, accounts, now| services.typed(accounts, &name, "Fine.".into(), now));
+    app.call(|services, accounts, now| services.comment(accounts, &subject(), now));
+    app.deliver(json!("m1"));
+    app.answer("github.sent", json!({"state": "unsure"}));
+    let told = app.told();
+    assert!(told[0].contains("may be there already"), "{told:?}");
+    assert!(!told[0].contains("didn’t work"), "{told:?}");
+    // What is on GitHub is loaded again, so that they can look.
+    app.answer("/github/comments", page(&[1, 2]));
+    let letter = &app.services.letters()[0];
+    assert!(matches!(&letter.standing, Standing::Refused(why) if why.contains("Look there")));
+    let op = letter.op.clone();
+    app.call(|services, accounts, now| services.give_up(accounts, &op, now));
+    assert!(app.services.letters().is_empty());
+    assert!(app.outbox.is_empty());
+}
+
+#[test]
 fn a_refusal_of_the_outbox_can_be_given_up() {
     let mut app = App::connected();
     let draft = Draft {
