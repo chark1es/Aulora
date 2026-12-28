@@ -1,0 +1,264 @@
+//! Whether something is announced, and with which words.
+
+use super::*;
+
+impl One {
+    pub(super) fn decide(&mut self, id: &str, server: i64) {
+        if let Some(book) = &mut self.book {
+            book.decide(id, server);
+            self.dirty = true;
+        }
+    }
+
+    /// Whether the choices for this place, and Do Not Disturb, let it through.
+    pub(super) fn is_wanted(&self, reason: Reason, channel: Option<&Id>, server: i64) -> bool {
+        self.choices.effective(channel, server).wants(reason) && !self.choices.disturbs(reason)
+    }
+
+    /// Shows it, unless there is a reason not to. This is the only way to a notice.
+    pub(super) fn offer(&mut self, mut saying: Saying, cx: &mut Cx<'_>) {
+        let server = cx.server(self.number);
+        if saying.give_up == 0 {
+            saying.give_up = cx.now.ticks + NAMELESS;
+            // Something that happens now has no time of its own.
+            saying.at = saying.at.min(server);
+        }
+        if saying.until.is_some_and(|until| until <= cx.now.unix) {
+            done(&saying, Outcome::Nothing, cx.step);
+            return;
+        }
+        // A push has to be answered soon, and the server decided about it already.
+        let account = cx.accounts.account(self.number);
+        let listed = account.is_some_and(|account| account.lists.me().is_some());
+        let waits = saying.reason.is_some() && !(listed && self.choices.is_known());
+        let Some(book) = self.book.as_ref().filter(|_| !waits) else {
+            self.sayings.push(saying);
+            return;
+        };
+        if !self.is_open(&saying, cx) {
+            done(&saying, Outcome::Nothing, cx.step);
+            return;
+        }
+        if book.is_decided(&saying.id, server) {
+            done(&saying, Outcome::Nothing, cx.step);
+            return;
+        }
+        let channel = saying.place.channel();
+        let wanted = saying
+            .reason
+            .is_none_or(|reason| self.is_wanted(reason, channel, server));
+        let at_all = saying.reason.unwrap_or(match saying.kind {
+            Kind::Ring => Reason::Call,
+            _ => Reason::Mention,
+        });
+        let shared = &cx.shared;
+        let quiet = shared.settings.silences(at_all, cx.now.unix, shared.zone);
+        let old = saying.reason.is_some() && saying.at < book.since.max(server - FRESH);
+        if !wanted || quiet || old || self.is_front(&saying.place, cx) {
+            self.decide(&saying.id, server);
+            done(&saying, Outcome::Nothing, cx.step);
+            return;
+        }
+        if cx.now.ticks < saying.give_up && self.waits_for_words(&saying, cx) {
+            self.sayings.push(saying);
+            return;
+        }
+        self.show(&saying, cx);
+    }
+
+    /// Whether someone may still see it. A channel that isn't in the lists is gone, unless
+    /// the lists aren't here yet and the server has just answered.
+    fn is_open(&self, saying: &Saying, cx: &Cx<'_>) -> bool {
+        let Some(account) = cx.accounts.account(self.number) else {
+            return false;
+        };
+        let known = account.lists.me().is_some();
+        match saying.place.channel() {
+            Some(channel) if known || saying.wake.is_none() => {
+                account.lists.channel(channel).is_some()
+            }
+            _ => true,
+        }
+    }
+
+    /// Asks for the person's name and for a card's title, if they aren't here.
+    fn waits_for_words(&self, saying: &Saying, cx: &mut Cx<'_>) -> bool {
+        let title = match (&saying.what, &saying.place) {
+            (What::Card(_, None), Place::Card { card, .. }) => !self.cards.contains_key(card),
+            _ => false,
+        };
+        let account = cx.accounts.account(self.number);
+        let nameless = account.is_some_and(|account| {
+            let who = saying.who.as_ref();
+            who.is_some_and(|who| is_nameless(account, who))
+        });
+        if nameless && let Some(who) = saying.who.clone() {
+            let dos = cx.accounts.ask_names(self.number, vec![who]);
+            cx.step.dos.extend(dos);
+        }
+        title || nameless
+    }
+
+    fn show(&mut self, saying: &Saying, cx: &mut Cx<'_>) {
+        let server = cx.server(self.number);
+        let Some(account) = cx.accounts.account(self.number) else {
+            return;
+        };
+        let (said, when) = self.words_of(saying, account);
+        let settings = &cx.shared.settings;
+        let name = cx.shared.many.then(|| account.name());
+        let (title, body) = said.within(settings.content, saying.kind, name);
+        let cue = match (saying.kind, saying.reason) {
+            (Kind::Ring, _) => Cue::Ring,
+            (_, Some(Reason::Message | Reason::Follow)) | (Kind::Message, None) => Cue::Message,
+            _ => Cue::Mention,
+        };
+        let ticks = cx.now.ticks;
+        let rests = |last: u64| ticks < last + HUSH;
+        let hushed = cue != Cue::Ring && cx.shared.last_cue.is_some_and(rests);
+        let cue = (settings.sounds.has(cue) && !hushed).then_some(cue);
+        if cue.is_some() {
+            cx.shared.last_cue = Some(ticks);
+        }
+        let group = match (&saying.place, saying.place.channel()) {
+            (Place::Thread { thread, .. }, _) => format!("thread:{thread}"),
+            (_, Some(channel)) => format!("channel:{channel}"),
+            _ => saying.id.split(':').next().unwrap_or_default().to_owned(),
+        };
+        let notice = Notice {
+            id: format!("{}{}", self.prefix, saying.id),
+            account: self.number,
+            kind: saying.kind,
+            place: saying.place.clone(),
+            title,
+            body,
+            when: when.filter(|_| settings.content == crate::Content::Full),
+            group: format!("{}{group}", self.prefix),
+            cue,
+            until: saying.until,
+        };
+        self.decide(&saying.id, server);
+        if let Some(book) = &mut self.book {
+            book.show(Shown {
+                id: saying.id.clone(),
+                place: saying.place.clone(),
+                at: saying.at,
+                seq: saying.seq,
+                until: saying.until,
+            });
+        }
+        done(saying, Outcome::Shown(Box::new(notice.clone())), cx.step);
+        cx.step.shows.push(notice);
+    }
+
+    fn words_of(&self, saying: &Saying, account: &Account) -> (Said, Option<i64>) {
+        let who = saying.who.as_ref();
+        let who = who.map_or("Someone", |who| name(account, who));
+        let thread = matches!(saying.place, Place::Thread { .. });
+        let place = saying.place.channel();
+        let place = place.and_then(|channel| words::place(account, channel, thread));
+        let from = words::from(who, place.as_deref());
+        let hidden = |title: String, body: String, plain: String| Said {
+            plain: (title.clone(), plain),
+            title,
+            body,
+        };
+        // A title of a meeting or a card is content too.
+        let named = |title: &str, rest: &str, thing: &str| Said {
+            title: format!("{title} {rest}"),
+            body: String::new(),
+            plain: (format!("{thing} {rest}"), String::new()),
+        };
+        let mut when = None;
+        let said = match &saying.what {
+            What::Message(message) => {
+                let plain = match saying.kind {
+                    _ if message.mentions_me => "Mentioned you",
+                    Kind::Thread => "New reply",
+                    _ => "New message",
+                };
+                hidden(from, words::text(message), plain.into())
+            }
+            What::Many(count) => {
+                let title = match (&saying.who, place) {
+                    (None, Some(place)) => place,
+                    _ => from,
+                };
+                Said::open(title, format!("{count} new messages"))
+            }
+            What::Ring(kind) => {
+                let kind = match kind {
+                    CallKind::Voice => "Voice call",
+                    CallKind::Video => "Video call",
+                };
+                let place = place.map(|place| format!("{kind} in {place}"));
+                let body = place.unwrap_or_else(|| kind.to_owned());
+                Said::open(format!("{who} is calling"), body)
+            }
+            What::Missed => {
+                let place = place.map(|place| format!("In {place}"));
+                Said::open(words::deed(who, Deed::Called), place.unwrap_or_default())
+            }
+            What::Planned(meeting) => {
+                when = Some(meeting.starts_at);
+                let mut said = named(&meeting.title, "is planned", "A meeting");
+                said.body = "You are invited.".into();
+                said.plain.1.clone_from(&said.body);
+                said
+            }
+            What::Moved(meeting) => {
+                when = Some(meeting.starts_at);
+                named(&meeting.title, "has another time", "A meeting")
+            }
+            What::Opened(meeting) => {
+                let mut said = named(&meeting.title, "is open", "A meeting");
+                said.body = "You can join now.".into();
+                said.plain.1.clone_from(&said.body);
+                said
+            }
+            What::Cancelled(meeting) => named(&meeting.title, "is cancelled", "A meeting"),
+            What::Meeting(meeting) => named(&meeting.title, "has news", "A meeting"),
+            What::Knocks(title) => {
+                let body = format!("They wait at the door of {title}.");
+                let plain = "They wait at the door of a meeting.".to_owned();
+                let body = if title.is_empty() {
+                    plain.clone()
+                } else {
+                    body
+                };
+                hidden(format!("{who} wants to join"), body, plain)
+            }
+            What::Card(deed, title) => {
+                let known = match &saying.place {
+                    Place::Card { card, .. } => self.cards.get(card),
+                    _ => None,
+                };
+                let title = title.as_ref().or(known).map(|title| words::cut(title));
+                let title = title.unwrap_or_default();
+                hidden(words::deed(who, *deed), title, String::new())
+            }
+            What::SomeCard(title) => {
+                let title = words::cut(title);
+                hidden("There is news on a card".into(), title, String::new())
+            }
+            What::Review(one) => {
+                let item = &one.item;
+                let body = format!("{}#{}: {}", item.repository, item.number, item.title);
+                let title = words::waits(one.reason).to_owned();
+                hidden(title, words::cut(&body), String::new())
+            }
+            What::Lost(service) => {
+                let service = words::service(*service);
+                let title = format!("{service} has to be connected again");
+                Said::open(title, "Open the settings to connect it.".into())
+            }
+            // Nobody knows here how much of it is private, so without everything it is all.
+            What::Own(title, words) => Said {
+                title: title.clone(),
+                body: words.clone(),
+                plain: ("Something waits for you".into(), String::new()),
+            },
+        };
+        (said, when)
+    }
+}

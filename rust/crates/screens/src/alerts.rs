@@ -1,0 +1,647 @@
+//! Notices on a phone. `aulora-client-notices` decides what is said, and [`Reach`] whether a
+//! server can wake this phone. Here both meet the accounts and what is on screen.
+//!
+//! An app switches them on with [`Client::use_notices`], and then does what
+//! [`Client::alerts`] says, after every call.
+
+use std::mem;
+
+use aulora_account::{Accounts, Do, Now, Told};
+use aulora_api::{Id, notifications::PushTarget};
+use aulora_client_notices::{
+    Badge, Choices, Cue, Edit, Inbox, Kind, Notice, Notices, Outcome, Place, Settings, Step,
+    View as Front,
+};
+use serde::{Deserialize, Serialize};
+
+pub use crate::reach::Allowed;
+use crate::{
+    Client, Pane,
+    chat::{Hint, Room},
+    lasting,
+    reach::{Known, Reach},
+    rooms::Errand,
+    view::{Action, Row},
+};
+
+/// What an app has to do with the system's notices, in this order.
+#[derive(Debug, PartialEq)]
+pub enum Alert {
+    /// Take away the notice with this [`Notice::id`], if it is there.
+    Hide(String),
+    /// Show it. Give the system its `id` and its `place` along, for [`Client::tapped`].
+    Show(Box<Notice>),
+    /// What came of [`Client::woken`]. If it was shown, that is an [`Alert::Show`] too. If the
+    /// system insists on something for every push, say only that there is something.
+    Done(Option<Id>, Outcome),
+    /// The number on the app's icon.
+    Badge(Badge),
+    /// Bring the system's question, and tell the answer with [`Client::allowed`].
+    AskPermission,
+    /// Open the system's settings for the notices of this app.
+    OpenSettings,
+    /// Ask Apple or Google where they find this phone, and tell it with [`Client::found`].
+    FindAddress,
+    /// Tell them that nothing should come any more.
+    DropAddress,
+    /// Write this into a plain file of the app, for [`Client::use_notices`] at the next start.
+    /// On an iPhone the process for pushes reads it too. It has nothing that somebody wrote.
+    Keep(String),
+    /// Only on an iPhone: put this into the file for that process, in place of what was there.
+    /// The name is the account's own.
+    Ledger { owner: String, text: String },
+}
+
+const TRIAL: &str = "trial";
+
+/// What this phone keeps, for all accounts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Memory {
+    settings: Settings,
+    /// Someone doesn't want to be asked about notices in the list of channels.
+    later: bool,
+    known: Known,
+}
+
+/// Something that someone touched before the accounts were here.
+enum Touch {
+    /// One of our notices.
+    Notice(String, Option<Place>),
+    /// A text without content, which the system showed for a push by itself.
+    Push(String, Option<Id>),
+}
+
+pub(crate) struct Alerts {
+    notices: Notices,
+    reach: Reach,
+    later: bool,
+    kept: Memory,
+    out: Vec<Alert>,
+    front: Vec<Front>,
+    /// The accounts whose list is open.
+    lists: Vec<u64>,
+    badge: Option<Badge>,
+    wake: Option<u64>,
+    touched: Vec<Touch>,
+    /// Pushes from before the accounts were here.
+    pushes: Vec<(String, Option<Id>)>,
+    /// How many accounts the last push was for.
+    asked: usize,
+    /// Someone touched the text for this push, and waits to get there.
+    going: Option<Id>,
+}
+
+impl Alerts {
+    fn hide(&mut self, id: String) {
+        // What was never shown needs no flash.
+        self.out
+            .retain(|own| !matches!(own, Alert::Show(notice) if notice.id == id));
+        self.out.push(Alert::Hide(id));
+    }
+}
+
+impl Client {
+    /// Switches notices on, before anything has happened. `kept` is what [`Alert::Keep`] had
+    /// last, and `zone` is how many minutes the local time is ahead of UTC.
+    pub fn use_notices(&mut self, kept: Option<&str>, zone: i32) {
+        // One that this version can't read counts as none.
+        let kept: Memory = kept
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or_default();
+        self.alerts = Some(Alerts {
+            notices: Notices::new(kept.settings.clone(), zone),
+            reach: Reach {
+                known: kept.known.clone(),
+                ..Reach::default()
+            },
+            later: kept.later,
+            kept,
+            out: vec![],
+            front: vec![],
+            lists: vec![],
+            badge: None,
+            wake: None,
+            touched: vec![],
+            pushes: vec![],
+            asked: 0,
+            going: None,
+        });
+    }
+
+    /// What to do with the system's notices. Ask after every call.
+    pub fn alerts(&mut self) -> Vec<Alert> {
+        let alerts = self.alerts.as_mut();
+        alerts.map_or_else(Vec::new, |own| mem::take(&mut own.out))
+    }
+
+    // What the system says.
+
+    /// Whether the system lets the app show notices. Tell it at every start and whenever the
+    /// app comes to the front, because someone may have changed it.
+    pub fn allowed(&mut self, allowed: Allowed, now: Now) -> Vec<Do> {
+        if let Some(alerts) = &mut self.alerts {
+            alerts.reach.allowed = allowed;
+        }
+        self.after(vec![], now)
+    }
+
+    /// Where Apple or Google find this phone. Also tell another one that comes by itself.
+    /// Nothing if it couldn't be found out: then it is asked for again later.
+    pub fn found(&mut self, address: Option<PushTarget>, now: Now) -> Vec<Do> {
+        if let Some(alerts) = &mut self.alerts {
+            alerts.reach.found(address, now);
+        }
+        self.after(vec![], now)
+    }
+
+    /// The local time is another one.
+    pub fn zone(&mut self, minutes: i32, now: Now) -> Vec<Do> {
+        let out = self.drive(now, |notices, accounts| {
+            notices.zone(accounts, minutes, now)
+        });
+        self.after(out, now)
+    }
+
+    /// A push came, with the `serverId` and the `messageId` in it. [`Alert::Done`] says what came
+    /// of it. It needs no window and no live connection.
+    pub fn woken(&mut self, server: &str, wake: Option<Id>, now: Now) -> Vec<Do> {
+        let Some(alerts) = &mut self.alerts else {
+            return vec![];
+        };
+        if !self.accounts.is_ready() {
+            alerts.pushes.push((server.to_owned(), wake));
+            return vec![];
+        }
+        let numbers = alerts.reach.whose(&self.accounts, server);
+        alerts.asked = numbers.len();
+        if numbers.is_empty() {
+            alerts.out.push(Alert::Done(wake, Outcome::Nothing));
+            return vec![];
+        }
+        let mut out = vec![];
+        for number in numbers {
+            let wake = wake.clone();
+            out.extend(self.drive(now, |notices, accounts| {
+                notices.woken(accounts, number, wake, now)
+            }));
+        }
+        self.after(out, now)
+    }
+
+    /// How many accounts are asked about the last push. Each has an [`Alert::Done`].
+    pub(crate) fn asked(&self) -> usize {
+        self.alerts.as_ref().map_or(0, |own| own.asked)
+    }
+
+    /// Someone touched one of our notices. `place` is what came with it.
+    pub fn tapped(&mut self, id: &str, place: Option<Place>, now: Now) -> Vec<Do> {
+        self.touch(Touch::Notice(id.to_owned(), place), now)
+    }
+
+    /// Someone touched a text that the system showed for a push by itself.
+    pub fn tapped_push(&mut self, server: &str, wake: Option<Id>, now: Now) -> Vec<Do> {
+        self.touch(Touch::Push(server.to_owned(), wake), now)
+    }
+
+    /// On an iPhone, when the app comes to the front: what the process for pushes left in the
+    /// file of this account. Delete that once the errands of this call are done.
+    pub fn reopened(&mut self, owner: &str, ledger: &str, now: Now) -> Vec<Do> {
+        let numbers = self.rooms.accounts().into_iter();
+        let own = numbers.filter(|number| self.rooms.owner(*number) == Some(owner));
+        let mut out = vec![];
+        for number in own.collect::<Vec<_>>() {
+            out.extend(self.drive(now, |notices, accounts| {
+                notices.reopened(accounts, number, ledger, now)
+            }));
+        }
+        self.after(out, now)
+    }
+
+    // What someone does.
+
+    /// What is chosen for this phone. Nothing before [`Client::use_notices`].
+    pub fn notice_settings(&self) -> Option<&Settings> {
+        self.alerts.as_ref().map(|own| own.notices.settings())
+    }
+
+    pub fn set_notices(&mut self, settings: Settings, now: Now) -> Vec<Do> {
+        let out = self.drive(now, |notices, accounts| {
+            notices.set(accounts, settings, now)
+        });
+        self.after(out, now)
+    }
+
+    /// What is chosen on the server of this account.
+    pub fn notice_choices(&self, account: u64) -> Option<&Choices> {
+        self.alerts.as_ref()?.notices.choices(account)
+    }
+
+    /// Changes that. If the server refuses it, the reason is said on whatever is open.
+    pub fn choose_notices(&mut self, account: u64, edit: &Edit, now: Now) -> Vec<Do> {
+        let out = self.drive(now, |notices, accounts| {
+            notices.choose(accounts, account, edit, now)
+        });
+        self.after(out, now)
+    }
+
+    /// Until when this phone is quiet, in Unix milliseconds.
+    pub fn quiet_until(&self) -> Option<i64> {
+        self.alerts.as_ref()?.notices.quiet_until(self.now)
+    }
+
+    /// Whether the system lets the app show notices. [`Action::AllowNotices`] leads to it.
+    pub fn notices_allowed(&self) -> Allowed {
+        let alerts = self.alerts.as_ref();
+        alerts.map_or(Allowed::Unknown, |own| own.reach.allowed)
+    }
+
+    /// For you, in one account.
+    pub(crate) fn inbox(&self, account: u64) -> Option<Inbox> {
+        let alerts = self.alerts.as_ref()?;
+        alerts.notices.inbox(&self.accounts, account, self.now)
+    }
+
+    /// What the buttons about notices do.
+    pub(crate) fn about_notices(&mut self, action: &Action, now: Now) -> Vec<Do> {
+        let Some(alerts) = &mut self.alerts else {
+            return vec![];
+        };
+        match action {
+            Action::AllowNotices => alerts.out.push(match alerts.reach.allowed {
+                // The system asks only once. After that, only its settings help.
+                Allowed::No => Alert::OpenSettings,
+                _ => Alert::AskPermission,
+            }),
+            Action::OpenNoticeSettings => alerts.out.push(Alert::OpenSettings),
+            Action::NoNotices => alerts.later = true,
+            Action::TryNotice(cue) => alerts.out.push(Alert::Show(Box::new(trial(*cue)))),
+            Action::OpenForYou(number) => {
+                self.notice = None;
+                self.panes.push(*number, Pane::ForYou);
+            }
+            Action::GoTo(number, place) => return self.go_to(*number, place, now),
+            Action::SeeAll(number) => {
+                return self.drive(now, |notices, accounts| {
+                    notices.see_all(accounts, *number, now)
+                });
+            }
+            _ => {}
+        }
+        vec![]
+    }
+
+    /// Asks in the list of channels, and never by surprise: only if someone's server can wake
+    /// this phone, and only until they have answered.
+    pub(crate) fn offer(&self) -> Option<[(&'static str, Row); 2]> {
+        let alerts = self.alerts.as_ref()?;
+        let reach = &alerts.reach;
+        let asks = reach.allowed == Allowed::NotAsked
+            && reach.is_possible()
+            && !alerts.later
+            && alerts.notices.settings().on;
+        let row = |title: &str, detail: &str, action| Row {
+            id: 0,
+            title: title.into(),
+            detail: detail.into(),
+            at: None,
+            is_heading: false,
+            badge: None,
+            tap: Some((action, "Choose")),
+        };
+        let allow = "Hear of it when someone writes to you while Aulora is closed.";
+        asks.then(|| {
+            [
+                (
+                    "notices yes",
+                    row("Turn on notifications", allow, Action::AllowNotices),
+                ),
+                ("notices no", row("Not now", "", Action::NoNotices)),
+            ]
+        })
+    }
+
+    // Behind it.
+
+    fn after(&mut self, mut out: Vec<Do>, now: Now) -> Vec<Do> {
+        self.settled(&mut out, now);
+        out
+    }
+
+    /// Lets the notices decide something, and passes on what comes of it.
+    fn drive(
+        &mut self,
+        now: Now,
+        decide: impl FnOnce(&mut Notices, &mut Accounts) -> Step,
+    ) -> Vec<Do> {
+        let Some(alerts) = &mut self.alerts else {
+            return vec![];
+        };
+        let step = decide(&mut alerts.notices, &mut self.accounts);
+        for id in step.hides {
+            alerts.hide(id);
+        }
+        let shows = step.shows.into_iter();
+        alerts
+            .out
+            .extend(shows.map(|notice| Alert::Show(Box::new(notice))));
+        let mut arrived = None;
+        for (wake, outcome) in step.woken {
+            match outcome {
+                Outcome::Shown(notice) if wake.is_some() && alerts.going == wake => {
+                    alerts.going = None;
+                    arrived = Some(notice.id);
+                }
+                outcome => alerts.out.push(Alert::Done(wake, outcome)),
+            }
+        }
+        alerts.wake = step.wake.map(|after| now.ticks + after);
+        for job in step.jobs {
+            let account = job.account;
+            if self.is_iphone
+                && let Some(text) = job.ledger()
+                && let Some(owner) = self.rooms.owner(account)
+            {
+                let owner = owner.to_owned();
+                alerts.out.push(Alert::Ledger { owner, text });
+            }
+            self.rooms.errands.push(Errand::Remember { account, job });
+        }
+        let mut out = step.dos;
+        for words in step.says {
+            self.tell(&words);
+        }
+        if let Some(id) = arrived {
+            // They touched the text that stood for it, so it needn't show up as well.
+            out.extend(self.arrive(&id, None, now));
+        }
+        out
+    }
+
+    /// Passes on what an account was told.
+    pub(crate) fn notices_told(&mut self, told: &Told, now: Now) -> Vec<Do> {
+        let named = |accounts: &Accounts, number: u64| accounts.account(number).map(lasting);
+        if let Some(alerts) = &mut self.alerts {
+            match told {
+                Told::Answer {
+                    number,
+                    ticket,
+                    answer,
+                } => {
+                    if let Some(name) = named(&self.accounts, *number) {
+                        alerts.reach.answered(&name, *number, *ticket, answer, now);
+                    }
+                }
+                Told::News { number, news } => {
+                    if let Some(name) = named(&self.accounts, *number) {
+                        alerts.reach.hear(&name, *number, news);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.drive(now, |notices, accounts| {
+            notices.told(accounts, std::slice::from_ref(told), now)
+        })
+    }
+
+    /// Whatever is left to do once everything else has settled. Nothing comes back when there is
+    /// nothing more.
+    pub(crate) fn look_at_notices(&mut self, now: Now) -> Vec<Do> {
+        if self.alerts.is_none() || !self.accounts.is_ready() {
+            return vec![];
+        }
+        let mut out = vec![];
+        let front = self.in_front();
+        let lists = self.open_lists();
+        let Some(alerts) = &mut self.alerts else {
+            return out;
+        };
+        let pushes = mem::take(&mut alerts.pushes);
+        let touched = mem::take(&mut alerts.touched);
+        let behind = alerts.notices.is_behind(&self.accounts);
+        let moved = alerts.front != front;
+        alerts.front.clone_from(&front);
+        let old = mem::replace(&mut alerts.lists, lists.clone());
+        if behind {
+            out.extend(self.drive(now, |notices, accounts| notices.told(accounts, &[], now)));
+        }
+        if moved {
+            out.extend(self.drive(now, |notices, accounts| notices.front(accounts, front, now)));
+        }
+        let changed = |one: &&u64| old.contains(one) != lists.contains(one);
+        for number in old.iter().chain(&lists).filter(changed) {
+            let open = lists.contains(number);
+            out.extend(self.drive(now, |notices, accounts| {
+                notices.list(accounts, *number, open, now)
+            }));
+        }
+        for (server, wake) in pushes {
+            out.extend(self.woken(&server, wake, now));
+        }
+        for touch in touched {
+            out.extend(self.touch(touch, now));
+        }
+        out.extend(self.keep_in_reach(now));
+        out
+    }
+
+    fn keep_in_reach(&mut self, now: Now) -> Vec<Do> {
+        let Some(alerts) = &mut self.alerts else {
+            return vec![];
+        };
+        let on = alerts.notices.settings().on;
+        let platform = if self.is_iphone { "ios" } else { "android" };
+        let out = alerts
+            .reach
+            .look(&mut self.accounts, on, platform, now, &mut alerts.out);
+        // Right after a start nothing is known yet, and that isn't zero.
+        let all = self.accounts.all();
+        if all.is_empty() || all.iter().any(|own| own.is_online()) {
+            let badge = alerts.notices.badge(&self.accounts, now);
+            if alerts.badge.replace(badge) != Some(badge) {
+                alerts.out.push(Alert::Badge(badge));
+            }
+        }
+        let memory = Memory {
+            settings: alerts.notices.settings().clone(),
+            later: alerts.later,
+            known: alerts.reach.known.clone(),
+        };
+        if memory != alerts.kept {
+            if let Ok(text) = serde_json::to_string(&memory) {
+                alerts.out.push(Alert::Keep(text));
+            }
+            alerts.kept = memory;
+        }
+        out
+    }
+
+    pub(crate) fn notices_wake(&self) -> Option<u64> {
+        let alerts = self.alerts.as_ref()?;
+        let wakes = [alerts.wake, alerts.reach.wake()];
+        wakes.into_iter().flatten().min()
+    }
+
+    /// Something was to happen by now.
+    pub(crate) fn notices_due(&mut self, now: Now) -> Vec<Do> {
+        let due = |alerts: &Alerts| alerts.wake.is_some_and(|at| at <= now.ticks);
+        if self.alerts.as_ref().is_some_and(due) {
+            self.drive(now, |notices, accounts| notices.tick(accounts, now))
+        } else {
+            vec![]
+        }
+    }
+
+    /// The book of an account came from its store.
+    pub(crate) fn remembered(&mut self, back: aulora_client_notices::Back, now: Now) -> Vec<Do> {
+        self.drive(now, |notices, accounts| notices.back(accounts, back, now))
+    }
+
+    /// What someone sees now. No notice comes for that.
+    fn in_front(&self) -> Vec<Front> {
+        let covered = self.accounts.enter().is_some() || self.is_sharing();
+        let Some(account) = self.panes.here().copied().filter(|_| !covered) else {
+            return vec![];
+        };
+        let place = match self.panes.top() {
+            Some(Pane::ForYou) => Place::ForYou,
+            Some(Pane::Room(room)) => place_of(room),
+            _ => return vec![],
+        };
+        if self.is_shown {
+            vec![Front { account, place }]
+        } else {
+            vec![]
+        }
+    }
+
+    fn open_lists(&self) -> Vec<u64> {
+        let all = self.accounts.all().iter().map(|own| own.number);
+        let open = |number: &u64| self.panes.open(number).contains(&Pane::ForYou);
+        all.filter(open).collect()
+    }
+
+    fn touch(&mut self, touch: Touch, now: Now) -> Vec<Do> {
+        let Some(alerts) = &mut self.alerts else {
+            return vec![];
+        };
+        if !self.accounts.is_ready() {
+            alerts.touched.push(touch);
+            return vec![];
+        }
+        let out = match touch {
+            Touch::Notice(id, place) => self.arrive(&id, place, now),
+            Touch::Push(server, wake) => {
+                let numbers = alerts.reach.whose(&self.accounts, &server);
+                // Until the server has said what it is about.
+                if let [only] = numbers[..] {
+                    self.panes.go(Some(only));
+                }
+                alerts.going.clone_from(&wake);
+                self.woken(&server, wake, now)
+            }
+        };
+        self.after(out, now)
+    }
+
+    /// Goes to where a notice leads. Right after a start the store may not have said that yet,
+    /// so `place` came with the notice.
+    fn arrive(&mut self, id: &str, place: Option<Place>, now: Now) -> Vec<Do> {
+        let mut found = None;
+        let mut out = self.drive(now, |notices, accounts| {
+            let (known, step) = notices.touched(accounts, id, now);
+            // Only ever in an account that is still signed in.
+            found = known.or_else(|| Some((notices.whose(id)?, place?)));
+            step
+        });
+        if let Some(alerts) = &mut self.alerts {
+            alerts.hide(id.to_owned());
+        }
+        if let Some((account, place)) = found {
+            out.extend(self.go_to(account, &place, now));
+        }
+        out
+    }
+
+    /// Opens a place. What has no screen on a phone yet is at least in For you.
+    fn go_to(&mut self, account: u64, place: &Place, now: Now) -> Vec<Do> {
+        self.notice = None;
+        self.sharing = None;
+        if self.accounts.enter().is_some() {
+            // Someone was adding a workspace, which would cover it.
+            self.owed.extend(self.accounts.cancel());
+        }
+        let room = |channel: &Id, thread: Option<&Id>| Room {
+            account,
+            channel: channel.clone(),
+            thread: thread.cloned(),
+        };
+        match place {
+            Place::Channel {
+                channel,
+                message: Some(message),
+            } => return self.open_message(room(channel, None), message.clone(), now),
+            Place::Channel { channel, .. }
+            | Place::Call {
+                channel: Some(channel),
+                ..
+            } => {
+                let room = room(channel, None);
+                self.panes.push(account, Pane::Room(room));
+            }
+            Place::Thread {
+                channel, thread, ..
+            } => {
+                let room = room(channel, Some(thread));
+                self.panes.push(account, Pane::Room(room));
+            }
+            Place::Review { repository, number } => {
+                // GitHub leads from here to an issue too.
+                let page = format!("https://github.com/{repository}/pull/{number}");
+                self.hints.push(Hint::Open(page));
+            }
+            _ => {
+                self.panes.push(account, Pane::ForYou);
+            }
+        }
+        vec![]
+    }
+}
+
+/// What someone sees and hears who tries it out. It belongs to no account, so a touch on it
+/// only opens the app.
+fn trial(cue: Cue) -> Notice {
+    let (kind, title) = match cue {
+        Cue::Message => (Kind::Message, "A message"),
+        Cue::Mention => (Kind::Mention, "Someone mentions you"),
+        Cue::Ring => (Kind::Ring, "A call"),
+    };
+    Notice {
+        id: TRIAL.into(),
+        account: 0,
+        kind,
+        place: Place::ForYou,
+        title: title.into(),
+        body: "This is what it looks and sounds like.".into(),
+        when: None,
+        group: TRIAL.into(),
+        cue: Some(cue),
+        until: None,
+    }
+}
+
+fn place_of(room: &Room) -> Place {
+    let channel = room.channel.clone();
+    match room.thread.clone() {
+        Some(thread) => Place::Thread {
+            channel,
+            thread,
+            message: None,
+        },
+        None => Place::Channel {
+            channel,
+            message: None,
+        },
+    }
+}

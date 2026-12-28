@@ -16,6 +16,10 @@ on:
         description: Leave this empty for a dry run. To publish, type the tag, such as aulora-2.0.0
         type: string
         default: ''
+      signed:
+        description: Sign the desktop apps with the identities of 1.x in a dry run too. The environment release-signing has to allow it
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -235,14 +239,30 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.parts), 'android')
     uses: ./.github/workflows/rust-release-android.yml
+    # The values are in the environment `release-signing`, and only its jobs get them.
+    secrets:
+      ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     with:
       version: ${{ needs.plan.outputs.version }}
+      signed: ${{ needs.plan.outputs.publish == 'true' || inputs.signed }}
   ios:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.parts), 'ios')
     uses: ./.github/workflows/rust-release-ios.yml
+    # The values are in the environment `release-signing`, and only its jobs get them.
+    secrets:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+      IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+      IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+      IOS_SIGNING_IDENTITY: ${{ secrets.IOS_SIGNING_IDENTITY }}
     with:
       version: ${{ needs.plan.outputs.version }}
+      signed: ${{ needs.plan.outputs.publish == 'true' || inputs.signed }}
 
   assemble:
     needs: [plan, images, programs, inventory, desktop, android, ios]

@@ -5,6 +5,7 @@ use aulora_settings::{Field, Page, Picture};
 use super::*;
 use crate::{
     account::{Act, Pane as Own},
+    alerts::{Alert, Allowed},
     paper::{Paper, Typing},
     setting,
 };
@@ -474,4 +475,54 @@ fn what_went_wrong_can_be_read_copied_and_cleared() {
     assert!(!report.contains("Not like this") && !report.contains("example.org"));
     phone.press("Clear");
     assert_eq!(status(&mut phone.client), "Nothing went wrong so far.");
+}
+
+#[test]
+fn notices_are_chosen_for_this_phone_and_for_all_devices() {
+    let mut phone = Phone::new();
+    phone.act(&Action::OpenAccount(phone.account));
+    phone.know(false);
+    // An app that has none doesn't talk of them.
+    assert!(!titles(&mut phone.client).contains(&"Notifications".to_owned()));
+
+    phone.client.use_notices(None, 0);
+    phone.call(|client, now| client.allowed(Allowed::NotAsked, now));
+    assert_eq!(phone.row("Notifications").detail, "Not allowed yet");
+    phone.press("Notifications");
+    let titles_now = titles(&mut phone.client);
+    assert!(titles_now.contains(&"Allow notifications".to_owned()));
+    // There is nothing to try before they are allowed.
+    assert!(!titles_now.contains(&"Try it".to_owned()));
+    assert_eq!(status(&mut phone.client), "Loading…");
+
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    phone.press("Messages");
+    assert_eq!(phone.row("Messages").check, Some(false));
+    let settings = phone.client.notice_settings().unwrap();
+    assert!(!settings.sounds.message && settings.sounds.mention);
+    phone.press("Volume");
+    phone.press("Silent");
+    assert_eq!(phone.title(), "Notifications");
+    assert_eq!(phone.row("Volume").detail, "Silent");
+    phone.press("Quiet hours");
+    phone.press("Sunday");
+    assert_eq!(phone.row("Sunday").check, Some(false));
+
+    phone.client.alerts();
+    phone.press("Try it");
+    phone.press("A mention");
+    let alerts = phone.client.alerts();
+    assert!(alerts.iter().any(|one| matches!(one, Alert::Show(_))));
+
+    // These are the server's, and count at once.
+    let chosen = json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
+        "noConnections": false, "channels": [], "next": null});
+    phone.answer("/v2/query/notifications.preferences", chosen);
+    let own = json!({"choice": "automatic",
+        "presence": {"user": "mira", "status": "online", "text": null, "version": 1}});
+    phone.answer("/v2/query/people.status", own);
+    let words = "Leave out @everyone and @here";
+    assert_eq!(phone.row(words).check, Some(false));
+    phone.press(words);
+    assert_eq!(phone.row(words).check, Some(true));
 }

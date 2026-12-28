@@ -6,6 +6,8 @@
 //! screen is made of, and `panes` what is open.
 
 pub mod account;
+pub mod alerts;
+pub mod apart;
 pub mod asking;
 pub mod calling;
 pub mod chat;
@@ -14,6 +16,7 @@ pub mod copies;
 mod enter;
 pub mod files;
 mod finding;
+mod foryou;
 pub mod input;
 mod licences;
 mod log;
@@ -22,6 +25,7 @@ pub mod panes;
 pub mod paper;
 pub mod pictures;
 pub mod prose;
+mod reach;
 pub mod reacting;
 mod rooms;
 mod rows;
@@ -46,6 +50,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::rooms::Errand;
 use self::{
+    alerts::Alerts,
     asking::{Ask, Pick},
     calling::Calling,
     chat::{Hint, Room},
@@ -95,6 +100,8 @@ enum Pane {
     Rescued,
     /// The search for messages.
     Search,
+    /// Everything that waits for someone.
+    ForYou,
     /// The call that someone is in, by its account.
     Call(u64),
     /// What others made that is in the app.
@@ -123,6 +130,7 @@ impl Pane {
             | Self::File(..)
             | Self::Rescued
             | Self::Search
+            | Self::ForYou
             | Self::Licences
             | Self::Licence(_)
             | Self::Ask(_)
@@ -237,6 +245,9 @@ pub struct Client {
     /// By account, from conversations that are gone.
     rescued: Vec<(u64, String)>,
     hints: Vec<Hint>,
+    /// Nothing until the app wants notices.
+    alerts: Option<Alerts>,
+    is_iphone: bool,
     /// The time of the last call, for what someone may do now.
     now: Now,
 }
@@ -249,6 +260,7 @@ impl Client {
             app: format!("Aulora on {}", device.platform),
             ..Log::default()
         };
+        let is_iphone = device.platform == "ios";
         let (accounts, first) = Accounts::new(device, chance);
         let this = Self {
             accounts,
@@ -287,6 +299,8 @@ impl Client {
             pauses: false,
             rescued: vec![],
             hints: vec![],
+            alerts: None,
+            is_iphone,
             now: Now { ticks: 0, unix: 0 },
         };
         (this, first)
@@ -320,7 +334,11 @@ impl Client {
             if told.is_empty() {
                 let ahead = self.look_ahead(now);
                 if ahead.is_empty() && self.rooms.says.is_empty() {
-                    break;
+                    let notices = self.look_at_notices(now);
+                    if notices.is_empty() {
+                        break;
+                    }
+                    out.extend(notices);
                 }
                 out.extend(ahead);
                 continue;
@@ -328,6 +346,7 @@ impl Client {
             for told in told {
                 let told = self.sections.setting.ended(told);
                 out.extend(self.rooms.told(&mut self.accounts, &told, now));
+                out.extend(self.notices_told(&told, now));
                 let outcome = self.sections.told(&mut self.accounts, &told, now);
                 out.extend(self.take(outcome));
                 if let Some(calls) = &mut self.calling.calls {
@@ -396,6 +415,7 @@ impl Client {
             self.sections.wake(),
             self.finding_wake(),
             self.emojis.wake(),
+            self.notices_wake(),
         ];
         wakes.into_iter().flatten().min()
     }
@@ -405,6 +425,7 @@ impl Client {
         let outcome = self.sections.tick(&mut self.accounts, now);
         out.extend(self.take(outcome));
         out.extend(self.find_due(now));
+        out.extend(self.notices_due(now));
         self.say_found(now);
         self.settled(&mut out, now);
         out
@@ -422,6 +443,7 @@ impl Client {
                 }
                 Backs::Settings(None) => vec![],
             },
+            Stored::Remembered(back) => self.remembered(back, now),
             Stored::Unopened(account) => {
                 self.rooms.unopened.insert(account);
                 let what = "The messages on this phone can’t be opened";
@@ -754,6 +776,13 @@ impl Client {
                     .extend(own.map(|(_, words)| Hint::Copy(words.clone())));
                 return vec![];
             }
+            Action::OpenForYou(_)
+            | Action::GoTo(..)
+            | Action::SeeAll(_)
+            | Action::AllowNotices
+            | Action::NoNotices
+            | Action::OpenNoticeSettings
+            | Action::TryNotice(_) => return self.about_notices(action, now),
             _ => {}
         }
         self.remember(typed);
@@ -830,6 +859,7 @@ impl Client {
             return Some(enter::view(enter, self.has_others, self.authority));
         }
         let here = self.panes.here().copied();
+        let above = here.map_or_else(Vec::new, |here| self.above_channels(here));
         let Some(account) = here.and_then(|here| self.accounts.account(here)) else {
             return Some(self.workspaces(self.notice.clone()));
         };
@@ -846,6 +876,7 @@ impl Client {
             &mut self.numbers,
             several,
             notice,
+            above,
             self.authority,
         ))
     }
@@ -868,6 +899,7 @@ impl Client {
         let enter = enter.map(|enter| enter::view(enter, self.has_others, self.authority));
         let cover = sharing.or(enter);
         let here = self.panes.here().copied();
+        let above = here.map_or_else(Vec::new, |here| self.above_channels(here));
         let account = here.and_then(|here| self.accounts.account(here));
         // Said once, so only where someone looks.
         let notice = self.notice.clone().filter(|_| cover.is_none());
@@ -888,6 +920,7 @@ impl Client {
             &mut self.numbers,
             several,
             notice.clone().filter(|_| panes.is_empty()),
+            above,
             self.authority,
         )];
         for (at, pane) in panes.iter().enumerate() {
@@ -926,6 +959,10 @@ impl Client {
                 let number = account.number;
                 let (talks, finding) = (self.rooms.talks(number), self.finding.get(&number));
                 finding::view(account, &mut self.numbers, talks, finding)
+            }
+            Pane::ForYou => {
+                let number = account.number;
+                self.for_you(number)
             }
             Pane::Licences => {
                 let notices = self.licences.get_or_insert_with(Notices::of_this_app);
@@ -1024,12 +1061,13 @@ fn first(
     numbers: &mut Numbers,
     several: bool,
     notice: Option<String>,
+    above: Vec<Row>,
     authority: &'static str,
 ) -> View {
     if account.lists.standing() == Standing::Outside {
         joining(account, authority)
     } else {
-        channels(account, calls, numbers, several, notice, authority)
+        channels(account, calls, numbers, several, notice, above, authority)
     }
 }
 
@@ -1060,6 +1098,7 @@ fn channels(
     numbers: &mut Numbers,
     several: bool,
     notice: Option<String>,
+    above: Vec<Row>,
     authority: &'static str,
 ) -> View {
     let status = account.status();
@@ -1095,6 +1134,7 @@ fn channels(
         }
     }
     let empty = empty.then(|| "No channels yet.".to_owned());
+    rows.splice(0..0, above);
     let mut buttons = vec![Button::other(Action::OpenSearch(account.number), "Search")];
     let account_button = Action::OpenAccount(account.number);
     buttons.extend(with_switch(several, account_button, "Account"));

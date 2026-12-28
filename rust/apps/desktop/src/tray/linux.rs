@@ -23,6 +23,7 @@ const MENU: &str = "com.canonical.dbusmenu";
 /// The state that D-Bus threads and the app share.
 struct Shared {
     call: CallState,
+    badge: Badge,
     /// Raised with every change, so a host knows which menu it has.
     revision: u32,
     /// `None` until the bus is reached.
@@ -48,6 +49,7 @@ impl Tray {
     ) -> Result<Self, String> {
         let tray = Self(Arc::new(Mutex::new(Shared {
             call,
+            badge: Badge::default(),
             revision: 1,
             connection: None,
             accepted_by: None,
@@ -77,12 +79,14 @@ impl Tray {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn update(&self, call: CallState) {
-        let (connection, revision) = {
+    pub fn update(&self, call: CallState, badge: Badge) {
+        let (connection, revision, looks) = {
             let mut shared = self.shared();
+            let looks = words(shared.call, shared.badge) != words(call, badge);
             shared.call = call;
+            shared.badge = badge;
             shared.revision += 1;
-            (shared.connection.clone(), shared.revision)
+            (shared.connection.clone(), shared.revision, looks)
         };
         // Without a bus there is no menu on screen to bring up to date.
         if let Some(connection) = connection {
@@ -93,6 +97,12 @@ impl Tray {
                 "LayoutUpdated",
                 &(revision, 0_i32),
             );
+            if looks {
+                const ITEM: &str = "org.kde.StatusNotifierItem";
+                for signal in ["NewIcon", "NewToolTip", "NewTitle"] {
+                    let _ = connection.emit_signal(None::<&str>, ITEM_PATH, ITEM, signal, &());
+                }
+            }
         }
     }
 
@@ -102,7 +112,7 @@ impl Tray {
         events: &Sender<Event>,
     ) -> zbus::Result<()> {
         let connection = bus()?
-            .serve_at(ITEM_PATH, Notifier(events.clone()))?
+            .serve_at(ITEM_PATH, Notifier(self.clone(), events.clone()))?
             .serve_at(
                 MENU_PATH,
                 Menu {
@@ -217,7 +227,14 @@ impl Tray {
 
 type Pixmap = Vec<(i32, i32, Vec<u8>)>;
 
-struct Notifier(Sender<Event>);
+struct Notifier(Tray, Sender<Event>);
+
+impl Notifier {
+    fn words(&self) -> String {
+        let shared = self.0.shared();
+        words(shared.call, shared.badge)
+    }
+}
 
 #[interface(name = "org.kde.StatusNotifierItem")]
 impl Notifier {
@@ -230,8 +247,8 @@ impl Notifier {
         "aulora"
     }
     #[zbus(property)]
-    fn title(&self) -> &str {
-        "Aulora"
+    fn title(&self) -> String {
+        self.words()
     }
     #[zbus(property)]
     fn status(&self) -> &str {
@@ -247,10 +264,11 @@ impl Notifier {
     }
     #[zbus(property)]
     fn icon_pixmap(&self) -> Pixmap {
+        let badge = self.0.shared().badge;
         [22, 32, 64]
             .map(|size| {
                 // ARGB in network order.
-                let argb = icon(size)
+                let argb = marked(size, badge)
                     .chunks(4)
                     .flat_map(|pixel| [pixel[3], pixel[0], pixel[1], pixel[2]])
                     .collect();
@@ -268,7 +286,7 @@ impl Notifier {
     }
     #[zbus(property)]
     fn tool_tip(&self) -> (String, Pixmap, String, String) {
-        (String::new(), vec![], "Aulora".into(), String::new())
+        (String::new(), vec![], self.words(), String::new())
     }
     #[zbus(property)]
     fn item_is_menu(&self) -> bool {
@@ -280,10 +298,10 @@ impl Notifier {
     }
 
     fn activate(&self, _x: i32, _y: i32) {
-        send(&self.0, Choice::Show);
+        send(&self.1, Choice::Show);
     }
     fn secondary_activate(&self, _x: i32, _y: i32) {
-        send(&self.0, Choice::Show);
+        send(&self.1, Choice::Show);
     }
     /// Hosts draw the menu from [`Menu`] themselves.
     fn context_menu(&self, _x: i32, _y: i32) {}
@@ -428,7 +446,7 @@ impl Menu {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::{
         io::{BufRead, BufReader},
@@ -437,9 +455,9 @@ mod tests {
     };
 
     /// A session bus of its own, so a test never meets a real tray.
-    struct Bus(Child, String);
+    pub struct Bus(Child, String);
     impl Bus {
-        fn new() -> Self {
+        pub fn new() -> Self {
             let mut daemon = Command::new("dbus-daemon")
                 .args(["--session", "--nofork", "--nopidfile", "--print-address=1"])
                 .stdout(Stdio::piped())
@@ -451,7 +469,7 @@ mod tests {
                 .unwrap();
             Self(daemon, address.trim().to_owned())
         }
-        fn builder(&self) -> Builder<'static> {
+        pub fn builder(&self) -> Builder<'static> {
             Builder::address(self.1.as_str()).unwrap()
         }
     }
@@ -587,7 +605,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(next(&received), Event::Tray(Choice::LeaveCall));
-        tray.update(CallState::default());
+        let badge = Badge {
+            count: 2,
+            dot: true,
+        };
+        tray.update(CallState::default(), badge);
+        let title = watcher
+            .call_method(
+                Some(item.as_str()),
+                ITEM_PATH,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &("org.kde.StatusNotifierItem", "Title"),
+            )
+            .unwrap();
+        let title: OwnedValue = title.body().deserialize().unwrap();
+        assert_eq!(String::try_from(title).unwrap(), "Aulora, 2 for you");
         assert_eq!(labels(), ["Show Aulora", "Quit Aulora"]);
 
         // Without its watcher the tray is gone, so the app must know.

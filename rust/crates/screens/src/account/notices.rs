@@ -3,7 +3,7 @@
 
 use aulora_account::{Do, Now};
 use aulora_api::notifications::{Dnd, Level};
-use aulora_client_notices::{Choices, Content, Edit, Hours, Same, Scope, Settings, Sounds};
+use aulora_client_notices::{Choices, Content, Cue, Edit, Hours, Same, Scope, Settings, Sounds};
 
 use super::{Act, Seen, listed};
 use crate::{
@@ -221,7 +221,7 @@ impl Seen<'_> {
         if let Some(settings) = told.settings {
             self.system(&mut list, settings, told);
             self.quiet(&mut list, settings, told);
-            self.sounds(&mut list, settings.sounds);
+            self.sounds(&mut list, settings, told);
         }
         let known = told.choices.filter(|choices| choices.is_known());
         if let Some(choices) = known {
@@ -327,8 +327,38 @@ impl Seen<'_> {
         self.switch(list, words, ring, self.turn(Turn::CallsRing(!ring)));
     }
 
-    fn sounds(&self, list: &mut List<'_>, mut sounds: Sounds) {
-        list.heading("Sounds");
+    fn sounds(&self, list: &mut List<'_>, settings: &Settings, told: &Told<'_>) {
+        let mut sounds = settings.sounds;
+        let all = Sound::ALL;
+        let (of_notices, of_calls) = all.split_at(3);
+        list.heading("Sounds of notifications");
+        // The system plays these.
+        list.row(
+            "loud",
+            "",
+            "They’re as loud as the phone’s other notifications.",
+        );
+        for (sound, name) in of_notices {
+            self.sound(list, &mut sounds, *sound, name);
+        }
+        if told.allowed == Allowed::Yes {
+            let options = [
+                (Cue::Message, "A message"),
+                (Cue::Mention, "A mention"),
+                (Cue::Ring, "A call"),
+            ];
+            let options = options.map(|(cue, name)| {
+                // It is no choice that stays, so none of them is chosen.
+                Choice::new(name, false, Action::TryNotice(cue))
+            });
+            let detail = "Shows one of them, with its sound";
+            self.choice(list, ("try", "Try it", detail), options.into());
+        }
+        let detail = "It can have a sound of its own for each of them";
+        let open = Action::OpenNoticeSettings;
+        list.tap("system", "The phone’s settings", detail, open, "Open");
+
+        list.heading("Sounds in calls");
         let volume = sounds.volume;
         let percent = |volume: u8| {
             if volume == 0 {
@@ -344,14 +374,15 @@ impl Seen<'_> {
         });
         let shown = percent(volume);
         self.choice(list, ("volume", "Volume", &shown), options.collect());
-        for (sound, name) in Sound::ALL {
-            let on = *sound.of(&mut sounds);
-            let turn = self.turn(Turn::Sound(sound, !on));
-            self.switch(list, (name, name, ""), on, turn);
+        for (sound, name) in of_calls {
+            self.sound(list, &mut sounds, *sound, name);
         }
-        let detail = "The phone can have a sound of its own for messages, mentions and calls";
-        let open = Action::OpenNoticeSettings;
-        list.tap("system", "The phone’s settings", detail, open, "Open");
+    }
+
+    fn sound(&self, list: &mut List<'_>, sounds: &mut Sounds, sound: Sound, name: &str) {
+        let on = *sound.of(sounds);
+        let turn = self.turn(Turn::Sound(sound, !on));
+        self.switch(list, (name, name, ""), on, turn);
     }
 
     /// What the server keeps, for every device of this person.
