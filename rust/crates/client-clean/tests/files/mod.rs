@@ -196,7 +196,7 @@ fn numbers(all: &[u32]) -> Vec<u8> {
 pub fn track(kind: &[u8; 4], at: u32, size: u32, wide: bool, notes: &[u8]) -> Vec<u8> {
     let name = joined(&[SECRET, &[0]]);
     let handler = boxed(b"hdlr", &[&[0; 8], kind, &[0; 12], &name]);
-    let mut entry = vec![0; 78];
+    let mut entry = [0; 78];
     if kind == b"vide" {
         // Some cameras write here what they are.
         entry[42..42 + SECRET.len()].copy_from_slice(SECRET);

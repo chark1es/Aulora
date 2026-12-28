@@ -148,14 +148,13 @@ async fn tracks(source: &mut Source, part: &Element, edits: &mut Edits) -> Resul
             continue;
         }
         for part in list(source, &track).await? {
-            match part.id {
-                TRACK_NAME | CHECKSUM => blank(&part, edits)?,
-                TRACK_KIND if part.end > part.body => {
-                    if source.byte(part.end - 1).await? == DATA {
-                        return Err(Why::Unsupported);
-                    }
-                }
-                _ => {}
+            if matches!(part.id, TRACK_NAME | CHECKSUM) {
+                blank(&part, edits)?;
+            } else if part.id == TRACK_KIND
+                && part.end > part.body
+                && source.byte(part.end - 1).await? == DATA
+            {
+                return Err(Why::Unsupported);
             }
         }
     }

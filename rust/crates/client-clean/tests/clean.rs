@@ -218,7 +218,7 @@ fn a_voice_loses_its_place_and_a_song_keeps_its_name() {
 
 #[test]
 fn music_keeps_everything_but_a_place() {
-    let gone = vec![0; SECRET.len()];
+    let gone = [0; SECRET.len()];
     assert_eq!(cleaned(&mp3(SECRET), Kind::Sound), mp3(&gone));
 
     let sent = cleaned(&wav(SECRET), Kind::Sound);

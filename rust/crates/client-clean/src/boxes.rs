@@ -56,9 +56,10 @@ pub async fn recognise(source: &mut Source, start: &[u8]) -> Result<Option<Kind>
     if SOUNDS.iter().any(|sound| main == *sound) {
         return Ok(Some(Kind::Sound));
     }
-    let others = brands.get(16..).unwrap_or_default().chunks_exact(4);
-    let mut all = others.chain([main]);
-    let picture = all.any(|brand| PICTURES.iter().any(|name| brand == *name));
+    let (others, _) = brands.get(16..).unwrap_or_default().as_chunks::<4>();
+    let picture = PICTURES
+        .iter()
+        .any(|name| main == *name || others.contains(*name));
     Ok(Some(if picture { Kind::Heif } else { Kind::Film }))
 }
 

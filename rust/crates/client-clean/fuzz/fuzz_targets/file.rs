@@ -20,10 +20,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let mut file = made.clone();
-    for change in rest.chunks_exact(3) {
-        let at = usize::from(u16::from_be_bytes([change[0], change[1]]));
+    for [high, low, value] in rest.as_chunks::<3>().0 {
+        let at = usize::from(u16::from_be_bytes([*high, *low]));
         if let Some(byte) = file.get_mut(at) {
-            *byte = change[2];
+            *byte = *value;
         }
     }
     files::checked(&file);

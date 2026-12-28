@@ -46,7 +46,7 @@ async fn id3(source: &mut Source, start: u64, limit: u64, edits: &mut Edits) -> 
     };
     let short = |bytes: [u8; 4]| {
         let bits = bytes.iter().map(|byte| u64::from(byte & 0x7f));
-        bits.fold(0, |all, seven| (all << 7) | seven)
+        bits.fold(0_u64, |all, seven| (all << 7) | seven)
     };
     let newest = version == 4;
     // Old notes in which bytes were added all over. Nobody writes those any more.
