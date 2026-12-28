@@ -81,6 +81,8 @@ fn a_workspace_gets_another_name_with_the_keyboard_alone(cx: &mut TestAppContext
     // Plain sentences reach a screen reader too.
     let note = "Whoever sees one of these also needs the rights for it.";
     assert!(page.contains(note), "{page}");
+    let note = "Those whose address is on the list can join without one.";
+    assert!(page.contains(note), "{page}");
     stage.tab_to("Name", cx);
     type_in(stage.window, " Ltd", cx);
     let page = stage.page(cx);

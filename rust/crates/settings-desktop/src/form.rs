@@ -460,6 +460,7 @@ impl<'a, 'b> Form<'a, 'b> {
             .press(switch, Some(words.to_string()), Kind::Other)
             .role(Role::Switch)
             .aria_toggled(on.into())
+            .when(!note.is_empty(), |x| x.aria_description(note.clone()))
             .w_full()
             .gap_3()
             .child(
