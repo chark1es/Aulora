@@ -339,15 +339,23 @@ impl Flow {
         match (words.heading, words.item) {
             (Some(level), _) => {
                 // The page has the first level, and the name of a slide the second.
-                let level = (u32::from(level) + 1).clamp(2, 6).to_string();
-                self.other(
-                    view! {
-                        <p class="heading" role="heading" aria-level=level dir="auto">
-                            {text}
-                        </p>
-                    }
-                    .into_any(),
-                );
+                macro_rules! heading {
+                    ($tag:ident) => {
+                        view! {
+                            <$tag class="heading" dir="auto">
+                                {text}
+                            </$tag>
+                        }
+                        .into_any()
+                    };
+                }
+                self.other(match level {
+                    0..=1 => heading!(h2),
+                    2 => heading!(h3),
+                    3 => heading!(h4),
+                    4 => heading!(h5),
+                    _ => heading!(h6),
+                });
             }
             // Its number isn't known, and a wrong one would mislead.
             (None, Some(level)) => self.items.push(
