@@ -53,8 +53,10 @@ async fn marker(source: &mut Source, mut at: u64) -> Result<Option<(u8, u64)>, W
     Ok(None)
 }
 
-/// The end of the compressed data that begins here.
+/// The end of the compressed data that begins here, without what fills up the space before
+/// the next marker.
 async fn compressed(source: &mut Source, mut at: u64) -> Result<u64, Why> {
+    let mut filled = None;
     while at < source.size {
         let bytes = source.some(at).await?;
         let Some(before) = bytes.iter().position(|byte| *byte == 0xff) else {
@@ -62,13 +64,17 @@ async fn compressed(source: &mut Source, mut at: u64) -> Result<u64, Why> {
             continue;
         };
         at += before as u64;
+        let end = *filled.get_or_insert(at);
         if at + 1 >= source.size {
-            return Ok(at);
+            return Ok(end);
         }
         match source.byte(at + 1).await? {
-            0 | 0xd0..=0xd7 => at += 2,
+            0 | 0xd0..=0xd7 => {
+                filled = None;
+                at += 2;
+            }
             0xff => at += 1,
-            _ => return Ok(at),
+            _ => return Ok(end),
         }
     }
     Ok(at)

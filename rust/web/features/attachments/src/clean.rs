@@ -1,4 +1,5 @@
-//! Takes the place and the camera out of a file before anything of it leaves.
+//! Takes the place and the camera out of a photo, a film or a voice before
+//! anything of it leaves. Whatever this client ever records goes through here too.
 //! What that means is decided in `aulora-client-clean`, for every client. This
 //! reads for it, and puts the cleaned file together.
 use aulora_client_clean::{Cleaner, Outcome, Piece, Plan, Step};
