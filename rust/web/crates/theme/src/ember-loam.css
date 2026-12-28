@@ -545,6 +545,8 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
   /* The browser skips drawing what is far from the viewport. */
   content-visibility: auto; contain-intrinsic-size: auto 5.5rem;
 }
+/* These are few and of many heights. A guess would move them under the finger once it is wrong. */
+.stack > .note-list > .note-row { content-visibility: visible; }
 .note-row > a { color: var(--text); font-weight: 600; text-decoration: none; }
 .note-row > a:hover { text-decoration: underline; }
 .note-row .more { top: 0.25rem; right: 0.25rem; }

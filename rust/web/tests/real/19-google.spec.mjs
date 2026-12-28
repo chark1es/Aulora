@@ -103,6 +103,11 @@ test("picked files, one's documents and notices are in one place", async ({ owne
       return seen.size;
     });
   await expect.poll(heights).toBe(1);
+  // Each has its real height before it is on screen, so none moves away under a finger.
+  const guessed = await picks
+    .getByRole("listitem")
+    .evaluateAll((all) => all.filter((one) => getComputedStyle(one).contentVisibility === "auto").length);
+  expect(guessed).toBe(0);
   await expect(list(page, "Notices")).toContainText("Two people changed Tides.docx.");
 
   await press(picks, "Put it on your list: Crew");
