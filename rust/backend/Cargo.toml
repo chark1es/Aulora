@@ -26,6 +26,7 @@ aulora-operator = { path = "../crates/operator" }
 aulora-pdf = { path = "../files/pdf" }
 aulora-pdf-pages = { path = "../pdf-pages" }
 aulora-plain = { path = "../files/plain" }
+aulora-web-push = { path = "../crates/web-push" }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 futures-util = { version = "0.3", features = ["sink"] }

@@ -19,6 +19,8 @@ pub struct Heard {
     pub token: String,
     /// Of what the app has received.
     pub id: String,
+    /// The key of the server that may send.
+    pub vapid: String,
     /// Who has sent it, as Android says.
     pub from: String,
 }
@@ -64,11 +66,12 @@ pub fn on_receive<'local>(
         let found = intent.get_string_extra(env, &name)?;
         read(env, &found)
     };
-    let (token, id) = (extra("token")?, extra("id")?);
+    let (token, id, vapid) = (extra("token")?, extra("id")?, extra("vapid")?);
     let heard = Heard {
         action: read(env, &action)?,
         token,
         id,
+        vapid,
         from: sender(env, receiver.as_ref(), &intent)?,
     };
     HEARD.lock().unwrap().push(heard);

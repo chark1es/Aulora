@@ -11,7 +11,7 @@
 use std::fmt;
 
 use aulora_account::{Do, Now};
-use aulora_api::notifications::PushSettings;
+use aulora_api::notifications::{PushKeys, PushSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -46,6 +46,9 @@ pub struct Wakers {
 pub struct Registration {
     pub app: String,
     pub token: String,
+    /// The VAPID key of the one server that may send here, for an app that wants to know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vapid: Option<String>,
 }
 
 impl fmt::Debug for Registration {
@@ -56,8 +59,13 @@ impl fmt::Debug for Registration {
 
 /// What a distributor says about a registration, each with its token.
 pub enum Said {
-    /// Pushes for this phone go to this address now.
-    Address { token: String, address: String },
+    /// Pushes for this phone go to this address now. `keys` seal them, so that nobody in between
+    /// can read them. The phone keeps its half to itself.
+    Address {
+        token: String,
+        address: String,
+        keys: Option<PushKeys>,
+    },
     /// It couldn't register this phone, for a reason in the words of the protocol.
     Failed { token: String, why: String },
     /// Nothing comes any more, for example because somebody has removed it there.
@@ -115,8 +123,10 @@ impl By {
 pub(crate) enum Trouble {
     /// It waits for somebody, for example to sign in there.
     Waits,
-    /// It wants every server to prove itself, and ours don't.
+    /// It wants every server to prove itself, and ours can't.
     Unfit,
+    /// It takes pushes from one server only, and that is the one of another workspace.
+    Single,
     /// The server of this workspace doesn't use UnifiedPush.
     Server,
     /// That server doesn't send to the distributor's address.
@@ -130,6 +140,8 @@ pub(crate) struct Kept {
     /// The app that somebody prefers, also to Google's services.
     chosen: Option<String>,
     at: Option<Registration>,
+    /// The app that wants to know who sends.
+    wants_key: Option<String>,
 }
 
 #[derive(Default)]
@@ -184,16 +196,33 @@ impl Unified {
         self.is_stuck = false;
     }
 
-    /// What to register with. The same as last time, as long as the distributor knows it.
-    pub fn register(&mut self, app: &str, token: Option<String>) -> Option<Registration> {
+    /// What to register with. The same as last time, as long as the distributor knows it. `vapid`
+    /// is the key of a server that could wake this phone.
+    pub fn register(
+        &mut self,
+        app: &str,
+        token: Option<String>,
+        vapid: Option<String>,
+    ) -> Option<Registration> {
         if self.is_stuck {
             return None;
         }
         if self.kept.at.is_none() {
-            let app = app.to_owned();
-            self.kept.at = token.map(|token| Registration { app, token });
+            let wants_key = self.kept.wants_key.as_deref() == Some(app);
+            if wants_key && vapid.is_none() {
+                self.trouble = Some(Trouble::Unfit);
+                self.is_stuck = true;
+                return None;
+            }
+            let (app, vapid) = (app.to_owned(), vapid.filter(|_| wants_key));
+            self.kept.at = token.map(|token| Registration { app, token, vapid });
         }
         self.kept.at.clone()
+    }
+
+    /// The key of the only server that can send here. Nothing if all of them can.
+    pub fn only(&self) -> Option<&str> {
+        self.kept.at.as_ref()?.vapid.as_deref()
     }
 
     /// The registration at an app that no longer wakes this phone.
@@ -218,16 +247,26 @@ impl Unified {
         self.trouble = None;
     }
 
-    /// The next try has to have another token, says the protocol.
-    pub fn failed(&mut self, why: &str) {
-        self.kept.at = None;
+    /// The next try has to have another token, says the protocol. Returns whether that can be at
+    /// once, because it will have what was missing.
+    pub fn failed(&mut self, why: &str) -> bool {
+        let before = self.kept.at.take();
+        let asks = why == "VAPID_REQUIRED";
+        if asks && let Some(before) = before.filter(|at| at.vapid.is_none()) {
+            self.kept.wants_key = Some(before.app);
+            self.trouble = None;
+            self.is_stuck = false;
+            return true;
+        }
         self.trouble = match why {
             "ACTION_REQUIRED" => Some(Trouble::Waits),
-            "VAPID_REQUIRED" => Some(Trouble::Unfit),
+            // It has got one, and isn't happy with it.
+            _ if asks => Some(Trouble::Unfit),
             // It has no network, or doesn't know better itself.
             _ => None,
         };
         self.is_stuck = self.trouble.is_some();
+        false
     }
 
     pub fn waking(&self, server: Option<Trouble>) -> Option<Waking> {
@@ -285,6 +324,10 @@ impl Waking {
             Some(Trouble::Unfit) => format!(
                 "{name} asks for something that Aulora can’t do. Another app, such as ntfy, can \
                  wake it."
+            ),
+            Some(Trouble::Single) => format!(
+                "{name} wakes Aulora for one server only, and that is another workspace’s. Another \
+                 app, such as ntfy, can do it for all."
             ),
             Some(Trouble::Server) => {
                 format!("This workspace’s server can’t wake phones through {name}.")

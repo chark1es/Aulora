@@ -20,6 +20,12 @@ use crate::{
     unified::{self, By, Said, Trouble, Unified, Waking},
 };
 
+/// Whether this server can send to a registration that takes pushes `only` from whoever has this
+/// key.
+fn may_send(only: Option<&str>, settings: &PushSettings) -> bool {
+    only.is_none_or(|key| settings.web_key.as_deref() == Some(key))
+}
+
 /// How long until something that failed is tried again. It doubles each time.
 const AGAIN: u64 = 30_000;
 const LONGEST: u32 = 7;
@@ -119,15 +125,19 @@ impl Reach {
             return;
         }
         match said {
-            Said::Address { address, .. } if unified::is_address(&address) => {
+            Said::Address { address, keys, .. } if unified::is_address(&address) => {
                 self.unified.works();
-                self.comes_to(Some(PushTarget::UnifiedPush { endpoint: address }), now);
+                let endpoint = address;
+                self.comes_to(Some(PushTarget::UnifiedPush { endpoint, keys }), now);
             }
             // It comes late, and the address still counts.
             Said::Failed { .. } if self.address.is_some() => {}
             Said::Failed { why, .. } => {
-                self.unified.failed(&why);
-                self.comes_to(None, now);
+                if self.unified.failed(&why) {
+                    self.forget_address();
+                } else {
+                    self.comes_to(None, now);
+                }
             }
             Said::Gone { .. } => {
                 self.unified.end();
@@ -164,8 +174,11 @@ impl Reach {
     pub fn waking(&self, account: u64) -> Option<Waking> {
         let line = self.lines.get(&account);
         let settings = line.and_then(|line| line.settings.as_ref());
+        let is_other = |settings: &PushSettings| !may_send(self.unified.only(), settings);
         let trouble = if settings.is_some_and(|settings| !settings.unified_push) {
             Some(Trouble::Server)
+        } else if settings.is_some_and(is_other) {
+            Some(Trouble::Single)
         } else {
             let is_refused = line.is_some_and(|line| line.is_refused);
             is_refused.then_some(Trouble::Refused)
@@ -201,6 +214,29 @@ impl Reach {
             .filter_map(|line| line.settings.as_ref());
         let by = self.unified.by();
         all.any(|settings| by.fits(settings))
+    }
+
+    /// The key of the first server that could wake this phone and proves who it is.
+    fn a_key(&self) -> Option<String> {
+        let mut all = self
+            .lines
+            .values()
+            .filter_map(|line| line.settings.as_ref());
+        all.find_map(|own| own.web_key.clone().filter(|_| own.unified_push))
+    }
+
+    /// Whether the only server that can send here has gone, or has another key now. Not before
+    /// all of them have said theirs.
+    fn is_orphaned(&self) -> bool {
+        let Some(only) = self.unified.only() else {
+            return false;
+        };
+        let mut lines = self.lines.values();
+        !self.lines.is_empty()
+            && lines.all(|line| {
+                let settings = line.settings.as_ref();
+                settings.is_some_and(|own| !may_send(Some(only), own))
+            })
     }
 
     pub fn wake(&self) -> Option<u64> {
@@ -240,6 +276,13 @@ impl Reach {
         if let Some(old) = self.unified.leave(&by) {
             alerts.push(Alert::Unregister(old));
         }
+        if self.is_orphaned()
+            && let Some(old) = self.unified.end()
+        {
+            self.forget_address();
+            alerts.push(Alert::Unregister(old));
+        }
+        let only = self.unified.only().map(str::to_owned);
         let mut out = vec![];
         let mut needs = false;
         for (number, name, online) in &all {
@@ -257,7 +300,7 @@ impl Reach {
                 }
                 continue;
             };
-            if wanted && by.fits(settings) {
+            if wanted && by.fits(settings) && may_send(only.as_deref(), settings) {
                 let Some(target) = &self.address else {
                     needs = true;
                     continue;
@@ -298,7 +341,8 @@ impl Reach {
                 }
                 By::App(app) => {
                     let token = accounts.new_id().map(|id| id.as_str().to_owned());
-                    if let Some(at) = self.unified.register(app, token) {
+                    let key = self.a_key();
+                    if let Some(at) = self.unified.register(app, token, key) {
                         self.finding = true;
                         self.later(now);
                         alerts.push(Alert::Register(at));

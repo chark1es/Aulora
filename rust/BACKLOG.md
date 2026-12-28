@@ -300,10 +300,9 @@ but that changes the protocol.
 A phone without Google's services is woken by another app on it: see [the Android app](apps/mobile-android/README.md)
 and [what the server sends](backend/src/notifications/README.md#what-leaves-the-server).
 
-- **Only push servers that take a plain body.** ntfy does. The protocol wants the body encrypted as for a browser, and
-  some push servers refuse anything else, or want a VAPID key. Our server sends plain JSON, which has only IDs in it.
-  A distributor that says so when the app registers is explained in the settings. One that says nothing gets no pushes
-  through. For both, the app would have to make keys and `PushTarget::UnifiedPush` would need them
+- **A distributor that wants to know the server** takes pushes from that one only, and the app has one registration for
+  all workspaces. So the others can't wake the phone through it, and the settings say so. It would take a registration
+  for each server
 - **No real phone and no real distributor have tried it.** On the emulator a stand-in does what the protocol says
 - **A phone that sleeps deeply** lets the app use the network only while the distributor holds on to `WakeService`. The
   stand-in doesn't, because the emulator doesn't sleep.

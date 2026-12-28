@@ -9,6 +9,7 @@ use aulora_api::{
     Client, Code, Command, Id, Query, Server, access as rights, board, calls, chat,
     notifications::*, people,
 };
+use aulora_web_push::Receiver;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as URL};
 use ring::{
     rand::SystemRandom,
@@ -2015,6 +2016,7 @@ fn android(token: &str) -> PushTarget {
 fn unified(name: &str) -> PushTarget {
     PushTarget::UnifiedPush {
         endpoint: format!("https://push.example.com/{name}"),
+        keys: None,
     }
 }
 
@@ -2272,6 +2274,78 @@ async fn a_phone_with_its_own_push_server_needs_no_relay() {
     world.posted("three").await;
     let phones = "SELECT count(*) FROM devices WHERE kind = 'unified_push'";
     assert_eq!(world.count(phones).await, 0);
+    world.server.close().await;
+}
+
+/// Some push servers take nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_with_keys_gets_what_only_it_can_read() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    let with = |own: &Receiver| {
+        let own = own.recipient();
+        PushTarget::UnifiedPush {
+            endpoint: "https://push.example.com/up-mira".into(),
+            keys: Some(PushKeys {
+                p256dh: own.p256dh(),
+                auth: own.auth(),
+            }),
+        }
+    };
+    let opened = |own: &Receiver, seen: &Seen| {
+        let text = own.open(&seen.body)?;
+        Some(serde_json::from_slice::<Value>(&text).unwrap())
+    };
+    let seen = || std::mem::take(&mut *world.services.seen.lock().unwrap());
+    let (first, second) = (Receiver::new().unwrap(), Receiver::new().unwrap());
+    let phone = world.device("mira", with(&first)).await;
+    world.posted("one").await;
+    let message = seen().remove(0);
+    assert_eq!(message.url, "https://push.example.com/up-mira");
+    assert!(message.public);
+    assert_eq!(message.headers["content-encoding"], "aes128gcm");
+    assert_eq!(message.headers["content-type"], "application/octet-stream");
+    // The push service learns who sends it, as with a browser, and nothing more.
+    let proof = &message.headers["authorization"];
+    let key = format!(", k={}", URL.encode(&world.key));
+    assert!(proof.starts_with("vapid t=") && proof.ends_with(&key));
+    let named = |bytes: &[u8]| bytes.windows(8).any(|part| part == b"server-1");
+    assert!(!named(&message.body));
+    let text = opened(&first, &message).unwrap();
+    assert_eq!(
+        (&text["kind"], &text["serverId"]),
+        (&json!("message"), &json!("server-1"))
+    );
+    // A call has the same size.
+    world.send(ring(&["mira"])).await;
+    drain(&world.server.state).await;
+    let call = seen().remove(0);
+    assert_eq!(opened(&first, &call).unwrap()["kind"], "call");
+    assert_eq!(call.body.len(), message.body.len());
+
+    // The app has made others. It is still one phone.
+    assert_eq!(world.register(&phone, with(&second)).await.0, 200);
+    let phones = "SELECT count(*) FROM devices WHERE kind = 'unified_push'";
+    assert_eq!(world.count(phones).await, 1);
+    world.posted("two").await;
+    let next = seen().remove(0);
+    assert!(opened(&first, &next).is_none() && opened(&second, &next).is_some());
+    // What is stored doesn't show them.
+    let open = format!(
+        "SELECT count(*) FROM devices WHERE address LIKE '%{}%'",
+        second.recipient().auth()
+    );
+    assert_eq!(world.count(&open).await, 0);
+    let bad = PushTarget::UnifiedPush {
+        endpoint: "https://push.example.com/up-mira".into(),
+        keys: Some(PushKeys {
+            p256dh: "synthetic".into(),
+            auth: "synthetic".into(),
+        }),
+    };
+    assert_ne!(world.register(&phone, bad).await.0, 200);
     world.server.close().await;
 }
 

@@ -10,6 +10,7 @@ use aulora_api::{
     Id,
     notifications::{GetPushSettings, NoticeKind, PushSettings},
 };
+use aulora_web_push::Recipient;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{
     rand::SystemRandom,
@@ -81,6 +82,23 @@ fn has_unified(env: &Env) -> bool {
 /// is connected.
 fn allows(hosts: &Hosts, address: &str) -> bool {
     public_url(address).is_some() || url::Url::parse(address).is_ok_and(|url| hosts.list(&url))
+}
+
+/// An address as it is stored: what seals a push for it stands in a second line. No address has a
+/// line break, and both are sealed together.
+pub(super) fn stored(address: String, keys: Option<&Recipient>) -> String {
+    match keys {
+        Some(keys) => format!("{address}\n{} {}", keys.p256dh(), keys.auth()),
+        None => address,
+    }
+}
+
+/// The address alone, and the line with its keys.
+fn apart(stored: &str) -> (&str, Option<&str>) {
+    match stored.split_once('\n') {
+        Some((address, keys)) => (address, Some(keys)),
+        None => (stored, None),
+    }
 }
 
 /// The operator's push settings. Has no `Debug`, because it holds secrets.
@@ -177,7 +195,7 @@ impl Push {
     pub fn takes(&self, kind: Kind, address: &str) -> bool {
         match kind {
             Kind::Web => public_url(address).is_some(),
-            Kind::UnifiedPush => self.unified && allows(&self.hosts, address),
+            Kind::UnifiedPush => self.unified && allows(&self.hosts, apart(address).0),
             Kind::Ios | Kind::Android => true,
         }
     }
@@ -207,7 +225,7 @@ impl Push {
                 };
                 match kind {
                     Kind::UnifiedPush => {
-                        self.unified(about, &wake.notice, &wake.address, keep(wake, now))?
+                        self.unified(about, &wake.notice, &wake.address, (keep(wake, now), now))?
                     }
                     _ => {
                         let relay = self.relay.as_ref()?;
@@ -222,8 +240,16 @@ impl Push {
     }
 
     /// Asks the server that the phone named to wake it. That one takes a push from everybody, so
-    /// there is nothing that a relay would have to keep secret.
-    fn unified(&self, about: &str, id: &Id, address: &str, keep: i64) -> Option<Request> {
+    /// there is nothing that a relay would have to keep secret. A phone that brought keys gets it
+    /// sealed, with a proof of who sends it, because some of these servers want both.
+    fn unified(
+        &self,
+        about: &str,
+        id: &Id,
+        stored: &str,
+        (keep, now): (i64, i64),
+    ) -> Option<Request> {
+        let (address, keys) = apart(stored);
         let url = url::Url::parse(address).ok()?;
         let body = json!({
             "serverId": self.server,
@@ -231,8 +257,21 @@ impl Push {
             "messageId": id,
             "kind": about,
         });
-        let request = Request::post(address, "application/json", body.to_string())
-            .header("ttl", keep.to_string());
+        let body = body.to_string();
+        let request = match keys {
+            None => Request::post(address, "application/json", body),
+            Some(keys) => {
+                let (p256dh, auth) = keys.split_once(' ')?;
+                let sealed = Recipient::parse(p256dh, auth)?.seal(body.as_bytes())?;
+                let request = Request::post(address, "application/octet-stream", sealed)
+                    .header("content-encoding", "aes128gcm");
+                match &self.vapid {
+                    Some(vapid) => request.header("authorization", vapid.proof(&url, now)?),
+                    None => request,
+                }
+            }
+        };
+        let request = request.header("ttl", keep.to_string());
         // A listed name can look public and lead to an address at home.
         Some(if self.hosts.list(&url) {
             request.listed()
@@ -270,9 +309,10 @@ impl Push {
             return true;
         }
         let about = if ended { "ended" } else { "seen" };
-        let id = new_id(state.now());
+        let now = state.now();
+        let id = new_id(now);
         let request = match kind {
-            Kind::UnifiedPush => self.unified(about, &id, address, KEEP_MS / 1000),
+            Kind::UnifiedPush => self.unified(about, &id, address, (KEEP_MS / 1000, now)),
             _ => {
                 let relay = self.relay.as_ref();
                 relay.map(|relay| phone(relay, about, &id, kind, address))
@@ -309,8 +349,8 @@ fn keep(wake: &Wake, now: i64) -> i64 {
 }
 
 impl Vapid {
-    fn request(&self, wake: &Wake, now: i64) -> Option<Request> {
-        let url = public_url(&wake.address)?;
+    /// Tells the push service at this address who sends something.
+    fn proof(&self, url: &url::Url, now: i64) -> Option<String> {
         let encode = |value: serde_json::Value| URL_SAFE_NO_PAD.encode(value.to_string());
         let input = format!(
             "{}.{}",
@@ -326,14 +366,16 @@ impl Vapid {
             .sign(&SystemRandom::new(), input.as_bytes())
             .ok()?;
         let token = format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref()));
+        Some(format!("vapid t={token}, k={}", self.public))
+    }
+
+    fn request(&self, wake: &Wake, now: i64) -> Option<Request> {
+        let url = public_url(&wake.address)?;
         Some(
             Request::new(axum::http::Method::POST, wake.address.clone())
                 .public()
                 .header("ttl", keep(wake, now).to_string())
-                .header(
-                    "authorization",
-                    format!("vapid t={token}, k={}", self.public),
-                )
+                .header("authorization", self.proof(&url, now)?)
                 // Some services refuse a POST that doesn't say that it is empty.
                 .header("content-length", "0"),
         )

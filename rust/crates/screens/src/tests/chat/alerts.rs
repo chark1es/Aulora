@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aulora_api::notifications::PushTarget;
+use aulora_api::notifications::{PushKeys, PushTarget};
 use aulora_calls::{
     MakeHosts,
     fixtures::{Room as Seats, hosts},
@@ -22,6 +22,11 @@ use crate::{
     calling::Act,
     unified::{Distributor, Registration, Said, Wakers, read_push, registration},
 };
+
+thread_local! {
+    /// How the server proves to push services who it is.
+    static WEB_KEY: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
 
 fn target() -> PushTarget {
     PushTarget::Ios {
@@ -40,8 +45,10 @@ fn place(channel: &str, message: &str) -> Place {
 fn answer(path: &str, body: &Value, relay: bool) -> Option<Value> {
     let name = path.rsplit('/').next().unwrap();
     Some(match name {
-        "notifications.push" => json!({"webKey": null, "relay": relay, "unifiedPush": true,
-            "server": "ridge"}),
+        "notifications.push" => {
+            json!({"webKey": WEB_KEY.get(), "relay": relay, "unifiedPush": true,
+            "server": "ridge"})
+        }
         "device" => json!({"device": "phone-1"}),
         "notifications.preferences" => json!({"workspace": {}, "dnd": "broadcasts",
             "noReviews": false, "noConnections": false, "channels": [], "next": null}),
@@ -630,6 +637,7 @@ impl Phone {
         self.told(Said::Address {
             token: at.token.clone(),
             address: address.into(),
+            keys: None,
         });
         self.devices(false)
     }
@@ -657,7 +665,7 @@ impl Phone {
 }
 
 fn unified(address: &str) -> (String, Value) {
-    let target = json!({"type": "unifiedPush", "endpoint": address});
+    let target = json!({"type": "unifiedPush", "endpoint": address, "keys": null});
     let body = json!({"platform": "android", "target": target});
     ("/v2/push/device".into(), body)
 }
@@ -704,6 +712,88 @@ fn without_google_another_app_wakes_the_phone() {
     phone.call(|client, now| client.set_notices(settings, now));
     assert_eq!(phone.registers(), (None, Some(at)));
     assert_eq!(phone.left("notifications.revoke_device").len(), 1);
+}
+
+#[test]
+fn the_server_gets_what_seals_a_push_for_this_phone() {
+    let mut phone = Phone::noticing(false, None);
+    phone.woken_by(false, &["ntfy"]);
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    let at = phone.registers().0.unwrap();
+    let address = "https://ntfy.example/up1";
+    let mut found = |auth: &str| {
+        phone.told(Said::Address {
+            token: at.token.clone(),
+            address: address.into(),
+            keys: Some(PushKeys {
+                p256dh: "made-up".into(),
+                auth: auth.into(),
+            }),
+        });
+        phone.devices(false)
+    };
+    let sent = found("one");
+    let keys = json!({"p256dh": "made-up", "auth": "one"});
+    assert_eq!(sent[0].1["target"]["keys"], keys);
+    assert!(found("one").is_empty());
+    // The phone had to make others, and the address is the same.
+    assert_eq!(found("two")[0].1["target"]["keys"]["auth"], "two");
+}
+
+#[test]
+fn an_app_that_wants_to_know_the_server_hears_its_key() {
+    let failed = |at: &Registration| Said::Failed {
+        token: at.token.clone(),
+        why: "VAPID_REQUIRED".into(),
+    };
+    WEB_KEY.set(Some("made-up-key"));
+    let mut phone = Phone::noticing(false, None);
+    phone.woken_by(false, &["Sunup"]);
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    let first = phone.registers().0.unwrap();
+    // Nobody hears it without a reason, because then only one server could send.
+    assert_eq!(first.vapid, None);
+    phone.told(failed(&first));
+    let alerts = phone.client.alerts();
+    let last = kept(&alerts).unwrap().to_owned();
+    let second = registration(&last).unwrap();
+    assert!(alerts.contains(&Alert::Register(second.clone())), "at once");
+    assert_eq!(second.vapid.as_deref(), Some("made-up-key"));
+    assert_ne!(second.token, first.token);
+    let address = "https://sunup.example/1";
+    assert_eq!(phone.found_at(&second, address), [unified(address)]);
+    assert_eq!(phone.says_of_waking(), "Sunup");
+
+    // The server has another key after a restart, so it couldn't send there any more.
+    WEB_KEY.set(Some("another-key"));
+    let mut again = Phone::noticing(false, Some(&last));
+    again.woken_by(false, &["Sunup"]);
+    again.call(|client, now| client.allowed(Allowed::Yes, now));
+    let (third, left) = again.registers();
+    let third = third.unwrap();
+    assert_eq!(
+        (third.vapid.as_deref(), left),
+        (Some("another-key"), Some(second))
+    );
+
+    // It wants something else than that key.
+    again.told(failed(&third));
+    again.wait(3_600);
+    assert_eq!(again.registers(), (None, None));
+    let words = "Sunup asks for something that Aulora can’t do. Another app, such as ntfy, can \
+                 wake it.";
+    assert_eq!(again.says_of_waking(), words);
+
+    // And a server without a key has none to give.
+    WEB_KEY.set(None);
+    let mut bare = Phone::noticing(false, None);
+    bare.woken_by(false, &["Sunup"]);
+    bare.call(|client, now| client.allowed(Allowed::Yes, now));
+    let at = bare.registers().0.unwrap();
+    bare.told(failed(&at));
+    bare.wait(3_600);
+    assert_eq!(bare.registers(), (None, None));
+    assert_eq!(bare.says_of_waking(), words);
 }
 
 #[test]

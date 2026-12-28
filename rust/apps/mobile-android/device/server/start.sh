@@ -50,10 +50,17 @@ if [[ $calls ]]; then
     livekit="LIVEKIT_URL=wss://localhost:38444 LIVEKIT_API_URL=http://127.0.0.1:7880 \
         LIVEKIT_API_KEY=fixture LIVEKIT_API_SECRET=fixture-for-tests-only-0123456789"
 fi
+# By these a push server knows who sends. They are made here and for this run only.
+vapid=$(node -e '
+    const pair = require("node:crypto").createECDH("prime256v1");
+    pair.generateKeys();
+    const [open, own] = [pair.getPublicKey("base64url"), pair.getPrivateKey()];
+    const whole = Buffer.concat([Buffer.alloc(32 - own.length), own]).toString("base64url");
+    console.log(`VAPID_PUBLIC_KEY=${open} VAPID_PRIVATE_KEY=${whole}`);')
 # The stage gives the server settings of its own, and knows nothing of files or calls.
 cat >"$work/aulora" <<WITH_FILES
 #!/bin/sh
-export S3_ENDPOINT_URL=$s3 S3_ACCESS_KEY=fixture S3_SECRET_KEY=fixture-secret $livekit
+export S3_ENDPOINT_URL=$s3 S3_ACCESS_KEY=fixture S3_SECRET_KEY=fixture-secret $livekit $vapid
 # push.mjs, as somebody lists the push server that they have at home.
 export UNIFIEDPUSH_ALLOWED_HOSTS=127.0.0.1:38446
 exec "$server" "\$@"

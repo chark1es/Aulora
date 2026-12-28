@@ -412,6 +412,15 @@ broadcasts in [`unified.rs`](src/unified.rs). `aulora-screens` decides everythin
 - **Who can send it something:** every app on the phone, so the receiver only listens to whoever knows the token. That is
   made by chance, and the app gives it to nobody else. Without it the app doesn't even start.
 - **A push** has only IDs, as from Google, and goes the same way from there: the app asks its own server what it is about.
+- **Nobody in between can read it.** The app makes a pair of keys for each registration and gives its server the open half,
+  which seals every push ([`aulora-web-push`](../../crates/web-push/README.md)). The other half is in the file `unified`,
+  sealed with a key from Android's key store and left out of backups. **A push comes while nobody looks, so that key asks
+  for no fingerprint and works on a locked phone.** So it protects against copies of the file, and not against somebody who
+  can run code as this app, for example with root. What they could read is IDs, and no words. After a restart of the phone
+  nothing comes before it was unlocked once, because Android keeps the app's files closed until then.
+- **If the keys are lost,** the app makes others at its next start and tells the server. Pushes until then wake nobody.
+- **A distributor that wants to know who sends** (`VAPID_REQUIRED`) gets the key of the first server that has one. Then
+  only that server can wake the phone through it, and the settings of the other workspaces say so.
 - **`WakeService`** does nothing. The other app holds on to it for a moment, so that Android gives this one the network
   while the phone sleeps. Neither needs a permission, but the manifest names what the app looks for on the phone.
 

@@ -127,8 +127,8 @@ relay, these phones get no notifications while they sleep, and `auloractl check`
 
 - The bundled relay is the program of 1.9.1. Only the server reaches it, inside the deployment.
 - **Phones without Apple and Google need no relay.** The server asks the push server that such a phone names
-  through [UnifiedPush](https://unifiedpush.org), and there is nothing to set up. That server hears the address of
-  yours, a random ID and whether it is a call. It must have a public https address. For one in your own network, such
+  through [UnifiedPush](https://unifiedpush.org), and there is nothing to set up. That server hears which server
+  sends something and when, and can't read it. It must have a public https address. For one in your own network, such
   as ntfy at home, name its host in `UNIFIEDPUSH_ALLOWED_HOSTS`. `UNIFIEDPUSH_ENABLED=false` turns all of it off.
 - `auloractl push-relay off` removes it. The keys stay in `.env`.
 - On Coolify, `AULORA_PUSH_RELAY=1` starts it, with `PUSH_RELAY_URL=http://push-relay:8790` and a token.

@@ -146,6 +146,14 @@ checks and limits: the name is looked up once and only that address is connected
 has at most 8 under way, and an address that is slow or silent is left alone. The phone gets JSON with `serverId`,
 `messageId` (the wake), `kind` (`message`, `call`, `seen` or `ended`) and `channelId`, which is `-`.
 
+- **With `keys` in the registration** it is sealed for that phone, as RFC 8291 has it for browsers, by
+  [`aulora-web-push`](../../../crates/web-push/README.md). With VAPID keys the server also signs it. Some push servers
+  take nothing else. They see who sends it and when, and always the same size. A browser gets an empty push, so there
+  is nothing to seal, and its keys aren't kept.
+- **Without keys** it is plain, and so it is for a phone that can't keep them.
+- The keys are stored behind the address, in one sealed value. An address that comes again with other keys is the same
+  phone.
+
 | Variable | For |
 | --- | --- |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers, as in 1.x. The subject is the server's own address by default |

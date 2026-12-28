@@ -160,11 +160,15 @@ pub enum PushTarget {
     Android {
         token: String,
     },
+    /// With keys, whoever passes the push on can't read it. Without them it is plain JSON.
     UnifiedPush {
         endpoint: String,
+        #[serde(default)]
+        keys: Option<PushKeys>,
     },
 }
 
+/// What seals a push for one receiver, both in base64url: RFC 8291.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct PushKeys {
     pub p256dh: String,
