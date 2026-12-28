@@ -221,3 +221,36 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 | One person had one device for each push address. | Each session has one. Signing out, or someone else signing in on that device, ends its wakes. | People who share a browser | Nothing |
 
 Message alignment (D03) is still kept on the device and needs nothing from the server.
+
+## Board
+
+Nobody loses a board, card or comment that they could read.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| A running timer stopped only when the addon was turned off, when its card or board was archived, or when its owner was removed from a private board. After a kick or a lost role it ran on. | It stops as soon as its owner couldn't start it any more, also during a timeout. The time until then counts. | People with a running timer who lose a role or get a timeout. They start it again afterwards. | Nothing. |
+| Moving a card, archiving it or commenting on it made an open editor refuse to save. | Only a change of the card's own fields does. | Editors, who see fewer conflicts. | Nothing. |
+| A card couldn't be moved inside a column that was over its limit. | It can. The limit counts only cards that come in. | People who sort a full column. | Nothing. |
+| A removed attachment, or an upload that no card ever showed, stayed stored until its board was deleted. | It is deleted when no card shows it. | People who kept a download address. | Nothing. |
+| Nobody was told about assignments or comments. | The person who is assigned or mentioned is told, and so are the author and the people of a card when someone comments. Only if they can see the board. | Members of boards. | Nothing. |
+| The audit log held names of boards and titles of cards in readable form. | It holds IDs. Imported entries stay as they are. | Readers of the audit log. | Nothing. |
+| Saving a board failed if anyone on its list had left the workspace. | Only newly added people are checked. | Managers of private boards. | Nothing. |
+| Search looked only at the open board, in the client. | It can also search every board that one sees. | Nobody loses anything. | Nothing. |
+
+## Notes
+
+Nobody loses a note or a revision that they could read.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Search looked at the newest 300 notes and didn't say so. | It goes on to older notes page by page, and says when there are more. | People with over 300 notes find more. | Nothing. |
+| Saving a note without a change added a revision. | It doesn't. | Readers of a history. | Nothing. |
+| The history came with the text of all its revisions. | It is a list, and each revision is read by its number. | Scripts that read it. | Nothing. |
+
+A search still finds whole words and the start of words only, and all bodies stay sealed.
+
+## Limits
+
+Board and note limits are those of 1.x. They count characters where 1.x counted UTF-16 units, so a text
+with emoji can be longer. A request that saves a note may have 1 MB, so that 100,000 characters fit in
+every script. All others keep the limit of 256 KB.

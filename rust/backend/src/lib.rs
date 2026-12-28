@@ -6,9 +6,11 @@ extern crate self as aulora_backend;
 mod access;
 mod address;
 mod base;
+mod board;
 mod calls;
 mod chat;
 mod command;
+mod content;
 mod env;
 mod error;
 mod http;
@@ -20,6 +22,7 @@ mod keys;
 pub mod limit;
 mod mail;
 mod module;
+mod notes;
 mod notifications;
 mod outbound;
 mod people;
@@ -80,6 +83,8 @@ pub fn modules() -> Vec<Module> {
         chat::module(),
         notifications::module(),
         people::module(),
+        board::module(),
+        notes::module(),
     ]
 }
 

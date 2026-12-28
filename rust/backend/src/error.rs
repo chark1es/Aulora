@@ -27,6 +27,9 @@ impl Error {
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(Code::Invalid, message)
     }
+    pub(crate) fn too_large() -> Self {
+        Self::invalid("That's too much for one request.")
+    }
     pub fn denied() -> Self {
         Self::new(Code::Denied, "You don't have permission to do that.")
     }

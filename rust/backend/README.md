@@ -37,6 +37,7 @@ with other content is a conflict. A refused command leaves nothing behind.
 
 - Check access inside the command, every time. Being signed in proves only who it is.
 - Lock policy rows first, then your rows by table and key. Streams are locked on commit.
+- A frame has at most 256 KB. Set `LARGE` for a command that carries a whole document.
 - Announce changes with `ctx.emit`. Event data is stored unencrypted, so put IDs in it and
   read the content in `Stream::hydrate`.
 - After changing what someone may see, call `ctx.access_changed`. If the command takes
@@ -83,7 +84,8 @@ guide](../../docs/rust-redesign/import.md#add-an-importer-for-a-feature) shows h
 **Endings.** Implement `Cleanup` for rows that belong to a session or a person, such as push
 tokens. It runs when a session ends and when an account is deleted. `Cleanup::access` runs before
 every commit that called `ctx.access_changed`. Use it for what stays open outside the database, such
-as a seat in a call. Streams and queries check access themselves and don't need it.
+as a seat in a call, or runs on in it, such as a timer. Streams and queries check access themselves
+and don't need it.
 
 **Optional features.** `Module::capability_if` announces a feature only on a server that has its
 settings.

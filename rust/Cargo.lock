@@ -588,6 +588,7 @@ dependencies = [
  "subtle",
  "tokio",
  "tokio-tungstenite",
+ "unicode-normalization",
  "url",
  "zip",
 ]

@@ -942,3 +942,47 @@ async fn owners_addons_the_logo_and_the_log_answer_other_features() {
     drop(db);
     server.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_people_at_once_get_the_same_answers_as_one_by_one() {
+    let Some(server) = claimed(&[]).await else {
+        return;
+    };
+    let names = ["owner", "mira", "theo", "banned", "bot", "stranger"];
+    for name in &names[1..4] {
+        join(&server, name).await;
+    }
+    server.sign_in("bot").await;
+    server.sign_in("stranger").await;
+    let mut ctx = begin(&server).await;
+    let grants = Permissions::of(&[Permission::ViewKanban]);
+    save_bot(&mut ctx, &id("bot"), grants, None).await.unwrap();
+    ctx.commit().await.unwrap();
+    let now = server.now();
+    sqlx::raw_sql(&format!(
+        "INSERT INTO roles (id, name, position, permissions) VALUES ('admin', 'admin', 1, {});
+         INSERT INTO member_roles VALUES ('mira', 'admin');
+         UPDATE members SET timeout_until = {} WHERE user_id = 'theo';
+         INSERT INTO bans (user_id, at) VALUES ('banned', 1);",
+        1_i64 << 22,
+        now + 1
+    ))
+    .execute(server.state.pool())
+    .await
+    .unwrap();
+    let mut db = server.state.pool().acquire().await.unwrap();
+    let asked: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+    let found = members_among(&mut db, &asked, now).await.unwrap();
+    let ids: Vec<&str> = found.iter().map(|member| member.user().as_str()).collect();
+    assert_eq!(ids, ["bot", "mira", "owner", "theo"]);
+    for member in &found {
+        let alone = effective(&mut db, member.user(), &Scope::Workspace, now).await;
+        assert_eq!(member.permissions, alone.unwrap().permissions);
+        for permission in [Permission::ViewKanban, Permission::CommentKanban] {
+            let one = allowed(&mut db, member.user(), permission, &Scope::Workspace, now).await;
+            assert_eq!(member.may(permission, now), one.is_ok(), "{member:?}");
+        }
+    }
+    drop(db);
+    server.close().await;
+}

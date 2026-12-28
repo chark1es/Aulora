@@ -158,7 +158,11 @@ pub struct Socket {
 
 impl Socket {
     pub async fn send(&mut self, frame: &Client) {
-        let text = serde_json::to_string(frame).unwrap();
+        self.send_text(serde_json::to_string(frame).unwrap()).await;
+    }
+
+    /// Something that no client would send.
+    pub async fn send_text(&mut self, text: String) {
         self.ws.send(Message::Text(text.into())).await.unwrap();
     }
 

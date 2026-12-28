@@ -35,9 +35,10 @@ pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
 pub(crate) use settings::{load as settings, require_addon, set_logo};
 #[allow(unused_imports)]
 pub(crate) use store::{
-    Member, allowed, change, effective, enter, look, participates, readable_channels, readers_of,
-    require, require_owner, viewers_of, visible_channels,
+    Member, allowed, change, effective, enter, look, members_among, participates,
+    readable_channels, readers_of, require, require_owner, viewers_of, visible_channels,
 };
+pub(crate) use stream::superseded;
 pub(crate) use views::{browse, members as member_views};
 
 use crate::{Ctx, Error, Module, Result, new_id};
@@ -187,7 +188,7 @@ fn channel_changed(ctx: &mut Ctx, channel: &str) {
 
 /// Text that people typed: trimmed, not empty, and short enough. Only a topic
 /// may have more than one line.
-fn text(value: &str, what: &str, max: usize, lines: bool) -> Result<String> {
+pub(crate) fn text(value: &str, what: &str, max: usize, lines: bool) -> Result<String> {
     let value = value.trim();
     if value.is_empty() {
         return Err(Error::invalid(format!("{what} can't be empty.")));
