@@ -9,7 +9,7 @@ mod once;
 mod rows;
 pub use composer::{Assist, Composer, sends};
 pub use dialog::{Confirm, Dialog};
-pub use field::{Choice, Field, TextArea, TextField, Toggle};
+pub use field::{Choice, Field, TextArea, TextField, Toggle, focus_when_drawn};
 pub use heights::Heights;
 pub use once::{For, Show};
 pub use rows::{Rows, Timeline};
