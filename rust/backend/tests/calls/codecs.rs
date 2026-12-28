@@ -1,10 +1,10 @@
 //! What everyone in a call can show, as people come and go.
 use crate::{
     support::Socket,
-    world::{Person, World, enter, joined, media, voice},
+    world::{Person, World, enter, joined, media, settings, voice},
 };
 use aulora_api::{Id, Query, Server, calls::*};
-use aulora_backend::query;
+use aulora_backend::{Env, query};
 use serde_json::{Value, json};
 
 use VideoCodec::{Av1, Other, Vp8, Vp9};
@@ -161,5 +161,25 @@ async fn two_calls_keep_their_lists_apart() {
         let seen: Call = serde_json::from_value(seen.unwrap()).unwrap();
         assert_eq!(seen.codecs, codecs);
     }
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codec_that_livekit_refuses_is_nobodys_common_one() {
+    // An operator has taken VP9 out, and lets H.264 through.
+    let without = "mime: video/vp8, mime: video/av1, mime: video/h264";
+    let env = |env: &Env| settings(env).with("LIVEKIT_VIDEO_CODECS", without);
+    let Some(world) = World::with(Vec::new, env).await else {
+        return;
+    };
+    let (mira, theo) = (world.person("mira").await, world.person("theo").await);
+    let start = StartCall {
+        decodes: vec![Vp8, Vp9, Av1, Other],
+        ..voice(&mira, "voice")
+    };
+    let (call, _) = joined(world.run(&mira, &start).await.unwrap());
+    assert_eq!(call.codecs, [Vp8, Av1]);
+    let entry = world.run(&theo, &able(&theo, &call.id, &[Vp9])).await;
+    assert_eq!(joined(entry.unwrap()).0.codecs, [Vp8]);
     world.close().await;
 }

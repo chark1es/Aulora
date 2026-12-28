@@ -9,7 +9,7 @@ use super::{
     watch::{self, CallInfo, CallMoment},
 };
 use crate::{
-    Ctx, Error, Result, State,
+    Ctx, Env, Error, Result, State,
     access::{self, Member, Permission, Scope},
     administration, stored_id,
 };
@@ -312,13 +312,35 @@ pub(crate) fn codecs(names: &[String]) -> Vec<VideoCodec> {
     VideoCodec::USED.into_iter().filter(is_stored).collect()
 }
 
-/// What all of these can show. VP8 is what everybody can, also whoever didn't say.
-pub(super) fn common<'a>(seats: impl IntoIterator<Item = &'a Seat>) -> Vec<VideoCodec> {
+/// What LiveKit lets through, as `LIVEKIT_VIDEO_CODECS` says to both. Whoever has a
+/// LiveKit of their own says it there too. VP8 is always allowed, and every other
+/// codec that a call can use if the setting is empty.
+pub(super) fn allowed(env: &Env) -> Vec<VideoCodec> {
+    let setting = env.get("LIVEKIT_VIDEO_CODECS").unwrap_or_default();
+    if setting.trim().is_empty() {
+        return VideoCodec::USED.to_vec();
+    }
+    let mut names = vec!["vp8".to_owned()];
+    for part in setting.split(',') {
+        // `mime: video/vp9`, as LiveKit's own list has it, or only `vp9`.
+        let name = part.trim().to_ascii_lowercase();
+        let name = name.strip_prefix("mime:").unwrap_or(&name).trim();
+        names.push(name.strip_prefix("video/").unwrap_or(name).to_owned());
+    }
+    codecs(&names)
+}
+
+/// What all of these can show, of what is allowed. VP8 is what everybody can, also
+/// whoever didn't say.
+pub(super) fn common<'a>(
+    allowed: &[VideoCodec],
+    seats: impl IntoIterator<Item = &'a Seat>,
+) -> Vec<VideoCodec> {
     let mut seats = seats.into_iter().peekable();
     if seats.peek().is_none() {
         return vec![VideoCodec::Vp8];
     }
-    let mut common = VideoCodec::USED.to_vec();
+    let mut common = allowed.to_vec();
     for seat in seats {
         common.retain(|codec| *codec == VideoCodec::Vp8 || seat.decodes.contains(codec));
     }
@@ -736,4 +758,23 @@ pub(super) async fn remind(ctx: &mut Ctx, call: &Row) -> Result<()> {
         call: call.id.clone(),
     };
     ctx.enqueue(&job, Some(call.id.as_str()), due).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use VideoCodec::{Av1, Vp8, Vp9};
+
+    #[test]
+    fn the_setting_is_read_as_livekit_reads_it() {
+        let read = |text: &str| allowed(&Env::new([("LIVEKIT_VIDEO_CODECS", text)]));
+        assert_eq!(allowed(&Env::new([("LIVEKIT_URL", "")])), [Vp8, Vp9, Av1]);
+        assert_eq!(read(" "), [Vp8, Vp9, Av1]);
+        assert_eq!(read("mime: video/vp8, mime: video/av1"), [Vp8, Av1]);
+        assert_eq!(read("mime: video/vp8"), [Vp8]);
+        assert_eq!(read("VP8,vp9"), [Vp8, Vp9]);
+        // Not every client can show it, whatever LiveKit would let through.
+        assert_eq!(read("mime: video/vp8, mime: video/h264"), [Vp8]);
+        assert_eq!(read("vp9"), [Vp8, Vp9], "a camera needs VP8");
+    }
 }

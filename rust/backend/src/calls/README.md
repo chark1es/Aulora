@@ -35,8 +35,9 @@ Who speaks and how good a connection is they learn from LiveKit, as in 1.x.
 
 **Codecs.** Each client says what it can show when it enters, in `decodes`. Every [`Call`](../../../crates/api/src/calls.rs)
 has the `codecs` that all of them share, and it changes as people come and go. VP8 is always in it, also for a
-client that says nothing. H.264 is never in it, whatever a client says, because the deployment's LiveKit doesn't let
-it through. If that changes, `VideoCodec` and `enabled_codecs` in the deployment change together.
+client that says nothing. Nothing is in it that `LIVEKIT_VIDEO_CODECS` leaves out, because LiveKit would refuse it. With
+a LiveKit of your own, name the video codecs of its `enabled_codecs` there. H.264 is never in the list, whatever a client
+or the setting says, because not every app can show it.
 
 ## When this server can't reach LiveKit
 

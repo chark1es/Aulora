@@ -87,7 +87,11 @@ async fn show(
     .fetch_all(&mut *db)
     .await?;
     let seats = store::seats(db, &ids).await?;
-    let shown_by_all = |call: &Id| store::common(seats.iter().filter(|seat| seat.call == *call));
+    let allowed = store::allowed(state.env());
+    let shown_by_all = |call: &Id| {
+        let here = seats.iter().filter(|seat| seat.call == *call);
+        store::common(&allowed, here)
+    };
     let mut codecs: HashMap<Id, _> = rows
         .iter()
         .map(|row| (row.id.clone(), shown_by_all(&row.id)))
