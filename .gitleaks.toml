@@ -116,6 +116,14 @@ regexTarget = "line"
 regexes = ['--user "aulora:\$\(setting S3_SECRET_KEY\)" "\$@"$']
 
 [[allowlists]]
+description = "Expected TURN password in a unit test, derived from the made-up secret `north`. It opens nothing"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/backend/src/operations/relay\.rs$']
+regexTarget = "line"
+regexes = ['assert_eq!\(password, "nKywGibV6LWkcf4Yv\+6X/4V9IYs="\);']
+
+[[allowlists]]
 description = "Made-up key in the first version of a redaction test, not an authentication secret"
 targetRules = ["stripe-access-token"]
 condition = "AND"
