@@ -44,6 +44,8 @@ features = [
     "ServiceWorkerRegistration",
     "ServiceWorkerState",
     "Storage",
+    "StorageEvent",
+    "VisibilityState",
     "VisualViewport",
     "Window",
 ]

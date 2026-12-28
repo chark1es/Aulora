@@ -37,6 +37,8 @@ enum Answer {
     Status(u16),
     /// The relay reports this status of the push service.
     Relayed(u16),
+    /// The relay was asked with something that is no wake, as the checkup does.
+    NoWake,
     NotSent,
     /// The connection breaks after the request has left.
     Broken,
@@ -76,7 +78,13 @@ impl Services {
     fn note(&self, request: Request) -> Answer {
         let mut to = request.url.clone();
         if request.url == RELAY {
-            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            // In the order of `infra/push-relay`: first the token, then the body. It
+            // wakes nobody, so it isn't noted. Anything else that is wrong stops the test.
+            let sign_in = ("authorization", "Bearer synthetic".to_owned());
+            assert!(request.headers.contains(&sign_in));
+            let Ok(body) = serde_json::from_slice::<Value>(&request.body) else {
+                return Answer::NoWake;
+            };
             to = body["token"].as_str().unwrap().into();
         }
         let to = to
@@ -107,6 +115,7 @@ impl HttpClient for Services {
                     let body = json!({"error": "delivery-failed", "status": status});
                     (502, body.to_string())
                 }
+                Answer::NoWake => (400, json!({"error": "bad-request"}).to_string()),
                 Answer::NotSent => return Err(Undelivered::NotSent),
                 Answer::Broken => return Err(Undelivered::Unknown),
                 Answer::Silent => std::future::pending::<(u16, String)>().await,

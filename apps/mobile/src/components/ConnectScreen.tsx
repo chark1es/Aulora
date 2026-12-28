@@ -17,6 +17,7 @@ import { rememberAndPersistWorkspaceServerId } from "../lib/workspace-identity";
 import { useProfiles } from "../providers/ProfileProvider";
 import { AuthField } from "./AuthField";
 import { AuthScaffold, AuthScroll } from "./AuthScaffold";
+import { RecoveryButton } from "./RecoveryButton";
 import { ThresholdAura } from "./ThresholdAura";
 
 interface Preview {
@@ -355,6 +356,7 @@ function EntryStep({ model }: { readonly model: ConnectModel }) {
           Continue
         </Button>
         {model.profiles.length > 0 && <RecentList model={model} />}
+        <RecoveryButton />
       </AuthScaffold>
     </AuthScroll>
   );

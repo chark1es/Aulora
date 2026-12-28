@@ -10,6 +10,7 @@
 #   BUILD_NUMBER, RELEASE_VERSION   the version code and name
 #   ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
 #   ANDROID_KEY_PASSWORD            the owner's key. Without it, a test key signs
+#   ANDROID_CERT_SHA256             its fingerprint, for the checks. See signer.sh
 #   AULORA_RELEASE_BUILD=true       refuses to build without all of them
 #
 # The results are in target/android-spike/release, or in device-tests: aulora-spike.apk
@@ -56,7 +57,7 @@ owner=(ANDROID_KEYSTORE_PATH ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID
 missing=()
 for name in "${owner[@]}"; do [[ -n ${!name:-} ]] || missing+=("$name"); done
 if [[ ${AULORA_RELEASE_BUILD:-} = true ]]; then
-    for name in BUILD_NUMBER RELEASE_VERSION; do [[ -n ${!name:-} ]] || missing+=("$name"); done
+    for name in BUILD_NUMBER RELEASE_VERSION ANDROID_CERT_SHA256; do [[ -n ${!name:-} ]] || missing+=("$name"); done
     [[ ${#missing[@]} -eq 0 ]] || fail "a release needs ${missing[*]}"
     [[ -z $tests ]] || fail "a release has no hook for the device tests"
 elif [[ ${#missing[@]} -eq ${#owner[@]} ]]; then

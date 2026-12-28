@@ -18,7 +18,7 @@ mod wire;
 pub use quota::Quota;
 pub use trace::{Event, NoTrace, Trace};
 
-use aulora_sync::{
+use aulora_drive_sync::{
     Account, Call, ChangePage, ChangesQuery, Chunk, Drive, DriveError, Grant, Head, Metadata,
     NewFile, Permission, PermissionPage, Reply, RevisionMeta, RevisionPage, SessionUri,
     UploadReply,

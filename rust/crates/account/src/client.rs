@@ -1,18 +1,20 @@
 //! Everyone who is signed in on this device, and someone who is adding a workspace.
 
 use aulora_api::{
-    Code, Command, Failure, Id,
+    Call, Code, Command, Failure, Id, Query,
     access::{Join, RedeemInvite, normalize_code},
     identity::{Device, RevokeSession, path},
 };
 use aulora_api_client::{
-    Connection, Reply, Secret,
+    Connection, Effect, Reader, Reply, Secret,
     sign_in::{Method, PendingVisit, Session},
 };
 
 use crate::{
     Account, Act, Ask, Asked, Chance, Do, Enter, Event, Kept, Now, Refusal, Saved, Tickets, Timer,
-    Told, Unopened, account::Work, enter::Outcome,
+    Told, Unopened,
+    account::{Work, query},
+    enter::Outcome,
 };
 
 const NO_INVITE: &str = "Enter the invite as you got it.";
@@ -101,12 +103,23 @@ impl Accounts {
             Some(account) => act(account, &mut self.tickets),
             None => vec![],
         };
+        self.pass_on();
         while let Some(at) = self.accounts.iter().position(|account| account.over) {
             let mut gone = self.accounts.remove(at);
             out.extend(gone.close());
             out.push(self.left(&gone, true));
         }
         out
+    }
+
+    /// Hands the app what the connections said.
+    fn pass_on(&mut self) {
+        for account in &mut self.accounts {
+            let number = account.number;
+            let news = account.news.drain(..);
+            self.told
+                .extend(news.map(|news| Told::News { number, news }));
+        }
     }
 
     /// After an account is gone from the list. Nothing of it stays, here or on disk.
@@ -232,6 +245,7 @@ impl Accounts {
             out.extend(account.background(now.ticks, &mut self.tickets));
         }
         self.accounts.push(account);
+        self.pass_on();
         (number, out)
     }
 
@@ -322,6 +336,23 @@ impl Accounts {
                 }
                 vec![]
             }
+            Asked::App(number) => {
+                if self.account(number).is_none() {
+                    // It left meanwhile, which was told.
+                    return vec![];
+                }
+                let answer = answer(reply);
+                let ended = matches!(&answer, Err(why) if why.code == Code::SignInRequired);
+                self.told.push(Told::Answer {
+                    number,
+                    ticket,
+                    answer,
+                });
+                self.with(
+                    |account| ended && account.number == number,
+                    |account, tickets| account.unauthorized(now.ticks, tickets),
+                )
+            }
             Asked::Check | Asked::Nothing | Asked::Browse(_) => vec![],
         }
     }
@@ -383,6 +414,7 @@ impl Accounts {
         for account in &mut self.accounts {
             out.extend(act(account, &mut self.tickets));
         }
+        self.pass_on();
         out
     }
 
@@ -424,12 +456,11 @@ impl Accounts {
         let command = RevokeSession {
             session: session.clone(),
         };
-        self.change(number, Work::End(session), &command, now)
+        self.work(number, Work::End(session), &command, now)
     }
 
-    fn change<C: Command>(&mut self, number: u64, work: Work, command: &C, now: Now) -> Vec<Do> {
-        let bytes = (self.chance.bytes)();
-        let op = bytes.and_then(|bytes| Id::new(hex(&bytes[..16])));
+    fn work<C: Command>(&mut self, number: u64, work: Work, command: &C, now: Now) -> Vec<Do> {
+        let op = self.new_id();
         self.with(
             |account| account.number == number,
             |account, tickets| match op {
@@ -442,11 +473,117 @@ impl Accounts {
         )
     }
 
+    fn new_id(&self) -> Option<Id> {
+        let bytes = (self.chance.bytes)()?;
+        Id::new(hex(&bytes[..16]))
+    }
+
+    /// Follows a stream of an account's connection. What it says comes in [`Told::News`].
+    /// `from` is the last event that the app has, or nothing for a fresh snapshot. Several
+    /// readers can follow one stream, and share it. Give the reader back to
+    /// [`Accounts::unfollow`]. Nothing without the account.
+    pub fn follow(
+        &mut self,
+        number: u64,
+        stream: &str,
+        from: Option<i64>,
+        now: Now,
+    ) -> Option<(Reader, Vec<Do>)> {
+        let mut reader = None;
+        let out = self.with(
+            |account| account.number == number,
+            |account, tickets| {
+                let (own, out) = account.follow(stream, from, now.ticks, tickets);
+                reader = Some(own);
+                out
+            },
+        );
+        Some((reader?, out))
+    }
+
+    /// The view that followed a stream is gone.
+    pub fn unfollow(&mut self, number: u64, reader: Reader, now: Now) -> Vec<Do> {
+        self.live(number, now, |live, now| live.unsubscribe(reader, now))
+    }
+
+    /// Tells the others on a stream something that nobody keeps, such as that someone types.
+    pub fn signal(
+        &mut self,
+        number: u64,
+        stream: &str,
+        kind: &str,
+        data: serde_json::Value,
+        now: Now,
+    ) -> Vec<Do> {
+        self.live(number, now, |live, _| live.signal(stream, kind, data))
+    }
+
+    /// Asks a question for an account. [`Told::Answer`] brings the answer, with this
+    /// ticket. Nobody asks it again: a failure with [`Code::Unavailable`] may pass.
+    pub fn ask<Q: Query>(&mut self, number: u64, question: &Q) -> Option<(u64, Vec<Do>)> {
+        let at = self.accounts.iter().position(|a| a.number == number)?;
+        let asked = Asked::App(number);
+        let send = self.accounts[at].send(query(question), asked, &mut self.tickets);
+        let Do::Send { ticket, .. } = send else {
+            return None;
+        };
+        Some((ticket, vec![send]))
+    }
+
+    /// Changes something, under an operation of its own. It is sent again until there is an
+    /// answer, which is [`News::Done`] or [`News::Failed`] with this ID. It is lost if the
+    /// app ends. For what has to survive that, see [`Accounts::transmit`]. Nothing without
+    /// the account, or if the system has no chance to give.
+    ///
+    /// [`News::Done`]: aulora_api_client::News::Done
+    /// [`News::Failed`]: aulora_api_client::News::Failed
+    pub fn change<C: Command>(
+        &mut self,
+        number: u64,
+        command: &C,
+        now: Now,
+    ) -> Option<(Id, Vec<Do>)> {
+        self.account(number)?;
+        let op = self.new_id()?;
+        let args = serde_json::to_value(command).ok()?;
+        let own = op.clone();
+        let out = self.live(number, now, |live, now| {
+            live.command(own, C::NAME, args, now)
+        });
+        Some((op, out))
+    }
+
+    /// Sends an operation that the app keeps itself, such as in an outbox, once. It left if
+    /// this returns anything.
+    pub fn transmit(&mut self, number: u64, call: Call, now: Now) -> Vec<Do> {
+        self.live(number, now, |live, now| live.transmit(call, now))
+    }
+
+    /// Asks what became of such an operation. The same as for [`Accounts::transmit`]
+    /// holds, and the answer can also be [`News::Absent`].
+    ///
+    /// [`News::Absent`]: aulora_api_client::News::Absent
+    pub fn check(&mut self, number: u64, call: Call, now: Now) -> Vec<Do> {
+        self.live(number, now, |live, now| live.check(call, now))
+    }
+
+    fn live(
+        &mut self,
+        number: u64,
+        now: Now,
+        decide: impl FnOnce(&mut Connection, u64) -> Vec<Effect>,
+    ) -> Vec<Do> {
+        self.with(
+            |account| account.number == number,
+            |account, tickets| account.act(now.ticks, tickets, decide),
+        )
+    }
+
     /// Joins the workspace. `invite` is a link or a code as someone got it, or nothing if
     /// the workspace takes this account without one.
     pub fn join(&mut self, number: u64, invite: Option<&str>, now: Now) -> Vec<Do> {
         let Some(invite) = invite else {
-            return self.change(number, Work::Join, &Join {}, now);
+            return self.work(number, Work::Join, &Join {}, now);
         };
         let code = normalize_code(invite);
         if code.is_empty() {
@@ -456,7 +593,7 @@ impl Accounts {
             }
             return vec![];
         }
-        self.change(number, Work::Join, &RedeemInvite { code }, now)
+        self.work(number, Work::Join, &RedeemInvite { code }, now)
     }
 
     pub fn sign_out(&mut self, number: u64, now: Now) -> Vec<Do> {

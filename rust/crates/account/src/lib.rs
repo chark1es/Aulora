@@ -17,9 +17,9 @@ pub mod thread;
 
 use std::collections::BTreeMap;
 
-use aulora_api::{Server, identity::Removed};
+use aulora_api::{Failure, Query, Server, identity::Removed};
 use aulora_api_client::{
-    Gate, Origin, Reply, Secret,
+    Gate, News, Origin, Reply, Secret,
     sign_in::{Method, PendingVisit, Request, Ticket},
 };
 use serde::{Deserialize, Serialize};
@@ -167,6 +167,8 @@ pub(crate) enum Asked {
     Nothing,
     /// The page to open once the visit is saved.
     Browse(String),
+    /// The app asked it for an account.
+    App(u64),
 }
 
 /// Numbers for requests and sockets. None is used twice.
@@ -226,9 +228,26 @@ pub enum Told {
         /// The server ended its session. Otherwise someone signed out here.
         by_server: bool,
     },
+    /// What an account's connection said, in order. The lists have used it already. Only
+    /// [`News::Closed`] means that access to a stream is gone.
+    ///
+    /// [`News::Closed`]: aulora_api_client::News::Closed
+    News { number: u64, news: News },
+    /// What came of [`Accounts::ask`]. [`read`] makes something of a good one.
+    Answer {
+        number: u64,
+        ticket: u64,
+        answer: Result<String, Failure>,
+    },
     /// A sign-in lasts only until the app ends, because it couldn't be saved.
     Unsaved,
     /// Someone signed out here, and the server couldn't be told. The session is still
     /// there.
     Untold,
+}
+
+/// A good answer to a question of the kind `Q`. Nothing if the server is so new that this
+/// app can't read it.
+pub fn read<Q: Query>(answer: &str) -> Option<Q::Output> {
+    serde_json::from_str(answer).ok()
 }

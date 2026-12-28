@@ -71,6 +71,85 @@ async fn affected(db: &mut PgConnection, grant: &str) -> Result<Vec<Affected>, E
     Ok(rows.into_iter().map(link).collect())
 }
 
+async fn grants_of(db: &mut PgConnection, member: &str) -> Result<Vec<String>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM drive_grants WHERE member=$1 AND NOT revoked ORDER BY id",
+    )
+    .bind(member)
+    .fetch_all(db)
+    .await?)
+}
+
+/// Every link that ending all grants of a member stops. The server has checked who
+/// asks.
+pub async fn grants_stop(db: &mut PgConnection, member: &str) -> Result<Vec<Affected>, Error> {
+    let mut links = Vec::new();
+    for grant in grants_of(db, member).await? {
+        links.extend(affected(db, &grant).await?);
+    }
+    Ok(links)
+}
+
+/// [`Engine::disconnect`] for all grants of a member, in the server's transaction,
+/// which has to be at `READ COMMITTED`. Without `reviewed`, as when an account is
+/// deleted, it is never refused.
+pub async fn end_grants(
+    db: &mut PgConnection,
+    member: &str,
+    reviewed: Option<&[String]>,
+    at: i64,
+) -> Result<(), Error> {
+    let grants = grants_of(db, member).await?;
+    end(db, &grants, reviewed, at).await
+}
+
+async fn end(
+    db: &mut PgConnection,
+    grants: &[String],
+    reviewed: Option<&[String]>,
+    at: i64,
+) -> Result<(), Error> {
+    // Whoever links a file holds the grant's row, so none can appear now.
+    sqlx::query("SELECT 1 FROM drive_grants WHERE id=ANY($1) ORDER BY id FOR UPDATE")
+        .bind(grants)
+        .execute(&mut *db)
+        .await?;
+    let mut links = BTreeSet::new();
+    for grant in grants {
+        links.extend(affected(db, grant).await?.into_iter().map(|l| l.link));
+    }
+    if reviewed.is_some_and(|reviewed| links != reviewed.iter().cloned().collect()) {
+        return Err(Error::Invalid("other files are affected: look again"));
+    }
+    for link in &links {
+        store::lock_ledger(db, link).await?;
+    }
+    sqlx::query("UPDATE drive_grants SET revoked=true WHERE id=ANY($1)")
+        .bind(grants)
+        .execute(&mut *db)
+        .await?;
+    for link in &links {
+        for why in [DISCONNECTED, PICK_AGAIN] {
+            store::halt(db, link, LinkState::Stopped, why, at).await?;
+        }
+    }
+    // All but the pushes that still have to be judged.
+    sqlx::query(
+        "UPDATE drive_jobs j SET state='done' WHERE state='queued' AND (grant_id=ANY($1) OR
+           (link_id IN (SELECT id FROM drive_links WHERE grant_id=ANY($1)) AND kind<>'notify'
+            AND NOT EXISTS (SELECT FROM drive_pushes p WHERE p.operation=j.operation
+              AND p.phase IN ('sending','completed'))))",
+    )
+    .bind(grants)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("DELETE FROM drive_cursors WHERE grant_id=ANY($1)")
+        .bind(grants)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Whose a grant is, as Drive says.
     pub(crate) async fn account_of(&self, reference: &str) -> Result<Account, Error> {
@@ -83,7 +162,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     async fn own_grant(&self, actor: &Actor, grant: &str) -> Result<(String, bool), Error> {
-        actor.verify(&self.pool).await?;
+        self.files.verify(actor).await?;
         sqlx::query_as::<_, (String, bool)>(
             "SELECT account,revoked FROM drive_grants WHERE id=$1 AND member=$2",
         )
@@ -121,44 +200,45 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.own_grant(actor, grant).await?;
         let at = self.now();
         let mut db = self.begin().await?;
-        // Whoever links a file holds the grant's row, so none can appear now.
-        sqlx::query("SELECT 1 FROM drive_grants WHERE id=$1 FOR UPDATE")
-            .bind(grant)
-            .execute(&mut *db)
-            .await?;
-        let links = affected(&mut db, grant).await?;
-        let now: BTreeSet<&String> = links.iter().map(|l| &l.link).collect();
-        if now != reviewed.iter().collect() {
+        let grants = [grant.to_owned()];
+        if let Err(error) = end(&mut db, &grants, Some(reviewed), at).await {
             db.rollback().await?;
-            return Err(Error::Invalid("other files are affected: look again"));
+            return Err(error);
         }
-        for link in &links {
-            store::lock_ledger(&mut db, &link.link).await?;
-        }
-        sqlx::query("UPDATE drive_grants SET revoked=true WHERE id=$1")
-            .bind(grant)
-            .execute(&mut *db)
-            .await?;
-        for link in &links {
-            for why in [DISCONNECTED, PICK_AGAIN] {
-                store::halt(&mut db, &link.link, LinkState::Stopped, why, at).await?;
-            }
-        }
-        // All but the pushes that still have to be judged.
-        sqlx::query(
-            "UPDATE drive_jobs j SET state='done' WHERE state='queued' AND (grant_id=$1 OR
-               (link_id IN (SELECT id FROM drive_links WHERE grant_id=$1) AND kind<>'notify'
-                AND NOT EXISTS (SELECT FROM drive_pushes p WHERE p.operation=j.operation
-                  AND p.phase IN ('sending','completed'))))",
-        )
-        .bind(grant)
-        .execute(&mut *db)
-        .await?;
-        sqlx::query("DELETE FROM drive_cursors WHERE grant_id=$1")
-            .bind(grant)
-            .execute(&mut *db)
-            .await?;
         self.commit(db, "disconnect the grant").await
+    }
+
+    /// The member's grant for this reference. An account that was connected before
+    /// keeps its grant, whatever the reference was then, so that its links can go on.
+    pub async fn connect(&self, actor: &Actor, reference: &str) -> Result<String, Error> {
+        self.files.verify(actor).await?;
+        let known = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM drive_grants WHERE member=$1 AND reference=$2 AND NOT revoked
+             ORDER BY id LIMIT 1",
+        )
+        .bind(&actor.member)
+        .bind(reference)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(grant) = known {
+            return Ok(grant);
+        }
+        let account = self.account_of(reference).await?;
+        let again = sqlx::query_scalar::<_, String>(
+            "UPDATE drive_grants SET revoked=false, reference=$3, address=$4 WHERE id=(
+                SELECT id FROM drive_grants WHERE member=$1 AND account=$2
+                ORDER BY revoked, id LIMIT 1 FOR UPDATE) RETURNING id",
+        )
+        .bind(&actor.member)
+        .bind(&account.id)
+        .bind(reference)
+        .bind(&account.address)
+        .fetch_optional(&self.pool)
+        .await?;
+        match again {
+            Some(grant) => Ok(grant),
+            None => self.add_grant(actor, reference).await,
+        }
     }
 
     /// The same Drive account has consented again. Its files stay stopped until

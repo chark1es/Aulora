@@ -82,6 +82,15 @@ describe("web image rollback", () => {
     ]);
   });
 
+  it("asks for the web image itself when no web container runs", async () => {
+    const name = "ghcr.io/chark1es/aulora-web:1.2.3";
+    const f = fixture({ [name]: "sha256:old" });
+    const execute = async (command, args, cwd) =>
+      command === "bash" ? `${name}\n` : await f.execute(command, args, cwd);
+    const state = await pinCurrentWebImage({ dockerDir: f.dockerDir, execute });
+    expect(state).toMatchObject({ imageId: "sha256:old", imageName: name });
+  });
+
   it("does not fail a first deployment when no web image exists", async () => {
     const f = fixture({});
     expect(await pinCurrentWebImage({ dockerDir: f.dockerDir, execute: f.execute })).toBeNull();
@@ -130,6 +139,16 @@ describe("web image rollback", () => {
     await rollbackWeb({ dockerDir: f.dockerDir, execute });
     expect(f.calls).toContainEqual(["docker", ["tag", PREVIOUS_WEB_IMAGE, old], f.dockerDir]);
     expect(envs.at(-1)).toEqual({ AULORA_IMAGE_TAG: "1.2.3" });
+  });
+
+  it("refuses to roll back to another service's image", async () => {
+    const f = fixture({ "postgres:17-alpine": "sha256:db", [PREVIOUS_WEB_IMAGE]: "sha256:db" });
+    const state = { imageId: "sha256:db", imageName: "postgres:17-alpine", version: "1.2.3" };
+    writeFileSync(resolve(f.dockerDir, STATE_FILE), JSON.stringify(state));
+    await expect(rollbackWeb({ dockerDir: f.dockerDir, execute: f.execute })).rejects.toThrow(
+      "postgres:17-alpine is not a web image",
+    );
+    expect(f.calls.some(([, args]) => args[0] === "tag" || args[1] === "up")).toBe(false);
   });
 
   it("refuses rollback without a pin, with a changed pin, or when already rolled back", async () => {

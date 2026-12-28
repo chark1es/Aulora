@@ -74,6 +74,7 @@ bind! { LinearLayout => "android.widget.LinearLayout",
     is_instance_of = { ViewGroup, View },
     constructors { fn new(context: Context) },
     methods {
+        fn set_baseline_aligned(aligned: jboolean),
         fn set_gravity(gravity: jint),
         fn set_orientation(orientation: jint),
     },

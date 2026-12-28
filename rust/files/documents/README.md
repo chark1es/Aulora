@@ -29,6 +29,13 @@ Edits, models and refusals serialize with `serde`. Edits also read back, so they
 can come from another process. A refusal is one of a fixed set of sentences and
 carries nothing from the file.
 
+## New files
+
+`blank(format)` gives a document of one empty paragraph with a title and three levels
+of headings, a workbook of one empty sheet, or a presentation of one title slide with
+three layouts. The bytes are the same every time. They are written by this crate, and
+hold no template of Microsoft's.
+
 ## Structural edits
 
 Text and cell edits can be made many at a time. An edit of the structure or the

@@ -128,6 +128,7 @@ bind! { AccessibilityNodeInfo => "android.view.accessibility.AccessibilityNodeIn
         fn is_showing_hint_text() -> jboolean,
         fn is_visible_to_user() -> jboolean,
         fn perform_action(action: jint, arguments: Bundle) -> jboolean,
+        fn refresh() -> jboolean,
     },
 }
 bind! { AccessibilityAction => "android.view.accessibility.AccessibilityNodeInfo$AccessibilityAction",

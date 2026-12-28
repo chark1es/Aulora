@@ -87,6 +87,13 @@ export default defineConfig(({ mode }) => {
                 test: /node_modules[\\/](?:better-auth|@better-fetch|nanostores|@convex-dev)[\\/]/,
                 priority: 15,
               },
+              {
+                // Every start needs these and lazy chunks share them. Without a
+                // group the bundler loads each as a small file of its own.
+                name: "startup",
+                test: /packages[\\/]core[\\/]src[\\/](?:debug-log|profiles|server-url)\.ts|vite[\\/]preload-helper/,
+                priority: 10,
+              },
             ],
           },
         },

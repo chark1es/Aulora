@@ -274,7 +274,10 @@ impl List {
         };
         let row = self.layout.find_view_by_position(env, position as jint)?;
         if row.is_null() {
-            return Ok(());
+            // It came to the list later than the others, and is out of view.
+            return self
+                .layout
+                .scroll_to_position_with_offset(env, position as jint, 0);
         }
         self.settling.set(false);
         let hidden = (row.get_height(env)? as f32 * above).round() as jint;
@@ -307,6 +310,11 @@ impl List {
         if !self.view().can_scroll_vertically(env, DOWN)? {
             return Ok(None);
         }
+        self.place(env)
+    }
+
+    /// The first row in view, wherever the list is. Nothing if it has no rows.
+    pub fn place(&self, env: &mut Env) -> Result<Option<Place>> {
         let first = self.layout.find_first_visible_item_position(env)?;
         let Ok(position) = usize::try_from(first) else {
             return Ok(None);

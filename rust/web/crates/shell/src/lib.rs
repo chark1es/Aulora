@@ -11,6 +11,8 @@ mod frame;
 #[cfg(target_family = "wasm")]
 pub mod push;
 #[cfg(target_family = "wasm")]
+mod session;
+#[cfg(target_family = "wasm")]
 mod shell;
 #[cfg(target_family = "wasm")]
 mod theme;
@@ -19,6 +21,7 @@ mod worker;
 #[cfg(target_family = "wasm")]
 pub use {
     frame::{Options, run},
+    session::pause,
     shell::{Phase, Shell, Storage},
     theme::ThemePicker,
 };
@@ -45,6 +48,18 @@ mod view {
     pub trait View: Feature {
         fn badge(&self, _shell: Shell) -> Signal<Badge> {
             Signal::derive(Badge::default)
+        }
+
+        /// Whether the rail names it for this person now. This only hides it.
+        fn shown(&self, _shell: Shell) -> Signal<bool> {
+            Signal::derive(|| true)
+        }
+
+        /// A list beside the feature's views, such as its channels. It is
+        /// drawn once and shown with every view of the feature. A narrow page
+        /// has no room for it, so draw the same list in the home view too.
+        fn pane(&self, _shell: Shell) -> Option<AnyView> {
+            None
         }
 
         /// Draws one view, with exactly one `<h1>`. The shell moves focus there

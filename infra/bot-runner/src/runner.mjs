@@ -1,14 +1,21 @@
 // Wires the API client, log shipper and reconciler into the poll loop.
 //
 // `tick()` is exposed so tests can drive reconciliation deterministically; in
-// production `start()` runs it every `BOT_RUNNER_POLL_INTERVAL_MS`.
+// production `start()` runs it every `BOT_RUNNER_POLL_INTERVAL_MS`. `schedule`
+// sets the wait between two polls, so tests can step the loop without a clock.
 
 import { writeFileSync } from "node:fs";
 import { pollDelayMs } from "./config.mjs";
 import { createLogShipper } from "./logs.mjs";
 import { createReconciler } from "./reconciler.mjs";
 
-export function createRunner({ config, api, logger = console, now = Date.now }) {
+export function createRunner({
+  config,
+  api,
+  logger = console,
+  now = Date.now,
+  schedule = setTimeout,
+}) {
   const shipper = createLogShipper({
     post: (botId, lines) => api.logs(botId, lines),
     now,
@@ -66,7 +73,7 @@ export function createRunner({ config, api, logger = console, now = Date.now }) 
     healthTimer.unref?.();
     const loop = async () => {
       await tick();
-      if (!stopped) timer = setTimeout(loop, nextDelay());
+      if (!stopped) timer = schedule(loop, nextDelay());
     };
     void loop();
   }

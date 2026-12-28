@@ -17,7 +17,7 @@ use aulora_api::{
     identity::{self, Device},
 };
 
-use self::view::{Action, Button, Kind, Row, Shape, Typed, View};
+use self::view::{Action, Button, Kind, Row, Shape, Spot, Typed, View};
 
 /// The version that a server's minimum is compared with.
 pub const VERSION: &str = "2.0.0";
@@ -33,16 +33,57 @@ const AUTHORITY: &str = "This phone doesn’t know who issued the server’s cer
     was sent. If your organization has its own certificate authority, install its certificate in \
     Android’s security settings, then try again.";
 
-/// Where someone is.
+/// What can be open in a workspace, on top of its channels.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Place {
-    Workspaces,
-    /// The channels of an account.
-    Channels(u64),
-    /// The devices that are signed in to it.
-    Account(u64),
-    /// Whether to end the session of another device, with the device's name.
-    End(u64, String),
+enum Pane {
+    /// The devices that are signed in to the account.
+    Account,
+    /// Whether to end the session of another device, by its number.
+    End(String),
+}
+
+/// What is open in every workspace. Someone who goes to another one, or gets there by a
+/// notice, finds the first as they left it.
+#[derive(Default)]
+struct Panes {
+    /// The account whose workspace is shown. Nothing for the list of workspaces.
+    here: Option<u64>,
+    /// By account, with what is on top at the end.
+    open: BTreeMap<u64, Vec<Pane>>,
+}
+
+impl Panes {
+    fn top(&self) -> Option<&Pane> {
+        self.open.get(&self.here?)?.last()
+    }
+
+    /// Opens something in the workspace of `account`, and goes there.
+    fn push(&mut self, account: u64, pane: Pane) {
+        self.here = Some(account);
+        let panes = self.open.entry(account).or_default();
+        if panes.last() != Some(&pane) {
+            panes.push(pane);
+        }
+    }
+
+    /// Closes what is on top, and then the workspace. False if there is nothing to close.
+    fn back(&mut self) -> bool {
+        let Some(here) = self.here else {
+            return false;
+        };
+        let panes = self.open.get_mut(&here);
+        if panes.and_then(Vec::pop).is_none() {
+            self.here = None;
+        }
+        true
+    }
+
+    /// Forgets every account that isn't one of `there` any more.
+    fn keep(&mut self, there: &[Account]) {
+        let is_there = |number: &u64| there.iter().any(|account| account.number == *number);
+        self.open.retain(|number, _| is_there(number));
+        self.here = self.here.filter(is_there);
+    }
 }
 
 /// Row ids by the account and what the row is for. They stay while others come and go.
@@ -68,7 +109,9 @@ pub struct Client {
     typed: Typed,
     /// Whether there was anything to go back to when someone began to add one.
     has_others: bool,
-    place: Place,
+    panes: Panes,
+    /// The row at the top of each list that someone left, and how much of it was above.
+    spots: BTreeMap<Spot, (i64, f32)>,
     /// Said once, above the lists.
     notice: Option<String>,
     numbers: Numbers,
@@ -81,7 +124,8 @@ impl Client {
             accounts,
             typed: Typed::default(),
             has_others: false,
-            place: Place::Workspaces,
+            panes: Panes::default(),
+            spots: BTreeMap::new(),
             notice: None,
             numbers: Numbers::default(),
         };
@@ -101,7 +145,7 @@ impl Client {
         match told {
             Told::Ready { lost } => {
                 if let [only] = self.accounts.all() {
-                    self.place = Place::Channels(only.number);
+                    self.panes.here = Some(only.number);
                 }
                 self.has_others = !self.accounts.all().is_empty();
                 let resumed = self.accounts.enter().and_then(|enter| enter.rules());
@@ -118,24 +162,15 @@ impl Client {
             Told::SignedIn { number, removed } => {
                 self.typed = Typed::default();
                 self.notice = removed.as_ref().and_then(explain);
-                self.place = Place::Channels(number);
+                // An older sign-in to the same account may have gone.
+                self.forget();
+                self.panes.here = Some(number);
             }
             Told::Left {
-                number,
-                name,
-                by_server,
+                name, by_server, ..
             } => {
                 self.notice = by_server.then(|| format!("You were signed out of {name}."));
-                self.numbers
-                    .ids
-                    .retain(|(account, _), _| *account != number);
-                let was_here = match &self.place {
-                    Place::Workspaces => false,
-                    Place::Channels(at) | Place::Account(at) | Place::End(at, _) => *at == number,
-                };
-                if was_here {
-                    self.place = Place::Workspaces;
-                }
+                self.forget();
                 if self.accounts.all().is_empty() && self.accounts.enter().is_none() {
                     self.begin();
                     if let Some(notice) = self.notice.take() {
@@ -143,9 +178,37 @@ impl Client {
                     }
                 }
             }
+            // No conversation is open yet.
+            Told::News { .. } | Told::Answer { .. } => {}
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
         }
+    }
+
+    /// Drops everything about accounts that aren't here any more.
+    fn forget(&mut self) {
+        let there = self.accounts.all();
+        self.panes.keep(there);
+        let is_there = |number: u64| there.iter().any(|account| account.number == number);
+        self.numbers.ids.retain(|(number, _), _| is_there(*number));
+        self.spots
+            .retain(|spot, _| spot.account().is_none_or(is_there));
+    }
+
+    /// Someone goes away from a list. `top` is its first row in view, and how much of that
+    /// is above the list.
+    pub fn leave_spot(&mut self, spot: Spot, top: Option<(i64, f32)>) {
+        // A list closes after its account has gone.
+        let gone = |number| self.accounts.account(number).is_none();
+        match top.filter(|_| !spot.account().is_some_and(gone)) {
+            Some(top) => self.spots.insert(spot, top),
+            None => self.spots.remove(&spot),
+        };
+    }
+
+    /// Where someone was in a list that they come back to.
+    pub fn spot(&self, spot: Spot) -> Option<(i64, f32)> {
+        self.spots.get(&spot).copied()
     }
 
     /// Shows the first step of adding a workspace, which covers everything else.
@@ -220,17 +283,27 @@ impl Client {
             }
             Action::OpenWorkspace(number) => {
                 self.notice = None;
-                self.place = Place::Channels(*number);
+                self.panes.here = Some(*number);
+                // What someone left open there may be old by now.
+                if self.panes.top() == Some(&Pane::Account) {
+                    return self.run(|accounts| accounts.ask_sessions(*number));
+                }
+                return vec![];
+            }
+            Action::Switch => {
+                self.notice = None;
+                self.panes.here = None;
                 return vec![];
             }
             Action::OpenAccount(number) => {
                 self.notice = None;
-                self.place = Place::Account(*number);
+                self.panes.push(*number, Pane::Account);
+                self.spots.remove(&Spot::Devices(*number));
                 return self.run(|accounts| accounts.ask_sessions(*number));
             }
             Action::SignOut(number) => return self.run(|accounts| accounts.sign_out(*number, now)),
             Action::EndSession(number, session) => {
-                self.place = Place::End(*number, session.clone());
+                self.panes.push(*number, Pane::End(session.clone()));
                 return vec![];
             }
             _ => {}
@@ -242,21 +315,22 @@ impl Client {
             };
             return self.run(|accounts| accounts.act(act, now));
         }
-        match (action, self.place.clone()) {
-            (Action::Continue, Place::End(number, session)) => {
-                self.place = Place::Account(number);
+        let Some(number) = self.panes.here else {
+            return vec![];
+        };
+        match (action, self.panes.top().cloned()) {
+            (Action::Continue, Some(Pane::End(session))) => {
+                self.panes.back();
                 let Some(session) = Id::new(session) else {
                     return vec![];
                 };
                 self.run(|accounts| accounts.end_session(number, session, now))
             }
-            (Action::Continue, Place::Channels(number)) => {
+            (Action::Continue, None) => {
                 let invite = typed.get(Kind::Invite);
                 self.run(|accounts| accounts.join(number, Some(invite), now))
             }
-            (Action::Join, Place::Channels(number)) => {
-                self.run(|accounts| accounts.join(number, None, now))
-            }
+            (Action::Join, None) => self.run(|accounts| accounts.join(number, None, now)),
             _ => vec![],
         }
     }
@@ -274,13 +348,7 @@ impl Client {
             return true;
         }
         self.notice = None;
-        self.place = match &self.place {
-            Place::Workspaces => return false,
-            Place::Channels(_) => Place::Workspaces,
-            Place::Account(number) => Place::Channels(*number),
-            Place::End(number, _) => Place::Account(*number),
-        };
-        true
+        self.panes.back()
     }
 
     /// What is on screen now. Nothing until the saved sign-ins are here, which takes an
@@ -296,19 +364,17 @@ impl Client {
             return Some(enter::view(enter, self.has_others));
         }
         let notice = self.notice.clone();
-        let (Place::Channels(number) | Place::Account(number) | Place::End(number, _)) =
-            &self.place
-        else {
+        let account = self.panes.here.and_then(|here| self.accounts.account(here));
+        let Some(account) = account else {
             return Some(self.workspaces(notice));
         };
-        let (number, place) = (*number, self.place.clone());
-        let account = self.accounts.account(number)?;
         let numbers = &mut self.numbers;
-        Some(match place {
-            Place::End(_, session) => ending(account, &session),
-            Place::Account(_) => devices(account, numbers),
-            _ if account.lists.standing() == Standing::Outside => joining(account),
-            _ => channels(account, numbers, notice),
+        let several = self.accounts.all().len() > 1;
+        Some(match self.panes.top() {
+            Some(Pane::End(session)) => ending(account, session),
+            Some(Pane::Account) => devices(account, numbers, several),
+            None if account.lists.standing() == Standing::Outside => joining(account),
+            None => channels(account, numbers, several, notice),
         })
     }
 
@@ -331,6 +397,7 @@ impl Client {
                 buttons: vec![Button::other(Action::AddWorkspace, "Add")],
                 goes_back: false,
                 is_list: true,
+                spot: Some(Spot::Workspaces),
             },
             status: notice,
             busy: false,
@@ -345,6 +412,15 @@ impl Client {
             ("waiting", self.accounts.waiting() as u64),
         ]
     }
+}
+
+/// The button of a list, and beside it the way to the other workspaces if there are any.
+fn with_switch(several: bool, action: Action, label: &str) -> Vec<Button> {
+    let mut buttons = vec![Button::other(action, label)];
+    if several {
+        buttons.push(Button::other(Action::Switch, "Switch"));
+    }
+    buttons
 }
 
 /// Android’s own words where they say more than those for any device.
@@ -362,7 +438,12 @@ fn state(status: Status) -> &'static str {
     }
 }
 
-fn channels(account: &Account, numbers: &mut Numbers, notice: Option<String>) -> View {
+fn channels(
+    account: &Account,
+    numbers: &mut Numbers,
+    several: bool,
+    notice: Option<String>,
+) -> View {
     let status = account.status().map(|status| state(status).to_owned());
     let mut rows = vec![];
     for group in account.lists.groups() {
@@ -390,12 +471,10 @@ fn channels(account: &Account, numbers: &mut Numbers, notice: Option<String>) ->
             title: account.name().to_owned(),
             text: None,
             fields: vec![],
-            buttons: vec![Button::other(
-                Action::OpenAccount(account.number),
-                "Account",
-            )],
+            buttons: with_switch(several, Action::OpenAccount(account.number), "Account"),
             goes_back: true,
             is_list: true,
+            spot: Some(Spot::Channels(account.number)),
         },
         status: notice.or(status).or(empty),
         busy: false,
@@ -455,6 +534,7 @@ fn joining(account: &Account) -> View {
             buttons,
             goes_back: true,
             is_list: false,
+            spot: None,
         },
         status,
         busy,
@@ -474,6 +554,7 @@ fn stuck() -> View {
             ],
             goes_back: false,
             is_list: false,
+            spot: None,
         },
         status: None,
         busy: false,
@@ -482,7 +563,7 @@ fn stuck() -> View {
 }
 
 /// The devices that are signed in, this one first.
-fn devices(account: &Account, numbers: &mut Numbers) -> View {
+fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
     let mut sessions: Vec<&identity::Session> = account.sessions.iter().flatten().collect();
     sessions.sort_by_key(|session| !session.current);
     let rows = sessions.into_iter().map(|session| Row {
@@ -507,9 +588,10 @@ fn devices(account: &Account, numbers: &mut Numbers) -> View {
             title: "Signed-in devices".into(),
             text: None,
             fields: vec![],
-            buttons: vec![Button::other(Action::SignOut(account.number), "Sign out")],
+            buttons: with_switch(several, Action::SignOut(account.number), "Sign out"),
             goes_back: true,
             is_list: true,
+            spot: Some(Spot::Devices(account.number)),
         },
         status: account.problem.clone().or(loading),
         busy: false,
@@ -532,6 +614,7 @@ fn ending(account: &Account, session: &str) -> View {
             ],
             goes_back: true,
             is_list: false,
+            spot: None,
         },
         status: None,
         busy: false,
