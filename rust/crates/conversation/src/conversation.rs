@@ -239,6 +239,11 @@ impl Conversation {
         self.drafts.get(slot).map_or("", String::as_str)
     }
 
+    /// Whether something is written there, or was. Before the store has answered nobody knows.
+    pub(crate) fn has_draft(&self, slot: &Slot) -> bool {
+        self.drafts.contains_key(slot)
+    }
+
     /// The messages that are being changed. After a restart too, so open their editors again.
     pub fn edits(&self) -> impl Iterator<Item = &Id> {
         self.drafts.keys().filter_map(|slot| match slot {

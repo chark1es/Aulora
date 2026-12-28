@@ -25,10 +25,12 @@ let Some(access) = host.account(cx) else { /* nobody is signed in there any more
 | `change(&command, cx)` | One change, as a task. Waits for a connection, and is sent again until there is an answer. Lost if the app ends |
 | `call(request, cx)` | A request that is neither, such as one with a password. Never sent twice |
 | `post(stream, &command, draft, cx)` | A change that survives a crash. The task ends once this device has it |
+| `order(posting, cx)` | The same for a `Posting` that a shared crate has put together |
 | `posted(cx)`, `try_again`, `give_up` | What of that the server doesn't have yet, or has refused, with the reason |
 | `store(work, cx)` | Runs `work` on the account's store, in the store's thread |
 | `upload(start, read, cx)` | Sends a file. Observe the `Sending` for its progress, and drop it to stop |
 | `put`, `fetch` | A single part of a file, in either direction |
+| `notify(title, words, route, cx)` | A notice of the system, if the app shows one now. Only for what the server doesn't tell of by itself |
 | `share(object, cx, make)` | One model for all tabs and windows that show the same object |
 | `run(cx, decide)`, `hear(cx, f)` | `Accounts` itself, for a crate that the phones use too |
 
@@ -114,6 +116,11 @@ impl Model {
     }
 }
 ```
+
+**A model begins late.** It is made when someone opens the first view, and by then the connection has long been there.
+So it never hears that `News::Welcome`, nor what the account's lists were told. Look at the account once when you make
+it: `access.workspace(cx)?.epoch()` has the epoch while there is a connection, and `is_online()` is enough without one.
+After that, `hear` tells every change.
 
 What `run` causes is told after the current update and never inside it, so `drive` isn't called while it runs.
 

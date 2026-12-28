@@ -9,6 +9,7 @@ on:
       - "rust/files/pdf/**"
       - "rust/files/plain/**"
       - "rust/files/fuzz.sh"
+      - "rust/crates/client-clean/**"
       - ".github/workflows/rust-files-fuzz.yml"
   workflow_dispatch:
     inputs:
@@ -39,6 +40,8 @@ jobs:
           - { engine: documents, target: workbook }
           - { engine: pdf }
           - { engine: plain }
+          # What every app runs on a photo or a film before it is sent.
+          - { engine: ../crates/client-clean, name: client-clean }
     env:
       FUZZ_TOOLCHAIN: nightly-2026-12-01
       SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || inputs.seconds || '3600' }}
@@ -60,6 +63,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: fuzz-${{ matrix.engine }}-${{ matrix.target || 'all' }}
-          path: rust/files/${{ matrix.engine }}/fuzz/artifacts
+          name: fuzz-${{ matrix.name || matrix.engine }}-${{ matrix.target || 'all' }}
+          path: ${{ matrix.name && format('rust/crates/{0}', matrix.name) || format('rust/files/{0}', matrix.engine) }}/fuzz/artifacts
           if-no-files-found: ignore

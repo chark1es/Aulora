@@ -30,7 +30,10 @@ use aulora_api_client::{News, Reader, sign_in::Request};
 use aulora_client_chat::outbox::{Posted, Posting};
 use aulora_storage::Store;
 use aulora_ui_gpui::features::Host;
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Task};
+use aulora_workspace::Route;
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Subscription, Task,
+};
 use serde_json::Value;
 
 pub use self::upload::{Sending, UploadState};
@@ -124,6 +127,18 @@ struct Hub {
 struct Heard(Rc<[Told]>, usize);
 impl EventEmitter<Heard> for Hub {}
 
+/// What a feature has to say to someone who may be in another app, from [`Access::notify`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    /// The account in [`Accounts`].
+    pub number: u64,
+    pub title: SharedString,
+    pub words: SharedString,
+    /// Where a click leads. A later notice for the same place takes the place of this one.
+    pub route: Route,
+}
+impl EventEmitter<Notice> for Hub {}
+
 struct Installed(Entity<Hub>);
 impl Global for Installed {}
 
@@ -190,6 +205,18 @@ pub fn tell(told: Rc<[Told]>, cx: &mut App) {
             });
         });
     }
+}
+
+/// Calls `f` for every notice that a feature wants to show. For the one place in the app that
+/// shows them. Nothing before [`install`].
+pub fn hear_notices<T: 'static>(
+    cx: &mut Context<T>,
+    mut f: impl FnMut(&mut T, &Notice, &mut Context<T>) + 'static,
+) -> Option<Subscription> {
+    let hub = hub(cx)?;
+    Some(cx.subscribe(&hub, move |this, _, notice: &Notice, cx| {
+        f(this, notice, cx)
+    }))
 }
 
 /// Something about the accounts looks different: their lists, their connections, or what the
@@ -457,14 +484,6 @@ impl Access {
         let (Some(id), Some(args)) = (id, args) else {
             return Task::ready(Err(UNKEPT.into()));
         };
-        if self.workspace(cx).is_none() {
-            return Task::ready(Err(GONE.into()));
-        }
-        let (sender, stored) = bounded(1);
-        let number = self.number;
-        self.hub.update(cx, |hub, _| {
-            hub.written.insert(id.clone(), (number, sender));
-        });
         let posting = Posting {
             id: id.clone(),
             stream: stream.to_owned(),
@@ -472,11 +491,26 @@ impl Access {
             args,
             draft,
         };
+        let stored = self.order(posting, cx);
+        cx.spawn(async move |_| stored.await.map(|()| id))
+    }
+
+    /// The same for a command that a shared crate has put together already, with an ID from
+    /// [`Accounts::new_id`].
+    pub fn order(&self, posting: Posting, cx: &mut App) -> Task<Result<(), String>> {
+        if self.workspace(cx).is_none() {
+            return Task::ready(Err(GONE.into()));
+        }
+        let (sender, stored) = bounded(1);
+        let number = self.number;
+        self.hub.update(cx, |hub, _| {
+            hub.written.insert(posting.id.clone(), (number, sender));
+        });
         let backend = self.backend(cx);
         backend.order(number, Order::Post(posting), cx);
         cx.spawn(async move |_| {
             let stored = stored.recv().await;
-            stored.unwrap_or_else(|_| Err(GONE.into())).map(|()| id)
+            stored.unwrap_or_else(|_| Err(GONE.into()))
         })
     }
 
@@ -587,6 +621,29 @@ impl Access {
                 f(this, told, cx);
             }
         })
+    }
+
+    /// Tells someone about something that they wait for or have to see, as a notice of the
+    /// system. The app decides whether it is shown now: not while they rest, for example. What
+    /// the server itself tells of, such as messages and mentions, comes without this.
+    pub fn notify(
+        &self,
+        title: impl Into<SharedString>,
+        words: impl Into<SharedString>,
+        route: Route,
+        cx: &mut App,
+    ) {
+        // An account that is gone has nothing to say.
+        if self.workspace(cx).is_none() {
+            return;
+        }
+        let notice = Notice {
+            number: self.number,
+            title: title.into(),
+            words: words.into(),
+            route,
+        };
+        self.hub.update(cx, |_, cx| cx.emit(notice));
     }
 
     /// One model for all tabs and windows that show the same object of this account. It is

@@ -152,6 +152,8 @@ struct Wish {
     channel: Id,
     /// The name of the draft.
     slot: String,
+    /// As it was then. Whoever changes it isn't done, and presses Send again.
+    text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -532,15 +534,15 @@ impl Files {
         asks.map(|file| file.number)
     }
 
-    /// Someone wants to send what is written there, and has to answer first.
-    pub(crate) fn wish(&mut self, channel: &Id, slot: &Slot) {
-        if !self.wishes_to_send(channel, slot) {
-            self.wishes.push(Wish {
-                channel: channel.clone(),
-                slot: slot.name(),
-            });
-            self.changed = true;
-        }
+    /// Someone wants to send this text from there, and has to answer first.
+    pub(crate) fn wish(&mut self, channel: &Id, slot: &Slot, text: String) {
+        self.take_back(channel, slot);
+        self.wishes.push(Wish {
+            channel: channel.clone(),
+            slot: slot.name(),
+            text,
+        });
+        self.changed = true;
     }
 
     pub(crate) fn take_back(&mut self, channel: &Id, slot: &Slot) {
@@ -551,19 +553,28 @@ impl Files {
         self.changed |= self.wishes.len() != before;
     }
 
-    pub(crate) fn wishes_to_send(&self, channel: &Id, slot: &Slot) -> bool {
+    /// The text that someone wants to send from there.
+    pub(crate) fn wished(&self, channel: &Id, slot: &Slot) -> Option<&str> {
         let name = slot.name();
         let mut all = self.wishes.iter();
-        all.any(|wish| wish.channel == *channel && wish.slot == name)
+        let own = all.find(|wish| wish.channel == *channel && wish.slot == name)?;
+        Some(&own.text)
     }
 
-    /// Those where everything is answered now. They are over with this.
-    pub(crate) fn granted(&mut self) -> Vec<(Id, Slot)> {
+    /// Those where everything is answered now, each with its text. They are over with this. One
+    /// that nobody could send yet stays: `can_tell` says whether what is written there is known.
+    pub(crate) fn granted(
+        &mut self,
+        can_tell: impl Fn(&Id, &Slot, &str) -> bool,
+    ) -> Vec<(Id, Slot, String)> {
         let mut granted = vec![];
         for wish in std::mem::take(&mut self.wishes) {
             match Slot::named(&wish.slot) {
-                Some(slot) if self.question(&wish.channel, &slot).is_none() => {
-                    granted.push((wish.channel, slot));
+                Some(slot)
+                    if self.question(&wish.channel, &slot).is_none()
+                        && can_tell(&wish.channel, &slot, &wish.text) =>
+                {
+                    granted.push((wish.channel, slot, wish.text));
                     self.changed = true;
                 }
                 Some(_) => self.wishes.push(wish),
@@ -1211,7 +1222,7 @@ impl Files {
             let slot = Slot::named(&wish.slot);
             if let Some(slot) = slot
                 && self.question(&wish.channel, &slot).is_some()
-                && !self.wishes_to_send(&wish.channel, &slot)
+                && self.wished(&wish.channel, &slot).is_none()
             {
                 self.wishes.push(wish);
             }

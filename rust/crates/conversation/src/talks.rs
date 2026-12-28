@@ -453,6 +453,7 @@ impl Talks {
             Came::Draft(channel, slot, text) => {
                 if let Some(talk) = self.talks.get_mut(&channel) {
                     talk.talk.found_draft(slot, text);
+                    self.go_files(accounts, now, step);
                 }
             }
             Came::Unfinished(channel, found) => {
@@ -615,11 +616,20 @@ impl Talks {
 
     /// Lets everything about files go on that can, after every change.
     fn go_files(&mut self, accounts: &mut Accounts, now: Clock, step: &mut Step) {
-        for (channel, slot) in self.files.granted() {
+        // After a restart someone can answer before the conversation is open, or before its draft
+        // has come from the store.
+        let talks = &self.talks;
+        let granted = self.files.granted(|channel, slot, text| {
+            let talk = talks.get(channel);
+            talk.is_some_and(|talk| text.is_empty() || talk.talk.has_draft(slot))
+        });
+        for (channel, slot, text) in granted {
             let talk = self.get(&channel);
-            let has_words = talk.is_some_and(|talk| !talk.draft(&slot).trim().is_empty());
+            // Otherwise half a sentence could leave with the last answer.
+            let is_same = talk.is_some_and(|talk| talk.draft(&slot) == text);
             // Without the file nothing may be left of it.
-            if has_words || self.files.is_attached(&channel, &slot) {
+            let is_empty = text.trim().is_empty() && !self.files.is_attached(&channel, &slot);
+            if is_same && !is_empty {
                 step.says.push(Say::Send { channel, slot });
             }
         }
@@ -921,8 +931,9 @@ impl Talks {
     }
 
     /// Call it for each press on Send, before anything else, and do what it says. While a file
-    /// has an open question, everything stays in the field, and they can still change the
-    /// text. [`Say::Send`] comes after the last answer. The second press takes that back.
+    /// has an open question, everything stays in the field. [`Say::Send`] comes after the last
+    /// answer. A second press takes that back, and so does a change of the text: whoever goes
+    /// on writing presses Send again.
     pub fn press_send(
         &mut self,
         accounts: &mut Accounts,
@@ -930,7 +941,8 @@ impl Talks {
         slot: &Slot,
         now: Clock,
     ) -> (Pressed, Step) {
-        let wished = self.files.wishes_to_send(channel, slot);
+        let wished = self.is_wanted(channel, slot);
+        let text = self.get(channel).map(|talk| talk.draft(slot).to_owned());
         let pressed = match self.files.question(channel, slot) {
             None => Pressed::Send,
             Some(_) if wished => Pressed::TakenBack,
@@ -940,7 +952,7 @@ impl Talks {
             Pressed::Send => self.finish(Step::default(), now),
             Pressed::TakenBack => self.take_back(accounts, channel, slot, now),
             Pressed::Asks(_) => self.change_files(accounts, now, |files, _, step| {
-                files.wish(channel, slot);
+                files.wish(channel, slot, text.unwrap_or_default());
                 step.says.push(Say::Added);
             }),
         };
@@ -963,7 +975,8 @@ impl Talks {
 
     /// Whether what is written there leaves by itself after the last answer.
     pub fn is_wanted(&self, channel: &Id, slot: &Slot) -> bool {
-        self.files.wishes_to_send(channel, slot)
+        let wished = self.files.wished(channel, slot);
+        wished.is_some() && wished == self.get(channel).map(|talk| talk.draft(slot))
     }
 
     /// The app couldn't get the file. `why` is for the person.

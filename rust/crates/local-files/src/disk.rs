@@ -1,8 +1,12 @@
 //! Files on this computer: those that someone adds to a message, and those that they save
 //! from one.
-use crate::{names, picture};
+use crate::{
+    cleaned::{self, Found},
+    names, picture,
+};
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
+use aulora_client_clean::RULES;
 use aulora_conversation::Picked;
 use std::{
     fs::{self, File, Metadata},
@@ -54,6 +58,12 @@ fn source(path: &Path, about: &Metadata) -> Option<String> {
     Some(format!("{}:{}", state(about), path.to_str()?))
 }
 
+/// Stands before the source of a file that goes without its place. With other rules the same
+/// file has other bytes, and must not end up in one upload with those from before.
+fn cleaned_mark() -> String {
+    format!("clean{RULES}/")
+}
+
 fn find(source: &str) -> Option<(PathBuf, File)> {
     let (then, path) = source.split_once(':')?;
     let file = File::open(path).ok()?;
@@ -61,25 +71,46 @@ fn find(source: &str) -> Option<(PathBuf, File)> {
     (now == then).then(|| (path.into(), file))
 }
 
-/// Looks at a file that someone chose, and makes a small picture of it if it is one.
+/// A file that someone chose to send to others.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chosen {
+    /// As others get it: without the place and the camera, if it had those.
+    pub picked: Picked,
+    /// It may say where it was taken, and that can't be taken out. Ask with
+    /// [`WARNING`](crate::WARNING) before anything of it leaves.
+    pub asks: bool,
+}
+
+/// Looks at a file that someone wants to send to others. It takes out where a photo, a film or
+/// a voice was recorded and with what, and makes a small picture of it if it is one. The file
+/// itself stays as it is.
 ///
 /// # Errors
 ///
 /// Words for the person.
-pub fn pick(path: &Path) -> Result<Picked, String> {
-    let picked = look(path)?;
+pub fn pick(path: &Path) -> Result<Chosen, String> {
+    let mut picked = look(path)?;
+    let (_, mut file) = find(&picked.source).ok_or(NOT_READ)?;
+    let asks = match cleaned::look(&mut file).map_err(|_| NOT_READ)? {
+        Found::Nothing => false,
+        Found::Asks => true,
+        Found::Planned(plan) => {
+            picked.source = format!("{}{}", cleaned_mark(), picked.source);
+            picked.size = plan.size();
+            cleaned::keep(&picked.source, plan);
+            false
+        }
+    };
     let small = picture::small(path);
     let size = small.as_ref().map(|small| small.size);
-    Ok(Picked {
-        dimensions: size.map(|(wide, high)| format!("{wide}x{high}")),
-        thumbnail_size: small
-            .and_then(|small| small.bytes)
-            .map(|bytes| bytes.len() as u64),
-        ..picked
-    })
+    picked.dimensions = size.map(|(wide, high)| format!("{wide}x{high}"));
+    let small = small.and_then(|small| small.bytes);
+    picked.thumbnail_size = small.map(|bytes| bytes.len() as u64);
+    Ok(Chosen { picked, asks })
 }
 
-/// The same without a look at what is in it, for many files at once.
+/// Looks at a file without changing anything about it, for a place where someone keeps their own
+/// files. It is quick, so it does for many files at once.
 ///
 /// # Errors
 ///
@@ -108,15 +139,20 @@ pub fn look(path: &Path) -> Result<Picked, String> {
     })
 }
 
-/// These bytes of a file from [`pick`], by its [`Picked::source`], or of its small picture.
-/// Nothing if the file isn't there any more, or is another one.
+/// These bytes of a file from [`pick`] or [`look`], by its [`Picked::source`], or of its small
+/// picture. Nothing if the file isn't there any more, or is another one.
 pub fn read(source: &str, variant: Variant, bytes: Range<u64>) -> Option<Bytes> {
-    let (path, mut file) = find(source)?;
+    let original = source.strip_prefix(&cleaned_mark());
+    let (path, mut file) = find(original.unwrap_or(source))?;
     let length = usize::try_from(bytes.end.checked_sub(bytes.start)?).ok()?;
     if variant == Variant::Thumbnail {
         // The same file makes the same picture.
         let bytes = picture::small(&path)?.bytes?;
         return (bytes.len() == length).then_some(Bytes(bytes));
+    }
+    if original.is_some() {
+        let found = cleaned::read(source, &mut file, bytes)?;
+        return (found.len() == length).then_some(Bytes(found));
     }
     let mut found = vec![0; length];
     file.seek(SeekFrom::Start(bytes.start)).ok()?;
@@ -214,7 +250,9 @@ mod tests {
         let folder = Folder::new("pick");
         let path = folder.0.join("Notes 1.TXT");
         fs::write(&path, "tiles").unwrap();
-        let picked = pick(&path).unwrap();
+        let Chosen { picked, asks } = pick(&path).unwrap();
+        assert!(!asks);
+        assert_eq!(picked, look(&path).unwrap());
         assert_eq!((picked.name.as_str(), picked.size), ("Notes 1.TXT", 5));
         assert_eq!(picked.mime, "text/plain");
         assert!(picked.dimensions.is_none() && picked.thumbnail_size.is_none());
@@ -233,6 +271,68 @@ mod tests {
         assert!(find(&picked.source).is_none());
         assert_eq!(pick(&path), Err(NOT_READ.into()));
         assert_eq!(pick(&folder.0), Err(NO_FILE.into()));
+    }
+
+    /// A photo with notes in it that name a place.
+    fn photo() -> Vec<u8> {
+        let mut plain = vec![];
+        let picture = image::RgbImage::from_pixel(40, 30, image::Rgb([90, 120, 30]));
+        let to = &mut io::Cursor::new(&mut plain);
+        picture.write_to(to, image::ImageFormat::Jpeg).unwrap();
+        let notes = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\0\0\0\0\0 the boat house";
+        let length = u16::try_from(notes.len() + 2).unwrap().to_be_bytes();
+        let mut photo = plain[..2].to_vec();
+        photo.extend([0xff, 0xe1]);
+        photo.extend(length);
+        photo.extend(notes);
+        photo.extend(&plain[2..]);
+        photo
+    }
+
+    fn says(bytes: &[u8], words: &[u8]) -> bool {
+        bytes.windows(words.len()).any(|some| some == words)
+    }
+
+    #[test]
+    fn a_photo_goes_without_its_place_and_stays_as_it_is_here() {
+        let folder = Folder::new("photo");
+        let (path, photo) = (folder.0.join("lake.jpg"), photo());
+        fs::write(&path, &photo).unwrap();
+        let Chosen { picked, asks } = pick(&path).unwrap();
+        assert!(!asks && picked.size < photo.len() as u64);
+        assert_eq!(picked.dimensions.as_deref(), Some("40x30"));
+        // In parts, as an upload reads it.
+        let read = |from: u64, to: u64| {
+            let part = read(&picked.source, Variant::Original, from..to);
+            part.map(|part| part.0)
+        };
+        let half = picked.size / 2;
+        let mut sent = read(0, half).unwrap();
+        sent.extend(read(half, picked.size).unwrap());
+        assert!(says(&photo, b"the boat house") && !says(&sent, b"the boat house"));
+        assert!(image::load_from_memory(&sent).is_ok());
+        assert_eq!(read(half, picked.size + 1), None);
+        assert_eq!(fs::read(&path).unwrap(), photo);
+        // Somebody's own files are kept as they are.
+        assert_eq!(look(&path).unwrap().size, photo.len() as u64);
+        // An older version of the app had other rules.
+        let old = picked.source.replacen("clean", "clean9", 1);
+        assert_eq!(super::read(&old, Variant::Original, 0..1), None);
+    }
+
+    #[test]
+    fn someone_is_asked_about_what_cant_be_cleaned() {
+        let folder = Folder::new("raw");
+        let path = folder.0.join("lake.txt");
+        // The bytes decide, and not the name.
+        let mut raw = b"II*\0\x08\0\0\0".to_vec();
+        raw.resize(64, 0);
+        fs::write(&path, &raw).unwrap();
+        let Chosen { picked, asks } = pick(&path).unwrap();
+        assert!(asks);
+        // If they agree, it goes as it is.
+        let all = read(&picked.source, Variant::Original, 0..64).unwrap();
+        assert_eq!(all.0, raw);
     }
 
     #[test]

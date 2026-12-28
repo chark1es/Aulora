@@ -677,6 +677,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-clean"
+version = "0.1.0"
+
+[[package]]
 name = "aulora-client-files"
 version = "0.1.0"
 dependencies = [
@@ -832,6 +836,7 @@ dependencies = [
  "aulora-conversation",
  "aulora-storage",
  "aulora-ui-gpui",
+ "aulora-workspace",
  "gpui",
  "serde_json",
 ]
@@ -916,6 +921,7 @@ version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
+ "aulora-client-clean",
  "aulora-client-files",
  "aulora-conversation",
  "gpui",
