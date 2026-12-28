@@ -841,10 +841,17 @@ fn whoever_wrote_a_comment_decides_when_nobody_knows_whether_it_arrived() {
 fn a_draft_that_nobody_has_opened_is_known_after_a_start() {
     let mut app = App::connected();
     assert_eq!(app.services.has_drafts(), Some(false));
+    let unsaved = |app: &App| has_unsaved(&app.store, &id("mira")).unwrap();
+    assert!(!unsaved(&app) && app.services.unsaved_mark().is_none());
     let name = comment_draft(&subject());
     app.call(|services, accounts, now| services.typed(accounts, &name, "Fine.".into(), now));
     assert_eq!(app.services.has_drafts(), Some(true));
+    let mark = app.services.unsaved_mark();
+    assert!(unsaved(&app) && mark.is_some());
+    app.call(|services, accounts, now| services.typed(accounts, &name, "Fine!".into(), now));
+    assert_ne!(app.services.unsaved_mark(), mark);
     app.restart();
+    assert!(unsaved(&app) && app.services.unsaved_mark().is_some());
     assert_eq!(app.services.has_drafts(), Some(true));
     assert_eq!(app.services.draft(&name), None);
     app.call(|services, accounts, now| services.typed(accounts, "meeting", "{}".into(), now));
@@ -853,6 +860,7 @@ fn a_draft_that_nobody_has_opened_is_known_after_a_start() {
     app.restart();
     app.call(|services, accounts, now| services.typed(accounts, "meeting", String::new(), now));
     assert_eq!(app.services.has_drafts(), Some(false));
+    assert!(!unsaved(&app) && app.services.unsaved_mark().is_none());
     app.restart();
     assert_eq!(app.services.has_drafts(), Some(false));
 }
