@@ -166,7 +166,7 @@ and keeps its `build:` section. The default tag is the release in the checkout;
 
 - HEAD is exactly the tag `v<version>`, or `--pull-images`: pull the published
   images and build nothing. A failed pull is repeated twice, after 5 and 15 seconds.
-  If it still fails, the script says so and builds locally. `install.sh` does the same.
+  If it still fails, the script says so and builds locally. Both installers do the same.
 - Anything else, or `--build`: build from source and tag the images `local`
   (`AULORA_IMAGE_TAG=local`), so a checkout of `main` never silently runs an
   older published release.

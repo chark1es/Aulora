@@ -1,15 +1,15 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- Paths are the repository checkout or a temp fixture, joined from fixed names, never request data. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { decodeEnvValue } from "../../update/env-value.mjs";
 
-// The Windows installer up to the point where it would start Docker, with
-// PowerShell on Linux. CI has it; elsewhere these tests may be skipped.
+// The Windows installer with PowerShell on Linux and a stand-in for Docker. CI
+// has PowerShell; elsewhere these tests may be skipped.
 
 const INSTALL = fileURLToPath(new URL("../../../../install.ps1", import.meta.url));
 const EXAMPLE = fileURLToPath(new URL("../../.env.example", import.meta.url));
@@ -67,4 +67,128 @@ test("install.ps1 leaves an existing installation's settings alone", { skip }, (
   const { text, output } = install(t, { before, args: ["-Email", EMAIL], env });
   assert.equal(text, before);
   assert.match(output, /keeping the owner of this installation/);
+});
+
+// Records each call with the image tag it would use, and fails as told.
+const DOCKER = `#!/usr/bin/env bash
+printf '%s | %s\\n' "$*" "\${AULORA_IMAGE_TAG:-release}" >> "$CALLS"
+case "$*" in
+  "compose version --short") echo 2.24.6 ;;
+  *" pull web "*)
+    [ "$(grep -c ' pull web ' "$CALLS")" -gt "\${FAILED_PULLS:-0}" ] || exit "\${PULL_STATUS:-1}" ;;
+  *" up -d --no-build") [ "\${FAIL_UP:-}" != 1 ] || exit 1 ;;
+  *" ps -a -q setup") echo setup-container ;;
+  "wait setup-container") echo "\${SETUP_ENDED:-0}" ;;
+  *" logs "*) cat "$SETUP_LOG" ;;
+esac
+`;
+
+// Runs the installer with a pause that is printed instead of waited: a function
+// comes before the command of the same name.
+const WRAPPER = `$ErrorActionPreference = "Stop"
+function global:Start-Sleep { param([int]$Seconds) Write-Host "pause $Seconds" }
+& $env:INSTALLER -Email "${EMAIL}" -Backups
+exit $LASTEXITCODE
+`;
+
+/** Installs from a checkout of a release, so the published images are pulled. */
+function installRelease(t, env = {}, log = "") {
+  const dir = mkdtempSync(join(tmpdir(), "aulora-ps1-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const checkout = join(dir, "checkout");
+  const versionFile = join(checkout, "packages/convex/convex/lib/env.ts");
+  mkdirSync(join(checkout, "infra/docker"), { recursive: true });
+  mkdirSync(join(versionFile, ".."), { recursive: true });
+  cpSync(INSTALL, join(checkout, "install.ps1"));
+  cpSync(EXAMPLE, join(checkout, "infra/docker/.env.example"));
+  writeFileSync(versionFile, 'export const AULORA_VERSION = "1.0.1";\n');
+  const identity = ["-c", "user.name=t", "-c", "user.email=t@t.test"];
+  for (const args of [
+    ["init", "-q"],
+    ["add", "-f", "."],
+    ["commit", "-q", "-m", "release"],
+    ["tag", "v1.0.1"],
+  ]) {
+    const git = spawnSync("git", [...identity, ...args], { cwd: checkout, encoding: "utf8" });
+    assert.equal(git.status, 0, git.stderr);
+  }
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "docker"), DOCKER, { mode: 0o755 });
+  const [wrapper, calls, setupLog] = ["run.ps1", "calls", "setup-log"].map((name) => join(dir, name));
+  writeFileSync(wrapper, WRAPPER);
+  writeFileSync(setupLog, log);
+  const result = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", wrapper], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      AULORA_ENV_FILE: join(dir, "settings.env"),
+      AULORA_ALLOW_ANY_BRANCH: "",
+      AULORA_OWNER_PASSWORD: WORDS,
+      INSTALLER: join(checkout, "install.ps1"),
+      CALLS: calls,
+      SETUP_LOG: setupLog,
+      ...env,
+    },
+  });
+  const lines = readFileSync(calls, "utf8").trim().split("\n");
+  return {
+    status: result.status,
+    output: result.stdout + result.stderr,
+    calls: lines,
+    pulls: lines.filter((line) => line.includes(" pull web ")),
+    pauses: [...result.stdout.matchAll(/^pause (\d+)$/gm)].map((match) => match[1]),
+  };
+}
+const ran = (run, end) => run.calls.some((call) => call.endsWith(end));
+
+test("install.ps1 repeats a download that fails twice and builds nothing", { skip }, (t) => {
+  const run = installRelease(t, { FAILED_PULLS: "2" });
+  assert.equal(run.status, 0, run.output);
+  assert.equal(run.pulls.length, 3);
+  assert.deepEqual(run.pauses, ["5", "15"]);
+  assert.ok(ran(run, " up -d --no-build | release"), run.calls.join("\n"));
+  assert.ok(ran(run, " --force-recreate transcriber | release"), run.calls.join("\n"));
+  assert.ok(ran(run, " --profile backups pull backup | release"), run.calls.join("\n"));
+  assert.ok(!run.calls.some((call) => call.includes("--build")));
+  assert.match(run.output, new RegExp(`sign in as ${EMAIL.replace("+", "\\+")}`));
+});
+
+test("install.ps1 says that it builds, and why, after three failed downloads", { skip }, (t) => {
+  const run = installRelease(t, { FAILED_PULLS: "3" });
+  assert.equal(run.status, 0, run.output);
+  assert.equal(run.pulls.length, 3);
+  assert.match(run.output, /could not pull the published images in three attempts/);
+  assert.match(run.output, /building them from source now instead/);
+  assert.ok(ran(run, " up -d --build | local"), run.calls.join("\n"));
+});
+
+test("install.ps1 stops at once when a download was interrupted", { skip }, (t) => {
+  const run = installRelease(t, { FAILED_PULLS: "3", PULL_STATUS: "130" });
+  assert.equal(run.status, 130, run.output);
+  assert.equal(run.pulls.length, 1);
+  assert.deepEqual(run.pauses, []);
+  assert.ok(!run.calls.some((call) => call.includes(" up ")));
+});
+
+test("install.ps1 shows why the first steps failed, without secrets", { skip }, (t) => {
+  // Long, and built from words so that no scanner takes it for a real one.
+  const long = "made-up-words-".repeat(3);
+  const log = `setup-1  | [setup] ERROR: could not deploy the functions
+setup-1  | rejected ${WORDS} here
+setup-1  | setup token: ${long}
+postgres-init-1  | failed to fetch anonymous token
+`;
+  for (const failure of [{ FAIL_UP: "1" }, { SETUP_ENDED: "1" }]) {
+    const run = installRelease(t, failure, log);
+    assert.equal(run.status, 1, run.output);
+    assert.match(run.output, /ERROR: could not deploy the functions/);
+    assert.match(run.output, /rejected \*\*\* here/);
+    assert.match(run.output, /setup token: \*\*\*/);
+    assert.match(run.output, /failed to fetch anonymous token/);
+    assert.ok(!run.output.includes(WORDS), "the password is hidden");
+    assert.ok(!run.output.includes(long), "the token is hidden");
+    assert.ok(!run.calls.some((call) => call.includes("--profile backups")));
+  }
 });

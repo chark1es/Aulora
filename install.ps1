@@ -214,10 +214,64 @@ foreach ($given in @($Name, $Instance, $Email, $OwnerName, $OwnerPassword, $Site
   }
 }
 
-function Invoke-Compose([string[]]$Arguments) {
+# Leaves the result in $LASTEXITCODE.
+function Invoke-ComposeCommand([string[]]$Arguments) {
   Push-Location $DockerDir
   try { & docker compose --env-file $EnvFile @Arguments } finally { Pop-Location }
+}
+function Invoke-Compose([string[]]$Arguments) {
+  Invoke-ComposeCommand $Arguments
   if ($LASTEXITCODE -ne 0) { Write-InstallError "docker compose $($Arguments -join ' ') failed" }
+}
+
+# Up to three times, with a short pause that grows, because a registry or the
+# network may fail for a moment. Leaves the last result in $LASTEXITCODE. Like
+# try_download in infra/docker/helpers.sh; 130 means that Compose was interrupted.
+function Invoke-Download([string[]]$Arguments) {
+  $pause = 5
+  foreach ($attempt in 1..3) {
+    Invoke-ComposeCommand $Arguments
+    if ($LASTEXITCODE -eq 130) { exit 130 }
+    if ($LASTEXITCODE -eq 0 -or $attempt -eq 3) { return }
+    Write-Log "The download failed (attempt $attempt of 3). Trying again in $pause seconds."
+    Start-Sleep -Seconds $pause
+    $pause *= 3
+  }
+}
+
+# Hides the values of secrets in .env, the password that was typed, and long
+# values on every line that mentions a secret. The line itself stays, because it
+# may be the reason. The same rule as mask_secrets in infra/docker/helpers.sh.
+function Hide-Secret([string[]]$Lines) {
+  $secrets = @($OwnerPassword)
+  foreach ($line in (Get-Content -LiteralPath $EnvFile)) {
+    if ($line -notmatch '^\s*([^#=]+)=(.*)$') { continue }
+    $key = $Matches[1]
+    $written = $Matches[2].Trim()
+    if ($key -notmatch 'TOKEN|SECRET|PASSWORD|KEY|JWK') { continue }
+    $secrets += ConvertFrom-EnvValue $written
+    # As it is written, too: Compose quotes a line that it cannot read.
+    $secrets += $written -replace '^(["''])(.*)\1$', '$2'
+  }
+  $secrets = @($secrets | Where-Object { $_ -and $_.Length -ge 8 })
+  foreach ($line in $Lines) {
+    foreach ($secret in $secrets) { $line = $line.Replace($secret, '***') }
+    if ($line -match 'token|secret|password|key') { $line = $line -replace '[A-Za-z0-9_+/=-]{20,}', '***' }
+    $line
+  }
+}
+
+# `web` waits for `setup`, so Compose itself fails when one of the first steps
+# does, and it only names the step. Its log has the reason.
+function Stop-FailedStart([string]$What) {
+  # Windows PowerShell would stop at the first line that Docker writes to stderr.
+  $ErrorActionPreference = "Continue"
+  $log = @(Invoke-ComposeCommand @("logs", "--no-color", "--tail=60", "postgres-init", "minio-init", "setup") 2>&1 |
+    ForEach-Object { "$_" })
+  Write-Host "[install] The end of the log of the first steps, without secrets:"
+  Hide-Secret $log | ForEach-Object { Write-Host $_ }
+  $ErrorActionPreference = "Stop"
+  Write-InstallError "$What Correct the reason above and run the installer again; it keeps your settings and data."
 }
 
 if ($DryRun) {
@@ -269,10 +323,11 @@ if ($NoStart) {
 $UpFlag = "--no-build"
 if (Test-AtReleaseTag) {
   Write-Log "pulling the release images (this can take a few minutes)..."
-  Push-Location $DockerDir
-  try { & docker compose --env-file $EnvFile pull web setup smtp-gateway bot-runner transcriber } finally { Pop-Location }
+  Invoke-Download @("pull", "web", "setup", "smtp-gateway", "bot-runner", "transcriber")
   if ($LASTEXITCODE -ne 0) {
-    Write-Log "WARNING: could not pull the published images; building locally instead"
+    Write-Log "WARNING: could not pull the published images in three attempts; see Docker's message above."
+    Write-Log "WARNING: building them from source now instead. This takes much longer and needs more memory."
+    Write-Log "         To wait for the download instead, press Ctrl+C and run the installer again later."
     $env:AULORA_IMAGE_TAG = "local"
     $UpFlag = "--build"
   }
@@ -281,23 +336,29 @@ if (Test-AtReleaseTag) {
   $UpFlag = "--build"
 }
 Write-Log "starting the stack..."
-Invoke-Compose @("up", "-d", $UpFlag)
+Invoke-ComposeCommand @("up", "-d", $UpFlag)
+if ($LASTEXITCODE -ne 0) { Stop-FailedStart "the stack did not start." }
 Write-Log "waiting for first-run setup (idempotent)..."
 # `up` has usually waited for setup already. Compose before 5.6 only looks for a
 # running container and calls that an error, so ask Docker how it ended.
-Push-Location $DockerDir
-try { $SetupContainer = & docker compose --env-file $EnvFile ps -a -q setup | Select-Object -First 1 } finally { Pop-Location }
+$SetupContainer = @(Invoke-ComposeCommand @("ps", "-a", "-q", "setup"))[0]
 $SetupResult = if ($SetupContainer) { (& docker wait $SetupContainer | Out-String).Trim() } else { "" }
-if ($SetupResult -ne "0") { Write-InstallError "setup failed; see its log: (cd infra/docker; docker compose logs setup)" }
+if ($SetupResult -ne "0") { Stop-FailedStart "setup failed." }
 # A fresh install already has BOT_RUNNER_TOKEN in the env file. An older env file
 # may not, and `setup` writes one then, but Compose resolved the token when the
 # stack was created. Recreate the runner so it reads the current value; it idles
 # safely if no token exists or BOT_RUNNER_ENABLED=false.
 Write-Log "starting the bot runner..."
 Invoke-Compose @("up", "-d", "--no-deps", "--force-recreate", "bot-runner")
+# Setup may have generated the shared token after Compose resolved the env file.
+Write-Log "starting the transcriber (models download only on request)..."
+Invoke-Compose @("up", "-d", "--no-deps", "--force-recreate", "transcriber")
 if ($Backups) {
   Write-Log "starting the nightly backup runner..."
-  if ($UpFlag -eq "--no-build") { Invoke-Compose @("--profile", "backups", "pull", "backup") }
+  if ($UpFlag -eq "--no-build") {
+    Invoke-Download @("--profile", "backups", "pull", "backup")
+    if ($LASTEXITCODE -ne 0) { Write-InstallError "could not download the backup runner; run the installer again later" }
+  }
   Invoke-Compose @("--profile", "backups", "up", "-d", $UpFlag)
 }
 
