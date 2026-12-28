@@ -7,8 +7,8 @@ use super::{
     accessibility::{BUTTON, audit},
     ensure,
     server::{
-        CHANNEL, MESSAGE, PASSWORD, SERVER, THEO, authority, begin, channel, choose, field, lists,
-        open, press_button, sign_in, signed_in,
+        CHANNEL, HER_ROW, MESSAGE, PASSWORD, SERVER, THEO, authority, begin, channel, choose,
+        field, lists, open, press_button, press_row, sign_in, signed_in,
     },
 };
 use crate::phone::{
@@ -18,18 +18,9 @@ use crate::phone::{
 
 /// Whom the workspace belongs to.
 const MIRA: &str = "owner@example.test";
-/// Her row says after her name whether she is there.
-const HER_ROW: &str = "Mira Solen, ";
 const NOTE: &str = "Private note";
 const FIND: &str = "Find by name";
 const HIDDEN: &str = "Hidden and archived";
-
-/// Presses the row that begins like this. What comes after it can change any moment.
-fn press_row(phone: &Phone, start: &str) -> Outcome {
-    phone.press_system(&format!("row “{start}…”"), |node| {
-        node.package == APP && node.clickable && node.label().starts_with(start)
-    })
-}
 
 /// Scrolls a screen with fields until this is in view, down first and then up.
 fn reach(phone: &Phone, label: &str) -> Outcome {

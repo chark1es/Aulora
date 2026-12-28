@@ -29,6 +29,8 @@ const INVITE: &str = "Invite link or code";
 pub(super) const MESSAGE: &str = "Message";
 const SEARCH: &str = "Search messages";
 pub(super) const CHANNEL: &str = "north-ridge";
+/// Whether she is there stands after her name.
+pub(super) const HER_ROW: &str = "Mira Solen, ";
 /// Where `device/server/start.sh` puts it, Android calls it that too.
 const PHOTO: &str = "aulora-photo.jpg";
 /// Where `start.sh` puts it.
@@ -62,6 +64,13 @@ pub(super) fn begin(phone: &Phone) -> Outcome {
 pub(super) fn press_button(phone: &Phone, label: &str) -> Outcome {
     phone.press_system(&format!("button “{label}”"), |node| {
         node.package == APP && node.class == BUTTON && node.enabled && node.label() == label
+    })
+}
+
+/// Presses the row that begins like this. What comes after it can change any moment.
+pub(super) fn press_row(phone: &Phone, start: &str) -> Outcome {
+    phone.press_system(&format!("row “{start}…”"), |node| {
+        node.package == APP && node.clickable && node.label().starts_with(start)
     })
 }
 
@@ -392,7 +401,7 @@ pub(super) fn lists(phone: &Phone) -> Outcome {
     phone.find("Trips")?;
     channel(phone)?;
     // A name comes in a request of its own, and then whether she is there.
-    phone.find_start("Mira Solen, ")?;
+    phone.find_start(HER_ROW)?;
     let rows = phone.settled()?;
     // How much is unread stands behind the name.
     let place = |label: &str| rows.iter().position(|row| row.label().starts_with(label));
@@ -496,8 +505,7 @@ pub(super) fn signed_in(phone: &Phone) -> Outcome {
 pub fn explains_calls(phone: &Phone) -> Outcome {
     const WORDS: &str = "On my way";
     signed_in(phone)?;
-    let row = phone.find_start("Mira Solen")?;
-    phone.press(row.label())?;
+    press_row(phone, HER_ROW)?;
     field(phone, MESSAGE)?;
     phone.set_text(MESSAGE, WORDS)?;
     press_button(phone, "Call")?;
