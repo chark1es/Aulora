@@ -22,7 +22,7 @@ use gpui::{
 };
 
 use self::{
-    calendar::CalendarView,
+    calendar::{CalendarView, remind},
     connect::ConnectView,
     github::{HubView, Page},
     meetings::{MeetingsView, enter},
@@ -87,7 +87,8 @@ pub fn keep(server: &str, cx: &mut App) {
     {
         let (server, model) = (server.to_owned(), Model::open(&access, cx));
         cx.subscribe(&model, move |model, say, cx| {
-            enter(&server, &model, say, cx)
+            enter(&server, &model, say, cx);
+            remind(&model, say, cx);
         })
         .detach();
         kept.push(model);

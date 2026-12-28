@@ -13,7 +13,7 @@ use aulora_client_connections::{
     event::soon,
     words::length,
 };
-use aulora_connections::{Services, Wish};
+use aulora_connections::{Say, Services, Wish};
 use aulora_ui_gpui::{
     features::Host,
     kit::{self, Kind},
@@ -61,6 +61,22 @@ pub struct CalendarView {
 /// The address of a day.
 pub fn route_of(day: Date) -> Option<Route> {
     Route::object("calendar", "day", &day.to_string()).ok()
+}
+
+/// Tells someone that an event begins soon, also without a tab. The server does that for
+/// meetings, and nobody does it for the events at Google.
+pub fn remind(model: &Entity<Model>, say: &Say, cx: &mut App) {
+    let Say::Remind(entry) = say else { return };
+    let (offset, now) = clock(model, cx);
+    let day = match entry.span {
+        Span::Days(first, _) => first,
+        Span::Time(from, _) => local(from, &offset).0,
+    };
+    let words = entry.span.words(local(now, &offset).0, &offset);
+    let access = model.read(cx).access().clone();
+    if let Some(route) = route_of(day) {
+        access.notify(entry.title.clone(), words, route, cx);
+    }
 }
 
 impl CalendarView {
