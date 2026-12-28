@@ -22,5 +22,14 @@ token_revocation:
 room:
   auto_create: true
   empty_timeout: 60
+  # H.264 and H.265 are left out: a client built without H.264 couldn't show
+  # them. LiveKit gives anyone who asks for another codec the first video one.
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: audio/red
+    - mime: video/vp8
+    - mime: video/vp9
+    - mime: video/av1
+    - mime: video/rtx
 logging:
   level: info

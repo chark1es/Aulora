@@ -18,6 +18,11 @@ on:
       - ".github/workflows/rust-media.yml"
   merge_group:
   workflow_dispatch:
+    inputs:
+      without-h264:
+        description: Desktop and live call with our own libwebrtc, which has no H.264
+        type: boolean
+        default: false
 
 concurrency:
   group: rust-media-${{ github.workflow }}-${{ github.ref }}
@@ -25,6 +30,10 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  # Empty but for a run started by hand to try our own build.
+  WEBRTC_BUILD: ${{ inputs.without-h264 && '--without-h264' || '' }}
 
 defaults:
   run:
@@ -80,6 +89,11 @@ jobs:
         with:
           tool: cargo-deny@0.22.3
       - run: cargo deny --workspace check licenses
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Test the checks of our own libwebrtc build
+        run: python -B -m unittest test_webrtc_build
 
   desktop:
     needs: changes
@@ -117,7 +131,7 @@ jobs:
           key: desktop-v1
       - name: Fetch libwebrtc and check its digest
         run: |
-          directory=$(python webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc")
+          directory=$(python webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc" ${WEBRTC_BUILD:+"$WEBRTC_BUILD"})
           echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
@@ -199,7 +213,7 @@ jobs:
           key: live-v1
       - name: Fetch libwebrtc and check its digest
         run: |
-          directory=$(python webrtc.py linux-x64 "$RUNNER_TEMP/webrtc")
+          directory=$(python webrtc.py linux-x64 "$RUNNER_TEMP/webrtc" ${WEBRTC_BUILD:+"$WEBRTC_BUILD"})
           echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
       - run: cargo build --locked -p aulora-m0e
       - name: Start LiveKit

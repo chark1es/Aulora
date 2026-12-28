@@ -481,7 +481,7 @@ crates = [
 
 # SHA-256 of each archive of the libwebrtc release below. webrtc.py refuses others.
 [libwebrtc]
-tag = "webrtc-a6e4448"
+url = "https://github.com/livekit/rust-sdks/releases/download/webrtc-a6e4448"
 
 [libwebrtc.archives]
 linux-x64 = "f132b5744dc5b3d0a4a5cf5e06b8331a0a71fc955e73901cacb9f0ca027031fa"
@@ -494,6 +494,52 @@ ios-device-arm64 = "bbfc180fa6eca3727ce69caec88a40835ef1871cab92f472e0e1b94f112c
 ios-simulator-arm64 = "90416e5cccab74305f947eba02351a1c50f44dc787be774f6cf8ebd46b6aa30f"
 android-arm64 = "7641a3e48fc13462a6cf1411e4fba21563c47c0087bc4806df105f5c05786a80"
 android-x64 = "a505a123f1a78861c1294868355da4b1efce55b6d74630dfd0bc787c46d0b514"
+
+# The same revision built by .github/workflows/webrtc-without-h264.yml, without
+# FFmpeg and OpenH264. Nothing uses it yet, and it has no archives until someone
+# runs that workflow, publishes what it built and records the digests here.
+[libwebrtc-without-h264]
+url = "https://github.com/chark1es/Aulora/releases/download/webrtc-a6e4448-without-h264"
+
+[libwebrtc-without-h264.source]
+# livekit/rust-sdks at the tag webrtc-a6e4448: the build scripts and patches.
+sdk = "ae1248c55a7c42d5f0abc403f87a3b35e1ef3bb6"
+# webrtc-sdk/webrtc. Upstream names a branch, which has moved on since.
+webrtc = "a6e44487fb2a1bf9d6e741fe25cb21d21d478215"
+depot_tools = "f16280dcfa3b87960a46ddd57f019f0f6a66c683"
+
+[libwebrtc-without-h264.archives]
+
+# Every library that the build may contain, from the texts in LICENSE.md. The
+# build fails on any other.
+[libwebrtc-without-h264.libraries]
+webrtc = "BSD-3-Clause"
+abseil-cpp = "Apache-2.0"
+boringssl = "Apache-2.0"
+compiler-rt = "Apache-2.0 WITH LLVM-exception"
+dav1d = "BSD-2-Clause"
+fft = "LicenseRef-Olesen-permissive"
+fiat = "Apache-2.0"
+g711 = "LicenseRef-public-domain"
+g722 = "LicenseRef-public-domain"
+libaom = "BSD-2-Clause"
+"libc++" = "Apache-2.0 WITH LLVM-exception"
+"libc++abi" = "Apache-2.0 WITH LLVM-exception"
+libjpeg_turbo = "IJG AND BSD-3-Clause AND Zlib"
+libsrtp = "BSD-3-Clause"
+libvpx = "BSD-3-Clause"
+libyuv = "BSD-3-Clause"
+llvm-libc = "Apache-2.0 WITH LLVM-exception"
+nasm = "BSD-2-Clause"
+ooura = "LicenseRef-Ooura-permissive"
+opus = "BSD-3-Clause"
+perfetto = "Apache-2.0"
+pffft = "LicenseRef-FFTPACK"
+portaudio = "MIT"
+protobuf = "BSD-3-Clause"
+rnnoise = "BSD-3-Clause"
+spl_sqrt_floor = "LicenseRef-public-domain"
+zlib = "Zlib"
 
 [[component]]
 name = "libwebrtc"
@@ -521,7 +567,7 @@ source = "https://ffmpeg.org"
 version = "webrtc-a6e4448 (rtc_use_h264, ffmpeg_branding Chrome)"
 license = "LGPL-2.1-or-later"
 notices = "LICENSE.md in the linux, mac and win archives. The iOS device and Android archives list none"
-obligations = "Statically linked into the desktop archives for H.264 decoding. rust/deny.toml does not allow the LGPL, and static linking requires a way to relink. Do not distribute a desktop build until the owner accepts that or libwebrtc is rebuilt with rtc_use_h264=false."
+obligations = "Statically linked into the desktop archives for H.264 decoding. rust/deny.toml does not allow the LGPL, and static linking requires a way to relink. Do not distribute a desktop build until the owner accepts that or the build in [libwebrtc-without-h264] replaces it."
 review = "blocked"
 included = false
 

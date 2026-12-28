@@ -119,6 +119,20 @@ fn refused(error: RoomError) -> TransportError {
     }
 }
 
+/// VP9 keeps text sharp for its size. The SDK picks VP8 if this machine can't
+/// encode the codec asked for.
+///
+/// A libwebrtc built without H.264 can still send it on a Mac, whose system
+/// encodes it, but Windows and Linux couldn't show it. So a stored choice of
+/// H.264 counts as automatic there.
+fn share_codec(chosen: ShareCodec, without_h264: bool) -> VideoCodec {
+    match chosen {
+        ShareCodec::H264 if !without_h264 => VideoCodec::H264,
+        ShareCodec::Av1 => VideoCodec::AV1,
+        ShareCodec::Auto | ShareCodec::Vp9 | ShareCodec::H264 => VideoCodec::VP9,
+    }
+}
+
 fn lost(_: RoomError) -> TransportError {
     TransportError::Unreachable("the media server didn't accept the stream".into())
 }
@@ -492,13 +506,7 @@ impl Connection for Joined {
             );
             let options = TrackPublishOptions {
                 source: TrackSource::Screenshare,
-                // VP9 keeps text sharp for its size. The SDK picks another
-                // codec if this machine can't encode the one asked for.
-                video_codec: match profile.codec {
-                    ShareCodec::Auto | ShareCodec::Vp9 => VideoCodec::VP9,
-                    ShareCodec::Av1 => VideoCodec::AV1,
-                    ShareCodec::H264 => VideoCodec::H264,
-                },
+                video_codec: share_codec(profile.codec, cfg!(webrtc_without_h264)),
                 video_encoding: Some(VideoEncoding {
                     max_bitrate: profile.bitrate,
                     max_framerate: profile.frame_rate.into(),
@@ -851,6 +859,16 @@ impl VoiceProcessor for WebRtcProcessor {
 mod tests {
     use super::*;
     use crate::audio::FRAME;
+
+    #[test]
+    fn nobody_sends_h264_that_others_cannot_show() {
+        use ShareCodec::{Auto, Av1, H264, Vp9};
+        assert_eq!(share_codec(H264, false), VideoCodec::H264);
+        for chosen in [Auto, Av1, H264, Vp9] {
+            assert_ne!(share_codec(chosen, true), VideoCodec::H264);
+        }
+        assert_eq!(share_codec(Av1, true), VideoCodec::AV1);
+    }
 
     fn picture(width: u32, height: u32) -> (usize, Vec<u8>) {
         let stride = width as usize * 4 + 32;
