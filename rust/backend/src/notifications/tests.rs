@@ -271,9 +271,20 @@ async fn drain(state: &State) {
 impl World {
     /// Registers a device in this session, and answers with its status and ID.
     async fn register(&self, token: &str, target: PushTarget) -> (u16, String) {
+        self.register_beside(token, target, &[]).await
+    }
+
+    /// The same on a phone where these devices belong to other accounts.
+    async fn register_beside(
+        &self,
+        token: &str,
+        target: PushTarget,
+        beside: &[&str],
+    ) -> (u16, String) {
         let wire = RegisterDevice {
             platform: "test".into(),
             target,
+            beside: beside.iter().map(|device| id(device)).collect(),
         };
         let reply = reqwest::Client::new()
             .post(format!("http://{}{REGISTER_DEVICE}", self.server.address))
@@ -1430,6 +1441,147 @@ async fn a_device_belongs_to_one_session_and_ends_with_it() {
     let open = "SELECT count(*) FROM notices WHERE NOT done";
     assert_eq!(world.count(open).await, 0);
     assert_eq!(world.register(&theo, web("shared")).await.0, 401);
+    world.server.close().await;
+}
+
+/// Mira and Theo are both signed in on one phone. Returns their tokens.
+async fn one_phone(world: &World, target: PushTarget) -> [String; 2] {
+    let (_, mira) = world.server.sign_in("mira").await;
+    let (_, theo) = world.server.sign_in("theo").await;
+    let (_, first) = world.register(&mira, target.clone()).await;
+    let (_, second) = world
+        .register_beside(&theo, target.clone(), &[&first])
+        .await;
+    // As at every start of the app.
+    let again = world.register_beside(&mira, target, &[&second]).await;
+    assert_eq!(again, (200, first));
+    [mira, theo]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_accounts_on_one_phone_are_both_reached() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let ios = PushTarget::Ios {
+        token: "ios-shared".into(),
+    };
+    for (n, target) in [android("fcm-shared"), unified("shared"), ios]
+        .into_iter()
+        .enumerate()
+    {
+        let [mira, theo] = one_phone(&world, target).await;
+        assert_eq!(world.count("SELECT count(*) FROM devices").await, 2);
+        for name in ["mira", "theo"] {
+            let own = only(&format!("{name}-{n}"), name);
+            assert_eq!(world.wakes(own).await.len(), 1, "{name}");
+        }
+        // One message for both wakes the phone once, and it can ask for each of them.
+        world.send(message(&format!("both-{n}"), members())).await;
+        drain(&world.server.state).await;
+        let seen = std::mem::take(&mut *world.services.seen.lock().unwrap());
+        assert_eq!(seen.len(), 1);
+        let body: Value = serde_json::from_slice(&seen[0].body).unwrap();
+        let wake = Some(id(body["messageId"].as_str().unwrap()));
+        for token in [&mira, &theo] {
+            let ask = GetWake { wake: wake.clone() };
+            let woken = world.ask(token, ask).await.unwrap().unwrap();
+            assert_eq!(woken.subject, id(&format!("both-{n}")));
+        }
+
+        // One of them signs out, and the other goes on as before.
+        sign_out(&world, &mira).await;
+        assert!(world.wakes(only("gone", "mira")).await.is_empty());
+        let both = message(&format!("later-{n}"), members());
+        assert_eq!(world.wakes(both).await.len(), 1);
+        sign_out(&world, &theo).await;
+        assert_eq!(world.count("SELECT count(*) FROM devices").await, 0);
+    }
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_has_left_a_phone_gets_nothing_there_any_more() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let [_, theo] = one_phone(&world, android("fcm-shared")).await;
+    // Mira signs out without a network, so nobody tells the server. Theo's app names itself
+    // again, and doesn't name Mira.
+    assert_eq!(world.register(&theo, android("fcm-shared")).await.0, 200);
+    assert!(world.wakes(only("m1", "mira")).await.is_empty());
+    assert_eq!(world.wakes(only("m2", "theo")).await, ["fcm-shared"]);
+    // The phone goes to Zoe, and nothing for the others comes along.
+    let zoe = world.device("zoe", android("fcm-shared")).await;
+    assert!(world.wakes(only("m3", "theo")).await.is_empty());
+    assert_eq!(world.wakes(message("m4", members())).await, ["fcm-shared"]);
+
+    // A browser has only one account, whatever it says.
+    let first = world.register(&zoe, web("shared")).await.1;
+    let (_, mira) = world.server.sign_in("mira").await;
+    let browser = world.register_beside(&mira, web("shared"), &[&first]).await;
+    assert_eq!(browser.0, 200);
+    assert_eq!(world.count("SELECT count(*) FROM devices").await, 1);
+    let many: Vec<String> = (0..51).map(|n| format!("d{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let refused = world.register_beside(&mira, android("a"), &many).await;
+    assert_eq!(refused.0, 400);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_try_and_the_end_of_an_address_count_for_every_account_on_a_phone() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let [mira, _] = one_phone(&world, android("fcm-shared")).await;
+    world.services.set("fcm-shared", Answer::Status(503));
+    assert_eq!(world.wakes(message("m1", members())).await, ["fcm-shared"]);
+    // Whoever signs out before the next try takes nobody else's wake along.
+    sign_out(&world, &mira).await;
+    world.services.set("fcm-shared", Answer::Status(202));
+    world.server.advance(3_000);
+    drain(&world.server.state).await;
+    assert_eq!(world.services.take(), ["fcm-shared"]);
+
+    // Google says that a phone is gone. Theo has another one.
+    one_phone(&world, android("fcm-gone")).await;
+    world.services.set("fcm-gone", Answer::Relayed(404));
+    let woken = world.wakes(message("m2", members())).await;
+    assert_eq!(woken, ["fcm-gone", "fcm-shared"]);
+    assert_eq!(world.wakes(message("m3", members())).await, ["fcm-shared"]);
+    assert_eq!(world.count("SELECT count(*) FROM devices").await, 1);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_with_accounts_on_two_pages_of_people_is_woken_once() {
+    let Some(world) = world().await else {
+        return;
+    };
+    one_phone(&world, android("fcm-shared")).await;
+    // More people than fit on a page stand between Mira and Theo. Their phones are left alone.
+    world
+        .sql(
+            "INSERT INTO users (id, created_at) SELECT 'n' || n, 1 FROM generate_series(100, 249) n;
+             INSERT INTO members (user_id, joined_at)
+                SELECT 'n' || n, 9 FROM generate_series(100, 249) n;
+             INSERT INTO devices (id, user_id, session_id, platform, kind, address, address_hash,
+                    created_at, seen_at, silent_until)
+                SELECT 'n' || n, 'n' || n, 'n' || n, 'test', 'android', 'none',
+                    sha256(convert_to('n' || n, 'UTF8')), 1, 9000000000000000, 9000000000000000
+                FROM generate_series(100, 249) n",
+        )
+        .await;
+    world.send(message("m1", everyone())).await;
+    drain(&world.server.state).await;
+    let mut woken = world.services.take();
+    world.server.advance(2_000);
+    drain(&world.server.state).await;
+    woken.extend(world.services.take());
+    assert_eq!(woken, ["fcm-shared"]);
+    let sent = "SELECT count(*) FROM wakes WHERE state = 'sent'";
+    assert_eq!(world.count(sent).await, 2);
     world.server.close().await;
 }
 

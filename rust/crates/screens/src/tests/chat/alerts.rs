@@ -49,7 +49,11 @@ fn answer(path: &str, body: &Value, relay: bool) -> Option<Value> {
             json!({"webKey": WEB_KEY.get(), "relay": relay, "unifiedPush": true,
             "server": "ridge"})
         }
-        "device" => json!({"device": "phone-1"}),
+        // Each account has a device of its own, also on one phone.
+        "device" => {
+            let others = body["beside"].as_array().map_or(0, Vec::len);
+            json!({"device": format!("phone-{}", others + 1)})
+        }
         "notifications.preferences" => json!({"workspace": {}, "dnd": "broadcasts",
             "noReviews": false, "noConnections": false, "channels": [], "next": null}),
         "people.status" => json!({"choice": "automatic",
@@ -218,6 +222,144 @@ fn a_phone_that_nobody_can_find_is_looked_for_again_later() {
     assert_eq!(count(&phone.client.alerts()), 0);
     phone.pass(1_000);
     assert_eq!(count(&phone.client.alerts()), 1);
+}
+
+impl Phone {
+    /// Mira and Theo are both signed in at one server, and connected.
+    fn with_two() -> Self {
+        let accounts = vec![super::super::kept("mira"), super::super::kept("theo")];
+        let (client, out) = started(Ok(Saved {
+            accounts,
+            visit: None,
+        }));
+        let mut this = Self::before(client, &out, BTreeMap::new());
+        let sockets = out.iter().filter_map(|one| match one {
+            Do::Open { socket, .. } => Some(*socket),
+            _ => None,
+        });
+        let sockets: Vec<u64> = sockets.collect();
+        this.settle(out);
+        for (name, socket) in ["mira", "theo"].into_iter().zip(sockets) {
+            this.socket = socket;
+            this.hear(Server::Welcome {
+                epoch: NOW.unix,
+                user: id(name),
+                session: id("s1"),
+            });
+            this.hear(snapshot(&format!("user:{name}"), user(true, &[], false)));
+            this.hear(snapshot("workspace", workspace(&[], &[])));
+        }
+        this.client.use_notices(None, 0);
+        this.call(|client, now| client.allowed(Allowed::Yes, now));
+        this.serve(true);
+        this
+    }
+
+    fn found(&mut self) {
+        self.call(|client, now| client.reachable_at(Some(target()), now));
+    }
+}
+
+/// What the server gets, with the devices of the other accounts on this phone.
+fn registered(beside: &[&str]) -> (String, Value) {
+    let mut body = json!({"platform": "android", "target": {"type": "ios", "token": "made-up"}});
+    if !beside.is_empty() {
+        body["beside"] = json!(beside);
+    }
+    ("/v2/push/device".to_owned(), body)
+}
+
+#[test]
+fn two_accounts_at_one_server_share_the_phone() {
+    let mut phone = Phone::with_two();
+    phone.found();
+    // One after the other, so that the second can name the first.
+    let asked = |phone: &Phone| {
+        let all = sent(&phone.out).into_iter();
+        all.filter(|(_, path, _)| *path == "/v2/push/device")
+            .count()
+    };
+    assert_eq!(asked(&phone), 1);
+    assert_eq!(
+        phone.devices(true),
+        [registered(&[]), registered(&["phone-1"])]
+    );
+    phone.pass(1_000);
+    assert!(phone.devices(true).is_empty());
+
+    // Mira leaves this phone, and nobody knows whether the server hears of it. So Theo says who
+    // is still here.
+    let mira = phone.account;
+    phone.act(&Action::SignOut(mira));
+    assert_eq!(phone.devices(true), [registered(&[])]);
+    phone.pass(1_000);
+    assert!(phone.devices(true).is_empty());
+}
+
+#[test]
+fn whoever_leaves_while_another_registers_is_not_named_for_good() {
+    let mut phone = Phone::with_two();
+    phone.found();
+    let register = |phone: &mut Phone| {
+        let all = std::mem::take(&mut phone.out);
+        let own = sent(&all).into_iter();
+        let mut own = own.filter(|(_, path, _)| *path == "/v2/push/device");
+        let (ticket, _, body) = own.next().expect("a registration");
+        (ticket, body)
+    };
+    let (first, _) = register(&mut phone);
+    phone.call(|client, now| client.handle(reply(first, 200, json!({"device": "phone-1"})), now));
+    let (second, body) = register(&mut phone);
+    assert_eq!(body["beside"], json!(["phone-1"]));
+    let mira = phone.account;
+    phone.act(&Action::SignOut(mira));
+    phone.out.clear();
+    phone.call(|client, now| client.handle(reply(second, 200, json!({"device": "phone-2"})), now));
+    assert_eq!(phone.devices(true), [registered(&[])]);
+}
+
+#[test]
+fn a_registration_that_failed_waits_for_the_connection_without_waking_the_app() {
+    let mut phone = Phone::noticing(true, None);
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    phone.found();
+    let ticket = sent(&phone.out)
+        .into_iter()
+        .find_map(|(ticket, path, _)| (path == "/v2/push/device").then_some(ticket))
+        .unwrap();
+    phone.out.clear();
+    phone.call(|client, now| client.handle(silence(ticket), now));
+    let again = phone.client.reach_wake().expect("another try");
+    assert_eq!(again, phone.now().ticks + 30_000);
+
+    let closed = Event::Closed {
+        socket: phone.socket,
+        refused: None,
+    };
+    phone.call(|client, now| client.handle(closed, now));
+    let mut wakes = phone.out.iter().filter_map(|one| match one {
+        Do::Wake { timer, after } => Some((*timer, *after)),
+        _ => None,
+    });
+    let is_live = |(timer, _): &(Timer, u64)| matches!(timer, Timer::Live(_));
+    let (timer, after) = wakes.rfind(is_live).unwrap();
+    phone.out.clear();
+    // Its time passes while the phone is offline. Nothing is due then until it is back.
+    for time in [30_000, 0, 60_000] {
+        phone.pass(time);
+        let now = phone.now().ticks;
+        let next = phone.client.reach_wake();
+        assert!(next.is_none_or(|at| at > now), "{next:?} at {now}");
+    }
+    assert!(phone.devices(true).is_empty());
+
+    phone.ticks += after;
+    phone.call(|client, now| client.handle(Event::Woke(timer), now));
+    phone.socket = socket(&phone.out);
+    phone.hear(welcome());
+    assert_eq!(phone.devices(true), [registered(&[])]);
+    phone.wait(60);
+    assert!(phone.devices(true).is_empty());
 }
 
 #[test]

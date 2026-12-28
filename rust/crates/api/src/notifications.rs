@@ -202,6 +202,11 @@ pub struct RegisterDevice {
     /// Such as `web`, `ios` or `linux`.
     pub platform: String,
     pub target: PushTarget,
+    /// The devices of the other accounts that are signed in on the same phone at this server, as
+    /// [`Registered`] named them. They keep the address too. Everybody else who had it loses it,
+    /// so whoever has left this phone gets nothing there any more. A browser has only one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
