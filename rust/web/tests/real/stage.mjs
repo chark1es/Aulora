@@ -338,13 +338,14 @@ const later = (go) => (slow ? setTimeout(go, slow) : go());
 /** What pages asked for since a test looked last, also in an outage. */
 let asked = [];
 const sockets = new Set();
-/** The lines to LiveKit, with whose they are, and who gets none now. */
+/** The lines to LiveKit, with the seat that each is for, and the seat that gets none now. */
 const lines = new Map();
 let out = null;
 /** The way to LiveKit, as the installer's proxy has it. */
 const toCalls = (request) => request.url.startsWith("/livekit/") && request.url.slice("/livekit".length);
-/** Whose grant it is. The seat is behind the `#`. */
-function whose(request) {
+/** For which seat a grant is. Its name at LiveKit says nothing about the person, and what
+ * follows the `#` changes with each entry. */
+function seatOf(request) {
   const grant = new URL(request.url, SITE).searchParams.get("access_token") ?? "";
   try {
     return JSON.parse(Buffer.from(grant.split(".")[1], "base64url").toString()).sub.split("#")[0];
@@ -374,7 +375,7 @@ function file(path, response) {
 
 /** The engine asks LiveKit why a line didn't open. */
 function ask(request, response) {
-  if (outage === "all" || whose(request) === out) return request.socket.destroy();
+  if (outage === "all" || seatOf(request) === out) return request.socket.destroy();
   const { method, headers } = request;
   const onward = http.request({ ...LIVEKIT, method, path: toCalls(request), headers }, (answer) => {
     response.writeHead(answer.statusCode, answer.headers);
@@ -444,10 +445,12 @@ async function control(name, request, response) {
   if (name === "slow") slow = args.ms ?? 0;
   if (name === "limit") await limit(args.on);
   if (name === "calls") await connect(args.on);
-  // Somebody's lines to LiveKit end, and new ones don't get through while they are out.
+  // The lines of whoever came last to LiveKit end, and new ones don't get through while
+  // they are out.
   if (name === "drop") {
-    out = args.user ?? null;
-    for (const [line, user] of lines) if (user === out) line.destroy();
+    out = args.on ? [...lines.values()].at(-1) : null;
+    if (args.on && !out) return json(response, "nobody has a line", 409);
+    for (const [line, seat] of lines) if (seat === out) line.destroy();
   }
   if (name === "asked") {
     const list = asked;
@@ -477,10 +480,10 @@ const front = https.createServer(
 );
 front.on("upgrade", (request, socket, head) => {
   const path = toCalls(request);
-  const user = path && whose(request);
+  const seat = path && seatOf(request);
   // Its address has the grant in it, which is no question of a page.
   if (!path) asked.push(request.url);
-  if (outage || (path && user === out)) return socket.destroy();
+  if (outage || (path && seat === out)) return socket.destroy();
   const { host, port } = path ? LIVEKIT : SERVER;
   const onward = net.connect(port, host, () => {
     const said = [`GET ${path || request.url} HTTP/1.1`, `x-forwarded-for: ${somewhere()}`];
@@ -490,7 +493,7 @@ front.on("upgrade", (request, socket, head) => {
     onward.write(`${said.join("\r\n")}\r\n\r\n`);
     onward.write(head);
     if (path) {
-      lines.set(socket, user);
+      lines.set(socket, seat);
       socket.pipe(onward);
       onward.pipe(socket);
       return;
