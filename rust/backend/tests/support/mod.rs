@@ -1,7 +1,7 @@
 //! A server on a database of its own. Features use this for their tests too.
 #![allow(dead_code)]
 use aulora_api::{Call, Client, Command, Id, Server};
-use aulora_backend::{Caller, Clock, Module, Settings, State, new_id, start, token_hash};
+use aulora_backend::{Caller, Clock, Env, Module, Settings, State, new_id, start, token_hash};
 use futures_util::{SinkExt, StreamExt};
 use sqlx::PgPool;
 use std::{
@@ -20,6 +20,8 @@ use tokio_tungstenite::{
 
 pub const ORIGIN: &str = "https://team.example";
 pub const NOW: i64 = 1_800_000_000_000;
+/// Public test material: 32 zero bytes.
+pub const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
 pub struct Fixture {
     pub state: State,
@@ -65,6 +67,7 @@ pub async fn server_with(
     let clock = Arc::new(AtomicI64::new(NOW));
     let mut settings = Settings {
         clock: Clock::Manual(clock.clone()),
+        env: Env::default().with("AULORA_ENCRYPTION_KEY", KEY),
         ..Settings::new(ORIGIN)
     };
     change(&mut settings);
@@ -102,8 +105,8 @@ impl Fixture {
         let session = new_id(self.now());
         let token = format!("token-{session}");
         sqlx::query(
-            "INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at)
-             VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at, proven_at,
+                proven_by) VALUES ($1, $2, $3, $4, $5, $4, 'password')",
         )
         .bind(session.as_str())
         .bind(user)

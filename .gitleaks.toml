@@ -58,6 +58,14 @@ regexTarget = "line"
 regexes = ['let key = "o/0123456789abcdef0123456789abcdef";']
 
 [[allowlists]]
+description = "Counting digits as an invite code in a unit test, not an authentication secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/crates/api/src/access\.rs$']
+regexTarget = "line"
+regexes = ['let token = "0123456789abcdef0123456789abcdef0123456789abcdef";']
+
+[[allowlists]]
 description = "Published AWS Signature Version 4 test vector, not a credential"
 targetRules = ["generic-api-key"]
 condition = "AND"
@@ -76,3 +84,22 @@ regexes = [
   '"AULORA_ENCRYPTION_KEY": " ?QF9[+-]nbzb[+-]hk4V3aVtNPyETBPbo2sy[+-]oJKEdmhaTD4gE',
   '"sealedSecret": "c83122db9ca5368ff099cac3c40dde77180172abec75865f677dc43fa009213a',
 ]
+
+[[allowlists]]
+description = "Two signed ID tokens that say only {\"sub\":\"mira\"}, to test signature checks. Their private key was discarded"
+targetRules = ["jwt"]
+condition = "AND"
+paths = ['rust/backend/src/identity/oidc\.rs$']
+regexTarget = "line"
+regexes = [
+  'const RS256: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6InIifQ\.eyJzdWIiOiJtaXJhIn0\.J-2GJ6I4XC91nesY3ZOfFylx2GPrAI4zG0QbB',
+  'const PS256: &str = "eyJhbGciOiJQUzI1NiIsImtpZCI6InIifQ\.eyJzdWIiOiJtaXJhIn0\.W6zXpIBST9hVUqzFCJHOnVE7aApa5VQLBfuY',
+]
+
+[[allowlists]]
+description = "Made-up key in the first version of a redaction test, not an authentication secret"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['rust/crates/ui-gpui/src/diagnostics/redact\.rs$']
+regexTarget = "line"
+regexes = ['"key sk_live_51H8xYzAbCdEfGh gone"']

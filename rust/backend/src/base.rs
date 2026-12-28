@@ -60,6 +60,16 @@ pub fn module() -> Module {
             "identity",
             include_str!("../migrations/0100_identity.sql"),
         )
+        .migration(
+            101,
+            "encryption keys",
+            include_str!("../migrations/0101_encryption_keys.sql"),
+        )
+        .migration(
+            102,
+            "session details",
+            include_str!("../migrations/0102_session_details.sql"),
+        )
         .migration(300, "core", include_str!("../migrations/0300_core.sql"))
         .job::<Prune>()
 }

@@ -1,4 +1,32 @@
 use super::*;
+use aulora_workspace::commands::Chord;
+
+/// The app should quit, after asking about a call in progress (I-14 Window).
+/// The shell can't quit by itself, because other windows have a say.
+#[derive(Clone, Copy, Debug)]
+pub struct QuitRequested;
+impl EventEmitter<QuitRequested> for Shell {}
+
+/// This window should close. The app decides what that means (I-14 Window).
+#[derive(Clone, Copy, Debug)]
+pub struct CloseRequested;
+impl EventEmitter<CloseRequested> for Shell {}
+
+/// The keys as the registry writes them. macOS sets the function modifier for
+/// the arrow, page and F keys by itself, and only for them is it ignored.
+fn chord(key: &str, m: Modifiers) -> Option<Chord> {
+    if m.function && key.chars().count() == 1 {
+        return None;
+    }
+    Some(Chord {
+        ctrl: m.control,
+        alt: m.alt,
+        shift: m.shift,
+        cmd: m.platform,
+        key: key.to_owned(),
+    })
+}
+
 impl Shell {
     pub(crate) fn call_key(&mut self, mute: bool, cx: &mut Context<Self>) {
         let message = if mute {
@@ -47,43 +75,136 @@ impl Shell {
         .detach();
         cx.notify()
     }
-    fn digit(&mut self, n: usize, m: Modifiers, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let mac = cfg!(target_os = "macos");
-        if exact(m, !mac, mac, false, mac) && n < 7 {
-            self.visit(FEATURES[n], true, false, false, w, cx)
-        } else if exact(m, true, false, !mac, mac) && n < 4 {
-            self.switch_server(n, w, cx)
-        } else if exact(m, false, !mac, false, mac) && !self.detached {
-            let l = self.workspace.current();
-            let count = self.capacity(l, self.pane_width(l.id, w));
-            let index = if n == 8 {
-                l.tabs().len() - 1
-            } else if n < count {
-                navigation::tabs::visible_index(l, count, n)
-            } else {
-                return true;
-            };
-            self.command(Command::SelectTab(l.tabs()[index]), w, cx)
-        } else {
-            return false;
+    /// Runs a command whose key was pressed. False if it does nothing here, so
+    /// that the key goes on to what has focus.
+    fn run(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let number = |prefix: &str| -> Option<usize> { id.strip_prefix(prefix)?.parse().ok() };
+        if let Some(n) = number("tab-") {
+            self.select_visible(Some(n - 1), w, cx);
+            return !self.detached;
+        }
+        if let Some(n) = number("feature-") {
+            self.visit(FEATURES[n - 1], true, false, false, w, cx);
+            return true;
+        }
+        if let Some(n) = number("server-") {
+            if n > self.profile.read(cx).servers.len() {
+                return false;
+            }
+            self.switch_server(n - 1, w, cx);
+            return true;
+        }
+        match id {
+            "last-tab" => {
+                self.select_visible(None, w, cx);
+                return !self.detached;
+            }
+            "jump" | "new-tab" => self.palette(id == "new-tab", w, cx),
+            "search" => {
+                self.dismiss(w, cx);
+                w.focus(&self.search.focus_handle(cx), cx);
+            }
+            "find" => self.start_find(w, cx),
+            "find-next" | "find-previous" => return self.repeat_find(id == "find-next", w, cx),
+            "move-tab" if self.shared_chat.is_some() => self.move_to_window(cx),
+            "reopen-tab" => self.reopen_tab(w, cx),
+            "next-tab" | "previous-tab" => self.cycle(id == "previous-tab", w, cx),
+            "back" | "forward" => self.history(id == "forward", w, cx),
+            "next-pane" | "previous-pane" => {
+                // F6 goes round. The arrows on macOS stop at the edge (I-14).
+                let previous = id == "previous-pane";
+                self.adjacent_pane(previous, !self.arrow_pane, w, cx);
+                self.record("f6", Point::default(), w, cx)
+            }
+            "close-tab" if !self.detached => {
+                let t = self
+                    .focused_tab(w)
+                    .unwrap_or(self.workspace.current().active());
+                self.command(Command::Close(t), w, cx);
+                self.record("ctrl-w", Point::default(), w, cx)
+            }
+            // Closing always closes the frontmost thing on macOS, but holding
+            // the key stops at the empty pane (I-14 Nothing).
+            "close-tab" if cfg!(target_os = "macos") => {
+                if !self.held {
+                    cx.emit(CloseRequested);
+                }
+            }
+            "close-window" => cx.emit(CloseRequested),
+            "minimize" => w.minimize_window(),
+            "zoom-window" => w.zoom_window(),
+            "leave-call" if self.call => self.end_call(w, cx),
+            "other-pane" => self.show_other(self.workspace.focused(), w, cx),
+            "text-larger" | "text-smaller" | "text-reset" => {
+                let larger = (id != "text-reset").then_some(id == "text-larger");
+                settings::Settings::step_text(larger, cx);
+                self.announce(settings::text_size_name(cx), cx);
+            }
+            "full-screen" => w.toggle_fullscreen(),
+            "settings" | "diagnostics" => self.open_feature(id, w, cx),
+            "quit" => cx.emit(QuitRequested),
+            _ => return false,
         }
         true
     }
+
+    /// A menu item or the tray, which can be chosen at any time. While the
+    /// palette is open it takes only what its own keys could do (I-6), and an
+    /// open menu closes first (I-4).
+    pub fn run_command(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(id, "mute" | "deafen") {
+            if self.call {
+                self.call_key(id == "mute", cx);
+            }
+            return;
+        }
+        if self.covered() && !matches!(id, "jump" | "new-tab" | "search" | "quit" | "full-screen") {
+            return;
+        }
+        if self.menu().is_some() {
+            self.dismiss(w, cx);
+        }
+        self.arrow_pane = false;
+        self.held = false;
+        self.run(id, w, cx);
+    }
+
+    fn open_feature(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let home = aulora_workspace::Route::home(id).ok();
+        if let Some(route) = home.and_then(|route| features::resolve(&route)) {
+            self.visit(route, false, false, false, w, cx);
+        }
+    }
+
+    /// The nth tab in the strip, or the last one of all (I-7).
+    fn select_visible(&mut self, n: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.detached {
+            return;
+        }
+        let l = self.workspace.current();
+        let count = self.capacity(l, self.pane_width(l.id, w));
+        let index = match n {
+            None => l.tabs().len() - 1,
+            Some(n) if n < count => navigation::tabs::visible_index(l, count, n),
+            Some(_) => return,
+        };
+        self.command(Command::SelectTab(l.tabs()[index]), w, cx)
+    }
+
     fn global(&mut self, key: &str, m: Modifiers, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let plain = m == Modifiers::default();
-        if self.call && modified(m, true) && matches!(key, "m" | "d") {
-            self.call_key(key == "m", cx);
-            return true;
-        }
-        if (key == "k" && modified(m, m.shift)) || (key == "t" && modified(m, false)) {
-            self.palette(key == "t", w, cx);
-            return true;
-        }
-        if (key == "f" && modified(m, true)) || (cfg!(windows) && key == "e" && modified(m, false))
-        {
-            self.dismiss(w, cx);
-            w.focus(&self.search.focus_handle(cx), cx);
-            return true;
+        let command =
+            chord(key, m).and_then(|it| settings::Settings::get(cx).keymap().command(&it));
+        // Outside a call these keys are not bound (I-15).
+        let command = command.filter(|id| self.call || !matches!(*id, "mute" | "deafen"));
+        self.arrow_pane = matches!(key, "left" | "right");
+        match command {
+            Some(id @ ("mute" | "deafen")) => {
+                self.call_key(id == "mute", cx);
+                return true;
+            }
+            Some(id @ ("jump" | "new-tab" | "search")) => return self.run(id, w, cx),
+            _ => {}
         }
         if self.popup.is_some()
             && self.menu().is_none()
@@ -107,10 +228,24 @@ impl Shell {
             self.open_menu(menu, Some(key == "up"), w, cx);
             return true;
         }
-        if let Ok(n @ 1..=9) = key.parse() {
-            return self.digit(n - 1, m, w, cx);
+        if let Some(id) = command {
+            return self.run(id, w, cx);
         }
-        self.workspace_key(key, m, w, cx)
+        if self.context_key(key, m, w, cx) {
+            return true;
+        }
+        match key {
+            "tab" if m == Modifiers::shift() => {
+                w.focus_prev(cx);
+                self.record("shift-tab", Point::default(), w, cx);
+            }
+            "tab" if plain => {
+                w.focus_next(cx);
+                self.record("tab", Point::default(), w, cx);
+            }
+            _ => return false,
+        }
+        true
     }
     fn adjacent_pane(
         &mut self,
@@ -124,60 +259,10 @@ impl Shell {
             .adjacent(self.workspace.focused(), previous, wrap);
         self.command(Command::Focus(pane), w, cx)
     }
-    fn workspace_key(
-        &mut self,
-        key: &str,
-        m: Modifiers,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let mac = cfg!(target_os = "macos");
-        let plain = m == Modifiers::default();
-        match key {
-            "n" if modified(m, true) && self.shared_chat.is_some() => self.move_to_window(cx),
-            "t" if modified(m, true) => self.reopen_tab(w, cx),
-            "tab" if exact(m, true, false, m.shift, false) => self.cycle(m.shift, w, cx),
-            "pageup" | "pagedown" if !mac && modified(m, false) => {
-                self.cycle(key == "pageup", w, cx)
-            }
-            "[" | "]" if mac && modified(m, true) => self.cycle(key == "[", w, cx),
-            "[" | "]" if mac && modified(m, false) => self.history(key == "]", w, cx),
-            "left" | "right" if !mac && exact(m, false, true, false, false) => {
-                self.history(key == "right", w, cx)
-            }
-            "left" | "right" if mac && exact(m, false, true, false, true) => {
-                self.adjacent_pane(key == "left", false, w, cx)
-            }
-            "f6" if plain
-                || m == Modifiers::shift()
-                || mac && m.function && !m.control && !m.alt && !m.platform =>
-            {
-                self.adjacent_pane(m.shift, true, w, cx);
-                self.record("f6", Point::default(), w, cx)
-            }
-            "w" if modified(m, false) && !self.detached => {
-                let t = self
-                    .focused_tab(w)
-                    .unwrap_or(self.workspace.current().active());
-                self.command(Command::Close(t), w, cx);
-                self.record("ctrl-w", Point::default(), w, cx)
-            }
-            "\\" if modified(m, false) => self.show_other(self.workspace.focused(), w, cx),
-            "tab" if m == Modifiers::shift() => {
-                w.focus_prev(cx);
-                self.record("shift-tab", Point::default(), w, cx);
-            }
-            "tab" if plain => {
-                w.focus_next(cx);
-                self.record("tab", Point::default(), w, cx);
-            }
-            _ => return false,
-        }
-        true
-    }
     pub(crate) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
+        self.held = e.is_held;
         let active = self.workspace.current().active();
         if (cfg!(windows) && m.control && m.alt)
             || [self.editor(active), &self.query, &self.search]

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Aulora
+Exec=aulora-desktop %u
+Icon=dev.spwnd.aulora
+Terminal=false
+Categories=Network;InstantMessaging;
+MimeType=x-scheme-handler/aulora;
+StartupWMClass=dev.spwnd.aulora

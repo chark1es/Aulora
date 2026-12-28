@@ -13,8 +13,22 @@ pub async fn take(
     burst: u32,
     per_minute: u32,
 ) -> Result<()> {
-    assert!(burst > 0 && per_minute > 0, "an empty bucket never refills");
-    let per_ms = f64::from(per_minute) / 60_000.0;
+    refill(db, now, key, burst, f64::from(per_minute) / 60_000.0).await
+}
+
+/// Like [`take`], for what may happen only a few times an hour.
+pub async fn take_hourly(
+    db: &mut PgConnection,
+    now: i64,
+    key: &str,
+    burst: u32,
+    per_hour: u32,
+) -> Result<()> {
+    refill(db, now, key, burst, f64::from(per_hour) / 3_600_000.0).await
+}
+
+async fn refill(db: &mut PgConnection, now: i64, key: &str, burst: u32, per_ms: f64) -> Result<()> {
+    assert!(burst > 0 && per_ms > 0.0, "an empty bucket never refills");
     let left = sqlx::query_scalar::<_, f64>(
         "INSERT INTO rate_limits AS r (key, tokens, at) VALUES ($1, $2 - 1, $3)
          ON CONFLICT (key) DO UPDATE SET at = greatest(r.at, $3),

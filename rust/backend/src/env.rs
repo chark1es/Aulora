@@ -21,6 +21,14 @@ impl Env {
         ))
     }
 
+    /// A copy with one variable set.
+    #[must_use]
+    pub fn with(&self, name: &str, value: &str) -> Self {
+        let mut vars = (*self.0).clone();
+        vars.insert(name.into(), value.into());
+        Self(Arc::new(vars))
+    }
+
     /// The trimmed value. An empty one counts as unset.
     pub fn get(&self, name: &str) -> Option<&str> {
         let value = self.0.get(name)?.trim();

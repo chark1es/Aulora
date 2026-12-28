@@ -37,7 +37,7 @@ pub(super) struct Jump {
 /// The previous row's bottom padding and one line of its text, so the
 /// reader can read where they left off.
 fn context() -> Pixels {
-    ROW_PADDING + px(t::COPY_LINE)
+    row_padding() + d(t::COPY_LINE)
 }
 
 impl Timeline {
@@ -153,11 +153,13 @@ impl Timeline {
     /// With the previous row unmeasured, as after a width change, the row
     /// starts at the top until the next layout measures it.
     fn show_with_context(&self, index: usize) {
-        let start = self.start_of(index, px(0.));
         let Some(previous) = index.checked_sub(1) else {
+            self.start_of(index, px(0.));
             return;
         };
-        let height = start - self.start_of(previous, px(0.));
+        // Only a height at this width counts. The list also keeps the one from
+        // the last width, as an estimate.
+        let height = self.list.height(previous);
         if height > px(0.) {
             self.start_of(previous, (height - context()).max(px(0.)));
         } else {

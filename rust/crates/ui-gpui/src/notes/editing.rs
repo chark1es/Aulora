@@ -4,7 +4,7 @@ impl View {
     // Each window has its own field. A peer may have changed the entry
     // while this field was blank or still composing. Adopt its text as the
     // new Escape baseline before processing the next edit or deletion.
-    fn refresh_edit(&mut self, notes: &Entity<[Notes; SERVERS.len()]>, cx: &mut Context<Shell>) {
+    fn refresh_edit(&mut self, notes: &Entity<Vec<Notes>>, cx: &mut Context<Shell>) {
         let Some(edit) = &mut self.editing else {
             return;
         };

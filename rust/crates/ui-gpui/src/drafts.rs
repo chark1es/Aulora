@@ -202,7 +202,9 @@ impl Shell {
                 let old = list.item_count();
                 if edited {
                     // An edited row can wrap differently.
-                    list.remeasure_items(0..old.min(count));
+                    for index in 0..old.min(count) {
+                        list.revise(index);
+                    }
                 }
                 if old != count {
                     list.splice(old.min(count)..old, count.saturating_sub(old));
@@ -279,11 +281,7 @@ impl Shell {
                     .map(|c| c.history())
                     .unwrap_or_default()
             });
-            Some(ListState::new(
-                history.messages().len(),
-                ListAlignment::Bottom,
-                px(120.),
-            ))
+            Some(ListState::new(history.messages().len(), px(120.)))
         } else {
             None
         };

@@ -472,7 +472,7 @@ impl Frame<'_> {
             })
             .map(|x| {
                 if self.wide {
-                    x.flex_1().min_w_0().max_w(px(COLUMN_MAX)).h_full().child(
+                    x.flex_1().min_w_0().max_w(d(COLUMN_MAX)).h_full().child(
                         list.flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
