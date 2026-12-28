@@ -13,6 +13,7 @@ use crate::emojis::Emojis;
 use crate::form::Form;
 use crate::list::List;
 use crate::look::Look;
+use crate::paper::PageScreen;
 use crate::talk::Talk;
 
 /// Where a screen is, which decides how someone leaves it.
@@ -35,6 +36,9 @@ pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<UIViewC
         Retained::into_super(CallScreen::new(view, place, mtm))
     } else if view.shape.emojis {
         Retained::into_super(Emojis::new(view, place, mtm))
+    } else if let Some((account, paper)) = &view.shape.paper {
+        let page = PageScreen::new(view, place, (*account, paper), mtm);
+        Retained::into_super(Retained::into_super(page))
     } else if view.shape.is_list {
         Retained::into_super(Retained::into_super(List::new(view, place, mtm)))
     } else {
@@ -54,6 +58,8 @@ pub fn show(screen: &UIViewController, view: &View) -> bool {
         look.show(view)
     } else if let Some(call) = screen.downcast_ref::<CallScreen>() {
         call.show(view)
+    } else if let Some(page) = screen.downcast_ref::<PageScreen>() {
+        page.show(view)
     } else if let Some(emojis) = screen.downcast_ref::<Emojis>() {
         emojis.show(view)
     } else {
@@ -64,11 +70,14 @@ pub fn show(screen: &UIViewController, view: &View) -> bool {
 /// Whether someone is still at the same screen, perhaps with other words. What they typed
 /// stays then, and nothing is read out again.
 pub fn is_same(old: &Shape, new: &Shape, place: Place) -> bool {
-    let title_counts = place == Place::Cover || (!new.is_list && new.fields.is_empty());
+    // Someone can be writing the title of a text.
+    let is_question = !new.is_list && new.fields.is_empty() && new.paper.is_none();
+    let title_counts = place == Place::Cover || is_question;
     old.is_list == new.is_list
         && old.spot == new.spot
         && old.room == new.room
         && old.picture == new.picture
+        && old.paper == new.paper
         && old.call == new.call
         && old.emojis == new.emojis
         && old.fields == new.fields

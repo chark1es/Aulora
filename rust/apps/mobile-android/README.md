@@ -92,11 +92,37 @@ an upload while the app is closed. It goes on at the next start.
 3. One background thread sends the requests, holds the live connections and writes the sealed file. It is
    `thread` in `aulora-account`, and [`net`](src/net/mod.rs) adds Android's key store and its judgement of
    certificates.
-4. [`ui`](src/ui/mod.rs) draws what is [described](../../crates/screens/src/view.rs): a form or a list. A new
-   form needs no Android code.
+4. [`ui`](src/ui/mod.rs) draws what is [described](../../crates/screens/src/view.rs). A new form or list needs
+   no Android code:
+
+   | In `Shape` | Drawn by |
+   | --- | --- |
+   | Nothing else, also a question before something happens | [`form`](src/ui/form.rs) |
+   | `is_list`, also one out of several | [`list`](src/ui/list.rs), with rows from [`row`](src/ui/row.rs): switches, ticks, people with their picture, pieces of a longer text |
+   | `paper` | [`paper`](src/ui/paper.rs): fields for texts that others may change too, and rows below them |
+   | `room`, `emojis`, `call` | [`talk`](src/ui/talk.rs), [`emoji`](src/ui/emoji.rs), [`call`](src/ui/call.rs) |
+
+   A screen stays while its shape does. Buttons can change on it, and everything outside of `Shape`. Any other
+   change builds a new screen, which takes the focus and the keyboard away.
 
 Each workspace keeps what is open in it, and each list its place, while someone is in another workspace.
 With more than one, every list has a button to switch. That lasts as long as the app's process.
+
+### During a call
+
+**This build has no call engine,** so it says that it can't make calls. The engine comes with LiveKit, in a build of
+its own. What Android needs around it is here already, and no call has gone through it yet:
+
+- [`call`](src/call.rs) keeps a service in the foreground with a notification: mute, leave, and a tap that opens the
+  call. Android would take the microphone away behind another app without it. The service and the listeners are those
+  of the trial.
+- Android is asked for the microphone when someone wants to be heard, and for notifications after that. Whoever
+  refuses the microphone can listen, and the service is then only for playback.
+- A phone call interrupts the call. Another app that keeps the sound ends it.
+- Every other screen has a line under its title that leads back to the call. It gives way to a keyboard together with
+  the title.
+- The sentences about a transcript stand above everything that scrolls. They count as shown only when all of their
+  lines have room.
 
 The rules for connections, signing in and addresses are the same on every platform and come from
 [`aulora-api-client`](../../crates/api-client/README.md).

@@ -9,12 +9,10 @@ use std::{
 use aulora_screens::{
     chat::{Does, Hint, Key, Room, Said, State, Text},
     files::{self, Going},
-    naming::Offer,
     pictures::Key as Wanted,
-    text,
     view::{self, Action, Typed},
 };
-use aulora_tokens::{Color, Palette, Size};
+use aulora_tokens::{Color, Size};
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{
     Env,
@@ -23,17 +21,20 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use super::written;
+use super::{
+    parts::{Buttons, Line, Names, mark},
+    written,
+};
 use crate::{android::*, app::App};
 
 const ROW: jint = 99;
 const SEND_BUTTON: jint = 100;
 const CANCEL_BUTTON: jint = 101;
 const ATTACH_BUTTON: jint = 102;
+/// The first of the buttons beside the title. The others follow in their order.
+const FIRST_ACTION: jint = 50;
 /// The first of the names that are offered. The others follow in their order.
 const FIRST_NAME: jint = 200;
-/// As many as there ever are.
-const NAMES: jint = 8;
 /// The buttons that take a file out, and those that try it again.
 const FIRST_FILE: jint = 300;
 const FIRST_RETRY: jint = 400;
@@ -62,40 +63,6 @@ const STATE: jint = 8;
 
 /// The longest side of a picture among the messages, in dp.
 const PREVIEW: f32 = 240.;
-
-/// A line that takes no room while it has nothing to say. Setting the same text again would
-/// lay out the whole screen, and have it read out again.
-struct Line {
-    view: Global<TextView<'static>>,
-    text: RefCell<Option<String>>,
-}
-
-impl Line {
-    fn new(env: &mut Env, view: &TextView) -> Result<Self> {
-        show_if(env, view.as_ref(), false)?;
-        Ok(Self {
-            view: env.new_global_ref(view)?,
-            text: RefCell::new(None),
-        })
-    }
-
-    /// Whether that was new.
-    fn say(&self, env: &mut Env, text: Option<&str>) -> Result<bool> {
-        if self.text.borrow().as_deref() == text {
-            return Ok(false);
-        }
-        self.text.replace(text.map(str::to_owned));
-        if let Some(text) = text {
-            set_text(env, &self.view, text)?;
-        }
-        show_if(env, self.view.as_ref(), text.is_some())?;
-        Ok(true)
-    }
-
-    fn is_shown(&self) -> bool {
-        self.text.borrow().is_some()
-    }
-}
 
 /// A file above the field.
 struct FileLine {
@@ -127,10 +94,9 @@ pub struct Talk {
     /// What the text is for, with a button that gives it up.
     cue: Global<LinearLayout<'static>>,
     cue_text: Line,
-    /// Names for what someone is typing, in one line that scrolls sideways.
-    names: Global<HorizontalScrollView<'static>>,
-    name_buttons: Vec<Global<Button<'static>>>,
-    offers: RefCell<Vec<Offer>>,
+    names: Names,
+    /// Beside the title, such as the one that calls.
+    actions: Buttons,
     /// What goes with the message. There are as many lines as there ever were files.
     files: RefCell<Vec<Going>>,
     file_lines: RefCell<Vec<FileLine>>,
@@ -177,6 +143,8 @@ impl Talk {
             goes_back: true,
         };
         let frame = Frame::new(env, host, number, &heading, palette.chat)?;
+        let actions = Buttons::new(env, host, number, &frame.header, (FIRST_ACTION, false))?;
+        actions.show(env, host, &view.shape.buttons)?;
         let line = |env: &mut Env, column: &LinearLayout, color: Color| -> Result<Line> {
             let text = style.text(env, context, Size::Ui, color, &style.body)?;
             style.pad(env, text.as_ref(), 4, 1)?;
@@ -218,21 +186,7 @@ impl Talk {
         group.add_view(env, child, &layout)?;
         add(env, &composer, &file_scroll, MATCH_PARENT, 0, 0.)?;
 
-        let names = HorizontalScrollView::new(env, context)?;
-        let line_of_names = LinearLayout::new(env, context)?;
-        let mut name_buttons = Vec::new();
-        for id in (FIRST_NAME..).take(NAMES as usize) {
-            let button = style.button(env, context, id, "", None, &frame.click)?;
-            show_if(env, button.as_ref(), false)?;
-            add(env, &line_of_names, &button, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
-            name_buttons.push(env.new_global_ref(&button)?);
-        }
-        let layout = LayoutParams::new(env, WRAP_CONTENT, WRAP_CONTENT)?;
-        let group: &ViewGroup = names.as_ref();
-        let child: &View = line_of_names.as_ref();
-        group.add_view(env, child, &layout)?;
-        show_if(env, names.as_ref(), false)?;
-        add(env, &composer, &names, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let names = Names::new(env, host, &composer, FIRST_NAME, &frame.click)?;
 
         let bar = LinearLayout::new(env, context)?;
         bar.set_gravity(env, GRAVITY_BOTTOM)?;
@@ -266,9 +220,8 @@ impl Talk {
             composer: env.new_global_ref(&composer)?,
             cue: env.new_global_ref(&cue)?,
             cue_text: Line::new(env, &cue_text)?,
-            names: env.new_global_ref(&names)?,
-            name_buttons,
-            offers: RefCell::default(),
+            names,
+            actions,
             files: RefCell::default(),
             file_lines: RefCell::default(),
             file_list: env.new_global_ref(&file_list)?,
@@ -340,40 +293,6 @@ impl Talk {
             self.list.follow_end(env, new.len())?;
         }
         Ok(true)
-    }
-
-    /// Whether that takes more or less room than before.
-    fn offer(&self, env: &mut Env, new: Vec<Offer>) -> Result<bool> {
-        if *self.offers.borrow() == new {
-            return Ok(false);
-        }
-        for (at, button) in self.name_buttons.iter().enumerate() {
-            let offer = new.get(at);
-            if let Some(offer) = offer {
-                set_text(env, button.as_ref(), &offer.name)?;
-                name(
-                    env,
-                    button.as_ref(),
-                    &format!("{}, {}", offer.name, offer.kind),
-                )?;
-            }
-            show_if(env, button.as_ref(), offer.is_some())?;
-        }
-        let was_empty = self.offers.borrow().is_empty();
-        show_if(env, self.names.as_ref(), !new.is_empty())?;
-        if let Some(best) = new.first().filter(|_| was_empty) {
-            // Someone who can't see them has to know that they are there.
-            let count = new.len();
-            let field: &View = self.field.as_ref();
-            say(
-                env,
-                field,
-                &format!("{count} names above the field, first {}", best.name),
-            )?;
-        }
-        let changed = was_empty != new.is_empty();
-        self.offers.replace(new);
-        Ok(changed)
     }
 
     /// Whether that takes more or less room than before. The lines stay, so that a screen
@@ -624,23 +543,6 @@ impl Talk {
     }
 }
 
-/// How a mark looks here.
-fn mark<'a>(palette: &Palette, one: &'a text::Mark) -> Mark<'a> {
-    Mark {
-        from: one.from as jint,
-        to: one.to as jint,
-        look: match &one.look {
-            text::Look::Bold => Look::Strong,
-            text::Look::Italic => Look::Slanted,
-            text::Look::Code => Look::Code,
-            text::Look::Link(address) => Look::Link(address),
-            text::Look::Name { mine } => {
-                Look::Colored(palette.accent_text, mine.then_some(palette.accent_soft))
-            }
-        },
-    }
-}
-
 fn part(env: &mut Env, row: &ViewGroup, part: jint, text: Option<&str>) -> Result<()> {
     if let Some(text) = text {
         put(env, row, part, text)?;
@@ -654,6 +556,14 @@ impl Screen for Talk {
         &self.base.root
     }
 
+    fn base(&self) -> Option<&Base> {
+        Some(&self.base)
+    }
+
+    fn line_pressed(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.app.open_call(env)
+    }
+
     /// The lines over the field belong to it.
     fn room(&self, style: &Style) -> jint {
         const LINE: f32 = 28.;
@@ -664,7 +574,7 @@ impl Screen for Talk {
         if self.problem.is_shown() {
             room += style.px(LINE);
         }
-        if !self.offers.borrow().is_empty() {
+        if !self.names.is_empty() {
             room += style.px(TARGET);
         }
         room + self.file_height.get()
@@ -727,6 +637,10 @@ impl Screen for Talk {
                 None => Ok(()),
             },
             ATTACH_BUTTON => self.app.attach(env, &self.room),
+            FIRST_ACTION..ROW => match self.actions.action(id) {
+                Some(action) => self.app.act(env, &action, &Typed::default()),
+                None => Ok(()),
+            },
             FIRST_ANSWER.. => match self.file(id - FIRST_ANSWER) {
                 Some(file) => self.app.send_anyway(env, &self.room, file),
                 None => Ok(()),
@@ -964,6 +878,7 @@ impl Screen for Talk {
     fn refresh(&self, env: &mut Env, host: &Host) -> Result<()> {
         if let Some(view) = self.app.view() {
             self.status.say(env, view.status.as_deref())?;
+            self.actions.show(env, host, &view.shape.buttons)?;
         }
         let Some(board) = self.app.board(env, &self.room)? else {
             return Ok(());
@@ -978,7 +893,8 @@ impl Screen for Talk {
             show_if(env, self.cue.as_ref(), field.cue.is_some())?;
             resized = true;
         }
-        resized |= self.offer(env, field.offers)?;
+        let own: &View = self.field.as_ref();
+        resized |= self.names.show(env, own, field.offers)?;
         resized |= self.show_files(env, host, field.files)?;
         if self.may_attach.replace(field.may_attach) != field.may_attach {
             show_if(env, self.attach.as_ref(), field.may_attach)?;
