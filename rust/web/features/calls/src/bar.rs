@@ -208,8 +208,11 @@ fn present(desk: Desk) -> AnyView {
     .into_any()
 }
 
+/// A button by its name, and what it does.
+type Way = (&'static str, fn(Desk));
+
 /// What is wrong, and what each button does about it.
-fn problem(desk: Desk, text: &'static str, ways: &[(&'static str, fn(Desk))]) -> AnyView {
+fn problem(desk: Desk, text: &'static str, ways: &[Way]) -> AnyView {
     let ways: Vec<AnyView> = ways
         .iter()
         .map(|&(name, act)| {
@@ -242,7 +245,7 @@ fn unseen(desk: Desk, trouble: Trouble) -> AnyView {
         }
         _ => |desk| desk.turn_camera(true),
     };
-    let mut ways: Vec<(&'static str, fn(Desk))> = vec![(button, act)];
+    let mut ways: Vec<Way> = vec![(button, act)];
     if trouble == Trouble::Still {
         ways.push(("Use another one", Desk::change_camera));
     }

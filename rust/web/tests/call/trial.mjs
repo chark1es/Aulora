@@ -367,7 +367,9 @@ const scenarios = {
       .catch(explained(room, "a", "b", "share", false));
     const took = Date.now() - began;
     // It is there to be read, and a small one can't be.
-    if (took > 8_000) throw new Error(`the screen was in its whole size only after ${took} ms`);
+    if (took > 8_000) {
+      throw new Error(`the screen was in its whole size only after ${took} ms`);
+    }
     await room.hears("a", ["b", "d"]);
     // The sound goes on while the picture is out of sight.
     await room.show("a", "b", "share", 0, 0);
@@ -735,6 +737,46 @@ const silent = {
   },
 };
 
+/**
+ * What each thing that the engine does for a shared screen is worth, and what
+ * LiveKit's own client does. It decides nothing.
+ */
+const SHARE = 16_000;
+const shares = {
+  async "a screen from LiveKit's own client"(room) {
+    const who = [room.id("a"), room.id("b")];
+    await room.enter(["a"], { allow: who });
+    stage.expect(who[1], room.name);
+    await room.show("a", "b", "share", 1920, 1080);
+    // Together, so that a failure of one doesn't leave the other without anybody.
+    const [seen] = await Promise.all([
+      room.do("a", "follows", who[1], SHARE),
+      room.seats.get("a").run("lets_them_share", who[1], 1920, 1080),
+    ]);
+    return seen.join("\n");
+  },
+};
+for (const [what, lacks] of [
+  ["from ours", []],
+  ["that may lose its size", ["keep"]],
+  ["without a hint", ["hint"]],
+  ["without a hint, and that may lose its size", ["hint", "keep"]],
+  ["without a scale", ["scale"]],
+  ["without pictures that can be left out", ["steps"]],
+  ["with nothing of it", ["hint", "keep", "scale", "steps"]],
+]) {
+  shares[`a screen ${what}`] = async (room) => {
+    await room.enter(["a", "b"]);
+    await room.seats.get("b").run("lacks", lacks);
+    await room.show("a", "b", "share", 1920, 1080);
+    const [seen] = await Promise.all([
+      room.do("a", "follows", room.id("b"), SHARE),
+      room.color("b", "share", 1920, 1080),
+    ]);
+    return seen.join("\n");
+  };
+}
+
 /** Not every browser has a picker that a test can use, so these are told apart. */
 const extras = {
   async "the browser's own picker"(room) {
@@ -758,6 +800,8 @@ const names = browsers.split("+");
 const tabs = [];
 const table = [];
 const failures = [];
+/** Such a job only measures, so nothing in it is a failure of the engine. */
+const measures = names[0].endsWith("-share");
 let failed = false;
 
 /** A browser with the page open, whose every answer has a limit. */
@@ -823,6 +867,8 @@ try {
     ? Object.entries(extras)
     : names.includes("firefox-silent")
     ? Object.entries(silent)
+    : measures
+    ? Object.entries(shares)
     : [...Object.entries(scenarios), ...(names.length === 1 && !names.includes("safari") ? Object.entries(extras) : [])];
   const began = Date.now();
   /** Why the last scenarios failed, without who and how much. */
@@ -839,7 +885,7 @@ try {
       continue;
     }
     // Only a browser that was started for it promises a picker.
-    const optional = name in extras && !names.includes("chromium-picker");
+    const optional = (name in extras && !names.includes("chromium-picker")) || name in shares;
     const runs = [];
     for (let round = 1; round <= (optional ? 1 : rounds); round += 1) {
       runs.push(await attempt(name, scenario, round));
@@ -873,6 +919,9 @@ try {
   await stage.stop();
 }
 
+/** What a job that measures should have and doesn't. */
+const missing = () =>
+  Object.keys(shares).filter((name) => !table.some((row) => row.name === name && row.good));
 const cell = (text) => text.replaceAll("|", "\\|").replaceAll("\n", " ").slice(0, 300);
 const lines = [
   `### ${browsers}`,
@@ -888,11 +937,15 @@ const lines = [
   ),
   "",
   ...failures.filter((each) => each.scenario === "the browser").map((each) => cell(each.error)),
+  // Whole, because the numbers are what such a job is for.
+  ...(measures ? table.filter((row) => row.good).flatMap((row) => [`**${row.name}**`, "", "```", row.notes, "```", ""]) : []),
+  ...(measures ? missing().map((name) => `Not measured: ${name}\n`) : []),
   "",
 ];
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n"));
 writeFileSync(join(results, `${label}.json`), JSON.stringify({ browsers, table, failures }, null, 2));
+if (measures) for (const name of missing()) console.log(`Not measured: ${name}`);
 if (failed) {
   console.log(`\nThe end of LiveKit's log:\n${readFileSync(log, "utf8").slice(-6000)}`);
 }
-process.exit(failed ? 1 : 0);
+process.exit(failed && !measures ? 1 : 0);

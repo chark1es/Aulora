@@ -236,6 +236,25 @@ impl Sending {
         given.or(sent)
     }
 
+    /// A shared screen loses pictures before it loses its size. Of itself, Firefox
+    /// does so only with what its own picker gave, and not with what went through
+    /// a filter. Call it before the offer, so that already the first picture is whole.
+    pub async fn keep_size(&self) {
+        let Some(transceiver) = self
+            .transceiver
+            .as_ref()
+            .filter(|_| self.source == Source::Share)
+        else {
+            return;
+        };
+        let sender = transceiver.sender();
+        let parameters = sender.get_parameters();
+        let keep = "maintain-resolution".into();
+        js::set(&parameters, "degradationPreference", &keep);
+        // A browser that doesn't know it goes by the hint on the track.
+        let _ = JsFuture::from(sender.set_parameters_with_parameters(&parameters)).await;
+    }
+
     /// The server doesn't take this track any more.
     pub async fn withdraw(mut self) {
         self.stop().await;
