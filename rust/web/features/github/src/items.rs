@@ -103,7 +103,7 @@ pub fn items(shell: Shell, owner: &Name, name: &Name) -> AnyView {
             </button>
         }
     });
-    let empty = move || list.is_empty() && !list.busy.get();
+    let nothing = move || list.is_empty() && !list.busy.get();
     let more = Signal::derive(move || {
         list.has_more() && (list.problem.with(Option::is_some) || list.pages.with(|p| p.is_begun()))
     });
@@ -138,7 +138,7 @@ pub fn items(shell: Shell, owner: &Name, name: &Name) -> AnyView {
             <p class="hint" role="status">
                 {move || list.busy.get().then_some("Loading…")}
             </p>
-            <Show when=empty>
+            <Show when=nothing>
                 {empty(icons::GITHUB, "There is nothing like that here.")}
             </Show>
             <ul role="list" class="note-list" aria-label=label>

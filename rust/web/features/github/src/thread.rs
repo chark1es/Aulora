@@ -536,7 +536,7 @@ pub fn thread(
             let about = about.as_ref();
             about.is_some_and(|about| about.addons.contains(&Addon::Kanban))
         });
-        on && workspace().can(Permission::CreateCards)
+        on && workspace().can(Permission::EditKanban)
     });
     let back = repository(&whole).map(|to| {
         view! {
