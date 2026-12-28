@@ -7,6 +7,7 @@ mod access;
 mod address;
 mod administration;
 mod base;
+mod calls;
 mod chat;
 mod command;
 mod env;
@@ -39,6 +40,7 @@ mod view;
 mod waiting;
 
 pub use address::{Address, Proxies};
+pub use calls::{Admission, CallInfo, CallMoment, CallWatch, Silencer, Unheard, without_speak};
 pub use chat::{Happening, MessageHook, Posted};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
@@ -85,6 +87,7 @@ pub(crate) const VERSION: &str = match option_env!("AULORA_VERSION") {
 pub fn modules() -> Vec<Module> {
     let mut modules = vec![
         access::module(),
+        calls::module(),
         identity::module(),
         import::module(),
         mail::module(),
@@ -392,7 +395,7 @@ async fn build(
         eprintln!("nothing is sent to the outside: {reason}");
         settings.outbound = Outbound::held();
     }
-    let registry = Registry::new(&mut modules);
+    let registry = Registry::new(&mut modules, &settings.env);
     let hub = Hub::start(&pool)
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;

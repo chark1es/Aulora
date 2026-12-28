@@ -1,7 +1,8 @@
 //! How a feature plugs in. Each feature exports one [`Module`] and lists it in
 //! [`crate::modules`]. Two features never share a file.
 use crate::{
-    Ctx, Error, MessageHook, Result, Run, State, View,
+    CallWatch, Ctx, Env, Error, MessageHook, Result, Run, State, View,
+    calls::WatchEntry,
     chat::HookEntry,
     import::{self, Check, Import},
 };
@@ -106,6 +107,14 @@ pub trait Cleanup: Send + Sync + 'static {
         let _ = (ctx, user);
         async { Ok(()) }
     }
+
+    /// What this account may see or do has changed, or with no user anyone's
+    /// may have. End what it no longer allows, such as a seat in a call. It
+    /// runs just before the change commits, so an error undoes the change.
+    fn access(ctx: &mut Ctx, user: Option<&Id>) -> impl Future<Output = Result<()>> + Send {
+        let _ = (ctx, user);
+        async { Ok(()) }
+    }
 }
 
 type CommandFn = for<'a> fn(&'a mut Ctx, Value) -> Boxed<'a, Value>;
@@ -116,6 +125,7 @@ type SignalFn = for<'a> fn(&'a mut View, &'a str, &'a str, Value) -> Boxed<'a, V
 type JobFn = for<'a> fn(&'a Run, Value) -> Boxed<'a, ()>;
 type EndSessions = for<'a> fn(&'a mut Ctx, &'a Id, &'a [Id]) -> Boxed<'a, ()>;
 type EndAccount = for<'a> fn(&'a mut Ctx, &'a Id) -> Boxed<'a, ()>;
+type EndAccess = for<'a> fn(&'a mut Ctx, Option<&'a Id>) -> Boxed<'a, ()>;
 
 fn args<T: DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).map_err(|_| Error::malformed())
@@ -168,6 +178,9 @@ fn end_sessions<'a, C: Cleanup>(
 fn end_account<'a, C: Cleanup>(ctx: &'a mut Ctx, user: &'a Id) -> Boxed<'a, ()> {
     Box::pin(C::account(ctx, user))
 }
+fn end_access<'a, C: Cleanup>(ctx: &'a mut Ctx, user: Option<&'a Id>) -> Boxed<'a, ()> {
+    Box::pin(C::access(ctx, user))
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct CommandEntry {
@@ -192,6 +205,15 @@ pub(crate) struct JobEntry {
 pub(crate) struct CleanupEntry {
     pub sessions: EndSessions,
     pub account: EndAccount,
+    pub access: EndAccess,
+}
+
+/// A feature that clients can ask for by name.
+#[derive(Clone, Copy)]
+pub(crate) struct Capability {
+    name: &'static str,
+    /// Whether this server has the settings that it needs.
+    ready: fn(&Env) -> bool,
 }
 
 /// One feature: its tables, commands, queries, streams, jobs and extra routes.
@@ -206,7 +228,8 @@ pub struct Module {
     pub(crate) message_hooks: Vec<HookEntry>,
     pub(crate) append_only: Vec<&'static str>,
     pub(crate) kept: Vec<&'static str>,
-    pub(crate) capabilities: Vec<&'static str>,
+    pub(crate) capabilities: Vec<Capability>,
+    pub(crate) call_watches: Vec<WatchEntry>,
     pub(crate) routes: Option<Router<State>>,
     pub(crate) imports: Vec<import::Entry>,
     pub(crate) import_checks: Vec<import::CheckEntry>,
@@ -275,6 +298,7 @@ impl Module {
         self.cleanups.push(CleanupEntry {
             sessions: end_sessions::<C>,
             account: end_account::<C>,
+            access: end_access::<C>,
         });
         self
     }
@@ -294,8 +318,18 @@ impl Module {
         self
     }
     /// Announced in the public configuration, so that clients can show the feature.
-    pub fn capability(mut self, name: &'static str) -> Self {
-        self.capabilities.push(name);
+    pub fn capability(self, name: &'static str) -> Self {
+        self.capability_if(name, |_| true)
+    }
+    /// The same for a feature that needs settings. It is announced only on a
+    /// server that has them.
+    pub fn capability_if(mut self, name: &'static str, ready: fn(&Env) -> bool) -> Self {
+        self.capabilities.push(Capability { name, ready });
+        self
+    }
+    /// Follows calls, and may have a say in them.
+    pub fn watch_calls<W: CallWatch>(mut self) -> Self {
+        self.call_watches.push(WatchEntry::new::<W>());
         self
     }
     /// Plain HTTP, for what can't be a command: sign-in, uploads, callbacks.
@@ -317,6 +351,7 @@ pub(crate) struct Registry {
     pub cleanups: Vec<CleanupEntry>,
     pub message_hooks: Vec<HookEntry>,
     pub capabilities: Vec<String>,
+    pub call_watches: Vec<WatchEntry>,
 }
 
 fn index<T>(
@@ -336,10 +371,12 @@ fn index<T>(
 impl Registry {
     /// Panics if two features claim one name. That is a mistake in the code,
     /// and every start and every test finds it.
-    pub fn new(modules: &mut [Module]) -> Self {
+    pub fn new(modules: &mut [Module], env: &Env) -> Self {
         let mut capabilities: Vec<String> = modules
             .iter()
-            .flat_map(|m| m.capabilities.iter().map(|c| c.to_string()))
+            .flat_map(|m| m.capabilities.iter())
+            .filter(|capability| (capability.ready)(env))
+            .map(|capability| capability.name.to_owned())
             .collect();
         capabilities.sort();
         Self {
@@ -365,6 +402,10 @@ impl Registry {
                 .flat_map(|m| m.message_hooks.drain(..))
                 .collect(),
             capabilities,
+            call_watches: modules
+                .iter_mut()
+                .flat_map(|m| m.call_watches.drain(..))
+                .collect(),
         }
     }
 
