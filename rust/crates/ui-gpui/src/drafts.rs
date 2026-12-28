@@ -5,6 +5,8 @@
 //! in `Views` and updates that copy together with its editors and list states,
 //! so a frame never pairs one window's rows with another's scroll position.
 use super::*;
+mod merge;
+pub(super) use merge::merge;
 pub(super) type DraftKey = (usize, Tab);
 
 /// Committed offline chat state for a group of windows. Every member holds a
@@ -347,7 +349,8 @@ impl Shell {
         else {
             return;
         };
-        let unchanged = std::mem::replace(&mut editor.base, value.clone()) == value;
+        let base = std::mem::replace(&mut editor.base, value.clone());
+        let unchanged = base == value;
         if current.as_ref() == Some(&value) {
             return;
         }
@@ -360,6 +363,18 @@ impl Shell {
             }
             return;
         }
+        // Another view changed the draft while an input method held this one's
+        // text back. Keep both.
+        let value = match current.filter(|current| *current != base) {
+            Some(theirs) => {
+                let (text, caret) = merge(&base, &value, &theirs);
+                let text = SharedString::from(text);
+                editor.base = text.clone();
+                field.update(cx, |f, cx| f.rejoin(text.clone(), caret, cx));
+                text
+            }
+            None => value,
+        };
         self.apply_draft(draft, value.clone(), cx);
         if let Some(group) = &self.shared_chat {
             group.update(cx, |shared, cx| {
@@ -622,12 +637,25 @@ mod tests {
         input(cx, &second, "map", None);
         assert!(text(cx, &first).is_empty() && text(cx, &second).is_empty());
 
-        // Committed text is an edit, so the later commit wins.
+        // Committing keeps what was typed elsewhere meanwhile.
         input(cx, &second, "か", Some(0..3));
         input(cx, &first, "x", None);
         input(cx, &second, "か", None);
-        assert_eq!(text(cx, &first), "か");
-        assert_eq!(text(cx, &second), "か");
+        assert_eq!(text(cx, &first), "xか");
+        assert_eq!(text(cx, &second), "xか");
+        input(cx, &second, "xか地図", Some(4..10));
+        input(cx, &first, "Lake: xか", None);
+        assert_eq!(text(cx, &second), "xか地図");
+        input(cx, &second, "xか地図", None);
+        assert_eq!(text(cx, &first), "Lake: xか地図");
+        assert_eq!(text(cx, &second), "Lake: xか地図");
+        // Also when the other window has sent it.
+        input(cx, &second, "Lake: xか地図です", Some(16..22));
+        send(cx, &first);
+        input(cx, &second, "Lake: xか地図です", None);
+        assert_eq!(text(cx, &first), "です");
+        assert_eq!(text(cx, &second), "です");
+        assert_eq!(bodies(cx, &first).last().unwrap(), "Lake: xか地図");
     }
 
     #[test]

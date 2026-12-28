@@ -461,6 +461,14 @@ pub(super) fn bind(cx: &mut App) {
 }
 
 impl TextInput {
+    /// Takes text that was joined with a change from elsewhere, and leaves the
+    /// caret after what was typed here.
+    pub(super) fn rejoin(&mut self, value: SharedString, caret: usize, cx: &mut Context<Self>) {
+        self.restore(value, cx);
+        self.selected_range = caret..caret;
+        cx.notify();
+    }
+
     pub(super) fn restore(&mut self, value: SharedString, cx: &mut Context<Self>) {
         if self.content == value || self.marked_range.is_some() {
             return;
