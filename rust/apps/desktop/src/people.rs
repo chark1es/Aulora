@@ -109,8 +109,16 @@ struct Talking {
     phrase: SharedString,
     /// How many tabs show the results.
     searches: usize,
-    /// Whether the index is being filled slowly, and the channels that it was given.
-    ahead: Option<(bool, Vec<(Id, Option<i64>)>)>,
+    /// Nothing while the index rests.
+    ahead: Option<Ahead>,
+}
+
+/// How the index of the search is being filled.
+#[derive(PartialEq)]
+struct Ahead {
+    slow: bool,
+    /// Those that it was given, each with the time of its last message.
+    channels: Vec<(Id, Option<i64>)>,
 }
 
 /// Something for the tabs that show a conversation of this account.
@@ -554,7 +562,10 @@ impl People {
             }
             return;
         }
-        let next = Some((slow, channels.clone()));
+        let next = Some(Ahead {
+            slow,
+            channels: channels.clone(),
+        });
         if talking.ahead != next {
             talking.ahead = next;
             self.talk(number, cx, |talks, accounts, now| {
