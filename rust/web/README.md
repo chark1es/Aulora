@@ -176,6 +176,14 @@ the message that quotes it.
 - **Together.** Where nobody typed, the other person's changes show up at once. Where both did, their
   version stands beside it, line by line.
 
+## Administration
+
+[`features/workspace`](features/workspace/src/admin.rs) has the pages for people with rights over the
+workspace, and [`server.rs`](features/workspace/src/server.rs) the one that shows owners whether the server
+works and what is on it. It asks again after every event of the stream `administration`, and says from when it
+is while there is no connection. Storage limits, variables, backups, updates and the license key can only be
+changed in the desktop app so far.
+
 ## Budget
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
