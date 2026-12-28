@@ -33,6 +33,21 @@
         "skippedReferences": "required"
       }
     },
+    "bridgeFreeze": {
+      "fields": {
+        "phase": "required",
+        "drainingAt": "required",
+        "frozenAt": "optional"
+      }
+    },
+    "bridgeHeldJobs": {
+      "fields": {
+        "jobId": "required",
+        "name": "required",
+        "scheduledTime": "required",
+        "argsCiphertext": "required"
+      }
+    },
     "server": {
       "fields": {
         "name": "required",
