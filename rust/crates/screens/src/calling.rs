@@ -10,7 +10,7 @@ use aulora_api::{
     access::{ChannelKind, Permission},
     calls::Call as Live,
 };
-use aulora_calls::{Calls, MakeHosts, words};
+use aulora_calls::{Calls, MakeHosts, Service, words};
 use aulora_client_calls::stage::{Kind, Stage, Tile};
 use aulora_media::{
     control::{CallKind, JoinTarget},
@@ -106,6 +106,16 @@ pub struct Shown {
     pub is_speaking: bool,
 }
 
+/// What stands on the screen while a call is being transcribed. Draw all of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transcript {
+    pub sentence: &'static str,
+    /// What becomes of this person's own voice.
+    pub own_voice: Option<&'static str>,
+    /// Why nobody hears them yet.
+    pub unheard: Option<&'static str>,
+}
+
 /// Everything that a phone shows of the call that someone is in, on its screen, in a notice of
 /// the system, and in the line above other screens.
 #[derive(Clone, Debug, PartialEq)]
@@ -127,7 +137,7 @@ pub struct Call {
     pub wants_microphone: bool,
     /// Stands there as long as the call is being transcribed. Tell the client when it is drawn,
     /// with [`Client::notice_shown`]: nobody hears them before it has stood for a while.
-    pub transcript: Option<&'static str>,
+    pub transcript: Option<Transcript>,
     /// Asks whether to move it here from another device.
     pub question: Option<&'static str>,
     /// Why the last one ended, or why nobody could join.
@@ -188,7 +198,9 @@ pub(crate) struct Calling {
     microphone: Option<bool>,
     /// They want to be heard, and have to be asked first.
     wants: bool,
-    is_interrupted: bool,
+    /// The app has drawn the sentences about the transcript. They can only be read while the app
+    /// is in front.
+    notice_drawn: bool,
     /// Why the last thing that they did went nowhere.
     unsent: Option<&'static str>,
     outputs: Vec<Output>,
@@ -215,6 +227,7 @@ impl Client {
             None => vec![],
         };
         self.look_at_stage();
+        self.follow_notice();
         self.settled(&mut out, now);
         out
     }
@@ -248,9 +261,13 @@ impl Client {
             stage: self.stage(account, &view),
             is_muted: view.media.muted,
             is_deafened: view.media.deafened,
-            is_interrupted: calling.is_interrupted,
+            is_interrupted: view.interrupted,
             wants_microphone: calling.wants,
-            transcript: view.transcription.as_ref().map(|_| words::TRANSCRIBED),
+            transcript: view.transcription.as_ref().map(|_| Transcript {
+                sentence: words::TRANSCRIBED,
+                own_voice: words::own_voice(&view),
+                unheard: words::unheard(&view),
+            }),
             question,
             ended,
             outputs: calling.outputs.clone(),
@@ -319,7 +336,9 @@ impl Client {
         }
         let calls = self.calling.calls.as_ref()?.of(account)?;
         // Whoever presses it on a server without calls is told why.
-        calls.available()?;
+        if calls.service(&own.lists) == Service::Unknown {
+            return None;
+        }
         let is_live = calls
             .live()
             .any(|call| call.channel.as_ref() == Some(channel));
@@ -379,14 +398,16 @@ impl Client {
         }
     }
 
+    /// Whether this server has calls. Nothing if this app can't make any.
+    fn call_service(&self, account: u64) -> Option<Service> {
+        let own = self.accounts.account(account)?;
+        let calls = self.calling.calls.as_ref()?.of(account)?;
+        Some(calls.service(&own.lists))
+    }
+
     fn join_call(&mut self, account: u64, channel: &Id) {
-        let calls = self
-            .calling
-            .calls
-            .as_ref()
-            .and_then(|calls| calls.of(account));
-        if calls.and_then(|calls| calls.available()) == Some(false) {
-            self.tell(words::NO_CALLS);
+        if let Some(Service::Off(off)) = self.call_service(account) {
+            self.tell(off.sentence());
             return;
         }
         // Everybody comes in muted. Whoever wants to be heard has to be asked first.
@@ -446,13 +467,11 @@ impl Client {
         let account = self.calling.calls.as_ref().and_then(Calls::view);
         if let Some((account, _)) = account {
             match sound {
+                // Always, because the engine can still be the one of an earlier call.
                 Sound::Began | Sound::Returned => {
-                    if std::mem::take(&mut self.calling.is_interrupted) {
-                        self.order(account, Command::Interrupted(false));
-                    }
+                    self.order(account, Command::Interrupted(false));
                 }
                 Sound::Interrupted => {
-                    self.calling.is_interrupted = true;
                     self.order(account, Command::Interrupted(true));
                 }
                 Sound::Ended => {
@@ -470,15 +489,33 @@ impl Client {
         (self.calling.outputs, self.calling.output) = (outputs, current);
     }
 
-    /// The sentence about the transcript is on screen now, or isn't any more.
+    /// The sentences about the transcript are on the screen now, all of them, or aren't any more.
+    /// Whether the app is in front is known already.
     pub fn notice_shown(&mut self, shown: bool) {
+        self.calling.notice_drawn = shown;
+        self.follow_notice();
+    }
+
+    /// Tells the engine whether someone can read the sentences. Another transcript can begin
+    /// while the same words stand there, and the app has nothing new to draw then.
+    pub(crate) fn follow_notice(&mut self) {
         let Some((account, view)) = self.calling.calls.as_ref().and_then(Calls::view) else {
+            self.calling.notice_drawn = false;
             return;
         };
-        if let Some(about) = view.transcription
-            && (!shown || about.notice == TranscriptNotice::Missing)
-        {
-            self.order(account, Command::NoticeShown(about.transcript, shown));
+        let Some(about) = view.transcription else {
+            self.calling.notice_drawn = false;
+            return;
+        };
+        let can_read = self.calling.notice_drawn && self.is_shown;
+        let changes = match about.notice {
+            TranscriptNotice::Missing => can_read,
+            TranscriptNotice::Showing => !can_read,
+            // It stood for long enough, which nothing takes back.
+            TranscriptNotice::Stood => false,
+        };
+        if changes {
+            self.order(account, Command::NoticeShown(about.transcript, can_read));
         }
     }
 
@@ -528,7 +565,6 @@ impl Client {
         self.panes
             .cut(|pane| matches!(pane, Pane::Call(account) if Some(*account) != on));
         if on.is_none() {
-            self.calling.is_interrupted = false;
             self.calling.wants = false;
         }
     }

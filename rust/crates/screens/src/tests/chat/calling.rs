@@ -66,7 +66,13 @@ fn whoever_can_not_call_is_told_why() {
         phone.act(&Action::OpenChannel(phone.account, id("general")));
         let act = Act::Join(id("general"));
         phone.act(&Action::Call(phone.account, act));
-        assert!(view(&mut phone.client).status.is_some());
+        let said = view(&mut phone.client).status.unwrap();
+        let why = if available {
+            "This version"
+        } else {
+            "Calls aren"
+        };
+        assert!(said.starts_with(why), "{said}");
         assert_eq!(phone.client.call(), None);
         // Nobody is asked for the microphone for nothing.
         assert!(!phone.client.hints().contains(&Hint::Microphone));

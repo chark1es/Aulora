@@ -459,6 +459,7 @@ impl Client {
     /// A window is shown, or none is any more.
     pub fn shown(&mut self, shown: bool, now: Now) -> Vec<Do> {
         self.is_shown = shown;
+        self.follow_notice();
         let mut out = vec![];
         if !shown && let Some(seen) = self.seen.take() {
             out = self.leave(&seen, now);

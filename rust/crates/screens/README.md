@@ -73,8 +73,8 @@ notice of the system. It stays valid while no screen is open.
   this person, and what they chose stays.
 - **Pictures.** Each `Shown` can name a picture. Say with `show_picture` how large it is drawn, in pixels, and that it
   isn't any more. `engine()` has the newest frame and the levels.
-- **Transcripts.** As long as `Call::transcript` has a sentence, it has to be on the screen. Say so with `notice_shown`:
-  nobody hears this person before it has stood for three seconds.
+- **Transcripts.** As long as there is a `Call::transcript`, all its sentences have to be on the screen. Say so with
+  `notice_shown`: whoever comes into such a call isn't heard before they have stood for three seconds.
 
 ## Files in messages
 
