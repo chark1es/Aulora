@@ -2,7 +2,8 @@
 //! could then still compute and answer, and nothing else: it opens no file and no
 //! connection, starts no program and reaches no other process.
 //!
-//! Each step goes on without what the kernel doesn't have. `aulora doctor` says so.
+//! Each step goes on without what the kernel doesn't have. The server says so when it
+//! starts, and `aulora doctor` when it is asked.
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -25,15 +26,40 @@ pub(super) fn close(memory: u64, seconds: u64) -> io::Result<Guard> {
     // Both of the others need it, and set it too. Without them it is still worth having.
     let _ = rustix::thread::set_no_new_privs(true);
     let landlock = linux::landlock();
-    // Last, because it refuses the calls that Landlock takes.
-    let seccomp = linux::seccomp();
+    // After Landlock, whose calls it doesn't allow. First every other call only fails, to
+    // find out here what can still be opened.
+    let refuses = linux::filter(linux::Forbidden::Fails);
+    let no_files = std::fs::File::open("/").is_err();
+    let no_network = std::net::UdpSocket::bind("127.0.0.1:0").is_err();
+    // From here on it ends the process. An engine that went on after a call that failed
+    // could leave something out of a document without a word.
+    let seccomp = refuses && linux::filter(linux::Forbidden::Ends);
+    if refuses && !seccomp {
+        return Err(io::Error::other(
+            "the filter of system calls is only half there",
+        ));
+    }
     Ok(Guard {
         limits: true,
         landlock,
         seccomp,
-        no_files: std::fs::File::open("/").is_err(),
-        no_network: std::net::UdpSocket::bind("127.0.0.1:0").is_err(),
+        no_files,
+        no_network,
     })
+}
+
+/// Whether a process was ended because it made a call that isn't on the list.
+pub(super) fn forbidden(status: std::process::ExitStatus) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal() == Some(libc::SIGSYS)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = status;
+        false
+    }
 }
 
 /// Elsewhere the server's clock and the engines' own limits have to do.
@@ -82,6 +108,14 @@ mod linux {
         close().is_ok_and(|status| status.ruleset != RulesetStatus::NotEnforced)
     }
 
+    /// What becomes of a call that isn't on the list.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Forbidden {
+        Fails,
+        /// The process is ended before the call does anything.
+        Ends,
+    }
+
     /// All that the engines, the allocator and the end of a process need. None of them
     /// takes a name of anything outside, and none reaches another process.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -114,14 +148,40 @@ mod linux {
         libc::SYS_exit_group,
     ];
 
-    /// Every other call fails as if it weren't permitted. Nothing is killed for it, since
-    /// a C library may try one and do without.
+    /// Allows what is on the list. The stricter of two filters counts, so `Ends` can
+    /// follow `Fails`, and nothing after `Ends`.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    pub(super) fn seccomp() -> bool {
-        use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch, apply_filter};
+    pub(super) fn filter(others: Forbidden) -> bool {
+        use seccompiler::{
+            BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition,
+            SeccompFilter, SeccompRule, TargetArch, apply_filter,
+        };
+        use std::collections::BTreeMap;
+        // Only if the argument at this place is this number.
+        let only = |place, number: u32| {
+            let (whole, same) = (SeccompCmpArgLen::Dword, SeccompCmpOp::Eq);
+            let is = SeccompCondition::new(place, whole, same, number.into()).ok()?;
+            Some(vec![SeccompRule::new(vec![is]).ok()?])
+        };
         let close = || {
-            let rules = ALLOWED.iter().map(|call| (*call, Vec::new())).collect();
-            let refuse = SeccompAction::Errno(libc::EPERM.unsigned_abs());
+            let each = ALLOWED.iter().map(|call| (*call, Vec::new()));
+            let mut rules: BTreeMap<i64, Vec<SeccompRule>> = each.collect();
+            // A program that gives up, as without memory, sends itself a signal. Without
+            // these it would look as if it had made a forbidden call.
+            let own = std::process::id();
+            rules.insert(libc::SYS_tgkill, only(0, own)?);
+            rules.insert(libc::SYS_tkill, only(0, own)?);
+            // Rust's library asks whether what it closes is open.
+            rules.insert(libc::SYS_fcntl, only(1, libc::F_GETFD.unsigned_abs())?);
+            let refuse = match others {
+                Forbidden::Fails => {
+                    // For the second filter, which then takes them away.
+                    rules.insert(libc::SYS_prctl, Vec::new());
+                    rules.insert(libc::SYS_seccomp, Vec::new());
+                    SeccompAction::Errno(libc::EPERM.unsigned_abs())
+                }
+                Forbidden::Ends => SeccompAction::KillProcess,
+            };
             let machine = TargetArch::try_from(std::env::consts::ARCH).ok()?;
             let filter = SeccompFilter::new(rules, refuse, SeccompAction::Allow, machine).ok()?;
             let filter = BpfProgram::try_from(filter).ok()?;
@@ -131,7 +191,7 @@ mod linux {
     }
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    pub(super) fn seccomp() -> bool {
+    pub(super) fn filter(_: Forbidden) -> bool {
         false
     }
 }
@@ -185,6 +245,57 @@ pub(super) fn health(guard: Option<Guard>) -> (WorkerHealth, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Does nothing here. The test below runs it in a process of its own.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn closed() {
+        let Ok(what) = std::env::var("AULORA_TEST_CLOSED") else {
+            return;
+        };
+        use linux::{Forbidden, filter};
+        assert!(filter(Forbidden::Fails));
+        assert!(std::fs::File::open("/").is_err());
+        assert!(filter(Forbidden::Ends));
+        match what.as_str() {
+            "open" => drop(std::fs::File::open("/")),
+            "connect" => drop(std::net::UdpSocket::bind("127.0.0.1:0")),
+            "start" => drop(std::process::Command::new("/bin/true").status()),
+            "thread" => drop(std::thread::Builder::new().spawn(|| {})),
+            "abort" => std::process::abort(),
+            _ => {
+                let many: Vec<String> = (0..100_000).map(|n| n.to_string()).collect();
+                let kept: std::collections::HashSet<&String> = many.iter().collect();
+                std::process::exit(if kept.len() == 100_000 { 7 } else { 8 });
+            }
+        }
+        std::process::exit(9);
+    }
+
+    /// An error could be overlooked, and the end of the process can't.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn a_forbidden_call_ends_the_process() {
+        use std::os::unix::process::ExitStatusExt;
+        let run = |what: &str| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "files::engines::guard::tests::closed"])
+                .env("AULORA_TEST_CLOSED", what)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+        };
+        for what in ["open", "connect", "start", "thread"] {
+            let status = run(what);
+            assert!(forbidden(status), "{what}: {status}");
+        }
+        // Giving up looks like that, and work is done as ever.
+        let gave_up = run("abort");
+        assert!(!forbidden(gave_up));
+        assert_eq!(gave_up.signal(), Some(libc::SIGABRT));
+        assert_eq!(run("work").code(), Some(7));
+    }
 
     #[test]
     fn an_operator_reads_what_is_missing() {

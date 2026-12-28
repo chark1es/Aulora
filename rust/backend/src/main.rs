@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail};
 use aulora_backend::{
-    Error, Settings, State, WORKER, document_worker, import, issue_setup_token, modules,
-    recover_factor, seed_owner, spawn_workers, start,
+    Error, Settings, State, WORKER, WorkerHealth, document_worker, examine_workers, import,
+    issue_setup_token, modules, recover_factor, seed_owner, spawn_workers, start,
 };
 use sqlx::PgPool;
 use std::{net::SocketAddr, path::Path, process::ExitCode};
@@ -49,6 +49,14 @@ async fn serve() -> anyhow::Result<()> {
     let address = std::env::var("AULORA_LISTEN").unwrap_or_else(|_| "127.0.0.1:38200".into());
     let listener = tokio::net::TcpListener::bind(&address).await?;
     println!("listening on {address}");
+    // Once, for those who never run `doctor`. Nobody waits for it.
+    let looked_at = state.clone();
+    tokio::spawn(async move {
+        match examine_workers(&looked_at).await {
+            (WorkerHealth::Ok, said) => println!("{said}"),
+            (_, said) => eprintln!("warning: {said}"),
+        }
+    });
     axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),

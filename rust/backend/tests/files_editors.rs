@@ -556,6 +556,43 @@ async fn the_doctor_learns_what_keeps_the_worker_in() {
     world.server.close().await;
 }
 
+/// The real server says it once when it starts.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_starting_server_says_what_keeps_the_worker_in() {
+    use sqlx::ConnectOptions;
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+        time::Duration,
+    };
+    let Some(world) = world(&[]).await else {
+        return;
+    };
+    let database = world.server.state.pool().connect_options().to_url_lossy();
+    let mut server = Command::new(AULORA)
+        .env_clear()
+        .env("DATABASE_URL", database.as_str())
+        .env("AULORA_SITE_URL", "http://localhost")
+        .env("AULORA_ENCRYPTION_KEY", support::KEY)
+        .env("AULORA_LISTEN", "127.0.0.1:0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let said = BufReader::new(server.stdout.take().unwrap()).lines();
+    let (send, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut said = said.map_while(Result::ok);
+        let _ = send.send(said.any(|line| line.contains("can open no file and no connection")));
+    });
+    let found = lines.recv_timeout(Duration::from_secs(60));
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert_eq!(found, Ok(true));
+    world.server.close().await;
+}
+
 /// An engine that needs more memory than it may have ends its process, not the server.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
@@ -735,8 +772,12 @@ mod scripted {
         assert_eq!(world.count().await, before);
         // Asked again, no worker even starts.
         gate.shut();
-        let refused = world.act("theo", &edit).await.unwrap_err();
-        assert_eq!(refused.code, Code::NotFound);
+        let mut again = edit;
+        for beside in [false, true] {
+            again.beside = beside;
+            let refused = world.act("theo", &again).await.unwrap_err();
+            assert_eq!(refused.code, Code::NotFound);
+        }
         assert!(!gate.0.join("started").exists());
         gate.open();
 

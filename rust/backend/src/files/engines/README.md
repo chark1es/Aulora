@@ -37,15 +37,22 @@ Before it reads the first byte, a worker on Linux closes itself for good:
 
 - **No new privileges**, so no program could give it any.
 - **Landlock** takes away every file, and connections and signals as far as the kernel knows them.
-- **A seccomp filter** allows 26 system calls: reading and writing what is open, memory, time and the
-  end. Everything else fails, such as opening a file, connecting, starting a program or reaching another
-  process. It is there on x86-64 and ARM64.
+- **A seccomp filter** has a short list of system calls: reading and writing what is open, memory, time
+  and the end. Any other, such as opening a file, connecting, starting a program or reaching another
+  process, **ends the worker**, and the request fails. An error instead could be overlooked, and a
+  document could come back with something missing. It is there on x86-64 and ARM64.
 
-A kernel that lacks one of them doesn't stop the worker. It goes on with the rest, and `examine_workers`
-starts one and says what holds. The worker tries to open a file and a connection for that, so the answer
-isn't what was set up but what works. `aulora doctor` shows it once the installer (#198) is merged:
-`operations::examine` has to call it. The three settings below then also go into the operator's list,
-`SETTINGS.md` and both Compose files.
+A kernel that lacks one of them doesn't stop the worker. It goes on with the rest, and the server says so
+once when it starts. `examine_workers` starts a worker for that and says what holds. Each worker has tried
+to open a file and a connection, so the answer isn't what was set up but what works. `aulora doctor` shows
+it too once the installer (#198) is merged: `operations::examine` has to call it. The three settings below
+then also go into the operator's list, `SETTINGS.md` and both Compose files.
+
+With Landlock alone, an attempt to open something fails and the worker goes on. The engines have no code
+that opens anything, and the tests with the filter would end if a library of theirs tried.
+
+If a worker is ended for a forbidden call, the server's log says so. After an update of a library or of the
+C library that can mean that the list in [`guard.rs`](guard.rs) needs one more.
 
 What is left is the processor and the memory it was given, and the answer: a file that took over an engine
 could still give a wrong view of itself. macOS and Windows have none of this.
@@ -57,7 +64,7 @@ more than 2 GiB. One worker gets at most 1 GiB. So with 4 GB two run at once, wh
 
 A smaller server divides the half: with 2 GB, two small files are read at once with about 500 MiB each. A
 file that is large gets all of it and runs alone, and so does one that broke with its share, in a second
-try. It waits until the others are done, and nobody who came later goes first. Who has waited for a
+try. A picture always does. It waits until the others are done, and nobody who came later goes first. Who has waited for a
 minute is told that the server is busy, and can ask again.
 
 | Setting | Meaning | Default |

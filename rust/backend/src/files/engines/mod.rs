@@ -82,6 +82,9 @@ enum Answer {
 
 impl Engines {
     fn ask(&self, task: &Task, files: &[&[u8]]) -> Result<(Vec<Vec<u8>>, bool), Refusal> {
+        // Without enough memory the decoder of a picture refuses instead of breaking, so
+        // there would be no second try. It gets everything at once.
+        let picture = matches!(task.format, Format::Png | Format::Jpeg | Format::Webp);
         let broken = || {
             Refusal::No(
                 "it took too much time or memory, or it is damaged in a way that stops the editor"
@@ -91,7 +94,8 @@ impl Engines {
         let task = serde_json::to_vec(task).map_err(|_| broken())?;
         let mut sections = vec![task.as_slice()];
         sections.extend(files);
-        let mut whole = self.places.large(files.iter().map(|file| file.len()).sum());
+        let size: usize = files.iter().map(|file| file.len()).sum();
+        let mut whole = picture || self.places.large(size);
         let answer = loop {
             let place = self.places.take(whole, self.time + PATIENCE);
             let place = place.ok_or(Refusal::Busy)?;
@@ -101,8 +105,16 @@ impl Engines {
             };
             match process::run(&self.program, limits, &sections) {
                 // A small file can unpack to a large one. It gets another try with
-                // everything, unless it was time that it ran out of.
-                Err(e) if place.shared() && e.kind() != ErrorKind::TimedOut => whole = true,
+                // everything, unless that can't help.
+                Err(e)
+                    if place.shared()
+                        && !matches!(
+                            e.kind(),
+                            ErrorKind::TimedOut | ErrorKind::PermissionDenied
+                        ) =>
+                {
+                    whole = true;
+                }
                 answer => break answer,
             }
         };

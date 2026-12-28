@@ -1,9 +1,9 @@
 //! A worker process: started for one request, given its files, and ended whatever it does.
-use super::{Answer, WORKER};
+use super::{Answer, WORKER, guard::forbidden};
 use std::{
     io::{self, ErrorKind, Read, Write},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Mutex, PoisonError,
         mpsc::{RecvTimeoutError, channel},
@@ -69,14 +69,15 @@ fn answer(from: impl Read) -> io::Result<(Answer, Vec<Vec<u8>>)> {
     Ok((answer, found))
 }
 
-fn end(child: &Mutex<Child>) {
+fn end(child: &Mutex<Child>) -> Option<ExitStatus> {
     let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
     // It may have ended by itself. Either way it is waited for, so none is left behind.
     let _ = child.kill();
-    let _ = child.wait();
+    child.wait().ok()
 }
 
-/// Blocks until the worker has answered or has to be stopped, which is `TimedOut`.
+/// Blocks until the worker has answered or has to be stopped, which is `TimedOut`. If it
+/// did what it may not, that is `PermissionDenied`.
 pub(super) fn run(
     program: &Path,
     limits: Limits,
@@ -117,10 +118,15 @@ pub(super) fn run(
         let found = answer(stdout);
         // Its answer is complete or never will be.
         drop(done);
-        end(child);
-        match clock.join() {
-            Ok(true) if found.is_err() => Err(ErrorKind::TimedOut.into()),
-            _ => found,
+        let status = end(child);
+        let late = clock.join().unwrap_or_default();
+        match found {
+            Err(_) if late => Err(ErrorKind::TimedOut.into()),
+            Err(_) if status.is_some_and(forbidden) => {
+                let why = "it made a system call that isn't on its list";
+                Err(io::Error::new(ErrorKind::PermissionDenied, why))
+            }
+            found => found,
         }
     })
 }
