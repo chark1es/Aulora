@@ -18,6 +18,7 @@ use aulora_api::{
 use aulora_crypto::{BackupCodes as Codes, Secret};
 use axum::{Json, extract::State as Shared};
 use ring::hmac;
+use serde_json::json;
 use sqlx::PgConnection;
 use subtle::ConstantTimeEq;
 
@@ -413,7 +414,13 @@ async fn recover(ctx: &mut Ctx, user: &Id, actor: &str, why: Removal) -> Result<
     if !state(ctx.db(), user).await?.protects() {
         return Err(Error::conflict("That account has no second factor."));
     }
+    // The operator has no account, so the log says it in words.
+    let by = match why {
+        Removal::Operator => "operator",
+        _ => "owner",
+    };
     delete(ctx, user, actor, why).await?;
+    access::audit(ctx, "factor.recover", Some(user), json!({"by": by})).await?;
     sessions::end(ctx, user, Which::All).await?;
     super::password::end_unfinished(ctx, user).await?;
     let email = email(ctx, user).await?;

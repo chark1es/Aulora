@@ -6,9 +6,9 @@ import {
 } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
-import { mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { assertMayParticipate } from "./lib/bans";
+import { mutation, query } from "./lib/functions";
 import { boardContent, requireBoard, requireKanban, writableBoard } from "./lib/kanban";
 import {
   activity,

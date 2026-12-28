@@ -348,6 +348,27 @@ async fn require_tells_hidden_from_forbidden() {
     server.close().await;
 }
 
+/// Identity holds the account's row while it calls this, so it must not wait
+/// for a policy change that waits for that row.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_changes_beside_a_policy_change() {
+    let Some(server) = claimed(&[]).await else {
+        return;
+    };
+    let mut policy = begin(&server).await;
+    change(policy.db()).await.unwrap();
+    let mut ctx = begin(&server).await;
+    let owner = id("owner");
+    let changing = email_changed(&mut ctx, &owner, "new@example.com", true);
+    tokio::time::timeout(Duration::from_secs(5), changing)
+        .await
+        .expect("an address waited for the policy lock")
+        .unwrap();
+    ctx.commit().await.unwrap();
+    drop(policy);
+    server.close().await;
+}
+
 /// One slow command, a ban that has to wait for it, and new commands behind.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_waiting_change_keeps_answers_true_and_lets_commands_pass() {

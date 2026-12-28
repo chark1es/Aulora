@@ -15,6 +15,7 @@ use aulora_api::identity::{ChangeMail, GetMailSettings, TestMail, path};
 use aulora_crypto::Context;
 use axum::{Json, Router, extract::State as Shared, routing::post};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 fn context(id: &str) -> Context {
     Context::new("mail.letter").record(id)
@@ -109,6 +110,7 @@ pub(crate) async fn send_test(state: &State, caller: Option<Caller>, to: &str) -
             .bind(now)
             .execute(ctx.db())
             .await?;
+        access::audit(&mut ctx, "email.sendTest", None, json!({})).await?;
     }
     ctx.commit().await
 }
@@ -133,7 +135,10 @@ async fn change(
     caller.again(ctx.db(), now, true).await?;
     access::require_owner(ctx.db(), &caller.user, now).await?;
     crate::identity::confirmed(&mut ctx).await?;
+    // Not the host, the user or a secret.
+    let saved = json!({"provider": wire.provider});
     settings::save(&mut ctx, &caller.user, wire).await?;
+    access::audit(&mut ctx, "email.settings.update", None, saved).await?;
     ctx.commit().await?;
     Ok(Json(()))
 }

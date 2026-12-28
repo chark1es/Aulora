@@ -25,13 +25,6 @@ import {
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import {
-  internalMutation,
-  type MutationCtx,
-  mutation,
-  type QueryCtx,
-  query,
-} from "./_generated/server";
 import { accountNames } from "./lib/accountNames";
 import { writeAudit } from "./lib/audit";
 import { requireAuth } from "./lib/auth";
@@ -52,6 +45,13 @@ import { requireChannelAccessForUser } from "./lib/channels";
 import { randomToken, sha256Hex } from "./lib/crypto";
 import { getTurnSettings } from "./lib/env";
 import { loadEffectiveEnv } from "./lib/envOverrides";
+import {
+  internalMutation,
+  type MutationCtx,
+  mutation,
+  type QueryCtx,
+  query,
+} from "./lib/functions";
 import {
   findGuestSession,
   guestLinkError,

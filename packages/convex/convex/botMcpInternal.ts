@@ -8,9 +8,9 @@
 import { BOT_MCP_RATE_LIMIT, type BotMcpScope } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { internalMutation, internalQuery } from "./_generated/server";
 import { authorizeMcpToken } from "./lib/botMcpAuth";
 import { runReadTool, runWriteTool, type ToolResult } from "./lib/botMcpRun";
+import { internalMutation, internalQuery } from "./lib/functions";
 import { enforceRateLimit } from "./lib/rateLimit";
 
 /** The non-secret facts the HTTP layer needs after authorizing a request. */

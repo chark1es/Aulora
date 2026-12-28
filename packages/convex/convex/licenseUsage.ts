@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalMutation, internalQuery, query } from "./_generated/server";
+import { internalMutation, internalQuery, query } from "./lib/functions";
 import { requireInstanceAdmin } from "./lib/instance";
 import { recordLicenseActivity } from "./lib/licenseActivity";
 

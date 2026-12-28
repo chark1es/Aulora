@@ -4,10 +4,10 @@
 use super::{
     Client, MINUTE_MS,
     accounts::{self, Identity, NewAccount, Resolved},
-    digest, email_key, limited, secret, sessions, sign_in,
+    digest, email_key, secret, sessions, sign_in,
 };
 use crate::{
-    Caller, Ctx, Error, Result, State, access,
+    Caller, Ctx, Error, Result, State, access, limit,
     mail::{self, Letter},
     stored_id,
 };
@@ -17,6 +17,7 @@ use aulora_api::{
 };
 use axum::{Json, extract::State as Shared, response::Response};
 use serde_json::Value;
+use sqlx::PgConnection;
 use subtle::ConstantTimeEq;
 
 const LIFE_MS: i64 = 30 * MINUTE_MS;
@@ -103,9 +104,10 @@ pub(super) async fn ask(ctx: &mut Ctx, email: &str, purpose: Purpose<'_>) -> Res
     })
 }
 
-/// Before a mail goes to an address that the caller only typed.
-pub(super) async fn limit_mail(state: &State, email: &str) -> Result<()> {
-    limited(state, &email_key("mail", email), 5, 1).await
+/// Before a mail goes to an address that someone only typed. It protects the
+/// person there from a flood, whoever asks for it.
+pub(super) async fn limit_mail(db: &mut PgConnection, now: i64, email: &str) -> Result<()> {
+    limit::take_hourly(db, now, &email_key("mail", email), 5, 6).await
 }
 
 fn wrong() -> Error {
@@ -153,16 +155,21 @@ pub(super) async fn verify(
         .bind(&id)
         .execute(ctx.db())
         .await?;
+    let mut ended = false;
     let sign_in = if let Some(user) = user {
         // This proves the address and nothing else, so it starts no session.
         accounts::verified_now(&mut ctx, &stored_id(user)?, &email).await?;
         None
     } else if let Some(identity) = identity {
         let identity: Identity = serde_json::from_value(identity)?;
-        let Resolved::User(user) = accounts::resolve(&mut ctx, &identity, true).await? else {
+        let Resolved::User(user, removed) = accounts::resolve(&mut ctx, &identity, true).await?
+        else {
             return Err(anyhow::anyhow!("a proven address counts as unproven").into());
         };
-        Some(sign_in::proven(&mut ctx, &user, sessions::Proof::Provider, &wire.device).await?)
+        ended = removed.is_some();
+        let sign_in =
+            sign_in::proven(&mut ctx, &user, sessions::Proof::Provider, &wire.device).await?;
+        Some(sign_in::noting(sign_in, removed))
     } else {
         accounts::lock_email(&mut ctx, &email).await?;
         if accounts::by_email(ctx.db(), &email).await?.is_some() {
@@ -182,6 +189,9 @@ pub(super) async fn verify(
         Some(sign_in::proven(&mut ctx, &user, sessions::Proof::Password, &wire.device).await?)
     };
     ctx.commit().await?;
+    if ended {
+        tokio::time::sleep(crate::SETTLE).await;
+    }
     Ok(match sign_in {
         Some(sign_in) => sessions::respond(client, sign_in),
         None => axum::response::IntoResponse::into_response(Json(())),
@@ -209,7 +219,6 @@ pub(super) async fn resend(
     .fetch_optional(ctx.db())
     .await?;
     let (email, real) = row.ok_or_else(|| Error::conflict("Start again to get another code."))?;
-    limit_mail(&state, &email).await?;
     // The same work for an address that has an account, so that the time
     // doesn't tell the two apart.
     let letter = if real {
@@ -237,7 +246,7 @@ pub(super) async fn verify_own(
     .fetch_optional(ctx.db())
     .await?;
     let email = email.ok_or_else(|| Error::conflict("Your address is already confirmed."))?;
-    limit_mail(&state, &email).await?;
+    limit_mail(ctx.db(), now, &email).await?;
     let mailed = ask(&mut ctx, &email, Purpose::Own(&caller.user)).await?;
     ctx.commit().await?;
     Ok(super::Private(Json(mailed)))

@@ -310,8 +310,8 @@ async fn up_to_date(pool: &PgPool, modules: &[Module]) -> anyhow::Result<()> {
     match state {
         installation::Schema::Current => Ok(()),
         installation::Schema::Behind(count) => anyhow::bail!(
-            "the database is behind this server by {count} migrations. Run the setup service \
-             (`aulora setup-database`) first"
+            "the database is behind this server by {count} migrations. Run `aulora setup-database`, \
+             or set AULORA_MIGRATION_DATABASE_URL to the role that owns the tables"
         ),
         installation::Schema::Ahead(version) => anyhow::bail!(
             "the database was changed by a newer server (migration {version}). Start that version \

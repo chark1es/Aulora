@@ -3,10 +3,20 @@
 One process with Postgres. It serves commands, queries and live streams to every client.
 The wire types are in [`aulora-api`](../crates/api/src/lib.rs).
 
-Run it with `DATABASE_URL`, `AULORA_SITE_URL` and, if needed, `AULORA_LISTEN`
-(`127.0.0.1:38200` by default). It migrates the database before it listens. Put TLS in front.
-A [real deployment](../deploy/README.md) has separate database roles. There `aulora setup-database`
-migrates, and the server only checks.
+Run it with
+
+- `AULORA_SITE_URL`, the public address, and if needed `AULORA_LISTEN` (`127.0.0.1:38200`)
+- `DATABASE_URL`, for a database role that owns nothing
+- `AULORA_MIGRATION_DATABASE_URL`, for the role that owns the tables
+- `AULORA_ENCRYPTION_KEY`, or a key manager as [the crypto crate](../crates/crypto/README.md#root-keys)
+  describes.
+
+It migrates the database, gives the serving role its rights, and then listens. Put TLS in front.
+Without `AULORA_MIGRATION_DATABASE_URL`, a server with separate roles only checks that its migrations
+have run. A [real deployment](../deploy/README.md) does it that way: `aulora setup-database` migrates,
+and the server never learns the owner's password.
+Except on localhost, it refuses to start if the serving role could change the tables, because then
+nothing would protect [second factors](src/identity/README.md#second-factors) from it.
 
 ## Add a feature
 
@@ -50,6 +60,17 @@ table as `dead`.
 **Rate limits by address.** Extract `Address`. It believes `X-Forwarded-For` only from the
 proxies in `AULORA_TRUSTED_PROXIES`, a list of addresses or CIDR ranges. Without that setting
 everyone behind a proxy shares the proxy's limit. IPv6 counts by /64.
+
+**Secrets.** Seal them with `state.keys()` under a `Context` that names what they belong to. Never
+put a password, code or token into a command: its receipt keeps a digest of the arguments and a
+copy of the output for 31 days. Use a route instead.
+
+**People.** Check `access` for what someone may do. For a sensitive change also call
+`identity::confirmed`, which wants a password or second factor from the last ten minutes. Send
+mail with `mail::enqueue` inside the transaction.
+
+**Append-only tables.** List them with `Module::append_only`, and the serving role can't change
+their rows.
 
 **Endings.** Implement `Cleanup` for rows that belong to a session or a person, such as push
 tokens. It runs when a session ends and when an account is deleted.

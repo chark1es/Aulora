@@ -71,6 +71,11 @@ ENTRYPOINT ["/app/backup/entrypoint.sh"]
 # does not invalidate the cached layers above.
 ARG VERSION=dev
 ARG REVISION=unknown
+# The final 1.x export records what produced it (see bridge.mjs). Keep the engine
+# equal to the image above and in docker-compose.yml; a test compares them.
+ENV AULORA_SOURCE_VERSION=${VERSION} \
+    AULORA_SOURCE_REVISION=${REVISION} \
+    AULORA_ENGINE_IMAGE=ghcr.io/convex/convex-backend@sha256:b756b06641d15a55b5ec0692897ce5ad3715ddccfd02e1e213621e9e764255c8
 LABEL org.opencontainers.image.title="aulora-backup" \
       org.opencontainers.image.source="https://github.com/chark1es/Aulora" \
       org.opencontainers.image.version="${VERSION}" \

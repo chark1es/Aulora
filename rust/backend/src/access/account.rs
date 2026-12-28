@@ -158,14 +158,16 @@ async fn role_named(ctx: &mut Ctx, name: &str) -> Result<String> {
     Ok(id.into())
 }
 
-/// Identity calls this when an address changes or becomes verified.
+/// Identity calls this when an address changes or becomes verified. It needs no
+/// policy lock, because an address only matters to someone who joins later. It
+/// must not take one: identity holds the account's row here, and a deletion
+/// locks policy before that row.
 pub(crate) async fn email_changed(
     ctx: &mut Ctx,
     user: &Id,
     email: &str,
     verified: bool,
 ) -> Result<()> {
-    change(ctx.db()).await?;
     save_address(ctx.db(), user, email, verified).await
 }
 
@@ -227,7 +229,7 @@ pub(crate) async fn claim_owner(ctx: &mut Ctx, user: &Id, workspace: &str) -> Re
         .bind(now)
         .execute(ctx.db())
         .await?;
-    audit_as(ctx, Some(user), "server.claim", Some(user), json!({})).await?;
+    audit_as(ctx, Some(user), "setup.claim", Some(user), json!({})).await?;
     member_changed(ctx, user);
     someone_changed(ctx, user);
     Ok(())

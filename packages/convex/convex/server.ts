@@ -1,7 +1,6 @@
 import { Permission, resolveFeatureFlags } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import type { QueryCtx } from "./_generated/server";
-import { mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import {
   API_VERSION,
@@ -11,6 +10,8 @@ import {
   getPublicAuthConfig,
 } from "./lib/env";
 import { loadEffectiveEnv } from "./lib/envOverrides";
+import { readFreezePhase } from "./lib/freeze";
+import { mutation, query } from "./lib/functions";
 import { effectiveMaxUploadBytes } from "./lib/instance";
 import { ownerIdsOf } from "./lib/owners";
 import { requireWorkspacePermission } from "./lib/permissions";
@@ -136,6 +137,9 @@ async function buildPublicConfig(ctx: QueryCtx) {
     apiVersion: API_VERSION,
     // Compatibility policy for this release; see `ClientVersionPolicy`.
     clientVersion,
+    // Additive: the 2.0 move in progress, so a current client can explain why
+    // sending stopped. Absent on older servers, which clients read as open.
+    bridge: { phase: await readFreezePhase(ctx) },
     // Operator kill switches; all false (features enabled) by default.
     features,
     convexUrl: env.CONVEX_CLOUD_URL ?? "",
