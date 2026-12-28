@@ -403,11 +403,13 @@ mod tests {
         drop(store);
         let again = SqliteBackend::open(&root, &account);
         #[cfg(unix)]
-        {
-            assert!(child.try_wait()?.is_none(), "the child ended too early");
-            child.kill()?;
-            child.wait()?;
-        }
+        let running = child.try_wait().unwrap().is_none();
+        #[cfg(unix)]
+        child.kill().unwrap();
+        #[cfg(unix)]
+        child.wait().unwrap();
+        #[cfg(unix)]
+        assert!(running, "the child ended too early");
         #[cfg(not(unix))]
         drop(copy);
         // The new owner is protected, whatever happens to the old copies.
