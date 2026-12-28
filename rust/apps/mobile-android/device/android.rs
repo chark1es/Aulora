@@ -210,4 +210,4 @@ bind! { AudioManager => "android.media.AudioManager",
     },
 }
 
-include!(concat!(env!("OUT_DIR"), "/device_bridge.rs"));
+include!(concat!(env!("OUT_DIR"), "/device.rs"));

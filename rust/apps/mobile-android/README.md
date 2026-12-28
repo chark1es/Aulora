@@ -49,7 +49,7 @@ differently for them.
 
 | Criterion | Evidence |
 | --- | --- |
-| Generated JNI for the activity, adapter, service and listeners | One table for each APK in the [bridge generator](../../crates/bridge-generator/src/lib.rs). CI writes the code again and compares it with `generated` |
+| Generated JNI for the activity, adapter, service and listeners | Tables in the [bridge generator](../../crates/bridge-generator/src/lib.rs). CI writes the code again and compares it with `generated` |
 | Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, aligned for 16 KB pages, every class that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
 | RecyclerView timeline | [timeline](device/checks/timeline.rs): 10,000 messages of mixed height in a few recycled rows. Older ones arrive above without moving the page. Keyboard focus comes back to a row that was recycled |
 | Text composition and keyboard | [typing](device/checks/typing.rs): a scripted keyboard composes through Android's input connection. Japanese, emoji and right-to-left text are sent exactly once. The message field stays above the keyboard, even one that claims the whole screen |
@@ -139,21 +139,20 @@ on an ordinary phone.
 
 | Part | Does |
 | --- | --- |
-| [bridge-generator](../../crates/bridge-generator/src/lib.rs) | Writes all the Java, the matching Rust declarations and the shrinker rules from one table for each APK |
+| [bridge-generator](../../crates/bridge-generator/src/lib.rs) | Writes all the Java, the matching Rust declarations and the shrinker rules, from one table for each crate that needs some |
 | `generated` | What the generator wrote, for review. CI fails if it differs. Builds make their own copy |
-| `src/android` | Typed bindings for the Android classes in use |
-| `src/callbacks` | Finds out who each Android callback is for, and passes it on |
-| `src/registry.rs`, `src/session.rs` | One session for each activity, and which screen it shows |
+| [ui-android](../../crates/ui-android/src/lib.rs) | What any screen needs: bindings for views, the list, text fields, Back, insets, and callbacks that find the right screen or nobody |
+| `src/android` | Bindings for what only this app uses: audio and its service |
+| `src/callbacks` | What the activity and the audio service do |
+| `src/state.rs` | What one activity shows, shared by its screens. Nothing in it refers to a view |
 | `src/model` | What the app knows and what each action does to it, without any Android types |
 | `src/screens` | One module for each screen |
-| `src/widgets` | Ember Loam controls, the list, and Back |
 | `src/voice` | The foreground audio service and its audio thread |
-| `src/diagnostics.rs` | Counters that `adb shell dumpsys activity` prints, without any message text |
 | `device` | The device tests, in an APK of their own |
 | `res/values`, `res/values-night` | Light and dark launch window, system bars and cursor |
 
 To add a screen, add its file to `src/screens` and its model to `src/model`, then name both
-in `Route` and in `screens::show`. To add a callback, add it to the generator's table and
+in `Route` and in `screens::show`. A widget that a second screen needs goes in `ui-android`. To add a callback, add it to the generator's table and
 write the function that the build then asks for.
 
 - The `jni` crate's wrappers turn a Rust error or panic into a Java exception.

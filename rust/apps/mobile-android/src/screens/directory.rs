@@ -1,6 +1,9 @@
 //! The list of conversations, with a search field that filters it.
 
+use std::rc::Rc;
+
 use aulora_tokens::Size;
+use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{
     Env,
     errors::Result,
@@ -8,8 +11,8 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use super::{Base, Screen, rows, show};
-use crate::{android::*, session::Session, widgets::*};
+use super::{OFFLINE, rows, show};
+use crate::{android::*, state::State};
 
 const CLEAR_BUTTON: jint = 100;
 const AUDIO_BUTTON: jint = 101;
@@ -23,6 +26,7 @@ const IME_OPTIONS: jint = 0x1000_0000 | 0x0200_0000 | 6;
 const NO_MATCHES: &str = "No matches";
 
 pub struct Directory {
+    state: Rc<State>,
     number: jint,
     base: Base,
     list: List,
@@ -34,16 +38,26 @@ pub struct Directory {
 }
 
 impl Directory {
-    pub fn new(env: &mut Env, session: &Session, number: jint) -> Result<Self> {
+    pub fn new(env: &mut Env, host: &Host, state: Rc<State>, number: jint) -> Result<Self> {
         let query = {
-            let mut model = session.model.borrow_mut();
+            let mut model = state.model.borrow_mut();
             model.chat.refresh();
             model.chat.search.query().to_owned()
         };
-        let style = &session.style;
-        let context: &Context = session.activity.as_ref();
+        let style = &host.style;
+        let context: &Context = host.activity.as_ref();
         let background = style.palette.bg;
-        let frame = Frame::new(env, session, number, "Conversations", background, false)?;
+        let frame = Frame::new(
+            env,
+            host,
+            number,
+            &Heading {
+                title: "Conversations",
+                note: OFFLINE,
+                goes_back: false,
+            },
+            background,
+        )?;
         let audio = style.button(env, context, AUDIO_BUTTON, "Audio", None, &frame.click)?;
         add(env, &frame.header, &audio, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
 
@@ -61,10 +75,10 @@ impl Directory {
         add(env, &bar, &clear, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
         add(env, &frame.root, &bar, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         // After the text is in, which would count as a change.
-        let changed = SearchListener::new(env, session.id, number)?;
+        let changed = SearchListener::new(env, host.id, number)?;
         let text: &TextView = field.as_ref();
         text.add_text_changed_listener(env, &changed)?;
-        frame.back.take(env, session, !query.is_empty())?;
+        frame.back.take(env, host, !query.is_empty())?;
 
         let empty = style.text(
             env,
@@ -76,9 +90,10 @@ impl Directory {
         set_text(env, &empty, NO_MATCHES)?;
         style.pad(env, empty.as_ref(), 4, 3)?;
         add(env, &frame.root, &empty, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-        let list = List::new(env, session, number, &frame.root, "Conversations", false)?;
-        list.divide(env, session)?;
+        let list = List::new(env, host, number, &frame.root, "Conversations", false)?;
+        list.divide(env, host)?;
         Ok(Self {
+            state,
             number,
             list,
             field: env.new_global_ref(&field)?,
@@ -100,12 +115,16 @@ impl Directory {
         show_if(env, self.empty.as_ref(), matches == 0)
     }
 
-    fn open(&self, env: &mut Env, session: &Session, row: &View) -> Result<()> {
+    fn open(&self, env: &mut Env, host: &Host, row: &View) -> Result<()> {
         let Some(position) = self.list.position(env, row)? else {
             return Ok(());
         };
-        let opened = session.model.borrow_mut().chat.open(position);
-        if opened { show(env, session) } else { Ok(()) }
+        let opened = self.state.model.borrow_mut().chat.open(position);
+        if opened {
+            show(env, host, &self.state)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -114,39 +133,39 @@ impl Screen for Directory {
         &self.base.root
     }
 
-    fn fill(&self, env: &mut Env, session: &Session) -> Result<()> {
-        self.show_empty(env, self.rows(session))?;
+    fn fill(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.show_empty(env, self.rows())?;
         self.list.fill(env)
     }
 
-    fn close(&self, env: &mut Env, session: &Session) -> Result<()> {
-        self.base.close(env, session)?;
+    fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.base.close(env, host)?;
         self.list.close(env)
     }
 
     /// Only registered during a search. Android leaves the app otherwise.
-    fn back(&self, env: &mut Env, _: &Session) -> Result<()> {
+    fn back(&self, env: &mut Env, _: &Host) -> Result<()> {
         self.clear_search(env)
     }
 
-    fn click(&self, env: &mut Env, session: &Session, id: jint, view: &View) -> Result<()> {
+    fn click(&self, env: &mut Env, host: &Host, id: jint, view: &View) -> Result<()> {
         match id {
             CLEAR_BUTTON => self.clear_search(env),
-            CONVERSATION_ROW => self.open(env, session, view),
+            CONVERSATION_ROW => self.open(env, host, view),
             AUDIO_BUTTON => {
-                session.model.borrow_mut().audio = true;
-                show(env, session)
+                self.state.model.borrow_mut().audio = true;
+                show(env, host, &self.state)
             }
             _ => Ok(()),
         }
     }
 
-    fn text_changed(&self, env: &mut Env, session: &Session, text: String) -> Result<()> {
-        let (before, after) = session.model.borrow_mut().chat.filter(text);
+    fn text_changed(&self, env: &mut Env, host: &Host, text: String) -> Result<()> {
+        let (before, after) = self.state.model.borrow_mut().chat.filter(text);
         self.list.changed(env)?;
         if before.active != after.active {
             show_if(env, self.clear.as_ref(), after.active)?;
-            self.base.back.take(env, session, after.active)?;
+            self.base.back.take(env, host, after.active)?;
         }
         if before.matches != after.matches {
             self.show_empty(env, after.matches)?;
@@ -160,26 +179,26 @@ impl Screen for Directory {
         Ok(())
     }
 
-    fn rows(&self, session: &Session) -> usize {
-        session.model.borrow().chat.conversations()
+    fn rows(&self) -> usize {
+        self.state.model.borrow().chat.conversations()
     }
 
-    fn row_id(&self, session: &Session, position: usize) -> jlong {
-        let model = session.model.borrow();
+    fn row_id(&self, position: usize) -> jlong {
+        let model = self.state.model.borrow();
         model.chat.conversation_id(position).unwrap_or(-1)
     }
 
     fn new_row<'local>(
         &self,
         env: &mut Env<'local>,
-        session: &Session,
+        host: &Host,
         _: &ViewGroup,
     ) -> Result<View<'local>> {
-        rows::new_conversation(env, session, self.number, CONVERSATION_ROW)
+        rows::new_conversation(env, host, self.number, CONVERSATION_ROW)
     }
 
-    fn fill_row(&self, env: &mut Env, session: &Session, row: &View, at: usize) -> Result<()> {
-        let content = session.model.borrow().chat.conversation(at);
+    fn fill_row(&self, env: &mut Env, host: &Host, row: &View, at: usize) -> Result<()> {
+        let content = self.state.model.borrow().chat.conversation(at);
         match content {
             Some(content) => rows::fill_conversation(env, row, &content),
             None => Ok(()),
@@ -194,8 +213,8 @@ impl Screen for Directory {
         self.list.scroll_state(env, state)
     }
 
-    fn laid_out(&self, env: &mut Env, session: &Session) -> Result<()> {
-        let rows = self.rows(session);
-        self.list.laid_out(env, &session.style, rows, |_| None)
+    fn laid_out(&self, env: &mut Env, host: &Host) -> Result<()> {
+        let rows = self.rows();
+        self.list.laid_out(env, &host.style, rows, |_| None)
     }
 }

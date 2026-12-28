@@ -79,10 +79,10 @@ fn leaks(
     open_all(times)?;
     let after = held(phone, process)?;
     let grew = after.values().sum::<u64>() >= before.values().sum::<u64>() + MOST;
-    // The app's own classes have no excuse at all.
+    // Our own classes have no excuse at all, whichever crate they come from.
     let own = after
         .iter()
-        .any(|(class, &now)| class.starts_with(APP) && now > count(&before, class));
+        .any(|(class, &now)| class.starts_with("dev.spwnd.") && now > count(&before, class));
     Ok((grew || own, before, after))
 }
 

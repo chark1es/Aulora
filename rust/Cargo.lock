@@ -663,6 +663,7 @@ dependencies = [
  "aulora-bridge-generator",
  "aulora-chat",
  "aulora-tokens",
+ "aulora-ui-android",
  "jni",
 ]
 
@@ -742,6 +743,15 @@ dependencies = [
 [[package]]
 name = "aulora-tokens"
 version = "0.1.0"
+
+[[package]]
+name = "aulora-ui-android"
+version = "0.1.0"
+dependencies = [
+ "aulora-bridge-generator",
+ "aulora-tokens",
+ "jni",
+]
 
 [[package]]
 name = "aulora-ui-gpui"

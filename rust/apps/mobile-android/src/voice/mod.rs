@@ -10,6 +10,7 @@ mod notification;
 
 use std::cell::{Cell, RefCell};
 
+use aulora_ui_android::Host;
 use jni::{
     Env,
     errors::Result,
@@ -22,7 +23,6 @@ use self::engine::Engine;
 use crate::{
     android::*,
     model::voice::{Order, Phase, Reason, Voice, next, preferred},
-    session,
 };
 
 const MICROPHONE: &str = "android.permission.RECORD_AUDIO";
@@ -74,12 +74,8 @@ fn change(env: &mut Env, change: impl FnOnce(&mut Voice)) -> Result<()> {
     if STATE.replace(state) == state {
         return Ok(());
     }
-    for session in session::all() {
-        if let Some(shown) = session.shown() {
-            shown.audio_changed(env, &session)?;
-        }
-    }
-    Ok(())
+    // The audio screen may be open.
+    Host::refresh_all(env)
 }
 
 /// Asks for the microphone, and for a notification while it is on. Android

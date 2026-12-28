@@ -16,6 +16,7 @@ crate-type = ["cdylib"]
 [dependencies]
 aulora-chat = { path = "../../crates/chat" }
 aulora-tokens = { path = "../../crates/tokens" }
+aulora-ui-android = { path = "../../crates/ui-android" }
 jni = "=0.22.5"
 
 [build-dependencies]

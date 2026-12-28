@@ -1,10 +1,13 @@
 //! Starts and stops the audio check, and shows where the sound goes.
 
+use std::rc::Rc;
+
 use aulora_tokens::Size;
+use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
-use super::{Base, Screen, show};
-use crate::{android::*, model::voice::output_name, session::Session, voice, widgets::*};
+use super::{OFFLINE, show};
+use crate::{android::*, model::voice::output_name, state::State, voice};
 
 const TOGGLE_BUTTON: jint = 100;
 const OUTPUT_BUTTON: jint = 101;
@@ -17,6 +20,7 @@ const HIDDEN: &str = "Notifications are off for Aulora, so there is no reminder 
     while audio is on.";
 
 pub struct Audio {
+    state: Rc<State>,
     base: Base,
     status: Global<TextView<'static>>,
     hidden: Global<TextView<'static>>,
@@ -25,11 +29,21 @@ pub struct Audio {
 }
 
 impl Audio {
-    pub fn new(env: &mut Env, session: &Session, number: jint) -> Result<Self> {
-        let style = &session.style;
+    pub fn new(env: &mut Env, host: &Host, state: Rc<State>, number: jint) -> Result<Self> {
+        let style = &host.style;
         let palette = style.palette;
-        let context: &Context = session.activity.as_ref();
-        let frame = Frame::new(env, session, number, "Audio", palette.bg, true)?;
+        let context: &Context = host.activity.as_ref();
+        let frame = Frame::new(
+            env,
+            host,
+            number,
+            &Heading {
+                title: "Audio",
+                note: OFFLINE,
+                goes_back: true,
+            },
+            palette.bg,
+        )?;
         // Large text in landscape can need more room than there is.
         let scroll = ScrollView::new(env, context)?;
         add(env, &frame.root, &scroll, MATCH_PARENT, 0, 1.)?;
@@ -60,6 +74,7 @@ impl Audio {
         name(env, output.as_ref(), "Audio output")?;
         add(env, &column, &output, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
         Ok(Self {
+            state,
             status: env.new_global_ref(&status)?,
             hidden: env.new_global_ref(&hidden)?,
             toggle: env.new_global_ref(&toggle)?,
@@ -74,31 +89,31 @@ impl Screen for Audio {
         &self.base.root
     }
 
-    fn fill(&self, env: &mut Env, session: &Session) -> Result<()> {
-        self.audio_changed(env, session)
+    fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.refresh(env, host)
     }
 
-    fn close(&self, env: &mut Env, session: &Session) -> Result<()> {
-        self.base.close(env, session)
+    fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.base.close(env, host)
     }
 
     /// Audio goes on, and its notification leads back.
-    fn back(&self, env: &mut Env, session: &Session) -> Result<()> {
-        session.model.borrow_mut().audio = false;
-        show(env, session)
+    fn back(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.state.model.borrow_mut().audio = false;
+        show(env, host, &self.state)
     }
 
-    fn click(&self, env: &mut Env, session: &Session, id: jint, _: &View) -> Result<()> {
+    fn click(&self, env: &mut Env, host: &Host, id: jint, _: &View) -> Result<()> {
         match id {
             TOGGLE_BUTTON if voice::state().is_on() => voice::stop(env),
             // Starts once Android reports what the person allowed.
-            TOGGLE_BUTTON => voice::ask(env, &session.activity),
+            TOGGLE_BUTTON => voice::ask(env, &host.activity),
             OUTPUT_BUTTON => voice::switch_output(env),
             _ => Ok(()),
         }
     }
 
-    fn audio_changed(&self, env: &mut Env, _: &Session) -> Result<()> {
+    fn refresh(&self, env: &mut Env, _: &Host) -> Result<()> {
         let state = voice::state();
         set_text(env, &self.status, state.status())?;
         show_if(env, self.hidden.as_ref(), state.is_on() && state.hidden)?;

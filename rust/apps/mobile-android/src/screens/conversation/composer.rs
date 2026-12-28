@@ -2,10 +2,11 @@
 //! own text, so the draft and its reply wait out an edit untouched.
 
 use aulora_tokens::Size;
+use aulora_ui_android::{Host, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
 use super::{CANCEL_BUTTON, CANCEL_EDIT_BUTTON, SAVE_BUTTON, SEND_BUTTON};
-use crate::{android::*, model::edit::Edit, session::Session, widgets::*};
+use crate::{android::*, model::edit::Edit};
 
 /// The server rejects longer messages (`MAX_BODY` in aulora-protocol). Android
 /// counts UTF-16 units, so this is never the looser of the two. It covers what
@@ -34,14 +35,14 @@ impl Composer {
     /// Adds both to `root`, showing the message field.
     pub fn new(
         env: &mut Env,
-        session: &Session,
+        host: &Host,
         root: &LinearLayout,
         draft: &str,
         reply: Option<&str>,
         click: &ButtonListener,
     ) -> Result<Self> {
-        let style = &session.style;
-        let context: &Context = session.activity.as_ref();
+        let style = &host.style;
+        let context: &Context = host.activity.as_ref();
         let compose = LinearLayout::new(env, context)?;
         compose.set_orientation(env, VERTICAL)?;
         let cancel = (CANCEL_BUTTON, "Cancel reply");
@@ -95,9 +96,9 @@ impl Composer {
     }
 
     /// Focusing a field that already has focus leaves its text and keyboard alone.
-    pub fn focus(&self, env: &mut Env, session: &Session) -> Result<()> {
+    pub fn focus(&self, env: &mut Env, host: &Host) -> Result<()> {
         self.view().request_focus(env)?;
-        show_keyboard(env, session.activity.as_ref(), self.view())
+        show_keyboard(env, host.activity.as_ref(), self.view())
     }
 
     pub fn show_reply(&self, env: &mut Env, preview: Option<&str>) -> Result<()> {
@@ -131,10 +132,10 @@ impl Composer {
     }
 
     /// Goes to the editor, whose text stays as it is, and reads out `spoken`.
-    pub fn keep_editing(&self, env: &mut Env, session: &Session, spoken: &str) -> Result<()> {
+    pub fn keep_editing(&self, env: &mut Env, host: &Host, spoken: &str) -> Result<()> {
         let field: &View = self.edited.as_ref();
         field.request_focus(env)?;
-        show_keyboard(env, session.activity.as_ref(), field)?;
+        show_keyboard(env, host.activity.as_ref(), field)?;
         say(env, field, spoken)
     }
 }

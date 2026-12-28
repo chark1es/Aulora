@@ -1,9 +1,11 @@
 use super::*;
 
+const ALL: [&Bridge; 3] = [&UI, &APP, &DEVICE];
+
 fn source(bridge: &Bridge, class: &str) -> String {
     let file = format!("/{class}.java");
     bridge
-        .java()
+        .java("some_library")
         .into_iter()
         .find(|source| source.path.ends_with(&file))
         .unwrap()
@@ -12,13 +14,13 @@ fn source(bridge: &Bridge, class: &str) -> String {
 
 #[test]
 fn a_listener_forwards_its_owner_and_only_the_wanted_arguments() {
-    let java = source(&APP, "ScrollListener");
+    let java = source(&UI, "ScrollListener");
     assert!(java.contains("nativeOnScrollStateChanged(session, screen, state);"));
     assert!(java.contains(
         "static native void nativeOnScrollStateChanged(long session, int screen, int state);"
     ));
     assert!(
-        APP.rust()
+        UI.rust()
             .contains("sig = (session: jlong, screen: jint, state: jint),")
     );
 }
@@ -26,7 +28,7 @@ fn a_listener_forwards_its_owner_and_only_the_wanted_arguments() {
 #[test]
 fn the_activity_calls_android_first_and_numbers_its_session() {
     let java = source(&APP, "SpikeActivity");
-    assert!(java.contains("System.loadLibrary(\"aulora_mobile_android\")"));
+    assert!(java.contains("System.loadLibrary(\"some_library\")"));
     assert!(java.contains("private final long session = ++sessions;"));
     assert!(java.contains("super.onCreate(state);\n        nativeOnCreate(session, this, state);"));
     assert!(java.contains("super.onPause();\n        nativeOnPause(session, this);"));
@@ -37,27 +39,27 @@ fn the_activity_calls_android_first_and_numbers_its_session() {
 
 #[test]
 fn an_adapter_subclass_answers_with_its_own_row_type() {
-    let java = source(&APP, "RowAdapter");
+    let java = source(&UI, "RowAdapter");
     assert!(java.contains(
         "class RowAdapter extends androidx.recyclerview.widget.RecyclerView.Adapter<RowHolder> {"
     ));
     assert!(java.contains(
-        "public dev.spwnd.aulora.rustspike.RowHolder onCreateViewHolder(android.view.ViewGroup parent, int kind) {\n        \
+        "public dev.spwnd.aulora.ui.RowHolder onCreateViewHolder(android.view.ViewGroup parent, int kind) {\n        \
          return nativeOnCreateViewHolder(session, screen, parent);"
     ));
-    let row = source(&APP, "RowHolder");
+    let row = source(&UI, "RowHolder");
     assert!(row.contains("super(row);"));
-    let labels = source(&APP, "Labels");
+    let labels = source(&UI, "Labels");
     assert!(labels.contains("super();") && labels.contains("this.hold = hold;"));
     // Neither calls back, so neither says who made it.
     assert!(!row.contains("session") && !labels.contains("session"));
-    assert!(APP.rust().contains("fn new(row: View)"));
+    assert!(UI.rust().contains("fn new(row: View)"));
 }
 
 #[test]
 fn only_classes_that_need_androidx_are_kept_apart() {
-    for bridge in [&APP, &DEVICE] {
-        for source in bridge.java() {
+    for bridge in ALL {
+        for source in bridge.java("some_library") {
             let apart = source.path.starts_with("java-androidx/");
             assert!(apart || source.path.starts_with("java/"));
             assert_eq!(source.text.contains("androidx."), apart, "{}", source.path);
@@ -68,7 +70,7 @@ fn only_classes_that_need_androidx_are_kept_apart() {
 /// Anything that Rust reaches by name in the APK has to survive the shrinker.
 #[test]
 fn the_shrinker_keeps_every_class_and_member_that_rust_names() {
-    for bridge in [&APP, &DEVICE] {
+    for bridge in ALL {
         let rules = bridge.keep_rules();
         for stub in bridge.stubs {
             let rule = format!(
@@ -88,7 +90,7 @@ fn the_shrinker_keeps_every_class_and_member_that_rust_names() {
             }
         }
     }
-    let rules = APP.keep_rules();
+    let rules = UI.keep_rules();
     assert!(
         rules.contains("    void setAdapter(androidx.recyclerview.widget.RecyclerView$Adapter);\n")
     );
@@ -96,11 +98,22 @@ fn the_shrinker_keeps_every_class_and_member_that_rust_names() {
     assert!(rules.contains("    <init>(android.content.Context, int);\n"));
 }
 
+/// Two crates share the app's library, so the shrinker needs the rules of both.
 #[test]
-fn a_library_name_selects_its_bridge() {
-    for bridge in [&APP, &DEVICE] {
-        let found = Bridge::for_library(bridge.library).unwrap();
-        assert_eq!(found.package, bridge.package);
-    }
-    assert!(Bridge::for_library("other").is_none());
+fn an_apk_has_every_file_of_each_of_its_bridges() {
+    let files = Apk::for_library("aulora_mobile_android").unwrap().files();
+    let text = |path: &str| {
+        let file = files.iter().find(|file| file.path == path);
+        &file.unwrap().text
+    };
+    let activity = text("java/dev/spwnd/aulora/rustspike/SpikeActivity.java");
+    assert!(activity.contains("System.loadLibrary(\"aulora_mobile_android\")"));
+    assert!(text("java/dev/spwnd/aulora/ui/ButtonListener.java").contains("onClick"));
+    assert_eq!(*text("ui.rs"), UI.rust());
+    assert_eq!(*text("app.rs"), APP.rust());
+    assert!(text("keep.pro").ends_with(&(UI.keep_rules() + &APP.keep_rules())));
+
+    let device = Apk::for_library("device_tests").unwrap().files();
+    assert!(device.iter().any(|file| file.path == "device.rs"));
+    assert!(Apk::for_library("other").is_none());
 }

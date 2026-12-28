@@ -8,6 +8,7 @@ on:
       - "rust/crates/bridge-generator/**"
       - "rust/crates/chat/**"
       - "rust/crates/tokens/**"
+      - "rust/crates/ui-android/**"
       - "rust/Cargo.lock"
       - "rust/rust-toolchain.toml"
       - ".github/workflows/rust-android.yml"
@@ -17,6 +18,7 @@ on:
       - "rust/crates/bridge-generator/**"
       - "rust/crates/chat/**"
       - "rust/crates/tokens/**"
+      - "rust/crates/ui-android/**"
       - "rust/Cargo.lock"
       - "rust/rust-toolchain.toml"
       - ".github/workflows/rust-android.yml"
@@ -68,9 +70,9 @@ jobs:
         if: success() || steps.generated.outcome == 'failure'
         run: |
           for target in x86_64-linux-android aarch64-linux-android; do
-            cargo clippy --locked -p aulora-mobile-android --lib --examples --target "$target" -- -D warnings
+            cargo clippy --locked -p aulora-mobile-android -p aulora-ui-android --lib --examples --target "$target" -- -D warnings
           done
-      - run: cargo test --locked -p aulora-mobile-android -p aulora-bridge-generator
+      - run: cargo test --locked -p aulora-mobile-android -p aulora-ui-android -p aulora-bridge-generator
         if: success() || steps.generated.outcome == 'failure'
       - uses: actions/setup-java@0f481fcb613427c0f801b606911222b5b6f3083a # v5
         if: success() || steps.generated.outcome == 'failure'

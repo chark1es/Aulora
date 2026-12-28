@@ -6,6 +6,7 @@
 use std::{cell::RefCell, path::Path, rc::Rc};
 
 use aulora_chat::SessionFile;
+use aulora_ui_android::Host;
 use jni::{
     Env,
     errors::Result,
@@ -16,7 +17,6 @@ use jni::{
 
 use crate::{
     android::{Activity, Bundle, Context, PrintWriter, SpikeActivity},
-    diagnostics,
     model::{
         Model,
         chat::ChatModel,
@@ -24,9 +24,8 @@ use crate::{
         saved::{Saved, Store, Thread},
     },
     screens,
-    session::{self, Session},
+    state::{self, Session, State},
     voice,
-    widgets::Style,
 };
 
 /// An `am start --ei` extra: how many synthetic older messages to load. Launchers
@@ -46,7 +45,6 @@ pub fn on_create<'local>(
     activity: SpikeActivity<'local>,
     state: Bundle<'local>,
 ) -> Result<()> {
-    diagnostics::count(|counts| &counts.sessions);
     let activity = env.cast_local::<Activity>(activity)?;
     let file = session_file(env, &activity);
     let (store, model) = match RETAINED.take() {
@@ -63,14 +61,13 @@ pub fn on_create<'local>(
             (store, Model { chat, audio })
         }
     };
-    // Before Android 15 the window would make room for the bars by itself.
-    let window = activity.get_window(env)?;
-    window.set_decor_fits_system_windows(env, false)?;
-    let style = Style::load(env, &activity)?;
-    let activity = env.new_global_ref(&activity)?;
-    let session = Rc::new(Session::new(id, activity, style, model, store));
-    session::insert(session.clone());
-    screens::show(env, &session)
+    let host = Host::open(env, id, &activity)?;
+    let state = Rc::new(State::new(model, store));
+    state::insert(Session {
+        host: host.clone(),
+        state: state.clone(),
+    });
+    screens::show(env, &host, &state)
 }
 
 fn archive(env: &mut Env, activity: &Activity) -> Result<usize> {
@@ -120,11 +117,11 @@ pub fn on_stop<'local>(
 }
 
 fn store(env: &mut Env, id: jlong) -> Result<()> {
-    match session::get(id) {
+    match state::get(id) {
         // A finished activity can stop after its replacement has saved.
-        Some(session) if session::is_newest(id) => {
-            session.collect(env)?;
-            session.keep();
+        Some(session) if session.host.is_newest() => {
+            session.host.collect(env)?;
+            session.state.keep();
             Ok(())
         }
         _ => Ok(()),
@@ -138,12 +135,12 @@ pub fn on_save_instance_state<'local>(
     _: SpikeActivity<'local>,
     state: Bundle<'local>,
 ) -> Result<()> {
-    let Some(session) = session::get(id) else {
+    let Some(session) = state::get(id) else {
         return Ok(());
     };
-    session.collect(env)?;
+    session.host.collect(env)?;
     let (saved, edit, audio) = {
-        let model = session.model.borrow();
+        let model = session.state.model.borrow();
         let chat = &model.chat.chat;
         let edit = model.chat.edit.as_ref().map(|edit| edit.to_saved(chat));
         (Saved::capture(chat), edit, model.audio)
@@ -153,7 +150,7 @@ pub fn on_save_instance_state<'local>(
         put_strings(env, &state, EDIT, &edit.each_ref().map(String::as_str))?;
     }
     put_int(env, &state, AUDIO, audio.into())?;
-    put_int(env, &state, UNREAD, session.store.unread().into())
+    put_int(env, &state, UNREAD, session.state.unread().into())
 }
 
 pub fn on_destroy<'local>(
@@ -162,18 +159,18 @@ pub fn on_destroy<'local>(
     id: jlong,
     _: SpikeActivity<'local>,
 ) -> Result<()> {
-    let Some(session) = session::get(id) else {
+    let Some(session) = state::get(id) else {
         return Ok(());
     };
-    let retained = session.activity.is_changing_configurations(env)?;
-    let closed = session.close(env);
+    let retained = session.host.activity.is_changing_configurations(env)?;
+    let ended = session.host.end(env);
     // Even if that failed. Dropping it releases every reference to the activity.
-    session::remove(id);
+    state::remove(id);
     if retained {
-        let model = session.model.take();
-        RETAINED.set(Some((model, session.store.unread())));
+        let model = session.state.model.take();
+        RETAINED.set(Some((model, session.state.unread())));
     }
-    closed
+    ended
 }
 
 pub fn on_request_permissions_result<'local>(
@@ -186,7 +183,7 @@ pub fn on_request_permissions_result<'local>(
     results: JIntArray<'local>,
 ) -> Result<()> {
     const GRANTED: jint = 0;
-    let Some(session) = session::get(id) else {
+    let Some(session) = state::get(id) else {
         return Ok(());
     };
     let mut granted = vec![-1; results.len(env)?];
@@ -196,7 +193,7 @@ pub fn on_request_permissions_result<'local>(
         let name = permissions.get_element(env, index)?.try_to_string(env)?;
         answers.push((name, result == GRANTED));
     }
-    voice::answered(env, &session.activity, &answers)
+    voice::answered(env, &session.host.activity, &answers)
 }
 
 /// `adb shell dumpsys activity`, which only the shell and the system can ask for.
@@ -207,14 +204,10 @@ pub fn dump<'local>(
     _: SpikeActivity<'local>,
     writer: PrintWriter<'local>,
 ) -> Result<()> {
-    let rows = match session::get(id) {
-        Some(session) => session.shown().map_or(0, |shown| shown.rows(&session)),
-        None => 0,
+    let Some(session) = state::get(id) else {
+        return Ok(());
     };
-    let (live, late) = session::counts();
-    let mut more = vec![("live", live as u64), ("late", late), ("rows", rows as u64)];
-    more.extend(voice::report());
-    let line = env.new_string(diagnostics::report(&more))?;
+    let line = env.new_string(session.host.report(voice::report()))?;
     writer.println(env, &line)
 }
 
