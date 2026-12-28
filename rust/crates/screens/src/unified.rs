@@ -88,11 +88,24 @@ pub fn registration(kept: &str) -> Option<Registration> {
     serde_json::from_value(kept["unified"]["at"].clone()).ok()
 }
 
-/// The `serverId` and the `messageId` in a push, for [`Client::woken`].
-pub fn read_push(bytes: &[u8]) -> Option<(String, Option<String>)> {
+/// What is in a push, for [`Client::pushed`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Push {
+    /// `serverId`.
+    pub server: String,
+    /// `messageId`.
+    pub wake: Option<String>,
+    pub kind: Option<String>,
+}
+
+pub fn read_push(bytes: &[u8]) -> Option<Push> {
     let push: Value = serde_json::from_slice(bytes).ok()?;
     let text = |name: &str| push[name].as_str().map(str::to_owned);
-    Some((text("serverId")?, text("messageId")))
+    Some(Push {
+        server: text("serverId")?,
+        wake: text("messageId"),
+        kind: text("kind"),
+    })
 }
 
 /// Who wakes this phone.

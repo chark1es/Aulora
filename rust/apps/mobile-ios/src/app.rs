@@ -527,6 +527,18 @@ pub fn typed(kind: Kind) -> String {
 }
 
 /// Lets the client decide something, if the app has started.
+/// A silent push came. What the process for pushes has shown is taken over first, so that it can go
+/// too.
+pub fn pushed(server: &str, wake: Option<Id>, kind: &str, mtm: MainThreadMarker) {
+    let app = start(mtm);
+    app.notices.comes();
+    app.run(|client, now| {
+        let mut todo = app.notices.take_over(client, now);
+        todo.extend(client.pushed(server, wake, Some(kind), now));
+        todo
+    });
+}
+
 pub fn tell(decide: impl FnOnce(&mut Client, Now) -> Vec<Do>) {
     if let Some(app) = running() {
         app.run(decide);

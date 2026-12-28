@@ -844,6 +844,9 @@ impl Client {
             out = self.leave(&seen, now);
         }
         out.extend(self.run(now, |accounts| accounts.shown(shown, now)));
+        if shown {
+            out.extend(self.look_at_over(now));
+        }
         out
     }
 

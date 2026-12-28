@@ -136,11 +136,20 @@ pub fn text(from: &NSDictionary, name: &str) -> Option<String> {
     Some(found.downcast::<NSString>().ok()?.to_string())
 }
 
+fn own(from: &NSDictionary) -> Option<Retained<NSDictionary>> {
+    let name = NSString::from_str("aulora");
+    from.objectForKey(&name)?.downcast::<NSDictionary>().ok()
+}
+
 /// The server and the ID in a push.
 pub fn push(from: &NSDictionary) -> Option<(String, String)> {
-    let name = NSString::from_str("aulora");
-    let own = from.objectForKey(&name)?.downcast::<NSDictionary>().ok()?;
+    let own = own(from)?;
     Some((text(&own, "serverId")?, text(&own, "messageId")?))
+}
+
+/// What a push says that it is about, by the names in `PushKind`.
+pub fn push_kind(from: &NSDictionary) -> Option<String> {
+    text(&own(from)?, "kind")
 }
 
 /// Makes `content` say what the notice says.

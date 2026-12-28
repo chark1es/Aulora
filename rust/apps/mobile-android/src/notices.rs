@@ -13,7 +13,7 @@ use aulora_api::Id;
 use aulora_client_notices::{Cue, Kind, Notice, Outcome, Place};
 use aulora_screens::{
     alerts::{Alert, Allowed},
-    unified::Said,
+    unified::{Push, Said},
 };
 use jni::{
     Env,
@@ -32,8 +32,7 @@ use crate::{
 /// What Google said in a thread of its own, or another app, for the main one.
 pub enum Heard {
     Push {
-        server: String,
-        wake: Option<String>,
+        push: Push,
         /// Says that everything about it is done.
         done: Sender<()>,
     },

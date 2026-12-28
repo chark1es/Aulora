@@ -3,6 +3,7 @@
 
 use std::{sync::mpsc, time::Duration};
 
+use aulora_screens::unified::Push;
 use jni::{
     Env,
     errors::Result,
@@ -38,12 +39,17 @@ pub fn on_message_received<'local>(
         let found = env.cast_local::<JString>(found)?;
         Ok(Some(found.try_to_string(env)?))
     };
-    let (Some(server), wake) = (get("serverId")?, get("messageId")?) else {
+    let Some(server) = get("serverId")? else {
         return Ok(());
+    };
+    let push = Push {
+        server,
+        wake: get("messageId")?,
+        kind: get("kind")?,
     };
     let context = env.cast_local::<Context>(service)?;
     let (done, waits) = mpsc::channel();
-    notices::hear(env, &context, Heard::Push { server, wake, done })?;
+    notices::hear(env, &context, Heard::Push { push, done })?;
     // The main thread asks the server. If it is too slow, the notice comes at the next start.
     let _ = waits.recv_timeout(PATIENCE);
     Ok(())

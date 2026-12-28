@@ -1616,10 +1616,11 @@ impl App {
                     Heard::Declined(id, place) => {
                         todo.extend(client.declined(&id, place, now));
                     }
-                    Heard::Push { server, wake, done } => {
-                        let wake = wake.and_then(Id::new);
+                    Heard::Push { push, done } => {
+                        let wake = push.wake.and_then(Id::new);
                         self.pushes.borrow_mut().push((wake.clone(), done));
-                        todo.extend(client.woken(&server, wake, now));
+                        let kind = push.kind.as_deref();
+                        todo.extend(client.pushed(&push.server, wake, kind, now));
                     }
                 }
             }

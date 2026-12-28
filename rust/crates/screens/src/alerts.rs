@@ -9,7 +9,12 @@ mod ahead;
 use std::{collections::BTreeMap, mem};
 
 use aulora_account::{Accounts, Do, Now, Told};
-use aulora_api::{Id, access::Section, calls::DeclineCall, notifications::PushTarget};
+use aulora_api::{
+    Id,
+    access::Section,
+    calls::DeclineCall,
+    notifications::{PushKind, PushTarget},
+};
 use aulora_api_client::News;
 use aulora_client_notices::{
     Badge, Choices, Cue, Edit, Inbox, Kind, Notice, Notices, Outcome, Place, Settings, Sounds,
@@ -134,8 +139,8 @@ pub(crate) struct Alerts {
     badge: Option<Badge>,
     wake: Option<u64>,
     touched: Vec<Touch>,
-    /// Pushes from before the accounts were here.
-    pushes: Vec<(String, Option<Id>)>,
+    /// Pushes from before the accounts were here, and whether they are silent.
+    pushes: Vec<(String, Option<Id>, bool)>,
     /// How many accounts the last push was for.
     asked: usize,
     /// Whoever answers a call gets into it as soon as this phone knows of it: the account, the
@@ -237,14 +242,33 @@ impl Client {
         self.after(out, now)
     }
 
-    /// A push came, with the `serverId` and the `messageId` in it. [`Alert::Done`] says what came
-    /// of it. It needs no window and no live connection.
-    pub fn woken(&mut self, server: &str, wake: Option<Id>, now: Now) -> Vec<Do> {
+    /// A push came, with the `serverId`, the `messageId` and the `kind` in it. [`Alert::Done`]
+    /// says what came of it. It needs no window and no live connection.
+    ///
+    /// A silent one says that something is over that this phone may still show. That is an
+    /// [`Alert::Hide`], and never anything that somebody sees or hears.
+    pub fn pushed(
+        &mut self,
+        server: &str,
+        wake: Option<Id>,
+        kind: Option<&str>,
+        now: Now,
+    ) -> Vec<Do> {
+        let kind = kind.and_then(PushKind::named);
+        let is_silent = kind.is_some_and(PushKind::is_silent);
+        self.push_came(server, wake, is_silent, now)
+    }
+
+    pub(crate) fn woken(&mut self, server: &str, wake: Option<Id>, now: Now) -> Vec<Do> {
+        self.push_came(server, wake, false, now)
+    }
+
+    fn push_came(&mut self, server: &str, wake: Option<Id>, is_silent: bool, now: Now) -> Vec<Do> {
         let Some(alerts) = &mut self.alerts else {
             return vec![];
         };
         if !self.accounts.is_ready() {
-            alerts.pushes.push((server.to_owned(), wake));
+            alerts.pushes.push((server.to_owned(), wake, is_silent));
             return vec![];
         }
         let numbers = alerts.reach.whose(&self.accounts, server);
@@ -257,10 +281,20 @@ impl Client {
         for number in numbers {
             let wake = wake.clone();
             out.extend(self.drive(now, |notices, accounts| {
-                notices.woken(accounts, number, wake, now)
+                if is_silent {
+                    notices.hushed(accounts, number, wake, now)
+                } else {
+                    notices.woken(accounts, number, wake, now)
+                }
             }));
         }
         self.after(out, now)
+    }
+
+    /// Somebody comes back to the app. Whatever is over by now goes, as after a silent push: one
+    /// can get lost, and none comes during a pause.
+    pub(crate) fn look_at_over(&mut self, now: Now) -> Vec<Do> {
+        self.drive(now, |notices, accounts| notices.came_back(accounts, now))
     }
 
     /// How many accounts are asked about the last push. Each has an [`Alert::Done`].
@@ -603,8 +637,8 @@ impl Client {
                 notices.list(accounts, *number, open, now)
             }));
         }
-        for (server, wake) in pushes {
-            out.extend(self.woken(&server, wake, now));
+        for (server, wake, is_silent) in pushes {
+            out.extend(self.push_came(&server, wake, is_silent, now));
         }
         for touch in touched {
             out.extend(self.touch(touch, now));
