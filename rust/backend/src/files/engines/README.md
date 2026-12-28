@@ -7,7 +7,8 @@
 | --- | --- |
 | [`process.rs`](process.rs) | Starts a worker, gives it the files and ends it, whatever happens |
 | [`places.rs`](places.rs) | How much memory the workers get, and who waits |
-| [`worker.rs`](worker.rs) | The worker's side, and its limits |
+| [`worker.rs`](worker.rs) | The worker's side |
+| [`guard.rs`](guard.rs) | What a worker gives up first, and how an operator learns of it |
 | [`view.rs`](view.rs) | What a file holds, in the wire's words and in parts |
 | [`change.rs`](change.rs) | Edits, one step after another |
 | [`fit.rs`](fit.rs) | Where a place of one version is in a later one |
@@ -30,10 +31,24 @@ starts its own program again, with the argument `document-worker`, for each view
 Starting a process costs time for each request, which nobody has measured yet. A pool of workers would
 save it, and let one person's file live on next to another's.
 
-**It isn't a sandbox.** The worker runs as the same user and could open connections and read files. That
-needs a hole in safe Rust or in one of its libraries first. Whoever wants more can point
-`DOCUMENT_WORKER` to a program that sets up a sandbox and then starts `aulora document-worker` with the
-arguments it got.
+## What a worker gives up
+
+Before it reads the first byte, a worker on Linux closes itself for good:
+
+- **No new privileges**, so no program could give it any.
+- **Landlock** takes away every file, and connections and signals as far as the kernel knows them.
+- **A seccomp filter** allows 26 system calls: reading and writing what is open, memory, time and the
+  end. Everything else fails, such as opening a file, connecting, starting a program or reaching another
+  process. It is there on x86-64 and ARM64.
+
+A kernel that lacks one of them doesn't stop the worker. It goes on with the rest, and `examine_workers`
+starts one and says what holds. The worker tries to open a file and a connection for that, so the answer
+isn't what was set up but what works. `aulora doctor` shows it once the installer (#198) is merged:
+`operations::examine` has to call it. The three settings below then also go into the operator's list,
+`SETTINGS.md` and both Compose files.
+
+What is left is the processor and the memory it was given, and the answer: a file that took over an engine
+could still give a wrong view of itself. macOS and Windows have none of this.
 
 ## Memory
 
@@ -49,7 +64,7 @@ minute is told that the server is busy, and can ask again.
 | --- | --- | --- |
 | `DOCUMENT_MEMORY_MB` | Memory of all workers together, from 128 to 2048 | Half of the machine's |
 | `DOCUMENT_SECONDS` | Time for one request, at least 1 | 30 |
-| `DOCUMENT_WORKER` | The program to start | This one |
+| `DOCUMENT_WORKER` | The program to start, with the arguments that `aulora` would get | This one |
 
 macOS and Windows have no limit for the memory, only the time and the engines' own limits.
 

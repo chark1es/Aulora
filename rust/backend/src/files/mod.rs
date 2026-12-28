@@ -18,7 +18,7 @@ mod stream;
 mod tests;
 
 use edit::Editor;
-pub use engines::{WORKER, document_worker};
+pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
 #[allow(unused_imports)] // For the connections package.
 pub(crate) use grants::{Grants, TokenError, disconnecting, picked, use_grants};
 #[allow(unused_imports)] // For the installer's restore.

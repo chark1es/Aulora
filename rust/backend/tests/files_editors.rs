@@ -13,7 +13,7 @@ use aulora_api::{
     },
     files::{Action, Create, Edit, Edited, FilePlace, Format, New, Once, Saved, View, Viewed},
 };
-use aulora_backend::{execute, modules};
+use aulora_backend::{WorkerHealth, examine_workers, execute, modules};
 use bucket::Bucket;
 use std::sync::Arc;
 use support::{Fixture, call, server_with};
@@ -529,6 +529,30 @@ async fn a_damaged_file_is_refused_and_can_still_be_kept() {
     // The next file has nothing to do with it.
     let good = world.document(2, &["one"]).await;
     assert_eq!(world.paragraphs(2, good.head).await, ["one"]);
+    world.server.close().await;
+}
+
+/// The worker has tried to open a file and a connection itself. That it still reads and
+/// writes documents, every other test here shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_doctor_learns_what_keeps_the_worker_in() {
+    let Some(world) = world(&[]).await else {
+        return;
+    };
+    let (level, said) = examine_workers(&world.server.state).await;
+    if cfg!(target_os = "linux") {
+        assert_eq!(level, WorkerHealth::Ok, "{said}");
+    } else {
+        assert_eq!(level, WorkerHealth::Warning, "{said}");
+    }
+    world.server.close().await;
+    let missing = [("DOCUMENT_WORKER", "/nonexistent/aulora")];
+    let Some(world) = self::world(&missing).await else {
+        return;
+    };
+    let (level, said) = examine_workers(&world.server.state).await;
+    assert_eq!(level, WorkerHealth::Broken);
+    assert!(said.contains("DOCUMENT_WORKER"));
     world.server.close().await;
 }
 

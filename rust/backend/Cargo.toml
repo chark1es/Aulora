@@ -38,9 +38,13 @@ url = "2"
 zeroize = "1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
-# The limits of the process that reads files.
+# What the process that reads files gives up before it does. Landlock and seccomp have
+# no safe interface in `rustix`.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["process"] }
+landlock = "0.4"
+libc = "0.2"
+rustix = { version = "1", features = ["process", "thread"] }
+seccompiler = "0.5"
 
 [dev-dependencies]
 futures-util = { version = "0.3", features = ["sink"] }

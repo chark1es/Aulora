@@ -2,19 +2,22 @@
 //! of their own for each request: see the README.
 mod change;
 mod fit;
+mod guard;
 mod places;
 mod process;
 mod view;
 mod worker;
 
+pub use guard::WorkerHealth;
 pub use worker::document_worker;
 
 use super::edit::{Change, Changed, Editor, Refusal};
-use crate::Env;
+use crate::{Env, State};
 use aulora_api::{
     documents::{Edits, TextKind},
     files::Format,
 };
+use guard::Guard;
 use places::Places;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -59,8 +62,14 @@ struct Task {
 
 #[derive(Serialize, Deserialize)]
 enum Ask {
+    /// What keeps the worker in, without any file.
+    Guard,
     View,
-    Edit { edits: Edits, by: String, at: i64 },
+    Edit {
+        edits: Edits,
+        by: String,
+        at: i64,
+    },
 }
 
 /// What it says. `Done` is followed by the parts of a view, or by the new version.
@@ -108,6 +117,30 @@ impl Engines {
             Answer::Moved { why } => Err(Refusal::Moved(why.into())),
         }
     }
+}
+
+impl Engines {
+    /// What holds a worker here, or `None` if none answers.
+    fn guard(&self) -> Option<Guard> {
+        let task = serde_json::to_vec(&Task {
+            format: Format::Text,
+            kind: TextKind::Text,
+            ask: Ask::Guard,
+        });
+        let limits = process::Limits {
+            memory: places::LEAST,
+            time: self.time,
+        };
+        let answer = process::run(&self.program, limits, &[&task.ok()?]);
+        serde_json::from_slice(answer.ok()?.1.first()?).ok()
+    }
+}
+
+/// Starts a worker and says what keeps it in, for `aulora doctor`.
+pub async fn examine_workers(state: &State) -> (WorkerHealth, String) {
+    let engines = Engines::of(state.env());
+    let guard = tokio::task::spawn_blocking(move || engines.guard()).await;
+    guard::health(guard.ok().flatten())
 }
 
 impl Editor for Engines {

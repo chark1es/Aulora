@@ -11,7 +11,7 @@ use std::{
 /// The most that one worker is given, in MiB. Nothing the engines accept should need more.
 const MOST: u64 = 1024;
 /// What the engines take at the least, whatever the settings say.
-const LEAST: u64 = 128;
+pub(super) const LEAST: u64 = 128;
 /// A file of this part of a worker's memory is given all there is right away. An Office
 /// file is unpacked, parsed and written again.
 const SWELLS: u64 = 16;
