@@ -125,6 +125,10 @@ graphics card.
 - **Summaries** are written by a service that an owner enters in the app. One in your own network has to be
   in `SUMMARY_ALLOWED_HOSTS`, as `host:port`. One on this machine is `host.docker.internal:<port>`, and has to
   listen on more than `127.0.0.1`. Nobody can allow the addresses where clouds keep their credentials.
+- **The model** is [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA, under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), changed
+  [into a smaller form](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) by Ilya Stupakov. Your server
+  downloads it from Hugging Face. No image of Aulora contains it.
 - It is the program of 1.x. Which one 2.0 will use isn't decided. Only the service `transcriber` in the
   Compose files knows it, so another one is exchanged there. `AULORA_TRANSCRIBER_IMAGE` tries another image
   that speaks the same protocol.
@@ -343,7 +347,9 @@ unchanged. Each stays under its own licence, some under the GPL or the LGPL, and
 that those allow.
 
 - **What is in an image, and under which licence:** the lists for [server](licenses/server.txt),
-  [tools](licenses/tools.txt) and [proxy](licenses/proxy.txt), and `/licenses/packages.txt` in the image itself. For the proxy: `docker compose exec proxy cat /licenses/packages.txt`.
+  [tools](licenses/tools.txt) and [proxy](licenses/proxy.txt), and `/licenses/packages.txt` in the image itself.
+  For the proxy: `docker compose exec proxy cat /licenses/packages.txt`. The [transcriber](licenses/transcriber.txt)
+  is an image of 1.x and has its list only here.
 - **The source:** `aulora-sources-<version>.tar` on the page of the release that you run. Its version is
   `AULORA_VERSION` in `.env`. A manifest inside says which package was made from what.
 

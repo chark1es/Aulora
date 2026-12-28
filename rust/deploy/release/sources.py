@@ -21,6 +21,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -31,9 +32,12 @@ import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 DOCKERFILE = HERE.parent / "Dockerfile"
+COMPOSE = HERE.parent / "compose.yaml"
 LOCK = HERE / "sources.lock.json"
 LISTS = HERE.parent / "licenses"
+# Built from our Dockerfile. The transcriber is an image of 1.x that the Compose files name.
 IMAGES = ("proxy", "server", "tools")
+OLD = "transcriber"
 ARCHES = ("amd64", "arm64")
 # GitHub takes no larger file in a release.
 LARGEST = 2 * 1024**3
@@ -42,8 +46,10 @@ WORKERS = 6
 # Where a package says its licence only in prose, or in a word that names none. Read by
 # hand in the copyright file or the recipe. A new version keeps its entry.
 READ = {
+    ("debian", "debian-archive-keyring"): ["GPL-2+", "public-domain"],
     ("debian", "gcc-14"): ["GPL-3+ with GCC-exception-3.1", "LGPL-2.1+"],
     ("debian", "krb5"): ["MIT", "BSD-3-Clause", "CC-BY-SA-3.0"],
+    ("debian", "libxcrypt"): ["LGPL-2.1+"],
     ("debian", "media-types"): ["public-domain"],
     ("nginx", "nginx"): ["BSD-2-Clause"],
 }
@@ -52,18 +58,39 @@ NGINX = "https://nginx.org/download/"
 # What each image is made from. `tools` is the server's image with a few packages out of
 # the image of Postgres, which tools/collect.sh finds. The check of the built image says
 # if these are others.
-STAGES = {"proxy": ("proxy",), "server": ("server",), "tools": ("server", "postgres")}
+STAGES = {"proxy": ("proxy",), "server": ("server",), "tools": ("server", "postgres"), OLD: (OLD,)}
 COLLECTED = set("""
     libcom-err2 libgssapi-krb5-2 libk5crypto3 libkeyutils1 libkrb5-3 libkrb5support0
     libldap2 liblz4-1 libpq5 libsasl2-2 libxxhash0 postgresql-client-17
 """.split())
+# Sources of what no list of packages names. numpy's wheels bring two libraries of GCC.
+# Their file names begin with the checksum that the original had, and these are the only
+# packages of AlmaLinux 8 with it, on both processors.
+BESIDE = [
+    {
+        "from": "almalinux",
+        "name": "gcc",
+        "version": "8.5.0-28.el8_10.alma.1",
+        "licences": ["GPL-3+ with GCC-exception-3.1", "LGPL-2.1+"],
+        "packages": {OLD: ["libgfortran in numpy 2.5.4", "libquadmath in numpy 2.5.4"]},
+        "get": [([
+            "https://repo.almalinux.org/vault/8/BaseOS/Source/Packages/",
+            "https://vault.almalinux.org/8.10/BaseOS/Source/Packages/",
+        ], "gcc-8.5.0-28.el8_10.alma.1.src.rpm")],
+    },
+]
 # What belongs to no package, by its path. A program or a library that isn't here stops
-# the check.
+# the check. A path that ends with / stands for everything below it.
 SERVER = {
     "aulora": "Aulora itself. aulora-backend-licenses.txt of the release names what is in it",
     "usr/lib/aulora/libpdfium.so": "PDFium, BSD-3-Clause and others, with the texts in /licenses/pdfium",
 }
-LOOSE = {"proxy": {}, "server": SERVER, "tools": SERVER}
+LOOSE = {"proxy": {}, "server": SERVER, "tools": SERVER, OLD: {
+    "usr/local/bin/python3.12": "Python, PSF-2.0, with its text in /usr/local/lib/python3.12/LICENSE.txt",
+    "usr/local/lib/": "The libraries of Python, and its packages from pypi.org. Their licences are beside them, in "
+    "/usr/local/lib/python3.12/site-packages/<package>.dist-info, and that of onnxruntime in its own folder. "
+    "flatbuffers, Apache-2.0, comes without the text",
+}}
 
 
 class Refused(Exception):
@@ -89,11 +116,16 @@ def wanted(path):
     )
 
 
+KEEP = set()
+
+
 class Tree:
     """The files that an image ends up with: the lists of packages, and which are programs."""
 
     def __init__(self):
         self.text, self.links, self.programs = {}, {}, set()
+        # Programs that somebody has to look into.
+        self.kept = {}
 
     def drop(self, path, itself=True):
         for known in (self.text, self.links, self.programs):
@@ -121,7 +153,10 @@ class Tree:
                 elif member.isfile():
                     self.drop(path)
                     content = tar.extractfile(member)
-                    if wanted(path):
+                    if path in KEEP:
+                        self.kept[path] = content.read()
+                        new.programs.add(path)
+                    elif wanted(path):
                         new.text[path] = content.read().decode(errors="replace")
                     elif content.read(4) == b"\x7fELF":
                         new.programs.add(path)
@@ -227,7 +262,8 @@ def alpine(tree):
         fields = {}
         for line in block.split("\n"):
             fields.setdefault(line[:1], line[2:])
-        if "P" not in fields:
+        # One that begins with a dot only holds the needs of others together.
+        if fields.get("P", ".").startswith("."):
             continue
         license = fields.get("L", "")
         spdx = re.fullmatch(r"\(*[\w.+-]+\)*( (AND|OR|WITH) \(*[\w.+-]+\)*)*", license)
@@ -269,6 +305,14 @@ def loose(tree):
     return sorted(path for path in tree.programs if usual(path) not in owned)
 
 
+def strangers(tree, known):
+    """Those of them that nobody has described."""
+    return [
+        path for path in loose(tree)
+        if path not in known and not any(path.startswith(one) for one in known if one.endswith("/"))
+    ]
+
+
 # The lock
 
 
@@ -285,8 +329,11 @@ def bases(dockerfile):
             if not re.search(r"@sha256:[0-9a-f]{64}$", ref):
                 raise Refused(f"{name} is made from {ref}, which can change")
             found[name] = ref
+    old = re.search(r"\$\{AULORA_TRANSCRIBER_IMAGE:-(\S+@sha256:[0-9a-f]{64})\}", COMPOSE.read_text())
+    if old:
+        found[OLD] = old[1]
     if set(found) != stages:
-        raise Refused(f"the Dockerfile has no {', '.join(sorted(stages - set(found)))}")
+        raise Refused(f"nothing says what {', '.join(sorted(stages - set(found)))} is made from")
     return found
 
 
@@ -294,7 +341,9 @@ def files(source):
     """(name, size, digest, addresses) of everything that belongs to a source."""
     for part in source["parts"]:
         for name, (size, digest) in part["files"].items():
-            yield name, size, digest, [at + urllib.parse.quote(name) for at in part["at"]]
+            yield name, size, digest, [
+                at if at.startswith("git+") else at + urllib.parse.quote(name) for at in part["at"]
+            ]
 
 
 def size(lock):
@@ -303,9 +352,14 @@ def size(lock):
 
 def faults(lock, dockerfile):
     """What is wrong with the lock itself."""
-    found = []
+    found = gaps(lock)
     if lock["bases"] != bases(dockerfile):
         found.append("the Dockerfile has other base images than the lock. Run sources.py lock")
+    return found
+
+
+def gaps(lock):
+    found = []
     for source in lock["sources"]:
         name = " ".join(key(source))
         if not source["licences"]:
@@ -336,7 +390,7 @@ def compare(image, tree, lock):
             found.append(f"{name}: nobody knows its licence")
     found += [
         f"{image}: /{path} belongs to no package. Say in LOOSE what it is and under which licence"
-        for path in loose(tree) if path not in LOOSE[image]
+        for path in strangers(tree, LOOSE[image])
     ]
     return found
 
@@ -362,11 +416,18 @@ def listing(image, lock):
         "not under Aulora's, and nothing in Aulora's licence limits what those allow you.",
         "",
         where,
-        "/licenses has the texts of fonts and libraries that belong to no package.",
+        *(["/licenses has the texts of fonts and libraries that belong to no package."] if image != OLD else []),
         "",
-        "Their source, with the scripts that build them, is a file of the same release that this image",
-        "belongs to: aulora-sources-<version>.tar at https://github.com/chark1es/Aulora/releases",
-        "The label org.opencontainers.image.version of the image says which version it is.",
+        *([
+            "Their source, with the scripts that build them, is a file of the same release that this image",
+            "belongs to: aulora-sources-<version>.tar at https://github.com/chark1es/Aulora/releases",
+            "The label org.opencontainers.image.version of the image says which version it is.",
+        ] if image != OLD else [
+            "This image is one of Aulora 1.x, which Aulora 2 starts for transcripts:",
+            lock["bases"][OLD],
+            "Their source is in aulora-sources-<version>.tar of each release of Aulora 2 that names it, at",
+            "https://github.com/chark1es/Aulora/releases. It holds no speech model.",
+        ]),
         "",
     ]
     for package, source in rows:
@@ -381,26 +442,29 @@ def listing(image, lock):
     return "\n".join(out) + "\n"
 
 
-def write(lock):
+def written(lock):
     lines = json.dumps(lock, indent=1, ensure_ascii=False)
     # One line for each file, so that a person can read a change.
-    lines = re.sub(r'": \[\n\s+(\d+),\n\s+("[^"]+")\n\s+\]', r'": [\1, \2]', lines)
-    LOCK.write_text(lines + "\n")
+    return re.sub(r'": \[\n\s+(\d+),\n\s+("[^"]+")\n\s+\]', r'": [\1, \2]', lines) + "\n"
+
+
+def write(lock):
+    LOCK.write_text(written(lock))
     LISTS.mkdir(exist_ok=True)
-    for image in IMAGES:
+    for image in (*IMAGES, OLD):
         (LISTS / f"{image}.txt").write_text(listing(image, lock))
 
 
 def check(archives):
     lock = json.loads(LOCK.read_text())
     found = faults(lock, DOCKERFILE.read_text())
-    for image in IMAGES:
+    for image in (*IMAGES, OLD):
         path = LISTS / f"{image}.txt"
         if not path.is_file() or path.read_text() != listing(image, lock):
             found.append(f"deploy/licenses/{image}.txt doesn't say what the lock says. Run sources.py lock")
     for argument in archives:
         image, _, path = argument.partition("=")
-        if image not in IMAGES or not path:
+        if image not in (*IMAGES, OLD) or not path:
             raise Refused(f"{argument!r} isn't <image>=<archive>")
         tree, arch = saved(path)
         wrong = compare(image, tree, lock)
@@ -463,6 +527,9 @@ def pull(ref, arch):
             f"https://auth.docker.io/token?service=registry.docker.io&scope=repository:{repo}:pull"
         ))
         headers["Authorization"] = f"Bearer {token['token']}"
+    elif host == "ghcr.io":
+        token = json.loads(get(f"https://ghcr.io/token?scope=repository:{repo}:pull"))
+        headers["Authorization"] = f"Bearer {token['token']}"
     base = f"https://{host}/v2/{repo}"
 
     def manifest(digest):
@@ -490,6 +557,15 @@ def store(urls, digest, file, headers=None):
     kind, _, want = digest.partition(":")
     said = []
     for url in urls:
+        if url.startswith("git+"):
+            file.seek(0)
+            file.truncate()
+            commit(url, file)
+            file.seek(0)
+            if hashlib.file_digest(file, kind).hexdigest() == want:
+                return
+            said.append(f"{url} is something else")
+            continue
         # A connection can end early without a word.
         for _ in range(3):
             try:
@@ -508,6 +584,44 @@ def store(urls, digest, file, headers=None):
                 if isinstance(fault, urllib.error.HTTPError):
                     break
     raise Refused("; ".join(dict.fromkeys(said)))
+
+
+def commit(address, file):
+    """Folders of one commit, `git+<repository>#<commit>:<path>,<path>`, for a repository of which
+    GitHub makes no archive. Git itself checks that everything belongs to the commit."""
+    repository, _, rest = address.removeprefix("git+").partition("#")
+    name, _, paths = rest.partition(":")
+    with tempfile.TemporaryDirectory() as place:
+        def git(*args, **more):
+            done = subprocess.run(["git", "-C", place, *args], stderr=subprocess.PIPE, **more)
+            if done.returncode:
+                raise Refused(f"{address}: {done.stderr.decode(errors='replace').strip()[-300:]}")
+            return done
+        git("init", "-q")
+        git("config", "remote.origin.url", repository)
+        git("config", "remote.origin.promisor", "true")
+        git("config", "remote.origin.partialclonefilter", "blob:none")
+        git("fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", name)
+        # Fetches the files of these folders together.
+        git("sparse-checkout", "set", "--no-cone", *(f"/{path}" for path in paths.split(",")))
+        git("-c", "advice.detachedHead=false", "checkout", "-q", name)
+        listed = git("ls-tree", "-r", "-z", name, "--", *paths.split(","), stdout=subprocess.PIPE).stdout
+        # `git archive` would ask the server about each folder of the whole repository.
+        with tarfile.open(fileobj=file, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            for line in listed.decode().rstrip("\0").split("\0"):
+                about, _, path = line.partition("\t")
+                mode, _, blob_id = about.split()
+                here = pathlib.Path(place) / path
+                content = os.readlink(here).encode() if mode == "120000" else here.read_bytes()
+                if hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest() != blob_id:
+                    raise Refused(f"{address}: {path} isn't the file of this commit")
+                info = tarfile.TarInfo(path)
+                if mode == "120000":
+                    info.type, info.linkname = tarfile.SYMTYPE, content.decode()
+                    tar.addfile(info)
+                else:
+                    info.size, info.mode = len(content), 0o755 if mode == "100755" else 0o644
+                    tar.addfile(info, io.BytesIO(content))
 
 
 def described(dsc):
@@ -559,6 +673,9 @@ def from_postgresql(source):
     return [{"at": at, "files": with_dsc(wanted, get(at[0] + urllib.parse.quote(wanted)))}]
 
 
+ALPINES = [f"https://distfiles.alpinelinux.org/distfiles/{at}/" for at in ("v3.23", "v3.24", "v3.25", "edge")]
+
+
 def from_alpine(source):
     name, commit = source["name"], source["commit"]
     api = "https://gitlab.alpinelinux.org/api/v4/projects/alpine%2Faports/repository/tree"
@@ -600,18 +717,25 @@ def from_alpine(source):
                 raise Refused(f"{file} isn't what the recipe expects")
         elif file:
             outside[file] = digest
-    release = "v3.23"
-    archives = [f"https://distfiles.alpinelinux.org/distfiles/{at}/" for at in (release, "edge")]
     parts = [{"at": at, "files": {
         path: [len(content), f"sha256:{hashlib.sha256(content).hexdigest()}"]
         for path, content in sorted(recipe.items())
     }}]
     if outside:
-        found = {}
-        for file, digest in sorted(outside.items()):
-            with ask(archives[0] + urllib.parse.quote(file), method="HEAD") as answer:
-                found[file] = [int(answer.headers["content-length"]), f"sha512:{digest}"]
-        parts.append({"at": archives, "files": found})
+        # The recipe doesn't say for which version of Alpine it was, and each has a folder.
+        for at in ALPINES:
+            try:
+                found = {}
+                for file, digest in sorted(outside.items()):
+                    with ask(at + urllib.parse.quote(file), method="HEAD") as answer:
+                        found[file] = [int(answer.headers["content-length"]), f"sha512:{digest}"]
+                break
+            except urllib.error.HTTPError as fault:
+                if fault.code != 404:
+                    raise
+        else:
+            raise Refused(f"Alpine's mirror has no {', '.join(sorted(outside))}")
+        parts.append({"at": [at, *[one for one in ALPINES if one != at]], "files": found})
     return parts
 
 
@@ -624,7 +748,18 @@ def from_nginx(source):
     return [{"at": [NGINX], "files": {file: [len(content), digest]}}]
 
 
+def by_hand(source):
+    """Files whose address somebody has found. Their checksum is that of the first download."""
+    parts = []
+    for at, file in source["get"]:
+        content = get(at[0] + urllib.parse.quote(file))
+        digest = f"sha256:{hashlib.sha256(content).hexdigest()}"
+        parts.append({"at": at, "files": {file: [len(content), digest]}})
+    return parts
+
+
 FROM = {
+    "almalinux": by_hand,
     "alpine": from_alpine,
     "debian": from_debian,
     "nginx": from_nginx,
@@ -632,39 +767,30 @@ FROM = {
 }
 
 
-def renew():
-    made = bases(DOCKERFILE.read_text())
-    before = json.loads(LOCK.read_text())["sources"] if LOCK.is_file() else []
+def gather(trees, beside, before, wrong, threads):
+    """Every source, once, of trees with the images that they belong to."""
+    found = {}
+    for images, there in trees:
+        for one in there:
+            source = found.setdefault(key(one), {**one, "packages": {}})
+            for image in images:
+                names = source["packages"].setdefault(image, [])
+                if one["package"] not in names:
+                    names.append(one["package"])
+            source["licences"] = sorted({*source["licences"], *one["licences"]}, key=by_name)
+    found |= {key(source): source for source in beside}
     before = {key(source): source["parts"] for source in before}
-    both = [(stage, arch) for stage in made for arch in ARCHES]
-    with concurrent.futures.ThreadPoolExecutor(WORKERS) as threads:
-        trees = list(threads.map(lambda one: pull(made[one[0]], one[1]), both))
-        found, wrong = {}, []
-        for (stage, arch), tree in zip(both, trees):
-            there = packages(tree)
-            if stage == "postgres":
-                there = [one for one in there if one["package"] in COLLECTED]
-                lacks = COLLECTED - {one["package"] for one in there}
-                wrong += [f"the image of Postgres for {arch} has no {name}" for name in sorted(lacks)]
-            images = [image for image, stages in STAGES.items() if stage in stages]
-            for one in there:
-                source = found.setdefault(key(one), {**one, "packages": {}})
-                for image in images:
-                    names = source["packages"].setdefault(image, [])
-                    if one["package"] not in names:
-                        names.append(one["package"])
-                source["licences"] = sorted({*source["licences"], *one["licences"]}, key=by_name)
 
-        def resolve(source):
-            if key(source) in before:
-                return before[key(source)]
-            try:
-                return FROM[source["from"]](source)
-            except (Refused, OSError, urllib.error.URLError) as fault:
-                wrong.append(f"{' '.join(key(source))}: {fault}")
+    def resolve(source):
+        if key(source) in before:
+            return before[key(source)]
+        try:
+            return FROM[source["from"]](source)
+        except (Refused, OSError, urllib.error.URLError) as fault:
+            wrong.append(f"{' '.join(key(source))}: {fault}")
 
-        sources = [found[one] for one in sorted(found)]
-        parts = list(threads.map(resolve, sources))
+    sources = [found[one] for one in sorted(found)]
+    parts = list(threads.map(resolve, sources))
     if wrong:
         raise Refused("the lock stays as it is:\n- " + "\n- ".join(sorted(set(wrong))))
     listed = []
@@ -674,8 +800,26 @@ def renew():
             entry["commit"] = source["commit"]
         entry["packages"] = {image: sorted(names) for image, names in sorted(source["packages"].items())}
         listed.append({**entry, "parts": own})
-    lock = {"format": 1, "bases": made, "sources": listed}
-    write(lock)
+    return listed
+
+
+def renew():
+    made = bases(DOCKERFILE.read_text())
+    before = json.loads(LOCK.read_text())["sources"] if LOCK.is_file() else []
+    both = [(stage, arch) for stage in made for arch in ARCHES]
+    with concurrent.futures.ThreadPoolExecutor(WORKERS) as threads:
+        trees, wrong = [], []
+        for (stage, arch), tree in zip(both, threads.map(lambda one: pull(made[one[0]], one[1]), both)):
+            there = packages(tree)
+            if stage == "postgres":
+                there = [one for one in there if one["package"] in COLLECTED]
+                lacks = COLLECTED - {one["package"] for one in there}
+                wrong += [f"the image of Postgres for {arch} has no {name}" for name in sorted(lacks)]
+            if stage == OLD:
+                wrong += [f"{OLD}: /{path} belongs to no package" for path in strangers(tree, LOOSE[OLD])]
+            trees.append(([image for image, stages in STAGES.items() if stage in stages], there))
+        listed = gather(trees, BESIDE, before, wrong, threads)
+    write({"format": 1, "bases": made, "sources": listed})
     check([])
 
 
@@ -721,8 +865,9 @@ def fetch(folder, lock):
 
 ABOUT = """The source of what the images of Aulora {version} contain beside Aulora
 
-This belongs to aulora-server, aulora-tools and aulora-proxy {version}. It has the source of every package
-of Debian, Alpine, PostgreSQL and nginx in them, unchanged, as those projects publish it.
+This belongs to these images, and MANIFEST.json has their digests: {images}.
+It has the source of every package of Debian, Alpine, PostgreSQL and nginx in them, and of a few programs and
+libraries beside those, unchanged, as their projects publish it.
 
 <where it is from>/<source>_<version>/ has the files of one source. For Debian and PostgreSQL these are a
 description (.dsc), the original archive and the changes. `dpkg-source -x <name>.dsc` unpacks them, and
@@ -748,7 +893,8 @@ def pack(folder, out, lock, version):
             content = content.encode()
             put(name, len(content), io.BytesIO(content))
 
-        text("README.txt", ABOUT.format(version=version))
+        images = sorted({image for source in lock["sources"] for image in source["packages"]})
+        text("README.txt", ABOUT.format(version=version, images=", ".join(f"aulora-{one}" for one in images)))
         text("MANIFEST.json", json.dumps({"version": version, **lock}, indent=1, ensure_ascii=False) + "\n")
         for source in lock["sources"]:
             where = f"{source['from']}/{source['name']}_{source['version'].replace(':', '%3a')}"

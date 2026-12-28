@@ -3,9 +3,36 @@
  "bases": {
   "server": "gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd",
   "postgres": "postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f",
-  "proxy": "nginx:1.30.0-alpine-slim@sha256:2fb5d772cea6ef1a8dab525df1b9485289eee167d26af9613fce27a12c060caa"
+  "proxy": "nginx:1.30.0-alpine-slim@sha256:2fb5d772cea6ef1a8dab525df1b9485289eee167d26af9613fce27a12c060caa",
+  "transcriber": "ghcr.io/chark1es/aulora-transcriber:1.9.1@sha256:48cc9aa8d6353baffe60c53b645e430774c997e227a6ccce38b3bc42e81d0998"
  },
  "sources": [
+  {
+   "from": "almalinux",
+   "name": "gcc",
+   "version": "8.5.0-28.el8_10.alma.1",
+   "licences": [
+    "GPL-3+ with GCC-exception-3.1",
+    "LGPL-2.1+"
+   ],
+   "packages": {
+    "transcriber": [
+     "libgfortran in numpy 2.5.4",
+     "libquadmath in numpy 2.5.4"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://repo.almalinux.org/vault/8/BaseOS/Source/Packages/",
+      "https://vault.almalinux.org/8.10/BaseOS/Source/Packages/"
+     ],
+     "files": {
+      "gcc-8.5.0-28.el8_10.alma.1.src.rpm": [65715094, "sha256:c94dbbd2cd6d5d01a5a6822ea18f8ce34942c25a80e17b4682d547d5e652dbd0"]
+     }
+    }
+   ]
+  },
   {
    "from": "alpine",
    "name": "alpine-base",
@@ -592,6 +619,146 @@
   },
   {
    "from": "debian",
+   "name": "acl",
+   "version": "2.3.2-2",
+   "licences": [
+    "GPL-2+",
+    "LGPL-2+"
+   ],
+   "packages": {
+    "transcriber": [
+     "libacl1"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/a/acl/",
+      "https://snapshot.debian.org/archive/debian/20240503T023658Z/pool/main/a/acl/"
+     ],
+     "files": {
+      "acl_2.3.2-2.dsc": [2604, "sha256:1f42130ccb5442fe2db2aee1dcc03c51a31512dd2519a38e8fc9270c5abbc807"],
+      "acl_2.3.2.orig.tar.xz": [371680, "sha256:97203a72cae99ab89a067fe2210c1cbf052bc492b479eca7d226d9830883b0bd"],
+      "acl_2.3.2.orig.tar.xz.asc": [833, "sha256:184c6a903490885a096095db67b433a04542c6569f167cbe8115268c0f227273"],
+      "acl_2.3.2-2.debian.tar.xz": [24296, "sha256:e27b6e194c0a7554595d76f96acdceb800631bdc46c36457b73bc7e4a0c5f2ee"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "adduser",
+   "version": "3.152",
+   "licences": [
+    "GPL-2+"
+   ],
+   "packages": {
+    "transcriber": [
+     "adduser"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/a/adduser/",
+      "https://snapshot.debian.org/archive/debian/20250506T203822Z/pool/main/a/adduser/"
+     ],
+     "files": {
+      "adduser_3.152.dsc": [1678, "sha256:5ad23648a879d006e7a57d351720d4cbbbe3fb5e274ea52beb4f619896b9d520"],
+      "adduser_3.152.tar.xz": [334252, "sha256:484cdde2d48053be40657b564375469fc577e89f3b984b01aed247b6081355b8"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "apt",
+   "version": "3.0.4",
+   "licences": [
+    "BSD-3-clause",
+    "curl",
+    "Expat",
+    "GPL-2",
+    "GPL-2+",
+    "GPL-2+ and curl"
+   ],
+   "packages": {
+    "transcriber": [
+     "apt",
+     "libapt-pkg7.0"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://security.debian.org/debian-security/pool/updates/main/a/apt/",
+      "https://snapshot.debian.org/archive/debian-security/20261104T120337Z/pool/updates/main/a/apt/"
+     ],
+     "files": {
+      "apt_3.0.4.dsc": [3091, "sha256:efc029dbfb0e264dfb38a8bf34398a8d3709cd35a463c270153b59e2e4ffb404"],
+      "apt_3.0.4.tar.xz": [2423460, "sha256:e853aec49afbe520ebcd4dbcbc98e1c55262c6bf1c119cf43e6aec69752443c6"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "attr",
+   "version": "1:2.5.2-3",
+   "licences": [
+    "GPL-2+",
+    "LGPL-2+"
+   ],
+   "packages": {
+    "transcriber": [
+     "libattr1"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/a/attr/",
+      "https://snapshot.debian.org/archive/debian/20250221T150818Z/pool/main/a/attr/"
+     ],
+     "files": {
+      "attr_2.5.2-3.dsc": [2576, "sha256:c2ae3e15db059029030ddf4fdac179d8f90d423f2310a6ef8c745ba28ac18b0a"],
+      "attr_2.5.2.orig.tar.xz": [334180, "sha256:f2e97b0ab7ce293681ab701915766190d607a1dba7fae8a718138150b700a70b"],
+      "attr_2.5.2.orig.tar.xz.asc": [833, "sha256:eeac729088d3c6379e91b7596cb3582e46b047c47f0fa3c5c77f9c9e84dc3a4c"],
+      "attr_2.5.2-3.debian.tar.xz": [32260, "sha256:153f98c87575277ea021e24dae36293b7738699174438a2060b47e8312b771e3"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "audit",
+   "version": "1:4.0.2-2+deb13u1",
+   "licences": [
+    "GPL-2",
+    "LGPL-2.1"
+   ],
+   "packages": {
+    "transcriber": [
+     "libaudit-common",
+     "libaudit1"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/a/audit/",
+      "https://snapshot.debian.org/archive/debian/20260905T205002Z/pool/main/a/audit/"
+     ],
+     "files": {
+      "audit_4.0.2-2+deb13u1.dsc": [2761, "sha256:f72198219d4a50967e328a143c9c0a7ba981c8f3790b2880465b8a80ac33850e"],
+      "audit_4.0.2.orig.tar.gz": [1198769, "sha256:d5d1b5d50ee4a2d0d17875bc6ae6bd6a7d5b34d9557ea847a39faec531faaa0a"],
+      "audit_4.0.2-2+deb13u1.debian.tar.xz": [25008, "sha256:ab39cb2d6dc6b0440da37f085b643dffc86d8cc5370b5cc6502d36b53edaa862"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
    "name": "base-files",
    "version": "13.8+deb13u8",
    "licences": [
@@ -603,6 +770,9 @@
      "base-files"
     ],
     "tools": [
+     "base-files"
+    ],
+    "transcriber": [
      "base-files"
     ]
    },
@@ -621,6 +791,93 @@
   },
   {
    "from": "debian",
+   "name": "base-passwd",
+   "version": "3.6.7",
+   "licences": [
+    "GPL-2",
+    "public-domain"
+   ],
+   "packages": {
+    "transcriber": [
+     "base-passwd"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/b/base-passwd/",
+      "https://snapshot.debian.org/archive/debian/20250323T211040Z/pool/main/b/base-passwd/"
+     ],
+     "files": {
+      "base-passwd_3.6.7.dsc": [1891, "sha256:23dafe71f85d7595d9e20efba17729c1c975a33bd469cf09bfad9e96b1f542f3"],
+      "base-passwd_3.6.7.tar.xz": [60872, "sha256:cf869870fed7862b57bfa9e99cd5cd6f365e2349705a1b65af7fc182629bd1ab"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "bash",
+   "version": "5.2.37-2",
+   "licences": [
+    "BSD-4-clause-UC",
+    "BSD-4-clause-UC and MIT-like",
+    "GFDL-NIV-1.3",
+    "GPL-2+",
+    "GPL-3+",
+    "GPL-3+ with Bison exception",
+    "Latex2e",
+    "MIT-like",
+    "permissive"
+   ],
+   "packages": {
+    "transcriber": [
+     "bash"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/b/bash/",
+      "https://snapshot.debian.org/archive/debian/20250409T144737Z/pool/main/b/bash/"
+     ],
+     "files": {
+      "bash_5.2.37-2.dsc": [2162, "sha256:7e5f6d5a26093e812f8841d5cf3245054102e86986017d8edd859417b03707f9"],
+      "bash_5.2.37.orig.tar.xz": [5600932, "sha256:370704c9c859f4060b7df19055e43bb9b5fa09d887699cf6ba87885c5485d36a"],
+      "bash_5.2.37-2.debian.tar.xz": [88360, "sha256:42e03ef523258b61fa765b8c9719d7bf461f2a274260d07fbe45ca7e4627923a"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "bzip2",
+   "version": "1.0.8-6",
+   "licences": [
+    "BSD-variant",
+    "GPL-2"
+   ],
+   "packages": {
+    "transcriber": [
+     "libbz2-1.0"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/b/bzip2/",
+      "https://snapshot.debian.org/archive/debian/20240819T204354Z/pool/main/b/bzip2/"
+     ],
+     "files": {
+      "bzip2_1.0.8-6.dsc": [1604, "sha256:cd3bfd77254a6b5ef1be144bdc90a0dd374bc8206afd98ba4abf828741b79820"],
+      "bzip2_1.0.8.orig.tar.gz": [810029, "sha256:ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"],
+      "bzip2_1.0.8-6.debian.tar.bz2": [26991, "sha256:648ed0dac9a041ba6951e0cca521628aa39947cefee78139f7b934a5dc502095"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
    "name": "ca-certificates",
    "version": "20250419+deb13u1",
    "licences": [
@@ -633,6 +890,9 @@
     ],
     "tools": [
      "ca-certificates"
+    ],
+    "transcriber": [
+     "ca-certificates"
     ]
    },
    "parts": [
@@ -644,6 +904,66 @@
      "files": {
       "ca-certificates_20250419+deb13u1.dsc": [1924, "sha256:347487e99c0b9f09150c8d78ad03e3552545c3904d5e0d7f731ef2ef79d484d4"],
       "ca-certificates_20250419+deb13u1.tar.xz": [277284, "sha256:1b2e3d0b90cfc62ac8033d64e18ea4649fbb2a01c937c9ac9d36e762da6b9446"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "cdebconf",
+   "version": "0.280",
+   "licences": [
+    "BSD-2-Clause",
+    "BSD-2-clause",
+    "GPL-2+"
+   ],
+   "packages": {
+    "transcriber": [
+     "libdebconfclient0"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/c/cdebconf/",
+      "https://snapshot.debian.org/archive/debian/20250720T083758Z/pool/main/c/cdebconf/"
+     ],
+     "files": {
+      "cdebconf_0.280.dsc": [2703, "sha256:36cdaa45fca445d2164fbdd81faad9918d748fa703678d8af237354d5744b1d1"],
+      "cdebconf_0.280.tar.xz": [286132, "sha256:c42115131939845e452a323ceded937efad3b2e3e1b80a1a186f9d5c494a43a2"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "coreutils",
+   "version": "9.7-3",
+   "licences": [
+    "BSD-4-clause-UC",
+    "FSFULLR",
+    "GFDL-NIV-1.3",
+    "GPL-3+",
+    "GPL-3+ and BSD-4-clause-UC",
+    "GPL-3+ and ISC",
+    "ISC"
+   ],
+   "packages": {
+    "transcriber": [
+     "coreutils"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/c/coreutils/",
+      "https://snapshot.debian.org/archive/debian/20250604T202759Z/pool/main/c/coreutils/"
+     ],
+     "files": {
+      "coreutils_9.7-3.dsc": [2122, "sha256:c3a207e3aaad165765c7a6fab89045f5fd20035fea6830b9f9ebbb92ebfbff89"],
+      "coreutils_9.7.orig.tar.xz": [6158960, "sha256:e8bb26ad0293f9b5a1fc43fb42ba970e312c66ce92c1b0b16713d7500db251bf"],
+      "coreutils_9.7.orig.tar.xz.asc": [833, "sha256:5070e9428bd372a7fa1f66b395b81092bb40c98f9f56a2e2bc55c47fd387e901"],
+      "coreutils_9.7-3.debian.tar.xz": [26820, "sha256:483f77876a080577f63da1d004cc1cf17d16df65d6925aefdd3294c6101eccfb"]
      }
     }
    ]
@@ -697,6 +1017,217 @@
   },
   {
    "from": "debian",
+   "name": "dash",
+   "version": "0.5.12-12",
+   "licences": [
+    "BSD-3-Clause",
+    "BSD-3-clause",
+    "GPL-2+",
+    "public-domain"
+   ],
+   "packages": {
+    "transcriber": [
+     "dash"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/d/dash/",
+      "https://snapshot.debian.org/archive/debian/20250204T150030Z/pool/main/d/dash/"
+     ],
+     "files": {
+      "dash_0.5.12-12.dsc": [1460, "sha256:589efc4d87a4ae4745c273bdb33198d7c4f28a71736a8ece81d3677cf9c6e5ce"],
+      "dash_0.5.12.orig.tar.gz": [246054, "sha256:6a474ac46e8b0b32916c4c60df694c82058d3297d8b385b74508030ca4a8f28a"],
+      "dash_0.5.12-12.debian.tar.xz": [47300, "sha256:a278acb5d9a1f5d9a086d36a547287cbf3105b8f33c0e62d86d264decf5ba1ad"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "db5.3",
+   "version": "5.3.28+dfsg2-9",
+   "licences": [
+    "Artistic or BSD-3-clause",
+    "BSD-3-clause",
+    "BSD-3-clause-fjord",
+    "GPL",
+    "GPL or Artistic",
+    "GPL-3",
+    "MIT-old",
+    "Ms-PL",
+    "Sleepycat",
+    "Sleepycat and BSD-3-clause",
+    "TCL-like",
+    "X11",
+    "zlib"
+   ],
+   "packages": {
+    "transcriber": [
+     "libdb5.3t64"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/d/db5.3/",
+      "https://snapshot.debian.org/archive/debian/20241015T144446Z/pool/main/d/db5.3/"
+     ],
+     "files": {
+      "db5.3_5.3.28+dfsg2-9.dsc": [2373, "sha256:045f392c75dffc9d4f3bd44978b90ca8d45b935cf0ae4202bf79a760f2ce07b1"],
+      "db5.3_5.3.28+dfsg2.orig.tar.xz": [21287688, "sha256:ad41b507415dec8316e828b2230242af2251d2c86eefa3c7aa9ef47c5239ef33"],
+      "db5.3_5.3.28+dfsg2-9.debian.tar.xz": [36412, "sha256:21fe6ee0491c83d0c34fe52e0e0e423946172eff68262584a0cc8ef880c36b74"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "debconf",
+   "version": "1.5.91",
+   "licences": [
+    "BSD-2-clause"
+   ],
+   "packages": {
+    "transcriber": [
+     "debconf"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/d/debconf/",
+      "https://snapshot.debian.org/archive/debian/20250310T160631Z/pool/main/d/debconf/"
+     ],
+     "files": {
+      "debconf_1.5.91.dsc": [2035, "sha256:1aa3ceaef24ef533cfffe7f9ca750c6325dbaea86a7abca77cb4439ceae930d8"],
+      "debconf_1.5.91.tar.xz": [609964, "sha256:18f3f43924ccc870be483d7c5f1a9be59e51ae1da403059d654666b5a175bf15"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "debian-archive-keyring",
+   "version": "2025.1",
+   "licences": [
+    "GPL-2+",
+    "public-domain"
+   ],
+   "packages": {
+    "transcriber": [
+     "debian-archive-keyring"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/d/debian-archive-keyring/",
+      "https://snapshot.debian.org/archive/debian/20250410T023313Z/pool/main/d/debian-archive-keyring/"
+     ],
+     "files": {
+      "debian-archive-keyring_2025.1.dsc": [1267, "sha256:09604bd8d4562a1e942e5d1a19a6b82447cbdeb2e7c7f0df7c32a2503647ea47"],
+      "debian-archive-keyring_2025.1.tar.xz": [138248, "sha256:2d019c3fa19c42da4d37571e473c296286dad0214cb3bd5cafd99f04a8bf5471"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "debianutils",
+   "version": "5.23.2",
+   "licences": [
+    "GPL-2+",
+    "public-domain",
+    "SMAIL-GPL"
+   ],
+   "packages": {
+    "transcriber": [
+     "debianutils"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/d/debianutils/",
+      "https://snapshot.debian.org/archive/debian/20250730T204322Z/pool/main/d/debianutils/"
+     ],
+     "files": {
+      "debianutils_5.23.2.dsc": [1908, "sha256:471b65deec232bb033f3e3e06d5bf64dac0ced474c6fd61d41538f3f3de876f8"],
+      "debianutils_5.23.2.tar.xz": [82376, "sha256:79e524b7526dba2ec5c409d0ee52ebec135815cf5b2907375d444122e0594b69"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "diffutils",
+   "version": "1:3.10-4",
+   "licences": [
+    "FSFAP",
+    "FSFULLR",
+    "GFDL-NIV-1.3",
+    "GPL-2+",
+    "GPL-3+",
+    "GPL-3+ and FSFULLR",
+    "GPL-3+ with autoconf exception",
+    "GPL-3+ with texinfo exception",
+    "LGPL-2.0+",
+    "LGPL-2.1+",
+    "LGPL-3.0+",
+    "LGPL-3.0+ or GPL-2+",
+    "public-domain",
+    "X11"
+   ],
+   "packages": {
+    "transcriber": [
+     "diffutils"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/d/diffutils/",
+      "https://snapshot.debian.org/archive/debian/20250420T204016Z/pool/main/d/diffutils/"
+     ],
+     "files": {
+      "diffutils_3.10-4.dsc": [1875, "sha256:087b414ddfc92161a30186926bc4b4ac02c7cba589b0323561cacd54c8b48392"],
+      "diffutils_3.10.orig.tar.xz": [1624240, "sha256:90e5e93cc724e4ebe12ede80df1634063c7a855692685919bfe60b556c9bd09e"],
+      "diffutils_3.10.orig.tar.xz.asc": [833, "sha256:a94faf8f1baa04ff220f7b2ccb137c16337284e023ebc4a1d5df475c08d810f7"],
+      "diffutils_3.10-4.debian.tar.xz": [14304, "sha256:8588b6ffb897ccff46c583e58ef50500b2511eee41949b21e8afa5439712c2c7"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "dpkg",
+   "version": "1.22.22",
+   "licences": [
+    "GPL-2+",
+    "public-domain-s-s-d"
+   ],
+   "packages": {
+    "transcriber": [
+     "dpkg"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/d/dpkg/",
+      "https://snapshot.debian.org/archive/debian/20260308T024530Z/pool/main/d/dpkg/"
+     ],
+     "files": {
+      "dpkg_1.22.22.dsc": [3449, "sha256:fc481d9b87cd4416cd55673cc1fa716b57480a6b23253ac0d87c1abbfad4c964"],
+      "dpkg_1.22.22.tar.xz": [5746724, "sha256:d5ea9f132deec8030b50ab2a02ade2b49f0c7a195805a302c8301156fe833a57"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
    "name": "e2fsprogs",
    "version": "1.47.2-3",
    "licences": [
@@ -737,6 +1268,57 @@
   },
   {
    "from": "debian",
+   "name": "findutils",
+   "version": "4.10.0-3",
+   "licences": [
+    "BSD-3-clause",
+    "BSD-3-clause or GPL-3+",
+    "BSD-3-clause or LGPL-2.1+",
+    "BSD-3-clause or LGPL-3+",
+    "FSFAP",
+    "FSFULLR",
+    "FSFULLR or GPL or LGPL",
+    "GFDL-NIV-1.3+",
+    "GFDL-NIV-1.3+ or GFDL-NIV-1.3+",
+    "GPL",
+    "GPL with automake exception",
+    "GPL-2+",
+    "GPL-2+ with Autoconf-data exception",
+    "GPL-3+",
+    "GPL-3+ with Autoconf-data exception",
+    "GPL-3+ with Bison-2.2 exception",
+    "ISC",
+    "ISC or LGPL-2.1+",
+    "LGPL",
+    "LGPL-2+",
+    "LGPL-2.1+",
+    "LGPL-3",
+    "LGPL-3+",
+    "public-domain",
+    "X11"
+   ],
+   "packages": {
+    "transcriber": [
+     "findutils"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/f/findutils/",
+      "https://snapshot.debian.org/archive/debian/20240810T143846Z/pool/main/f/findutils/"
+     ],
+     "files": {
+      "findutils_4.10.0-3.dsc": [2291, "sha256:fa6b67056d9e5b4d8edbfc8ab95ac15ac769b140284426973f6a1ef07a4594ec"],
+      "findutils_4.10.0.orig.tar.xz": [2240712, "sha256:1387e0b67ff247d2abde998f90dfbf70c1491391a59ddfecb8ae698789f0a4f5"],
+      "findutils_4.10.0.orig.tar.xz.asc": [488, "sha256:7f53670eea6bd114e014571221eb652855c1129a3ed99f2a9257c2a313cc216f"],
+      "findutils_4.10.0-3.debian.tar.xz": [33364, "sha256:7d19668508523a6fcfb7731f5646305a8b1a00a3105ee3f0a5f167adf93a8a46"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
    "name": "gcc-14",
    "version": "14.2.0-19",
    "licences": [
@@ -755,6 +1337,11 @@
      "libgcc-s1",
      "libgomp1",
      "libstdc++6"
+    ],
+    "transcriber": [
+     "gcc-14-base",
+     "libgcc-s1",
+     "libstdc++6"
     ]
    },
    "parts": [
@@ -767,6 +1354,105 @@
       "gcc-14_14.2.0-19.dsc": [47347, "sha256:7db1e202cce66617e9134a662c877a3a773de5b612fd52179815877e0ecfb847"],
       "gcc-14_14.2.0.orig.tar.gz": [94299633, "sha256:e162a5ef3f0077ecae598c6556908d2ab80841532df3398072a96a6df6e6aa29"],
       "gcc-14_14.2.0-19.debian.tar.xz": [2577016, "sha256:31cbab4bafa48aa1c540497bd8098cbcf98e673778f927651ed944709f687781"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "gdbm",
+   "version": "1.24-2",
+   "licences": [
+    "GFDL-NIV-1.3+",
+    "GPL-2+",
+    "GPL-3+"
+   ],
+   "packages": {
+    "transcriber": [
+     "libgdbm6t64"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/g/gdbm/",
+      "https://snapshot.debian.org/archive/debian/20240807T204422Z/pool/main/g/gdbm/"
+     ],
+     "files": {
+      "gdbm_1.24-2.dsc": [2466, "sha256:28acecf1cf00240942833c04079a02bb4c199a48faa1f4ca90f0ea9b79dc5841"],
+      "gdbm_1.24.orig.tar.gz": [1195931, "sha256:695e9827fdf763513f133910bc7e6cfdb9187943a4fec943e57449723d2b8dbf"],
+      "gdbm_1.24.orig.tar.gz.asc": [195, "sha256:8fb2f87e817ed6bd1d7ef2ab976f6a0046814a5ff28a06c521b796e0d3fd1226"],
+      "gdbm_1.24-2.debian.tar.xz": [16880, "sha256:736d23450674c1bf0b03a2f65b83870b0801bc3747df3099df970c1479b0ab63"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "glibc",
+   "version": "2.41-12+deb13u5",
+   "licences": [
+    "BSD-2-clause",
+    "BSD-2-clause or GPL-2",
+    "BSD-3-clause-Berkeley",
+    "BSD-3-clause-Berkeley and BSD-3-clause-WIDE",
+    "BSD-3-clause-Berkeley and DEC",
+    "BSD-3-clause-Berkeley and DEC and IBM and ISC",
+    "BSD-3-clause-Berkeley and DEC and ISC",
+    "BSD-3-clause-Berkeley and DEC and ISC and LGPL-2.1+",
+    "BSD-3-clause-Berkeley and DEC and LGPL-2.1+",
+    "BSD-3-clause-Berkeley and ISC",
+    "BSD-3-clause-Berkeley and LGPL-2.1+",
+    "BSD-3-clause-Berkeley and LGPL-2.1+ and Univ-Coimbra",
+    "BSD-3-clause-Carnegie",
+    "BSD-3-clause-Oracle",
+    "BSD-3-clause-WIDE",
+    "BSD-like-Spencer",
+    "BSL-1.0",
+    "Carnegie",
+    "Carnegie and LGPL-2.1+",
+    "CORE-MATH",
+    "DEC",
+    "FSFAP",
+    "GPL-2",
+    "GPL-2+",
+    "GPL-2+-with-link-exception",
+    "GPL-3+",
+    "IBM",
+    "IBM and ISC",
+    "Inner-Net",
+    "Inner-Net and LGPL-2.1+",
+    "ISC",
+    "ISC and LGPL-2.1+",
+    "LGPL-2+",
+    "LGPL-2.1+",
+    "LGPL-2.1+ and GPL-2",
+    "LGPL-2.1+ and SunPro",
+    "LGPL-2.1+-with-link-exception",
+    "LGPL-3+",
+    "MIT-like-Lord",
+    "PCRE",
+    "public-domain",
+    "SunPro",
+    "Unicode-DFS-2016",
+    "Univ-Coimbra"
+   ],
+   "packages": {
+    "transcriber": [
+     "libc-bin",
+     "libc6"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/g/glibc/",
+      "https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/glibc/"
+     ],
+     "files": {
+      "glibc_2.41-12+deb13u5.dsc": [7576, "sha256:eba607a62d96947f8b7dbef8606d2e0c87f115393105bcf0f5bc1cee882a1e63"],
+      "glibc_2.41.orig.tar.xz": [20323540, "sha256:f24aa441021121a79266f0d75242706cab8843a47901fefe74527491807f1998"],
+      "glibc_2.41-12+deb13u5.debian.tar.xz": [522972, "sha256:9f2cc9eaafec40954c7120e593376d6c964f531d596005529409dbaffdba16a6"]
      }
     }
    ]
@@ -845,6 +1531,142 @@
   },
   {
    "from": "debian",
+   "name": "gmp",
+   "version": "2:6.3.0+dfsg-3",
+   "licences": [
+    "GPL-2+",
+    "GPL-2+ or LGPL-3+",
+    "GPL-3+",
+    "GPL-3+ with Bison exception",
+    "LGPL-3+"
+   ],
+   "packages": {
+    "transcriber": [
+     "libgmp10"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/g/gmp/",
+      "https://snapshot.debian.org/archive/debian/20241203T084120Z/pool/main/g/gmp/"
+     ],
+     "files": {
+      "gmp_6.3.0+dfsg-3.dsc": [2251, "sha256:f7b64af28f52b7346bb8581e01d3c19daf769639345f234f8ae1e29c42171443"],
+      "gmp_6.3.0+dfsg.orig.tar.xz": [1870556, "sha256:bd2966e6d277f79328e894a5a9f3ba3fbf2ed2be81def5f48623e30c23fb1572"],
+      "gmp_6.3.0+dfsg-3.debian.tar.xz": [19912, "sha256:1d890bbe25dd649d2ddba1926483176520e50f22115a00566f250b613b8c20ad"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "grep",
+   "version": "3.11-4",
+   "licences": [
+    "GPL-3+"
+   ],
+   "packages": {
+    "transcriber": [
+     "grep"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/g/grep/",
+      "https://snapshot.debian.org/archive/debian/20240104T205918Z/pool/main/g/grep/"
+     ],
+     "files": {
+      "grep_3.11-4.dsc": [1642, "sha256:dd6f8eb933bc05446e483f7792c8bf0a1aba9d498e65c6ccafe64e9bf27ac054"],
+      "grep_3.11.orig.tar.xz": [1703776, "sha256:1db2aedde89d0dea42b16d9528f894c8d15dae4e190b59aecc78f5a951276eab"],
+      "grep_3.11.orig.tar.xz.asc": [833, "sha256:89ec23ffd59b68822732dc8204fc89883c3af30a90ae390feb94346d9d09a589"],
+      "grep_3.11-4.debian.tar.xz": [20468, "sha256:f10394b7589c58ca7de4b580692b1b59431f898cb2068e86222c174e093fdf49"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "gzip",
+   "version": "1.13-1+deb13u1",
+   "licences": [
+    "FSF-manpages",
+    "GFDL-1.3+-no-invariant",
+    "GPL-3+"
+   ],
+   "packages": {
+    "transcriber": [
+     "gzip"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/g/gzip/",
+      "https://snapshot.debian.org/archive/debian/20260905T205002Z/pool/main/g/gzip/"
+     ],
+     "files": {
+      "gzip_1.13-1+deb13u1.dsc": [1708, "sha256:0c25763da4f7242fbe7e9185b69bcb3f986011b04446b66a84c52bbdf731d308"],
+      "gzip_1.13.orig.tar.xz": [838248, "sha256:7454eb6935db17c6655576c2e1b0fabefd38b4d0936e0f87f48cd062ce91a057"],
+      "gzip_1.13-1+deb13u1.debian.tar.xz": [21364, "sha256:ffc69d13290009f42dbb4d10a34839350eff3fdaf4be1fda03d10b238ba2f77d"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "hostname",
+   "version": "3.25",
+   "licences": [
+    "GPL-2"
+   ],
+   "packages": {
+    "transcriber": [
+     "hostname"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/h/hostname/",
+      "https://snapshot.debian.org/archive/debian/20241011T083104Z/pool/main/h/hostname/"
+     ],
+     "files": {
+      "hostname_3.25.dsc": [1519, "sha256:80aadf116c3423044be69a4cef8ba2766f412bd4d46a500aacb61f303c19c4ef"],
+      "hostname_3.25.tar.xz": [12804, "sha256:5bb5d1be011158090157c9e7587ae5606c262a5020ecdc5caac6686b9910592e"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "init-system-helpers",
+   "version": "1.69~deb13u1",
+   "licences": [
+    "BSD-3-clause",
+    "GPL-2+"
+   ],
+   "packages": {
+    "transcriber": [
+     "init-system-helpers"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/i/init-system-helpers/",
+      "https://snapshot.debian.org/archive/debian/20250822T205752Z/pool/main/i/init-system-helpers/"
+     ],
+     "files": {
+      "init-system-helpers_1.69~deb13u1.dsc": [2266, "sha256:873082d72727267b6207e38df47e3002aeb0ed554f876db17c7bbfeb26174ee6"],
+      "init-system-helpers_1.69~deb13u1.tar.xz": [45852, "sha256:bbd65c63420b6335b91cbf5daad9a70632a087657eb9078ea000f0a16c2d83da"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
    "name": "keyutils",
    "version": "1.6.3-6",
    "licences": [
@@ -904,6 +1726,343 @@
   },
   {
    "from": "debian",
+   "name": "libbsd",
+   "version": "0.12.2-2",
+   "licences": [
+    "Beerware",
+    "BSD-2-clause",
+    "BSD-2-clause-author",
+    "BSD-2-clause-NetBSD",
+    "BSD-2-clause-verbatim",
+    "BSD-3-clause",
+    "BSD-3-clause-author",
+    "BSD-3-clause-John-Birrell",
+    "BSD-3-clause-Regents",
+    "BSD-3-clause-Regents and BSD-2-clause-NetBSD",
+    "BSD-5-clause-Peter-Wemm",
+    "Expat",
+    "ISC",
+    "ISC-Original",
+    "public-domain"
+   ],
+   "packages": {
+    "transcriber": [
+     "libbsd0"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/libb/libbsd/",
+      "https://snapshot.debian.org/archive/debian/20241002T144646Z/pool/main/libb/libbsd/"
+     ],
+     "files": {
+      "libbsd_0.12.2-2.dsc": [2446, "sha256:01eb1d0c896096f9038213f5f00376ecfd1c0d1def21b7042f28ae070e4837e3"],
+      "libbsd_0.12.2.orig.tar.xz": [446032, "sha256:b88cc9163d0c652aaf39a99991d974ddba1c3a9711db8f1b5838af2a14731014"],
+      "libbsd_0.12.2.orig.tar.xz.asc": [833, "sha256:620dc92f158ebe0a650c0e92214a8121b927276895dc9a1dcaa38f627fa0fcb0"],
+      "libbsd_0.12.2-2.debian.tar.xz": [18688, "sha256:36c878a32c1f190ca2cb474de5c6139990a6c029906493d3566770b1ebd569bf"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "libcap-ng",
+   "version": "0.8.5-4",
+   "licences": [
+    "GPL-2+",
+    "GPL-3",
+    "LGPL-2.1+"
+   ],
+   "packages": {
+    "transcriber": [
+     "libcap-ng0"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/libc/libcap-ng/",
+      "https://snapshot.debian.org/archive/debian/20241128T024323Z/pool/main/libc/libcap-ng/"
+     ],
+     "files": {
+      "libcap-ng_0.8.5-4.dsc": [1710, "sha256:a5745b7d68a11068ae5beddcc7fbc94cd87dd81cb2d7495e7d48610603be3526"],
+      "libcap-ng_0.8.5.orig.tar.gz": [59265, "sha256:e4be07fdd234f10b866433f224d183626003c65634ed0552b02e654a380244c2"],
+      "libcap-ng_0.8.5-4.debian.tar.xz": [7816, "sha256:f5d4e7f38bdbca87de77317ce95f973883081370ef257019b484e29e3368a20d"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "libcap2",
+   "version": "1:2.75-10+deb13u1",
+   "licences": [
+    "BSD-3-clause",
+    "BSD-3-clause or GPL-2",
+    "BSD-3-clause or GPL-2+",
+    "GPL-2",
+    "GPL-2+"
+   ],
+   "packages": {
+    "transcriber": [
+     "libcap2"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/libc/libcap2/",
+      "https://snapshot.debian.org/archive/debian/20260430T213332Z/pool/main/libc/libcap2/"
+     ],
+     "files": {
+      "libcap2_2.75-10+deb13u1.dsc": [2714, "sha256:cb6af220de216655ec55bb1f5abf3fa8f03e82c9956f120b313056e895c02ea6"],
+      "libcap2_2.75.orig.tar.xz": [197868, "sha256:de4e7e064c9ba451d5234dd46e897d7c71c96a9ebf9a0c445bc04f4742d83632"],
+      "libcap2_2.75.orig.tar.xz.asc": [833, "sha256:c71b593e7c3160fd7f406641074d93462bbc4906c9243937a0e232f42d5c54d2"],
+      "libcap2_2.75-10+deb13u1.debian.tar.xz": [24628, "sha256:d375de2f743f112835fc0eef2a9c305c1109371954cf53e109b7f046fe58c1bc"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "libffi",
+   "version": "3.4.8-2",
+   "licences": [
+    "Expat",
+    "GPL",
+    "GPL-2+",
+    "GPL-3+",
+    "MPL-1.1 or GPL-2+ or LGPL-2.1+",
+    "public-domain",
+    "X11"
+   ],
+   "packages": {
+    "transcriber": [
+     "libffi8"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/libf/libffi/",
+      "https://snapshot.debian.org/archive/debian/20250425T084555Z/pool/main/libf/libffi/"
+     ],
+     "files": {
+      "libffi_3.4.8-2.dsc": [1948, "sha256:4424defe3f37c0084f062e03330b2ba3d3f927367c33be455cfacf7f85a78161"],
+      "libffi_3.4.8.orig.tar.gz": [595051, "sha256:cbb7f0b3b095dc506387ec1e35b891bfb4891d05b90a495bc69a10f2293f80ff"],
+      "libffi_3.4.8-2.debian.tar.xz": [11220, "sha256:f23ac79a19895ebb6bbb539263d0d945ebc2d3e91217a597f5819777f08b401c"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "libmd",
+   "version": "1.1.0-2",
+   "licences": [
+    "Beerware",
+    "BSD-2-clause",
+    "BSD-2-clause-NetBSD",
+    "BSD-3-clause",
+    "BSD-3-clause-Aaron-D-Gifford",
+    "ISC",
+    "public-domain-md4",
+    "public-domain-md5",
+    "public-domain-sha1"
+   ],
+   "packages": {
+    "transcriber": [
+     "libmd0"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/libm/libmd/",
+      "https://snapshot.debian.org/archive/debian/20240106T094307Z/pool/main/libm/libmd/"
+     ],
+     "files": {
+      "libmd_1.1.0-2.dsc": [2280, "sha256:46cc951cd6d71bbfeff4522de66f968fb92601ec4cc622b07f6ac0a2a36ac5f0"],
+      "libmd_1.1.0.orig.tar.xz": [271228, "sha256:1bd6aa42275313af3141c7cf2e5b964e8b1fd488025caf2f971f43b00776b332"],
+      "libmd_1.1.0.orig.tar.xz.asc": [833, "sha256:402fd3024e43ab975733d09e661804a58ca58697194e4b15216b1217cfe1dadb"],
+      "libmd_1.1.0-2.debian.tar.xz": [8244, "sha256:3b6ff35fc921eb5450fa9bf2d300c9e058e3771f96f8f13f759768fadd53324c"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "libseccomp",
+   "version": "2.6.0-2",
+   "licences": [
+    "LGPL-2.1"
+   ],
+   "packages": {
+    "transcriber": [
+     "libseccomp2"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/libs/libseccomp/",
+      "https://snapshot.debian.org/archive/debian/20250321T024612Z/pool/main/libs/libseccomp/"
+     ],
+     "files": {
+      "libseccomp_2.6.0-2.dsc": [2622, "sha256:d05f94536558d34fa339326c6f958a3357b51efac8234470b5d97b69472db765"],
+      "libseccomp_2.6.0.orig.tar.gz": [685655, "sha256:83b6085232d1588c379dc9b9cae47bb37407cf262e6e74993c61ba72d2a784dc"],
+      "libseccomp_2.6.0.orig.tar.gz.asc": [833, "sha256:52e338fa958128293cbd25d2be189e34da41c4f4abbb1b641cf58f373c001f94"],
+      "libseccomp_2.6.0-2.debian.tar.xz": [20800, "sha256:ed705ec85719403e77d004c99c0b06b795f090c66fcae265c4bcf37ffea9cc27"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "libselinux",
+   "version": "3.8.1-1",
+   "licences": [
+    "GPL-2",
+    "public-domain"
+   ],
+   "packages": {
+    "transcriber": [
+     "libselinux1"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/libs/libselinux/",
+      "https://snapshot.debian.org/archive/debian/20250316T145036Z/pool/main/libs/libselinux/"
+     ],
+     "files": {
+      "libselinux_3.8.1-1.dsc": [3013, "sha256:e430b782a396e266f86c32fa779efadebfd40e6a0d10ddbd786fc47905f723b9"],
+      "libselinux_3.8.1.orig.tar.gz": [204411, "sha256:ec2d2789f931152d21c1db1eb4bc202ce4eccede34d9be9e360e3b45243cee2c"],
+      "libselinux_3.8.1.orig.tar.gz.asc": [833, "sha256:7f983714a780d89f7677e7ba140ce29974022b8ba225f60246b6c33de1477dd6"],
+      "libselinux_3.8.1-1.debian.tar.xz": [37812, "sha256:1af25952374f083cf3d6d0edd5beb938f2e53c30eb404afa1e32fcd1cb127db7"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "libsemanage",
+   "version": "3.8.1-1",
+   "licences": [
+    "GPL-2",
+    "LGPL-2.1+"
+   ],
+   "packages": {
+    "transcriber": [
+     "libsemanage-common",
+     "libsemanage2"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/libs/libsemanage/",
+      "https://snapshot.debian.org/archive/debian/20250316T145036Z/pool/main/libs/libsemanage/"
+     ],
+     "files": {
+      "libsemanage_3.8.1-1.dsc": [2992, "sha256:b22bfc4ab2cd47fac46cc9e45d418bb30eb540c3e5c1052d6c669f53e180e4e5"],
+      "libsemanage_3.8.1.orig.tar.gz": [184618, "sha256:7b39127b219cc70bfd935a4af6b0f2ba83d4b35c916f253c7e942c23ab490f07"],
+      "libsemanage_3.8.1.orig.tar.gz.asc": [833, "sha256:5b4856cb5823fba1b247ff1b5355692706da68a4df61a936d1b33b1f9e9b2f3d"],
+      "libsemanage_3.8.1-1.debian.tar.xz": [37572, "sha256:6d1e5bd4d06bbd25ced1b75fba394c3e2157bd604cf1cd33fb581793d70bd7b8"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "libsepol",
+   "version": "3.8.1-1",
+   "licences": [
+    "GPL-2",
+    "GPL-2+",
+    "LGPL-2.1+",
+    "Zlib"
+   ],
+   "packages": {
+    "transcriber": [
+     "libsepol2"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/libs/libsepol/",
+      "https://snapshot.debian.org/archive/debian/20250316T145036Z/pool/main/libs/libsepol/"
+     ],
+     "files": {
+      "libsepol_3.8.1-1.dsc": [2347, "sha256:0351ffc8c3f66918c9e4ecae9244ae2af27857d8795e424e384ddda794718c34"],
+      "libsepol_3.8.1.orig.tar.gz": [513830, "sha256:0e78705305f955abd4c0654d37a5477ee26349ab74db9e2b03a7868897ae1ddf"],
+      "libsepol_3.8.1.orig.tar.gz.asc": [833, "sha256:183f6cf96054986704d4224f89518e9139370385c43a533078f45ca688dca8b6"],
+      "libsepol_3.8.1-1.debian.tar.xz": [21432, "sha256:7aac515a941f8dd19581b16c664b3098962e6a8ed7fa0afdafd306a85c667619"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "libxcrypt",
+   "version": "1:4.4.38-1",
+   "licences": [
+    "LGPL-2.1+"
+   ],
+   "packages": {
+    "transcriber": [
+     "libcrypt1"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/libx/libxcrypt/",
+      "https://snapshot.debian.org/archive/debian/20250117T031715Z/pool/main/libx/libxcrypt/"
+     ],
+     "files": {
+      "libxcrypt_4.4.38-1.dsc": [1573, "sha256:feba1874a84616791c1c17f9a290c9e97562b2904b3b0200edc82a2db54f3f07"],
+      "libxcrypt_4.4.38.orig.tar.xz": [394216, "sha256:6a275a356622c64ba9f693892215dbb399c003a7a4afeed9c4c74070eaab20f4"],
+      "libxcrypt_4.4.38-1.debian.tar.xz": [8512, "sha256:6b87bcb5325e417ab3f4c01c364233444b4c9008a69ec1d6fababb3f6e693a5e"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "libzstd",
+   "version": "1.5.7+dfsg-1",
+   "licences": [
+    "BSD-3-clause",
+    "BSD-3-clause or GPL-2",
+    "Expat",
+    "GPL-2",
+    "zlib"
+   ],
+   "packages": {
+    "transcriber": [
+     "libzstd1"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/libz/libzstd/",
+      "https://snapshot.debian.org/archive/debian/20250314T032421Z/pool/main/libz/libzstd/"
+     ],
+     "files": {
+      "libzstd_1.5.7+dfsg-1.dsc": [2371, "sha256:8f6ab97fa772d921334e50fa5756a0951e23c718dc913e43a228f28c1a23adf9"],
+      "libzstd_1.5.7+dfsg.orig.tar.xz": [1834780, "sha256:0c092ef267edce57ba7f3f2645c861f72eaf5e76273c6c3632869423464b90a5"],
+      "libzstd_1.5.7+dfsg-1.debian.tar.xz": [23036, "sha256:5e88424d919941291f79e1bfada6cb1a6f748671d9de7d4b7d931f361f183a15"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
    "name": "libzstd",
    "version": "1.5.7+dfsg-1+deb13u1",
    "licences": [
@@ -947,6 +2106,9 @@
    "packages": {
     "tools": [
      "liblz4-1"
+    ],
+    "transcriber": [
+     "liblz4-1"
     ]
    },
    "parts": [
@@ -959,6 +2121,35 @@
       "lz4_1.10.0-4.dsc": [1941, "sha256:394c635aa75a21cd5896680e48821c05336645072ae866b2717d53f36b9ba851"],
       "lz4_1.10.0.orig.tar.gz": [387114, "sha256:537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b"],
       "lz4_1.10.0-4.debian.tar.xz": [8080, "sha256:8d276c3254182c2c9cf319b9a6504cf257c56b441f37d3db8ad97d33d46a0911"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "mawk",
+   "version": "1.3.4.20250131-1",
+   "licences": [
+    "CC-BY-3.0",
+    "GPL-2.0-only",
+    "X11"
+   ],
+   "packages": {
+    "transcriber": [
+     "mawk"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/m/mawk/",
+      "https://snapshot.debian.org/archive/debian/20250204T211159Z/pool/main/m/mawk/"
+     ],
+     "files": {
+      "mawk_1.3.4.20250131-1.dsc": [2969, "sha256:147dd01670e2ebf61f3c78470e0025b87d14e69c7ba9cfafd54da32a355dea84"],
+      "mawk_1.3.4.20250131.orig.tar.gz": [433213, "sha256:51bcb82d577b141d896d9d9c3077d7aaa209490132e9f2b9573ba8511b3835be"],
+      "mawk_1.3.4.20250131.orig.tar.gz.asc": [729, "sha256:bc83f127727edb42a91d516770c8d0d3cdb5f6e541aa3cb5213b79dae494db95"],
+      "mawk_1.3.4.20250131-1.debian.tar.xz": [16008, "sha256:23dea8244bf4f116ec3cd202ab5d4693207d82d986cd0a3d79442b916be4e2b7"]
      }
     }
    ]
@@ -993,6 +2184,38 @@
   },
   {
    "from": "debian",
+   "name": "ncurses",
+   "version": "6.5+20250216-2",
+   "licences": [
+    "BSD-3-clause",
+    "MIT/X11",
+    "X11"
+   ],
+   "packages": {
+    "transcriber": [
+     "libncursesw6",
+     "libtinfo6",
+     "ncurses-base",
+     "ncurses-bin"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/n/ncurses/",
+      "https://snapshot.debian.org/archive/debian/20250306T211336Z/pool/main/n/ncurses/"
+     ],
+     "files": {
+      "ncurses_6.5+20250216-2.dsc": [3890, "sha256:00539cc2bc6bb84be1b8a8a5decf606682e14b6f39b76b9aa090e65d2c2d4580"],
+      "ncurses_6.5+20250216.orig.tar.gz": [3774714, "sha256:b37baafa436e7133bb12a185cb8f60e1599b1947e9f0181c76f3190acf28b6eb"],
+      "ncurses_6.5+20250216.orig.tar.gz.asc": [729, "sha256:64f4d17923322176c44079f18f170e2164a59d551d7e4e9c1a6e4eebedc5dd6f"],
+      "ncurses_6.5+20250216-2.debian.tar.xz": [50420, "sha256:546930a8992ae3325d8c38378f290265d969cf6333cfae9648ac6d69e1e8a8a6"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
    "name": "netbase",
    "version": "6.5",
    "licences": [
@@ -1003,6 +2226,9 @@
      "netbase"
     ],
     "tools": [
+     "netbase"
+    ],
+    "transcriber": [
      "netbase"
     ]
    },
@@ -1015,6 +2241,41 @@
      "files": {
       "netbase_6.5.dsc": [899, "sha256:e8691899f57c06fcc383b0f2214b662137df539227d9d7811dc8223f32ebe4c7"],
       "netbase_6.5.tar.xz": [32544, "sha256:9116047aebbaa1698934052d01c6e09b4c3aed643e93df63d2ddcbec243c26d1"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "nettle",
+   "version": "3.10.1-1",
+   "licences": [
+    "Expat",
+    "GAP",
+    "GPL-2",
+    "GPL-2+",
+    "GPL-3+ with Autoconf exception",
+    "LGPL-2+",
+    "LGPL-3+",
+    "LGPL-3+ or GPL-2+",
+    "public-domain"
+   ],
+   "packages": {
+    "transcriber": [
+     "libhogweed6t64",
+     "libnettle8t64"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/n/nettle/",
+      "https://snapshot.debian.org/archive/debian/20250216T150356Z/pool/main/n/nettle/"
+     ],
+     "files": {
+      "nettle_3.10.1-1.dsc": [2053, "sha256:7b440850ce04b341363f3f5e23dfb9f96ebf7d52e0ef7ba2d07120c90ca61b3c"],
+      "nettle_3.10.1.orig.tar.gz": [2643267, "sha256:b0fcdd7fc0cdea6e80dcf1dd85ba794af0d5b4a57e26397eee3bc193272d9132"],
+      "nettle_3.10.1-1.debian.tar.xz": [25036, "sha256:2d40d02ddac5985d8833532a17a0ef96cb685ee0547ee9617ec13793b22e34c6"]
      }
     }
    ]
@@ -1116,6 +2377,403 @@
   },
   {
    "from": "debian",
+   "name": "openssl",
+   "version": "3.5.9-1~deb13u1",
+   "licences": [
+    "Apache-2.0",
+    "Artistic",
+    "Artistic or GPL-1+",
+    "GPL-1+"
+   ],
+   "packages": {
+    "transcriber": [
+     "libssl3t64",
+     "openssl",
+     "openssl-provider-legacy"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/o/openssl/",
+      "https://snapshot.debian.org/archive/debian/20261106T143859Z/pool/main/o/openssl/"
+     ],
+     "files": {
+      "openssl_3.5.9-1~deb13u1.dsc": [2707, "sha256:b038dfab5ee111242b7439e07c820d228519273e7fd1f514014b039e929aad9f"],
+      "openssl_3.5.9.orig.tar.gz": [53279637, "sha256:603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"],
+      "openssl_3.5.9.orig.tar.gz.asc": [931, "sha256:bdccf2057a7c4ae377b40e832cb8c632ae8b532d4fb64cc7b843066eee748f89"],
+      "openssl_3.5.9-1~deb13u1.debian.tar.xz": [54612, "sha256:7d5158a87cd24641316b050de419be4ebddb1f180afd7ebaa3bc990036c38ec6"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "pam",
+   "version": "1.7.0-5",
+   "licences": [
+    "Beerware",
+    "BSD-3-clause or GPL",
+    "BSD-tcp_wrappers",
+    "GPL-2",
+    "GPL-2+",
+    "GPL-3",
+    "GPL-3+ with Bison exception",
+    "LGPL-2+",
+    "public-domain"
+   ],
+   "packages": {
+    "transcriber": [
+     "libpam-modules",
+     "libpam-modules-bin",
+     "libpam-runtime",
+     "libpam0g"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/p/pam/",
+      "https://snapshot.debian.org/archive/debian/20250629T202831Z/pool/main/p/pam/"
+     ],
+     "files": {
+      "pam_1.7.0-5.dsc": [2210, "sha256:5c127aa18c7cb52ec9ee91fa2099453b3a851bcc0088e79045384a2a508b341c"],
+      "pam_1.7.0.orig.tar.xz": [507824, "sha256:57dcd7a6b966ecd5bbd95e1d11173734691e16b68692fa59661cdae9b13b1697"],
+      "pam_1.7.0.orig.tar.xz.asc": [801, "sha256:7a8ea18ec7d9dd1f8cbf9055c32128cbca8241aa63e9fea44d56ce6f0e15e441"],
+      "pam_1.7.0-5.debian.tar.xz": [145640, "sha256:d776d7cb6fc8b08273f96b7f843299356ef13c6756e30468c594ab28faf1701c"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "pcre2",
+   "version": "10.46-1~deb13u3",
+   "licences": [
+    "BSD-2-clause",
+    "BSD-3-clause",
+    "BSD-3-clause-Cambridge with BINARY LIBRARY-LIKE PACKAGES exception",
+    "public-domain",
+    "X11"
+   ],
+   "packages": {
+    "transcriber": [
+     "libpcre2-8-0"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://security.debian.org/debian-security/pool/updates/main/p/pcre2/",
+      "https://snapshot.debian.org/archive/debian-security/20260929T204601Z/pool/updates/main/p/pcre2/"
+     ],
+     "files": {
+      "pcre2_10.46-1~deb13u3.dsc": [2406, "sha256:5f317534eff1e33f0a5690a866ba2f2c9399c60ce9b74c89039d4de372420c5c"],
+      "pcre2_10.46.orig.tar.gz": [2718545, "sha256:8d28d7f2c3b970c3a4bf3776bcbb5adfc923183ce74bc8df1ebaad8c1985bd07"],
+      "pcre2_10.46-1~deb13u3.diff.gz": [20405, "sha256:28734c85365f431a4494c2efe2cdb42ed432673f962e421826f3c3b7aa76c4cf"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "perl",
+   "version": "5.40.1-6+deb13u1",
+   "licences": [
+    "Artistic",
+    "Artistic or GPL-1+",
+    "Artistic or GPL-1+ or Artistic-dist",
+    "Artistic-2",
+    "Artistic-dist",
+    "BSD-3-clause",
+    "BSD-3-clause-GENERIC",
+    "BSD-3-clause-with-weird-numbering",
+    "BSD-4-clause-POWERDOG",
+    "BZIP",
+    "CC0-1.0",
+    "DONT-CHANGE-THE-GPL",
+    "Expat",
+    "Expat or GPL-1+ or Artistic",
+    "FSFAP",
+    "GPL-1+",
+    "GPL-1+ or Artistic",
+    "GPL-1+ or Artistic or Artistic-dist",
+    "GPL-1+ or Artistic, and BSD-3-clause-GENERIC",
+    "GPL-1+ or Artistic, and BSD-4-clause-POWERDOG",
+    "GPL-1+ or Artistic, and Expat",
+    "GPL-1+ or Artistic, and Unicode",
+    "GPL-2+",
+    "GPL-2+ or Artistic",
+    "GPL-3+-WITH-BISON-EXCEPTION",
+    "LGPL-2.1",
+    "REGCOMP",
+    "REGCOMP, and GPL-1+ or Artistic",
+    "SDBM-PUBLIC-DOMAIN",
+    "TEXT-TABS",
+    "Unicode",
+    "ZLIB"
+   ],
+   "packages": {
+    "transcriber": [
+     "perl-base"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/p/perl/",
+      "https://snapshot.debian.org/archive/debian/20260903T023604Z/pool/main/p/perl/"
+     ],
+     "files": {
+      "perl_5.40.1-6+deb13u1.dsc": [2404, "sha256:92d1cfb32167d77fada7284f1c291de72f93eb896f5cfd58247d020182b403a8"],
+      "perl_5.40.1.orig-regen-configure.tar.xz": [421056, "sha256:4ea023d08101443f6ed9dc3bdd9bb5f5e08087678dc9e443d195df22da36209a"],
+      "perl_5.40.1.orig.tar.xz": [13930924, "sha256:dfa20c2eef2b4af133525610bbb65dd13777ecf998c9c5b1ccf0d308e732ee3f"],
+      "perl_5.40.1-6+deb13u1.debian.tar.xz": [186360, "sha256:5ee76db601d6f4638433ab9b0f5bd5cfb15b102a79d902ff282e762becb7e724"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "readline",
+   "version": "8.2-6",
+   "licences": [
+    "GFDL-NIV-1.3+",
+    "GPL-2+",
+    "GPL-3",
+    "GPL-3+",
+    "ISC-no-attribution"
+   ],
+   "packages": {
+    "transcriber": [
+     "libreadline8t64",
+     "readline-common"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/r/readline/",
+      "https://snapshot.debian.org/archive/debian/20241213T144419Z/pool/main/r/readline/"
+     ],
+     "files": {
+      "readline_8.2-6.dsc": [2810, "sha256:6f94c7144d6b6b1ff88aaebd81480e87f8773b7638031782aac12ef93ffd2e71"],
+      "readline_8.2.orig.tar.gz": [3043952, "sha256:3feb7171f16a84ee82ca18a36d7b9be109a52c04f492a053331d7d1095007c35"],
+      "readline_8.2-6.debian.tar.xz": [38396, "sha256:d1cf806644dbce298cf929f1cc9b3af5a50cd7db97b6f69db280c1eb2f544376"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "rust-sequoia-sqv",
+   "version": "1.3.0-3",
+   "licences": [
+    "LGPL-2.0-or-later"
+   ],
+   "packages": {
+    "transcriber": [
+     "sqv"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/r/rust-sequoia-sqv/",
+      "https://snapshot.debian.org/archive/debian/20250530T205506Z/pool/main/r/rust-sequoia-sqv/"
+     ],
+     "files": {
+      "rust-sequoia-sqv_1.3.0-3.dsc": [2704, "sha256:98ad852ed30d42d3b0d6ce40d2f56a96fb443cc6fa2caeaa12516fe5bbe544af"],
+      "rust-sequoia-sqv_1.3.0.orig.tar.gz": [140759, "sha256:8924571d26720b245292ad3c450e4061fcb24890461874790549747bffa35e60"],
+      "rust-sequoia-sqv_1.3.0-3.debian.tar.xz": [3876, "sha256:be04e0365bc1206617a3e55d507bfce2e972819fb737e23a1112a717cc89b9bc"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "sed",
+   "version": "4.9-2+deb13u1",
+   "licences": [
+    "BSD-4-clause-UC",
+    "BSL-1",
+    "GFDL-NIV-1.3+",
+    "GPL-3+",
+    "GPL-3+ and ISC",
+    "ISC",
+    "pcre",
+    "X11"
+   ],
+   "packages": {
+    "transcriber": [
+     "sed"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/s/sed/",
+      "https://snapshot.debian.org/archive/debian/20260430T213332Z/pool/main/s/sed/"
+     ],
+     "files": {
+      "sed_4.9-2+deb13u1.dsc": [2047, "sha256:9fcc5dffe5e712b4631757c057228ae57919aec1cca1c91a80e76719167f443b"],
+      "sed_4.9.orig.tar.xz": [1397092, "sha256:6e226b732e1cd739464ad6862bd1a1aba42d7982922da7a53519631d24975181"],
+      "sed_4.9-2+deb13u1.debian.tar.xz": [63644, "sha256:9c9aacda91e02802f33fb6a1a6e86f80be1bc67b92a4dae009e78f77e26e130a"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "shadow",
+   "version": "1:4.17.4-2",
+   "licences": [
+    "BSD-3-clause",
+    "GPL-1",
+    "GPL-2+"
+   ],
+   "packages": {
+    "transcriber": [
+     "login.defs",
+     "passwd"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/s/shadow/",
+      "https://snapshot.debian.org/archive/debian/20250419T144353Z/pool/main/s/shadow/"
+     ],
+     "files": {
+      "shadow_4.17.4-2.dsc": [2851, "sha256:920de0d3be5303f2c0511d5531c1815abc258b15af8f9c511c8aa6d8e1a91a86"],
+      "shadow_4.17.4.orig.tar.xz": [2326584, "sha256:554801054694ff7d8a7abdf0d6ece34e2f16e111673cc01b8c9ee1278451181e"],
+      "shadow_4.17.4.orig.tar.xz.asc": [488, "sha256:82437d2b54790b3a6734c526b757e693cd0c734ec6afd69f9a9cf0eb1dad8dc4"],
+      "shadow_4.17.4-2.debian.tar.xz": [167792, "sha256:97eaf0b3682a8a1a1ae6e4c4fac00885a7433d2487e636bde7c1c406e66bdb23"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "sqlite3",
+   "version": "3.46.1-7+deb13u2",
+   "licences": [
+    "GPL-2+",
+    "public-domain"
+   ],
+   "packages": {
+    "transcriber": [
+     "libsqlite3-0"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/s/sqlite3/",
+      "https://snapshot.debian.org/archive/debian/20260714T142842Z/pool/main/s/sqlite3/"
+     ],
+     "files": {
+      "sqlite3_3.46.1-7+deb13u2.dsc": [2673, "sha256:46e1eec171e11108fc436e45309b635b601029726b6ffd3bf435bb474e511638"],
+      "sqlite3_3.46.1.orig-www.tar.xz": [5861820, "sha256:648df41a8e532882b1905df45919aae4bafaf74c455f66bc86f1f52f45c8b8f0"],
+      "sqlite3_3.46.1.orig.tar.xz": [8456776, "sha256:d0cdd2ece271b29e7ce18095745d892517ee26d0f270065b3a25c2e9eb11639c"],
+      "sqlite3_3.46.1-7+deb13u2.debian.tar.xz": [37084, "sha256:59d33bc436258603702bb051d645743ab03612b82f79e7c7d638c65127c21261"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "systemd",
+   "version": "257.13-1~deb13u1",
+   "licences": [
+    "CC0-1.0",
+    "Expat",
+    "GPL-2 with Linux-syscall-note exception",
+    "GPL-2+",
+    "LGPL-2.1+",
+    "public-domain"
+   ],
+   "packages": {
+    "transcriber": [
+     "libsystemd0",
+     "libudev1"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/s/systemd/",
+      "https://snapshot.debian.org/archive/debian/20260503T150742Z/pool/main/s/systemd/"
+     ],
+     "files": {
+      "systemd_257.13-1~deb13u1.dsc": [8696, "sha256:1b3405d671a82d1e20c9d99f52d4336aafe8543b28d04e91b7f1f586d3a667c7"],
+      "systemd_257.13.orig.tar.gz": [16543653, "sha256:1eb7d5f9ff8a426ff880a3cded9ce819613ba8003ac5ddde9eca162f14ddabe7"],
+      "systemd_257.13-1~deb13u1.debian.tar.xz": [183128, "sha256:9c6e435d613b996efcdb3b7dd9a4cebaa745333a3f64dc722f3fad646f1fdc1a"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "sysvinit",
+   "version": "3.14-4",
+   "licences": [
+    "GPL-2.0",
+    "GPL-2.0+",
+    "GPL-3.0",
+    "LGPL-2.1+"
+   ],
+   "packages": {
+    "transcriber": [
+     "sysvinit-utils"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/s/sysvinit/",
+      "https://snapshot.debian.org/archive/debian/20250312T030934Z/pool/main/s/sysvinit/"
+     ],
+     "files": {
+      "sysvinit_3.14-4.dsc": [2375, "sha256:1cfe65682218077e6f76011f0c5caacc9f2ab214d55893307d4a54c93312ac92"],
+      "sysvinit_3.14.orig.tar.gz": [516357, "sha256:4e90a148707cf64113fc97343c053f9c0c9589551936b053999dcc69731f295f"],
+      "sysvinit_3.14-4.debian.tar.xz": [122156, "sha256:2ba0aa763232112696bce50ee5acc707a515fcbd5b2c194193bfa7a0a525bff6"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
+   "name": "tar",
+   "version": "1.35+dfsg-3.1",
+   "licences": [
+    "GPL-2+",
+    "GPL-3+",
+    "GPL-3+ with Bison exception",
+    "LGPL-2.1+",
+    "LGPL-3+"
+   ],
+   "packages": {
+    "transcriber": [
+     "tar"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://deb.debian.org/debian/pool/main/t/tar/",
+      "https://snapshot.debian.org/archive/debian/20241219T083401Z/pool/main/t/tar/"
+     ],
+     "files": {
+      "tar_1.35+dfsg-3.1.dsc": [2017, "sha256:5bb58d4966d94c99a9f1b182676089ecc05058d62fdb927f5c07539d9cda4077"],
+      "tar_1.35+dfsg.orig.tar.xz": [2111608, "sha256:9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8"],
+      "tar_1.35+dfsg-3.1.debian.tar.xz": [21540, "sha256:0d0278034b82ed84dce04a461879b6e1871e4cb416a0ff04d3d35ff05fc30a53"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
    "name": "tzdata",
    "version": "2026f-0+deb13u1",
    "licences": [
@@ -1129,6 +2787,9 @@
     "tools": [
      "tzdata",
      "tzdata-legacy"
+    ],
+    "transcriber": [
+     "tzdata"
     ]
    },
    "parts": [
@@ -1148,6 +2809,53 @@
   },
   {
    "from": "debian",
+   "name": "util-linux",
+   "version": "2.41.5-0+deb13u1",
+   "licences": [
+    "BSD-2-clause",
+    "BSD-3-clause",
+    "BSD-4-clause",
+    "BSLA",
+    "Expat",
+    "GPL-2",
+    "GPL-2+",
+    "GPL-3+",
+    "ISC",
+    "LGPL",
+    "LGPL-2+",
+    "LGPL-2.1+",
+    "LGPL-3+",
+    "public-domain"
+   ],
+   "packages": {
+    "transcriber": [
+     "bsdutils",
+     "libblkid1",
+     "liblastlog2-2",
+     "libmount1",
+     "libsmartcols1",
+     "libuuid1",
+     "login",
+     "mount",
+     "util-linux"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://security.debian.org/debian-security/pool/updates/main/u/util-linux/",
+      "https://snapshot.debian.org/archive/debian-security/20260814T165831Z/pool/updates/main/u/util-linux/"
+     ],
+     "files": {
+      "util-linux_2.41.5-0+deb13u1.dsc": [4988, "sha256:43e9b2cbebd10fdc598c4ad10217c8202c28de53af6eafc892c8e9b5cbf3a3a5"],
+      "util-linux_2.41.5.orig.tar.xz": [9474992, "sha256:f586e35d320ff537aab3ffeca37e9ecd482ccbe013590db4429a414d8aa6a728"],
+      "util-linux_2.41.5-0+deb13u1.debian.tar.xz": [107604, "sha256:5b327ccd22f0f4ed28a389870aa51d04ecedb8693e52a1d122850f2b3188cbf6"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
    "name": "xxhash",
    "version": "0.8.3-2",
    "licences": [
@@ -1157,6 +2865,9 @@
    ],
    "packages": {
     "tools": [
+     "libxxhash0"
+    ],
+    "transcriber": [
      "libxxhash0"
     ]
    },
@@ -1176,6 +2887,43 @@
   },
   {
    "from": "debian",
+   "name": "xz-utils",
+   "version": "5.8.1-1+deb13u2",
+   "licences": [
+    "0BSD",
+    "FSFUL",
+    "FSFULLR",
+    "GPL-2+",
+    "GPL-3.0-or-later-WITH-Autoconf-exception-macro",
+    "LGPL-2.1+",
+    "noderivs",
+    "none",
+    "PD",
+    "PD-debian",
+    "permissive-nowarranty"
+   ],
+   "packages": {
+    "transcriber": [
+     "liblzma5"
+    ]
+   },
+   "parts": [
+    {
+     "at": [
+      "https://security.debian.org/debian-security/pool/updates/main/x/xz-utils/",
+      "https://snapshot.debian.org/archive/debian-security/20261007T211543Z/pool/updates/main/x/xz-utils/"
+     ],
+     "files": {
+      "xz-utils_5.8.1-1+deb13u2.dsc": [2562, "sha256:f02574465dcb7da3d5b7bdfc20ea350248c3371b0df36bb005152af80d61cdfc"],
+      "xz-utils_5.8.1.orig.tar.xz": [1461872, "sha256:0b54f79df85912504de0b14aec7971e3f964491af1812d83447005807513cd9e"],
+      "xz-utils_5.8.1.orig.tar.xz.asc": [833, "sha256:4138f4ceca1aa7fd2085fb15a23f6d495d27bca6d3c49c429a8520ea622c27ae"],
+      "xz-utils_5.8.1-1+deb13u2.debian.tar.xz": [28044, "sha256:7dfcff43a8035561c4860a4893f7cf9de5e977e79a90aee4d101053e21912cb0"]
+     }
+    }
+   ]
+  },
+  {
+   "from": "debian",
    "name": "zlib",
    "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
    "licences": [
@@ -1186,6 +2934,9 @@
      "zlib1g"
     ],
     "tools": [
+     "zlib1g"
+    ],
+    "transcriber": [
      "zlib1g"
     ]
    },

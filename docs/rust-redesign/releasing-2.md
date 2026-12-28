@@ -151,7 +151,8 @@ The web client has no artifact. It becomes part of the image `proxy`, in place o
 The images contain packages of Debian, Alpine, PostgreSQL and nginx. Some are under the GPL or the LGPL, such as
 glibc in all but `proxy` and BusyBox there, and whoever hands them out has to hand out their source. So each release has
 `aulora-sources-<version>.tar` beside its images, with the unchanged source of **every** package, their patches and
-build scripts, a manifest and checksums. That is about 320 MB, and GitHub takes 2 GB in one file.
+build scripts, a manifest and checksums. That is about 600 MB, and GitHub takes 2 GB in one file. Nearly half of it
+belongs to `aulora-transcriber`, an image of 1.x that the Compose files of 2.x name.
 
 [`sources.lock.json`](../../rust/deploy/release/sources.lock.json) names each package with its licence and every file
 of its source with a checksum and its addresses. [`sources.py`](../../rust/deploy/release/sources.py) works with it:
@@ -176,6 +177,10 @@ nobody knows a licence, read the package's copyright file and add the licence to
 Debian's snapshot archive and PostgreSQL's keep every version. Alpine's patches come from its Git by commit, and its
 mirror of the original archives keeps them as long as that version of Alpine is supported. **So don't delete the
 file of an old release** as long as somebody can still fetch its images.
+
+**The images of 1.x** have a lock and a script of their own, [`sources_1x.py`](../../rust/deploy/release/sources_1x.py).
+It is only prepared: no workflow runs it, and nothing of it is published. `lock 1.9.2 <commit>` reads the images of
+a version that is built and has no tag yet. If it stops, an image has a program that nobody has looked into.
 
 The images of others that the Compose files name, such as Postgres, MinIO, LiveKit and coturn, aren't handed out by us.
 Each operator gets them from their publishers.

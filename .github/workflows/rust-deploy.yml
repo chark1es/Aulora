@@ -58,7 +58,7 @@ jobs:
       - name: Releases of 2.x stay invisible to 1.x
         run: |
           git fetch -q --depth=1 origin '+refs/tags/v1.*:refs/tags/v1.*'
-          python3 -B -m unittest -v test_release test_sources test_old_installers
+          python3 -B -m unittest -v test_release test_sources test_sources_1x test_old_installers
         working-directory: rust/deploy/release
       - run: cargo fmt -p aulora-operator -p aulora-backend -- --check
       - run: cargo clippy -p aulora-operator -p aulora-backend --all-targets --locked -- -D warnings
@@ -279,7 +279,7 @@ jobs:
           if-no-files-found: error
 
   sources:
-    # Whether every source can still be fetched. That is about 320 MB from other people's
+    # Whether every source can still be fetched. That is about 600 MB from other people's
     # servers, so only when somebody starts this by hand. Nothing of it is kept.
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
