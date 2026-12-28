@@ -311,11 +311,16 @@ mod tests {
 
     #[test]
     fn a_head_needs_every_field_and_reads_numbers_from_strings() {
-        let whole = r#"{"id":"f","headRevisionId":"r","md5Checksum":"m","size":"11","version":"42"}"#;
+        let whole =
+            r#"{"id":"f","headRevisionId":"r","md5Checksum":"m","size":"11","version":"42"}"#;
         let head = parse::<File>(whole).head().unwrap();
         assert_eq!((head.size, head.version), (11, 42));
         // A Docs file has neither MD5 nor head revision.
-        assert!(parse::<File>(r#"{"id":"f","version":"42"}"#).head().is_none());
+        assert!(
+            parse::<File>(r#"{"id":"f","version":"42"}"#)
+                .head()
+                .is_none()
+        );
     }
 
     #[test]
@@ -326,7 +331,10 @@ mod tests {
         let page = parse::<Changes>(page).page().unwrap();
         assert_eq!(page.changes.len(), 1);
         assert!(page.changes[0].removed && page.changes[0].head.is_none());
-        assert!(parse::<Changes>(r#"{"changes":[]}"#).page().is_err(), "no token");
+        assert!(
+            parse::<Changes>(r#"{"changes":[]}"#).page().is_err(),
+            "no token"
+        );
     }
 
     #[test]
@@ -337,18 +345,32 @@ mod tests {
         let odd = r#"{"permissions":[{"id":"1","type":"planet","role":"reader"}]}"#;
         assert!(parse::<Permissions>(odd).page().is_err());
         let gone = r#"{"permissions":[{"id":"1","type":"user","role":"reader","deleted":true}]}"#;
-        assert!(parse::<Permissions>(gone).page().unwrap().permissions.is_empty());
+        assert!(
+            parse::<Permissions>(gone)
+                .page()
+                .unwrap()
+                .permissions
+                .is_empty()
+        );
     }
 
     #[test]
     fn nobody_is_made_an_owner() {
         let who = Grantee::User("theo@example.test".into());
         let make = |role| {
-            let made = Grant { who: &who, role, expires: None, discoverable: false };
+            let made = Grant {
+                who: &who,
+                role,
+                expires: None,
+                discoverable: false,
+            };
             grant(&made)
         };
         assert!(make(Role::Owner).is_err() && make(Role::Organizer).is_err());
         let body = make(Role::Reader).unwrap();
-        assert_eq!(body, json!({"type":"user","role":"reader","emailAddress":"theo@example.test"}));
+        assert_eq!(
+            body,
+            json!({"type":"user","role":"reader","emailAddress":"theo@example.test"})
+        );
     }
 }

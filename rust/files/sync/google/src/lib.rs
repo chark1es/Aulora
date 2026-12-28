@@ -185,11 +185,15 @@ impl Drive for GoogleDrive {
     ) -> Reply<RevisionPage> {
         // No `supportsAllDrives` exists for any revision method (fact T).
         let fields = format!("nextPageToken,revisions({REVISION})");
-        let request = Request::new("revisions.list", Method::GET, self.files(file, "/revisions"))
-            .of(file)
-            .query("fields", fields)
-            .query("pageSize", "1000")
-            .page(page);
+        let request = Request::new(
+            "revisions.list",
+            Method::GET,
+            self.files(file, "/revisions"),
+        )
+        .of(file)
+        .query("fields", fields)
+        .query("pageSize", "1000")
+        .page(page);
         let found: wire::Revisions = self.json(call, request).await?;
         found.page()
     }
@@ -305,11 +309,15 @@ impl Drive for GoogleDrive {
     }
 
     async fn generate_id(&self, call: &Call) -> Reply<String> {
-        let request = Request::new("files.generateIds", Method::GET, "/drive/v3/files/generateIds")
-            .query("count", "1")
-            .query("space", "drive")
-            .query("type", "files")
-            .query("fields", "ids");
+        let request = Request::new(
+            "files.generateIds",
+            Method::GET,
+            "/drive/v3/files/generateIds",
+        )
+        .query("count", "1")
+        .query("space", "drive")
+        .query("type", "files")
+        .query("fields", "ids");
         let found: wire::Ids = self.json(call, request).await?;
         found.ids.into_iter().next().ok_or(DriveError::Unreadable)
     }

@@ -46,7 +46,12 @@ const NO_ACCESS: [&str; 4] = [
 /// engine asks for the file itself before it stops a link.
 pub(crate) fn of(status: u16, body: &[u8], paged: bool) -> DriveError {
     let body: Body = serde_json::from_slice(body).unwrap_or_default();
-    let has = |of: &[&str]| body.error.errors.iter().any(|e| of.contains(&e.reason.as_str()));
+    let has = |of: &[&str]| {
+        body.error
+            .errors
+            .iter()
+            .any(|e| of.contains(&e.reason.as_str()))
+    };
     let token = |e: &Item| e.location == "pageToken";
     match status {
         400 if paged && body.error.errors.iter().any(token) => DriveError::PageExpired,
@@ -93,7 +98,10 @@ mod tests {
         let refused = of(403, &body("downloadRestrictedForRevision"), false);
         assert_eq!(refused, DriveError::Refused(403));
         assert_eq!(of(403, b"<html>", false), DriveError::Refused(403));
-        assert_eq!(of(403, &body("appNotAuthorizedToFile"), false), DriveError::Denied);
+        assert_eq!(
+            of(403, &body("appNotAuthorizedToFile"), false),
+            DriveError::Denied
+        );
     }
 
     #[test]

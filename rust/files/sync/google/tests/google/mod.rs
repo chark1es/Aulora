@@ -1,0 +1,398 @@
+//! Google's Drive API v3 over HTTP, as its documentation describes it and no
+//! kinder: a parameter it does not list, a shared-drive item asked for without
+//! `supportsAllDrives`, a chunk of the wrong size or a field nobody asked for gets
+//! what Google would give. What it was sent is kept for the tests to look at.
+#![allow(dead_code)]
+
+mod fields;
+mod routes;
+mod uploads;
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    extract::{Request, State as Shared},
+    http::{HeaderMap, Method, StatusCode},
+    response::Response,
+};
+use md5::{Digest, Md5};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+pub fn md5_hex(bytes: &[u8]) -> String {
+    Md5::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[derive(Clone, Debug)]
+pub struct Rev {
+    pub id: String,
+    pub bytes: Vec<u8>,
+    pub modified: String,
+    pub pinned: bool,
+    pub user: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct File {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub drive: Option<String>,
+    pub trashed: bool,
+    pub revisions: Vec<Rev>,
+    pub version: i64,
+    pub permissions: Vec<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub file: String,
+    pub creates: Option<Value>,
+    pub total: u64,
+    pub data: Vec<u8>,
+    pub fields: String,
+    pub done: Option<Value>,
+    pub expired: bool,
+}
+
+/// One request as it came.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub method: String,
+    pub path: String,
+    pub query: BTreeMap<String, String>,
+    pub headers: BTreeMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+/// An answer given in the place of the real one, to the next request whose method
+/// and path hold these.
+#[derive(Clone, Debug)]
+pub struct Fault {
+    pub method: &'static str,
+    pub path: &'static str,
+    pub does: Does,
+}
+
+#[derive(Clone, Debug)]
+pub enum Does {
+    /// An error in Google's shape, before anything happens.
+    Fail(u16, &'static str),
+    /// The same with a `Retry-After`.
+    Limit(u16, &'static str, u32),
+    /// It is carried out, and the connection ends without an answer.
+    Lose,
+    /// No answer ever.
+    Hang,
+    /// Only this many bytes of a chunk arrive.
+    Take(usize),
+    /// A raw answer: status, header, body.
+    Raw(u16, Option<(&'static str, &'static str)>, &'static str),
+}
+
+#[derive(Default)]
+pub struct State {
+    pub files: BTreeMap<String, File>,
+    pub sessions: BTreeMap<String, Session>,
+    /// `(log, file, removed)`, in order. A token is a place in it.
+    pub changes: Vec<(String, String, bool)>,
+    pub seen: Vec<Seen>,
+    pub faults: VecDeque<Fault>,
+    /// Requests that no part of the documentation allows.
+    pub violations: Vec<String>,
+    pub next: u64,
+    pub page: usize,
+    pub tokens: Vec<String>,
+    /// Requests that were cut off before they were answered.
+    pub cut: u64,
+    /// Another user's write, made just before the final chunk is taken.
+    pub before_final: VecDeque<(String, Vec<u8>)>,
+}
+
+#[derive(Clone)]
+pub struct Google {
+    pub origin: String,
+    state: Arc<Mutex<State>>,
+}
+
+/// Counts a handler that is dropped with its connection.
+struct Cut(Arc<Mutex<State>>, bool);
+
+impl Drop for Cut {
+    fn drop(&mut self) {
+        if self.1 {
+            self.0.lock().unwrap().cut += 1;
+        }
+    }
+}
+
+impl Google {
+    pub async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let google = Self {
+            origin: format!("http://{}", listener.local_addr().unwrap()),
+            state: Arc::new(Mutex::new(State {
+                next: 1,
+                page: 2,
+                tokens: vec!["token-1".into()],
+                ..State::default()
+            })),
+        };
+        let router = Router::new().fallback(handle).with_state(google.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        google
+    }
+
+    pub fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    pub fn fault(&self, method: &'static str, path: &'static str, does: Does) {
+        self.state().faults.push_back(Fault { method, path, does });
+    }
+
+    /// A file in My Drive or on a shared drive, with one revision.
+    pub fn create(&self, id: &str, drive: Option<&str>, bytes: &[u8]) {
+        let owner = json!({ "id": "p-mira", "type": "user", "role": "owner",
+            "emailAddress": "mira@example.test", "allowFileDiscovery": false });
+        let file = File {
+            id: id.into(),
+            name: format!("{id}.pdf"),
+            mime: "application/pdf".into(),
+            drive: drive.map(str::to_owned),
+            trashed: false,
+            revisions: Vec::new(),
+            version: 10,
+            permissions: vec![owner],
+        };
+        self.state().files.insert(id.into(), file);
+        self.write(id, bytes, "account-mira");
+    }
+
+    /// A content write. Gives the new revision's ID.
+    pub fn write(&self, file: &str, bytes: &[u8], user: &str) -> String {
+        self.state().write(file, bytes, user)
+    }
+
+    pub fn head(&self, file: &str) -> Vec<u8> {
+        self.state().files[file]
+            .revisions
+            .last()
+            .unwrap()
+            .bytes
+            .clone()
+    }
+
+    /// The requests whose path holds this.
+    pub fn seen(&self, path: &str) -> Vec<Seen> {
+        let state = self.state();
+        let of = state.seen.iter().filter(|s| s.path.contains(path));
+        of.cloned().collect()
+    }
+}
+
+impl State {
+    pub fn id(&mut self, prefix: &str) -> String {
+        self.next += 1;
+        format!("{prefix}{:05}", self.next)
+    }
+
+    pub fn write(&mut self, file: &str, bytes: &[u8], user: &str) -> String {
+        let id = self.id("r");
+        let second = self.next;
+        let entry = self.files.get_mut(file).unwrap();
+        entry.revisions.push(Rev {
+            id: id.clone(),
+            bytes: bytes.to_vec(),
+            modified: format!(
+                "2027-01-01T{:02}:{:02}:{:02}.000Z",
+                second / 3600 % 24,
+                second / 60 % 60,
+                second % 60
+            ),
+            pinned: false,
+            user: Some(user.into()),
+        });
+        entry.version += 2;
+        let log = entry.drive.clone().unwrap_or_else(|| "user".into());
+        self.changes.push((log, file.into(), false));
+        id
+    }
+
+    fn fault(&mut self, method: &Method, path: &str) -> Option<Does> {
+        let due = |f: &Fault| f.method == method.as_str() && path.contains(f.path);
+        let at = self.faults.iter().position(due)?;
+        self.faults.remove(at).map(|f| f.does)
+    }
+}
+
+pub type Answer = Result<Response, Response>;
+
+pub fn answer(status: u16, body: Option<Value>) -> Response {
+    let builder = Response::builder().status(StatusCode::from_u16(status).unwrap());
+    match body {
+        None => builder.body(Body::empty()).unwrap(),
+        Some(body) => builder
+            .header("content-type", "application/json; charset=UTF-8")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+    }
+}
+
+/// Google's error shape.
+pub fn error(status: u16, reason: &str) -> Response {
+    let location = if reason == "invalidPageToken" {
+        "pageToken"
+    } else {
+        ""
+    };
+    let reason = if location.is_empty() {
+        reason
+    } else {
+        "invalid"
+    };
+    let item = json!({ "domain": "global", "reason": reason, "message": "synthetic",
+        "locationType": "parameter", "location": location });
+    let body = json!({ "error": { "code": status, "message": "synthetic", "errors": [item] } });
+    answer(status, Some(body))
+}
+
+/// A parsed request, on its way to a route.
+pub struct Asked {
+    pub method: Method,
+    pub path: String,
+    pub query: BTreeMap<String, String>,
+    pub headers: HeaderMap,
+    pub body: Vec<u8>,
+}
+
+impl Asked {
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.query.get(name).map(String::as_str)
+    }
+
+    pub fn is(&self, name: &str) -> bool {
+        self.get(name) == Some("true")
+    }
+
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    }
+}
+
+fn decoded(text: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        let hex = |b: &[u8]| u8::from_str_radix(std::str::from_utf8(b).ok()?, 16).ok();
+        match first {
+            b'%' if after.len() >= 2 => {
+                bytes.push(hex(&after[..2]).unwrap());
+                rest = &after[2..];
+            }
+            b'+' => {
+                bytes.push(b' ');
+                rest = after;
+            }
+            other => {
+                bytes.push(other);
+                rest = after;
+            }
+        }
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
+async fn asked(request: Request) -> Asked {
+    let (parts, body) = request.into_parts();
+    let query = parts.uri.query().unwrap_or_default();
+    let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+    Asked {
+        method: parts.method,
+        path: parts.uri.path().to_owned(),
+        query: pairs.map(|(k, v)| (decoded(k), decoded(v))).collect(),
+        headers: parts.headers,
+        body: to_bytes(body, usize::MAX)
+            .await
+            .unwrap_or_default()
+            .to_vec(),
+    }
+}
+
+async fn handle(Shared(google): Shared<Google>, request: Request) -> Response {
+    let mut cut = Cut(google.state.clone(), true);
+    let asked = asked(request).await;
+    let does = {
+        let mut state = google.state();
+        let text = |v: &axum::http::HeaderValue| v.to_str().unwrap_or_default().to_owned();
+        let headers = asked.headers.iter().map(|(k, v)| (k.to_string(), text(v)));
+        let seen = Seen {
+            method: asked.method.to_string(),
+            path: asked.path.clone(),
+            query: asked.query.clone(),
+            headers: headers.collect(),
+            body: asked.body.clone(),
+        };
+        state.seen.push(seen);
+        state.fault(&asked.method, &asked.path)
+    };
+    let response = match &does {
+        Some(Does::Fail(status, reason)) => error(*status, reason),
+        Some(Does::Limit(status, reason, after)) => {
+            let mut limited = error(*status, reason);
+            let value = after.to_string().parse().unwrap();
+            limited.headers_mut().insert("retry-after", value);
+            limited
+        }
+        Some(Does::Hang) => std::future::pending().await,
+        Some(Does::Raw(status, header, body)) => {
+            let mut raw = Response::builder().status(*status);
+            if let Some((name, value)) = header {
+                raw = raw.header(*name, *value);
+            }
+            raw.body(Body::from(*body)).unwrap()
+        }
+        does => {
+            let take = match does {
+                Some(Does::Take(n)) => Some(*n),
+                _ => None,
+            };
+            let mut state = google.state();
+            let given = routes::route(&google.origin, &mut state, &asked, take);
+            given.unwrap_or_else(|refused| refused)
+        }
+    };
+    cut.1 = false;
+    if matches!(does, Some(Does::Lose)) {
+        // The answer breaks off in its first bytes.
+        let broken = futures_error();
+        return Response::builder()
+            .status(200)
+            .header("content-length", "10")
+            .body(broken)
+            .unwrap();
+    }
+    response
+}
+
+/// A body that fails at once, so that the connection is torn down.
+fn futures_error() -> Body {
+    struct Broken;
+    impl axum::body::HttpBody for Broken {
+        type Data = axum::body::Bytes;
+        type Error = std::io::Error;
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+            std::task::Poll::Ready(Some(Err(std::io::Error::other("lost"))))
+        }
+    }
+    Body::new(Broken)
+}

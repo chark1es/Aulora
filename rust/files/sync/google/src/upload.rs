@@ -152,7 +152,9 @@ impl GoogleDrive {
 /// a body that lacks a field says nothing at all (K2, K4).
 async fn completed(answer: Answer) -> Option<aulora_sync::CompletedFile> {
     let body = read_up_to(answer.response, MOST_BODY).await.ok()?;
-    serde_json::from_slice::<wire::File>(&body).ok()?.completed()
+    serde_json::from_slice::<wire::File>(&body)
+        .ok()?
+        .completed()
 }
 
 /// `Range: bytes=0-N` says that N+1 bytes are there. No header says that none is.

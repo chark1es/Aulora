@@ -95,7 +95,11 @@ pub(crate) struct Answer {
 
 impl GoogleDrive {
     /// Send, and read a JSON answer.
-    pub(crate) async fn json<T: DeserializeOwned>(&self, call: &Call, request: Request) -> Reply<T> {
+    pub(crate) async fn json<T: DeserializeOwned>(
+        &self,
+        call: &Call,
+        request: Request,
+    ) -> Reply<T> {
         let read = |answer: Answer| async {
             let body = read_up_to(answer.response, MOST_JSON).await?;
             serde_json::from_slice(&body).map_err(|_| DriveError::Unreadable)
@@ -171,7 +175,8 @@ impl GoogleDrive {
         let body = read_up_to(answer.response, 64 * 1024).await;
         let error = error::of(status, &body.unwrap_or_default(), paged);
         if error == DriveError::RateLimited {
-            self.quota.limited(&call.grant, after.map(Duration::from_secs));
+            self.quota
+                .limited(&call.grant, after.map(Duration::from_secs));
         }
         error
     }
