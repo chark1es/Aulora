@@ -250,10 +250,9 @@ async fn done(state: &State, caller: &Caller, file: &Id, save: &str) -> Result<O
     };
     rights::reads(&mut db, &caller.user, file.as_str(), Hold::No, state.now()).await?;
     // Also says that the session is still good.
-    let known = log(state)
-        .await?
-        .revision(&actor(caller, 0), file.as_str(), revision);
-    known.await.map_err(from_log)?;
+    let (log, actor) = (log(state).await?, actor(caller, 0));
+    let known = log.revision(&actor, file.as_str(), revision).await;
+    known.map_err(from_log)?;
     Ok(Some(Saved {
         revision,
         head,
