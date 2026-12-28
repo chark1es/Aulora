@@ -35,6 +35,7 @@ export { summaryMentionIncreased } from "./chat/broadcast-feedback.js";
 export * from "./chat/index";
 export { orderMentionSuggestions } from "./chat/mention-suggestions.js";
 export { sendThreadReply } from "./chat/thread-send.js";
+export { type ChoicesHandoff, readChoicesHandoff, type VoiceChoices } from "./choices-handoff";
 export {
   type ClientVersionPolicy,
   type ClientVersionState,

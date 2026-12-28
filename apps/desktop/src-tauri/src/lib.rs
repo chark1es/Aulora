@@ -164,6 +164,7 @@ pub fn run() {
             commands::stop_audio_capture,
             migration::write_profile_handoff,
             migration::write_recovery_snapshot,
+            migration::write_choices_handoff,
             migration::choose_recovery_destination,
             migration::write_recovery_archive,
             updater::app_version,
