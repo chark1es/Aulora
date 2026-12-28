@@ -343,13 +343,10 @@ impl Client {
             && !alerts.later
             && alerts.notices.settings().on;
         let row = |title: &str, detail: &str, action| Row {
-            id: 0,
             title: title.into(),
             detail: detail.into(),
-            at: None,
-            is_heading: false,
-            badge: None,
             tap: Some((action, "Choose")),
+            ..Row::default()
         };
         let allow = "Hear of it when someone writes to you while Aulora is closed.";
         asks.then(|| {
@@ -512,7 +509,9 @@ impl Client {
         if !knows || !self.in_calls(number).contains_key(&channel) {
             return vec![];
         }
-        alerts.joins = None;
+        if let Some(alerts) = &mut self.alerts {
+            alerts.joins = None;
+        }
         self.do_in_call(number, &Act::Join(channel));
         vec![]
     }

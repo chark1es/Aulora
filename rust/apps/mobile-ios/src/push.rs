@@ -203,7 +203,7 @@ unsafe extern "C" {
 
 /// Never returns before iOS ends the process.
 pub fn main() {
-    // Notice.plist names the class, so it has to be there before iOS looks it up.
+    // Push.plist names the class, so it has to be there before iOS looks it up.
     let _ = Push::class();
     // SAFETY: what the process was started with, which stays valid for as long as it runs.
     unsafe { NSExtensionMain(*_NSGetArgc(), *_NSGetArgv()) };

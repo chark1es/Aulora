@@ -37,9 +37,9 @@ fn row(id: i64, account: u64, entry: Entry) -> Row {
         title: entry.title,
         detail: entry.text.unwrap_or_default(),
         at: entry.when.or(entry.at),
-        is_heading: false,
         badge,
         tap: Some((Action::GoTo(account, entry.place), "Open")),
+        ..Row::default()
     }
 }
 
@@ -57,12 +57,8 @@ impl Client {
             if inbox.more_threads {
                 rows.push(Row {
                     id: self.numbers.of(account, "older threads".into()),
-                    title: String::new(),
                     detail: "Older threads are in their conversations.".into(),
-                    at: None,
-                    is_heading: false,
-                    badge: None,
-                    tap: None,
+                    ..Row::default()
                 });
             }
         }
@@ -70,14 +66,11 @@ impl Client {
         View {
             shape: Shape {
                 title: NAME.into(),
-                text: None,
-                fields: vec![],
                 buttons: see.into_iter().collect(),
                 goes_back: true,
                 is_list: true,
                 spot: Some(Spot::ForYou(number)),
-                room: None,
-                picture: None,
+                ..Shape::default()
             },
             status,
             busy: false,
@@ -111,14 +104,12 @@ impl Client {
         rows.push(Row {
             id: self.numbers.of(account, "for you".into()),
             title: NAME.into(),
-            detail: String::new(),
-            at: None,
-            is_heading: false,
             badge: (new > 0).then(|| Badge {
                 count: Some(label(new)),
                 spoken: format!("{} waiting", label(new)),
             }),
             tap: Some((Action::OpenForYou(number), "Open")),
+            ..Row::default()
         });
         rows
     }
