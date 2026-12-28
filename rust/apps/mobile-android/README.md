@@ -1,6 +1,104 @@
-# Android spike (M7)
+# The Android app
 
-This app uses Rust and native Android views. The directory shows each
+Rust and native Android views. The app is being built in milestone M8, on what the [trial of
+M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next to the released app.
+
+| Part | State |
+| --- | --- |
+| Adding a workspace: the server's address, password, second factor, registering, a provider in the system browser, a link for a new password | Written, with host tests for what it decides. Not checked on a device or against a real server yet |
+| Workspaces, and the channels and conversations of each | The same. Names, topics and order, without unread counts |
+| Signed-in devices, and signing them out | The same |
+| Channels, conversations and threads: reading, writing, replies, reactions, edits, pins, drafts and the outbox | Written, with host tests and a check with the real server |
+| Searching all messages. The index is on the phone. While the app is in front, it fills slowly on a connection that isn't metered and with a battery that isn't saved, and quickly while the search is open | The same |
+| The licences of what others made, under Account | The same |
+| Joining a workspace with an invite link or code, or without one where that is allowed | The same |
+
+### Before a release
+
+- An app icon. There is none yet.
+- Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
+- The statements for [Google Play](#what-google-play-asks) about sound in the background, with two videos.
+- The owner's key and the fingerprint of its certificate. See [Packaging](#packaging).
+
+## Servers and certificates
+
+A typed address means HTTPS, except on the phone itself. Before anything else goes to a server, the
+app asks which version it runs.
+
+Android decides whom to trust, by the same rules as for every other app. In addition the app trusts
+certificate authorities that a person installed on the phone, because many teams run their own server
+with their own authority. Android apps don't do that unless [they say so](res/xml/network.xml). When
+Android refuses a certificate, the screen says why and that nothing was sent: it has expired, isn't
+valid yet, was withdrawn, is for another address, or comes from an authority that the phone doesn't
+know.
+
+## Where sign-ins are kept
+
+In `accounts` in `getNoBackupFilesDir()`, sealed with AES-256-GCM under a key that Android's key store
+made and never gives out. After the last sign-out both the file and its key are gone.
+
+The key store is a service of its own and can fail for a moment, so the app tries three times. If the
+sign-ins still can't be opened, it says so and offers another try, and leaves the file alone. If they
+can't be saved, it says that they won't last. An earlier file stays then, unless it would bring back an
+account that left this phone. Nothing is ever written in the clear.
+
+When the server ends a session, the account and everything that it showed disappear at once.
+
+## Files in messages
+
+What happens to a file is decided in [`aulora-screens`](../../crates/screens/README.md#files-in-messages), and its
+`Helper` does the work on the disk in threads of its own. [`files`](src/files.rs) adds what only Android can do:
+
+- **Adding.** `+` beside the field opens Android's own app for picking files, which has the photos too. It needs no
+  permission, and the app can read only what someone picks. That is copied into the app's private folder, which is
+  left out of backups, because Android soon takes the right to read it back.
+- **Photos.** A picture up to 32 MB is read once before it is copied, for its size and for a small one of at most 640
+  pixels that others see first. A HEIC photo becomes a JPEG, because few others can show it. One that this phone can't
+  read goes as it is.
+- **Places.** `Helper` takes the place and the camera out of photos and films once they are copied, so that only the clean
+  file is on the phone. If that isn't possible, the file waits above the field with a question, and nothing of it leaves
+  before someone has answered.
+- **Camera.** `+` offers the phone's camera app beside the files. It writes the photo into a folder of this app and may
+  open nothing else there. The photo isn't in the gallery, and its copy goes once it is in the message. If Android ends
+  the app while someone takes a photo, that photo is lost.
+- **Sharing from other apps.** Text and files can be shared with this app. Someone chooses the conversation in the app,
+  the text goes into its field, and the files are added there. Nothing is sent by itself.
+- **Not everything is taken.** Another app can name any address. Paths, and addresses of this app itself, are
+  refused, so that nobody can have it send its own files away.
+- **Saving.** A file is loaded into the private folder and then put into Android's Downloads. Other apps see it once
+  it is complete.
+
+- **Pictures.** The first one of a message stands in its row, in a place that has the right size before it has come. A
+  file has a screen of its own, with the picture in large. Android's `ImageDecoder` reads them in the size in which they
+  are shown. [`pictures`](../../crates/screens/src/pictures.rs) decides which are loaded and which leave the memory.
+
+Not there yet: PDFs in the app, making a picture larger with two fingers, and going on with
+an upload while the app is closed. It goes on at the next start.
+
+## How a screen comes about
+
+1. [`aulora-screens`](../../crates/screens/README.md) knows where someone is and describes the screens, for
+   the iPhone too. What it knows about servers and accounts comes from
+   [`aulora-account`](../../crates/account/README.md), which the desktop uses as well. Neither has Android in
+   it, so all of it runs in host tests. Each call says what happened, and returns what to do.
+2. [`app`](src/app.rs) runs it on the main thread. It outlives the activities, so a rotation has nothing
+   to save.
+3. One background thread sends the requests, holds the live connections and writes the sealed file. It is
+   `thread` in `aulora-account`, and [`net`](src/net/mod.rs) adds Android's key store and its judgement of
+   certificates.
+4. [`ui`](src/ui/mod.rs) draws what is [described](../../crates/screens/src/view.rs): a form or a list. A new
+   form needs no Android code.
+
+Each workspace keeps what is open in it, and each list its place, while someone is in another workspace.
+With more than one, every list has a button to switch. That lasts as long as the app's process.
+
+The rules for connections, signing in and addresses are the same on every platform and come from
+[`aulora-api-client`](../../crates/api-client/README.md).
+
+# The trial of M7
+
+An activity of its own, `SpikeActivity`, which only the device tests open. It works offline and stays
+until the app has screens that show the same. The directory shows each
 conversation’s draft or latest message. Search matches conversation titles,
 senders, messages and drafts, and each result shows the text that matched. Opening
 a result goes to the newest matching message and highlights it until you send
@@ -20,21 +118,19 @@ quote at the start of a reply. Save changes the message where it is. Cancel or B
 leaves it as it was, and so does Save if you changed nothing. Your draft and pending
 reply return unchanged either way.
 
-The app has no network permission. “Offline” under each screen's title is the
+Nothing in it uses the network. “Offline” under each screen's title is the
 reminder that nothing is delivered.
 
 Drafts, pending replies, recent messages and the open conversation come back the next
 time you open the app. They are stored on the device and the app doesn't encrypt them, so don't
 enter real data. Uninstalling the app or clearing its storage deletes them.
 
-**Audio** opens a check of the microphone and speaker. Start asks for the microphone and
-for notifications, then records and plays a quiet test tone until you press Stop, here or
-on the notification. It keeps going when you leave the app, and pauses while another app
+**Audio** opens a check of the microphone and speaker. Start asks for the microphone,
+then records and plays a quiet test tone until you press Stop, here or on the
+notification. Meanwhile it asks for notifications, and never waits for that answer. It keeps going when you leave the app, and pauses while another app
 uses the audio. Nothing is saved or sent. This is not a call: the call engine is separate.
 
 Colors follow the system's light or dark setting.
-
-It installs as `dev.spwnd.aulora.rustspike`, next to the released app.
 
 ## Decision note
 
@@ -43,26 +139,27 @@ M7 criterion that an emulator can show, on the signed and shrunk release APK tha
 builds. No criterion needs the fallback. The milestone still needs two phones, for what is
 [listed below](#what-the-two-phones-still-have-to-show).
 
-CI runs the checks on an emulator with Android 16 whenever this code changes. They drive
-the app from an APK of their own, in another process, so nothing in the app is built
-differently for them.
+CI runs the checks on three emulators whenever this code changes: Android 10, the
+[oldest version](#the-oldest-android) that the app runs on, Android 16, which it targets, and Android 17. They drive
+the app from an APK of their own, in another process. One thing in the app is built differently
+for them: it can fill a conversation with synthetic messages. The phones' APK can't.
 
 | Criterion | Evidence |
 | --- | --- |
-| Generated JNI for the activity, adapter, service and listeners | One table for each APK in the [bridge generator](../../crates/bridge-generator/src/lib.rs). CI writes the code again and compares it with `generated` |
-| Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, aligned for 16 KB pages, every class that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
-| RecyclerView timeline | [timeline](device/checks/timeline.rs): 10,000 messages of mixed height in a few recycled rows. Older ones arrive above without moving the page. Keyboard focus comes back to a row that was recycled |
-| Text composition and keyboard | [typing](device/checks/typing.rs): a scripted keyboard composes through Android's input connection. Japanese, emoji and right-to-left text are sent exactly once. The message field stays above the keyboard, even one that claims the whole screen |
+| Generated JNI for the activity, adapter, service and listeners | Tables in the [bridge generator](../../crates/bridge-generator/src/lib.rs). CI writes the code again and compares it with `generated` |
+| Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, aligned for 16 KB pages, every class, method, field and callback that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
+| RecyclerView timeline | [timeline](device/checks/timeline.rs): 10,000 messages of mixed height in a few recycled rows. Older ones arrive above without moving the page. Keyboard focus comes back to a row that was recycled, or to the button in it. A rotation keeps the place, also in the middle of a tall message |
+| Text composition and keyboard | [typing](device/checks/typing.rs): a scripted keyboard composes through Android's input connection. Japanese, emoji and right-to-left text are sent exactly once. The message field stays above the keyboard, even one that claims the whole screen. A keyboard that is late can't bring back what was sent. A rotation keeps the cursor and the keyboard |
 | Accessibility | [accessibility](device/checks/accessibility.rs): every control on every screen has a name, role, state and action and is at least 48 dp, in portrait, in landscape and at the largest text size |
 | Lifecycle | [lifecycle](device/checks/lifecycle.rs): rotation, process death, themes, and Back previewed, cancelled and finished |
-| Foreground audio | [audio](device/checks/audio.rs): both permissions refused and granted, pausing for another app, losing the audio to one, switching the output, and stopping from the notification |
-| 100 reopens | [reopen](device/checks/reopen.rs): one activity left, no late callback, and fewer than 10 more global references. A deliberate leak is noticed |
+| Foreground audio | [audio](device/checks/audio.rs): both permissions refused and granted, pausing for another app, losing the audio to one, switching through every output that the device has, and stopping. Audio counts as off only once Android has taken back the microphone |
+| 100 reopens | [reopen](device/checks/reopen.rs): one activity left, no late callback, and fewer than 10 more global references, with audio starting and stopping on the way. A deliberate leak is noticed |
 | Room for M8 | One module for each screen, over models without Android types that run in host tests |
 
 ### What the two phones still have to show
 
-Use a Pixel 8 and a second phone from another maker, if possible with Android 13. That is
-the oldest version the app supports, and CI only runs Android 16.
+Use a Pixel 8 and a second phone from another maker, if possible with one of the versions between
+those that CI runs.
 
 - TalkBack, by ear: reading order, announcements and its gestures.
 - Real keyboards, such as Gboard in Japanese and a floating or one-handed one.
@@ -100,60 +197,208 @@ same count has to find all 20.
 
 ## Run it
 
-You need Linux, JDK 21, `~/Android/Sdk` (or `ANDROID_HOME`) with build tools
-37.0.0 or 36.0.0, platform `android-37.0` and NDK 27.1.12297006, and a device or
-emulator with Android 13 or newer. From `rust/`:
+You need Linux, JDK 21, `~/Android/Sdk` (or `ANDROID_HOME`) with build tools 37.0.0, platform
+`android-37.0` and NDK 27.1.12297006, and a device or emulator. From `rust/`:
 
 ```sh
-rustup target add aarch64-linux-android x86_64-linux-android
-apps/mobile-android/build.sh            # phones, arm64-v8a
-apps/mobile-android/build.sh x86_64     # emulators
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+apps/mobile-android/build.sh             # everything, for phones and the store
+apps/mobile-android/build.sh arm64-v8a   # only for a current phone, which is quicker
+~/Android/Sdk/platform-tools/adb install -r target/android-spike/release/aulora-spike.apk
+~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.rustspike/.MainActivity
 ```
 
-The last line printed is the path of the APK. Install and open it:
-
-```sh
-~/Android/Sdk/platform-tools/adb install -r <apk>
-~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.rustspike/.SpikeActivity
-```
-
-This is a release build: optimized, shrunk by R8, and not debuggable. The build uses the
-SDK's tools directly, without Gradle. It downloads AndroidX RecyclerView and what that
-needs, pinned by checksum in [androidx.lock](androidx.lock). It signs with a test key that
-it creates under `target/android-spike`, so never distribute the APK.
+This is a release build: optimized, shrunk by R8, and not debuggable. `aulora-spike.aab`, beside the APK,
+is the bundle for the store.
 
 CI runs the [device tests](device/checks/mod.rs) on an emulator for every change here. Each
-run keeps its report and both APKs as artifacts. The tests replace the phone's keyboard and
+run keeps its report and the packages as artifacts. The tests replace the phone's keyboard and
 clear the app's data, so don't run them on a phone you use. On a spare one:
 
 ```sh
-apps/mobile-android/build.sh arm64-v8a --device-tests
-out=target/android-spike/arm64-v8a
+apps/mobile-android/build.sh --device-tests arm64-v8a
+out=target/android-spike/device-tests
 apps/mobile-android/device/run.sh $out/aulora-spike.apk $out/device-tests.apk target/device
 ```
 
 The two reopen checks need root to collect garbage in Android's own processes, so they fail
 on an ordinary phone.
 
+## What Google Play asks
+
+An app for Android 14 or newer has to say in the Play Console, under **App content**, why its service runs in the
+[foreground][play-services]. Each type of service has a form of its own. These answers are for calls. **Enter them only
+once calls are in the app,** because Google compares them with the app and with the videos.
+
+**Microphone.** Use case: *Background Audio Access*
+
+> Aulora has voice calls in channels and conversations. Someone joins a call by pressing a button in the app and allows
+> the microphone. The service sends what they say to the other people in that call. A notification shows the call for as
+> long as it lasts, with buttons to mute the microphone and to leave. The service starts only when someone joins, never
+> by itself, and ends with the call.
+
+*If it is deferred or interrupted:*
+
+> The others stop hearing this person in the middle of a sentence, for example when the screen turns off or they look
+> something up in another app. A call takes place now, so sending the sound later is of no use.
+
+**Media playback.** Use case: *Media Playback*
+
+> The same service plays the voices of the other people in the call that someone has joined by pressing a button. People
+> who don't allow the microphone can join too and only listen. Then the service uses this type alone. A notification
+> shows the call, with a button to leave. Nothing plays when the app is opened.
+
+*If it is deferred or interrupted:*
+
+> The person stops hearing the call as soon as the screen turns off or another app is in front, and misses what is said
+> to them.
+
+**Videos,** one for each type, from a workspace with invented people and content:
+
+1. Microphone: open a channel, join the call, allow the microphone, speak, go to the home screen, show the notification,
+   mute, leave.
+2. Playback: join without the microphone, hear somebody, turn the screen off and on again, leave from the notification.
+
+The type for phone calls isn't used. It is for apps that hand their calls to Android's own calling, which 2.0 doesn't
+do. The camera has no type either: it pauses in the background.
+
+**More comes with later parts of calls,** each with its own answers and video:
+
+- Sharing the phone's screen needs the type `mediaProjection`. Android asks the person before every start.
+- Picture-in-picture belongs to media playback, with the use case *Show Picture in Picture*.
+
+[play-services]: https://support.google.com/googleplay/android-developer/answer/13392821
+
+## Packaging
+
+[build.sh](build.sh) compiles the Rust code and writes the generated Java. [Gradle](packaging/app/build.gradle) only packages:
+it merges the libraries' manifests, shrinker rules, native code and resources with ours, and makes and
+signs the APK and the bundle. There is no Kotlin and no Java written by hand.
+
+**When version 10 of the Android plugin comes.** [gradle.properties](packaging/gradle.properties) says
+`android.builtInKotlin=false`, and version 10 drops that. Without it, the plugin has to ask for the libraries'
+Android variants in another way:
+
+1. Take the line out, and leave the plugin's own Kotlin support on. It asks for Android's variants, and has
+   nothing to compile.
+2. Build, and run [check-apk.sh](check-apk.sh). If a library came in its variant for computers, it names the
+   missing class.
+3. If it does, ask for `org.jetbrains.kotlin.platform.type` = `androidJvm` on `releaseCompileClasspath` and
+   `releaseRuntimeClasspath` in [build.gradle](packaging/app/build.gradle), with a rule that takes `jvm` where a
+   library has nothing else. That is what the plugin does today.
+
+**From outside**, with the same names as in today's release workflow: `BUILD_NUMBER` and
+`RELEASE_VERSION`, and for the owner's key `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. New is `ANDROID_CERT_SHA256`, the fingerprint of the owner's
+certificate. The checks compare that, and call every other key a test key. With `AULORA_RELEASE_BUILD=true`
+nothing is built unless all of them are there, and the checks refuse a test key.
+
+Without a key, `build.sh` makes a test key and uses it again for later builds, so that a phone takes them as
+updates. CI keeps its own in the cache of the workflow, apart from yours. If that is ever dropped, remove the
+app from the phone once.
+
+**Everything is pinned.** [gradle.lock](packaging/gradle.lock) has Gradle's own checksum.
+`packaging/gradle/verification-metadata.xml` has one for every plugin and library, also those that
+come along with others, and Gradle refuses anything else. To change a version, delete that file, build,
+review what the build writes in its place, and run [check-checksums.py](packaging/check-checksums.py). It
+downloads every file again and compares it with the list and with what its publisher says. CI fails if the
+build had to write the list itself.
+
+**What gets into the app.** Of the 303 archives in the list, 70 belong to the app: RecyclerView, Firebase
+Cloud Messaging, and what those two need. The shrinker leaves only the parts that are used. All the others,
+such as `io.netty` and `io.grpc`, belong to Android's Gradle plugin and only build it.
+
+| In the app | Why | Licence |
+| --- | --- | --- |
+| `androidx.recyclerview` with `androidx.core`, `collection`, `customview` and others | The lists | Apache-2.0 |
+| `com.google.firebase`, `com.google.android.datatransport` | Notices while the app is closed | Apache-2.0, and Android's SDK terms for two small parts |
+| `com.google.android.gms` | How Firebase reaches Google's services on the phone. It isn't those services | Android's SDK terms, not open source |
+| `androidx.datastore`, Okio, `androidx.fragment`, `lifecycle` and others | Firebase and the row above need them | Apache-2.0, and BSD-3-Clause for a copy of protobuf |
+| Kotlin and its coroutines | The libraries are written in it | Apache-2.0 |
+
+The Android plugin would add a list of these libraries that only Google can read. That is switched off, and
+the checks refuse a package that has it.
+
+**Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
+checks with the real server switch those services off first.
+
+**Firebase Cloud Messaging** is in the app, for notices that arrive while it is closed. It does nothing yet:
+it needs a Firebase project, and until then it doesn't contact Google.
+[check-apk.sh](check-apk.sh) uses it to show that packaging works: its services are in the manifest, a class
+that only its own shrinker rules keep is there, and so is native code from a library. No class may name another
+that isn't there, because the shrinker doesn't say so. A real message needs the owner's project.
+
+**32-bit phones.** `armeabi-v7a` is built too. Everything native exists for it: `ring` and SQLite are compiled
+from source, and the published builds of WebRTC for calls and PDFium for documents, which the app
+doesn't have yet, include it.
+
+## With the real server
+
+CI also starts the app itself, on the same versions of Android, with the server that this repository
+builds. [start.sh](device/server/start.sh) puts it on the stage of the web client's tests, with HTTPS and a
+certificate authority made for that run, and [people.mjs](device/server/people.mjs) fills it with a made-up
+workspace. The [checks](device/checks/server.rs) then do what a person does:
+
+- An authority that the phone doesn't know, and a certificate for another address, are refused and explained.
+- A wrong password is explained. The right one leads to the channels and conversations, without the private
+  channel of others. They are back after a restart, from what Android's key store sealed.
+- Without a network the app says so, and it goes on by itself once there is one again.
+- A message goes to the server, someone replies to it, and both are there after a restart, with a draft.
+- After signing out nothing is left, also after a restart.
+- Someone outside the workspace pastes an invite, and the channels appear.
+
+Google's services are switched off for all of it. The report says how long Android took to judge each certificate, and the check fails if that ever happens
+outside the network thread.
+
+**Not covered yet:** signing in with a provider in the browser, the code from an authenticator, a new account,
+and a session that is ended from another device while the app is open. Host tests cover their rules.
+
+## The oldest Android
+
+It is Android 10, and `min_api` in [ndk.sh](ndk.sh) is the only place that says so. What came later is marked
+on its binding, and has another way for older versions:
+
+| Came with | What it is | Without it | Where |
+| --- | --- | --- | --- |
+| 14 | A gesture for Back that shows where it leads | Back without a preview | [`widgets::Back`](../../crates/ui-android/src/widgets/back.rs) |
+| 13 | Registering for Back | The activity is asked each time | The same |
+| 13 | A question before the first notification | Notifications are on until someone turns them off | [`voice`](src/voice/mod.rs) |
+| 12 | Choosing and following the device for a call | The switches for the speaker and Bluetooth | [`voice::output`](src/voice/output.rs) |
+| 11 | Insets by kind, the size of the window, and the state of a control for a screen reader | The older insets, the size of the view, and the state as part of the name | [`older`](../../crates/ui-android/src/older.rs) |
+
+[check-api.py](check-api.py) compares every binding with the SDK's own table, without a device. It fails if
+something doesn't exist, has another signature, or is newer than the minimum and not marked. With a level
+it lists what that version would need, such as `check-api.py 24` for Android 7. Some of that only needs a
+mark, because only newer versions use it. The rest needs another way, on top of the row above it:
+
+| Oldest | Needs another way for |
+| --- | --- |
+| 9 (API 28) | The kind of a foreground service |
+| 8 (API 26) | Headings and the names of screen parts for a screen reader |
+| 7 (API 24) | Notification channels, asking for the audio, starting a foreground service, autofill hints, and following the network |
+
+The list covers what Rust calls. Themes, manifests and libraries have to be looked at too.
+
 ## How it works
 
 | Part | Does |
 | --- | --- |
-| [bridge-generator](../../crates/bridge-generator/src/lib.rs) | Writes all the Java, the matching Rust declarations and the shrinker rules from one table for each APK |
+| [packaging](packaging/app/build.gradle) | Gradle's part, described [above](#packaging) |
+| [bridge-generator](../../crates/bridge-generator/src/lib.rs) | Writes all the Java, the matching Rust declarations and the shrinker rules, from one table for each crate that needs some |
 | `generated` | What the generator wrote, for review. CI fails if it differs. Builds make their own copy |
-| `src/android` | Typed bindings for the Android classes in use |
-| `src/callbacks` | Finds out who each Android callback is for, and passes it on |
-| `src/registry.rs`, `src/session.rs` | One session for each activity, and which screen it shows |
+| [ui-android](../../crates/ui-android/src/lib.rs) | What any screen needs: bindings for views, the list, text fields, Back, insets, and callbacks that find the right screen or nobody |
+| `src/android` | Bindings for what only this app uses: audio and its service, trust, keys and the network |
+| `src/files.rs` | Opening what someone picked, and saving into Downloads |
+| `src/callbacks` | What the activities, the network thread and the audio service report |
+| `src/state.rs` | What one activity shows, shared by its screens. Nothing in it refers to a view |
 | `src/model` | What the app knows and what each action does to it, without any Android types |
 | `src/screens` | One module for each screen |
-| `src/widgets` | Ember Loam controls, the list, and Back |
 | `src/voice` | The foreground audio service and its audio thread |
-| `src/diagnostics.rs` | Counters that `adb shell dumpsys activity` prints, without any message text |
 | `device` | The device tests, in an APK of their own |
 | `res/values`, `res/values-night` | Light and dark launch window, system bars and cursor |
 
 To add a screen, add its file to `src/screens` and its model to `src/model`, then name both
-in `Route` and in `screens::show`. To add a callback, add it to the generator's table and
+in `Route` and in `screens::show`. A widget that a second screen needs goes in `ui-android`. To add a callback, add it to the generator's table and
 write the function that the build then asks for.
 
 - The `jni` crate's wrappers turn a Rust error or panic into a Java exception.
@@ -165,14 +410,17 @@ write the function that the build then asks for.
   the matching `aulora-tokens` palette.
 - The text field owns the text while someone types. Rust reads it before Back,
   Send and saving state. The search field reports each change instead.
-- Rotation hands the whole session to the new activity in memory. If Android ends
+- Rotation hands the whole session to the new activity in memory, with the cursor and whether
+  the keyboard was open. If Android ends
   the process in the background, saved state restores the selected conversation,
   drafts, pending replies and recent messages. Only conversations with local sends share the
   saved-state history budget. If the file has more messages and its newest
   messages match the saved state, the older messages are restored too.
   A cold launch reads the file directly.
 - The session file is written when you send or change a message, when the app pauses, and
-  again when it stops. The last two include the text in the message field. It is `session` in `getNoBackupFilesDir()`, which is
+  again when it stops. The last two include the text in the message field. This happens on the main thread, and
+  so does searching. That is enough for the trial, whose file holds 64 KB of each conversation at most.
+  The app keeps its messages in `aulora-storage`, away from the main thread. It is `session` in `getNoBackupFilesDir()`, which is
   private to the app and left out of backups. A failed write leaves the app running,
   and the next pause or stop tries again. If the file can't be read, the app starts
   fresh and replaces the file only once there is a new draft, reply or message.
@@ -186,13 +434,15 @@ write the function that the build then asks for.
   row with keyboard focus scrolls away, the list holds the focus and gives it back when the
   row returns.
 - The screen keeps clear of the system bars, the cutout and the keyboard. A keyboard can
-  claim any height, so 120 dp always stay for the message field and the reply above it.
-  When the keyboard leaves less than 160 dp, the title makes room until it closes.
+  claim any height, so each screen says how much it needs at least: 56 dp for a field, and more
+  for a bar above it. When there is no room for the title as well, it goes until the keyboard closes.
+- A text that is too long stays in the field, with a note, and can't be sent. The field itself
+  takes 20,000 characters.
 - Autofill ignores the search and message fields, and is never shown what is around them.
   A field for a sign-in needs an ordinary `EditText` instead of `ProseField`.
 - Back is only registered while the app has somewhere to go back to, so that Android can
   preview the home screen otherwise. On Android 14 and newer the screen shrinks with the
-  gesture.
+  gesture. Before Android 13 nothing can be registered, and the activity answers.
 - A conversation normally goes to its newest message whenever the list changes size.
   Opening the keyboard keeps a search result in view until you scroll by touch or
   with TalkBack. Scrolling leaves the highlight in place without pulling you back

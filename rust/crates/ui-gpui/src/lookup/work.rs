@@ -8,6 +8,8 @@ use aulora_schedule::Kind;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Destination {
     Page(Tab),
+    /// What a feature finds on a server for the phrase.
+    Found(Tab),
     Review(usize),
     Card(aulora_board::CardId),
     Note(aulora_notes::EntryId),
@@ -24,7 +26,7 @@ impl Destination {
 
     pub(super) fn route(self) -> Tab {
         match self {
-            Self::Page(route) | Self::Schedule(route, _) => route,
+            Self::Page(route) | Self::Found(route) | Self::Schedule(route, _) => route,
             Self::Review(_) => GITHUB,
             Self::Card(_) => BOARD,
             Self::Note(_) => NOTES,
@@ -43,13 +45,21 @@ impl ResultRow {
 }
 
 impl Shell {
-    /// What the registered features of the rail offer. Their own records come
-    /// from each feature's search.
-    pub(super) fn feature_results(query: &str, rows: &mut Vec<ResultRow>, cx: &App) {
-        for (label, route) in features::destinations(cx) {
+    /// What the registered features of the rail offer, and at the end the way
+    /// to what each of them finds itself.
+    pub(super) fn feature_results(&self, query: &str, rows: &mut Vec<ResultRow>, cx: &App) {
+        let server = self.server_info(cx);
+        for (label, route) in features::destinations(&server.id, cx) {
             if FEATURES.contains(&feature(route)) && label.to_lowercase().contains(query) {
                 rows.push(ResultRow::item(Destination::Page(route), ""));
             }
+        }
+        if server.live {
+            let phrase = format!("“{}”", self.lookup.query.trim());
+            let pages = features::results().into_iter();
+            rows.extend(
+                pages.map(|page| ResultRow::item(Destination::Found(page), phrase.clone())),
+            );
         }
     }
 
@@ -145,7 +155,7 @@ impl Shell {
     ) {
         let tab = self.workspace.current().active();
         match target {
-            Destination::Page(_) => {}
+            Destination::Page(_) | Destination::Found(_) => {}
             Destination::Review(index) => {
                 self.views.reviews.insert(tab, index);
                 cx.notify();

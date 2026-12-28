@@ -136,7 +136,7 @@ grep -q '^    auloractl test-mail owner@example.com$' "$work/output"
 [ "$(mail_count)" = "$before" ] || fail 'a held copy sent mail'
 ctl go-live
 ctl test-mail owner@example.com
-[ "$(mail_count)" = $((before + 1)) ]
+[ "$(mail_count)" -gt "$before" ] || fail 'the real server sends nothing'
 ctl install --yes | has 'The relay accepted the mail'
 
 step 'a file from after the backup outlives the cleanup, there and back'

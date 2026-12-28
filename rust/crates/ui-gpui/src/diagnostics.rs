@@ -178,7 +178,7 @@ impl Shell {
             w.is_fullscreen(),
             w.gpu_specs()
                 .map_or("unknown".into(), |gpu| gpu.device_name),
-            self.server + 1,
+            self.server_place(cx) + 1,
             self.profile.read(cx).servers.len(),
             columns.count,
             if columns.collapsed(width) {

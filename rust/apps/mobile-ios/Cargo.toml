@@ -4,27 +4,112 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# Everything is iOS-only, so host workspace builds gain no dependencies.
+# The offline demo, until the app shows the same.
+[[example]]
+name = "demo"
+path = "demo/main.rs"
+
+# Both are only for CI, and are empty everywhere but on iOS.
+[[example]]
+name = "probe"
+path = "device/probe.rs"
+
+[[example]]
+name = "checks"
+path = "device/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+aulora-account = { path = "../../crates/account" }
+aulora-api-client = { path = "../../crates/api-client" }
+serde_json = "1"
+
+[dev-dependencies]
+aulora-api = { path = "../../crates/api" }
+
+# UIKit, the keychain and the certificate check. The rest runs in host tests.
 [target.'cfg(target_os = "ios")'.dependencies]
+aulora-api = { path = "../../crates/api" }
 aulora-chat = { path = "../../crates/chat" }
+aulora-screens = { path = "../../crates/screens" }
+aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
+aulora-ui-uikit = { path = "../../crates/ui-uikit" }
 block2 = "0.6.2"
+dispatch2 = "0.3.1"
+getrandom = "0.3"
+libc = "0.2"
 objc2 = "0.6.5"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+zeroize = "1"
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-core-foundation]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "CFArray",
+    "CFBase",
+    "CFData",
+    "CFDictionary",
+    "CFError",
+    "CFNumber",
+    "CFString",
+    "CFURL",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-core-graphics]
+version = "0.3.2"
+default-features = false
+features = ["std", "CGImage"]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-image-io]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "CGImageDestination",
+    "CGImageProperties",
+    "CGImageSource",
+    "objc2-core-graphics",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-uniform-type-identifiers]
+version = "0.3.2"
+default-features = false
+features = ["std", "UTCoreTypes", "UTType"]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-security]
+version = "0.3.2"
+default-features = false
+features = ["std", "SecBase", "SecCertificate", "SecItem", "SecPolicy", "SecTrust"]
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-foundation]
 version = "0.3.2"
 default-features = false
 features = [
     "std",
+    "block2",
     "NSArray",
     "NSAttributedString",
+    "NSDate",
+    "NSDateFormatter",
     "NSDictionary",
+    "NSError",
+    "NSFormatter",
     "NSGeometry",
     "NSIndexPath",
+    "NSItemProvider",
+    "NSNotification",
     "NSObject",
+    "NSOperation",
     "NSPathUtilities",
+    "NSProcessInfo",
+    "NSProgress",
     "NSRange",
     "NSString",
+    "NSURL",
+    "NSValue",
     "objc2-core-foundation",
 ]
 
@@ -35,14 +120,19 @@ features = [
     "std",
     "block2",
     "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-uniform-type-identifiers",
     "NSAttributedString",
     "NSIndexPath_UIKitAdditions",
     "NSLayoutAnchor",
     "NSLayoutConstraint",
+    "NSParagraphStyle",
     "UIAccessibility",
     "UIAccessibilityConstants",
     "UIAccessibilityCustomAction",
     "UIAction",
+    "UIActivity",
+    "UIActivityViewController",
     "UIApplication",
     "UIBackgroundConfiguration",
     "UIBarAppearance",
@@ -56,10 +146,15 @@ features = [
     "UIContentSizeCategoryAdjusting",
     "UIContextMenuConfiguration",
     "UIControl",
+    "UIDevice",
+    "UIDocumentPickerViewController",
     "UIFont",
     "UIFontDescriptor",
     "UIGeometry",
+    "UIGestureRecognizer",
     "UIImage",
+    "UIImagePickerController",
+    "UIImageView",
     "UIInteraction",
     "UIInterface",
     "UIKeyboardLayoutGuide",
@@ -88,6 +183,7 @@ features = [
     "UITableViewCell",
     "UITableViewController",
     "UITableViewHeaderFooterView",
+    "UITapGestureRecognizer",
     "UITextField",
     "UITextInput",
     "UITextInputTraits",
@@ -96,6 +192,7 @@ features = [
     "UITraitCollection",
     "UIView",
     "UIViewController",
+    "UIViewControllerTransitionCoordinator",
     "UIWindow",
     "UIWindowScene",
 ]

@@ -252,6 +252,67 @@ pub fn suggest<'a>(
     found.into_iter().take(limit).map(|f| f.2).collect()
 }
 
+/// More don't help anyone who can type another letter.
+const OFFERED: usize = 8;
+
+/// A name to choose while someone types one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    /// Without its mark. Give it to [`complete`].
+    pub name: String,
+    /// What it stands for, beside it and for screen readers.
+    pub kind: String,
+}
+
+/// What someone can mean who has typed this far, the likeliest first. `names`
+/// are those that can be named here.
+pub fn offers(names: &Names, token: &Token) -> Vec<Offer> {
+    let of = |list: &[(Id, String)], kind: &str| -> Vec<Offer> {
+        let each = list.iter().map(|(_, name)| Offer {
+            name: name.clone(),
+            kind: kind.into(),
+        });
+        each.collect()
+    };
+    let all = if token.mark == '#' {
+        [
+            of(&names.channels, "channel"),
+            of(&names.categories, "category"),
+        ]
+        .concat()
+    } else {
+        let people = by_name(&names.people).into_iter();
+        let people = people.map(|(name, count)| Offer {
+            name,
+            kind: match count {
+                1 => "person".into(),
+                _ => format!("{count} people with this name"),
+            },
+        });
+        let broadcast = |allowed: bool, name: &str, kind: &str| {
+            allowed.then(|| Offer {
+                name: name.into(),
+                kind: kind.into(),
+            })
+        };
+        people
+            .chain(of(&names.roles, "role"))
+            .chain(broadcast(
+                names.everyone,
+                "everyone",
+                "all who can read this",
+            ))
+            .chain(broadcast(names.here, "here", "all who are online"))
+            .collect()
+    };
+    let best = suggest(
+        &token.query,
+        all.iter().map(|offer| offer.name.as_str()),
+        OFFERED,
+    );
+    best.into_iter().map(|at| all[at].clone()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +368,35 @@ mod tests {
         let expected = [("Mira", 2), ("Mira Solen", 1), ("theo", 1), ("Ünal", 1)];
         assert_eq!(offered, expected.map(|(name, count)| (name.into(), count)));
         assert_eq!(names.resolve("@Mira").users.len(), 2);
+    }
+
+    #[test]
+    fn a_mark_offers_what_can_stand_behind_it() {
+        let offered = |names: &Names, text: &str| -> Vec<String> {
+            let offers = offers(names, &token(text, text.len()).unwrap());
+            let words = offers
+                .iter()
+                .map(|one| format!("{}, {}", one.name, one.kind));
+            words.collect()
+        };
+        let names = names();
+        assert_eq!(
+            offered(&names, "hi @mi"),
+            ["Mira, 2 people with this name", "Mira Solen, person"]
+        );
+        assert_eq!(offered(&names, "@the"), ["theo, person", "theo park, role"]);
+        assert_eq!(
+            offered(&names, "@every"),
+            ["everyone, all who can read this"]
+        );
+        assert_eq!(offered(&names, "#te"), ["Teams, category"]);
+        assert_eq!(offered(&names, "#gen")[0], "general, channel");
+        let quiet = Names {
+            everyone: false,
+            here: false,
+            ..names
+        };
+        assert!(offered(&quiet, "@every").is_empty());
     }
 
     #[test]
