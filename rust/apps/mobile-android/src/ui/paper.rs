@@ -200,18 +200,21 @@ impl Field {
     }
 }
 
-/// The state of the last field, above the buttons for Markdown. A long text pushes whatever is
-/// below it out of view, and nobody would see that it isn't saved. It keeps its place while there
-/// is nothing to say, so that the text doesn't move under the first letter.
+/// The state of a long text in the last field, below everything that scrolls. Such a text pushes
+/// whatever is below it out of view, and nobody would see that it isn't saved, also once nobody
+/// may write there any more. It keeps its place while there is nothing to say, so that the text
+/// doesn't move under the first letter.
 struct Saved {
     place: Global<LinearLayout<'static>>,
     line: Line,
     /// How much of the screen it takes. The sentence can need several lines.
     height: Cell<jint>,
+    /// Says when it has its place on the screen.
+    layout: Global<LayoutListener<'static>>,
 }
 
 impl Saved {
-    fn new(env: &mut Env, host: &Host, root: &LinearLayout) -> Result<Self> {
+    fn new(env: &mut Env, host: &Host, number: jint, root: &LinearLayout) -> Result<Self> {
         let style = &host.style;
         let context: &Context = host.activity.as_ref();
         let place = LinearLayout::new(env, context)?;
@@ -224,21 +227,24 @@ impl Saved {
         let least = text.get_line_height(env)? + 2 * style.px(space(1));
         let own: &View = place.as_ref();
         own.set_minimum_height(env, least)?;
-        show_if(env, own, false)?;
         add(env, &place, &text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         add(env, root, &place, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let layout = LayoutListener::new(env, host.id, number)?;
+        let root: &View = root.as_ref();
+        root.get_view_tree_observer(env)?
+            .add_on_global_layout_listener(env, &layout)?;
         Ok(Self {
             place: env.new_global_ref(&place)?,
             line: Line::new(env, &text)?,
-            height: Cell::new(0),
+            height: Cell::new(least),
+            layout: env.new_global_ref(&layout)?,
         })
     }
 
     /// Whether it takes more or less room than before.
-    fn measure(&self, env: &mut Env, is_there: bool) -> Result<bool> {
+    fn measure(&self, env: &mut Env) -> Result<bool> {
         let view: &View = self.place.as_ref();
-        // A view that is gone still has its last height.
-        let height = if is_there { view.get_height(env)? } else { 0 };
+        let height = view.get_height(env)?;
         Ok(self.height.replace(height) != height)
     }
 }
@@ -280,12 +286,11 @@ pub struct PaperScreen {
     status: Global<TextView<'static>>,
     fields: Vec<Field>,
     buttons: Buttons,
-    saved: Saved,
+    /// Only if the last field is for a long text, which never changes.
+    saved: Option<Saved>,
     /// For Markdown in the last field, right above the keyboard.
     formats: Global<HorizontalScrollView<'static>>,
     has_formats: Cell<bool>,
-    /// Says when the state has its place on the screen.
-    layout: Global<LayoutListener<'static>>,
     /// Below the fields, and in the same scroll. They aren't recycled, so that nothing takes a
     /// field away from under the keyboard.
     column: Global<LinearLayout<'static>>,
@@ -346,13 +351,14 @@ impl PaperScreen {
         let column = LinearLayout::new(env, context)?;
         column.set_orientation(env, VERTICAL)?;
         add(env, &all, &column, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-        let saved = Saved::new(env, host, &frame.root)?;
+        let is_long = page.fields.last().is_some_and(|field| field.is_long);
+        let saved = if is_long {
+            Some(Saved::new(env, host, number, &frame.root)?)
+        } else {
+            None
+        };
         let formats = new_formats(env, host, &frame.click)?;
         add(env, &frame.root, &formats, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-        let listener = LayoutListener::new(env, host.id, number)?;
-        let root: &View = frame.root.as_ref();
-        root.get_view_tree_observer(env)?
-            .add_on_global_layout_listener(env, &listener)?;
         let later = Later::new(env, host.id, number)?;
         Ok(Self {
             app,
@@ -364,7 +370,6 @@ impl PaperScreen {
             saved,
             formats: env.new_global_ref(&formats)?,
             has_formats: Cell::new(false),
-            layout: env.new_global_ref(&listener)?,
             column: env.new_global_ref(&column)?,
             rows: RefCell::default(),
             views: RefCell::default(),
@@ -532,11 +537,14 @@ impl Screen for PaperScreen {
         } else {
             0
         };
-        style.bar() + self.saved.height.get() + formats
+        let saved = self.saved.as_ref().map_or(0, |saved| saved.height.get());
+        style.bar() + saved + formats
     }
 
     fn laid_out(&self, env: &mut Env, _: &Host) -> Result<()> {
-        if self.saved.measure(env, self.has_formats.get())? {
+        if let Some(saved) = &self.saved
+            && saved.measure(env)?
+        {
             self.base.root.request_apply_insets(env)?;
         }
         Ok(())
@@ -570,10 +578,12 @@ impl Screen for PaperScreen {
     fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
         let told = self.tell(env);
         self.base.root.remove_callbacks(env, &self.later)?;
-        self.base
-            .root
-            .get_view_tree_observer(env)?
-            .remove_on_global_layout_listener(env, &self.layout)?;
+        if let Some(saved) = &self.saved {
+            self.base
+                .root
+                .get_view_tree_observer(env)?
+                .remove_on_global_layout_listener(env, &saved.layout)?;
+        }
         self.base.close(env, host)?;
         told
     }
@@ -647,8 +657,8 @@ impl Screen for PaperScreen {
         }
         let last = page.fields.len();
         for (nth, (field, new)) in (1..).zip(self.fields.iter().zip(page.fields)) {
-            // The buttons are about the last one, and stay in view like this.
-            let elsewhere = (page.has_marks && nth == last).then_some(&self.saved.line);
+            let saved = self.saved.as_ref().filter(|_| nth == last);
+            let elsewhere = saved.map(|saved| &saved.line);
             field.show(env, host, new, elsewhere)?;
         }
         // It can come later than the page, such as while a note is loading.
@@ -657,7 +667,6 @@ impl Screen for PaperScreen {
         }
         self.buttons.show(env, host, &page.buttons)?;
         if self.has_formats.replace(page.has_marks) != page.has_marks {
-            show_if(env, self.saved.place.as_ref(), page.has_marks)?;
             show_if(env, self.formats.as_ref(), page.has_marks)?;
             self.base.root.request_apply_insets(env)?;
         }
