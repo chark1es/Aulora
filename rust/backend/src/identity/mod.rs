@@ -14,6 +14,7 @@ mod setup;
 mod sign_in;
 mod visit;
 
+pub(crate) use accounts::rename;
 pub(crate) use oidc::Cache;
 pub(crate) use sessions::confirmed;
 pub(crate) use settings::group_role_map;

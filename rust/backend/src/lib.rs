@@ -18,9 +18,14 @@ pub mod limit;
 mod mail;
 mod module;
 mod outbound;
+mod people;
 mod roles;
 mod session;
 mod socket;
+// Once for all unit tests, because Clippy refuses a file that is two modules.
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
 mod view;
 
 pub use address::{Address, Proxies};
@@ -60,7 +65,12 @@ const _: () = assert!(SETTLE.as_millis() >= socket::WRITE.as_millis() + 1000);
 
 /// Every feature of the product, one line each.
 pub fn modules() -> Vec<Module> {
-    vec![access::module(), identity::module(), mail::module()]
+    vec![
+        access::module(),
+        identity::module(),
+        mail::module(),
+        people::module(),
+    ]
 }
 
 #[derive(Clone, Debug)]
@@ -156,6 +166,7 @@ struct Inner {
     settings: Settings,
     keys: Keyring,
     providers: identity::Cache,
+    connections: people::Connections,
 }
 
 /// Shared by every request, socket and job.
@@ -184,6 +195,10 @@ impl State {
     }
     pub(crate) fn providers(&self) -> &identity::Cache {
         &self.0.providers
+    }
+    /// The sockets of this process, for presence.
+    pub(crate) fn connections(&self) -> &people::Connections {
+        &self.0.connections
     }
     pub(crate) fn registry(&self) -> &Registry {
         &self.0.registry
@@ -254,6 +269,7 @@ pub async fn start(
         settings,
         keys,
         providers: identity::Cache::default(),
+        connections: people::Connections::default(),
     }));
     jobs::schedule(&state)
         .await

@@ -35,14 +35,14 @@ pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
 pub(crate) use settings::{require_addon, set_logo};
 #[allow(unused_imports)]
 pub(crate) use store::{
-    Member, allowed, change, effective, readable_channels, readers_of, require, require_owner,
-    viewers_of, visible_channels,
+    Member, allowed, change, effective, enter, look, participates, readable_channels, readers_of,
+    require, require_owner, viewers_of, visible_channels,
 };
+pub(crate) use views::{browse, members as member_views};
 
 use crate::{Ctx, Error, Module, Result, new_id};
 use aulora_api::{Id, access as api};
 use serde_json::{Value, json};
-use store::participates;
 
 pub fn module() -> Module {
     Module::new()
@@ -209,7 +209,12 @@ fn text(value: &str, what: &str, max: usize, lines: bool) -> Result<String> {
 }
 
 /// The same for text that may be missing. Blank counts as missing.
-fn maybe(value: Option<&str>, what: &str, max: usize, lines: bool) -> Result<Option<String>> {
+pub(crate) fn maybe(
+    value: Option<&str>,
+    what: &str,
+    max: usize,
+    lines: bool,
+) -> Result<Option<String>> {
     match value {
         Some(value) if !value.trim().is_empty() => text(value, what, max, lines).map(Some),
         _ => Ok(None),
