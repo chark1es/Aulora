@@ -9,7 +9,7 @@
 //! All of this waits for the disk. Never call it on the main thread.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read as _, Seek as _, SeekFrom, Write as _},
     ops::Range,
@@ -18,6 +18,7 @@ use std::{
 };
 
 use aulora_client_clean::{Outcome, Piece, Plan, plan};
+use aulora_drive::Finding;
 
 /// More than anyone asks for at once, so that a wrong number can't fill the memory.
 const LARGEST_PART: u64 = 8 * 1024 * 1024;
@@ -40,8 +41,12 @@ pub struct Kept {
 
 pub struct Copies {
     root: PathBuf,
+    /// Whether the place where a photo was taken goes at once. In Drive someone is asked first.
+    cleans: bool,
     /// Those that this run of the app has made. They may not be known to anyone yet.
     fresh: Mutex<BTreeSet<String>>,
+    /// How often someone has signed out of each account.
+    clears: Mutex<BTreeMap<String, u64>>,
 }
 
 /// Names come back from a file on the disk, and never lead out of the folder.
@@ -81,6 +86,27 @@ fn clean(path: &Path) -> io::Result<(u64, bool)> {
     // Nobody should have to believe that it worked.
     let again = aulora_client_clean::plan(&mut File::open(path)?)?;
     Ok((plan.size(), !matches!(again, Outcome::Clean(_))))
+}
+
+/// What a file says about where it was taken. It changes nothing.
+pub(crate) fn look(path: &Path) -> Finding {
+    match File::open(path).and_then(|mut file| aulora_client_clean::plan(&mut file)) {
+        Ok(Outcome::Other | Outcome::Clean(_)) => Finding::Nothing,
+        Ok(Outcome::Cleaned(plan)) => Finding::Tells(plan.kind(), plan.tells()),
+        Ok(Outcome::Uncleanable(..)) | Err(_) => Finding::Unsure,
+    }
+}
+
+/// Takes the place and the camera out of a file. If that didn't work for certain, it is false, and
+/// the file is what it was.
+pub(crate) fn take_out(path: &Path) -> bool {
+    let copy = path.with_extension("copy");
+    let cleaned = fs::copy(path, &copy).and_then(|_| clean(&copy));
+    let is_clean = matches!(cleaned, Ok((_, false))) && fs::rename(&copy, path).is_ok();
+    if !is_clean {
+        let _ = fs::remove_file(&copy);
+    }
+    is_clean
 }
 
 /// Whether everything that is kept is where it was.
@@ -140,8 +166,31 @@ impl Copies {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
+            cleans: true,
             fresh: Mutex::default(),
+            clears: Mutex::default(),
         }
+    }
+
+    /// The same for files that stay as they are.
+    pub fn originals(root: PathBuf) -> Self {
+        Self {
+            cleans: false,
+            ..Self::new(root)
+        }
+    }
+
+    /// What a copy says about where it was taken. It changes nothing.
+    pub fn look(&self, owner: &str, source: &str) -> Finding {
+        let path = self.path(owner, source);
+        path.map_or(Finding::Unsure, |path| look(&path))
+    }
+
+    /// Takes the place and the camera out of a copy, and says how large it is then. Nothing if
+    /// that didn't work for certain.
+    pub fn clean(&self, owner: &str, source: &str) -> Option<u64> {
+        let (size, asks) = clean(&self.path(owner, source)?).ok()?;
+        (!asks).then_some(size)
     }
 
     fn fresh(&self) -> MutexGuard<'_, BTreeSet<String>> {
@@ -210,7 +259,11 @@ impl Copies {
         self.fresh().insert(source.clone());
         let part = path.with_extension(UNFINISHED);
         let copied = copy(&part).and_then(|_| {
-            let cleaned = clean(&part)?;
+            let cleaned = if self.cleans {
+                clean(&part)?
+            } else {
+                (fs::metadata(&part)?.len(), false)
+            };
             fs::rename(&part, &path)?;
             Ok(cleaned)
         });
@@ -279,8 +332,19 @@ impl Copies {
         }
     }
 
+    /// How often someone has signed out of this account. A copy that began before the last time
+    /// belongs to nobody any more, and has to go.
+    pub fn clears(&self, owner: &str) -> u64 {
+        let clears = self.clears.lock().unwrap_or_else(PoisonError::into_inner);
+        clears.get(owner).copied().unwrap_or_default()
+    }
+
     /// Someone signed out. False if something may still be there.
     pub fn clear(&self, owner: &str) -> bool {
+        // Before anything is deleted: a copy that is done later than this sees it.
+        let mut clears = self.clears.lock().unwrap_or_else(PoisonError::into_inner);
+        *clears.entry(owner.to_owned()).or_default() += 1;
+        drop(clears);
         let folder = self.folder(owner);
         folder.is_some_and(|folder| gone(fs::remove_dir_all(folder)))
     }

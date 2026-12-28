@@ -6,12 +6,16 @@ use std::cell::Cell;
 
 use jni::{
     Env,
-    errors::Result,
+    errors::{Error, Result},
     objects::JClass,
     sys::{jint, jlong},
 };
 
 use crate::android::{ImageDecoder, ImageInfo};
+
+/// More than the largest camera of a phone makes, which is 200 million. A picture can come from
+/// anyone, and a small file can say that it is much larger than that.
+const MOST_PIXELS: i64 = 256_000_000;
 
 thread_local! {
     static MEASURED: Cell<Option<(jint, jint)>> = const { Cell::new(None) };
@@ -35,6 +39,10 @@ pub fn on_header_decoded<'local>(
 ) -> Result<()> {
     let size = info.get_size(env)?;
     let size = (size.get_width(env)?, size.get_height(env)?);
+    if i64::from(size.0) * i64::from(size.1) > MOST_PIXELS {
+        // Nothing is read of it then, and it isn't shown.
+        return Err(Error::NullPtr("a picture that this phone can read"));
+    }
     MEASURED.set(Some(size));
     if reading == 1 {
         // A value of `ImageDecoder`.

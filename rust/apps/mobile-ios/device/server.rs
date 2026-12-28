@@ -17,7 +17,8 @@ use std::{
 
 use crate::{
     check::{ADDRESS, given, open, words},
-    phone::{App, Element, Kind, PATIENCE, PAUSE},
+    drive::OWN,
+    phone::{App, Element, Kind, PATIENCE, PAUSE, until},
 };
 
 const THEO: &str = "theo@example.test";
@@ -58,6 +59,13 @@ pub fn asks(who: &str, query: &str, args: &str) -> String {
 /// The bytes that somebody else gets of a file in a message.
 pub fn fetches(who: &str, file: &str) -> Vec<u8> {
     act(&format!(r#"{{"who": "{who}", "file": "{file}"}}"#))
+}
+
+/// The bytes that somebody else gets of the first version of a file in Drive.
+pub fn reads(who: &str, file: &str) -> Vec<u8> {
+    act(&format!(
+        r#"{{"who": "{who}", "content": {{"file": "{file}", "revision": 1}}}}"#
+    ))
 }
 
 fn text(said: Vec<u8>) -> String {
@@ -139,9 +147,11 @@ pub fn way_back(app: &App) -> Element {
 
 pub fn go_back(app: &App) {
     let list = app.begins(Kind::Row, CHANNEL);
+    // Drive lists the channels too.
+    let drive = app.element(Kind::Row, OWN);
     let back = way_back(app);
     let start = Instant::now();
-    while !list.is_there() {
+    while !list.is_there() || drive.is_there() {
         assert!(
             start.elapsed().as_secs_f64() < PATIENCE,
             "the app doesn't show “{CHANNEL}”, and there is no way back to it"
@@ -210,6 +220,28 @@ pub fn returns() {
     app.shows(CHANNEL);
     go_back(&app);
     app.begins(Kind::Row, LAKE).wait();
+}
+
+/// The app ends right after it has opened a conversation again, as it would with one that it can't
+/// show. The start after that opens the lists and says why.
+pub fn gives_up() {
+    let app = lists();
+    app.begins(Kind::Row, CHANNEL).tap();
+    app.element(Kind::Area, "Message").wait();
+    let mut app = open();
+    if !leaves_out("end") {
+        // At once: a page that was there for ten seconds counts as a good one.
+        app = open();
+    }
+    // The line stands in a row above the lists.
+    until("the app says why the page is closed", || {
+        let kinds = [Kind::Text, Kind::Row].into_iter();
+        let mut lines = kinds.map(|kind| app.contains(kind, "The last page was closed"));
+        lines.any(|line| line.is_there())
+    });
+    app.begins(Kind::Row, CHANNEL).tap();
+    app.element(Kind::Area, "Message").wait();
+    go_back(&app);
 }
 
 /// Somebody writes while the app shows the channel.

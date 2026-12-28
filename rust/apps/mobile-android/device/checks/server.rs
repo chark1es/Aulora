@@ -10,7 +10,7 @@ use std::{
 
 use super::{
     accessibility::{BUTTON, audit},
-    ensure,
+    ensure, leaves_out,
 };
 use crate::{
     android,
@@ -34,7 +34,7 @@ pub(super) const CHANNEL: &str = "north-ridge";
 /// Whether she is there stands after her name.
 pub(super) const HER_ROW: &str = "Mira Solen, ";
 /// Where `device/server/start.sh` puts it, Android calls it that too.
-const PHOTO: &str = "aulora-photo.jpg";
+pub(super) const PHOTO: &str = "aulora-photo.jpg";
 /// Where `start.sh` puts it.
 const KEPT: &str = "/sdcard/Pictures/aulora-photo.jpg";
 /// Where the app saves it, and where it can be picked too.
@@ -72,6 +72,9 @@ pub(super) fn press_button(phone: &Phone, label: &str) -> Outcome {
 /// Somebody else does something on the server while the app is open: `act.mjs` of the iPhone's
 /// checks says who there is and what `args` are, as JSON. Returns what the server returned.
 pub(super) fn does(who: &str, command: &str, args: &str) -> Outcome<String> {
+    if leaves_out(command) {
+        return Ok("null".into());
+    }
     let body = format!(r#"{{"who": "{who}", "command": "{command}", "args": {args}}}"#);
     let length = body.len();
     let ask = || {
@@ -295,22 +298,13 @@ pub fn reacts(phone: &Phone) -> Outcome {
 /// From Android's own app for files to the server and back. What comes back is what everyone
 /// else gets.
 pub fn sends_a_photo(phone: &Phone) -> Outcome {
-    // `device/server/photo.mjs` writes these into it.
-    const SECRETS: [&[u8]; 2] = [b"AuloraTestCamera", b"AuloraTestPlace"];
-    let contains = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
-    let original = phone.shell_bytes(&format!("cat {KEPT}"))?;
-    ensure!(
-        SECRETS.iter().all(|word| contains(&original, word)),
-        "the photo has no place to begin with, in {} bytes",
-        original.len()
-    );
     phone.shell(&format!("rm -f {SAVED}"))?;
 
     is_listed(phone)?;
     signed_in(phone)?;
     open_channel(phone)?;
     phone.press("Add files")?;
-    pick(phone)?;
+    pick(phone, "Add files")?;
     // It needs no words.
     phone.find_start(&format!("{PHOTO} · "))?;
     phone.picture("photo-added")?;
@@ -346,6 +340,20 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
         picture.bounds
     );
 
+    saves_clean(phone)
+}
+
+/// Saves the photo that is open. What others get says nothing of its place.
+pub(super) fn saves_clean(phone: &Phone) -> Outcome {
+    // `device/server/photo.mjs` writes these into it.
+    const SECRETS: [&[u8]; 2] = [b"AuloraTestCamera", b"AuloraTestPlace"];
+    let contains = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
+    let original = phone.shell_bytes(&format!("cat {KEPT}"))?;
+    ensure!(
+        SECRETS.iter().all(|word| contains(&original, word)),
+        "the photo has no place to begin with, in {} bytes",
+        original.len()
+    );
     // The one that was picked can lie there. What is there afterwards has to be the app's.
     phone.shell(&format!("rm -f {SAVED}"))?;
     press_button(phone, "Save")?;
@@ -372,7 +380,7 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
 
 /// Android's list of the photos on the phone has this one. `start.sh` waited for that, but only
 /// the list as it is now helps.
-fn is_listed(phone: &Phone) -> Outcome {
+pub(super) fn is_listed(phone: &Phone) -> Outcome {
     phone.until("the photo in Android’s list", 30, || {
         let query = "content query --uri content://media/external/images/media \
                      --projection _display_name";
@@ -397,8 +405,9 @@ fn scan(phone: &Phone, file: &str) -> Outcome {
 /// Picks the photo as a person does. Which app offers the files, and what stands before it,
 /// differs between versions. Their first page has the newest files, but it can stay empty
 /// although there are some, and then the menu doesn't offer the pictures either. The folder for
-/// downloads is always there, so it goes on to a copy in that one.
-fn pick(phone: &Phone) -> Outcome {
+/// downloads is always there, so it goes on to a copy in that one. `again` is the button that
+/// opened it.
+pub(super) fn pick(phone: &Phone, again: &str) -> Outcome {
     const PATIENCE: Duration = Duration::from_secs(8);
     let is_files = |node: &Node| node.package.contains("documentsui");
     // Since when the page that is open now had time to show it.
@@ -422,7 +431,7 @@ fn pick(phone: &Phone) -> Outcome {
         } else if alone.get_or_insert_with(Instant::now).elapsed() > PATIENCE {
             // Whatever was open closed without a photo. A person would try again.
             alone = None;
-            phone.press("Add files")?;
+            phone.press(again)?;
         }
         let step = if answer.is_some() {
             answer
@@ -523,7 +532,7 @@ pub fn signs_in(phone: &Phone) -> Outcome {
 
 /// Without Wi-Fi and mobile data Android says that there is no network. The server would still be
 /// in reach, and the app would find it again within a second, so the phone refuses that too.
-fn network(phone: &Phone, is_there: bool) -> Outcome {
+pub(super) fn network(phone: &Phone, is_there: bool) -> Outcome {
     let (word, what) = if is_there {
         ("enable", "back")
     } else {
@@ -857,7 +866,9 @@ pub fn signs_out(phone: &Phone) -> Outcome {
     }
     press_button(phone, "Sign out")?;
     phone.find("Sign out of Ridgeline?")?;
-    press_button(phone, "Sign out")?;
+    if !leaves_out("sign out") {
+        press_button(phone, "Sign out")?;
+    }
     field(phone, ADDRESS)?;
     phone.shell(&format!("am force-stop {APP}"))?;
     open(phone)?;
