@@ -12,6 +12,11 @@ export const GROUPS_2 = [
       { file: "calls.md", label: "Calls" },
       { file: "meetings.md", label: "Meetings" },
       { file: "boards.md", label: "Boards" },
+      { file: "notes.md", label: "Notes" },
+      { file: "files.md", label: "Files and Google Drive" },
+      { file: "notifications.md", label: "Notifications" },
+      { file: "phones.md", label: "On a phone" },
+      { file: "keyboard.md", label: "Keyboard and screen reader" },
     ],
   },
 ];

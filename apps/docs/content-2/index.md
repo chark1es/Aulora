@@ -11,6 +11,11 @@ Aulora is chat, calls, boards, notes and files for a team, on a server that the 
 | [Calls](calls.md) | Talking, video, sharing a screen |
 | [Meetings](meetings.md) | Planning a call, guests without an account, transcripts |
 | [Boards](boards.md) | Cards in columns, for what has to be done |
+| [Notes](notes.md) | Texts that the team keeps together, with their history |
+| [Files and Google Drive](files.md) | Sharing files, versions, and keeping one the same in Drive |
+| [Notifications and quiet times](notifications.md) | What tells you, and when it doesn't |
+| [On a phone](phones.md) | What is different in the apps for iPhone and Android |
+| [Keyboard and screen reader](keyboard.md) | Shortcuts, text size, and what is read out |
 
 ## Good to know
 

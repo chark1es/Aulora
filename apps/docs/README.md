@@ -56,12 +56,7 @@ Everything else stays as it is, so the guides of 1.x go on where they are.
 
 | Guide | For | |
 | --- | --- | --- |
-| Overview, First steps, Conversations, Calls, Meetings, Boards | Everyone | Written |
-| Notes | Everyone | Planned: folders, tags, history, two people at once |
-| Files and Google Drive | Everyone | Planned: who can read what, versions, editing, linking to Drive |
-| Notifications and quiet times | Everyone | Planned: what tells you, "For you", quiet hours, a closed browser |
-| On a phone | Everyone | Planned: what is different there, calls in the background, battery |
-| Keyboard and screen reader | Everyone | Planned: shortcuts of the browser and the desktop app, what is read out |
+| Overview, First steps, Conversations, Calls, Meetings, Boards, Notes, Files and Google Drive, Notifications, On a phone, Keyboard and screen reader | Everyone | Written |
 | Install a server | Operators | Planned |
 | Update, and go back | Operators | Planned |
 | Backups, and restoring one | Operators | Planned |
