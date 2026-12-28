@@ -78,11 +78,11 @@ fn unreachable(page: &serde_json::Value, order: &[String]) -> Vec<String> {
         for child in node["children"].as_array().into_iter().flatten() {
             reached |= visit(nodes, child.as_str().unwrap(), order, missed);
         }
-        let actions = node["aria"]["on_action"].as_array().into_iter().flatten();
+        let mut actions = node["aria"]["on_action"].as_array().into_iter().flatten();
         let role = node["aria"]["role"].as_str().unwrap_or_default();
         if reached && GROUPS.contains(&role) {
             missed.truncate(before);
-        } else if !reached && actions.into_iter().any(|it| it == "Click") {
+        } else if !reached && actions.any(|it| it == "Click") {
             missed.push(name.to_owned());
         }
         reached
