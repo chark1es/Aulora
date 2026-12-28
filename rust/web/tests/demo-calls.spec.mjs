@@ -446,6 +446,68 @@ test("signing out ends the call", async ({ page, server, rust }) => {
   await expect.poll(async () => (await calls.heard())[0].at(-1)).toEqual(["leave"]);
 });
 
+const none = { available: false, calls: [] };
+const notSetUp = "Calls aren't set up on this server.";
+
+test("a server without calls says so, and they can come at any time", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = new Calls(server, rust);
+  await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
+  await start(page, "/chat/porch");
+  await expect(strip(page)).toContainText(notSetUp);
+  await expect(strip(page).getByRole("button")).toHaveCount(0);
+  // Whoever owns the server finds the reason there.
+  const more = strip(page).getByRole("link", { name: "Open the administration" });
+  await expect(more).toHaveAttribute("href", "/admin");
+  // LiveKit has a right address now, and the server tells everyone.
+  await calls.list(calls.call([person("mira", 1)]));
+  await expect(strip(page)).toContainText("Mira Solen is in the call.");
+  await expect(strip(page).getByRole("button", { name: "Join" })).toBeVisible();
+  await expect(more).toHaveCount(0);
+  // Switched off by somebody, which is no riddle for its owner.
+  await rust("calls_switched", false);
+  await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
+  await expect(strip(page)).toContainText("Calls are switched off in this workspace.");
+  await expect(more).toHaveCount(0);
+});
+
+test("calls that come with a restart of the server are noticed", async ({ page, server, rust }) => {
+  const calls = new Calls(server, rust);
+  await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
+  await start(page, "/chat/porch");
+  await expect(strip(page)).toContainText(notSetUp);
+  // An operator has set them up. No event says so, only the server's new list.
+  const all = { available: true, calls: [calls.call([person("mira", 1)])] };
+  await server("play", { stream: "calls", snapshot: all });
+  await server("drop");
+  await expect(strip(page).getByRole("button", { name: "Join" })).toBeVisible({ timeout: 30_000 });
+});
+
+test("a call that the server stops says why, there and on its page", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await bar(page).getByRole("link", { name: "Porch" }).click();
+  await expect(heading(page)).toHaveText("Porch");
+  await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
+  const text = "The call was stopped, because calls don't work on this server any more.";
+  const view = page.locator("[data-view]:not([inert])");
+  await expect(view.getByText(text)).toBeVisible();
+  await expect(view.getByRole("button", { name: "Join" })).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: text })).toBeVisible();
+  await expect(bar(page)).toHaveCount(0);
+  expect((await calls.heard())[0].at(-1)).toEqual(["leave"]);
+  // Back again, so nothing says any more that there are none.
+  await calls.list();
+  await expect(view.getByText("The server stopped the call.")).toBeVisible();
+});
+
 test("without calls there is nothing about them", async ({ page }) => {
   await start(page, "/chat/porch");
   await expect(heading(page)).toBeVisible();

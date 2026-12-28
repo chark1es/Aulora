@@ -353,8 +353,10 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
                         let ready = Server::Ready { stream, cursor: head };
                         send(&mut socket, &ready).await?;
                     }
-                    Client::Subscribe { stream, .. } if shared.world().script.has(&stream) => {
-                        let frames = shared.world().script.open(&stream);
+                    Client::Subscribe { stream, cursor: from }
+                        if shared.world().script.has(&stream) =>
+                    {
+                        let frames = shared.world().script.open(&stream, from);
                         played.insert(stream);
                         for frame in &frames {
                             send(&mut socket, frame).await?;
@@ -480,10 +482,9 @@ async fn control(
         "lose-next-answer" => world.lose_next_answer = true,
         "release" => world.release += 1,
         "play" => {
-            let Some(frame) = world.script.play(&args) else {
-                return StatusCode::BAD_REQUEST.into_response();
-            };
-            let _ = shared.wakes.send(Wake::Played(frame));
+            if let Some(frame) = world.script.play(&args) {
+                let _ = shared.wakes.send(Wake::Played(frame));
+            }
         }
         "answer" => {
             if !world.script.expect(&args) {

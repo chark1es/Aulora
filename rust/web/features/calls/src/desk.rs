@@ -8,9 +8,9 @@ use aulora_api::{
         LeaveCall, ReportConnected, SetMedia, StartCall, StayInCall,
     },
 };
-use aulora_client_calls::{Effect as Step, Line as Number, Session, Target};
+use aulora_client_calls::{Effect as Step, Line as Number, Off, Service, Session, Target};
 use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status, Track as Heard};
-use aulora_web_client::{StreamUpdate, Subscription, new_id};
+use aulora_web_client::{Link, StreamUpdate, Subscription, new_id};
 use aulora_web_shell::{Shell, pause};
 use aulora_web_storage::Turn;
 use js_sys::{Array, Object, Reflect};
@@ -42,11 +42,16 @@ pub struct Place {
     pub direct: bool,
 }
 
-/// Where names come from. Both track.
+/// What calls need to know of the workspace. All of these track.
 #[derive(Clone, Copy)]
-pub struct Names {
+pub struct Facts {
     pub person: fn(&Id) -> String,
     pub channel: fn(&Id) -> Option<Place>,
+    /// Whether the workspace wants calls. `None` for whoever isn't a member, and
+    /// until it is known.
+    pub switched_on: fn() -> Option<bool>,
+    /// Whether this person owns the workspace.
+    pub owner: fn() -> bool,
 }
 
 /// Why nobody hears this person, or this person nobody.
@@ -76,7 +81,7 @@ struct Connection {
 #[derive(Clone, Copy)]
 pub struct Desk {
     pub shell: Shell,
-    pub names: Names,
+    pub facts: Facts,
     engine: Engine,
     open: StoredValue<Option<Open>>,
     session: StoredValue<Option<Session>, LocalStorage>,
@@ -99,7 +104,7 @@ pub struct Desk {
     pub missing: RwSignal<bool>,
 }
 
-type Root = (Shell, Owner, Names, Engine);
+type Root = (Shell, Owner, Facts, Engine);
 
 thread_local! {
     static ROOT: RefCell<Option<Root>> = const { RefCell::new(None) };
@@ -107,18 +112,18 @@ thread_local! {
 }
 
 /// Once, before anything is drawn. The rest begins when it is needed.
-pub fn begin(shell: Shell, names: Names, engine: Engine) {
+pub fn begin(shell: Shell, facts: Facts, engine: Engine) {
     let owner = Owner::current().expect("a page that is being built");
-    ROOT.set(Some((shell, owner, names, engine)));
+    ROOT.set(Some((shell, owner, facts, engine)));
 }
 
 pub(crate) fn desk() -> Desk {
     if let Some(desk) = DESK.get() {
         return desk;
     }
-    let (shell, owner, names, engine) = ROOT.with_borrow(Clone::clone).expect("begin ran first");
+    let (shell, owner, facts, engine) = ROOT.with_borrow(Clone::clone).expect("begin ran first");
     // The page owns it, and not the view that happens to be the first.
-    let desk = owner.with(|| Desk::new(shell, names, engine));
+    let desk = owner.with(|| Desk::new(shell, facts, engine));
     DESK.set(Some(desk));
     desk
 }
@@ -184,10 +189,10 @@ fn trouble(error: &JsValue) -> Trouble {
 }
 
 impl Desk {
-    fn new(shell: Shell, names: Names, engine: Engine) -> Self {
+    fn new(shell: Shell, facts: Facts, engine: Engine) -> Self {
         let desk = Self {
             shell,
-            names,
+            facts,
             engine,
             open: StoredValue::new(None),
             session: StoredValue::new_local(None),
@@ -209,6 +214,17 @@ impl Desk {
             desk.clear();
             if let Some(user) = user.get() {
                 spawn_local(desk.start(user));
+            }
+        });
+        let link = shell.link();
+        // Another round is another account, also if nothing else changes.
+        let follows = Memo::new(move |_| {
+            let ready = desk.read(|_| ()).is_some() && link.get() == Link::Online;
+            (ready && (facts.switched_on)().is_some()).then(|| desk.round.get_value())
+        });
+        Effect::new(move |_| {
+            if follows.get().is_some() {
+                desk.follow();
             }
         });
         set_interval(move || desk.tick(), TICK);
@@ -246,9 +262,16 @@ impl Desk {
         }
         self.tab.set_value(turn);
         self.session.set_value(Some(Session::new(user, client)));
+        self.seen.update(|seen| *seen += 1);
+    }
+
+    /// From a new snapshot after every reconnect, and not from the last event. A
+    /// server that was started again with calls has no event that says so.
+    fn follow(self) {
         let live = self.shell.live();
-        let subscription = live.subscribe(STREAM, move |update| self.hear(update));
-        self.stream.set_value(Some(subscription));
+        let new = live.subscribe(STREAM, move |update| self.hear(update));
+        let old = self.stream.try_update_value(|stream| stream.replace(new));
+        drop(old);
     }
 
     fn hear(self, update: &StreamUpdate) {
@@ -275,6 +298,17 @@ impl Desk {
         if let Some(list) = read::<Calls>(data) {
             self.act(|session, now| session.listed(list, now));
         }
+    }
+
+    /// Why there are no calls, once that is certain.
+    pub fn off(self) -> Option<Off> {
+        let switched_on = (self.facts.switched_on)();
+        self.read(|session| session.service(switched_on))?.off()
+    }
+
+    /// Whether there are calls, and that is certain.
+    pub fn is_on(self) -> bool {
+        self.read(|session| session.service(None)) == Some(Service::On)
     }
 
     /// Reads the session, and tracks it.

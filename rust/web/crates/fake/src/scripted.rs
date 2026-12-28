@@ -2,8 +2,9 @@
 //! know. A test says what they contain and answer:
 //!
 //! - `POST /test/play` with a `stream`, its new `snapshot`, and the `kind` and
-//!   `data` of the event that says so. The first one offers the feature, by the
-//!   name before the colon.
+//!   `data` of the event that says so. Without a `kind` nobody hears of it, as when
+//!   the server was started again with other settings. The first one offers the
+//!   feature, by the name before the colon.
 //! - `POST /test/answer` with a `name` and an `output` or a `failure`. It holds
 //!   until there is another one. `once` puts it before that one.
 use aulora_api::{Failure, Server};
@@ -29,21 +30,22 @@ impl Script {
         self.streams.contains_key(stream)
     }
 
-    pub fn open(&self, stream: &str) -> Vec<Server> {
+    /// Like the server: whoever has the last event gets nothing new.
+    pub fn open(&self, stream: &str, cursor: Option<i64>) -> Vec<Server> {
         let Some((head, data)) = self.streams.get(stream) else {
             return vec![];
         };
-        vec![
-            Server::Snapshot {
-                stream: stream.into(),
-                head: *head,
-                data: data.clone(),
-            },
-            Server::Ready {
-                stream: stream.into(),
-                cursor: *head,
-            },
-        ]
+        let snapshot = Server::Snapshot {
+            stream: stream.into(),
+            head: *head,
+            data: data.clone(),
+        };
+        let ready = Server::Ready {
+            stream: stream.into(),
+            cursor: *head,
+        };
+        let news = (cursor != Some(*head)).then_some(snapshot);
+        news.into_iter().chain([ready]).collect()
     }
 
     pub fn play(&mut self, args: &Value) -> Option<Server> {
@@ -52,12 +54,13 @@ impl Script {
             .streams
             .entry(stream.into())
             .or_insert((0, json!(null)));
-        *head += 1;
         snapshot.clone_from(&args["snapshot"]);
+        let kind = args["kind"].as_str()?;
+        *head += 1;
         Some(Server::Event {
             stream: stream.into(),
             seq: *head,
-            kind: args["kind"].as_str()?.into(),
+            kind: kind.into(),
             data: Some(args["data"].clone()),
         })
     }

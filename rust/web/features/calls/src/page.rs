@@ -2,11 +2,11 @@
 //! pictures will be here.
 use crate::{
     desk::{Desk, desk},
-    join::is_busy,
+    join::{administration, is_busy, leads_to_administration},
     text,
 };
 use aulora_api::calls::{Call, CallStatus, Participant};
-use aulora_client_calls::Target;
+use aulora_client_calls::{Target, stopped};
 use aulora_web_shell::{Place, Route, Shell};
 use leptos::{prelude::*, task::spawn_local};
 
@@ -22,7 +22,8 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
     let wanted = id.clone();
     let ready = Memo::new(move |_| desk.read(|_| ()).is_some());
     Effect::new(move |_| {
-        if ready.get() && call.with_untracked(Option::is_none) {
+        // Also when it goes away while someone looks at it.
+        if ready.get() && call.with(Option::is_none) {
             let wanted = wanted.clone();
             spawn_local(async move {
                 let found = desk.ask(wanted).await;
@@ -51,12 +52,19 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
         })
     });
     let known = Memo::new(move |_| call.with(Option::is_some));
+    let off = Memo::new(move |_| desk.off());
+    let was_stopped = {
+        let id = id.clone();
+        Memo::new(move |_| desk.read(|session| session.was_stopped(&id)) == Some(true))
+    };
     let target = StoredValue::new(Target::Call(id));
     view! {
         <div class="page">
             <h1>{move || title.get()}</h1>
             {move || {
-                if over.get() {
+                if was_stopped.get() {
+                    view! { <p>{move || stopped(off.get())}</p> }.into_any()
+                } else if over.get() {
                     view! { <p>"This call has ended."</p> }.into_any()
                 } else if known.get() {
                     people(desk, call).into_any()
@@ -69,7 +77,21 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
                     view! { <p role="status">"Loading…"</p> }.into_any()
                 }
             }}
-            <Show when=move || !inside.get() && !over.get() && known.get()>
+            {move || {
+                off.get()
+                    .filter(|off| !was_stopped.get() || leads_to_administration(desk, *off))
+                    .map(|off| {
+                        view! {
+                            <p>
+                                {(!was_stopped.get()).then(|| off.sentence())} " "
+                                {leads_to_administration(desk, off).then(administration)}
+                            </p>
+                        }
+                    })
+            }}
+            <Show when=move || {
+                !inside.get() && !over.get() && known.get() && off.get().is_none()
+            }>
                 <p>
                     <button
                         class="button primary"

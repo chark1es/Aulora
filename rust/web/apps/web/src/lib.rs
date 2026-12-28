@@ -3,7 +3,7 @@
 mod parts;
 
 use aulora_api::access::ChannelKind;
-use aulora_web_calls::{Names, Room};
+use aulora_web_calls::{Facts, Room};
 use aulora_web_shell::{Later, Options, Route, Shell, View, later, run};
 use aulora_web_workspace::workspace;
 use leptos::prelude::*;
@@ -27,12 +27,12 @@ fn begin(shell: Shell) {
     aulora_web_identity::begin(shell, parts::VISIT);
     aulora_web_workspace::begin(shell);
     aulora_web_chat::begin(shell);
-    aulora_web_calls::begin(shell, names(), parts::CALL_ENGINE);
+    aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE);
 }
 
-/// What calls show of people and channels.
-fn names() -> Names {
-    Names {
+/// What calls need to know of the workspace.
+fn facts() -> Facts {
+    Facts {
         person: |id| workspace().name(id),
         channel: |id| {
             let channel = workspace().channel(id)?;
@@ -42,6 +42,11 @@ fn names() -> Names {
                 direct: channel.kind.is_direct(),
             })
         },
+        switched_on: || {
+            let about = workspace().about();
+            about.with(|about| about.as_ref().map(|about| about.voice_enabled))
+        },
+        owner: || workspace().is_owner(),
     }
 }
 

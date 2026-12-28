@@ -8,6 +8,10 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
 - **Only people of the newest [`Call`](../api/src/calls.rs) are heard.** `Allow` has their identities.
 - **An answer that comes too late** gives its seat back, and names it, so that it can't touch a newer one.
 - **When the call moves to another room,** the new connection comes first and the old one goes after it.
+- **A server without calls** says so, and [`service`](src/service.rs) has the words: that they aren't set up, or were
+  switched off. Say them where the button would be. A running call that the server stops then is `Stopped`, not `Ended`.
+  Follow the stream `calls` from a new snapshot after each reconnect: a server that was set up in the meantime has no
+  event about it.
 - **Sound is held back for three seconds** when a transcript begins, also for someone who enters later.
 - **Asked before anything is taken:** the seat from another device, or the way out of the present call.
 

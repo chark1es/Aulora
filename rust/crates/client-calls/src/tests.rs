@@ -250,7 +250,7 @@ fn whoever_gets_no_grant_is_out_and_learns_why() {
     for (answer, notice) in [
         (Granted::Taken, Notice::TakenOver),
         (Granted::Gone, Notice::Gone),
-        (Granted::Off, Notice::Off),
+        (Granted::Off, Notice::Stopped),
     ] {
         let mut session = seated();
         assert_eq!(session.granted(9, &answer), [], "of another line");
@@ -565,4 +565,124 @@ fn somebody_alone_is_warned_in_time_and_can_stay() {
     assert_eq!(session.stay(), [stay]);
     hear(&mut session, call(3), 260_000);
     assert_eq!(session.alone_left(260_000), None);
+}
+
+fn list(available: bool, calls: Vec<Call>) -> Calls {
+    Calls { available, calls }
+}
+
+fn ended(version: i64, because: EndedBecause) -> Call {
+    Call {
+        status: CallStatus::Ended,
+        participants: vec![],
+        ended_because: Some(because),
+        ..call(version)
+    }
+}
+
+/// In a call, on a server that has said that it has calls.
+fn served() -> Session {
+    let mut session = seated();
+    session.listed(list(true, vec![call(1)]), 0);
+    session
+}
+
+#[test]
+fn what_a_server_without_calls_says_depends_on_who_turned_them_off() {
+    let mut session = Session::new(id("me"), id("tab"));
+    for on in [None, Some(true), Some(false)] {
+        assert_eq!(
+            session.service(on),
+            Service::Unknown,
+            "nothing was said yet"
+        );
+    }
+    session.listed(list(false, vec![]), 0);
+    assert_eq!(session.service(None), Service::Unknown);
+    let (not_set_up, switched_off) = (Off::NotSetUp, Off::SwitchedOff);
+    assert_eq!(session.service(Some(true)), Service::Off(not_set_up));
+    assert_eq!(session.service(Some(false)), Service::Off(switched_off));
+    // Only owners can do something about the first, and the overview says what.
+    assert!(not_set_up.is_explained_to_owners());
+    assert!(!switched_off.is_explained_to_owners());
+    assert_ne!(not_set_up.sentence(), switched_off.sentence());
+    // They come back while the app is open.
+    session.listed(list(true, vec![]), 1_000);
+    assert_eq!(session.service(Some(true)), Service::On);
+    assert_eq!(session.service(None), Service::On);
+    assert_eq!(session.join(channel()).len(), 1);
+}
+
+#[test]
+fn a_call_that_the_server_stops_is_told_from_one_that_ends() {
+    // One message says both.
+    let mut session = served();
+    let effects = session.listed(list(false, vec![]), 1_000);
+    assert_eq!(effects, [Effect::Disconnect(1)]);
+    assert_eq!(session.notice(), Some(&Notice::Stopped));
+    assert!(session.was_stopped(&id("call")));
+    // The end itself comes later, and changes nothing.
+    hear(&mut session, ended(5, EndedBecause::Finished), 2_000);
+    assert!(session.was_stopped(&id("call")));
+
+    // First the end, and then that there are no calls.
+    let mut session = served();
+    hear(&mut session, ended(2, EndedBecause::Finished), 1_000);
+    assert_eq!(session.notice(), Some(&Notice::Ended));
+    session.listed(list(false, vec![]), 1_100);
+    assert_eq!(session.notice(), Some(&Notice::Stopped));
+    assert!(session.was_stopped(&id("call")));
+
+    // First that there are none. The call goes on until the server puts us out.
+    let mut session = served();
+    assert_eq!(session.listed(list(false, vec![call(1)]), 1_000), []);
+    assert_eq!(session.link(), Some(Link::Up));
+    let mut out = call(2);
+    out.participants.pop();
+    assert_eq!(hear(&mut session, out, 20_000), [Effect::Disconnect(1)]);
+    assert_eq!(session.notice(), Some(&Notice::Stopped));
+}
+
+#[test]
+fn an_end_with_a_reason_of_its_own_keeps_it() {
+    // Long over when the calls were turned off.
+    let mut session = served();
+    hear(&mut session, ended(2, EndedBecause::Finished), 1_000);
+    session.listed(list(false, vec![]), 60_000);
+    assert_eq!(session.notice(), Some(&Notice::Ended));
+    assert!(!session.was_stopped(&id("call")));
+    // Somebody was alone in it at that very moment.
+    let mut session = served();
+    hear(&mut session, ended(2, EndedBecause::Alone), 1_000);
+    session.listed(list(false, vec![]), 1_100);
+    assert!(matches!(session.notice(), Some(Notice::Alone { .. })));
+    assert!(!session.was_stopped(&id("call")));
+    // An old link, opened after the calls were turned off.
+    let mut session = Session::new(id("me"), id("tab"));
+    session.listed(list(false, vec![]), 0);
+    hear(&mut session, ended(2, EndedBecause::Finished), 0);
+    assert!(!session.was_stopped(&id("call")));
+}
+
+#[test]
+fn nothing_rings_on_a_server_without_calls() {
+    let ringing = Call {
+        status: CallStatus::Ringing,
+        ringing: vec![id("me")],
+        participants: vec![row("ana", 1)],
+        ..call(1)
+    };
+    let mut session = Session::new(id("me"), id("tab"));
+    session.listed(list(true, vec![ringing.clone()]), 0);
+    assert_eq!(session.incoming(0).count(), 1);
+    session.listed(list(false, vec![ringing]), 0);
+    assert_eq!(session.incoming(0).count(), 0);
+}
+
+#[test]
+fn the_reason_is_said_as_it_is_now() {
+    let texts = [Some(Off::NotSetUp), Some(Off::SwitchedOff), None].map(stopped);
+    assert!(texts[0].contains("this server") && texts[1].contains("this workspace"));
+    // They are back, so nothing may say that there are none.
+    assert!(!texts[2].contains("because"));
 }

@@ -1,7 +1,7 @@
 //! Calls over the fake server, with an engine that a test plays. The functions
 //! here are what the test calls in the page.
 use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status};
-use aulora_web_calls::{Engine, Line, Names, Open, Opening, Room, everywhere};
+use aulora_web_calls::{Engine, Facts, Line, Open, Opening, Room, everywhere};
 use aulora_web_shell::{Draw, Part, Shell};
 use js_sys::Array;
 use leptos::prelude::*;
@@ -22,6 +22,8 @@ thread_local! {
     /// The error that the browser gives instead of a microphone.
     static MICROPHONE: RefCell<String> = const { RefCell::new(String::new()) };
     static MISSING: Cell<bool> = const { Cell::new(false) };
+    /// Whether the workspace wants calls.
+    static SWITCHED_ON: Cell<bool> = const { Cell::new(true) };
 }
 
 struct Fake(Rc<RefCell<Vec<Value>>>);
@@ -94,7 +96,7 @@ const EVERYWHERE: Part = || {
 };
 
 pub fn begin(shell: Shell) {
-    let names = Names {
+    let facts = Facts {
         person: |id| match id.as_str() {
             "eli" => "Eli Rowan".into(),
             "mira" => "Mira Solen".into(),
@@ -113,8 +115,10 @@ pub fn begin(shell: Shell) {
                 direct,
             })
         },
+        switched_on: || Some(SWITCHED_ON.get()),
+        owner: || true,
     };
-    aulora_web_calls::begin(shell, names, ENGINE);
+    aulora_web_calls::begin(shell, facts, ENGINE);
 }
 
 pub fn above(shell: Shell) -> AnyView {
@@ -141,6 +145,12 @@ pub fn engine_microphone(error: String) {
 #[wasm_bindgen]
 pub fn engine_missing(missing: bool) {
     MISSING.set(missing);
+}
+
+/// Whether the workspace wants calls. The next news of the server shows it.
+#[wasm_bindgen]
+pub fn calls_switched(on: bool) {
+    SWITCHED_ON.set(on);
 }
 
 /// Has a line say something, counted from 0.

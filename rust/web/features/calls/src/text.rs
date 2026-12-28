@@ -1,7 +1,7 @@
 //! What is said about calls.
 use crate::desk::{Desk, Trouble};
 use aulora_api::{Id, calls::Call};
-use aulora_client_calls::Notice;
+use aulora_client_calls::{Notice, Off, stopped};
 
 /// `Ana`, `Ana and Ben`, or `Ana, Ben and 2 others`.
 pub fn list(names: &[String]) -> String {
@@ -18,13 +18,13 @@ pub fn list(names: &[String]) -> String {
 pub fn name(desk: Desk, user: &Id, guest: Option<&String>) -> String {
     match guest {
         Some(typed) => format!("{typed} (guest)"),
-        None => (desk.names.person)(user),
+        None => (desk.facts.person)(user),
     }
 }
 
 /// Where a call is.
 pub fn title(desk: Desk, call: &Call) -> String {
-    let place = call.channel.as_ref().and_then(desk.names.channel);
+    let place = call.channel.as_ref().and_then(desk.facts.channel);
     place.map_or_else(|| "Meeting".to_owned(), |place| place.title)
 }
 
@@ -41,7 +41,7 @@ pub fn duration(milliseconds: i64) -> String {
 
 pub fn notice(desk: Desk, notice: &Notice) -> String {
     let who = |ask: &[Id]| {
-        let names: Vec<String> = ask.iter().map(|id| (desk.names.person)(id)).collect();
+        let names: Vec<String> = ask.iter().map(|id| (desk.facts.person)(id)).collect();
         if names.is_empty() {
             "A moderator can let you in again.".to_owned()
         } else {
@@ -51,7 +51,11 @@ pub fn notice(desk: Desk, notice: &Notice) -> String {
     match notice {
         Notice::Full => "This call is full.".into(),
         Notice::Ended => "The call has ended.".into(),
-        Notice::Off => "Calls are switched off here.".into(),
+        Notice::Off => desk
+            .off()
+            .map_or("There are no calls here right now.", Off::sentence)
+            .into(),
+        Notice::Stopped => stopped(desk.off()).into(),
         Notice::Alone { after_seconds } => {
             let minutes = after_seconds.map_or(0, |seconds| seconds / 60);
             match minutes {

@@ -1,0 +1,63 @@
+//! Whether there can be calls at all, and what to say if not. Every client says it
+//! in the same words, because people compare them.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    /// The server hasn't said it yet. Show nothing: not a button that may not
+    /// work, and not that there are no calls.
+    Unknown,
+    On,
+    Off(Off),
+}
+
+impl Service {
+    #[must_use]
+    pub fn off(self) -> Option<Off> {
+        match self {
+            Self::Off(off) => Some(off),
+            Self::Unknown | Self::On => None,
+        }
+    }
+}
+
+/// Why there are no calls. Say it where the button would be, instead of leaving
+/// the button out without a word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Off {
+    /// The server has no LiveKit that apps can reach.
+    NotSetUp,
+    /// Somebody who may has switched them off for the workspace.
+    SwitchedOff,
+}
+
+impl Off {
+    #[must_use]
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Self::NotSetUp => "Calls aren't set up on this server.",
+            Self::SwitchedOff => "Calls are switched off in this workspace.",
+        }
+    }
+
+    /// Whether the overview of the administration says more. Only owners see it, so
+    /// show only them the way there.
+    #[must_use]
+    pub fn is_explained_to_owners(self) -> bool {
+        self == Self::NotSetUp
+    }
+}
+
+/// What to say about a call that the server stopped, with the reason there is now.
+/// Calls can be back by the time that somebody reads it.
+#[must_use]
+pub fn stopped(off: Option<Off>) -> &'static str {
+    match off {
+        Some(Off::NotSetUp) => {
+            "The call was stopped, because calls don't work on this server any more."
+        }
+        Some(Off::SwitchedOff) => {
+            "The call was stopped, because calls were switched off in this workspace."
+        }
+        None => "The server stopped the call.",
+    }
+}

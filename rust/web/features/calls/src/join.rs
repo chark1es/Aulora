@@ -5,7 +5,7 @@ use crate::{
     text,
 };
 use aulora_api::{Id, calls::Call};
-use aulora_client_calls::{Question, Session};
+use aulora_client_calls::{Off, Question, Session};
 use aulora_web_shell::Route;
 use aulora_web_ui::Dialog;
 use leptos::prelude::*;
@@ -24,18 +24,41 @@ fn who(desk: Desk, call: &Call) -> String {
 struct Offer {
     channel: Id,
     text: String,
-    button: &'static str,
+    button: Option<&'static str>,
+    /// Show the way to the administration.
+    admin: bool,
+}
+
+/// Where owners read why there are no calls.
+pub fn administration() -> impl IntoView {
+    view! { <a href=Route::Admin(None).to_string()>"Open the administration"</a> }
+}
+
+/// Whether this person can find out more there.
+pub fn leads_to_administration(desk: Desk, off: Off) -> bool {
+    off.is_explained_to_owners() && (desk.facts.owner)()
 }
 
 fn offer(desk: Desk, channel: Id, place: &Place) -> Option<Offer> {
-    let (available, inside, call) = desk.read(|session| {
+    let (inside, call) = desk.read(|session| {
         let call = session.of_channel(&channel).cloned();
         let inside = session
             .call()
             .is_some_and(|own| own.channel.as_ref() == Some(&channel));
-        (session.available(), inside, call)
+        (inside, call)
     })?;
-    if !available || inside || !(place.voice || place.direct || call.is_some()) {
+    if inside || !(place.voice || place.direct || call.is_some()) {
+        return None;
+    }
+    if let Some(off) = desk.off() {
+        return Some(Offer {
+            channel,
+            text: off.sentence().to_owned(),
+            button: None,
+            admin: leads_to_administration(desk, off),
+        });
+    }
+    if !desk.is_on() {
         return None;
     }
     let (text, button) = match call {
@@ -53,7 +76,8 @@ fn offer(desk: Desk, channel: Id, place: &Place) -> Option<Offer> {
     Some(Offer {
         channel,
         text,
-        button,
+        button: Some(button),
+        admin: false,
     })
 }
 
@@ -66,7 +90,7 @@ pub fn strip(desk: Desk) -> impl IntoView {
             | Route::Thread { channel: id, .. } => id,
             _ => return None,
         };
-        let place = (desk.names.channel)(&channel)?;
+        let place = (desk.facts.channel)(&channel)?;
         offer(desk, channel, &place)
     });
     let channel = Memo::new(move |_| offer.with(|o| o.as_ref().map(|o| o.channel.clone())));
@@ -76,19 +100,24 @@ pub fn strip(desk: Desk) -> impl IntoView {
         channel.get().map(|channel| {
             let (text, button) = (
                 move || offer.with(|o| o.as_ref().map(|o| o.text.clone())),
-                move || offer.with(|o| o.as_ref().map_or("Join", |o| o.button)),
+                move || offer.with(|o| o.as_ref().and_then(|o| o.button)),
             );
+            let admin = move || offer.with(|o| o.as_ref().is_some_and(|o| o.admin));
+            let channel = StoredValue::new(channel);
             view! {
                 <section class="call-strip" aria-label="Call of this channel">
                     <p>{text}</p>
-                    <button
-                        class="button"
-                        type="button"
-                        disabled=move || is_busy(desk)
-                        on:click=move |_| desk.join(of_channel(channel.clone()))
-                    >
-                        {move || if is_busy(desk) { "Joining…" } else { button() }}
-                    </button>
+                    <Show when=move || button().is_some()>
+                        <button
+                            class="button"
+                            type="button"
+                            disabled=move || is_busy(desk)
+                            on:click=move |_| desk.join(of_channel(channel.get_value()))
+                        >
+                            {move || if is_busy(desk) { Some("Joining…") } else { button() }}
+                        </button>
+                    </Show>
+                    <Show when=admin>{administration()}</Show>
                 </section>
             }
         })
@@ -128,7 +157,7 @@ pub fn question(desk: Desk) -> impl IntoView {
                     "Leave and join",
                 ),
                 Question::Elsewhere { channel, .. } => {
-                    let place = channel.as_ref().and_then(desk.names.channel);
+                    let place = channel.as_ref().and_then(desk.facts.channel);
                     let place = place.map_or(String::new(), |place| format!(" in {}", place.title));
                     (
                         format!("You're in a call{place} on another device or in another tab. It ends there."),

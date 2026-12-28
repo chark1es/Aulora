@@ -5,8 +5,8 @@ use aulora_client_calls::Target;
 use leptos::prelude::*;
 
 fn sentence(desk: Desk, call: &Call) -> String {
-    let caller = (desk.names.person)(&call.initiator);
-    let direct = call.channel.as_ref().and_then(desk.names.channel);
+    let caller = (desk.facts.person)(&call.initiator);
+    let direct = call.channel.as_ref().and_then(desk.facts.channel);
     match direct {
         // In a conversation of two, its name is the caller's.
         Some(place) if place.title != caller => format!("{caller} is calling in {}.", place.title),

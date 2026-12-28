@@ -1,0 +1,25 @@
+// Calls with the real server. It has no LiveKit here. With one, they are tried in
+// tests/call and in the server's own tests.
+import { expect, test } from "./people.mjs";
+
+test("a server without LiveKit says that it has no calls", async ({ owner, member }) => {
+  const theo = await member("Theo Park");
+  const kind = { kind: "voice", name: `porch-${Date.now()}`, private: false, members: [] };
+  const channel = await owner.run("access.create_channel", kind);
+  const strip = (page) => page.getByRole("region", { name: "Call of this channel" });
+  const more = { name: "Open the administration" };
+  for (const [person, owns] of [
+    [owner, 1],
+    [theo, 0],
+  ]) {
+    const page = await person.open(`/chat/${channel}`);
+    await expect(strip(page)).toContainText("Calls aren't set up on this server.");
+    await expect(strip(page).getByRole("button")).toHaveCount(0);
+    await expect(strip(page).getByRole("link", more)).toHaveCount(owns);
+  }
+  // Someone switches them off for the workspace, while Theo looks.
+  await owner.run("access.update_settings", { voiceEnabled: false });
+  await expect(strip(theo.page)).toContainText("Calls are switched off in this workspace.");
+  await owner.run("access.update_settings", { voiceEnabled: true });
+  await expect(strip(theo.page)).toContainText("Calls aren't set up on this server.");
+});

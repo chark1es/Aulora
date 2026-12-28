@@ -11,6 +11,9 @@ use aulora_api::{
 };
 use std::collections::BTreeMap;
 
+mod service;
+pub use service::{Off, Service, stopped};
+
 /// How long before a call with one person in it ends the warning shows.
 pub const ALONE_WARNING_MS: u64 = 60_000;
 /// How often to report a connection while the server can't reach LiveKit.
@@ -96,8 +99,10 @@ pub enum Link {
 pub enum Notice {
     Full,
     Ended,
-    /// Calls are switched off here.
+    /// There are no calls here now. [`Off`] says why.
     Off,
+    /// The server stopped all calls while this one was running: see [`stopped`].
+    Stopped,
     Alone {
         after_seconds: Option<i64>,
     },
@@ -131,6 +136,10 @@ struct Known {
     ring_until: u64,
     /// The person doesn't want to hear it.
     quiet: bool,
+    /// When it ended, if we were told of that.
+    ended_at: Option<u64>,
+    /// It ended because the server has no calls any more.
+    stopped: bool,
 }
 
 struct Seat {
@@ -158,7 +167,8 @@ struct Seat {
 pub struct Session {
     me: Id,
     client: Id,
-    available: bool,
+    /// `None` until the server has said it.
+    available: Option<bool>,
     calls: BTreeMap<Id, Known>,
     seat: Option<Seat>,
     lines: Line,
@@ -177,7 +187,7 @@ impl Session {
         Self {
             me,
             client,
-            available: false,
+            available: None,
             calls: BTreeMap::new(),
             seat: None,
             lines: 0,
@@ -196,10 +206,22 @@ impl Session {
 
     // What the person sees.
 
-    /// Whether this server has calls now.
+    /// Whether there are calls now. `switched_on` is `voice_enabled` of the
+    /// workspace, and `None` until that is known.
     #[must_use]
-    pub fn available(&self) -> bool {
-        self.available
+    pub fn service(&self, switched_on: Option<bool>) -> Service {
+        match (self.available, switched_on) {
+            (Some(true), _) => Service::On,
+            (Some(false), Some(true)) => Service::Off(Off::NotSetUp),
+            (Some(false), Some(false)) => Service::Off(Off::SwitchedOff),
+            _ => Service::Unknown,
+        }
+    }
+
+    /// Whether this call ended because the server has no calls any more.
+    #[must_use]
+    pub fn was_stopped(&self, call: &Id) -> bool {
+        self.calls.get(call).is_some_and(|known| known.stopped)
     }
 
     /// The call that this client is in, its newest state.
@@ -301,7 +323,8 @@ impl Session {
         self.calls
             .values()
             .filter(move |known| {
-                known.call.status == CallStatus::Ringing
+                self.available != Some(false)
+                    && known.call.status == CallStatus::Ringing
                     && known.call.ringing.contains(&self.me)
                     && !known.quiet
                     && now < known.ring_until
@@ -525,7 +548,7 @@ impl Session {
             }
             Granted::Taken => self.close(Some(Notice::TakenOver)),
             Granted::Gone => self.close(Some(Notice::Gone)),
-            Granted::Off => self.close(Some(Notice::Off)),
+            Granted::Off => self.close(Some(Notice::Stopped)),
         }
     }
 
@@ -585,7 +608,17 @@ impl Session {
 
     /// The whole list, at first and whenever what the account may see changed.
     pub fn listed(&mut self, list: Calls, now: u64) -> Vec<Effect> {
-        self.available = list.available;
+        let turned_off = self.available == Some(true) && !list.available;
+        self.available = Some(list.available);
+        if !list.available {
+            self.stop(&list, turned_off, now);
+        }
+        let mut effects = vec![];
+        if let Some(seat) = &self.seat
+            && self.was_stopped(&seat.call)
+        {
+            effects = self.close(Some(Notice::Stopped));
+        }
         self.calls.retain(|id, known| {
             known.call.status == CallStatus::Ended
                 || self.seat.as_ref().is_some_and(|seat| seat.call == *id)
@@ -596,10 +629,31 @@ impl Session {
         {
             seat.unseen_since.get_or_insert(now);
         }
-        list.calls
-            .into_iter()
-            .flat_map(|call| self.heard(call, now))
-            .collect()
+        for call in list.calls {
+            effects.extend(self.heard(call, now));
+        }
+        effects
+    }
+
+    /// There are no calls any more. Those that the server doesn't list have ended
+    /// for that reason, and so have those whose end came just before.
+    fn stop(&mut self, list: &Calls, turned_off: bool, now: u64) {
+        for (id, known) in &mut self.calls {
+            let gone = known.call.status != CallStatus::Ended
+                && !list.calls.iter().any(|call| call.id == *id);
+            let just_now = |at: u64| now.saturating_sub(at) < UNSEEN_MS;
+            if gone || (turned_off && known.ended_at.is_some_and(just_now)) {
+                known.call.status = CallStatus::Ended;
+                known.ended_at.get_or_insert(now);
+                known.stopped = has_no_other_reason(&known.call);
+            }
+        }
+        if let Some((Some(id), notice)) = &mut self.notice
+            && matches!(notice, Notice::Ended | Notice::Gone | Notice::Lost)
+            && self.calls.get(id).is_some_and(|known| known.stopped)
+        {
+            *notice = Notice::Stopped;
+        }
     }
 
     pub fn changed(&mut self, change: CallChange, now: u64) -> Vec<Effect> {
@@ -651,6 +705,15 @@ impl Session {
             return false;
         }
         let quiet = known.is_some_and(|known| known.quiet);
+        let over = call.status == CallStatus::Ended;
+        // One that was over before we heard of it can have any reason.
+        let was_live = known.is_some_and(|known| known.call.status != CallStatus::Ended);
+        let ended_at = match known.and_then(|known| known.ended_at) {
+            None if over && was_live => Some(now),
+            at => at.filter(|_| over),
+        };
+        let stops = was_live && self.available == Some(false) && has_no_other_reason(&call);
+        let stopped = over && (stops || known.is_some_and(|known| known.stopped));
         let left = (call.started_at + RING_MS - call.server_now).max(0);
         let ring_until = now + left.unsigned_abs();
         if let Some(seat) = self.seat.as_mut().filter(|seat| seat.call == call.id) {
@@ -662,6 +725,8 @@ impl Session {
         let known = Known {
             ring_until,
             quiet,
+            ended_at,
+            stopped,
             call,
         };
         self.calls.insert(known.call.id.clone(), known);
@@ -792,6 +857,12 @@ impl Session {
             return vec![];
         };
         if let Some(notice) = notice {
+            let notice = match notice {
+                Notice::Ended | Notice::Gone | Notice::Lost if self.available == Some(false) => {
+                    Notice::Stopped
+                }
+                other => other,
+            };
             self.notice = Some((Some(seat.call), notice));
         }
         self.media.camera = false;
@@ -802,6 +873,14 @@ impl Session {
             .map(Effect::Disconnect)
             .collect()
     }
+}
+
+/// Whether the end of a call says nothing else about why it ended.
+fn has_no_other_reason(call: &Call) -> bool {
+    !matches!(
+        call.ended_because,
+        Some(EndedBecause::Alone | EndedBecause::Unanswered)
+    )
 }
 
 /// Why somebody whose seat is gone isn't in the call any more.
