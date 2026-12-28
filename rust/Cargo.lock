@@ -1136,6 +1136,7 @@ dependencies = [
  "aulora-ui-android",
  "getrandom 0.3.4",
  "jni 0.22.5",
+ "ndk-sys",
  "rustls",
  "serde_json",
  "webrtc-sys",

@@ -260,6 +260,9 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         client.with_calls(own, engine(env, context), move || {
             wake();
         });
+        if cfg!(feature = "calls") {
+            client.with_camera();
+        }
     }
     let own = notices::Files::new(folder.as_deref());
     client.use_notices(own.kept().as_deref(), notices::zone(env, unix())?);
@@ -312,7 +315,14 @@ fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
 /// can't make calls, and so does a phone on which libwebrtc can't start.
 #[cfg(all(feature = "calls", target_os = "android"))]
 fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
-    use aulora_media::livekit::trust::trust;
+    use std::sync::Arc;
+
+    use aulora_media::{
+        livekit::trust::trust,
+        phone::{Devices, hosts_with},
+    };
+
+    use crate::camera::Cameras;
 
     let started = context.get_application_context(env).and_then(|app| {
         let vm = env.get_java_vm()?.get_raw();
@@ -330,7 +340,13 @@ fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
     if !trust(net::AndroidTrust::for_calls) {
         return None;
     }
-    let hosts: MakeHosts = Box::new(aulora_media::phone::hosts);
+    let hosts: MakeHosts = Box::new(|control| {
+        let devices = Devices {
+            camera: Some(Arc::new(Cameras)),
+            share: None,
+        };
+        hosts_with(control, devices)
+    });
     started.unwrap_or(false).then_some(hosts)
 }
 
@@ -585,7 +601,8 @@ impl App {
                 | Hint::Save { .. }
                 | Hint::Shared(_)
                 | Hint::Tick
-                | Hint::Microphone => {
+                | Hint::Microphone
+                | Hint::Camera => {
                     after.push(hint);
                 }
                 Hint::Cue(cue, volume) => sounds::cue(cue, volume),
@@ -610,6 +627,11 @@ impl App {
         let line = call.map(|call| call.line());
         window.host.show_line(env, line.as_deref())?;
         let activity = &window.host.activity;
+        // Android makes another activity when someone turns the phone, and that draws anew.
+        #[cfg(all(feature = "calls", target_os = "android"))]
+        if view.shape.call {
+            crate::camera::hold(env, activity)?;
+        }
         let ringing = self.client.borrow().ringing();
         let spoken = ringing.as_ref().map(ui::ringing_spoken);
         let is_new = window.card.show(env, &window.host, self, ringing)?;
@@ -657,6 +679,10 @@ impl App {
                 }
                 Hint::Microphone => {
                     call::ask_for_microphone(env, self, activity)?;
+                    continue;
+                }
+                Hint::Camera => {
+                    call::ask_for_camera(env, self, activity)?;
                     continue;
                 }
                 Hint::Save {
@@ -723,16 +749,32 @@ impl App {
         let Some(window) = self.newest() else {
             return Ok(());
         };
+        self.picking.replace(Some((room.clone(), None)));
         let activity = &window.host.activity;
+        if !call::can_take_photo(env, activity)? && call::ask_for_photo(env, activity)? {
+            return Ok(());
+        }
+        self.attach_now(env)
+    }
+
+    /// The same, once it is known whether someone can take a photo.
+    pub fn attach_now(self: &Rc<Self>, env: &mut Env) -> Result<()> {
+        // Nobody waits for it if the process ended meanwhile.
+        let (Some(window), Some((room, _))) = (self.newest(), self.picking.take()) else {
+            return Ok(());
+        };
+        let activity = &window.host.activity;
+        let can = call::can_take_photo(env, activity)?;
         // Without a place for a photo there are still the files.
-        let photo = self.photos.as_ref().and_then(|folder| {
+        let photo = self.photos.as_ref().filter(|_| can).and_then(|folder| {
             let name = random::<16>()?.map(|byte| format!("{byte:02x}")).concat();
             Some(folder.join(name))
         });
         if pick(env, activity, photo.as_deref()).is_ok() {
-            self.picking.replace(Some((room.clone(), photo)));
+            let account = room.account;
+            self.picking.replace(Some((room, photo)));
             // The server says how large a file can be, while someone chooses.
-            return self.run(env, |client, now| client.choosing(room.account, now));
+            return self.run(env, |client, now| client.choosing(account, now));
         }
         env.exception_clear();
         self.run(env, |client, _| {
@@ -1074,6 +1116,10 @@ impl App {
 
     pub fn microphone(self: &Rc<Self>, env: &mut Env, allowed: bool) -> Result<()> {
         self.run(env, |client, now| client.microphone(allowed, now))
+    }
+
+    pub fn camera(self: &Rc<Self>, env: &mut Env, allowed: bool) -> Result<()> {
+        self.run(env, |client, now| client.camera(allowed, now))
     }
 
     /// Whether the sentences about a transcript can be read now. Nothing is drawn, because that

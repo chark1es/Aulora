@@ -15,6 +15,8 @@ mod android;
 mod app;
 mod call;
 mod callbacks;
+#[cfg(any(test, all(feature = "calls", target_os = "android")))]
+mod camera;
 mod canvas;
 mod files;
 // The device tests read heap dumps with this. Only its own tests run on a host.
