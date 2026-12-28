@@ -93,7 +93,10 @@ impl Worker {
             let Ok(registration) = JsFuture::from(container.register("/sw.js")).await else {
                 return;
             };
-            let registration: ServiceWorkerRegistration = registration.unchecked_into();
+            // A browser that is told to have no workers can answer with nothing.
+            let Ok(registration) = registration.dyn_into::<ServiceWorkerRegistration>() else {
+                return;
+            };
             worker.registration.set_value(Some(registration.clone()));
             // A first visit has no controller, and its worker isn't an update.
             if container.controller().is_some() {

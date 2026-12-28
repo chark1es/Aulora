@@ -28,8 +28,10 @@ features = [
     "CloseEvent",
     "Crypto",
     "Document",
+    "Element",
     "EventTarget",
     "Headers",
+    "HtmlElement",
     "Location",
     "MessageEvent",
     "Performance",
@@ -41,4 +43,5 @@ features = [
     "VisibilityState",
     "WebSocket",
     "Window",
+    "console",
 ]
