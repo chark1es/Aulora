@@ -20,7 +20,8 @@ use std::{
     time::Duration,
 };
 
-use aulora_api_client::{Gate, Origin, check};
+use aulora_api::identity::{Setup, path};
+use aulora_api_client::{Fetch, Gate, Origin, check};
 use rustls::crypto::CryptoProvider;
 use tokio::{
     runtime::Runtime,
@@ -232,6 +233,9 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                         return drop(owed);
                     };
                     let gate = check(&*server, version).await;
+                    if matches!(gate, Gate::Open(_)) && is_unclaimed(&*server).await {
+                        return owed.pay(Event::Unclaimed { ticket });
+                    }
                     owed.pay(Event::Checked {
                         ticket,
                         gate,
@@ -363,6 +367,14 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
         }
         self.sockets.retain(|_, frames| !frames.is_closed());
     }
+}
+
+/// Only if the server says so. Whatever else is wrong shows with the next request.
+async fn is_unclaimed(server: &impl Fetch) -> bool {
+    let reply = server.get(path::SETUP).await;
+    let reply = reply.filter(|reply| reply.status == 200);
+    let setup = reply.and_then(|reply| serde_json::from_str::<Setup>(&reply.body).ok());
+    setup.is_some_and(|setup| !setup.claimed)
 }
 
 #[cfg(test)]

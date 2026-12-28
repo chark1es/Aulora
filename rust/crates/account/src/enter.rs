@@ -12,6 +12,8 @@ use crate::{Ask, Asked, Do, Refusal, Tickets};
 const UNREACHABLE: &str = "Can’t reach that server. Check the address and your connection.";
 const UNKNOWN: &str = "That isn’t an Aulora server, or it’s having trouble. Check the address.";
 const OLD_CLIENT: &str = "This server needs a newer version of the app. Update Aulora first.";
+const UNCLAIMED: &str = "Nobody has set up this server yet. Whoever runs it has to open its \
+    address in a browser first and enter the setup code.";
 const NO_RANDOMNESS: &str = "This device couldn’t start a secure sign-in.";
 const NO_BROWSER: &str = "No browser could open the sign-in page.";
 
@@ -274,6 +276,18 @@ impl Enter {
             (Gate::Unknown, _) => UNKNOWN,
         };
         self.problem = Some(problem.into());
+        Outcome::Nothing
+    }
+
+    /// Nobody can sign in there or register, so it says that instead of refusing everything.
+    pub(crate) fn unclaimed(&mut self, ticket: u64) -> Outcome {
+        if self
+            .checking
+            .take_if(|(asked, _)| *asked == ticket)
+            .is_some()
+        {
+            self.problem = Some(UNCLAIMED.into());
+        }
         Outcome::Nothing
     }
 

@@ -21,17 +21,18 @@ use aulora_client_emoji::spoken;
 use aulora_conversation::{
     Change, Conversation, Key, Line, Place, Pressed, Row, Say, Slot, codes, nameable, named,
 };
+use aulora_desktop_people::Model as Known;
 use aulora_feature::HostAccount as _;
 use aulora_ui_gpui::{
     Field,
-    features::Host,
+    features::{Host, Place as OpenIn},
     kit::{self, Kind},
     rows::{ListState, RowKey, list},
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, KeyDownEvent, ListOffset, Modifiers, PromptButton, PromptLevel, Role, SharedString,
-    Stateful, Subscription, Task, Window, div, prelude::*, px,
+    Focusable, KeyDownEvent, ListOffset, Modifiers, MouseButton, PromptButton, PromptLevel, Role,
+    SharedString, Stateful, Subscription, Task, Window, div, prelude::*, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use std::{
@@ -84,6 +85,8 @@ enum Action {
     Copy,
     /// Copies the link to it.
     Link,
+    /// Opens the page about whoever wrote it.
+    Author,
     Edit,
     Pin(bool),
     Delete,
@@ -149,6 +152,8 @@ pub struct Lane {
     question: FocusHandle,
     palette: Option<Choosing>,
     reacted: Option<Reacted>,
+    /// The people of the workspace, for their pictures.
+    faces: Option<(Entity<Known>, Subscription)>,
     /// The next reply goes to the channel, too.
     also: bool,
     editing: Option<Editing>,
@@ -227,7 +232,7 @@ impl Lane {
                 people.open_thread(number, &channel, root, cx)
             });
         }
-        let closing = people.clone();
+        let (closing, own) = (people.clone(), cx.entity_id());
         let follows = [
             cx.subscribe(&people, |this, _, heard: &Heard, cx| this.hear(heard, cx)),
             cx.observe(&people, |this, _, cx| {
@@ -242,6 +247,9 @@ impl Lane {
             }),
             composer.observe(cx, |this, cx| this.typed(cx)),
             cx.on_release(move |this, cx| {
+                if let Some((known, _)) = this.faces.take() {
+                    known.update(cx, |known, cx| known.look_away(own, cx));
+                }
                 let (number, channel, view) = (this.number, this.channel.clone(), this.view);
                 closing.update(cx, |people, cx| {
                     people.with(number, &channel, cx, |talk, now| talk.hide(view, now));
@@ -281,6 +289,7 @@ impl Lane {
             question: cx.focus_handle(),
             palette: None,
             reacted: None,
+            faces: None,
             also: false,
             editing: None,
             begins: false,
@@ -422,6 +431,26 @@ impl Lane {
         self.rows.splice(at..at, new);
         let ids: Vec<Id> = keys.iter().map(|key| key.id.clone()).collect();
         self.meet(&ids, cx);
+    }
+
+    /// Everyone in view needs a picture, and nobody else does.
+    fn show_faces(&mut self, cx: &mut Context<Self>) {
+        let Some(line) = self.line(cx) else { return };
+        let rows = self.list.in_view().filter_map(|at| line.row(at));
+        let mut users: Vec<Id> = rows.map(|row| row.message.author.clone()).collect();
+        users.sort();
+        users.dedup();
+        if self.faces.is_none()
+            && let Some(access) = self.host.account(cx)
+        {
+            let known = Known::of(&access, cx);
+            let follows = cx.observe(&known, |_, _, cx| cx.notify());
+            self.faces = Some((known, follows));
+        }
+        if let Some((known, _)) = &self.faces {
+            let view = cx.entity_id();
+            known.update(cx, |known, cx| known.look(view, users, cx));
+        }
     }
 
     /// Everyone in these messages needs a name.
@@ -788,6 +817,8 @@ impl Lane {
             .is_some_and(|it| !it.trim().is_empty());
         add(plain && says, Action::Copy, "Copy text");
         add(plain, Action::Link, "Copy link");
+        let is_person = authors::kind(&message.author).is_none();
+        add(is_person, Action::Author, "Profile");
         add(rights.edit(message).is_ok(), Action::Edit, "Edit");
         let pinned = message.pinned_at.is_some();
         let words = if pinned { "Unpin" } else { "Pin" };
@@ -836,6 +867,11 @@ impl Lane {
                     host.announce("Link copied", cx);
                 }
                 self.target = Some(message);
+            }
+            Action::Author => {
+                if let Some(author) = self.message(&message, cx).map(|it| it.author.clone()) {
+                    self.open_person(&author, w, cx);
+                }
             }
             Action::Edit => {
                 self.with(cx, |talk, now| talk.start_edit(&message, now));
@@ -1113,6 +1149,7 @@ impl Lane {
         let end = end.or_else(|| (top >= count).then(|| count.checked_sub(1)).flatten());
         let seq = end.and_then(|at| Some(line.row(at)?.message.seq));
         self.look_at_pictures(cx);
+        self.show_faces(cx);
         let looks = w.is_window_active() && self.host.is_shown(cx);
         let sight = looks.then_some(seq);
         let (above, below) = (
@@ -1291,7 +1328,7 @@ impl Lane {
         let side = if joined {
             div().flex_none().w(kit::space(9))
         } else {
-            kit::face(colors, &name, 9)
+            self.face(message, &name, cx)
         };
         div()
             .flex()
@@ -1337,6 +1374,31 @@ impl Lane {
             .into_any_element()
     }
 
+    /// The picture of whoever wrote it. A click opens the page about them, which is also among
+    /// the buttons of the message.
+    fn face(&self, message: &Message, name: &str, cx: &Context<Self>) -> Div {
+        let face = match &self.faces {
+            Some((known, _)) => known.read(cx).face(&message.author, 9),
+            None => kit::face(self.host.colors(cx), name, 9).into_any_element(),
+        };
+        let author = message.author.clone();
+        div()
+            .flex_none()
+            .child(face)
+            .when(authors::kind(&author).is_none(), |x| {
+                x.cursor_pointer().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, w, cx| this.open_person(&author, w, cx)),
+                )
+            })
+    }
+
+    fn open_person(&self, user: &Id, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(route) = aulora_desktop_people::person(user) {
+            self.host.open(&route, OpenIn::OtherPane, w, cx);
+        }
+    }
+
     /// What can be done with a message, over its upper right corner.
     fn bar(&self, message: &Message, cx: &Context<Self>) -> Div {
         let colors = self.host.colors(cx);
@@ -1353,6 +1415,7 @@ impl Lane {
                 Action::Thread => "Open the thread".into(),
                 Action::Copy => "Copy the text of this message".into(),
                 Action::Link => "Copy the link to this message".into(),
+                Action::Author => "Open the profile of the author".into(),
                 _ => format!("{words} message").into(),
             };
             kit::button(colors, id, words, Kind::Other, true)

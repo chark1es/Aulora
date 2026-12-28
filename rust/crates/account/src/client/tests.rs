@@ -172,6 +172,27 @@ fn sign_in(all: &mut Accounts, session: Value) -> Vec<Do> {
 }
 
 #[test]
+fn a_server_that_nobody_has_claimed_says_so() {
+    let (mut all, _) = started(vec![]);
+    all.begin();
+    let out = all.act(Act::Address("new.example.org"), NOW);
+    let [Do::Check { ticket, .. }] = out[..] else {
+        panic!("{out:?}")
+    };
+    // An answer to an earlier address changes nothing.
+    assert!(
+        all.handle(Event::Unclaimed { ticket: ticket + 1 }, NOW)
+            .is_empty()
+    );
+    assert!(all.enter().unwrap().is_busy());
+    assert!(all.handle(Event::Unclaimed { ticket }, NOW).is_empty());
+    let enter = all.enter().unwrap();
+    assert!(!enter.is_busy());
+    let problem = enter.problem().unwrap().message().to_owned();
+    assert!(problem.contains("in a browser"), "{problem}");
+}
+
+#[test]
 fn a_sign_in_is_kept_first_and_told_once() {
     let (mut all, out) = started(vec![]);
     assert!(out.is_empty() && all.enter().is_none());

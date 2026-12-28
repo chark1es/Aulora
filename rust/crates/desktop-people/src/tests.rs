@@ -1,0 +1,187 @@
+//! The model of an account's people, with a server that is the test. Whole pages are tested in
+//! `apps/desktop`.
+
+use std::{cell::RefCell, rc::Rc};
+
+use aulora_feature::{
+    account,
+    fixtures::{Played, SERVER, id, person, refusal},
+};
+use gpui::{App, AppContext as _, Context, Entity, TestAppContext};
+use serde_json::{Value, json};
+
+use crate::{Rescue, model::Model};
+
+struct Stage {
+    server: Entity<Played>,
+    /// Words that were offered for copying.
+    rescued: Rc<RefCell<Vec<String>>>,
+}
+
+impl Stage {
+    fn new(cx: &mut TestAppContext) -> Self {
+        let server = cx.update(Played::start);
+        let rescued: Rc<RefCell<Vec<String>>> = Rc::default();
+        let words = rescued.clone();
+        cx.update(|cx| {
+            let rescue = move |own: Vec<String>, _: &mut App| words.borrow_mut().extend(own);
+            cx.set_global(Rescue(Rc::new(rescue)));
+        });
+        cx.run_until_parked();
+        Self { server, rescued }
+    }
+
+    fn model(&self, cx: &mut TestAppContext) -> Entity<Model> {
+        let access = cx.update(|cx| account(SERVER, cx).unwrap());
+        let model = cx.update(|cx| Model::of(&access, cx));
+        cx.run_until_parked();
+        model
+    }
+
+    fn play(&self, cx: &mut TestAppContext, act: impl FnOnce(&mut Played, &mut Context<Played>)) {
+        self.server.update(cx, act);
+        cx.run_until_parked();
+    }
+}
+
+fn png() -> Vec<u8> {
+    let mut bytes = vec![];
+    let to = &mut std::io::Cursor::new(&mut bytes);
+    let picture = image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 8, 7, 255]));
+    picture.write_to(to, image::ImageFormat::Png).unwrap();
+    bytes
+}
+
+fn with_picture(user: &str, file: &str) -> Value {
+    let mut person = person(user, user, None);
+    person["avatar"] = file.into();
+    person
+}
+
+fn about(file: &str, mime: &str, size: u64) -> Value {
+    json!([{"id": file, "uploader": "theo", "size": size, "name": "me", "mime": mime,
+        "dimensions": null, "blurhash": null, "createdAt": 0, "url": format!("/v2/{file}"),
+        "thumbnailUrl": null}])
+}
+
+fn write(model: &Entity<Model>, text: &str, cx: &mut TestAppContext) {
+    model.update(cx, |model, cx| {
+        model.change(cx, |people| people.write_note(&id("theo"), text.into()));
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_note_that_nobody_saved_is_there_at_the_next_start(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let model = stage.model(cx);
+    write(&model, "Knows the boat house", cx);
+    // The last view has gone, and the model with it.
+    drop(model);
+    cx.run_until_parked();
+    let model = stage.model(cx);
+    let note = |model: &Entity<Model>, cx: &mut TestAppContext| {
+        model.read_with(cx, |model, _| {
+            model.people().unwrap().note(&id("theo")).text
+        })
+    };
+    assert_eq!(note(&model, cx), "Knows the boat house");
+    // Undone, nothing of it stays.
+    model.update(cx, |model, cx| {
+        model.change(cx, |people| people.undo_note(&id("theo")));
+    });
+    cx.run_until_parked();
+    drop(model);
+    cx.run_until_parked();
+    let model = stage.model(cx);
+    assert_eq!(note(&model, cx), "");
+}
+
+#[gpui::test]
+fn a_note_is_offered_for_copying_when_the_account_goes(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let model = stage.model(cx);
+    write(&model, "Knows the boat house", cx);
+    stage.play(cx, Played::sign_out);
+    assert_eq!(*stage.rescued.borrow(), ["Knows the boat house"]);
+    assert!(model.read_with(cx, |model, _| model.people().is_none()));
+}
+
+#[gpui::test]
+fn an_uploaded_picture_takes_the_place_of_the_generated_one(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let model = stage.model(cx);
+    let view = cx.new(|_| ());
+    let users = ["theo", "ana", "sam"].map(id).to_vec();
+    model.update(cx, |model, cx| model.look(view.entity_id(), users, cx));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    let people = json!([
+        with_picture("theo", "f1"),
+        with_picture("ana", "f2"),
+        person("sam", "sam", None)
+    ]);
+    stage.play(cx, |server, cx| server.answer("people.by_id", &people, cx));
+    // Two have one. The last question is answered first.
+    let has = |cx: &mut TestAppContext| model.read_with(cx, |model, _| model.faces.here());
+    stage.play(cx, |server, cx| {
+        server.answer("attachments.get", &about("f1", "image/png", 90), cx);
+    });
+    // Nothing is loaded that isn't a picture.
+    stage.play(cx, |server, cx| {
+        server.answer("attachments.get", &about("f2", "text/html", 90), cx);
+        assert_eq!(server.fetches.len(), 1);
+    });
+    assert_eq!(has(cx), 0);
+    stage.play(cx, |server, cx| server.give_part(&png(), cx));
+    assert_eq!(has(cx), 1);
+    // Neither is asked for again.
+    model.update(cx, |model, cx| {
+        model.look(view.entity_id(), vec![id("theo"), id("ana")], cx);
+    });
+    cx.run_until_parked();
+    stage.play(cx, |server, _| {
+        assert!(!server.is_asked("attachments.get") && server.fetches.is_empty());
+    });
+    stage.play(cx, Played::sign_out);
+    assert_eq!(has(cx), 0);
+}
+
+#[gpui::test]
+fn messages_of_a_channel_wake_nobody_here(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let model = stage.model(cx);
+    let heard = Rc::new(RefCell::new(0));
+    let count = heard.clone();
+    cx.update(|cx| cx.observe(&model, move |_, _| *count.borrow_mut() += 1))
+        .detach();
+    stage.play(cx, |server, cx| {
+        server.snapshot("chat:general", 1, json!({}), cx);
+        server.event("chat:general", 2, "message", Some(json!({})), cx);
+    });
+    assert_eq!(*heard.borrow(), 0);
+}
+
+#[gpui::test]
+fn why_something_failed_stays_until_somebody_does_something_else(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let model = stage.model(cx);
+    let mut who = aulora_people::Choosing::default();
+    who.toggle(id("theo"));
+    model.update(cx, |model, cx| {
+        model.drive(cx, |people, accounts, now| {
+            people.talk_to(accounts, &who, now)
+        });
+    });
+    cx.run_until_parked();
+    let error = refusal(aulora_api::Code::Denied, "Not in a timeout.");
+    stage.play(cx, |server, cx| {
+        server.failed("access.open_direct", error, cx);
+    });
+    let notice = |cx: &mut TestAppContext| model.read_with(cx, |model, _| model.notice());
+    assert_eq!(notice(cx).as_deref(), Some("Not in a timeout."));
+    write(&model, "Another try", cx);
+    assert_eq!(notice(cx), None);
+}

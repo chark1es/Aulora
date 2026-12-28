@@ -452,6 +452,7 @@ impl Desktop {
                 desktop.go_on(cx);
             }
         };
+        aulora_desktop_people::register(rescue.clone(), cx);
         aulora_desktop_notes::register(rescue, cx);
         let desktop = Rc::downgrade(self);
         let mut kept: Vec<u64> = vec![];

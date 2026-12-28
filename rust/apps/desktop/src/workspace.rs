@@ -2,12 +2,12 @@
 //! in them, and the way in for someone who isn't a member yet. A tab shows the list beside
 //! one conversation.
 use crate::{
-    begin::{BeginView, TITLE as BEGIN},
     chat::{ChatView, FindView},
     people::{People, trouble},
 };
 use aulora_account::{Account, Entry, Group, GroupKind, Standing};
 use aulora_api::{Id, chat::Unread};
+use aulora_desktop_people::{begin, home};
 use aulora_ui_gpui::{
     Field,
     features::{Feature, Host, Manifest, Place, Screen},
@@ -39,7 +39,6 @@ impl Feature for WorkspaceFeature {
             None => Some("Chat".into()),
             Some("channel") => Some("Conversation".into()),
             Some("search") => Some(SEARCH.into()),
-            Some("new") => Some(BEGIN.into()),
             Some(_) => None,
         }
     }
@@ -52,8 +51,7 @@ impl Feature for WorkspaceFeature {
             .flat_map(|group| group.channels);
         let entries = entries.filter_map(|one| Some((one.title.into(), route_to(&one.id)?)));
         let search = self.results().map(|route| (SEARCH.into(), route));
-        let begin = route_to_new().map(|route| (BEGIN.into(), route));
-        search.into_iter().chain(begin).chain(entries).collect()
+        search.into_iter().chain(entries).collect()
     }
     fn results(&self) -> Option<Route> {
         Route::object("chat", "search", "messages").ok()
@@ -73,8 +71,7 @@ impl Feature for WorkspaceFeature {
             let (people, host) = (people.clone(), host.clone());
             cx.new(|cx| FindView::new(people, host, cx))
         });
-        let begins = object("new").is_some();
-        let view = cx.new(|cx| WorkspaceView::new(people, host, channel, (find, begins), cx));
+        let view = cx.new(|cx| WorkspaceView::new(people, host, channel, find, cx));
         Rc::new(WorkspaceScreen(view))
     }
 }
@@ -82,11 +79,6 @@ impl Feature for WorkspaceFeature {
 /// The destination of a channel or conversation.
 pub fn route_to(channel: &Id) -> Option<Route> {
     Route::object("chat", "channel", channel.as_str()).ok()
-}
-
-/// The page for a new conversation.
-fn route_to_new() -> Option<Route> {
-    Route::object("chat", "new", "conversation").ok()
 }
 
 struct WorkspaceScreen(Entity<WorkspaceView>);
@@ -98,10 +90,7 @@ impl Screen for WorkspaceScreen {
         let view = self.0.read(cx);
         let chat = view.chat.as_ref().map(|chat| chat.focus_handle(cx));
         let find = || view.find.as_ref().map(|find| find.focus_handle(cx));
-        let begin = || view.begin.as_ref().map(|begin| begin.focus_handle(cx));
-        chat.or_else(find)
-            .or_else(begin)
-            .unwrap_or_else(|| view.focus.clone())
+        chat.or_else(find).unwrap_or_else(|| view.focus.clone())
     }
     /// The place in a conversation is one of its messages.
     fn show(&self, anchor: &str, cx: &mut App) {
@@ -125,9 +114,6 @@ struct WorkspaceView {
     wanted: Option<Id>,
     /// The page for searching, instead of a conversation.
     find: Option<Entity<FindView>>,
-    /// The page for a new conversation, for as long as somebody is signed in.
-    begins: bool,
-    begin: Option<Entity<BeginView>>,
     /// The title that the tab has.
     named: SharedString,
     focus: FocusHandle,
@@ -225,7 +211,7 @@ impl WorkspaceView {
         people: Entity<People>,
         host: Host,
         channel: Option<Id>,
-        (find, begins): (Option<Entity<FindView>>, bool),
+        find: Option<Entity<FindView>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let filter = Field::line(
@@ -254,8 +240,6 @@ impl WorkspaceView {
             chat: None,
             wanted: None,
             find,
-            begins,
-            begin: None,
             named: SharedString::default(),
             focus: cx.focus_handle().tab_stop(true),
             filter,
@@ -285,13 +269,6 @@ impl WorkspaceView {
             account.is_some_and(|account| account.lists.channel(channel).is_some())
         });
         let number = self.account(cx).map(|account| account.number);
-        let begins = number.filter(|_| self.begins);
-        if self.begin.as_ref().map(|begin| begin.read(cx).number) != begins {
-            self.begin = begins.map(|number| {
-                let (people, host) = (self.people.clone(), self.host.clone());
-                cx.new(|cx| BeginView::new(people, host, number, cx))
-            });
-        }
         let wanted = there.zip(number);
         // Someone who signed in again has another account number.
         let shown = self.chat.as_ref().map(|chat| {
@@ -327,7 +304,6 @@ impl WorkspaceView {
             // Its name is no longer this person's to see.
             (Some(_), None) => "Conversation".into(),
             (None, _) if self.find.is_some() => SEARCH.into(),
-            (None, _) if self.begins => BEGIN.into(),
             (None, _) => "Chat".into(),
         };
         if title != self.named {
@@ -376,6 +352,24 @@ impl WorkspaceView {
         )
     }
 
+    /// A button to one of the pages about people.
+    fn way(
+        &self,
+        name: &str,
+        words: &'static str,
+        route: fn() -> Option<Route>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = self.host.control_id(&format!("workspace.{name}"));
+        kit::button(self.host.colors(cx), id, words, Kind::Other, true)
+            .px_2()
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if let Some(route) = route() {
+                    this.host.open(&route, place_of(event, cx), w, cx);
+                }
+            }))
+    }
+
     fn list(&self, account: &Account, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.host.colors(cx);
         let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));
@@ -414,14 +408,12 @@ impl WorkspaceView {
         let groups: Vec<_> = groups.collect();
         kit::side_list(colors, id("list"), "Conversations")
             .child(
-                kit::button(colors, id("new"), BEGIN, Kind::Other, true)
-                    .w_full()
+                div()
+                    .flex()
+                    .gap_2()
                     .mb_2()
-                    .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
-                        if let Some(route) = route_to_new() {
-                            this.host.open(&route, place_of(event, cx), w, cx);
-                        }
-                    })),
+                    .child(self.way("new", "New conversation", begin, cx))
+                    .child(self.way("people", "People", home, cx)),
             )
             .child(self.filter.show_bare(colors, w, cx))
             .children(nothing)
@@ -489,9 +481,6 @@ impl WorkspaceView {
         if let Some(find) = &self.find {
             return find.clone().into_any_element();
         }
-        if let Some(begin) = &self.begin {
-            return begin.clone().into_any_element();
-        }
         let colors = self.host.colors(cx);
         let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));
         let page = kit::page(id("conversation"), self.named.clone()).track_focus(&self.focus);
@@ -514,12 +503,10 @@ impl WorkspaceView {
 impl Render for WorkspaceView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The tab was chosen before its conversation was here.
-        if self.focus.is_focused(w) {
-            let chat = self.chat.as_ref().map(|chat| chat.focus_handle(cx));
-            let begin = || self.begin.as_ref().map(|begin| begin.focus_handle(cx));
-            if let Some(focus) = chat.or_else(begin) {
-                w.focus(&focus, cx);
-            }
+        if self.focus.is_focused(w)
+            && let Some(chat) = &self.chat
+        {
+            w.focus(&chat.focus_handle(cx), cx);
         }
         let colors = self.host.colors(cx);
         let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));

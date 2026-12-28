@@ -1,5 +1,4 @@
 mod account;
-mod begin;
 mod body;
 mod chat;
 mod desktop;
@@ -8,6 +7,8 @@ mod motion;
 #[cfg(test)]
 mod notes;
 mod people;
+#[cfg(test)]
+mod people_tests;
 #[cfg(test)]
 mod services;
 mod session;

@@ -1,10 +1,8 @@
 //! Everyone who is signed in, as one model that all windows share. `aulora-account` decides
 //! and does the work. This turns it into what the shell shows.
 mod features;
-mod known;
 mod transfers;
 
-pub use self::known::Started;
 pub use self::transfers::{NO_DIALOG, Picture, Saving};
 use crate::{spare, trust::SystemTrust};
 use aulora_account::{
@@ -106,7 +104,6 @@ pub struct People {
 /// The open conversations of one account.
 struct Talking {
     talks: Talks,
-    knows: known::Knows,
     /// Lives beside the store, and only the store's thread uses it.
     drawer: Arc<Mutex<Drawer>>,
     /// How many tabs show each.
@@ -445,7 +442,6 @@ impl People {
             let (talks, first) = Talks::new(number, me);
             let talking = Talking {
                 talks,
-                knows: known::Knows::new(number),
                 drawer: Arc::default(),
                 views: BTreeMap::new(),
                 threads: BTreeMap::new(),
@@ -702,9 +698,6 @@ impl People {
             {
                 self.talk(*number, cx, |talks, accounts, now| {
                     talks.told(accounts, told, now)
-                });
-                self.follow_known(*number, cx, |known, accounts, now| {
-                    known.told(accounts, told, now)
                 });
             }
             self.take(told, cx);
