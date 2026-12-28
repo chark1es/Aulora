@@ -25,7 +25,8 @@ use self::{
     calendar::CalendarView,
     connect::ConnectView,
     github::{HubView, Page},
-    meetings::MeetingsView,
+    meetings::{MeetingsView, enter},
+    model::Model,
     thread::ThreadView,
 };
 pub use self::{
@@ -84,9 +85,11 @@ pub fn keep(server: &str, cx: &mut App) {
         .iter()
         .any(|model| model.read(cx).access().number() == access.number())
     {
-        let model = Model::open(&access, cx);
-        cx.subscribe(&model, |model, say, cx| enter(&model, say, cx))
-            .detach();
+        let (server, model) = (server.to_owned(), Model::open(&access, cx));
+        cx.subscribe(&model, move |model, say, cx| {
+            enter(&server, &model, say, cx)
+        })
+        .detach();
         kept.push(model);
     }
     cx.set_global(Kept(kept));

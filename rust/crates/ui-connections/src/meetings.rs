@@ -70,8 +70,8 @@ pub struct MeetingsView {
     _follows: Vec<Subscription>,
 }
 
-/// What joins a meeting.
-type Joins = dyn Fn(&Entity<Model>, &Meeting, &mut App);
+/// What joins a meeting of a server, by the ID that the server has in the shell.
+type Joins = dyn Fn(&str, &Meeting, &mut App);
 
 /// Joins a meeting. The app sets it, because a call belongs to it and not to a tab.
 pub struct Join(pub Box<Joins>);
@@ -573,9 +573,11 @@ impl MeetingsView {
         let words = door.button().filter(|_| door != Door::Join || joins);
         let button = words.map(|words| match door {
             Door::Join => {
-                let (model, one) = (model.clone(), one.clone());
+                let (host, one) = (self.host.clone(), one.clone());
                 look.button("join", words, Kind::Main, move |_, _, cx| {
-                    join(&model, &one, cx);
+                    if let Some(server) = host.server(cx) {
+                        join(&server, &one, cx);
+                    }
                 })
             }
             Door::Waits { .. } | Door::Asked => {
@@ -888,19 +890,19 @@ fn may_plan(model: &Entity<Model>, cx: &App) -> bool {
 }
 
 /// Joins a meeting, if this app can run calls.
-pub fn join(model: &Entity<Model>, meeting: &Meeting, cx: &mut App) {
+fn join(server: &str, meeting: &Meeting, cx: &mut App) {
     if cx.has_global::<Join>() {
-        cx.update_global::<Join, _>(|join, cx| (join.0)(model, meeting, cx));
+        cx.update_global::<Join, _>(|join, cx| (join.0)(server, meeting, cx));
     }
 }
 
 /// Goes in for someone who waited at a door.
-pub fn enter(model: &Entity<Model>, say: &Say, cx: &mut App) {
+pub fn enter(server: &str, model: &Entity<Model>, say: &Say, cx: &mut App) {
     let Say::Enter(id) = say else { return };
     let services = model.read(cx).services(cx);
     let meeting = services.and_then(|services| services.meetings().get(id).cloned());
     if let Some(meeting) = meeting {
-        join(model, &meeting, cx);
+        join(server, &meeting, cx);
     }
 }
 
