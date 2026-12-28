@@ -136,6 +136,10 @@ pub struct Desk {
     own_voice: StoredValue<Option<MediaStream>, LocalStorage>,
     /// What the stage shows, and how large.
     shown: StoredValue<BTreeMap<Picture, Size>>,
+    /// The same for the small window, which has one.
+    floating: StoredValue<Option<(Picture, Size)>>,
+    /// What the engine was asked for after both.
+    asked: StoredValue<BTreeMap<Picture, Size>>,
     /// The identity of whoever shares, or nothing.
     sharer: StoredValue<String>,
     stream: StoredValue<Option<Subscription>, LocalStorage>,
@@ -261,6 +265,8 @@ impl Desk {
             along: RwSignal::new(false),
             own_voice: StoredValue::new_local(None),
             shown: StoredValue::new(BTreeMap::new()),
+            floating: StoredValue::new(None),
+            asked: StoredValue::new(BTreeMap::new()),
             sharer: StoredValue::new(String::new()),
             stream: StoredValue::new_local(None),
             tab: StoredValue::new_local(None),
@@ -348,6 +354,8 @@ impl Desk {
         self.weak.set(BTreeMap::new());
         self.pictures.set(BTreeMap::new());
         self.shown.set_value(BTreeMap::new());
+        self.floating.set_value(None);
+        self.asked.set_value(BTreeMap::new());
         self.sharer.set_value(String::new());
     }
 

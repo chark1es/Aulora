@@ -53,32 +53,61 @@ impl Desk {
             .with(|all| all.get(picture).map(|(_, stream)| Clone::clone(stream)))
     }
 
-    /// Asks for a picture in the size that it has on the screen.
+    /// Asks for a picture in the size that it has on the stage.
     pub fn show(self, picture: &Picture, size: Size) {
-        let known = self
-            .shown
-            .with_value(|shown| shown.get(picture) == Some(&size));
-        if known {
-            return;
-        }
         self.shown.update_value(|shown| {
             shown.insert(picture.clone(), size);
         });
-        self.each(|line| line.show(picture.0.clone(), source(picture), size.0, size.1));
+        self.fit_picture(picture);
     }
 
-    /// It has no place on the screen any more. The sound of a share goes on.
+    /// It has no place on the stage any more. The sound of a share goes on.
     pub fn hide(self, picture: &Picture) {
         if picture.1 && self.sharer.with_value(|sharer| *sharer == picture.0) {
             self.show(picture, (0, 0));
             return;
         }
-        let was = self
-            .shown
-            .try_update_value(|shown| shown.remove(picture))
-            .flatten();
-        if was.is_some() {
-            self.each(|line| line.hide(picture.0.clone(), source(picture)));
+        self.shown.update_value(|shown| {
+            shown.remove(picture);
+        });
+        self.fit_picture(picture);
+    }
+
+    /// The small window shows this one, in this size.
+    pub fn float(self, picture: Option<(Picture, Size)>) {
+        let old = self.floating.get_value();
+        if old == picture {
+            return;
+        }
+        self.floating.set_value(picture.clone());
+        for (picture, _) in old.iter().chain(&picture) {
+            self.fit_picture(picture);
+        }
+    }
+
+    /// The stage and the small window can both show it. Then the larger one counts.
+    fn fit_picture(self, picture: &Picture) {
+        let on_stage = self.shown.with_value(|shown| shown.get(picture).copied());
+        let floating = self.floating.get_value().filter(|(own, _)| own == picture);
+        let wanted = match (on_stage, floating.map(|(_, size)| size)) {
+            (Some(one), Some(other)) => Some((one.0.max(other.0), one.1.max(other.1))),
+            (one, other) => one.or(other),
+        };
+        if self.asked.with_value(|asked| asked.get(picture).copied()) == wanted {
+            return;
+        }
+        self.asked.update_value(|asked| {
+            match wanted {
+                Some(size) => asked.insert(picture.clone(), size),
+                None => asked.remove(picture),
+            };
+        });
+        let who = || picture.0.clone();
+        match wanted {
+            Some((width, height)) => {
+                self.each(|line| line.show(who(), source(picture), width, height));
+            }
+            None => self.each(|line| line.hide(who(), source(picture))),
         }
     }
 
@@ -108,8 +137,8 @@ impl Desk {
     /// A new line knows nothing of what is on the screen.
     pub(super) fn show_again(self, number: Number) {
         self.with_line(number, |connection| {
-            self.shown.with_value(|shown| {
-                for (picture, (width, height)) in shown {
+            self.asked.with_value(|asked| {
+                for (picture, (width, height)) in asked {
                     let (who, source) = (picture.0.clone(), source(picture));
                     connection.line.show(who, source, *width, *height);
                 }

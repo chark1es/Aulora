@@ -30,6 +30,7 @@ const limits = [
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
   ["Later: calls", /^part-calls\./, 40_000],
+  ["With the first call: its small window", /^part-small\./, 15_000],
   ["Later: choosing devices", /^part-devices\./, 20_000],
   ["With the first call: its engine", /^part-call\./, 38_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],

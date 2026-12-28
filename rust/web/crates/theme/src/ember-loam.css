@@ -482,6 +482,12 @@ dialog::backdrop { background: var(--scrim); }
 .seat-buttons { display: flex; flex-wrap: wrap; justify-content: end; gap: 0.25rem; }
 /* A long press would select its text, or scroll. */
 .hold { touch-action: none; user-select: none; -webkit-user-select: none; }
+/* The call in a window of its own, above everything else. */
+.floating { display: grid; grid-template-rows: minmax(0, 1fr) auto auto; justify-items: center; gap: 0.25rem; height: 100dvh; padding: 0.5rem; }
+.floating video { width: 100%; height: 100%; object-fit: contain; }
+.floating .letter { align-self: center; }
+/* Safari floats a video only if it is on the page. */
+.floats { position: fixed; bottom: 0; right: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 /* The text of a call stands beside the stage, and below it where there is no room. */
 .beside { display: grid; gap: 1rem; }
 @media (min-width: 64rem) {

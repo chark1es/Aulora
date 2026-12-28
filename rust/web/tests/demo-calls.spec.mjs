@@ -1081,6 +1081,72 @@ test("what is said stands beside the stage, and can be read afterwards", async (
   await expect(page.getByText("What is said in u")).toBeVisible();
 });
 
+test("a small window shows whoever spoke last, and can mute and leave", async ({
+  page,
+  server,
+  rust,
+}) => {
+  // Only Chrome and Edge have it. An ordinary window behaves the same for the page.
+  await page.addInitScript(() => {
+    const requestWindow = async ({ width, height }) => {
+      const small = window.open("about:blank", "small", `popup,width=${width},height=${height}`);
+      // Firefox replaces the empty page of a new window once, a moment later.
+      await new Promise((done) => setTimeout(done, 500));
+      return small;
+    };
+    Object.defineProperty(window, "documentPictureInPicture", { value: { requestWindow } });
+  });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await calls.change(calls.call([...seated(), person("theo", 9)]));
+  const open = button(page, "Small window");
+  await expect(open).toHaveAttribute("aria-pressed", "false");
+  const opened = page.waitForEvent("popup");
+  await open.click();
+  const small = await opened;
+  await expect(open).toHaveAttribute("aria-pressed", "true");
+  await expect(small.getByText("Mira Solen")).toBeVisible();
+  // It has the page's style, so the letter is large.
+  const letter = small.locator(".letter");
+  await expect(letter).toHaveText("M");
+  await expect(letter).toHaveCSS("font-size", "32px");
+  await expect.poll(async () => (await calls.size("mira#1"))?.[0] ?? 0).toBeGreaterThan(0);
+  await calls.says(0, "loud", "theo#9");
+  await expect(small.getByText("Theo Park")).toBeVisible();
+  await calls.says(0, "silent", "theo#9");
+  await expect.poll(() => calls.size("mira#1")).toBeNull();
+  await expect(small.getByText("Theo Park")).toBeVisible();
+
+  await button(small, "Mute").click();
+  await expect(button(small, "Mute")).toHaveAttribute("aria-pressed", "true");
+  await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
+  const closed = small.waitForEvent("close");
+  await button(small, "Back to Aulora").click();
+  await closed;
+  await expect(open).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => calls.size("theo#9")).toBeNull();
+
+  // Leaving there ends the call, and the window goes with it.
+  const again = page.waitForEvent("popup");
+  await open.click();
+  const other = await again;
+  const gone = other.waitForEvent("close");
+  await button(other, "Leave").click();
+  await gone;
+  await expect(bar(page)).toHaveCount(0);
+});
+
+test("a browser without small windows offers none", async ({ page, server, rust }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "documentPictureInPicture", { value: undefined });
+    Object.defineProperty(Document.prototype, "pictureInPictureEnabled", { value: false });
+  });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await expect(button(page, "Devices").first()).toBeVisible();
+  await expect(button(page, "Small window")).toHaveCount(0);
+});
+
 test("signing out ends the call", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);

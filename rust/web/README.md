@@ -206,6 +206,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
 | Later: calls | 40 kB (now 36 kB) |
+| With the first call: its small window | 15 kB (not measured yet) |
 | Later: choosing devices | 20 kB (not measured yet) |
 | With the first call: its engine | 38 kB (now 35 kB) |
 | With the first call: its stage | 18 kB (now 15 kB) |

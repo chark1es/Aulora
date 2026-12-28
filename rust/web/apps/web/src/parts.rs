@@ -87,8 +87,9 @@ part!(meetings, draw_doors, DOORS, |shell, _| {
     aulora_web_meetings::everywhere(shell)
 });
 part!(calls, draw_calls, CALLS, |shell, _| {
-    aulora_web_calls::everywhere(shell, DEVICES)
+    aulora_web_calls::everywhere(shell, DEVICES, SMALL)
 });
+part!(small, draw_small, SMALL, |_, _| aulora_web_calls::small());
 part!(devices, draw_devices, DEVICES, |_, _| {
     aulora_web_calls::devices()
 });

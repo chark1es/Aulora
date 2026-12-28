@@ -6,13 +6,13 @@ use crate::{
 };
 use aulora_client_calls::{Link, Notice, Session, Target, scribe::Scribing};
 use aulora_web_call::Trouble;
-use aulora_web_shell::Route;
+use aulora_web_shell::{Part, Route};
 use aulora_web_ui::Show;
-use leptos::{ev::KeyboardEvent, html::Button, prelude::*};
+use leptos::{ev::KeyboardEvent, html::Button, prelude::*, task::spawn_local};
 
-pub fn bar(desk: Desk) -> AnyView {
+pub fn bar(desk: Desk, small: Part) -> AnyView {
     let here = move || desk.read(|session| session.link().is_some()) == Some(true);
-    view! { <Show when=here>{present(desk)}</Show> }.into_any()
+    view! { <Show when=here>{present(desk, small)}</Show> }.into_any()
 }
 
 /// Who speaks now, by name. The bar is small, so it names two.
@@ -54,7 +54,7 @@ fn state(desk: Desk) -> String {
 
 /// These read the session where they are used, and keep nothing: each kind of
 /// thing that is kept has its own code.
-fn present(desk: Desk) -> AnyView {
+fn present(desk: Desk, small: Part) -> AnyView {
     let shell = desk.shell;
     let mute = NodeRef::<Button>::new();
     let hold = NodeRef::<Button>::new();
@@ -201,6 +201,7 @@ fn present(desk: Desk) -> AnyView {
                     "Guests"
                 </button>
             </Show>
+            {once_here(desk, small)}
             <button class="button" type="button" on:click=move |_| desk.arranging.set(true)>
                 "Devices"
             </button>
@@ -289,6 +290,19 @@ fn present(desk: Desk) -> AnyView {
         </div>
     }
     .into_any()
+}
+
+/// Draws a part as soon as it is here. The call goes on without it, so nothing is said if
+/// it doesn't come.
+fn once_here(desk: Desk, part: Part) -> AnyView {
+    let draw = RwSignal::new(None);
+    spawn_local(async move {
+        if let Some(found) = part().await {
+            // The call can be over by now.
+            draw.try_set(Some(found));
+        }
+    });
+    (move || draw.get().map(|draw| untrack(|| draw(desk.shell, None)))).into_any()
 }
 
 /// Talks for as long as it is held, with a finger, the mouse or a key. The space bar does

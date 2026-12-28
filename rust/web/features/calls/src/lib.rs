@@ -15,6 +15,7 @@ mod page;
 mod person;
 mod ring;
 mod rooms;
+mod small;
 mod stage;
 mod text;
 mod tone;
@@ -25,6 +26,7 @@ pub use desk::{Facts, Place as Room, begin};
 pub use devices::devices;
 pub use line::{Engine, Kit, Line, Opening, engine};
 pub use rooms::occupants;
+pub use small::small;
 pub use stage::stage;
 
 use aulora_api::Id;
@@ -93,13 +95,14 @@ pub fn no_calls() -> Option<&'static str> {
 }
 
 /// What [`above`] draws. Reach it only from its part. `devices` is the part that draws
-/// [`devices`](devices()), for whoever opens it.
-pub fn everywhere(shell: Shell, devices: Part) -> AnyView {
+/// [`devices`](devices()), for whoever opens it, and `small` the one that draws
+/// [`small`](small()), for whoever is in a call.
+pub fn everywhere(shell: Shell, devices: Part, small: Part) -> AnyView {
     let desk = desk::desk();
     view! {
         {ring::incoming(desk)}
         {bar::notice(desk)}
-        {bar::bar(desk)}
+        {bar::bar(desk, small)}
         {join::strip(desk)}
         {join::question(desk)}
         <Dialog open=desk.arranging title="Sound and camera">

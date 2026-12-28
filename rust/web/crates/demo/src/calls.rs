@@ -171,7 +171,7 @@ fn tone() -> Result<MediaStream, JsValue> {
 const ENGINE: Engine = || Box::pin(async { (!MISSING.get()).then_some(KIT) });
 const EVERYWHERE: Part = || {
     Box::pin(async {
-        let draw: Draw = |shell, _| everywhere(shell, DEVICES);
+        let draw: Draw = |shell, _| everywhere(shell, DEVICES, SMALL);
         Some(draw)
     })
 };
@@ -179,6 +179,13 @@ const EVERYWHERE: Part = || {
 const DEVICES: Part = || {
     Box::pin(async {
         let draw: Draw = |_, _| aulora_web_calls::devices();
+        Some(draw)
+    })
+};
+
+const SMALL: Part = || {
+    Box::pin(async {
+        let draw: Draw = |_, _| aulora_web_calls::small();
         Some(draw)
     })
 };

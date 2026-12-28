@@ -189,6 +189,12 @@ holds for the rest of the call, as in 1.x, and so does turning the camera on aga
 pages. It follows the end until somebody scrolls back. When the transcript ends, or its reader leaves the call,
 the page offers it to them. In 1.x that offer went away after 15 seconds. Here it stays until it is read or dismissed.
 
+**V15 is built.** Chrome and Edge open a window with a name, Mute, Leave and the way back, also by themselves when
+somebody goes to another tab and the browser is allowed to. Safari floats a video. It is the picture itself and not
+a drawn copy as in 1.x, so nothing has to be drawn 15 times a second, but it has no name over it. Without a camera
+it is a still with the name. Firefox lets no page open one, so there is no button. Both show a shared screen, or
+whoever spoke last.
+
 So only two really hang on Q1: finding the person (6), and Hush (7), which Q8 decides first. The transcriber's
 runtime is Q1 as well, but on the server.
 
