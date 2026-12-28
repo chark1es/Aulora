@@ -3,7 +3,7 @@
 use crate::{
     Event,
     account::AccountFeature,
-    calls::{Calling, CallsFeature, Float},
+    calls::{self, Calling, CallsFeature, Float},
     instance::Handed,
     motion, open,
     people::{Heard, People, id_of},
@@ -14,6 +14,7 @@ use crate::{
     workspace::WorkspaceFeature,
 };
 use async_channel::Sender;
+use aulora_api::meetings::Meeting;
 use aulora_conversation::Say;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
@@ -463,6 +464,36 @@ impl Desktop {
         self.connect(people, cx);
     }
 
+    /// Lets the pages of the meetings join, and doors that open.
+    fn join_meetings(self: &Rc<Self>, cx: &mut App) {
+        let desktop = Rc::downgrade(self);
+        let join = move |server: &str, meeting: &Meeting, cx: &mut App| {
+            let (desktop, server, meeting) = (desktop.clone(), server.to_owned(), meeting.clone());
+            // Whoever calls this can be what it would change.
+            cx.defer(move |cx| {
+                let Some(desktop) = desktop.upgrade() else {
+                    return;
+                };
+                let account = desktop.people.get().and_then(|people| {
+                    let account = people.read(cx).account(&server)?;
+                    Some(account.number)
+                });
+                let Some((calling, number)) = desktop.calling.get().zip(account) else {
+                    return;
+                };
+                let goes = calling.update(cx, |calling, cx| calling.meet_at(number, &meeting, cx));
+                let link = calls::home().and_then(|home| Link::new(&server, home, None).ok());
+                if let Some(link) = link.filter(|_| goes) {
+                    desktop.follow(&link.to_string(), cx);
+                } else {
+                    // The question is in the corner of each window.
+                    desktop.show(cx);
+                }
+            });
+        };
+        cx.set_global(aulora_ui_connections::Join(Box::new(join)));
+    }
+
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
         features::register(AccountFeature(people.clone()));
         features::register(WorkspaceFeature(people.clone()));
@@ -479,6 +510,7 @@ impl Desktop {
         .detach();
         let _ = self.calling.set(calling);
         aulora_ui_connections::install();
+        self.join_meetings(cx);
         let desktop = Rc::downgrade(self);
         let rescue = move |words: Vec<String>, cx: &mut App| {
             if let Some(desktop) = desktop.upgrade() {

@@ -63,6 +63,8 @@ impl Before {
         match &self.target {
             JoinTarget::Call(id) => id.0 == call.id.as_str(),
             JoinTarget::Channel { .. } => self.channel.is_some() && call.channel == self.channel,
+            // Its own page has the way in.
+            JoinTarget::Meeting { .. } => false,
         }
     }
 }

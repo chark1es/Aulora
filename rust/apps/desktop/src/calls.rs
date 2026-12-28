@@ -2,7 +2,7 @@
 //! with those of a server. `aulora-calls` does the work.
 use crate::people::{CallsMoved, People, id_of};
 use aulora_account::Account;
-use aulora_api::{Code, Command as Change, Id};
+use aulora_api::{Code, Command as Change, Id, meetings::Meeting};
 use aulora_calls::{Unsent, words};
 use aulora_media::{
     audio::{Ringing, device::AudioHost},
@@ -84,6 +84,14 @@ pub struct Ring {
     pub words: SharedString,
 }
 
+/// Somewhere to go that needs a yes first.
+#[derive(Clone, Debug)]
+pub struct Asks {
+    pub number: u64,
+    pub target: JoinTarget,
+    pub title: SharedString,
+}
+
 /// The call that someone is in, for every window, the tray and the menus, and those that ring.
 pub struct Calling {
     people: Entity<People>,
@@ -105,6 +113,10 @@ pub struct Calling {
     met: HashSet<(u64, Id)>,
     /// Why the server didn't do the last thing about someone else.
     refused: Option<SharedString>,
+    /// The meeting that the present call belongs to.
+    meeting: Option<(Id, SharedString)>,
+    /// A meeting to go to, once they agree to leave the call that they are in.
+    asks: Option<Asks>,
     file: Option<PathBuf>,
     _follows: Subscription,
 }
@@ -139,6 +151,8 @@ impl Calling {
                 volumes: HashMap::new(),
                 met: HashSet::new(),
                 refused: None,
+                meeting: None,
+                asks: None,
                 file,
             };
             if let Some(Ok(kept)) = kept {
@@ -155,6 +169,10 @@ impl Calling {
         self.pictures
             .update(cx, |pictures, cx| pictures.follow(call, cx));
         self.look_for_rings(cx);
+        self.look_for_meeting(cx);
+        if !self.is_busy() {
+            self.asks = None;
+        }
         self.follow_notice(cx);
         self.look_for_refusal(cx);
         self.meet(cx);
@@ -203,6 +221,13 @@ impl Calling {
             let device = calls.settings().output_device_id.clone();
             self.ringing = Some(Ringing::start(speakers, device));
         }
+    }
+
+    fn look_for_meeting(&mut self, cx: &App) {
+        self.meeting = self.now.as_ref().and_then(|(number, view)| {
+            let call = Id::new(view.call.as_ref()?.id.0.as_str())?;
+            aulora_ui_connections::meeting_of(*number, &call, cx)
+        });
     }
 
     fn look_for_refusal(&mut self, cx: &mut Context<Self>) {
@@ -261,6 +286,7 @@ impl Calling {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
                     let counted = this.update(cx, |this, cx| {
                         this.look_for_rings(cx);
+                        this.look_for_meeting(cx);
                         cx.notify();
                     });
                     if counted.is_err() {
@@ -283,12 +309,52 @@ impl Calling {
                 muted: view.media.muted,
                 deafened: view.media.deafened,
             },
-            place: place(account, channel.as_ref()),
+            place: self.place(account, channel.as_ref()),
             server: id_of(account)?,
             route: home()?,
             elapsed: elapsed(account, call.started_at),
             push_to_talk: self.settings(cx).push_to_talk,
         })
+    }
+
+    /// What the present call is called: its meeting, or where it is.
+    fn place(&self, account: &Account, channel: Option<&Id>) -> SharedString {
+        let meeting = self.meeting.as_ref().map(|(_, title)| title.clone());
+        meeting.unwrap_or_else(|| place(account, channel))
+    }
+
+    /// Someone goes to a meeting, or its door has opened. True if they are on their way, and
+    /// false if they are asked about the call that they are in first.
+    pub fn meet_at(&mut self, number: u64, meeting: &Meeting, cx: &mut Context<Self>) -> bool {
+        let target = JoinTarget::Meeting {
+            meeting: meeting.id.as_str().into(),
+            call: meeting.call.as_ref().map(|call| call.as_str().into()),
+            claim: None,
+        };
+        let here = self.now.as_ref().is_some_and(|(own, view)| {
+            let call = view.call.as_ref().map(|call| call.id.0.as_str());
+            *own == number && call.is_some() && call == meeting.call.as_ref().map(Id::as_str)
+        });
+        if self.is_busy() && !here {
+            self.asks = Some(Asks {
+                number,
+                target,
+                title: meeting.title.clone().into(),
+            });
+            cx.notify();
+            return false;
+        }
+        // The page of the calls says why, if this app can't.
+        let _ = self.join(number, target, cx);
+        true
+    }
+
+    /// The answer to [`Asks`].
+    pub fn answer(&mut self, yes: bool, cx: &mut Context<Self>) {
+        if let Some(asks) = self.asks.take().filter(|_| yes) {
+            let _ = self.join(asks.number, asks.target, cx);
+        }
+        cx.notify();
     }
 
     pub fn rings(&self) -> &[Ring] {

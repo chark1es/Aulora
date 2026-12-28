@@ -17,7 +17,9 @@ use aulora_media::{
     transcriber::TranscriberState,
 };
 use aulora_ui_gpui::Shell;
-use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{
+    BorrowAppContext, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle,
+};
 use serde_json::{Value, json};
 
 struct Stage {
@@ -371,6 +373,55 @@ fn whoever_may_starts_a_transcript_and_hears_why_it_did_not(cx: &mut TestAppCont
     stage.choose("Stop the transcript", cx);
     let (_, args) = stage.command("transcripts.stop", cx);
     assert_eq!(args, json!({"transcript": "t1"}));
+}
+
+/// What the page of a meeting does when someone presses "Join", or when a door opens.
+fn meet(stage: &Stage, cx: &mut TestAppContext) {
+    let meeting = json!({
+        "id": "m1", "title": "Trail plan", "description": "", "startsAt": 0,
+        "durationMinutes": null, "leadMinutes": 0, "opensAt": 0, "endsAt": 1, "channel": null,
+        "inviteOnly": true, "people": [], "roles": [], "createdBy": "theo", "status": "open",
+        "locked": false, "call": null, "invited": true, "hosts": false, "early": false,
+        "copied": false,
+    });
+    let meeting: Meeting = serde_json::from_value(meeting).unwrap();
+    cx.update(|cx| {
+        let server = id_of(&stage.people.read(cx).accounts().all()[0]).unwrap();
+        cx.update_global::<aulora_ui_connections::Join, _>(|join, cx| {
+            (join.0)(&server, &meeting, cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn someone_joins_a_meeting_and_agrees_to_what_it_takes(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    meet(&stage, cx);
+    let (op, args) = stage.command("meetings.join", cx);
+    assert_eq!(args["meeting"], "m1");
+    let output = json!({"type": "inUse", "claim": {"call": "c1", "seen": 7}, "count": 2,
+        "people": ["theo"]});
+    stage.hear(Server::Done { op, output }, cx);
+    stage.sees("2 people who aren’t invited", cx);
+    stage.choose("Start the meeting", cx);
+    let (_, args) = stage.command("meetings.join", cx);
+    assert_eq!(args["claim"], json!({"call": "c1", "seen": 7}));
+}
+
+#[gpui::test]
+fn a_door_that_opens_takes_nobody_out_of_their_call(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(None, cx);
+    meet(&stage, cx);
+    stage.sees("Trail plan: you can join now.", cx);
+    stage.choose("Stay here", cx);
+    assert!(!stage.page(cx).contains("Trail plan: you can join now."));
+    meet(&stage, cx);
+    // On the same server, the seat goes over once the meeting has let her in.
+    stage.choose("Leave and join", cx);
+    let (_, args) = stage.command("meetings.join", cx);
+    assert_eq!(args["meeting"], "m1");
 }
 
 #[gpui::test]

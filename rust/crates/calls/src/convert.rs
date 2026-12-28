@@ -1,9 +1,10 @@
 //! The server's words for a call, in the engine's.
 
-use aulora_api::{Code, Id, calls as api, transcripts};
+use aulora_api::{Code, Id, calls as api, meetings, transcripts};
 use aulora_media::control::{
-    AudioTicket, CallKind, CallSnapshot, CallStatus, EndedBecause, Grant, Joined, MediaFlags,
-    Participant, PutOut, PutOutBecause, Refusal, Relay, Rights, SeatIdentity, UserId, VideoCodec,
+    AudioTicket, CallId, CallKind, CallSnapshot, CallStatus, Claim, EndedBecause, Grant,
+    JoinTarget, Joined, MediaFlags, MeetingId, Participant, PutOut, PutOutBecause, Refusal, Relay,
+    Rights, SeatIdentity, UserId, VideoCodec,
 };
 
 /// The server counts in signed numbers, and never below zero.
@@ -122,6 +123,37 @@ pub fn refusal(code: Code) -> Refusal {
         Code::NotFound | Code::Conflict => Refusal::Ended,
         Code::Unavailable | Code::RateLimited | Code::Expired => Refusal::Unreachable,
         Code::Invalid => Refusal::Unavailable,
+    }
+}
+
+/// What came of joining this meeting, which had this call.
+pub fn met(
+    answer: Result<meetings::MeetingEntry, Code>,
+    meeting: MeetingId,
+    call: Option<CallId>,
+) -> Result<Joined, Refusal> {
+    use meetings::MeetingEntry::{Ended, Entered, InUse, MustAsk, NotOpen, Occupied};
+    match answer.map_err(refusal)? {
+        Entered { entry } => joined(Ok(entry)),
+        NotOpen { opens_at } => Err(Refusal::NotOpen {
+            opens_at: count(opens_at),
+        }),
+        MustAsk => Err(Refusal::MustAsk),
+        InUse {
+            claim, count: many, ..
+        } => Err(Refusal::InUse {
+            again: JoinTarget::Meeting {
+                meeting,
+                call,
+                claim: Some(Claim {
+                    call: claim.call.as_str().into(),
+                    seen: claim.seen,
+                }),
+            },
+            count: count(many),
+        }),
+        Occupied => Err(Refusal::Occupied),
+        Ended => Err(Refusal::Ended),
     }
 }
 

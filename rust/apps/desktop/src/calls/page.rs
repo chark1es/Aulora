@@ -14,15 +14,16 @@ use aulora_calls::{
     words,
 };
 use aulora_media::{
-    control::{CallSnapshot, UserId},
+    control::{CallSnapshot, Refusal, UserId},
     engine::{CallView, Command, ParticipantView, Phase, TileKey},
     transcriber::{StoppedBecause, TranscriberState},
     transport::Source,
 };
 use aulora_ui_gpui::{
-    features::Host,
+    features::{self, Host},
     kit::{self, Kind},
 };
+use aulora_workspace::Route;
 use gpui::{
     AnyElement, Context, Div, Entity, EntityId, FocusHandle, KeyDownEvent, MouseButton, ObjectFit,
     PromptButton, PromptLevel, Role, SharedString, Stateful, Subscription, Task, Window, canvas,
@@ -272,6 +273,16 @@ impl CallsView {
                 self.tells("stay", "Leave it there", Kind::Other, Command::Dismiss, cx),
             ]));
         }
+        if let Some(Refusal::InUse { again, count }) = &view.refusal {
+            let words = words::in_use(*count);
+            all.push(kit::status(colors, self.id("in_use"), words, true).into_any_element());
+            let again = Command::Join(again.clone());
+            all.push(row([
+                self.tells("claim", "Start the meeting", Kind::Main, again, cx),
+                self.tells("dismiss", "Cancel", Kind::Other, Command::Dismiss, cx),
+            ]));
+            return all;
+        }
         let ended = view.refusal.as_ref().map(words::refusal);
         if let Some(words) = ended.or(words::notice(view)) {
             all.push(kit::status(colors, self.id("ended"), words, true).into_any_element());
@@ -391,7 +402,23 @@ impl CallsView {
     ) -> AnyElement {
         let colors = self.host.colors(cx);
         let channel = call.and_then(|call| Id::new(call.channel.as_ref()?.0.as_str()));
-        let title = call.map_or("Call".into(), |_| place(account, channel.as_ref()));
+        let calling = self.calling.read(cx);
+        let title = call.map_or("Call".into(), |_| calling.place(account, channel.as_ref()));
+        let meeting = calling.meeting.as_ref().filter(|_| call.is_some());
+        let meeting = meeting.and_then(|(id, _)| {
+            let route = Route::object("meetings", "meeting", id.as_str()).ok()?;
+            let words = "About the meeting";
+            let open = self.act(
+                "call.meeting",
+                words,
+                Kind::Other,
+                cx,
+                move |this, w, cx| {
+                    this.host.open(&route, features::Place::OtherPane, w, cx);
+                },
+            );
+            Some(open)
+        });
         let state = match (view.phase, call) {
             (Phase::Connected, Some(call)) => {
                 let seconds = elapsed(account, call.started_at).as_secs();
@@ -421,6 +448,7 @@ impl CallsView {
                     .child(kit::title(self.id("call.title"), title))
                     .child(kit::note(colors, self.id("call.state"), state)),
             )
+            .children(meeting)
             .child(kit::spoken(self.id("call.phase"), spoken))
             .into_any_element()
     }
