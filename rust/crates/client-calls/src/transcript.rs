@@ -9,7 +9,7 @@ use aulora_api::{
         TranscriptDetail, TranscriptStatus,
     },
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// The stream with the newest ones.
