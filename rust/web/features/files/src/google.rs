@@ -17,7 +17,7 @@ use aulora_api::{
     },
 };
 use aulora_client_files::{
-    link::{END, HAS_ENDED, Standing, asks_holder, depth, ends, standing, turn},
+    link::{self, END, HAS_ENDED, Standing, asks_holder, depth, ends, standing, turn},
     save::Work,
 };
 use aulora_web_client::{Link as Line, StreamUpdate, Subscription};
@@ -174,12 +174,8 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
             (Some(why), Some(holder)) => format!("{why} Ask {}.", workspace().name(holder)),
             (Some(why), None) => why.to_owned(),
         };
-        let words = match stands {
-            Standing::Synced => "Linked to Google Drive. Both are kept the same.",
-            Standing::Gaps => "Linked to Google Drive. Some versions are missing or in doubt.",
-            Standing::Waiting => "The link to Google Drive has stopped until somebody looks at it.",
-            Standing::Stopped => "The link to Google Drive has ended.",
-        };
+        // The copy that Drive has during a conflict has a link of its own, and says so.
+        let (words, _) = link::stands(&link);
         // An ended link says nothing true about Google Drive any more.
         let history = (stands != Standing::Stopped).then(|| depth(&link.history));
         let waiting = link.waiting_since.map(|since| turn(&moment(since)));

@@ -170,6 +170,11 @@ test("a linked file says how its link stands", async ({ owner, member }) => {
   await expect(stands).toContainText("has to agree to them first. Ask Theo Park.");
   await expect(stands).not.toContainText("You can settle this");
   await expect(stands).toContainText("A version of this file has waited since");
+  // The copy of a conflict isn't taken for the file.
+  link.isCopy = true;
+  await page.reload();
+  await expect(stands).toContainText("Google Drive also has a copy with your version.");
+  await expect(stands).not.toContainText("The link to Google Drive has stopped");
 });
 
 test("a link is ended with the keyboard, and goes from every open page", async ({ owner }) => {
