@@ -1,0 +1,117 @@
+//! Starts and stops the audio check, and shows where the sound goes.
+
+use aulora_tokens::Size;
+use jni::{Env, errors::Result, refs::Global, sys::jint};
+
+use super::{Base, Screen, show};
+use crate::{android::*, model::voice::output_name, session::Session, voice, widgets::*};
+
+const TOGGLE_BUTTON: jint = 100;
+const OUTPUT_BUTTON: jint = 101;
+
+const ACCESSIBILITY_LIVE_REGION_POLITE: jint = 1;
+
+const EXPLANATION: &str = "This records from the microphone and plays a quiet test tone. \
+    Nothing is saved or sent.";
+const HIDDEN: &str = "Notifications are off for Aulora, so there is no reminder outside the app \
+    while audio is on.";
+
+pub struct Audio {
+    base: Base,
+    status: Global<TextView<'static>>,
+    hidden: Global<TextView<'static>>,
+    toggle: Global<Button<'static>>,
+    output: Global<Button<'static>>,
+}
+
+impl Audio {
+    pub fn new(env: &mut Env, session: &Session, number: jint) -> Result<Self> {
+        let style = &session.style;
+        let palette = style.palette;
+        let context: &Context = session.activity.as_ref();
+        let frame = Frame::new(env, session, number, "Audio", palette.bg, true)?;
+        // Large text in landscape can need more room than there is.
+        let scroll = ScrollView::new(env, context)?;
+        add(env, &frame.root, &scroll, MATCH_PARENT, 0, 1.)?;
+        let column = LinearLayout::new(env, context)?;
+        column.set_orientation(env, VERTICAL)?;
+        style.pad(env, column.as_ref(), 4, 2)?;
+        let layout = LayoutParams::new(env, MATCH_PARENT, WRAP_CONTENT)?;
+        let group: &ViewGroup = scroll.as_ref();
+        let child: &View = column.as_ref();
+        group.add_view(env, child, &layout)?;
+
+        let status = style.text(env, context, Size::Copy, palette.text, &style.strong)?;
+        let view: &View = status.as_ref();
+        // TalkBack reads each change, such as an interruption.
+        view.set_accessibility_live_region(env, ACCESSIBILITY_LIVE_REGION_POLITE)?;
+        let hidden = style.text(env, context, Size::Ui, palette.text_muted, &style.body)?;
+        set_text(env, &hidden, HIDDEN)?;
+        let explanation = style.text(env, context, Size::Ui, palette.text_muted, &style.body)?;
+        set_text(env, &explanation, EXPLANATION)?;
+        for text in [&status, &hidden, &explanation] {
+            style.pad(env, text.as_ref(), 0, 2)?;
+            add(env, &column, text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        }
+        let accent = Some(palette.accent);
+        let toggle = style.button(env, context, TOGGLE_BUTTON, "", accent, &frame.click)?;
+        add(env, &column, &toggle, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+        let output = style.button(env, context, OUTPUT_BUTTON, "", None, &frame.click)?;
+        name(env, output.as_ref(), "Audio output")?;
+        add(env, &column, &output, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+        Ok(Self {
+            status: env.new_global_ref(&status)?,
+            hidden: env.new_global_ref(&hidden)?,
+            toggle: env.new_global_ref(&toggle)?,
+            output: env.new_global_ref(&output)?,
+            base: Base::new(env, frame)?,
+        })
+    }
+}
+
+impl Screen for Audio {
+    fn root(&self) -> &View<'static> {
+        &self.base.root
+    }
+
+    fn fill(&self, env: &mut Env, session: &Session) -> Result<()> {
+        self.audio_changed(env, session)
+    }
+
+    fn close(&self, env: &mut Env, session: &Session) -> Result<()> {
+        self.base.close(env, session)
+    }
+
+    /// Audio goes on, and its notification leads back.
+    fn back(&self, env: &mut Env, session: &Session) -> Result<()> {
+        session.model.borrow_mut().audio = false;
+        show(env, session)
+    }
+
+    fn click(&self, env: &mut Env, session: &Session, id: jint, _: &View) -> Result<()> {
+        match id {
+            TOGGLE_BUTTON if voice::state().is_on() => voice::stop(env),
+            // Starts once Android reports what the person allowed.
+            TOGGLE_BUTTON => voice::ask(env, &session.activity),
+            OUTPUT_BUTTON => voice::switch_output(env),
+            _ => Ok(()),
+        }
+    }
+
+    fn audio_changed(&self, env: &mut Env, _: &Session) -> Result<()> {
+        let state = voice::state();
+        set_text(env, &self.status, state.status())?;
+        show_if(env, self.hidden.as_ref(), state.is_on() && state.hidden)?;
+        let label = if state.is_on() { "Stop" } else { "Start" };
+        set_text(env, self.toggle.as_ref(), label)?;
+        let output = state.output.filter(|_| state.is_on()).map(output_name);
+        let button: &View = self.output.as_ref();
+        show_if(env, button, output.is_some())?;
+        if let Some(output) = output {
+            set_text(env, self.output.as_ref(), &format!("Output: {output}"))?;
+            let spoken = env.new_string(output)?;
+            button.set_state_description(env, &spoken)?;
+        }
+        Ok(())
+    }
+}

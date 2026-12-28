@@ -10,6 +10,8 @@ pub mod chat;
 mod frame;
 mod id;
 pub mod identity;
+pub mod notifications;
+pub mod people;
 pub use frame::{Client, Server};
 pub use id::Id;
 

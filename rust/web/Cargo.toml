@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 aulora-api = { path = "../crates/api" }
+aulora-api-client = { path = "../crates/api-client" }
 aulora-chat = { path = "../crates/chat" }
 aulora-storage = { path = "../crates/storage" }
 aulora-tokens = { path = "../crates/tokens" }

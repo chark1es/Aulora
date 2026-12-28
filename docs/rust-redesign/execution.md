@@ -28,7 +28,7 @@ files and how parallel work lands. When it disagrees with those two on behavior,
 6. **Dependencies.** Record each new crate in `rust/licenses/inventory.toml`. `quick` checks
    the inventory and the licence policy. When `Cargo.lock` or the inventory conflicts, take
    `main`'s version and apply your additions again. Leave `rust/evidence/m0a/licenses.txt`
-   alone: its hashes are recorded again once per milestone.
+   alone: the recording workflow writes it.
 7. **Don't claim what wasn't observed.** Physical devices, screen readers, live Google,
    GitHub, Apple and Microsoft accounts and reference-hardware timing need the owner. Build
    the code and its automated tests, then list the check under
@@ -82,9 +82,15 @@ Each feature owns `rust/backend/src/<feature>/`, `rust/backend/tests/<feature>*.
 
 - A package opens a pull request early and reports it. The lead watches CI and merges.
 - `benchmark` (M0b) and `identity-archive` (M0c) compare recordings with the current code.
-  They go stale with any app, crate, server or lockfile change and are recorded once per
-  milestone, after that milestone's changes have merged. Every other Rust check must pass
-  before a merge, including `identity`, which runs the real import comparison each time.
+  They go stale with any app, crate, server or lockfile change, so they are red between
+  recordings and every report says so. **They are recorded once when a group of milestones
+  has settled:** its packages and the fixes from its reviews have merged. The lead starts
+  the `Rust recordings` workflow by hand on that commit of `main`, and **nothing merges**
+  until the pull request with the recordings has.
+  [The M0b README](../../rust/m0b/README.md#recording-when-a-group-of-milestones-has-settled)
+  has the steps. A series without a clean pair is registered as what it is. Every other Rust
+  check must pass before a merge, including `identity`, which runs the real import
+  comparison each time.
 - A branch must contain the latest `main`. If every check passed and the only later change is
   a clean merge of `main`, then `quick`, the package's own workflow and the required checks
   are enough on the new head. `main` itself runs everything after each merge.
