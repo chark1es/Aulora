@@ -1,7 +1,7 @@
 //! Uploading what someone has picked. The rules are in `aulora-client-files`.
 use crate::{
     Arrived, Care, Fresh, Held, Tray,
-    care::{Asked, Batch, unsure},
+    care::{Asked, Batch, refusal, unsure},
     clean::{Look, look},
     picture, size_text,
 };
@@ -36,6 +36,8 @@ enum Stand {
     Waiting,
     Here,
     Failed(String),
+    /// Another try would end in the same way.
+    Refused(&'static str),
 }
 
 #[derive(Clone)]
@@ -111,14 +113,21 @@ pub fn draw(shell: Shell) -> AnyView {
         let picked = tray.picked.try_update_value(std::mem::take);
         tray.problem.set(None);
         let picked = picked.unwrap_or_default();
+        // Where only one fits, the next one takes the place of one that failed.
+        if tray.most == 1 && !picked.is_empty() {
+            tray.held.update(|held| held.retain(|one| !one.failed));
+        }
         let room = tray.most.saturating_sub(tray.held.with_untracked(Vec::len));
         last.update_value(|last| *last += 1);
         let batch = Batch::new(last.get_value(), picked.len().min(room));
         for Fresh { file, about, care } in picked {
             if tray.held.with_untracked(Vec::len) >= tray.most {
                 let most = tray.most;
-                tray.problem
-                    .set(Some(format!("At most {most} files can be here.")));
+                tray.problem.set(Some(if most == 1 {
+                    "Only one file can be here.".into()
+                } else {
+                    format!("At most {most} files can be here.")
+                }));
                 break;
             }
             last.update_value(|last| *last += 1);
@@ -202,6 +211,7 @@ pub fn draw(shell: Shell) -> AnyView {
         let (warning, allow) = unsure(row.care);
         let row = StoredValue::new(row);
         let failed = Memo::new(move |_| stand.with(|s| matches!(s, Stand::Failed(_))));
+        let refused = Memo::new(move |_| stand.with(|s| matches!(s, Stand::Refused(_))));
         let asks = Memo::new(move |_| stand.with(|s| *s == Stand::Asking));
         let text = move || match stand.get() {
             Stand::Beginning => "Starting…".to_owned(),
@@ -212,6 +222,7 @@ pub fn draw(shell: Shell) -> AnyView {
             Stand::Asking | Stand::Waiting => "Waits for your answer".into(),
             Stand::Here => "Ready".into(),
             Stand::Failed(why) => why,
+            Stand::Refused(why) => why.into(),
         };
         let part = move || match stand.get() {
             Stand::Going(done, all) => done as f64 / all.max(1) as f64,
@@ -223,7 +234,7 @@ pub fn draw(shell: Shell) -> AnyView {
                 <span class="file-name">{name.clone()}</span>
                 <span class="hint">{size_text(size)}</span>
                 <progress aria-label=name max="1" prop:value=part></progress>
-                <span class="hint" class:problem=move || failed.get()>
+                <span class="hint" class:problem=move || failed.get() || refused.get()>
                     {text}
                 </span>
                 <Show when=move || failed.get()>
@@ -330,9 +341,21 @@ async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
     } else {
         look(&file).await
     };
+    if row.care == Care::Picture {
+        let size = match &found {
+            Look::Cleaned(body, ..) => body.size(),
+            _ => file.size(),
+        };
+        if let Some(why) = refusal(&found, &file.type_(), size) {
+            row.stand.set(Stand::Refused(why));
+            shell.say(why);
+            tray.mark(row.number, None, true);
+            return;
+        }
+    }
     let answer = match (&found, as_it_is, row.care) {
         // It doesn't matter for these.
-        (Look::Nothing, ..) | (Look::Cleaned(..), _, Care::Clean) => Some(false),
+        (Look::Nothing, ..) | (Look::Cleaned(..), _, Care::Clean | Care::Picture) => Some(false),
         (Look::Cleaned(..), Some(answer), _) | (Look::Unsure, Some(answer @ true), _) => {
             Some(answer)
         }

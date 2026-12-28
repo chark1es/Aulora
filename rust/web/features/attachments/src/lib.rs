@@ -120,7 +120,14 @@ pub enum Care {
     Keep,
     /// The person decides, because others can open it.
     Ask,
+    /// For a person's picture and the logo, which everybody sees. Only what every
+    /// browser shows is taken, up to 4 MB. What can't be cleaned is refused, and
+    /// nobody can send it all the same.
+    Picture,
 }
+
+/// For [`Pick`]: what [`Care::Picture`] takes.
+pub const PICTURES: &str = "image/png,image/jpeg,image/gif,image/webp,image/avif";
 
 /// A file as somebody has just picked it.
 struct Fresh {
@@ -326,6 +333,9 @@ pub fn Pick(
     tray: Tray,
     #[prop(default = "Attach files")] label: &'static str,
     #[prop(default = true)] many: bool,
+    /// What the browser offers first. People can still pick something else.
+    #[prop(optional)]
+    accept: &'static str,
 ) -> impl IntoView {
     view! {
         <label class="button pick">
@@ -333,6 +343,7 @@ pub fn Pick(
             <input
                 type="file"
                 multiple=many
+                accept=(!accept.is_empty()).then_some(accept)
                 on:change=move |event| {
                     let field: HtmlInputElement = event_target(&event);
                     tray.add(field.files());

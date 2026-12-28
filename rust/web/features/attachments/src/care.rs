@@ -1,6 +1,6 @@
 //! One question about all files that were picked together, before others can
 //! open them. The words are in `aulora-client-clean`.
-use crate::{Care, clean::Look, tray::Desk};
+use crate::{Care, PICTURES, clean::Look, tray::Desk};
 use aulora_client_clean::{Doing, Kind, Tells, question};
 use std::{
     cell::{Cell, RefCell},
@@ -81,6 +81,21 @@ impl Batch {
             None => desk.answer(&rows, true),
         }
     }
+}
+
+/// The server's own limit for a person's picture and the logo.
+const MOST: f64 = 4. * 1024. * 1024.;
+const WRONG: &str = "It has to be a PNG, JPEG, GIF, WebP or AVIF picture of at most 4 MB.";
+const STUCK: &str = "Aulora can't remove the place and camera data from this picture, so it can't \
+                     be used here. Choose another one.";
+
+/// Why this can't become a picture that everybody sees. `size` is what is left
+/// after cleaning. The server looks at the bytes again.
+pub fn refusal(look: &Look, mime: &str, size: f64) -> Option<&'static str> {
+    if !PICTURES.split(',').any(|own| own == mime) || size > MOST {
+        return Some(WRONG);
+    }
+    matches!(look, Look::Unsure).then_some(STUCK)
 }
 
 /// What to say about one file that can't be cleaned, and the answer that lets
