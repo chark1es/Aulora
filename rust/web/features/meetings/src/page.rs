@@ -10,6 +10,7 @@ use crate::{
 use aulora_api::{
     Id,
     access::{Addon, Permission},
+    calendar::COPY_NOTICE,
     connections::{Access, Connections, Service, State},
     meetings::{CancelMeeting, CopyMeeting, GetMeeting, LockMeeting, Meeting, MeetingStatus},
 };
@@ -302,7 +303,7 @@ fn copy(book: Book, id: StoredValue<Id>, meeting: Memo<Option<Meeting>>) -> AnyV
     view! {
         <Show when=move || ready.get()>
             <Toggle label="In my Google Calendar" checked=copied on_change=change />
-            <p class="hint">"Aulora keeps this copy up to date."</p>
+            <p class="hint">{COPY_NOTICE}</p>
         </Show>
     }
     .into_any()
