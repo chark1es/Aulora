@@ -30,6 +30,8 @@ evidence=${AULORA_EVIDENCE:-$work/evidence}
 mkdir -p "$evidence"
 runs=0
 said=()
+# With a place in it, as a camera writes it. Made up, like everything on the server.
+photo=$work/aulora-photo.jpg
 
 # The keys of an Info.plist: <file> <type> <identifier> <executable>
 plist() {
@@ -107,6 +109,7 @@ describe_run() {
 			<key>AULORA_APP</key><string>$(plutil -extract CFBundleIdentifier raw -o - "$2/Info.plist")</string>
 			<key>AULORA_LOOK_FOR</key><string>$3</string>
 			<key>AULORA_SERVER</key><string>${AULORA_SERVER:-}</string>
+			<key>AULORA_PHOTO</key><string>$photo</string>
 			<key>AULORA_PICTURES</key><string>$(cd "$evidence" && pwd)/$version-run-$runs</string>
 		</dict>
 		<key>TestingEnvironmentVariables</key>
@@ -177,6 +180,12 @@ can_fail() {
   [[ "$passed/$failed" == 0/1 ]] && grep -q "doesn't show" "$1/summary.json"
 }
 
+# <folder> <simulator> <app>. The audit has to find what is wrong with the probe.
+finds_faults() {
+  run_checks "$1" "$2" "$3" "" AuloraProbeChecks/testAudit
+  [[ "$passed/$failed" == 0/1 ]] && grep -q "the audit found" "$1/summary.json"
+}
+
 # <folder> <simulator> <app> <text>. One that isn't found must not go unnoticed.
 passes() {
   local count
@@ -213,6 +222,28 @@ check_server() {
     "${run[@]}" testServerReturns 1/0 || true
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "what somebody else writes comes in" "${run[@]}" testServerNews 1/0 || true
+  step "a message that isn't an answer doesn't look like one" \
+    "${run[@]}" testTalkAnswer 0/1 reply || true
+  step "they answer one message" "${run[@]}" testTalkAnswer 1/0 || true
+  step "another emoji isn't taken for the right one" \
+    "${run[@]}" testTalkReaction 0/1 rocket || true
+  step "nobody else's reaction is made up" "${run[@]}" testTalkReaction 0/1 chat.react || true
+  step "an emoji is found by its name, and said by it" "${run[@]}" testTalkReaction 1/0 || true
+  # Among the simulator's own photos, it is the only new one.
+  if step "the phone has a photo" xcrun simctl addmedia "$2" "$photo"; then
+    step "no photo is sent that nobody picked" "${run[@]}" testTalkPhoto 0/1 photo || true
+    step "a photo that still says its place is noticed" \
+      "${run[@]}" testTalkPhoto 0/1 cleaning || true
+    step "a photo is sent without its place, and opened" "${run[@]}" testTalkPhoto 1/0 || true
+  fi
+  step "nobody hears of calls without asking" "${run[@]}" testTalkNoCalls 0/1 call || true
+  step "a server without calls says so" "${run[@]}" testTalkNoCalls 1/0 || true
+  # It opens the photo, which has to be the last message for that.
+  step "everyone can use the conversations" "${run[@]}" testTalkAudit 1/0 || true
+  # Last, because it writes more than a screen can show.
+  step "the search finds nothing that nobody wrote" \
+    "${run[@]}" testTalkSearch 0/1 chat.send || true
+  step "the search leads to a message, and back" "${run[@]}" testTalkSearch 1/0 || true
 }
 
 # <simulator> <app>. Without the test runner, to tell the app's faults from the runner's.
@@ -274,6 +305,9 @@ cargo rustc --locked -p aulora-mobile-ios --target "$triple" --example probe -- 
   -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$entitlements"
 package_probe "$work"
 package_checks "$work/checks" "$built/libchecks.dylib"
+if [[ -n "${AULORA_SERVER:-}" ]]; then
+  node "$here/../../mobile-android/device/server/photo.mjs" "$photo"
+fi
 
 worked=0
 for version in "$@"; do
@@ -297,6 +331,8 @@ for version in "$@"; do
   if step "the app opens and goes on" opens "$phone" "$app"; then
     step "the runner runs a Rust check, which can fail" \
       can_fail "$work/checks" "$phone" "$work/Probe.app" || true
+    step "an audit finds what nobody can use" \
+      finds_faults "$work/checks" "$phone" "$work/Probe.app" || true
     step "the app passes every check" passes "$work/checks" "$phone" "$app" \
       "Enter the address of your workspace’s server." || true
   fi

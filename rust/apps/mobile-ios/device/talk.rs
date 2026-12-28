@@ -1,0 +1,247 @@
+//! Conversations with the real server: answering, reacting, photos and searching. Mira writes
+//! meanwhile. Each check makes words of its own, so that none finds what another one has left.
+
+use objc2_foundation::NSSize;
+
+use crate::{
+    check::given,
+    phone::{App, Kind, until},
+    server::{
+        Audits, CHANNEL, FIRST, LAKE, after, asks, does, fetches, go_back, leaves_out, lists, once,
+        way_back,
+    },
+};
+
+const MIRA: &str = "Mira Solen";
+/// A voice channel, from `sections.mjs`.
+const FIRE: &str = "fireside";
+
+fn says(words: &str) -> String {
+    let args = format!(r#"{{"channel": "@lake", "body": "{words}"}}"#);
+    does("mira", "chat.send", &args)
+}
+
+fn open(channel: &str) -> App {
+    let app = lists();
+    app.begins(Kind::Row, channel).tap();
+    app.element(Kind::Area, "Message").wait();
+    app
+}
+
+/// Theo reads what Mira has just written, and answers that message and no other.
+pub fn answers() {
+    let (said, own) = (once("Who brings the rope"), once("It is in the car"));
+    let app = open(LAKE);
+    says(&said);
+    app.contains(Kind::Row, &said).tap();
+    if leaves_out("reply") {
+        way_back(&app).tap();
+    } else {
+        app.element(Kind::Row, "Reply").tap();
+        app.begins(Kind::Text, &format!("Replying to {MIRA}: {said}"))
+            .wait();
+    }
+    app.element(Kind::Area, "Message").tap();
+    app.types(&own);
+    app.element(Kind::Button, "Send").tap();
+    // Nothing follows once the server has it.
+    app.ends(Kind::Row, &format!(", in reply to {MIRA}: {said}: {own}"))
+        .wait();
+}
+
+/// One emoji out of all, found by its name and said by it. Then Mira takes the same one.
+pub fn reacts() {
+    let said = once("The hut has a new roof");
+    let app = open(LAKE);
+    let sent = says(&said);
+    app.contains(Kind::Row, &said).tap();
+    app.element(Kind::Row, "More emojis…").tap();
+    app.element(Kind::Search, "Search emojis").tap();
+    let name = if leaves_out("rocket") {
+        "anchor"
+    } else {
+        "rocket"
+    };
+    app.types(name);
+    app.element(Kind::Button, name).tap();
+    app.ends(Kind::Row, &format!("{said}. rocket 1 reaction, with yours"))
+        .wait();
+    let message = after(&sent, r#""id":""#);
+    let args = format!(r#"{{"message": "{message}", "emoji": "🚀", "on": true}}"#);
+    does("mira", "chat.react", &args);
+    app.ends(
+        Kind::Row,
+        &format!("{said}. rocket 2 reactions, with yours"),
+    )
+    .wait();
+    let bare = app.contains(Kind::Row, "🚀");
+    assert!(!bare.is_there(), "a row is read with the sign itself");
+}
+
+/// From the phone's library to everybody else. `photo.mjs` has made it, held sideways and with
+/// a place in it.
+pub fn sends_a_photo() {
+    const SECRETS: [&str; 2] = ["AuloraTestCamera", "AuloraTestPlace"];
+    let has = |bytes: &[u8], word: &str| {
+        let mut parts = bytes.windows(word.len());
+        parts.any(|part| part == word.as_bytes())
+    };
+    let photo = std::fs::read(given("AULORA_PHOTO")).expect("prove.sh has made a photo");
+    assert!(
+        SECRETS.iter().all(|word| has(&photo, word)),
+        "the photo has no place to begin with"
+    );
+    let own = once("The view from the hut");
+    let app = open(LAKE);
+    app.element(Kind::Area, "Message").tap();
+    app.types(&own);
+    if !leaves_out("photo") {
+        app.element(Kind::Button, "Add files").tap();
+        app.element(Kind::Button, "Photos").tap();
+        app.own_photo().tap();
+        // The word for it differs between versions of iOS.
+        let [add, done] = ["Add", "Done"].map(|name| app.element(Kind::Button, name));
+        until("the photo can be taken", || {
+            add.is_enabled() || done.is_enabled()
+        });
+        let take = if add.is_there() { add } else { done };
+        take.tap();
+    }
+    let send = app.element(Kind::Button, "Send");
+    until("the message can be sent", || send.is_enabled());
+    send.tap();
+    // What it is follows once the server has said so.
+    let row = app.like(Kind::Row, &format!("*: {own}. *, Picture, *"));
+    row.wait();
+
+    let args = r#"{"channel": "@lake", "from": {"type": "newest"}, "limit": 1}"#;
+    let newest = asks("mira", "chat.history", args);
+    let mut sent = fetches("mira", after(&newest, r#""attachments":[""#));
+    if leaves_out("cleaning") {
+        sent.clone_from(&photo);
+    }
+    // The picture itself is as it was.
+    assert!(
+        sent.starts_with(&[0xff, 0xd8]) && sent.ends_with(&photo[photo.len() / 2..]),
+        "Mira gets another photo, in {} bytes",
+        sent.len()
+    );
+    for word in SECRETS {
+        assert!(!has(&sent, word), "the photo still says {word}");
+    }
+
+    row.tap();
+    let picture = opened(&app);
+    // The camera was held sideways, and says so beside the place. Only the place may go.
+    assert!(
+        picture.height > picture.width,
+        "the photo lies on its side: {picture:?}"
+    );
+}
+
+/// The size of the photo that somebody has just opened, once it is there.
+fn opened(app: &App) -> NSSize {
+    let picture = app.element(Kind::Image, "Picture");
+    until("the photo is there", || {
+        picture.is_there() && picture.frame().size.height > 0.
+    });
+    picture.frame().size
+}
+
+/// To a message far up, and back to what was found. The phone offers the same words again.
+pub fn searches() {
+    const LATER: usize = 30;
+    let words = once("Kestrel").replace(' ', "");
+    let said = format!("{words} is where the ford is");
+    says(&said);
+    for at in 1..=LATER {
+        says(&format!("Mark {at} is on the left"));
+    }
+    let app = open(LAKE);
+    go_back(&app);
+    app.element(Kind::Button, "Search").tap();
+    let field = app.element(Kind::Search, "Search messages");
+    field.tap();
+    app.types(&words);
+    let found = app.begins(Kind::Row, &format!("{MIRA} · {LAKE}, {said}"));
+    found.tap();
+    app.element(Kind::Area, "Message").wait();
+    app.contains(Kind::Row, &format!(": {said}")).wait();
+    let last = app.contains(Kind::Row, &format!("Mark {LATER} is"));
+    assert!(
+        !last.is_there(),
+        "it went to the end, and not to the message"
+    );
+
+    way_back(&app).tap();
+    found.wait();
+    assert_eq!(field.text(), words, "the search has other words now");
+    app.element(Kind::Button, "Clear text").tap();
+    app.element(Kind::Row, &words).tap();
+    until("the earlier words are in the field", || {
+        field.text() == words
+    });
+    found.wait();
+}
+
+/// This server has no calls, so nobody can come into one, and there is no page before it. The
+/// button tells why, without taking away what someone writes.
+pub fn explains_calls() {
+    let app = open(FIRE);
+    let field = app.element(Kind::Area, "Message");
+    field.tap();
+    app.types(&once("On our way"));
+    let written = field.text();
+    if !leaves_out("call") {
+        app.element(Kind::Button, "Call").tap();
+    }
+    app.begins(Kind::Text, "Calls aren").wait();
+    assert_eq!(field.text(), written, "the words in the field are others");
+    let join = app.element(Kind::Button, "Join");
+    assert!(!join.is_there(), "there is a way into a call");
+}
+
+/// After the photo, which it opens, and before the search, which writes a lot below it.
+pub fn everyone_can_use_it() {
+    let mut audits = Audits::default();
+    let app = open(CHANNEL);
+    app.contains(Kind::Row, FIRST).wait();
+    audits.look(&app, "conversation");
+    app.contains(Kind::Row, FIRST).tap();
+    app.element(Kind::Row, "Reply").wait();
+    audits.look(&app, "message");
+    app.element(Kind::Row, "More emojis…").tap();
+    app.element(Kind::Search, "Search emojis").wait();
+    audits.look(&app, "emojis");
+
+    let app = open(CHANNEL);
+    app.contains(Kind::Row, FIRST).tap();
+    app.element(Kind::Row, "Reply").tap();
+    // It is still there without the keyboard, which is Apple's.
+    app.begins(Kind::Text, "Replying to ").wait();
+    go_back(&app);
+    app.begins(Kind::Row, CHANNEL).tap();
+    app.begins(Kind::Text, "Replying to ").wait();
+    audits.look(&app, "answer");
+    app.element(Kind::Button, "Cancel").tap();
+    go_back(&app);
+
+    app.element(Kind::Button, "Search").tap();
+    app.element(Kind::Search, "Search messages").tap();
+    // The last key closes the keyboard.
+    app.types("october\n");
+    app.begins(Kind::Row, &format!("{MIRA} · {CHANNEL}, "))
+        .wait();
+    audits.look(&app, "search");
+
+    let app = open(FIRE);
+    app.element(Kind::Button, "Call").tap();
+    app.begins(Kind::Text, "Calls aren").wait();
+    audits.look(&app, "no-calls");
+
+    let app = open(LAKE);
+    app.like(Kind::Row, "*, Picture, *").tap();
+    opened(&app);
+    audits.look(&app, "photo");
+    audits.end();
+}
