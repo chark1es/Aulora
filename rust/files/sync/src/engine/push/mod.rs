@@ -51,7 +51,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         let mut db = self.pool.acquire().await?;
         let link = store::load_link(&mut db, &claim.link.id).await?;
-        let refused = barred(&mut db, &link).await?;
+        let refused = barred(self.files.host(), &mut db, &link).await?;
         drop(db);
         if link.state != LinkState::Active {
             return Ok(Outcome::Done);

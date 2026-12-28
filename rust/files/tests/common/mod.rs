@@ -79,6 +79,10 @@ impl KeyProvider for Keys {
     fn key(&self, version: u32) -> Option<Zeroizing<[u8; 32]>> {
         (version == 1).then(|| Zeroizing::new(self.0))
     }
+
+    fn digest_key(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new([7; 32])
+    }
 }
 
 /// A hang is a failure, not a stuck job.
@@ -249,7 +253,7 @@ impl Env {
     pub async fn consistent(&self) {
         let dangling = self
             .count(
-                "SELECT count(*) FROM object_refs r JOIN objects o ON o.key=r.object_key
+                "SELECT count(*) FROM file_object_refs r JOIN file_objects o ON o.key=r.object_key
                  WHERE o.state<>'live'",
             )
             .await;
@@ -258,7 +262,7 @@ impl Env {
             "a reference names an unpublished or claimed key"
         );
         let referenced: Vec<String> = sqlx::query_scalar(
-            "SELECT r.object_key FROM object_refs r JOIN revisions v ON v.id=r.revision_id
+            "SELECT r.object_key FROM file_object_refs r JOIN file_revisions v ON v.id=r.revision_id
              WHERE v.save_id<>'pad'",
         )
         .fetch_all(&self.pool)

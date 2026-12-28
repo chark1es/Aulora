@@ -10,7 +10,7 @@
 use crate::{
     Caller, Error, Result, State, View, command, hub::Wake, module::Event, people::Connection,
 };
-use aulora_api::{Client, Code, Id, MAX_CLIENT_FRAME, MAX_SERVER_FRAME, Server};
+use aulora_api::{Client, Code, Id, MAX_LARGE_FRAME, MAX_SERVER_FRAME, Server};
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     response::Response,
@@ -41,8 +41,8 @@ const BATCH: i64 = 100;
 const SIGNALS_PER_SECOND: u32 = 20;
 
 pub(crate) fn upgrade(ws: WebSocketUpgrade, state: State, caller: Caller) -> Response {
-    ws.max_message_size(MAX_CLIENT_FRAME)
-        .max_frame_size(MAX_CLIENT_FRAME)
+    ws.max_message_size(MAX_LARGE_FRAME)
+        .max_frame_size(MAX_LARGE_FRAME)
         .write_buffer_size(0)
         .max_write_buffer_size(MAX_SERVER_FRAME + 1024)
         .on_upgrade(move |ws| async move {
@@ -193,6 +193,13 @@ impl Peer {
     }
 
     async fn input(&mut self, text: &str) -> anyhow::Result<()> {
+        if !command::fits(&self.state, text.as_bytes()) {
+            let op = command::head(text.as_bytes()).and_then(|head| Id::new(head["op"].as_str()?));
+            return match op {
+                Some(op) => self.answer(op, Err(Error::too_large())).await,
+                None => self.send(&Server::Invalid).await,
+            };
+        }
         let Ok(frame) = serde_json::from_str::<Client>(text) else {
             return self.send(&Server::Invalid).await;
         };

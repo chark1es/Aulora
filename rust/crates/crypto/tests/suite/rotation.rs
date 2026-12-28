@@ -249,6 +249,26 @@ async fn an_outage_keeps_keys_that_are_already_loaded() {
     assert_eq!(cold.readiness()[0].state, KeyState::Ready);
 }
 
+#[tokio::test]
+async fn one_version_can_be_tried_again_alone() {
+    let manager = Flaky::new(1, &[4]);
+    let providers = Providers::new("1", "kek", manager);
+    let registry = Memory::default();
+    let ring = Keyring::load(&providers, &[]).await;
+    rotate(&ring, &providers, &registry).await.unwrap();
+    let mut rows = registry.rows.lock().unwrap().clone();
+    // The fourth call fails.
+    let cold = Keyring::load(&providers, &rows).await;
+    assert_ne!(cold.readiness()[0].state, KeyState::Ready);
+    // What the registry says about the active version meanwhile isn't followed.
+    rows[0].status = Status::Retired;
+    cold.retry(&providers, &rows).await;
+    assert_eq!(cold.readiness()[0].state, KeyState::Ready);
+    assert_eq!(cold.active_version().as_deref(), Some("1"));
+    cold.retry(&providers, &[]).await;
+    assert_eq!(cold.readiness().len(), 1);
+}
+
 /// Versions from 1.x have no check. Rotation waits until real data proved them.
 #[tokio::test]
 async fn imported_versions_are_proven_before_rotation() {

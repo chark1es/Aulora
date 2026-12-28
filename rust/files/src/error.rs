@@ -1,4 +1,4 @@
-use crate::StoreError;
+use crate::{Loss, StoreError};
 
 /// Messages never carry keys, plaintext or URLs.
 #[derive(Debug, thiserror::Error)]
@@ -16,6 +16,14 @@ pub enum Error {
     Moved,
     #[error("the revision's bytes are no longer retained")]
     Gone,
+    #[error("the revision's bytes were lost before a restore")]
+    Lost,
+    /// A restore found these, and they were not all accepted. Nothing changed.
+    #[error("{} stored objects are missing or altered", .0.len())]
+    Losses(Vec<Loss>),
+    /// The host has no room for these bytes, and says why.
+    #[error("{0}")]
+    Full(String),
     #[error("writes, sync and collection are disabled")]
     Closed,
     #[error("invalid input: {0}")]
@@ -34,6 +42,9 @@ pub enum Error {
     Store(#[from] StoreError),
     #[error("database: {0}")]
     Db(#[from] sqlx::Error),
+    /// The server around the log could not answer.
+    #[error("host: {0}")]
+    Host(String),
     #[error("migration: {0}")]
     Migrate(String),
 }
@@ -44,6 +55,7 @@ impl Error {
         matches!(
             self,
             Self::StageLost
+                | Self::Full(_)
                 | Self::Missing
                 | Self::Altered
                 | Self::NoKey(_)

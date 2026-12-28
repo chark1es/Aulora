@@ -1,7 +1,8 @@
 //! The devices that can be woken. Each belongs to one session and goes with it.
 use super::push::Kind;
 use crate::{
-    Answer, Caller, Ctx, Error, Handle, Result, State, View, limit, outbound::public_url, stored_id,
+    Answer, Caller, Ctx, Error, Handle, Result, State, View, http::Body, limit,
+    outbound::public_url, stored_id,
 };
 use aulora_api::{
     Id,
@@ -57,7 +58,7 @@ fn target(target: PushTarget) -> Result<(Kind, String)> {
 pub(super) async fn register(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<RegisterDevice>,
+    Body(wire): Body<RegisterDevice>,
 ) -> Result<Json<Registered>> {
     {
         let mut db = state.pool().acquire().await?;

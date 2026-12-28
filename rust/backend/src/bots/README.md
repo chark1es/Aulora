@@ -1,0 +1,117 @@
+# Bots
+
+Accounts that a program acts through. The wire types and addresses are in
+[`bots.rs`](../../../crates/api/src/bots.rs). Rights come from [access](../access/README.md), and
+[incoming webhooks](../webhooks/README.md) are a feature of their own.
+
+## Rules
+
+- **A bot is a member** with an account named `bot_<id>`, and holds exactly what it was granted. It gets
+  nothing from the everyone role. `BLOCKED` lists what no bot ever gets, whoever grants it.
+- **Nobody gives a bot more than they hold,** and nobody changes the code, environment or token of a bot
+  that holds more than they do. Otherwise the bot would be a way around the first rule.
+- **Whoever adds a channel to a bot's list has to see it.** A private channel also needs the bot as one of
+  its people.
+- **Switching off, revoking or deleting ends the bot's sessions at once,** by the same rule as for people.
+- **What a bot wrote stays,** also when it is deleted. `bots.names` still has its name.
+- **Files, variables and logs are sealed.** Values of variables go in and never come out, except to the runner.
+
+## What a program does
+
+1. It sends its API token as `Authorization: Bot abt_…` to `POST /bots/token` and gets a session for an
+   hour. Using the session doesn't extend it. A token is exchanged at most 60 times a minute.
+2. With `Authorization: Bearer …` it uses the same commands, queries and streams as people do. The server
+   checks each of them for the bot, so there is no second list of rights to keep.
+3. It listens on `chat:<channel>`, or it asks `POST /v2/bots/events` with a cursor.
+
+**Events** are messages and reactions of the last hour in channels that the bot may read at that moment.
+Messages are read when the bot asks, so one that was deleted meanwhile has no text. Without a cursor only
+later events come. `missed` says that some are gone, after more than an hour or after a restored backup.
+
+Senders write events without a place, so they never wait for each other. The next question gives out the
+places. That way no event slips in behind a cursor, which a plain counter wouldn't guarantee.
+
+## Programs with the old SDKs
+
+The published SDKs go on working through a bridge at `/bots/v1`. Whoever runs a bot changes two settings:
+
+| Setting | Value |
+| --- | --- |
+| `AULORA_SITE_URL` | `https://<workspace>` |
+| `AULORA_CONVEX_URL` | `https://<workspace>/bots/v1` |
+
+It can't stay at the old Convex address, because the adapter for old clients answers there and never takes
+a write. The API token stays the same.
+
+The bridge has the eight functions that the SDKs have methods for: `botEvents:poll`, `channels:list`,
+`messages:list`, `messages:send`, `messages:edit`, `messages:remove`, `reactions:toggle` and
+`members:list`. They become the commands and queries of 2.0, with the same rights and limits.
+
+**`bot.call` reached every function of Convex. It ends here** (audit row T11). Its replacement is the API
+of 2.0: every command and query in [`aulora-api`](../../../crates/api/src/lib.rs) that the bot's rights
+allow. These programs break and need a change:
+
+- everything that calls another function, such as `messages:listThread`, `messages:pin`, `files:*`,
+  `kanban:*` or `notes:*`. They get an error that names the function
+- programs that read `overrides` or `memberIds` of a channel, which are empty or missing now
+- programs that remove a reaction in a channel whose history they can't read
+- programs that speak to Convex without an SDK, for example over its WebSocket.
+
+Before the move, an operator can find them by searching the bots' code for `call(`.
+
+## Code
+
+Each change of files or variables makes a **revision** that never changes. Nothing runs before a person
+**deploys** a revision, with exactly the files and variables that it has. The server keeps the last fifty
+and the deployed one.
+
+An AI client works through **MCP** at `/api/mcp`, with a token that a person makes for reading or writing,
+for some bots or all, and for up to a year. The token never holds more than its creator does at that
+moment. It writes drafts. It can't deploy, switch a bot on, restart it, grant anything, or see a value or
+token. The audit decided this (T13). In 1.x such a client could start what it wrote.
+
+## Hosted bots, and question Q2
+
+Whether 2.0 may ship interpreters for TypeScript and Python is
+[open](../../../../docs/rust-redesign/feature-audit.md#open-questions-for-the-product-owner). This server
+has everything beside the runner: revisions, sealed variables, desired and reported state, bounded logs and
+the runner's protocol of 1.x. So the 1.x runner can serve it.
+
+**One switch.** `AULORA_HOSTED_BOTS=true`, together with `BOT_RUNNER_TOKEN`. The token alone starts nothing,
+because every 1.x installation has one. The runner needs `CONVEX_HTTP_URL=http://<server>` and
+`CONVEX_SELF_HOSTED_URL=http://<server>/bots/v1`.
+
+| Answer to Q2 | What it means |
+| --- | --- |
+| **No** | Leave the switch off and remove the runner from the distribution. Programs run elsewhere with their API token. Code and variables stay readable for export, and `Deploy` is refused. The `/bots/runner` routes, `deployed`, `status` and `bot_logs` can go later. MCP and the editor then only keep source |
+| **Yes, in the 1.x runner** | Ship its container with the switch off by default. It installs packages from npm and PyPI on every start, with network access. That is the gap that T06 wants closed. Its SDKs need the bridge for as long as they are published |
+| **Yes, in a Rust supervisor** (T05) | The same protocol works for it. T06 adds locked dependencies that are resolved when a revision is deployed, so the build result has to be stored with the revision. That is a new table and one more state |
+| **Only some languages** | Refuse the others in `Deploy`. Revisions keep their language, so nothing is lost |
+
+Known values and tokens are blacked out in logs. A program can still print them in another form, so
+whoever reads logs is trusted with the bot.
+
+## For other features
+
+- **Licensing** must not count bots. An account with a row in `bots` is a bot. The authors of webhooks aren't members at all.
+- **People** gets names from `bots.names` and `webhooks.names`. A bot's nickname is its name.
+- **Files.** A bot sends uploads like a person, with `AttachFiles`.
+- **The installer** sets the switch, and routes `/bots/`, `/v2/`, `/api/mcp` and `/api/webhooks/` to this
+  server. `/bots/runner/` should be reachable only for the runner.
+- **Desktop** compares `bots.source` of a revision with that of the deployed one, to show what a person is
+  about to approve. `changed` marks variables, because their values can't be shown.
+- **Rotating keys** has to re-seal `bot_files.content` (`bot.file`), `bot_revisions.env` (`bot.env`) and
+  `bot_logs.line` (`bot.log`), each with the bot's ID as the record. `bot_events` live only for an hour.
+
+## Tables for the import
+
+| 1.x | 2.0 |
+| --- | --- |
+| `bots` | `bots`, with `revision` as it is and `deployed` empty, so that no program starts twice. `tokenHash` goes from hexadecimal to `token_hash`, and the token goes on working. Leave `hostedTokenHash`, `status` and `restartNonce`. One row in `bot_revisions` has the language and `envCiphertext`. Whether it is switched on is `users.disabled_at`, which identity imports. Grants are access's part |
+| `botFiles` | `bot_files`, with the bot's revision as `since`. The sealed content stays as it is, and `bytes` is counted after opening it |
+| `botLogs` | `bot_logs`, by creation time |
+| `botMcpTokens` | `mcp_tokens`, with `tokenHash` from hexadecimal. The tokens go on working |
+| `botEvents`, `botRunner` | Nothing. Events last an hour |
+
+Bots that ran in the 1.x runner stand still after the move until a person deploys them. The report
+of the import has to name each of them, so that nobody wonders why a bot is silent.

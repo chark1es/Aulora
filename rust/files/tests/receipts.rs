@@ -26,7 +26,7 @@ async fn a_replay_returns_the_original_without_uploading() {
         second
     );
     assert_eq!(env.store.puts.load(SeqCst), puts);
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 2);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 2);
     env.drop_database().await;
 }
 
@@ -48,7 +48,7 @@ async fn a_reused_save_id_with_another_payload_is_rejected() {
         assert_is!(refused, Err(Error::Reused));
     }
     assert_eq!(env.store.puts.load(SeqCst), puts);
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 2);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 2);
     env.drop_database().await;
 }
 
@@ -70,8 +70,8 @@ async fn publishing_rechecks_the_receipt_under_lock() {
     };
     let (first, second) = tokio::join!(publish(&one), publish(&two));
     assert_eq!(first, second);
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 2);
-    assert_eq!(env.count("SELECT count(*) FROM object_refs").await, 2);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 2);
+    assert_eq!(env.count("SELECT count(*) FROM file_object_refs").await, 2);
     env.clock.advance(DAY);
     assert_eq!(env.files.collect().await.unwrap().deleted, 1);
     env.consistent().await;
@@ -113,10 +113,10 @@ async fn history_is_immutable() {
     let base = create(&env.files, &mira, F).await;
     save(&env.files, &mira, F, base, "next").await;
     for change in [
-        "UPDATE revisions SET digest=decode(repeat('00',32),'hex')",
-        "DELETE FROM revisions",
-        "UPDATE revision_parents SET parent_id=parent_id",
-        "DELETE FROM revision_parents",
+        "UPDATE file_revisions SET digest=decode(repeat('00',32),'hex')",
+        "DELETE FROM file_revisions",
+        "UPDATE file_parents SET parent_id=parent_id",
+        "DELETE FROM file_parents",
     ] {
         let refused = sqlx::query(change).execute(&env.pool).await;
         assert!(refused.is_err(), "{change}");
@@ -168,7 +168,7 @@ async fn a_concurrent_duplicate_waits_for_the_receipt() {
     let first = within(first).await.unwrap().unwrap();
     let second = within(second).await.unwrap().unwrap();
     assert_eq!(first, second);
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 2);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 2);
     env.drop_database().await;
 }
 
@@ -209,16 +209,16 @@ async fn a_commit_that_happened_unheard_is_reported_as_done() {
     let (env, _proxy, mira, base, result) = send_through(Cut::Delivered).await;
     let done = result.unwrap();
     assert_eq!(save(&env.files, &mira, F, base, "cut").await, done);
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 2);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 2);
 }
 
 #[tokio::test]
 async fn a_commit_that_never_arrived_is_reported_as_failed() {
     let (env, _proxy, mira, base, result) = send_through(Cut::Dropped).await;
     assert_is!(result, Err(Error::Db(_)));
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 1);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 1);
     save(&env.files, &mira, F, base, "cut").await;
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 2);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 2);
 }
 
 #[tokio::test]
@@ -229,5 +229,5 @@ async fn a_commit_still_undecided_is_reported_as_unknown() {
     // The same save ID settles it.
     let done = within(save(&env.files, &mira, F, base, "cut")).await;
     assert_eq!(done.head, done.revision);
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 2);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 2);
 }

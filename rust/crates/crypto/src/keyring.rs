@@ -93,6 +93,14 @@ impl Keyring {
         self.merge(fetch(providers, records).await);
     }
 
+    /// Obtains only these versions again, for example because their manager was
+    /// away. The others and the choice of the active one stay as they are.
+    pub async fn retry(&self, providers: &Providers, records: &[VersionRecord]) {
+        let mut fresh = fetch(providers, records).await;
+        fresh.active = self.active_version();
+        self.merge(fresh);
+    }
+
     pub(crate) fn adopt(&self, fresh: Self) {
         self.merge(fresh.0.into_inner().unwrap_or_else(PoisonError::into_inner));
     }

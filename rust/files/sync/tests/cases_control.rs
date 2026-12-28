@@ -4,7 +4,7 @@
 
 mod common;
 
-use aulora_sync::LinkState;
+use aulora_drive_sync::LinkState;
 use common::*;
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 
@@ -409,7 +409,7 @@ both!(
 
 /// The revisions whose bytes are held for a delivery.
 async fn held_for_delivery(world: &World) -> Vec<i64> {
-    let held = "SELECT h.revision_id FROM holds h JOIN revisions v ON v.id=h.revision_id
+    let held = "SELECT h.revision_id FROM file_holds h JOIN file_revisions v ON v.id=h.revision_id
                 WHERE v.file_id=$1 AND h.reason='pending_delivery' ORDER BY 1";
     sqlx::query_scalar(held)
         .bind(&world.file)

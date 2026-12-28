@@ -27,7 +27,7 @@ Convex. Nothing from the rebuild has shipped.
 | Board and Notes | Add, move and filter cards. Edit itinerary and packing entries, check off items. Changes last for the desktop session |
 | Calendar and Meetings | Inspect and add entries to a shared sample schedule. No invitations or provider sync |
 | For you and GitHub | Inbox links to chats and an expandable sample review queue. No GitHub account connection |
-| Drive | Integration resumed 28 December, not connected yet |
+| Drive | Integration resumed 28 December. The server has it, the app not yet |
 | [iOS](../../rust/apps/mobile-ios/README.md) and [Android](../../rust/apps/mobile-android/README.md) | Offline previews with ten conversations, quoted replies, system themes, search with navigation among matching messages, copying and editing local sends. Each device caches drafts, pending quotes, recent sends and the selected chat. Android is still a spike |
 | Web | Not started |
 
@@ -37,8 +37,8 @@ Convex. Nothing from the rebuild has shipped.
 | --- | --- | --- |
 | Message server and sync | `rust/server`, `rust/crates/sync` | Merged. Speed measured on Linux only |
 | Import from 1.9.1 | `rust/import`, `rust/m0c` | Merged. Tested on made-up data only |
-| File history, and engines that read and edit Word, Excel, PowerPoint, PDF, images and text | `rust/files` | Merged, not connected to the server or the app. No result has been opened in Microsoft Office yet |
-| Drive sync, and an adapter for Google Drive | `rust/files/sync` | Merged. Tested only against fakes, never Google |
+| File history, and engines that read and edit Word, Excel, PowerPoint, PDF, images and text | `rust/files` | The history and the engines are in the server (`rust/backend/src/files`). No app is connected to them yet. No result has been opened in Microsoft Office yet |
+| Drive sync, and an adapter for Google Drive | `rust/files/sync` | In the server, without accounts until the connections package. Tested only against fakes, never Google |
 
 ## Drive and Microsoft
 
@@ -131,6 +131,10 @@ This work can proceed without Drive or Microsoft:
 | M7, M8 · Android | Complete the two-device trial, including RecyclerView, TalkBack, lifecycle and audio, before committing to the full app |
 | M9 · Web and guests | The web app and guest calls |
 | M10 · Release 2.0 | Final bridge release, distribution, cutover |
+
+**Google Calendar** starts with reading and single events, as the architecture says. Not planned for
+a milestone yet: answering invitations, changing a series or one of its times, and calendars that
+share only when someone is busy.
 
 [The plan](architecture.md#milestones-through-release) has the details and the
 conditions for each one. Its week ranges are for one person.
