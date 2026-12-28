@@ -263,14 +263,19 @@ impl<'a, 'x> Editing<'a, 'x> {
     ) -> Result<(), Refusal> {
         runs::locked(found, range)?;
         let (xml, element) = (self.xml, &self.xml.nodes[node]);
-        // What stands in it may need a name that only it explains.
-        let inside = &xml.source[element.content.clone()];
+        // What stands in it may need a name that only it explains. The text itself needs none.
+        let used = |name: &str| {
+            xml.descendants(node).any(|n| {
+                let own = &xml.nodes[n];
+                xml.source[own.span.start..own.content.start].contains(name)
+            })
+        };
         let declared = xml.declared(node);
         let needed = declared.split("xmlns").skip(1).any(|one| {
             let name = one
                 .strip_prefix(':')
                 .and_then(|rest| rest.split('=').next());
-            name.is_none_or(|name| inside.contains(&format!("{}:", name.trim())))
+            name.is_none_or(|name| used(&format!("{}:", name.trim())))
         });
         if needed {
             return Err(NO_PREFIX);

@@ -306,9 +306,9 @@ fn a_link_is_made_changed_and_taken_away() {
     let after = done(&before, link(text, 4, 7, address)).unwrap();
     assert_eq!(links(&after), [(4, 7, address.to_owned())]);
     let made = body(&after);
-    let uri = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-    let open = format!("<w:hyperlink xmlns:r=\"{uri}\" r:id=\"rId6\"><w:r>");
-    assert!(made.contains(&open), "{made}");
+    // The document explains the name `r` already.
+    let open = "<w:hyperlink r:id=\"rId6\"><w:r>";
+    assert!(made.contains(open), "{made}");
     let known = part(&after, RELATIONSHIPS);
     let new = "Target=\"https://example.org/?a=1&amp;b=&quot;2&quot;\" TargetMode=\"External\"";
     assert!(known.contains(new), "{known}");
@@ -334,6 +334,33 @@ fn a_link_is_made_changed_and_taken_away() {
     assert!(!part(&gone, RELATIONSHIPS).contains("example.org"));
     assert_eq!(texts(&gone)[0], text);
     assert_eq!(done(&gone, link(text, 0, 13, "")), Err("no link is there"));
+}
+
+/// Word explains the name `r` in every document, but another program may not.
+#[test]
+fn a_link_explains_the_name_of_its_address_where_nothing_else_does() {
+    let text = "Colour: blue";
+    let uri = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let explained = format!(" xmlns:r=\"{uri}\"");
+    let mut parts = fixtures::unzip(&document(&paragraph(&run(text))));
+    let (_, main) = parts.iter_mut().find(|own| own.0 == MAIN).unwrap();
+    let source = String::from_utf8(main.clone()).unwrap();
+    assert!(source.contains(&explained));
+    *main = source.replace(&explained, "").into_bytes();
+    let parts: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let before = fixtures::zip(&parts);
+    let after = done(&before, link(text, 0, 7, "https://example.org")).unwrap();
+    let made = body(&after);
+    let open = format!("<w:hyperlink{explained} r:id=\"rId6\"><w:r>");
+    assert!(made.contains(&open), "{made}");
+    // "Colour:" ends like such a name, and is only text.
+    let gone = done(&after, link(text, 0, 7, "")).unwrap();
+    assert!(links(&gone).is_empty());
+    assert!(!body(&gone).contains("hyperlink"));
+    assert_eq!(texts(&gone)[0], text);
 }
 
 #[test]
