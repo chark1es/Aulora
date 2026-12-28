@@ -126,6 +126,10 @@ outlive the app or page: save its `PendingVisit`, and go on with `SignIn::resume
 
 Someone who is signed in connects another provider with `PendingVisit::to_connect` and `connect`.
 
+An account at another service, such as GitHub, is connected with `to_service` and `collect`, and a
+GitHub App for the server is registered with `to_github_app` and `registered`. A person sees whose
+account it is before anything uses it.
+
 ## Checks
 
 `cargo test -p aulora-api-client` runs the tests and the example above. CI does so in the

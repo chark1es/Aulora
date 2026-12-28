@@ -7,7 +7,7 @@ use std::{
 
 use aulora_account::{Accounts, Do, Lists, Now, Told};
 use aulora_api::{
-    Code, Id, Query,
+    Failure, Id, Query,
     calls::{Call, CallChange, CallStatus, Calls, RING_MS},
     notifications::{Effective, GetPreferences, Preferences, Reason},
     people::{Choice, GetStatus, OwnPresence},
@@ -85,7 +85,7 @@ pub struct Exchange {
     before: Arc<Mutex<Wishes>>,
     /// Changes that only the person waits for.
     own: BTreeSet<Id>,
-    refused: Option<Code>,
+    refused: Option<Failure>,
     /// Who waits for which answer.
     waiting: BTreeMap<Key, Finish>,
     engine: Option<UnboundedSender<ServerEvent>>,
@@ -275,7 +275,7 @@ impl Exchange {
         self.own.insert(op);
     }
 
-    pub(crate) fn take_refused(&mut self) -> Option<Code> {
+    pub(crate) fn take_refused(&mut self) -> Option<Failure> {
         self.refused.take()
     }
 
@@ -338,7 +338,7 @@ impl Exchange {
                 }
                 News::Failed { op, error } => {
                     if self.own.remove(op) {
-                        self.refused = Some(error.code);
+                        self.refused = Some(error.clone());
                     }
                     if let Some(finish) = self.waiting.remove(&Key::Change(op.clone())) {
                         finish(Err(error.clone()));

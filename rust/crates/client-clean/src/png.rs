@@ -5,6 +5,7 @@ use crate::{
     exif,
     source::Source,
 };
+use std::ops::Range;
 
 pub const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -36,6 +37,23 @@ fn chunk(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
     all
 }
 
+/// Looks at a chunk that goes.
+async fn told(source: &mut Source, name: &[u8; 4], body: Range<u64>) -> Result<(), Why> {
+    source.listen(body.clone()).await?;
+    let start = source
+        .read(body.start, (body.end - body.start).min(80))
+        .await?;
+    // Packed. Some programs put all notes of a camera there, under a name of their own.
+    let packed = name == b"zTXt" && start.starts_with(b"Raw profile")
+        || name == b"iTXt" && start.starts_with(b"XML:com.adobe.xmp\0\x01");
+    if packed || name == b"eXIf" {
+        source.tells.unsure();
+    }
+    // Who made it with what, signed.
+    source.tells.camera |= name == b"caBX";
+    Ok(())
+}
+
 pub async fn pieces(source: &mut Source) -> Result<Vec<Piece>, Why> {
     let mut at = SIGNATURE.len() as u64;
     let mut all = vec![Piece::Keep(0..at)];
@@ -50,17 +68,24 @@ pub async fn pieces(source: &mut Source) -> Result<Vec<Piece>, Why> {
         }
         if DRAWN.contains(&&name) {
             push(&mut all, Piece::Keep(at..end));
-        } else if &name == b"eXIf" && !turned && length <= MOST_NOTES {
+        } else if &name == b"eXIf" && length <= MOST_NOTES {
+            let mut tells = source.tells;
             let notes = source.read(at + 8, length).await?;
-            if let Some(way) = exif::turned(notes) {
+            tells.exif(notes);
+            if let Some(way) = exif::turned(notes).filter(|_| !turned) {
                 turned = true;
                 push(&mut all, Piece::New(chunk(b"eXIf", &exif::fresh(way))));
             }
+            source.tells = tells;
         } else if name[0].is_ascii_uppercase() {
             // Its own name says that nobody can draw the picture without it.
             return Err(Why::Unsupported);
+        } else if &name != b"tIME" {
+            // That is only when a program saved it last.
+            told(source, &name, at + 8..end - 4).await?;
         }
         if &name == b"IEND" {
+            source.listen(end..source.size).await?;
             return Ok(all);
         }
         at = end;

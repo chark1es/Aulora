@@ -1,5 +1,6 @@
 //! One board: its columns side by side.
 use crate::{
+    Boards,
     adding::NewCard,
     drag::Drag,
     filter::FilterBar,
@@ -10,11 +11,11 @@ use crate::{
 };
 use aulora_api::{Id, board::Column};
 use aulora_client_board::{Filter, Slot, Step};
-use aulora_web_shell::{Part, Place, Route, Shell, piece};
+use aulora_web_shell::{Place, Route, Shell, piece};
 use aulora_web_ui::{Dialog, For, Show};
 use leptos::prelude::*;
 
-pub fn board(shell: Shell, place: Place, id: Id, part: Part) -> AnyView {
+pub fn board(shell: Shell, place: Place, id: Id, parts: Boards) -> AnyView {
     let open = Open::new(shell, &id);
     let drag = Drag::new(open);
     let filter = RwSignal::new(Filter::default());
@@ -93,7 +94,7 @@ pub fn board(shell: Shell, place: Place, id: Id, part: Part) -> AnyView {
                         <span class="tag">"Archived"</span>
                     </Show>
                     <FilterBar open filter />
-                    <SettingsButton open />
+                    <SettingsButton open part=parts.settings />
                 </header>
                 <Show when=move || title.with(Option::is_none)>
                     <p class="hint" role="status">
@@ -115,7 +116,7 @@ pub fn board(shell: Shell, place: Place, id: Id, part: Part) -> AnyView {
                     card.get()
                         .map(|card| {
                             provide_context(Opened { open, board, card, moving });
-                            piece(shell, part, "sheet")
+                            piece(shell, parts.card, "sheet")
                         })
                 }}
             </div>

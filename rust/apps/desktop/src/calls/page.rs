@@ -4,8 +4,9 @@ use crate::people::People;
 use aulora_account::Account;
 use aulora_api::{
     Id,
-    access::{ChannelKind, Permission},
+    access::{Addon, ChannelKind, Permission},
     calls::{Call, RemoveFromCall, Silence},
+    transcripts::{StartTranscript, StopTranscript},
 };
 use aulora_calls::{
     Service, Unsent,
@@ -476,7 +477,8 @@ impl CallsView {
             all.push(notice.into_any_element());
         }
         let said = view.problems.iter().map(words::problem);
-        let said = said.chain(self.calling.read(cx).refused);
+        let said = said.map(SharedString::from);
+        let said = said.chain(self.calling.read(cx).refused.clone());
         for (at, words) in said.enumerate() {
             let id = self.id(&format!("problem.{at}"));
             all.push(kit::status(colors, id, words, true).into_any_element());
@@ -729,7 +731,44 @@ impl CallsView {
         }))
     }
 
-    fn controls(&self, view: &CallView, cx: &Context<Self>) -> AnyElement {
+    /// For whoever may start one here. Everyone is told once it has begun.
+    fn transcript_button(
+        &self,
+        view: &CallView,
+        account: &Account,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let lists = &account.lists;
+        let has_addon = lists
+            .workspace()
+            .is_some_and(|about| about.addons.contains(&Addon::Transcription));
+        let rights = lists.me()?.permissions;
+        let starts = rights.has(Permission::StartTranscription);
+        let running = view.transcription.as_ref();
+        let stops = starts || rights.has(Permission::ManageTranscription);
+        if !has_addon || !(if running.is_some() { stops } else { starts }) {
+            return None;
+        }
+        let transcript = running.and_then(|about| Id::new(about.transcript.0.as_str()));
+        let words = if running.is_some() {
+            "Stop the transcript"
+        } else {
+            "Start a transcript"
+        };
+        let act = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            let Some((number, call)) = this.present(cx) else {
+                return;
+            };
+            let transcript = transcript.clone();
+            this.calling.update(cx, |calling, cx| match transcript {
+                Some(transcript) => calling.change(number, &StopTranscript { transcript }, cx),
+                None => calling.change(number, &StartTranscript { call }, cx),
+            });
+        };
+        Some(self.act("transcript.run", words, Kind::Other, cx, act))
+    }
+
+    fn controls(&self, view: &CallView, account: &Account, cx: &Context<Self>) -> AnyElement {
         let colors = self.host.colors(cx);
         let media = view.media;
         let flip = |name: &str, words: &'static str, on: bool, command: Command| {
@@ -796,6 +835,7 @@ impl CallsView {
             .children(share)
             .child(beside("people", "People", Beside::People))
             .child(beside("devices", "Devices", Beside::Devices))
+            .children(self.transcript_button(view, account, cx))
             .child(
                 self.act("leave", "Leave call", Kind::Other, cx, |this, _, cx| {
                     this.command(Command::Leave, cx);
@@ -993,7 +1033,7 @@ impl CallsView {
                     .child(self.stage(view, account, cx))
                     .children(beside),
             )
-            .child(self.controls(view, cx))
+            .child(self.controls(view, account, cx))
             .into_any_element()
     }
 
