@@ -401,10 +401,11 @@ impl Talks {
                 }
             }
             Came::Leave {
+                epoch,
                 now: leaving,
                 again,
             } => {
-                self.leave(accounts, leaving, now, step);
+                self.leave(accounts, epoch, leaving, now, step);
                 self.again = again.map(|again| now.ticks + again.as_millis() as u64);
                 if std::mem::take(&mut self.pump) == Pump::Again {
                     self.pump(now, step);
@@ -491,8 +492,11 @@ impl Talks {
                     if let Some((reader, dos)) = accounts.follow(self.number, &stream, from, now)
                         && let Some(talk) = self.talks.get_mut(channel)
                     {
-                        talk.reader = Some(reader);
                         step.dos.extend(dos);
+                        // Only after the new one, so that the stream goes on.
+                        if let Some(old) = talk.reader.replace(reader) {
+                            step.dos.extend(accounts.unfollow(self.number, old, now));
+                        }
                     }
                     continue;
                 }
@@ -566,6 +570,7 @@ impl Talks {
     fn leave(
         &mut self,
         accounts: &mut Accounts,
+        epoch: i64,
         leaving: Vec<Leaving>,
         now: Clock,
         step: &mut Step,
@@ -574,7 +579,9 @@ impl Talks {
             return;
         }
         let mut count = 0;
-        for next in &leaving {
+        // An earlier connection's go back, and are asked for again.
+        let own = |_: &&Leaving| self.epoch == Some(epoch);
+        for next in leaving.iter().take_while(own) {
             let call = next.call.clone();
             let dos = if next.check {
                 accounts.check(self.number, call, now)

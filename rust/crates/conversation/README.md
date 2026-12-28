@@ -15,9 +15,23 @@ have been through several rounds with the real server. The web client still has 
 | [`Shelf`](src/shelf.rs) | What the device keeps: messages, the search index and drafts |
 | [`Post`](src/post.rs) | Messages on their way, one for each account |
 | [`Index`, `Archives`](src/search.rs) | Fill the search on the device: first what each channel had since the last time, then its past, a page at a time |
+| [`Talks`](src/talks.rs) | All open conversations of one account and its search, together with its store and connection. An app talks to this one |
+| [`Drawer`](src/drawer.rs) | Does what `Talks` wants from the store, in the store's thread |
 | [`Search`](src/search.rs) | One search field. The server is asked about every hit before it is shown |
 
 ## Use it
+
+An app has one `Talks` for each account, where its `Accounts` is, and one `Drawer` beside that account's store.
+Each call of `Talks` returns a `Step`. Do all of it before the next call:
+
+1. `dos` go where those of `Accounts` go.
+2. `jobs` go to `Drawer::run`, in the store's thread and in their order. What that returns goes to `Talks::back`.
+3. `says` is for the views, in order. `Say::Rows` has the changes of one list.
+4. `wake` says when to call `Talks::tick`. It replaces the last one, also with none.
+
+After every use of `Accounts`, pass all of `Accounts::told` on to `Talks::told`. Views use a conversation through
+`Talks::with`. `Talks::open` is for the first view of one, and `Talks::close` for the last. The rest of this
+section is what `Talks` does with a single conversation.
 
 Each call returns an `Out`. Do all of it before the next call:
 
@@ -47,7 +61,6 @@ Each of these has a test, because each went wrong once:
 - A stream that is only delayed costs nobody anything. When access ends, everything goes at once, on screen and
   on the device, and `Want::Rescue` hands over the words that nobody received. Offer them for copying, once.
 - An answer that is older than an event doesn't undo it, and a late page doesn't join another list.
-
 - An edit, and the message that a draft replies to, are there again after a restart. If the message was deleted
   meanwhile, the words come back through `Want::Rescue`. The device keeps only the ID of a quoted message.
 - The store waits for each archive page that it handed out. `Fill::Save` gives it back when the connection
