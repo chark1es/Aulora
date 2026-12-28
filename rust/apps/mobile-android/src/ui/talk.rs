@@ -24,7 +24,10 @@ use jni::{
 };
 
 use super::written;
-use crate::{android::*, app::App};
+use crate::{
+    android::*,
+    app::{App, Goal},
+};
 
 const ROW: jint = 99;
 const SEND_BUTTON: jint = 100;
@@ -726,7 +729,7 @@ impl Screen for Talk {
                 Some(said) => self.does(env, &said, Does::Choose),
                 None => Ok(()),
             },
-            ATTACH_BUTTON => self.app.attach(env, &self.room),
+            ATTACH_BUTTON => self.app.attach(env, &Goal::Message(self.room.clone())),
             FIRST_ANSWER.. => match self.file(id - FIRST_ANSWER) {
                 Some(file) => self.app.send_anyway(env, &self.room, file),
                 None => Ok(()),

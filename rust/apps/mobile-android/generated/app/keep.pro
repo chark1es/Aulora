@@ -2,6 +2,7 @@
 -keep class dev.spwnd.aulora.ui.RowHolder { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.RowAdapter { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.ScrollListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.ui.SwipeListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.ButtonListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.CopyListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.SearchListener { <init>(...); native <methods>; }
@@ -21,6 +22,7 @@
     void addItemDecoration(androidx.recyclerview.widget.RecyclerView$ItemDecoration);
     void addOnScrollListener(androidx.recyclerview.widget.RecyclerView$OnScrollListener);
     void clearOnScrollListeners();
+    void addOnItemTouchListener(androidx.recyclerview.widget.RecyclerView$OnItemTouchListener);
     void stopScroll();
     android.view.View findContainingItemView(android.view.View);
     int getChildAdapterPosition(android.view.View);
@@ -57,6 +59,8 @@
 -keep class androidx.recyclerview.widget.RecyclerView$ItemDecoration {
 }
 -keep class androidx.recyclerview.widget.RecyclerView$OnScrollListener {
+}
+-keep class androidx.recyclerview.widget.RecyclerView$OnItemTouchListener {
 }
 -keep class dev.spwnd.aulora.rustspike.SpikeActivity { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.VoiceService { <init>(...); native <methods>; }

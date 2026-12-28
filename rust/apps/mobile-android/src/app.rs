@@ -16,6 +16,7 @@ use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::{Id, attachments::Variant, identity::Device};
 use aulora_screens::{
     Client,
+    board::{Wall, Walled},
     chat::{Board, Hint, Room, Said},
     pictures::{Key, Pictures},
     stores::Stores,
@@ -73,6 +74,23 @@ thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
 }
 
+/// What files are for that someone picks.
+#[derive(Clone, Debug)]
+pub enum Goal {
+    Message(Room),
+    /// A card of a board, by its account.
+    Card(u64, Id),
+}
+
+impl Goal {
+    fn account(&self) -> u64 {
+        match self {
+            Self::Message(room) => room.account,
+            Self::Card(account, _) => *account,
+        }
+    }
+}
+
 pub struct App {
     client: RefCell<Client>,
     net: Net,
@@ -82,7 +100,7 @@ pub struct App {
     pictures: RefCell<Pictures<Global<Bitmap<'static>>>>,
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
-    picking: RefCell<Option<(Room, Option<PathBuf>)>>,
+    picking: RefCell<Option<(Goal, Option<PathBuf>)>>,
     /// What another app shares, until someone has chosen where it goes.
     shared: RefCell<Vec<Held>>,
     /// For photos that are being taken. Empty after a start.
@@ -394,6 +412,7 @@ impl App {
                 | Hint::Copy(_)
                 | Hint::Open(_)
                 | Hint::Save { .. }
+                | Hint::Choose(..)
                 | Hint::Shared(_) => {
                     after.push(hint);
                 }
@@ -436,9 +455,14 @@ impl App {
                     self.save(env, account, &file, (name, mime))?;
                     continue;
                 }
+                // The phone's own app for files has the photos too.
+                Hint::Choose(account, card, _) => {
+                    self.attach(env, &Goal::Card(account, card))?;
+                    continue;
+                }
                 Hint::Shared(room) => {
                     let files = self.shared.take();
-                    self.add(env, &room, files)?;
+                    self.add(env, &Goal::Message(room), files)?;
                     continue;
                 }
                 _ => continue,
@@ -466,6 +490,31 @@ impl App {
         all
     }
 
+    pub fn wall(&self, account: u64, board: &Id) -> Option<Wall> {
+        self.client.borrow_mut().wall(account, board)
+    }
+
+    /// One card of a board.
+    pub fn walled(&self, account: u64, board: &Id, column: &str, at: usize) -> Option<Walled> {
+        self.client.borrow().walled(account, board, column, at)
+    }
+
+    pub fn show_column(
+        self: &Rc<Self>,
+        env: &mut Env,
+        (account, board): (u64, &Id),
+        column: &str,
+    ) -> Result<()> {
+        self.run(env, |client, _| {
+            client.show_column(account, board, column);
+            Vec::new()
+        })
+    }
+
+    pub fn choose_day(self: &Rc<Self>, env: &mut Env, day: &str) -> Result<()> {
+        self.run(env, |client, now| client.choose_day(day, now))
+    }
+
     pub fn board(&self, env: &mut Env, room: &Room) -> Result<Option<Board>> {
         let now = now(env)?;
         Ok(self.client.borrow_mut().board(room, now))
@@ -484,9 +533,8 @@ impl App {
         self.run(env, |client, now| client.send(room, now))
     }
 
-    /// Lets someone pick files for this room in the phone's own app for that, which has the
-    /// photos too.
-    pub fn attach(self: &Rc<Self>, env: &mut Env, room: &Room) -> Result<()> {
+    /// Lets someone pick files in the phone's own app for that, which has the photos too.
+    pub fn attach(self: &Rc<Self>, env: &mut Env, goal: &Goal) -> Result<()> {
         let Some(window) = self.newest() else {
             return Ok(());
         };
@@ -497,9 +545,9 @@ impl App {
             Some(folder.join(name))
         });
         if pick(env, activity, photo.as_deref()).is_ok() {
-            self.picking.replace(Some((room.clone(), photo)));
+            self.picking.replace(Some((goal.clone(), photo)));
             // The server says how large a file can be, while someone chooses.
-            return self.run(env, |client, now| client.choosing(room.account, now));
+            return self.run(env, |client, now| client.choosing(goal.account(), now));
         }
         env.exception_clear();
         self.run(env, |client, _| {
@@ -512,7 +560,7 @@ impl App {
     /// written the photo. `is_done` is false if they came back without anything.
     pub fn picked(self: &Rc<Self>, env: &mut Env, intent: &Intent, is_done: bool) -> Result<()> {
         // Nobody waits for it if the process ended meanwhile.
-        let (Some(window), Some((room, photo))) = (self.newest(), self.picking.take()) else {
+        let (Some(window), Some((goal, photo))) = (self.newest(), self.picking.take()) else {
             return Ok(());
         };
         let mut found = if is_done && !intent.is_null() {
@@ -529,26 +577,32 @@ impl App {
                 let _ = fs::remove_file(photo);
             }
         }
-        self.add(env, &room, found)
+        self.add(env, &goal, found)
     }
 
-    /// Adds these files to what someone writes in this room.
-    fn add(self: &Rc<Self>, env: &mut Env, room: &Room, found: Vec<Held>) -> Result<()> {
+    /// Adds these files to what someone writes, or to a card.
+    fn add(self: &Rc<Self>, env: &mut Env, goal: &Goal, found: Vec<Held>) -> Result<()> {
         let mut chosen = Vec::new();
         self.run(env, |client, now| {
             let mut todo = Vec::new();
-            let owner = client.owner(room.account).map(str::to_owned);
-            let most = client.largest(room.account);
+            let owner = client.owner(goal.account()).map(str::to_owned);
+            let most = client.largest(goal.account());
             for from in found {
                 let (Some(owner), Some(random)) = (&owner, random()) else {
                     break;
                 };
                 // Only the other thread asks what it is called.
-                let (file, out) = client.attach(room, "File".into(), now);
+                let name = "File".to_owned();
+                let (file, out) = match goal {
+                    Goal::Message(room) => client.attach(room, name, now),
+                    Goal::Card(account, card) => {
+                        (client.attach_to_card(*account, card, name), Vec::new())
+                    }
+                };
                 todo.extend(out);
                 let Some(file) = file else { break };
                 chosen.push(Chosen {
-                    account: room.account,
+                    account: goal.account(),
                     file,
                     owner: owner.clone(),
                     from,
