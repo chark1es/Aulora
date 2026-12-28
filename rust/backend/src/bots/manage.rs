@@ -239,7 +239,7 @@ impl Handle for SetGrants {
             let seen = visible_channels(ctx.db(), &actor.user, now).await?;
             let mut known: HashSet<Id> = seen.into_iter().map(|(channel, _)| channel).collect();
             // One that is already there can stay, also if the caller can't see it.
-            known.extend(bot.channels.into_iter().flatten());
+            known.extend(bot.channels.iter().flatten().cloned());
             if !channels.iter().all(|channel| known.contains(channel)) {
                 return Err(Error::not_found());
             }
