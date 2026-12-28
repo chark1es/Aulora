@@ -1,7 +1,7 @@
 //! What someone is writing in one place. It is stored with every change.
 use crate::{
     Shell, Storage,
-    rescue::{self, clear_draft},
+    rescue::{self, clear_draft, clear_sent},
 };
 use aulora_storage::DraftSave;
 use aulora_web_client::Link;
@@ -128,8 +128,21 @@ pub struct Rewrite {
     pub text: RwSignal<String>,
     /// It is from an earlier time.
     pub is_restored: bool,
+    /// Whether it is another text than the server has, or than it will have in a moment.
     pub is_changed: Memo<bool>,
-    before: StoredValue<String>,
+    before: RwSignal<String>,
+    /// What is on its way.
+    sent: RwSignal<Option<String>>,
+}
+
+/// A [`Rewrite`] on its way to the server. If it isn't saved, drop this.
+#[must_use]
+pub struct Sending {
+    rewrite: Rewrite,
+    text: String,
+    shell: Shell,
+    stream: String,
+    slot: String,
 }
 
 impl Rewrite {
@@ -138,9 +151,13 @@ impl Rewrite {
         let left = draft.text.get_untracked();
         let is_restored = !left.is_empty() && left != before;
         let text = RwSignal::new(if is_restored { left } else { before.clone() });
-        let before = StoredValue::new(before);
-        let is_changed =
-            Memo::new(move |_| text.with(|text| before.with_value(|before| text != before)));
+        let (before, sent) = (RwSignal::new(before), RwSignal::new(None::<String>));
+        let is_changed = Memo::new(move |_| {
+            text.with(|text| {
+                let is_other = |sent: &Option<String>| sent.as_ref().is_some_and(|it| it != text);
+                before.with(|before| text != before) || sent.with(is_other)
+            })
+        });
         Effect::new(move |_| {
             let kept = if is_changed.get() {
                 text.get()
@@ -161,20 +178,17 @@ impl Rewrite {
             is_restored,
             is_changed,
             before,
+            sent,
         }
     }
 
+    /// Back to what the server has.
     pub fn discard(self) {
-        self.text.set(self.before.get_value());
+        self.text.set(self.before.get_untracked());
     }
 
     /// Gives it up for good, for a view that closes now.
     pub fn forget(self) {
-        self.when_saved()();
-    }
-
-    /// What to do once the server has the new text. The view can be gone by then.
-    pub fn when_saved(self) -> impl FnOnce() + 'static {
         let Draft {
             shell,
             text,
@@ -182,12 +196,52 @@ impl Rewrite {
             slot,
             ..
         } = self.draft;
-        let (stream, slot) = (stream.get_value(), slot.get_value());
-        move || {
-            if let Some(local) = shell.local() {
-                local.with(|store| clear_draft(store, &stream, &slot));
-            }
-            text.try_set(String::new());
+        if let Some(local) = shell.local() {
+            let (stream, slot) = (stream.get_value(), slot.get_value());
+            local.with(|store| clear_draft(store, &stream, &slot));
         }
+        text.try_set(String::new());
+    }
+
+    /// The text as it is now leaves for the server. Call [`Sending::done`] once it has that.
+    pub fn sends(self) -> Sending {
+        let text = self.text.get_untracked();
+        self.sent.set(Some(text.clone()));
+        Sending {
+            rewrite: self,
+            text,
+            shell: self.draft.shell,
+            stream: self.draft.stream.get_value(),
+            slot: self.draft.slot.get_value(),
+        }
+    }
+}
+
+impl Sending {
+    /// The server has it. Whatever was typed since stays, in its field and as a draft, and is a
+    /// change of what was just saved.
+    ///
+    /// True if there is nothing like that, so that the view can close. It is false, too, if the
+    /// view is gone by then: another one can be open in its place.
+    pub fn done(self) -> bool {
+        let rewrite = self.rewrite;
+        let Some(now) = rewrite.text.try_get_untracked() else {
+            if let Some(local) = self.shell.local() {
+                local.with(|store| clear_sent(store, &self.stream, &self.slot, &self.text));
+            }
+            return false;
+        };
+        rewrite.before.set(self.text.clone());
+        let is_all = now == self.text;
+        if is_all {
+            rewrite.forget();
+        }
+        is_all
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.rewrite.sent.try_set(None);
     }
 }
