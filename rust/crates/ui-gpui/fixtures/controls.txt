@@ -126,7 +126,7 @@ local-message.0.Copy message|Button|FC|-|Copy message
 local-message.1|ListItem|-|-|Mira Solen, I’ll bring spare batteries and a paper map.
 local-message.1.Reply|Button|FC|-|Reply
 local-message.1.Copy message|Button|FC|-|Copy message
-composer|TextInput|FS|empty|Message #general
+composer|MultilineTextInput|FS|empty|Message #general
 Send|Button|-|disabled
 [chatHead]
 Toggle conversations|Button|FC|expanded
@@ -166,7 +166,7 @@ row.%.Reply|Button|FC|-|Reply
 row.%.Copy message|Button|FC|-|Copy message
 [composer]
 incoming|Status|-|polite|
-composer|TextInput|FS|empty|Message #design-review
+composer|MultilineTextInput|FS|empty|Message #design-review
 Add to message|Button|FC|collapsed
 Send|Button|-|disabled
 [driveTabs]
