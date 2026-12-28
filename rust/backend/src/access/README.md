@@ -41,8 +41,9 @@ passed on as stored, so send only IDs.
 - **One lock for all policy.** `require` takes a shared advisory lock and `change` takes it alone.
   Row locks can't hold a ban or override that doesn't exist yet, and Postgres lets new row readers
   pass a waiting writer, so a busy channel could delay a ban. Policy changes wait for each other.
-- **Owners in private channels.** As in the 1.x channel list, nobody sees a private channel without
-  being in it. There, `not_found` also stops an owner who knows its ID.
+  While one waits for a slow command, new commands queue behind it for at most 250 ms at a time,
+  and then pass. Never make a network call in a transaction that has called `require` or `change`.
+- **Owners in private channels.** As in 1.x, nobody reads a private channel without being in it.
 - **The last owner.** Deleting an account and ending its membership share one transaction. The
   reservations and the repair job of 1.x aren't needed.
 - **Invite codes** are made by the client. The server stores a hash, also in the receipt, so a
@@ -62,12 +63,7 @@ This is the proposal for question Q7, built as the default. The owner can still 
   grants it by name, not even owners and administrators. An owner can assign themselves a role with
   it. To give it to them automatically, remove it from `Permissions::EXPLICIT`.
 
-### Stricter than 1.x
+### Differences from 1.x
 
-- Overrides of a category, and those of a new channel, follow the same grant ceiling as those of a
-  channel. In 1.x they could hand out any permission.
-- Someone in a timeout can't use moderation rights either.
-- An invite for one address needs that address to be verified.
-- A role made for an identity provider's group starts at the bottom, not at the top.
-- Moving a channel needs `ManageChannels` in the target category too.
-- Only an owner can change how long the audit log is kept.
+[Changes from 1.x](../../../../docs/rust-redesign/changes-from-1x.md) lists every deliberate one.
+Add a line there when you make another.

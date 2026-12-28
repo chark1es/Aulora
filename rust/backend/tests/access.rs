@@ -704,6 +704,71 @@ async fn overrides_hand_out_only_what_their_author_has() {
     server.close().await;
 }
 
+/// 1.x let someone put more into a category than they held themselves. What an
+/// import brings along stays in force, and isn't judged until it changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn imported_category_overrides_keep_their_effect() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let excess = of(&[Permission::Administrator, Permission::EmbedLinks]);
+    let manage = of(&[Permission::ManageMessages]);
+    sql(
+        &server,
+        &format!(
+            "INSERT INTO categories VALUES ('k', 'k', 0);
+             INSERT INTO channels (id, kind, category_id, created_at) VALUES ('c', 'text', 'k', 0);
+             INSERT INTO member_roles VALUES ('mira', 'low');
+             INSERT INTO overrides VALUES ('k', NULL, 'low', NULL, {}, 0),
+                ('k', NULL, NULL, 'theo', {}, 0);",
+            excess.bits(),
+            manage.bits()
+        ),
+    )
+    .await;
+    let category = Scope::Category(id("k"));
+    let rights = async |user: &'static str| {
+        let scope = Scope::Channel(id("c"));
+        let mine = Explain { user: None, scope };
+        ask(&server, user, mine).await.unwrap().permissions
+    };
+    assert!(rights("mira").await.has(Permission::Ban));
+    assert!(rights("theo").await.has(Permission::ManageMessages));
+
+    // A moderator without these rights saves the list with one entry more.
+    let list = GetOverrides {
+        scope: category.clone(),
+    };
+    let mut list = ask(&server, "mod", list).await.unwrap();
+    assert_eq!(list.len(), 2);
+    let set = |overrides: &[Override]| SetOverrides {
+        scope: category.clone(),
+        overrides: overrides.to_vec(),
+    };
+    list.push(Override {
+        target: Target::Member(id("boss")),
+        allow: of(&[Permission::SendMessages]),
+        deny: Permissions::NONE,
+    });
+    run(&server, "mod", set(&list)).await.unwrap();
+    let mira = rights("mira").await;
+    assert!(mira.contains(Permission::Administrator) && mira.contains(Permission::EmbedLinks));
+    assert!(rights("theo").await.has(Permission::ManageMessages));
+
+    // They can take it away, and can't give it to anyone or put it back.
+    let mut more = list.clone();
+    more[2].allow = excess;
+    assert!(run(&server, "mod", set(&more)).await.is_err());
+    let clear = ClearOverride {
+        scope: category.clone(),
+        target: Target::Role(id("low")),
+    };
+    run(&server, "mod", clear).await.unwrap();
+    assert!(!rights("mira").await.has(Permission::Ban));
+    assert!(run(&server, "mod", set(&list)).await.is_err());
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn one_owner_always_remains() {
     let Some(server) = workspace().await else {

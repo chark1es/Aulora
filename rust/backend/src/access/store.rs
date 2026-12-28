@@ -8,7 +8,10 @@ use aulora_api::{
     },
 };
 use sqlx::PgConnection;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 /// The advisory lock that stands for every policy row at once: workspace,
 /// roles, members, bans, categories, channels, memberships and overrides.
@@ -17,6 +20,9 @@ use std::collections::{HashMap, HashSet};
 /// isn't there yet, such as a ban or an override. And Postgres lets new row
 /// readers pass a waiting writer, so a busy channel could hold up a ban.
 /// Waiting for an advisory lock is a queue.
+///
+/// Commands take it shared, and only changes of policy take it alone. Never
+/// make a network call while a transaction holds it.
 const POLICY: i64 = 0x6163_6365_7373;
 
 /// Policy can't change until this transaction ends.
@@ -30,11 +36,46 @@ pub(super) async fn hold(db: &mut PgConnection) -> Result<()> {
 
 /// Take this before anything else in a command that changes policy. Reading
 /// first and changing later can deadlock, although the command is then retried.
+///
+/// Commands that come while a change waits have to queue behind it. So that one
+/// slow command can't hold them all up, the change waits only [`TURN`] at a
+/// time and lets the others pass before its next turn.
 pub(crate) async fn change(db: &mut PgConnection) -> Result<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(POLICY)
-        .execute(db)
-        .await?;
+    for _ in 0..TURNS {
+        // A refused lock would otherwise end the whole transaction.
+        run(db, "SAVEPOINT policy").await?;
+        run(db, TURN).await?;
+        let locked = sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(POLICY)
+            .execute(&mut *db)
+            .await;
+        match locked {
+            Ok(_) => {
+                run(db, "SET LOCAL lock_timeout TO DEFAULT").await?;
+                return run(db, "RELEASE SAVEPOINT policy").await;
+            }
+            Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("55P03") => {
+                run(db, "ROLLBACK TO SAVEPOINT policy").await?;
+                run(db, "RELEASE SAVEPOINT policy").await?;
+                let pause = rand::random_range(50..150);
+                tokio::time::sleep(Duration::from_millis(pause)).await;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(Error::new(
+        Code::Unavailable,
+        "The workspace is busy. Try again in a moment.",
+    ))
+}
+
+/// How long new commands may queue behind a change that waits.
+const TURN: &str = "SET LOCAL lock_timeout = '250ms'";
+/// Some 15 seconds in all.
+const TURNS: usize = 40;
+
+async fn run(db: &mut PgConnection, sql: &'static str) -> Result<()> {
+    sqlx::query(sql).execute(db).await?;
     Ok(())
 }
 
