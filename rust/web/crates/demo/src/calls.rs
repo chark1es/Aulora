@@ -1,14 +1,17 @@
 //! Calls over the fake server, with an engine that a test plays. The functions
 //! here are what the test calls in the page.
 use aulora_web_call::{Clerk, Mine, Over, Page, Sound, Source, State, Status, Voice, Writer};
-use aulora_web_calls::{Engine, Facts, Filter, Kit, Line, Opening, Powers, Room, everywhere};
-use aulora_web_shell::{Draw, Part, Shell};
+use aulora_web_calls::{
+    Engine, Facts, Filter, Kit, Line, MakeWriter, Opening, Powers, Room, Voices, everywhere,
+};
+use aulora_web_shell::{Draw, Part, Shell, pause};
 use js_sys::{Array, Reflect};
 use leptos::prelude::*;
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Duration,
 };
 use wasm_bindgen::prelude::*;
 use web_sys::{AudioContext, MediaStream, OscillatorNode};
@@ -27,6 +30,8 @@ thread_local! {
     /// Kept, or the browser would stop them.
     static TONE: RefCell<Vec<(AudioContext, OscillatorNode)>> = const { RefCell::new(vec![]) };
     static MISSING: Cell<bool> = const { Cell::new(false) };
+    /// What becomes of the part for a voice.
+    static VOICE_IS: RefCell<String> = const { RefCell::new(String::new()) };
     /// What the reader may do about others.
     static MODERATES: Cell<Powers> = const { Cell::new(Powers { silences: false, removes: false }) };
     /// Whether the workspace wants calls.
@@ -155,6 +160,15 @@ fn tone() -> Result<MediaStream, JsValue> {
     Ok(stream)
 }
 
+const VOICE: Voices = || {
+    Box::pin(async {
+        while VOICE_IS.with_borrow(|is| is == "on its way") {
+            pause(Duration::from_millis(20)).await;
+        }
+        let make: MakeWriter = writer;
+        VOICE_IS.with_borrow(|is| is.is_empty()).then_some(make)
+    })
+};
 const ENGINE: Engine = || Box::pin(async { (!MISSING.get()).then_some(KIT) });
 const EVERYWHERE: Part = || {
     Box::pin(async {
@@ -166,6 +180,13 @@ const EVERYWHERE: Part = || {
 const DEVICES: Part = || {
     Box::pin(async {
         let draw: Draw = |_, _| aulora_web_calls::devices();
+        Some(draw)
+    })
+};
+
+pub const MODERATE: Part = || {
+    Box::pin(async {
+        let draw: Draw = |_, _| aulora_web_calls::moderate();
         Some(draw)
     })
 };
@@ -205,7 +226,7 @@ pub fn begin(shell: Shell) {
         powers: |_, _| MODERATES.get(),
         transcribes: || true,
     };
-    aulora_web_calls::begin(shell, facts, ENGINE);
+    aulora_web_calls::begin(shell, facts, ENGINE, VOICE);
 }
 
 pub fn above(shell: Shell) -> AnyView {
@@ -244,6 +265,12 @@ pub fn engine_missing(missing: bool) {
 #[wasm_bindgen]
 pub fn calls_switched(on: bool) {
     SWITCHED_ON.set(on);
+}
+
+/// `on its way`, `missing`, or nothing for a part that comes at once.
+#[wasm_bindgen]
+pub fn voice_is(what: String) {
+    VOICE_IS.set(what);
 }
 
 /// What the reader may do about others from now on. Call it before the page is loaded or

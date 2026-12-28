@@ -44,9 +44,14 @@ impl Desk {
 
     /// Changes what is chosen. It holds at once, also in a call.
     pub fn arrange(self, change: impl FnOnce(&mut Devices)) {
-        let before = self.devices.get_untracked();
-        let mut after = before.clone();
+        let mut after = self.devices.get_untracked();
         change(&mut after);
+        self.adopt(after);
+    }
+
+    /// The same code for every change.
+    fn adopt(self, after: Devices) {
+        let before = self.devices.get_untracked();
         if after == before {
             return;
         }

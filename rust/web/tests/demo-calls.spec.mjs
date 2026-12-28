@@ -749,6 +749,50 @@ test("a transcriber without a model is named, and can be tried again", async ({
   await expect.poll(async () => (await server("transcriber")).loud).toBeGreaterThan(0);
 });
 
+test("one's voice can be kept out before anything for transcripts is loaded", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await rust("voice_is", "on its way");
+  await calls.answer("transcripts.ticket", { token: "fixture-voice", expiresAt: 0 });
+  await calls.answer("transcripts.opt_out", null);
+  await join(page, calls, 0, { transcript: "t" });
+  await expect(speech(page)).toBeVisible();
+  const out = button(page, "Keep my voice out");
+  await out.click();
+  await expect(out).toHaveAttribute("aria-pressed", "true");
+  await expect(bar(page)).toContainText("Being transcribed, without your voice");
+  // The server hears of it as soon as it can be told, and nothing was sent in between.
+  await rust("voice_is", "");
+  await expect
+    .poll(() => calls.sent("transcripts.opt_out"))
+    .toEqual([{ transcript: "t", out: true }]);
+  await expect(out).toHaveAttribute("aria-pressed", "true");
+  expect(await server("transcriber")).toMatchObject({ tickets: [], frames: 0 });
+});
+
+test("whoever can't load what a transcript needs is told, and can try again", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await rust("voice_is", "missing");
+  await join(page, calls, 0, { transcript: "t" });
+  const problem = page.getByRole("status").filter({ hasText: "the transcriber can't be reached" });
+  await expect(problem).toBeVisible();
+  await rust("voice_is", "");
+  await problem.getByRole("button", { name: "Try again" }).click();
+  await expect(problem).toHaveCount(0);
+  await expect(speech(page)).toBeVisible();
+  // The transcript ends, and nothing about it is left.
+  await calls.change(calls.call(seated()));
+  await expect(speech(page)).toHaveCount(0);
+  await expect(bar(page)).not.toContainText("Being transcribed");
+});
+
 test("whoever is alone is warned and can stay", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);

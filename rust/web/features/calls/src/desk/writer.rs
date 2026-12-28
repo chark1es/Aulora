@@ -7,7 +7,7 @@ use aulora_api::{
 };
 use aulora_client_calls::{
     Session,
-    scribe::{Refusal, Scribing},
+    scribe::{Refusal, Scribing, Stopped},
     transcript::obstacle,
 };
 use aulora_web_call::Clerk;
@@ -71,8 +71,11 @@ impl Desk {
         let (transcript, heard) = state.unwrap_or_default();
         let writer = self.writer.get_value().or_else(|| {
             transcript.as_ref()?;
-            let kit = self.kit.get_value()?;
-            let writer = (kit.writer)(Rc::new(AtDesk(self)));
+            let Some(make) = self.maker.get_value() else {
+                self.fetch_writer();
+                return None;
+            };
+            let writer = make(Rc::new(AtDesk(self)));
             self.writer.set_value(Some(Rc::clone(&writer)));
             // It opened before the transcript began.
             writer.microphone(self.own_voice.get_value().as_ref());
@@ -80,7 +83,38 @@ impl Desk {
         });
         if let Some(writer) = writer {
             writer.look(transcript.as_ref(), heard);
+            if self.kept_out.try_update_value(std::mem::take) == Some(true) {
+                writer.keep_out(true);
+            }
+        } else if transcript.is_none() {
+            // It ended before anything of a voice was here.
+            self.fetched.set_value(false);
+            self.kept_out.set_value(false);
+            if self.scribing.get_untracked() != Scribing::Off {
+                self.scribing.set(Scribing::Off);
+            }
         }
+    }
+
+    /// Loads the way into transcripts. Nothing of a voice leaves before it is here and its
+    /// own notice has stood, but the person is told at once and can keep out already.
+    fn fetch_writer(self) {
+        if self.fetched.get_value() {
+            return;
+        }
+        self.fetched.set_value(true);
+        if self.scribing.get_untracked() != Scribing::KeptOut {
+            self.scribing.set(Scribing::Notice);
+        }
+        spawn_local(async move {
+            let found = (self.voice)().await;
+            if found.is_some() {
+                self.maker.set_value(found);
+                self.fit_writer();
+            } else if self.scribing.get_untracked() == Scribing::Notice {
+                self.scribing.set(Scribing::Stopped(Stopped::Unreachable));
+            }
+        });
     }
 
     pub(super) fn stop_writing(self) {
@@ -89,6 +123,8 @@ impl Desk {
         }
         self.writer.set_value(None);
         self.own_voice.set_value(None);
+        self.fetched.set_value(false);
+        self.kept_out.set_value(false);
         self.scribing.set(Scribing::Off);
     }
 
@@ -106,6 +142,17 @@ impl Desk {
     pub fn keep_out(self, out: bool) {
         if let Some(writer) = self.writer.get_value() {
             writer.keep_out(out);
+            return;
+        }
+        self.kept_out.set_value(out);
+        let state = if out {
+            Scribing::KeptOut
+        } else {
+            Scribing::Notice
+        };
+        self.scribing.set(state);
+        if !out {
+            self.write_again();
         }
     }
 
@@ -135,6 +182,9 @@ impl Desk {
     pub fn write_again(self) {
         if let Some(writer) = self.writer.get_value() {
             writer.again();
+        } else {
+            self.fetched.set_value(false);
+            self.fit_writer();
         }
     }
 }

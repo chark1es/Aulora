@@ -9,7 +9,8 @@ use leptos::prelude::*;
 
 /// Whether something is asked for, as what a dialog opens and closes.
 fn open<T: Send + Sync + 'static>(asked: RwSignal<Option<T>>) -> RwSignal<bool> {
-    let open = RwSignal::new(false);
+    // It can be asked for before this is here.
+    let open = RwSignal::new(asked.with_untracked(Option::is_some));
     on_change(move || open.set(asked.with(Option::is_some)));
     on_change(move || {
         // Closed by Escape or its own button.
