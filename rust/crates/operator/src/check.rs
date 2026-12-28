@@ -108,9 +108,16 @@ pub fn same_host(one: &str, other: &str) -> bool {
     plain(one) == plain(other)
 }
 
-pub fn has_profile(env: &EnvFile, name: &str) -> bool {
+fn profiles_of(env: &EnvFile) -> impl Iterator<Item = &str> {
     let profiles = env.get("COMPOSE_PROFILES").unwrap_or_default();
-    profiles.split(',').any(|profile| profile.trim() == name)
+    profiles
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+pub fn has_profile(env: &EnvFile, name: &str) -> bool {
+    profiles_of(env).any(|profile| profile == name)
 }
 
 /// `LIVEKIT_VIDEO_CODECS` as Compose puts it into LiveKit's list, from that form or
@@ -326,13 +333,20 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
     }
     let on = |name: &str| has_profile(env, name);
     if on("calls") && get("NODE_IP").is_none() && get("LIVEKIT_STUN_SERVERS").is_none() {
-        problems.push(
-            "calls are on, and nobody knows the address that apps send sound and pictures to. Set \
-             NODE_IP to it. Behind a router that is the public address, and the router has to pass \
-             7881/tcp and 7882/udp on to this machine. Or name a STUN server in \
-             LIVEKIT_STUN_SERVERS, which then learns it"
-                .into(),
-        );
+        // Whoever installs from a script reads only this.
+        let others: Vec<_> = profiles_of(env)
+            .filter(|name| !["calls", "turn"].contains(name))
+            .collect();
+        problems.push(format!(
+            "calls are on, and nobody knows the address that apps send sound and pictures to. \
+             Behind a router or the NAT of a cloud it can't be seen from here. Do one of these:\n    \
+             With calls: add the option  --set NODE_IP=<public IPv4 address>\n      \
+             or this line to the answers or .env:  NODE_IP=<public IPv4 address>\n      \
+             The router has to pass 7881/tcp and 7882/udp on to this machine.\n    \
+             Without calls: leave out --calls and --relay. If the answers or .env turn them on, \
+             add\n      --set COMPOSE_PROFILES={} --set LIVEKIT_API_URL=",
+            others.join(",")
+        ));
     }
     if on("calls") && (get("LIVEKIT_API_SECRET").is_none() || get("LIVEKIT_API_URL").is_none()) {
         problems.push("calls are on, and LIVEKIT_API_SECRET or LIVEKIT_API_URL is missing".into());
@@ -876,6 +890,17 @@ mod tests {
         env.set("AULORA_TLS", "on");
         let silent = |env: &EnvFile| problems(env).iter().any(|p| p.contains("nobody knows"));
         assert!(silent(&env));
+        // With what somebody can copy, and without turning anything else off.
+        env.set("COMPOSE_PROFILES", "calls,vault,turn");
+        let said = problems(&env).join("\n");
+        for line in [
+            "--set NODE_IP=<public IPv4 address>\n",
+            "leave out --calls and --relay",
+            "--set COMPOSE_PROFILES=vault --set LIVEKIT_API_URL=",
+        ] {
+            assert!(said.contains(line), "{said}");
+        }
+        env.set("COMPOSE_PROFILES", "calls,turn");
         for (servers, count) in [
             ("stun.example.com:3478", 4),
             ("a.example:3478, 192.0.2.1:19302", 4),

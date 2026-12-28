@@ -247,6 +247,8 @@ wait_for 60 LiveKit livekit_answers
 step 'an address that nobody knows is named, and still nobody is asked'
 if ctl install --yes --set NODE_IP= 2> "$work/errors"; then fail 'it started calls without an address'; fi
 grep -q 'nobody knows the address that apps send' "$work/errors"
+grep -q -- '--set NODE_IP=<public IPv4 address>$' "$work/errors"
+grep -q -- '--set COMPOSE_PROFILES= --set LIVEKIT_API_URL=$' "$work/errors"
 [ "$(setting NODE_IP)" = "$node" ]
 # As on Coolify, where auloractl doesn't look first.
 (cd "$site" && NODE_IP='' docker compose up -d livekit)
