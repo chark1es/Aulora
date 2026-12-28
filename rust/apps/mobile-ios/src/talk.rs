@@ -5,6 +5,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 
 use aulora_screens::{
+    aim,
     chat::{Does, Field, Hint, Key, Room},
     naming::Offer,
     view::{Action, Button, Typed, View},
@@ -38,6 +39,7 @@ use crate::going::List;
 use crate::message::Message;
 use crate::pick::{self, Goal, Origin};
 use crate::screen::{self, Place};
+use crate::touches::{self, Aimed, Instead, Touches};
 
 /// The least that a finger hits, and the field's height with one line, in points.
 pub const TARGET: f64 = 44.;
@@ -92,6 +94,7 @@ impl Line {
 struct Parts {
     status: Line,
     table: Retained<UITableView>,
+    touches: Touches,
     typing: Line,
     /// Why nobody can write here, in place of the field.
     refusal: Line,
@@ -213,13 +216,20 @@ define_class!(
             app::soon();
         }
 
+        #[unsafe(method(scrollViewWillBeginDragging:))]
+        fn scrolls(&self, what: &UIScrollView) {
+            self.moved(what);
+        }
+
         #[unsafe(method(scrollViewDidEndDragging:willDecelerate:))]
-        fn let_go(&self, _: &UIScrollView, _: bool) {
+        fn let_go(&self, what: &UIScrollView, _: bool) {
+            self.moved(what);
             app::soon();
         }
 
         #[unsafe(method(scrollViewDidEndDecelerating:))]
-        fn rests(&self, _: &UIScrollView) {
+        fn rests(&self, what: &UIScrollView) {
+            self.moved(what);
             app::soon();
         }
     }
@@ -270,10 +280,8 @@ define_class!(
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn selected(&self, table: &UITableView, path: &NSIndexPath) {
             table.deselectRowAtIndexPath_animated(path, false);
-            let room = &self.ivars().room;
-            let place = self.key(path).and_then(|id| self.now_at(id));
-            if let Some(said) = place.and_then(|at| app::said(room, at)) {
-                let choose = Action::Message(room.clone(), said.message, Does::Choose);
+            let choose = self.key(path).and_then(|id| self.choose(id));
+            if let Some(choose) = touches::tap(choose) {
                 app::act(&choose, &Typed::default());
             }
         }
@@ -314,6 +322,23 @@ pub fn names(mtm: MainThreadMarker) -> (Retained<UIScrollView>, Retained<UIStack
     ];
     NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
     (scroll, row)
+}
+
+impl Aimed for Talk {
+    fn stands(&self) -> Vec<aim::Place> {
+        let Some(parts) = self.parts() else {
+            return vec![];
+        };
+        let name = |at: usize| self.ivars().keys.borrow().get(at).map(|(id, _)| *id);
+        touches::places(&parts.table, 0, name)
+    }
+
+    fn instead(&self, id: i64) -> Instead {
+        Instead {
+            tap: self.choose(id),
+            ..Instead::default()
+        }
+    }
 }
 
 impl Talk {
@@ -366,6 +391,22 @@ impl Talk {
     fn row(&self, id: i64) -> Option<usize> {
         let keys = self.ivars().keys.borrow();
         keys.iter().position(|(own, _)| *own == id)
+    }
+
+    /// What a tap on the message with this name does. Nothing if it is gone.
+    fn choose(&self, id: i64) -> Option<Action> {
+        let room = &self.ivars().room;
+        let said = self.now_at(id).and_then(|at| app::said(room, at))?;
+        Some(Action::Message(room.clone(), said.message, Does::Choose))
+    }
+
+    /// Somebody scrolls the messages, or has. The field scrolls too.
+    fn moved(&self, what: &UIScrollView) {
+        if let Some(parts) = self.parts()
+            && what.downcast_ref::<UITableView>().is_some()
+        {
+            parts.touches.moved();
+        }
     }
 
     fn is_scrolling(&self) -> bool {
@@ -482,6 +523,7 @@ impl Talk {
         let (names, names_row) = names(mtm);
         let parts = Parts {
             status: Line::new(|p| p.accent_text, 0, mtm),
+            touches: Touches::on(self, &table, mtm),
             table,
             typing: Line::new(|p| p.text_muted, 1, mtm),
             refusal: Line::new(|p| p.text_muted, 0, mtm),
@@ -763,6 +805,8 @@ impl Talk {
                 speech::say(words, self.mtm());
             }
         };
+        // A line above them can come or go too.
+        parts.touches.before();
         let status = ivars.view.borrow().status.clone();
         let is_new = parts.status.say(status.as_deref());
         say(status.as_ref(), is_new);
@@ -842,9 +886,10 @@ impl Talk {
         let ivars = self.ivars();
         let Some(parts) = self.parts() else { return };
         let (old, new) = (ivars.keys.borrow().clone(), ivars.latest.borrow().clone());
-        if old == new || self.is_scrolling() {
+        if old == new || parts.touches.holds() || self.is_scrolling() {
             return;
         }
+        parts.touches.before();
         let was_behind = ivars.behind.replace(app::has_newer(&ivars.room));
         let reading = if old.is_empty() {
             let place = app::reading(&ivars.room);
@@ -955,14 +1000,25 @@ impl Talk {
         self.seen().is_none_or(|(_, bottom)| end - bottom < TARGET)
     }
 
+    /// They wanted to go there themselves.
+    fn has_gone(&self) {
+        if let Some(parts) = self.parts() {
+            parts.touches.moved();
+        }
+    }
+
     fn follow_hints(&self) {
         for hint in app::moves(&self.ivars().room) {
             match hint {
                 Hint::Show(_, id) => {
                     self.go(Some((id, 0.)));
+                    self.has_gone();
                     self.focus(id);
                 }
-                Hint::End(_) => self.go(None),
+                Hint::End(_) => {
+                    self.go(None);
+                    self.has_gone();
+                }
                 Hint::Write(_) => {
                     self.ivars().writes.set(true);
                     app::soon();
@@ -974,13 +1030,14 @@ impl Talk {
                 }
                 // `App::draw` has done these itself: it opens the store's page, and has 1.x's
                 // files and sign-ins removed.
-                Hint::Store | Hint::Leave1x { .. } => {}
+                Hint::Store | Hint::Leave1x { .. } | Hint::Forget1x { .. } => {}
                 Hint::Say(_)
                 | Hint::Copy(_)
                 | Hint::CopySecret(_)
                 | Hint::Share(_)
                 | Hint::Authenticator(_)
                 | Hint::Picture(_)
+                | Hint::Files(..)
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)

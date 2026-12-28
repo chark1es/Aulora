@@ -4,9 +4,7 @@ use std::{io, path::Path, time::Duration};
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, params};
 
-use crate::{
-    ACTIVE, DRAFT, Entries, OUTBOX, PROFILES, Problem, SIGN_INS, SOUNDS, VOICE, is_wanted,
-};
+use crate::{Entries, Problem};
 
 impl From<rusqlite::Error> for Problem {
     fn from(error: rusqlite::Error) -> Self {
@@ -36,38 +34,70 @@ fn open(path: &Path) -> Result<Option<Connection>, Problem> {
     Ok((tables > 0).then_some(store))
 }
 
-pub fn read(path: &Path) -> Result<Option<Entries>, Problem> {
+/// The value of a key that isn't wanted stays where it is.
+pub fn read(path: &Path, wanted: fn(&str) -> bool) -> Result<Option<Entries>, Problem> {
     let Some(store) = open(path)? else {
         return Ok(None);
     };
     let mut all = store.prepare(
-        "SELECT CAST(key AS BLOB), CAST(value AS BLOB) FROM catalystLocalStorage
-         WHERE key IN (?1, ?2, ?3, ?4) OR key GLOB ?5 OR key GLOB ?6 ORDER BY key",
+        "SELECT CAST(key AS BLOB), CAST(value AS BLOB) FROM catalystLocalStorage ORDER BY key",
     )?;
-    let (outbox, draft) = (format!("{OUTBOX}*"), format!("{DRAFT}*"));
-    let rows = all.query_map(
-        params![PROFILES, ACTIVE, VOICE, SOUNDS, outbox, draft],
-        |row| {
-            // Half a character, which JavaScript allows, costs only itself.
-            let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-            Ok((text(row.get(0)?), text(row.get(1)?)))
-        },
-    )?;
+    let rows = all.query_map([], |row| {
+        let key = text(row.get(0)?);
+        let value = if wanted(&key) {
+            text(row.get(1)?)
+        } else {
+            String::new()
+        };
+        Ok((key, value))
+    })?;
     let mut entries = rows.collect::<rusqlite::Result<Entries>>()?;
-    entries.retain(|(key, _)| is_wanted(key));
+    entries.retain(|(key, _)| wanted(key));
     Ok(Some(entries))
 }
 
-pub fn forget(path: &Path) -> Result<(), Problem> {
+/// Half a character, which JavaScript allows, costs only itself.
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Removes every key that `goes`, and puts other values under the `new` ones, in one step.
+pub fn change(
+    path: &Path,
+    goes: &dyn Fn(&str) -> bool,
+    new: &[(&str, String)],
+) -> Result<(), Problem> {
     let Some(store) = open(path)? else {
         return Ok(());
     };
     store.pragma_update(None, "secure_delete", true)?;
-    store.execute(
-        "DELETE FROM catalystLocalStorage WHERE key GLOB ?1",
-        params![format!("{SIGN_INS}*")],
-    )?;
-    // Each new token took the place of an older one, which is still in a page that nobody uses.
+    let mut rows = vec![];
+    {
+        let mut all = store.prepare("SELECT rowid, CAST(key AS BLOB) FROM catalystLocalStorage")?;
+        let found = all.query_map([], |row| Ok((row.get::<_, i64>(0)?, text(row.get(1)?))))?;
+        for row in found {
+            let (row, key) = row?;
+            if goes(&key) {
+                rows.push(row);
+            }
+        }
+    }
+    // It ends without any change if one of them fails.
+    let all = store.unchecked_transaction()?;
+    for row in rows {
+        all.execute(
+            "DELETE FROM catalystLocalStorage WHERE rowid = ?1",
+            params![row],
+        )?;
+    }
+    for (key, value) in new {
+        all.execute(
+            "UPDATE catalystLocalStorage SET value = ?2 WHERE key = ?1",
+            params![key, value],
+        )?;
+    }
+    all.commit()?;
+    // An older value can still be in a page that nobody uses.
     store.execute_batch("VACUUM")?;
     // The first number says whether something else kept it from finishing.
     let busy: i64 = store.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;

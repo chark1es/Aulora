@@ -75,6 +75,17 @@ pub fn zone() -> i32 {
     (NSTimeZone::localTimeZone().secondsFromGMT() / 60) as i32
 }
 
+/// How many milliseconds the phone's clocks are ahead of UTC at a moment.
+pub fn offset(at: i64) -> i64 {
+    let date = NSDate::dateWithTimeIntervalSince1970(at as f64 / 1000.);
+    NSTimeZone::localTimeZone().secondsFromGMTForDate(&date) as i64 * 1000
+}
+
+/// What the zone is called, such as `Europe/Berlin`.
+pub fn zone_name() -> String {
+    NSTimeZone::localTimeZone().name().to_string()
+}
+
 /// In one step, so that the other process never finds half of it.
 pub fn write(file: &Path, text: &str) {
     let part = file.with_extension("part");

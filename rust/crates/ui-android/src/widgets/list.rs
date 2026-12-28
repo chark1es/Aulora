@@ -229,6 +229,29 @@ impl List {
         Ok(usize::try_from(position).ok())
     }
 
+    /// How far the list is below the top of the window.
+    pub fn top(&self, env: &mut Env) -> Result<jint> {
+        place_of(env, self.view()).map(|(_, top)| top)
+    }
+
+    /// The rows that are laid out: their places in the list, and where each begins and ends, from
+    /// the top of the window.
+    pub fn stands(&self, env: &mut Env) -> Result<Vec<(usize, jint, jint)>> {
+        let top = self.top(env)?;
+        let group: &ViewGroup = self.view.as_ref();
+        let mut stands = Vec::new();
+        for index in 0..group.get_child_count(env)? {
+            let row = group.get_child_at(env, index)?;
+            let position = self.view.get_child_adapter_position(env, &row)?;
+            // One that has just been taken out has none.
+            if let Ok(position) = usize::try_from(position) {
+                let begin = top + row.get_top(env)?;
+                stands.push((position, begin, begin + row.get_height(env)?));
+            }
+        }
+        Ok(stands)
+    }
+
     /// Goes to the last row, and stays there as the list changes size.
     pub fn follow_end(&self, env: &mut Env, rows: usize) -> Result<()> {
         self.follow.set(Follow::End);

@@ -57,7 +57,9 @@ pub fn hosts_with(control: Arc<dyn CallControl>, devices: Devices) -> Hosts {
         share: devices.share.unwrap_or_else(|| Arc::new(Deferred)),
         effects: Arc::new(NoEffects),
         processor: Arc::new(|| Box::new(Unprocessed)),
-        // libwebrtc has the microphone here and doesn't hand its sound out.
+        // libwebrtc has the microphone here and doesn't hand its sound out. Before that changes,
+        // the phones need a way to opt out among the buttons of a call, and the page before a
+        // call may no longer say that nothing is written down (`before.rs` in `screens`).
         transcriber: None,
     }
 }

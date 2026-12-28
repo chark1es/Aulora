@@ -10,7 +10,7 @@ mod links;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aulora_account::{Account, Accounts, Act, Do, Now, Problem, Standing, Told};
+use aulora_account::{Account, Accounts, Act, Do, Gone, Now, Problem, Standing, Told};
 use aulora_api::{
     Failure, Id,
     chat::{Locate, Located},
@@ -141,6 +141,8 @@ pub(crate) struct Arriving {
     confirming: Option<Confirming>,
     /// Nothing until the app has read it.
     past: Option<Past>,
+    /// Whose account it is, and where. Once it is gone, nobody else can say that.
+    people: BTreeMap<u64, (Id, String)>,
     /// The pages on top of everything else, for someone who isn't in a workspace.
     cover: Vec<At>,
     /// What someone has seen in full, or copied.
@@ -311,6 +313,9 @@ impl Arriving {
                 add(HERE_BEFORE);
             } else if past.is_unlisted() {
                 add(UNLISTED);
+            }
+            for one in past.elsewhere() {
+                add(&one.words());
             }
             for one in past.workspaces() {
                 let sign_in = does(None, Does::SignIn(one.address.clone()));
@@ -568,11 +573,35 @@ impl Arriving {
 
     /// Someone is signed in there now.
     fn meet(&mut self, accounts: &Accounts) {
-        if let Some(past) = &mut self.past {
-            for account in accounts.all() {
-                let _ = past.arrived(account.kept.origin.as_str());
-            }
+        for account in accounts.all() {
+            let kept = &account.kept;
+            let person = (kept.user.clone(), kept.origin.as_str().to_owned());
+            self.people.insert(account.number, person);
         }
+        let Some(past) = &mut self.past else { return };
+        for account in accounts.all() {
+            let _ = past.arrived(account.kept.origin.as_str());
+            let _ = past.returned(&account.kept.user);
+        }
+        if accounts.is_ready() {
+            // Only now is it known who still has an account. 1.x never runs here again.
+            let _ = past.forget_again(false);
+        }
+    }
+
+    /// An account has left this phone. If somebody deleted it, what 1.x has of it goes too.
+    /// Signing out and a session that ends change nothing of that, because people come back.
+    fn part(&mut self, number: u64, why: Gone) -> Option<Hint> {
+        let (user, address) = self.people.remove(&number)?;
+        match why {
+            Gone::SignedOut | Gone::ByServer => return None,
+            Gone::Deleted | Gone::PerhapsDeleted => {}
+        }
+        if let Some(past) = &mut self.past {
+            // It is only our own copy. The app sees to all the rest, and says what is left.
+            let _ = past.forget(&user, &address, false);
+        }
+        Some(Hint::Forget1x { user, address })
     }
 
     /// What there is to do on the disk, once for each run of the app.
@@ -597,6 +626,21 @@ impl Client {
         let mut out = vec![];
         self.settled(&mut out, now);
         out
+    }
+
+    /// Everybody who is signed in, for [`Disk::signed_in`]. Nothing until that is known.
+    pub fn signed_in(&self) -> Option<Vec<String>> {
+        let all = self.accounts.all().iter();
+        let all = all.map(|account| account.kept.user.as_str().to_owned());
+        self.accounts.is_ready().then(|| all.collect())
+    }
+
+    /// The words of [`Disk::left_behind`], after whatever is said about the deletion already.
+    pub fn say_left_behind(&mut self, words: &str) {
+        let problem = || Some(self.accounts.enter()?.problem()?.message().to_owned());
+        let said = self.notice.clone().or_else(problem);
+        let text = said.map_or_else(|| words.to_owned(), |said| format!("{said} {words}"));
+        self.tell(&text);
     }
 
     /// Hands on what someone chose for this phone in 1.x: the `choices` of [`Disk::found`]. Call it
@@ -928,7 +972,9 @@ impl Client {
                     invite.owner.get_or_insert(*number);
                 }
             }
-            Told::Left { number, .. } => {
+            Told::Left { number, why, .. } => {
+                let hint = self.arriving.part(*number, *why);
+                self.hints.extend(hint);
                 let invite = self.arriving.invite.as_ref();
                 if invite.is_some_and(|invite| invite.owner == Some(*number)) {
                     self.arriving.invite = None;
