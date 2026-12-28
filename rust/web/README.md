@@ -48,13 +48,14 @@ outside. In Firefox on macOS it also drew Arabic as empty boxes.
 | The strict policy reported an error in WebKit | Playwright adds a `<style>` element for each screenshot. The policy is unchanged |
 | Scrolling fell short in WebKit and in Chromium at phone size, on Linux only | See [scrolling](#scrolling) |
 
-Three more came up on the way:
+Four more came up on the way:
 
 - A screenshot showed that the newest message could open below the edge of the screen.
 - WebKit reported a `ResizeObserver` loop, because the timeline drew rows from inside a size report.
   It now measures new rows before they are painted.
 - Focus was lost when older messages loaded. Leptos's `<For>` moves rows that were already there when
   others come before them. The timeline now places its own rows and never moves one.
+- Quick arrow keys lost steps, because each step started from the row that still had the focus.
 
 ### Scrolling
 

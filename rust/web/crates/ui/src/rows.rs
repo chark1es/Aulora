@@ -62,6 +62,9 @@ struct Inner {
     slack: f64,
     /// The last known scroll position. Only someone scrolling up gets above it.
     last: f64,
+    /// The row that has the focus now. It stays drawn until the focus is
+    /// elsewhere, because removing it would leave the focus nowhere.
+    focused: Option<i64>,
     /// The height of the viewport at the last look.
     view: i32,
     /// Inside the observer's report.
@@ -106,6 +109,7 @@ impl Rows {
                 pinned: true,
                 slack: 0.,
                 last: 0.,
+                focused: None,
                 view: 0,
                 reporting: false,
                 pause: None,
@@ -239,9 +243,10 @@ impl Rows {
             let from = inner.first + inner.heights.at(top - OVERSCAN) as i64;
             let to = inner.first + inner.heights.at(bottom + OVERSCAN) as i64;
             let mut rows: BTreeSet<i64> = (from..=to).collect();
+            let kept = [self.active.get_untracked(), inner.focused];
             rows.extend(
-                self.active
-                    .get_untracked()
+                kept.into_iter()
+                    .flatten()
                     .filter(|r| inner.index(*r).is_some()),
             );
             rows.into_iter().collect()
@@ -491,6 +496,9 @@ impl Rows {
         else {
             return;
         };
+        // The focus follows on the next frame. Until then, a quick second key
+        // goes on from where the first one leads.
+        let row = self.active.get_untracked().unwrap_or(row);
         let (first, last) = self.inner.with_value(|i| (i.first, i.end() - 1));
         let target = match event.key().as_str() {
             "ArrowUp" => row - 1,
@@ -515,6 +523,10 @@ impl Rows {
             let Some(frame) = rows.frame.try_get_untracked().flatten() else {
                 return;
             };
+            // A later key already leads elsewhere.
+            if rows.active.get_untracked() != Some(row) {
+                return;
+            }
             let Ok(Some(element)) = frame.query_selector(&format!("[{ROW}=\"{row}\"]")) else {
                 return;
             };
@@ -566,7 +578,17 @@ pub fn Timeline(
                 aria-posinset=move || position().0.to_string()
                 aria-setsize=move || position().1.to_string()
                 style=("--gap", move || format!("{}px", rows.gap(number)))
-                on:focusin=move |_| rows.active.set(Some(number))
+                on:focusin=move |_| {
+                    rows.inner.update_value(|i| i.focused = Some(number));
+                    rows.active.set(Some(number));
+                }
+                on:focusout=move |_| {
+                    rows.inner.update_value(|i| {
+                        if i.focused == Some(number) {
+                            i.focused = None;
+                        }
+                    });
+                }
             >
                 {content}
             </li>
