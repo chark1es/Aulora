@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { mobileVersion, releasePlan } from "./release.mjs";
+import { readFileSync } from "node:fs";
+import { mayBeLatest, mobileVersion, releasePlan } from "./release.mjs";
 
 const baseline = {
   eventName: "push",
@@ -58,4 +59,19 @@ test("an inspection hold builds a version bump without automatic publication", (
       publish: true,
     }).publish,
   ).toBe(true);
+});
+
+test("a release never takes GitHub's latest from a newer major version", () => {
+  for (const tag of ["", "v1.9.2", "v1.10.0", "aulora-2.0.0-rc.1", "server-stable", "apps-stable"])
+    expect(mayBeLatest("1.9.3", tag)).toBe(true);
+  for (const tag of ["aulora-2.0.0", "v2.0.0", "aulora-10.1.2"])
+    expect(mayBeLatest("1.9.3", tag)).toBe(false);
+});
+
+test("the release workflow follows that, and can stop feeding the stores", () => {
+  const workflow = readFileSync(".github/workflows/release.yml", "utf8");
+  expect(workflow).toContain('--latest="$LATEST"');
+  expect(workflow).not.toMatch(/--latest(?!=)/);
+  expect(workflow).toContain("if: vars.STORES_SERVE_2 != 'true'");
+  expect(workflow).toContain("vars.STORES_SERVE_2 != 'true' && (inputs.play-track");
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clientVersionState, compareClientVersions } from "../src/client-version";
+import { clientVersionState, compareClientVersions, majorMove } from "../src/client-version";
 
 describe("compareClientVersions", () => {
   it("orders stable versions numerically", () => {
@@ -37,6 +37,10 @@ describe("clientVersionState", () => {
     expect(clientVersionState("1.1.0", { recommendedClientVersion: "1.1.0" })).toBe("ok");
   });
 
+  it("never recommends another major version", () => {
+    expect(clientVersionState("1.9.2", { recommendedClientVersion: "2.0.0" })).toBe("ok");
+  });
+
   it("lets the required gate win over the recommended notice", () => {
     expect(
       clientVersionState("1.0.0", {
@@ -53,5 +57,23 @@ describe("clientVersionState", () => {
 
   it("does not block a client whose version cannot be compared", () => {
     expect(clientVersionState("development", { minClientVersion: "1.1.0" })).toBe("ok");
+  });
+});
+
+describe("majorMove", () => {
+  const policy = { minClientVersion: "2.0.0" };
+
+  it("offers the next major version only once the server runs it", () => {
+    expect(majorMove("1.9.2", policy, "1.9.2")).toBe("waiting");
+    expect(majorMove("1.9.2", policy, "2.0.0")).toBe("ready");
+    expect(majorMove("1.9.2", policy, "2.3.1")).toBe("ready");
+    expect(majorMove("1.9.2", policy, undefined)).toBe("ready");
+  });
+
+  it("leaves every other update alone", () => {
+    expect(majorMove("1.9.2", { minClientVersion: "1.10.0" }, "1.10.0")).toBe("none");
+    expect(majorMove("1.9.2", null, "2.0.0")).toBe("none");
+    expect(majorMove("development", policy, "2.0.0")).toBe("none");
+    expect(majorMove("2.0.0", policy, "2.0.0")).toBe("none");
   });
 });

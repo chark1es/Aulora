@@ -1,7 +1,8 @@
 /**
  * Release checks shared by the desktop updater feed and the self-hosted
  * workspace. A release is a semver tag. The workspace never downgrades, and a
- * stable channel ignores prereleases.
+ * stable channel ignores prereleases. It also never leaves its major version:
+ * 2.0 is another server, and moving there is a decision with steps of its own.
  */
 
 export const DEFAULT_UPDATE_MANIFEST_URL =
@@ -247,6 +248,9 @@ export function planWorkspaceUpdate(input: {
   if (latest === null) {
     return { ...base, error: "The published version is not valid semver." };
   }
+  if (latest.major !== source.major) {
+    return { ...base, error: null };
+  }
   const aheadOfSource = compareSemver(latest, source) > 0;
   const containersBehind =
     !aheadOfSource &&
@@ -270,7 +274,13 @@ export function planWorkspaceUpdate(input: {
   };
 }
 
+/**
+ * Finds the newest release for a server. The manifest and GitHub's "latest"
+ * may name another major version. Then the list of releases has the newest one
+ * of this server's own.
+ */
 export async function loadPublishedRelease(options: {
+  readonly sourceVersion: string;
   readonly manifestUrl: string;
   readonly githubRepo: string;
   readonly channel: UpdateChannel;
@@ -279,37 +289,35 @@ export async function loadPublishedRelease(options: {
   const fetchImpl = options.fetchImpl ?? fetch;
   const manifest = await fetchJson(fetchImpl, options.manifestUrl);
   const manifestError = manifest.ok ? null : manifest.error;
+  const major = parseSemver(options.sourceVersion)?.major;
   if (manifest.ok) {
-    const version = manifestVersion(manifest.body);
-    const prerelease = version !== null && (parseSemver(version)?.prerelease.length ?? 0) > 0;
-    if (options.channel === "beta" || !prerelease) {
+    const version = parseSemver(manifestVersion(manifest.body) ?? "");
+    const prerelease = version !== null && version.prerelease.length > 0;
+    const foreign = version !== null && version.major !== major;
+    if (!foreign && (options.channel === "beta" || !prerelease)) {
       return { manifest: manifest.body, error: null };
     }
   }
 
-  if (options.channel === "beta") {
-    const list = await fetchJson(
-      fetchImpl,
-      `https://api.github.com/repos/${options.githubRepo}/releases?per_page=20`,
-    );
-    if (!list.ok) {
-      return { error: manifestError ?? list.error };
+  const releases = `https://api.github.com/repos/${options.githubRepo}/releases`;
+  if (options.channel === "stable") {
+    const latest = await fetchJson(fetchImpl, `${releases}/latest`);
+    if (!latest.ok) {
+      return { error: manifestError ?? latest.error };
     }
-    const best = pickHighestRelease(list.body);
-    if (best === null) {
-      return { error: "No published release found." };
+    if (releaseVersion(latest.body)?.major === major) {
+      return { githubRelease: latest.body, error: null };
     }
-    return { githubRelease: best, error: null };
   }
-
-  const latest = await fetchJson(
-    fetchImpl,
-    `https://api.github.com/repos/${options.githubRepo}/releases/latest`,
-  );
-  if (!latest.ok) {
-    return { error: manifestError ?? latest.error };
+  const list = await fetchJson(fetchImpl, `${releases}?per_page=100`);
+  if (!list.ok) {
+    return { error: manifestError ?? list.error };
   }
-  return { githubRelease: latest.body, error: null };
+  const best = pickHighestRelease(list.body, major, options.channel);
+  if (best === null) {
+    return { error: "No published release found." };
+  }
+  return { githubRelease: best, error: null };
 }
 
 function compareIdentifier(left: string, right: string): number {
@@ -438,7 +446,17 @@ function manifestVersion(body: unknown): string | null {
   return (workspace !== null ? stringField(workspace.version) : null) ?? stringField(body.version);
 }
 
-function pickHighestRelease(body: unknown): Record<string, unknown> | null {
+/** The version of a GitHub release, or null if its tag doesn't name one. */
+function releaseVersion(entry: unknown): Semver | null {
+  const tag = isRecord(entry) ? stringField(entry.tag_name) : null;
+  return tag !== null && isReleaseTag(tag) ? parseSemver(tag) : null;
+}
+
+function pickHighestRelease(
+  body: unknown,
+  major: number | undefined,
+  channel: UpdateChannel,
+): Record<string, unknown> | null {
   if (!Array.isArray(body)) {
     return null;
   }
@@ -447,12 +465,11 @@ function pickHighestRelease(body: unknown): Record<string, unknown> | null {
     if (!isRecord(entry) || entry.draft === true) {
       continue;
     }
-    const tag = stringField(entry.tag_name);
-    if (tag === null) {
+    const version = releaseVersion(entry);
+    if (version === null || version.major !== major) {
       continue;
     }
-    const version = parseSemver(tag);
-    if (version === null || !isReleaseTag(tag)) {
+    if (channel === "stable" && (entry.prerelease === true || version.prerelease.length > 0)) {
       continue;
     }
     if (best === null || compareSemver(version, best.version) > 0) {
