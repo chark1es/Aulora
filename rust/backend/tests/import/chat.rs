@@ -363,6 +363,11 @@ async fn verification_notices_every_change_to_a_conversation() {
             "INSERT INTO message_mentions VALUES ('msg3', 'sam', 'c1', 3, 'msg3')",
         ),
         (
+            "INSERT INTO message_imports SELECT 'late', 'c1', 1, NULL, NULL, 'sam', 1, 'x',
+                '{}', '{}', '{}', '{}', false, false",
+            "DELETE FROM message_imports",
+        ),
+        (
             "UPDATE read_states SET seq = 1 WHERE user_id = 'mira'",
             "UPDATE read_states SET seq = 2 WHERE user_id = 'mira'",
         ),
