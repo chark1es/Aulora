@@ -63,9 +63,9 @@ async fn read(state: &State) -> Result<Settings> {
         });
     Ok(Settings {
         version: reported(&state.settings().version).into(),
-        name: front.name,
-        icon_seed: front.icon_seed,
-        description: front.description,
+        name: front.shown.name,
+        icon_seed: front.shown.icon_seed,
+        description: front.shown.description,
         // 1.x clients load no file from here any more.
         logo_url: None,
         site_url: state.settings().origin.clone(),

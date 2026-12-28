@@ -72,6 +72,8 @@ passed on as stored, so send only IDs.
   took it. A relay that sends it back later can't tell the server.
 - **Kicked people keep their conversations.** They can't read them until they return. In 1.x they
   got the same conversation back without being in it.
+- **Before anybody signs in,** `GET /v2/workspace` says the name, the description and the text behind the
+  icon, and `/v2/workspace/logo` has the logo. As in 1.x, and nothing else is public.
 
 ### Grants from the R16 plan
 

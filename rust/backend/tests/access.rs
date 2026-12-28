@@ -1819,3 +1819,27 @@ async fn a_section_says_whether_it_is_off_or_closed_to_you() {
     assert_eq!(logged["maxCallParticipants"], json!({"from": 10, "to": 50}));
     server.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sign_in_page_learns_name_and_icon_and_nothing_else() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let change = UpdateWorkspace {
+        name: Some("Ridgeline".into()),
+        description: Some("Trails and huts".into()),
+        icon_seed: Some("synthetic-seed".into()),
+    };
+    run(&server, "owner", change).await.unwrap();
+    // Nobody is signed in here.
+    let url = format!("http://{}{SHOWN}", server.address);
+    let reply = reqwest::get(url).await.unwrap();
+    assert_eq!(reply.status(), 200);
+    assert!(reply.headers().contains_key("cache-control"));
+    let shown: Value = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
+    let expected = json!({
+        "name": "Ridgeline", "description": "Trails and huts", "iconSeed": "synthetic-seed",
+    });
+    assert_eq!(shown, expected);
+    server.close().await;
+}

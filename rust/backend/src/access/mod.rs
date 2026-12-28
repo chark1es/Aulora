@@ -50,10 +50,12 @@ pub(crate) use views::{browse, members as member_views};
 
 use crate::{Ctx, Error, Module, Result, new_id};
 use aulora_api::{Id, access as api};
+use axum::{Router, routing::get};
 use serde_json::{Value, json};
 
 pub fn module() -> Module {
     Module::new()
+        .routes(Router::new().route(api::SHOWN, get(settings::show)))
         .migration(
             200,
             "access",

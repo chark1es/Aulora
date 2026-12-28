@@ -250,6 +250,21 @@ impl Default for Settings {
     }
 }
 
+/// `GET`, without a session, answers with [`Shown`]. The logo has an address of its own
+/// next to it, [`LOGO`](crate::attachments::LOGO).
+pub const SHOWN: &str = "/v2/workspace";
+
+/// What the workspace shows to people who haven't signed in, for "Sign in to …" and its
+/// icon. Nothing else about it is public.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shown {
+    pub name: String,
+    pub description: String,
+    /// Without a logo, draw the icon that belongs to this text, as in 1.x.
+    pub icon_seed: String,
+}
+
 /// What every member may know about the workspace.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
