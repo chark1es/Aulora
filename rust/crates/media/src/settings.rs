@@ -110,6 +110,15 @@ impl Stored<'_> {
             .filter(|id| !id.is_empty())
     }
 
+    /// One that this version doesn't know still hid the room, so it counts as a blur. Only
+    /// without any effect may the camera go on without a question.
+    fn effect(&self, key: &str) -> BackgroundEffect {
+        match self.0.get(key) {
+            None | Some(Value::Null) => BackgroundEffect::None,
+            Some(value) => BackgroundEffect::deserialize(value).unwrap_or(BackgroundEffect::Blur),
+        }
+    }
+
     fn level(&self, key: &str, max: f32, fallback: f32) -> f32 {
         let value = self.take(key, fallback);
         if value.is_finite() {
@@ -177,7 +186,7 @@ impl Settings {
                 .filter(|rate| [15, 30, 60].contains(rate))
                 .unwrap_or(rate),
             stream_audio: stored.take("streamAudio", base.stream_audio),
-            background_effect: stored.take("backgroundEffect", base.background_effect),
+            background_effect: stored.effect("backgroundEffect"),
             background_blur: stored.take("backgroundBlur", base.background_blur),
             background_image: if backdrop_id(&image) {
                 image
@@ -282,6 +291,27 @@ mod tests {
             settings.set_suppression(level);
             assert_eq!(settings.suppression(), level);
         }
+    }
+
+    #[test]
+    fn an_unknown_effect_still_hides_the_room() {
+        let effect = |stored: &str| {
+            let text = format!(r#"{{"backgroundEffect": {stored}}}"#);
+            Settings::from_json(&text).background_effect
+        };
+        for (stored, expected) in [
+            ("null", BackgroundEffect::None),
+            (r#""none""#, BackgroundEffect::None),
+            (r#""image""#, BackgroundEffect::Image),
+            (r#""aurora-3d""#, BackgroundEffect::Blur),
+            ("7", BackgroundEffect::Blur),
+        ] {
+            assert_eq!(effect(stored), expected, "{stored}");
+        }
+        assert_eq!(
+            Settings::from_json("{}").background_effect,
+            BackgroundEffect::None
+        );
     }
 
     #[test]
