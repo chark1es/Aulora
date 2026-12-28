@@ -1160,6 +1160,33 @@ fn someone_can_see_themselves_before_the_call_and_nobody_else_does() {
 }
 
 #[test]
+fn a_check_of_the_camera_ends_with_a_join_that_nothing_comes_of() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.engine.send(Command::TestCamera(true));
+        rig.until("the check", |view| view.previews).await;
+        *rig.server.refuse.lock().unwrap() = Some(Refusal::Unavailable);
+        rig.engine
+            .send(Command::Join(JoinTarget::Call("c1".into())));
+        rig.engine.send(Command::Camera(true));
+        let view = rig
+            .until("the refusal", |view| view.refusal.is_some())
+            .await;
+        assert!(!view.previews && !view.media.camera);
+
+        // Into a call it goes over, and others see it from then on.
+        *rig.server.refuse.lock().unwrap() = None;
+        rig.engine.send(Command::TestCamera(true));
+        rig.until("another check", |view| view.previews).await;
+        rig.engine
+            .send(Command::Join(JoinTarget::Call("c1".into())));
+        rig.engine.send(Command::Camera(true));
+        let view = rig.until("the call", |view| view.media.camera).await;
+        assert!(!view.previews);
+    });
+}
+
+#[test]
 fn an_unplugged_camera_is_off_and_says_why() {
     limited(Clock::Real, || async {
         let mut rig = Rig::new(plain());

@@ -8,19 +8,24 @@ use crate::desktop::{
 use aulora_account::{Do, Event, Kept, Saved, fixtures};
 use aulora_api::{Failure, Server, access::Permission};
 use aulora_api_client::{Origin, Reply, Secret};
-use aulora_calls::fixtures::{Limit, Room, call, hosts};
+use aulora_calls::{
+    MakeHosts,
+    fixtures::{Limit, Room, call, hosts},
+};
 use aulora_client_notices::Cue;
 use aulora_client_update::Phase as Update;
 use aulora_from_1x::{Past, Places};
 use aulora_media::{
     audio::device::{
-        AudioHost, Broken, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
+        AudioHost, Broken, Device, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
     },
-    engine::TileKey,
+    camera::{CameraHost, CameraSink, OpenCamera},
+    engine::{Hosts, Problem, TileKey},
     quality::Stage as Reduction,
     settings::{BackgroundEffect, BlurStrength, CameraResolution, ShareResolution, Suppression},
-    synthetic::{ColourScreen, ToneAudio},
+    synthetic::{ColourCamera, ColourScreen, ToneAudio},
     transcriber::TranscriberState,
+    video::Layer,
 };
 use aulora_ui_gpui::Shell;
 use gpui::{
@@ -32,6 +37,36 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
     time::Instant,
 };
+
+/// The usual one, and one that another program has.
+struct Cameras(ColourCamera);
+impl CameraHost for Cameras {
+    fn devices(&self) -> Vec<Device> {
+        let taken = Device {
+            id: "taken".into(),
+            name: "Taken camera".into(),
+        };
+        self.0.devices().into_iter().chain([taken]).collect()
+    }
+    fn open(
+        &self,
+        id: Option<&str>,
+        size: Layer,
+        sink: CameraSink,
+    ) -> Result<OpenCamera, DeviceError> {
+        if id == Some("taken") {
+            return Err(DeviceError::Busy);
+        }
+        self.0.open(id, size, sink)
+    }
+}
+
+fn with_two_cameras(others: MakeHosts) -> MakeHosts {
+    Box::new(move |control| Hosts {
+        camera: Arc::new(Cameras(ColourCamera::new([255, 0, 0]))),
+        ..others(control)
+    })
+}
 
 /// For one test: what 1.x has left, and what 2.0 keeps.
 struct Folder(PathBuf);
@@ -108,7 +143,7 @@ impl Stage {
         let (desktop, events) = start(cx);
         // The store and the engine have threads of their own.
         cx.executor().allow_parking();
-        let devices = hosts(Room::default());
+        let devices = with_two_cameras(hosts(Room::default()));
         let people = cx.update(|cx| People::played_with(Some(devices), cx));
         cx.update(|cx| desktop.connect(people.clone(), cx));
         let opener = desktop.clone();
@@ -842,7 +877,7 @@ fn someone_sees_themselves_before_the_call(cx: &mut TestAppContext) {
     stage.sees("Join the call in voice", cx);
     stage.choose("Join the call in voice", cx);
     stage.choose("Camera", cx);
-    stage.sees("Your camera, which nobody else sees yet", cx);
+    stage.sees(PREVIEW, cx);
     let own = |stage: &Stage, cx: &mut TestAppContext| {
         // The size of the picture is known once it is drawn.
         stage.page(cx);
@@ -857,6 +892,76 @@ fn someone_sees_themselves_before_the_call(cx: &mut TestAppContext) {
     stage.wait("the camera's end", cx, move |stage, cx| !own(stage, cx));
 }
 
+const PREVIEW: &str = "Your camera, which nobody else sees yet";
+const GOES_ON: &str = "Your camera goes on when you join.";
+
+/// They look at themselves, and choose a camera that another program has.
+#[gpui::test]
+fn a_camera_that_cannot_be_opened_is_not_called_on(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("Camera", cx);
+    stage.sees(PREVIEW, cx);
+    let other = |stage: &Stage, id: Option<&str>, cx: &mut TestAppContext| {
+        let id = id.map(str::to_owned);
+        cx.update(|cx| {
+            stage.calling.update(cx, |calling, cx| {
+                calling.set(|all| all.camera_device_id = id, cx);
+            });
+        });
+    };
+    other(&stage, Some("taken"), cx);
+    stage.wait("the end of the picture", cx, |stage, cx| {
+        !stage.page(cx).contains(PREVIEW)
+    });
+    let problems = stage.view(cx).unwrap().problems;
+    assert!(
+        matches!(&problems[..], [Problem::Camera(_)]),
+        "{problems:?}"
+    );
+    assert!(!stage.page(cx).contains(GOES_ON));
+    // The first one works, and says so again.
+    other(&stage, None, cx);
+    stage.choose("Camera", cx);
+    stage.sees(PREVIEW, cx);
+    other(&stage, Some("taken"), cx);
+    stage.wait("the end of the picture", cx, |stage, cx| {
+        !stage.page(cx).contains(PREVIEW)
+    });
+    stage.choose("Join", cx);
+    stage.let_in(None, cx);
+    stage.choose("Mute", cx);
+    stage.wait("muting", cx, |stage, cx| {
+        stage.view(cx).unwrap().media.muted
+    });
+    assert!(!stage.view(cx).unwrap().media.camera);
+}
+
+/// Others may see the room of whoever said so, until they choose something to be behind them.
+#[gpui::test]
+fn a_new_background_takes_back_that_the_room_may_be_seen(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            calling.set(|all| all.background_effect = BackgroundEffect::Blur, cx);
+        });
+    });
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    // The engine of these tests can't cover anything.
+    stage.choose("Camera", cx);
+    stage.sees("everyone would see your room", cx);
+    stage.choose("Turn on the camera anyway", cx);
+    stage.sees(PREVIEW, cx);
+    assert!(stage.page(cx).contains("so others can see your room"));
+    stage.choose("Sand", cx);
+    stage.sees("everyone would see your room", cx);
+    let page = stage.page(cx);
+    assert!(!page.contains(PREVIEW) && !page.contains(GOES_ON), "{page}");
+    assert!(!settings(&stage, cx).background_shown);
+}
+
 /// Says for every call from now on whether the camera goes on when Mira joins.
 fn joins_seen(stage: &Stage, on: bool, cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -869,7 +974,6 @@ fn joins_seen(stage: &Stage, on: bool, cx: &mut TestAppContext) {
 /// Whether others see Mira once she has joined. `set` is what she has chosen for every call, and
 /// `turns_off` says otherwise on the page before this one.
 fn is_seen(set: bool, turns_off: bool, cx: &mut TestAppContext) -> bool {
-    const GOES_ON: &str = "Your camera goes on when you join.";
     let mut stage = Stage::new(cx);
     assert!(!settings(&stage, cx).join_with_camera, "off at first");
     joins_seen(&stage, set, cx);
@@ -878,8 +982,7 @@ fn is_seen(set: bool, turns_off: bool, cx: &mut TestAppContext) -> bool {
     stage.sees("Call in voice", cx);
     assert_eq!(stage.page(cx).contains(GOES_ON), set);
     // The page opens no camera by itself, whatever is set.
-    let preview = "Your camera, which nobody else sees yet";
-    assert!(!stage.page(cx).contains(preview));
+    assert!(!stage.page(cx).contains(PREVIEW));
     if turns_off {
         stage.choose("Camera", cx);
         assert!(!stage.page(cx).contains(GOES_ON));
@@ -917,7 +1020,7 @@ fn a_background_can_be_chosen_beside_ones_own_picture(cx: &mut TestAppContext) {
     stage.choose("Join the call in voice", cx);
     assert!(!stage.page(cx).contains("My room, as it is"));
     stage.choose("Show me my picture", cx);
-    stage.sees("Your camera, which nobody else sees yet", cx);
+    stage.sees(PREVIEW, cx);
     stage.choose("Sand", cx);
     assert_eq!(settings(&stage, cx).background_image, "sand");
     // It is there once, also with everything else open.
