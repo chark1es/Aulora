@@ -194,3 +194,49 @@ postgres-init-1  | failed to fetch anonymous token
     assert.ok(!run.calls.some((call) => call.includes("--profile backups")));
   }
 });
+
+test("install.ps1 moves a clone to the newest release of 1.x, not to 2.0", { skip }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aulora-ps1-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const upstream = join(dir, "upstream");
+  const clone = join(dir, "clone");
+  const git = (cwd, ...args) => {
+    const identity = ["-c", "user.name=t", "-c", "user.email=t@t.test"];
+    const result = spawnSync("git", [...identity, ...args], { cwd, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  mkdirSync(join(upstream, "infra/docker"), { recursive: true });
+  cpSync(INSTALL, join(upstream, "install.ps1"));
+  cpSync(EXAMPLE, join(upstream, "infra/docker/.env.example"));
+  git(upstream, "init", "-q", "-b", "main");
+  git(upstream, "add", "-f", ".");
+  for (const tag of ["v1.9.2", "v1.10.0", "v2.0.0"]) {
+    git(upstream, "commit", "-q", "--allow-empty", "-m", tag);
+    git(upstream, "tag", tag);
+  }
+  git(dir, "clone", "-q", upstream, clone);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "docker"), "#!/bin/sh\necho 2.24.6\n", { mode: 0o755 });
+  const script = join(clone, "install.ps1");
+  // It starts again from the release, and must not take the name for an option then.
+  const command = `& '${script}' -Name '-A team-' -Email '${EMAIL}' -NoStart; exit $LASTEXITCODE`;
+  const result = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      AULORA_ENV_FILE: join(dir, "settings.env"),
+      AULORA_ALLOW_ANY_BRANCH: "",
+      AULORA_OWNER_PASSWORD: WORDS,
+    },
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /checking out release v1\.10\.0/);
+  assert.equal(git(clone, "describe", "--tags", "--exact-match"), "v1.10.0");
+  const text = readFileSync(join(dir, "settings.env"), "utf8");
+  assert.match(text, /^WORKSPACE_NAME="-A team-"\r?$/m);
+  assert.match(text, /^INSTANCE_NAME=a-team\r?$/m);
+  assert.ok(text.includes(`OWNER_EMAIL=${EMAIL}`));
+});

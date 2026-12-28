@@ -1,0 +1,58 @@
+name: Rust import
+
+# Moves a synthetic 1.x export with 2 GiB of files, and says how fast that is and how much
+# memory it takes. rust-shell.yml tests everything else about the import.
+on:
+  pull_request:
+    paths:
+      - "rust/backend/src/import/**"
+      - "rust/backend/src/attachments/import*.rs"
+      - "rust/backend/src/attachments/drawing.rs"
+      - "rust/backend/src/attachments/storage.rs"
+      - "rust/backend/tests/import/**"
+      - "rust/crates/crypto/src/**"
+      - ".github/workflows/rust-import.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: rust-import-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  large:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: import-v1
+      - run: cargo test --release --locked -p aulora-backend --test import --no-run
+      - name: Import and verify 2 GiB
+        shell: bash
+        env:
+          AULORA_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
+        run: |
+          # Docker Hub answers with an error now and then.
+          for wait in 5 20 60 0; do docker pull -q postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f && break; sleep "$wait"; done
+          docker run -d --name import-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+          trap 'docker rm -f import-pg' EXIT
+          for _ in {1..30}; do
+            if docker exec import-pg pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          cargo test --release --locked -p aulora-backend --test import -- \
+            --ignored --exact --nocapture large::a_large_export_moves_within_little_memory \
+            | tee "$RUNNER_TEMP/import.txt"
+          # Also fails if the test was renamed and nothing ran.
+          grep '^measured:' "$RUNNER_TEMP/import.txt" >> "$GITHUB_STEP_SUMMARY"

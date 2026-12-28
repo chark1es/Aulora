@@ -10,6 +10,8 @@ mod check;
 mod decisions;
 mod fields;
 mod identity;
+mod meter;
+mod push;
 mod report;
 mod run;
 mod sealed;
@@ -18,11 +20,13 @@ mod tables;
 mod target;
 
 pub use check::Problems;
+pub(crate) use fields::from_hex;
 pub use fields::{Mask, Ms, Whole};
+pub(crate) use identity::oldest;
 pub use report::Report;
 pub use run::{Interrupted, run, verify};
 pub use source::{Manifest, Source};
-pub use target::{Check, Import, Old, Reference, Target, USER};
+pub use target::{Check, Import, Old, Part, Reference, Target, USER};
 pub(crate) use target::{CheckEntry, Entry};
 
 use crate::{Module, Settings, State};
@@ -76,7 +80,8 @@ pub fn module() -> Module {
         "import",
         include_str!("../../migrations/1800_import.sql"),
     );
-    access::importers(identity::importers(module)).import::<run::KeyVersions>()
+    let module = access::importers(identity::importers(module));
+    push::importers(module).import::<run::KeyVersions>()
 }
 
 /// How far an import has come.

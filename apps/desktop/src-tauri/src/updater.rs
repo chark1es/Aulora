@@ -11,6 +11,11 @@
 //! device outside the percentage is told it is up to date. GitHub still serves
 //! the artifacts to anyone who asks; this is staged delivery, not access
 //! control.
+//!
+//! The feed only ever leads to the same major version. The next one has a feed
+//! of its own, because its app can't open servers of this one. It is asked only
+//! after the connected server has moved there; see `majorMove` in
+//! `packages/core`.
 
 use std::time::{Duration, Instant};
 
@@ -18,7 +23,13 @@ use serde::Serialize;
 use tauri::async_runtime::Mutex;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_updater::Update;
+use tauri_plugin_updater::Updater;
 use tauri_plugin_updater::UpdaterExt;
+
+/// Where the apps of 2.x are announced. It is built in and never comes from a
+/// server. GitHub's "latest" stays with 1.x; see docs/releases.md, "Beside Aulora 2".
+const NEXT_MAJOR_FEED: &str =
+    "https://github.com/chark1es/Aulora/releases/download/apps-stable/latest.json";
 
 /// Percentage of devices allowed to see an update when the feed omits it.
 const DEFAULT_ROLLOUT_PERCENT: u8 = 100;
@@ -102,17 +113,56 @@ struct AnnouncedUpdate {
     source: &'static str,
 }
 
-pub async fn check_status<R: Runtime>(app: &AppHandle<R>) -> AppUpdateStatus {
+/// Whether a release of this major version may be offered to this app.
+fn major_allowed(current: u64, remote: u64, next_major: bool) -> bool {
+    if next_major {
+        remote > current
+    } else {
+        remote == current
+    }
+}
+
+fn major_of(version: &str) -> Option<u64> {
+    version.split('.').next()?.parse().ok()
+}
+
+/// Whether a downloaded update is one that this kind of check may return.
+fn fits<R: Runtime>(app: &AppHandle<R>, update: &Update, next_major: bool) -> bool {
+    major_of(&update.version)
+        .is_some_and(|remote| major_allowed(app.package_info().version.major, remote, next_major))
+}
+
+fn updater_for<R: Runtime>(app: &AppHandle<R>, next_major: bool) -> Result<Updater, String> {
+    let mut builder = app
+        .updater_builder()
+        .version_comparator(move |current, remote| {
+            remote.version > current
+                && major_allowed(current.major, remote.version.major, next_major)
+        });
+    if next_major {
+        let feed: tauri::Url = NEXT_MAJOR_FEED
+            .parse()
+            .map_err(|_| "The update address is invalid.")?;
+        builder = builder
+            .endpoints(vec![feed])
+            .map_err(|error| error.to_string())?;
+    }
+    builder.build().map_err(|error| error.to_string())
+}
+
+pub async fn check_status<R: Runtime>(app: &AppHandle<R>, next_major: bool) -> AppUpdateStatus {
     let current_version = app.package_info().version.to_string();
     if let Ok(pending) = app.state::<AppUpdateState>().0.try_lock() {
         if let Some((update, _)) = pending.as_ref() {
-            return available(update, current_version, true);
+            if fits(app, update, next_major) {
+                return available(update, current_version, true);
+            }
         }
     }
-    let updater = match app.updater() {
+    let updater = match updater_for(app, next_major) {
         Ok(updater) => updater,
         Err(error) => {
-            return idle(current_version, Some(error.to_string()));
+            return idle(current_version, Some(error));
         }
     };
     match updater.check().await {
@@ -136,7 +186,7 @@ pub async fn check_status<R: Runtime>(app: &AppHandle<R>) -> AppUpdateStatus {
 pub fn spawn_menu_check<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let status = check_status(&app).await;
+        let status = check_status(&app, false).await;
         let _ = app.emit(
             "aulora://app-update",
             AnnouncedUpdate {
@@ -148,8 +198,8 @@ pub fn spawn_menu_check<R: Runtime>(app: &AppHandle<R>) {
 }
 
 #[tauri::command]
-pub async fn check_for_app_update(app: AppHandle) -> AppUpdateStatus {
-    check_status(&app).await
+pub async fn check_for_app_update(app: AppHandle, next_major: Option<bool>) -> AppUpdateStatus {
+    check_status(&app, next_major.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -158,16 +208,20 @@ pub fn app_version(app: AppHandle) -> String {
 }
 
 #[tauri::command]
-pub async fn download_app_update(app: AppHandle) -> Result<(), String> {
+pub async fn download_app_update(app: AppHandle, next_major: Option<bool>) -> Result<(), String> {
+    let next_major = next_major.unwrap_or(false);
     let state = app.state::<AppUpdateState>();
     let mut pending = state
         .0
         .try_lock()
         .map_err(|_| "An update is already in progress.")?;
-    if pending.is_some() {
+    if pending
+        .as_ref()
+        .is_some_and(|(update, _)| fits(&app, update, next_major))
+    {
         return Ok(());
     }
-    let updater = app.updater().map_err(|error| error.to_string())?;
+    let updater = updater_for(&app, next_major)?;
     let Some(update) = updater.check().await.map_err(|error| error.to_string())? else {
         return Err("Aulora is already up to date.".into());
     };
@@ -267,6 +321,16 @@ fn friendly_check_error(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_major_version_is_offered_only_when_asked_for() {
+        assert!(major_allowed(1, 1, false));
+        assert!(!major_allowed(1, 2, false));
+        assert!(major_allowed(1, 2, true));
+        assert!(!major_allowed(1, 1, true));
+        assert_eq!(major_of("2.0.0-rc.1"), Some(2));
+        assert_eq!(major_of("next"), None);
+    }
 
     #[test]
     fn rollout_defaults_to_full_for_missing_or_malformed_values() {

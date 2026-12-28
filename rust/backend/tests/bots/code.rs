@@ -1,6 +1,6 @@
 //! A bot's code, and how a runner gets it.
 use crate::{support::call, world::*};
-use aulora_api::{Code, Id, bots::*};
+use aulora_api::{COMMAND, Code, Id, MAX_CLIENT_FRAME, MAX_LARGE_FRAME, bots::*};
 use aulora_backend::execute;
 use serde_json::{Value, json};
 
@@ -135,29 +135,34 @@ async fn old_revisions_go_and_the_deployed_one_stays() {
     server.close().await;
 }
 
-/// A large save has a way of its own, and is the same command.
+/// The largest file, also if every byte of it is escaped with another.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_large_save_is_the_same_operation() {
+async fn the_largest_file_fits_into_one_command() {
     let Some(server) = workspace().await else {
         return;
     };
     let bot = run(&server, "admin", new_bot("Helper")).await.unwrap();
     let (_, token) = server.sign_in("admin").await;
     let bearer = format!("Bearer {token}");
-    let large = save(&bot, vec![file("big.ts", &"\n".repeat(MAX_FILE_BYTES))]);
-    let send = async |path: &str, command: Value| {
-        http(&server, "POST", path, &bearer, Some(command)).await
+    let send = async |op: &str, files: Vec<File>| {
+        let command = serde_json::to_value(call(op, server.now(), &save(&bot, files))).unwrap();
+        let size = command.to_string().len();
+        let answer = http(&server, "POST", COMMAND, &bearer, Some(command)).await;
+        (size, answer)
     };
-    let large = serde_json::to_value(call("large", server.now(), &large)).unwrap();
-    assert!(large.to_string().len() > aulora_api::MAX_CLIENT_FRAME);
+    let largest = || vec![file("big.ts", &"\n".repeat(MAX_FILE_BYTES))];
     for _ in 0..2 {
-        assert_eq!(send(path::SAVE, large.clone()).await, (200, json!(2)));
+        let (size, answer) = send("large", largest()).await;
+        assert!((MAX_CLIENT_FRAME..MAX_LARGE_FRAME).contains(&size));
+        assert_eq!(answer, (200, json!(2)));
     }
-    let other = call("other", server.now(), &text("general", "x"));
-    let other = serde_json::to_value(other).unwrap();
-    assert_eq!(send(path::SAVE, other).await.0, 400);
-    let unsigned = http(&server, "POST", path::SAVE, "", Some(large)).await;
-    assert_eq!(unsigned.0, 401);
+    // Three of them wouldn't, and one after the other they do.
+    for (n, name) in ["big.ts", "a.ts", "b.ts"].into_iter().enumerate() {
+        let one = file(name, &"\t".repeat(MAX_FILE_BYTES));
+        let (size, answer) = send(&format!("part-{n}"), vec![one]).await;
+        assert!(3 * size > MAX_LARGE_FRAME);
+        assert_eq!(answer, (200, json!(n + 3)));
+    }
     server.close().await;
 }
 

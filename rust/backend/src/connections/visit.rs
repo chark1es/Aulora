@@ -11,7 +11,7 @@
 //!
 //! Nothing is connected before the client then activates it.
 use super::{
-    ACCOUNT, GIFT, MINUTE_MS, Trouble, open,
+    ACCOUNT, GIFT, MINUTE_MS, Trouble, addon, open,
     provider::{self, Failed, Gift},
     revoke, seal, service_name,
 };
@@ -98,6 +98,7 @@ pub(super) async fn start(
     if member.is_bot() {
         return Err(Error::denied());
     }
+    access::require_addon(ctx.db(), addon(wire.service)).await?;
     sqlx::query(
         "INSERT INTO connection_visits (id, user_id, session_id, service, access, return_to, tx,
             challenge, ticket_hash, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",

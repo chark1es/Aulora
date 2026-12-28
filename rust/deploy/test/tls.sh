@@ -28,6 +28,13 @@ AULORA_LEGACY_HOSTS=convex.example.com
 AULORA_LEGACY_ORIGIN=https://convex.example.com:8443
 AULORA_OUTER_PROXIES=203.0.113.7
 SETTINGS
+# 1.x had a key pair for browser notifications, and without it nothing starts.
+if ctl install --yes --no-start --answers "$work/answers" 2> "$work/errors"; then
+  fail 'it ended the notifications of every browser'
+fi
+grep -q "Copy both from the old server's .env" "$work/errors"
+"$ctl" push-keys > "$work/push-keys"
+cat "$work/push-keys" >> "$work/answers"
 # The name leads nowhere real, and no system knows this authority.
 mkdir -p "$site"
 cat > "$site/compose.override.yaml" <<OVERRIDE
@@ -52,10 +59,18 @@ ask -D - -o /dev/null https://team.example.com:8443/ | has -i '^strict-transport
 [ "$(status http://localhost:8080/v2/config)" = 308 ]
 if ask --tls-max 1.1 https://team.example.com:8443/ 2>/dev/null; then fail 'it speaks TLS 1.1'; fi
 
+step 'the health check goes through the same door'
+proxy_asks_itself
+wait_for 60 'the health of the proxy' proxy_healthy
+
 step 'the live socket over TLS'
 # The server answers 401 itself, so the upgrade reached it.
 [ "$(code --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
   -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://team.example.com:8443/v2/sync)" = 401 ]
+
+step 'browsers go on with the key that they know'
+grep -qxF "VAPID_PUBLIC_KEY=$(setting VAPID_PUBLIC_KEY)" "$work/push-keys"
+grep -qxF "VAPID_PRIVATE_KEY=$(setting VAPID_PRIVATE_KEY)" "$work/push-keys"
 
 step "the address that 1.x had for its API serves nothing else"
 [ "$(code https://convex.example.com:8443/)" = 404 ]
@@ -101,6 +116,13 @@ offered() {
 relay_answers() { offered && python3 -I "$here/turn.py" "$node" "$(setting TURN_SECRET)"; }
 relay_ready() { wait_for 60 'the relay' relay_answers; }
 livekit_answers() { [ "$(code https://team.example.com:8443/livekit/)" = 200 ]; }
+
+step 'browsers may reach LiveKit, on the page of guests too'
+for path in / /call/guest; do
+  ask -D - -o /dev/null "https://team.example.com:8443$path" |
+    has -i "^content-security-policy: .*connect-src 'self' wss://team.example.com https://team.example.com;" ||
+    fail "the policy of $path forbids calls"
+done
 
 step 'LiveKit has our settings and our key'
 relay_ready
@@ -213,6 +235,73 @@ relayed_over_tls
 [ "$(docker inspect -f '{{.State.StartedAt}}' "$(compose ps -q coturn)")" = "$started" ] ||
   fail 'the relay was restarted, which ends calls'
 [ "$(stat -c %a "$site/tls/tls.key")" = 600 ]
+
+step 'a renewed certificate through the installer reaches both too'
+issue third
+ctl install --yes --cert "$work/third.pem" --key "$work/third.key"
+wait_for 20 'the third certificate' both_offer "$work/third.pem"
+[ "$(docker inspect -f '{{.State.StartedAt}}' "$(compose ps -q coturn)")" = "$started" ] ||
+  fail 'the relay was restarted, which ends calls'
+
+step 'a transcriber, once somebody turns it on'
+ctl transcriber on
+knock() { python3 -I "$here/voice.py" team.example.com 8443 "$work/authority.pem"; }
+wait_for 90 'the transcriber' knock
+knock
+listener=$(compose ps -q transcriber)
+facts=$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.Config.User}}' "$listener")
+[ "$facts" = '2147483648 true [ALL] transcriber' ] || fail "it isn't locked down: $facts"
+[ -z "$(docker port "$listener")" ] || fail 'it is open to the outside'
+for path in health admin/model ws/ ''; do
+  [ "$(code "https://team.example.com:8443/transcribe/$path")" = 404 ] || fail "/transcribe/$path is open"
+done
+knows_token() {
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" |
+    has -xF "TRANSCRIBER_TOKEN=$(setting TRANSCRIBER_TOKEN)"
+}
+[ -n "$(setting TRANSCRIBER_TOKEN)" ]
+knows_token "$listener"
+knows_token "$(compose ps -q server)" || fail 'the server has another token'
+
+step 'the transcriber reports to the server, and the doctor knows how it is'
+addon() {
+  sql "UPDATE workspace SET settings = settings || '{\"addons\": [$1]}'"
+}
+reported() { [ "$(sql 'SELECT seen_at IS NOT NULL AND NOT loaded FROM transcription')" = t ]; }
+speech() { aulora doctor > "$work/doctor" || true; grep ' transcripts: ' "$work/doctor"; }
+speech | has '^off '
+addon '"transcription"'
+# It says hello when it starts, and then every minute.
+wait_for 90 'the first hello' reported
+speech | has '^warning .*has no model yet'
+# With another secret it still answers, and nothing that it says counts.
+cp "$site/compose.override.yaml" "$work/override"
+printf '  transcriber: {environment: {TRANSCRIBER_TOKEN: another-synthetic-token}}\n' >> "$site/compose.override.yaml"
+compose up -d transcriber
+sql 'UPDATE transcription SET seen_at = NULL'
+wait_for 90 'the transcriber' knock
+sleep 5
+if reported; then fail 'it took a hello with another secret'; fi
+speech | has "^BROKEN .*its reports don't arrive"
+# From outside nobody can say hello, also with the right secret.
+[ "$(code -X POST -H "Authorization: Bearer $(setting TRANSCRIBER_TOKEN)" -d '{}' \
+  https://team.example.com:8443/transcription/hello)" = 404 ]
+compose stop transcriber
+speech | has '^BROKEN .*nothing answers at TRANSCRIBER_URL'
+cp "$work/override" "$site/compose.override.yaml"
+ctl transcriber on
+wait_for 90 'a hello with the right secret' reported
+speech | has '^warning .*has no model yet'
+addon ''
+listener=$(compose ps -q transcriber)
+
+step 'and off again'
+ctl transcriber off
+[ -z "$(docker ps -aq --filter label=com.docker.compose.service=transcriber)" ] || fail 'it is still there'
+[ -z "$(setting TRANSCRIBER_TOKEN)" ]
+[ "$(code https://team.example.com:8443/transcribe/ws)" = 503 ]
+docker volume inspect aulora_transcriber > /dev/null || fail 'its model is gone'
+ask https://team.example.com:8443/v2/config | has '"apiVersion":2'
 
 step 'while the server is away, clients hear so'
 compose stop server

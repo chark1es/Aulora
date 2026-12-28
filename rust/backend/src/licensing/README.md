@@ -11,17 +11,16 @@ overview, which shows it. Keep it that way.
 | [`proof.rs`](proof.rs) | The signed answer of the licensing server |
 | [`refresh.rs`](refresh.rs) | Asking about the key, every half an hour and right after it was saved |
 | [`report.rs`](report.rs) | The monthly number, every hour |
+| [`import.rs`](import.rs) | What 1.x had |
 
 ## Use it from another feature
 
-Call `licensing::record(ctx.db(), &user, now)` in the same transaction when a member
+Call `licensing::record(ctx.db(), &user, now)` when a member shows presence (people), also over a connection
+that has been open for days.
 
-- sends a message (chat)
-- shows presence (people), also over a connection that has been open for days.
-
-Signing in and using a session after a pause are already recorded. It counts nobody twice, ignores bots and
-outsiders, and does nothing without a license that is billed by activity. Call it on every message: usually it
-only reads two rows.
+Signing in, using a session after a pause and sending a message are already recorded, the last one through
+chat's `MessageHook`. It counts nobody twice, ignores bots and outsiders, and does nothing without a license
+that is billed by activity. It writes one row for each person and month, and otherwise only looks at three.
 
 ## Requests
 
@@ -48,10 +47,9 @@ Both go to `AULORA_LICENSE_SERVER_URL`, or `https://aulora-licenses.spwnd.dev`, 
 
 ## Import
 
-| 1.x | Here |
-| --- | --- |
-| `server.licenseKey` | `license.key_sealed` under the context `license-key`, and its SHA-256 in `key_hash` |
-| `server.licenseValidation` | `license.verdict`, unchanged. Make its times and `seats` whole numbers |
-| `licenseReportKeys` | `license_report_keys`. The sealed key moves as it is |
-| `licenseActivity` | `license_activity`, with the creation time in `at` |
-| `licenseUsageMonths` | `license_months`. `activeUsers` stays as the least that is reported |
+[`import.rs`](import.rs) moves the key, the last answer, the counted months, who was active in open months, and
+the keys for the reports. It asks nobody. Its check also finds rows that didn't come from 1.x.
+
+- The key was in the open in 1.x and is sealed now.
+- An answer that is damaged stays behind with a note. The server asks again when it starts.
+- Who was active in a month that is closed stays behind, because 1.x deleted that too.

@@ -85,6 +85,7 @@ export async function checkWorkspace() {
     });
   }
   const loaded = await loadPublishedRelease({
+    sourceVersion: source,
     manifestUrl: manifest.url,
     githubRepo: repo.repo,
     channel,

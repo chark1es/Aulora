@@ -2,7 +2,7 @@
 //! network has. The services are in [`octo`](super::octo) and
 //! [`google`](super::google), written from their public documentation.
 #![allow(dead_code)]
-use super::{google::Google, octo::Octo};
+use super::{bucket::Bucket, google::Google, octo::Octo};
 use aulora_backend::{Exchanging, HttpClient, Reply, Request, Sending, Unreachable};
 use axum::http::HeaderMap;
 use serde_json::Value;
@@ -107,6 +107,8 @@ pub struct Net {
     now: AtomicI64,
     pub octo: Mutex<Octo>,
     pub google: Mutex<Google>,
+    /// The file storage of [`held`](super::held).
+    pub bucket: Bucket,
     /// Applied to the first request whose `METHOD path` contains the text.
     faults: Mutex<Vec<(String, Fault)>>,
     log: Mutex<Vec<String>>,
@@ -158,7 +160,7 @@ impl Net {
             "oauth2.googleapis.com" | "www.googleapis.com" => {
                 self.google.lock().unwrap().answer(&call, now)
             }
-            // LiveKit, the bucket, the push relay and the licensing server of `held`.
+            // LiveKit, the push relay and the licensing server of `held`.
             "127.0.0.1" => Answer::ok(serde_json::json!({"rooms": []})),
             _ => panic!("a request to {host}"),
         };
@@ -166,6 +168,27 @@ impl Net {
             Some(_) => Err(Unreachable),
             None => Ok(answer),
         }
+    }
+}
+
+/// Where the bucket is on the machine of `held`.
+const FILES: &str = "/aulora/";
+
+impl Net {
+    /// The storage answers with bytes, and everyone else with JSON.
+    fn stored(&self, request: &Request) -> Option<Request> {
+        let url = url::Url::parse(&request.url).unwrap();
+        let listing = url.path().trim_end_matches('/') == FILES.trim_end_matches('/');
+        if url.host_str() != Some("127.0.0.1") || !(listing || url.path().starts_with(FILES)) {
+            return None;
+        }
+        let place = &url[url::Position::BeforePath..];
+        let line = format!("{} 127.0.0.1{place}", request.method);
+        self.log.lock().unwrap().push(line);
+        let mut inside = Request::new(request.method.clone(), format!("http://bucket.test{place}"));
+        inside.headers = request.headers.clone();
+        inside.body = request.body.clone();
+        Some(inside)
     }
 }
 
@@ -181,6 +204,9 @@ impl HttpClient for Net {
                 && (request.url.ends_with("/token") || request.url.ends_with("/access_token"))
             {
                 tokio::time::sleep(time).await;
+            }
+            if let Some(inside) = self.stored(&request) {
+                return Ok((self.bucket.answer(inside)?, HeaderMap::new()));
             }
             let answer = self.answer(&request)?;
             let mut headers = HeaderMap::new();
