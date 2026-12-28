@@ -1,9 +1,9 @@
 //! What people with rights over the workspace change here.
 use crate::{
+    asked::{NO_CHANCE, origin, random},
     channels::{NewChannel, Overrides},
     copy, for_members,
     roles::Roles,
-    server::ServerPage,
     workspace,
 };
 use aulora_api::{
@@ -16,36 +16,129 @@ use aulora_api::{
         UpdateWorkspace,
     },
 };
+use aulora_client_settings::secret;
 use aulora_web_identity::{MailPage, SignInPage, act, moment, run};
-use aulora_web_shell::{Feature, Place, Route, Shell, View};
+use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
 use aulora_web_ui::{Choice, Confirm, Dialog, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 
-pub struct Admin;
+/// Two more parts of the client draw pages here: what owners see of the server,
+/// and bots with webhooks.
+pub struct Admin {
+    pub server: Part,
+    pub bots: Part,
+}
 
-/// The pages, with the rights of which one is enough to see it.
-/// None at all means that only owners see it.
-const PAGES: [(&str, &str, &[Permission]); 9] = [
-    ("workspace", "Workspace", &[Permission::ManageWorkspace]),
-    ("channels", "Channels", &[Permission::ManageChannels]),
-    ("roles", "Roles", &[Permission::ManageRoles]),
-    (
+/// Which part draws a page.
+#[derive(Clone, Copy, PartialEq)]
+enum Drawn {
+    Here,
+    Server,
+    Bots,
+}
+
+struct Page {
+    name: &'static str,
+    title: &'static str,
+    /// One of these is enough to see it. None at all means that only owners do.
+    rights: &'static [Permission],
+    from: Drawn,
+}
+
+const fn page(
+    name: &'static str,
+    title: &'static str,
+    rights: &'static [Permission],
+    from: Drawn,
+) -> Page {
+    Page {
+        name,
+        title,
+        rights,
+        from,
+    }
+}
+
+static PAGES: [Page; 17] = [
+    page(
+        "workspace",
+        "Workspace",
+        &[Permission::ManageWorkspace],
+        Drawn::Here,
+    ),
+    page(
+        "channels",
+        "Channels",
+        &[Permission::ManageChannels],
+        Drawn::Here,
+    ),
+    page("roles", "Roles", &[Permission::ManageRoles], Drawn::Here),
+    page(
         "invites",
         "Invites",
         &[Permission::CreateInvites, Permission::DeleteInvites],
+        Drawn::Here,
     ),
-    ("bans", "Bans", &[Permission::Ban]),
-    ("audit", "Audit log", &[Permission::ViewAuditLog]),
-    ("server", "Server", &[]),
-    ("mail", "Mail", &[]),
-    ("sign-in", "Sign-in", &[]),
+    page("bans", "Bans", &[Permission::Ban], Drawn::Here),
+    page(
+        "audit",
+        "Audit log",
+        &[Permission::ViewAuditLog],
+        Drawn::Here,
+    ),
+    page(
+        "webhooks",
+        "Webhooks",
+        &[Permission::ManageWebhooks],
+        Drawn::Bots,
+    ),
+    page("bots", "Bots", &[Permission::ManageBots], Drawn::Bots),
+    page(
+        "bot-tokens",
+        "Tokens for AI clients",
+        &[Permission::ManageBots],
+        Drawn::Bots,
+    ),
+    page("server", "Server", &[], Drawn::Server),
+    page("storage", "Storage", &[], Drawn::Server),
+    page("variables", "Server settings", &[], Drawn::Server),
+    page("mail", "Mail", &[], Drawn::Here),
+    page("sign-in", "Sign-in", &[], Drawn::Here),
+    page("backups", "Backups", &[], Drawn::Server),
+    page("updates", "Updates", &[], Drawn::Server),
+    page("license", "License", &[], Drawn::Server),
 ];
 
-fn may(rights: &[Permission]) -> bool {
-    if rights.is_empty() {
-        return workspace().is_owner();
+impl Page {
+    fn may(&self) -> bool {
+        if self.rights.is_empty() {
+            return workspace().is_owner();
+        }
+        // That right can also come from a single channel.
+        let webhooks = Permission::ManageWebhooks;
+        let own = |right: &Permission| {
+            workspace().can(*right) || (*right == webhooks && !places_with(webhooks).is_empty())
+        };
+        self.rights.iter().any(own)
     }
-    rights.iter().any(|right| workspace().can(*right))
+}
+
+/// The channels where this person has a right, by what they are called. Tracks
+/// them.
+pub fn places_with(right: Permission) -> Vec<(Id, String)> {
+    let channels = workspace().channels().get().into_values();
+    let own = channels.filter(|one| !one.kind.is_direct() && one.permissions.has(right));
+    own.map(|one| (one.id.clone(), workspace().title(&one)))
+        .collect()
+}
+
+/// The name of the page at this address. A bot has a page of its own.
+fn named(route: &Route) -> String {
+    match route {
+        Route::Admin(Some(section)) => section.to_string(),
+        Route::Bot(_) => "bots".into(),
+        _ => String::new(),
+    }
 }
 
 impl Feature for Admin {
@@ -62,45 +155,70 @@ impl Feature for Admin {
 
 impl View for Admin {
     fn shown(&self, _: Shell) -> Signal<bool> {
-        Signal::derive(|| PAGES.iter().any(|(_, _, rights)| may(rights)))
+        Signal::derive(|| PAGES.iter().any(Page::may))
     }
 
     fn view(&self, shell: Shell, place: Place) -> AnyView {
-        let section = match place.route.get_untracked() {
-            Route::Admin(Some(section)) => section.to_string(),
-            _ => String::new(),
-        };
-        for_members(shell, move || {
-            let page = PAGES.iter().find(|(name, ..)| *name == section);
-            let Some((name, title, rights)) = page.copied() else {
-                return menu();
-            };
-            view! {
-                <div class="page">
-                    <p>
-                        <a href=Route::Admin(None).to_string()>"Administration"</a>
-                    </p>
-                    <h1>{title}</h1>
-                    <Show
-                        when=move || may(rights)
-                        fallback=|| view! { <p>"Your roles don't allow this."</p> }
-                    >
-                        {match name {
-                            "workspace" => view! { <WorkspacePage shell /> }.into_any(),
-                            "channels" => view! { <ChannelsPage shell /> }.into_any(),
-                            "roles" => view! { <Roles shell /> }.into_any(),
-                            "invites" => view! { <InvitesPage shell /> }.into_any(),
-                            "bans" => view! { <BansPage shell /> }.into_any(),
-                            "server" => view! { <ServerPage shell /> }.into_any(),
-                            "mail" => view! { <MailPage shell /> }.into_any(),
-                            "sign-in" => view! { <SignInPage shell /> }.into_any(),
-                            _ => view! { <AuditPage shell /> }.into_any(),
-                        }}
-                    </Show>
-                </div>
+        let name = named(&place.route.get_untracked());
+        let page = PAGES.iter().find(|page| page.name == name);
+        let part = match page.map(|page| page.from) {
+            Some(Drawn::Server) => self.server,
+            Some(Drawn::Bots) => self.bots,
+            _ => {
+                return for_members(shell, move || {
+                    page.map_or_else(menu, |page| framed(page, move || own(shell, page.name)))
+                });
             }
-            .into_any()
+        };
+        let title = page.map_or("Administration", |page| page.title);
+        later(shell, title, part, Some(place))
+    }
+}
+
+/// Draws a page of the administration from another part, for whoever may see it.
+/// `draw` gets its name.
+pub fn administration(
+    shell: Shell,
+    place: Place,
+    draw: fn(Shell, &'static str, Place) -> AnyView,
+) -> AnyView {
+    let name = named(&place.route.get_untracked());
+    let page = PAGES.iter().find(|page| page.name == name);
+    for_members(shell, move || {
+        page.map_or_else(menu, |page| {
+            framed(page, move || draw(shell, page.name, place))
         })
+    })
+}
+
+fn framed(page: &'static Page, draw: impl Fn() -> AnyView + Send + Sync + 'static) -> AnyView {
+    view! {
+        <div class="page">
+            <p>
+                <a href=Route::Admin(None).to_string()>"Administration"</a>
+            </p>
+            <h1>{page.title}</h1>
+            <Show
+                when=move || page.may()
+                fallback=|| view! { <p>"Your roles don't allow this."</p> }
+            >
+                {draw()}
+            </Show>
+        </div>
+    }
+    .into_any()
+}
+
+fn own(shell: Shell, name: &str) -> AnyView {
+    match name {
+        "workspace" => view! { <WorkspacePage shell /> }.into_any(),
+        "channels" => view! { <ChannelsPage shell /> }.into_any(),
+        "roles" => view! { <Roles shell /> }.into_any(),
+        "invites" => view! { <InvitesPage shell /> }.into_any(),
+        "bans" => view! { <BansPage shell /> }.into_any(),
+        "mail" => view! { <MailPage shell /> }.into_any(),
+        "sign-in" => view! { <SignInPage shell /> }.into_any(),
+        _ => view! { <AuditPage shell /> }.into_any(),
     }
 }
 
@@ -111,11 +229,11 @@ fn menu() -> AnyView {
             <ul role="list" class="links">
                 {PAGES
                     .iter()
-                    .map(|(name, title, rights)| {
+                    .map(|page| {
                         view! {
-                            <Show when=move || may(rights)>
+                            <Show when=move || page.may()>
                                 <li>
-                                    <a href=format!("/admin/{name}")>{*title}</a>
+                                    <a href=format!("/admin/{}", page.name)>{page.title}</a>
                                 </li>
                             </Show>
                         }
@@ -347,18 +465,6 @@ fn ChannelsPage(shell: Shell) -> impl IntoView {
     }
 }
 
-/// 48 random hexadecimal digits, as the server wants them for a link.
-fn random_code() -> String {
-    let mut bytes = [0; 24];
-    let filled = window()
-        .crypto()
-        .is_ok_and(|crypto| crypto.get_random_values_with_u8_array(&mut bytes).is_ok());
-    if !filled {
-        return String::new();
-    }
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 #[component]
 fn InvitesPage(shell: Shell) -> impl IntoView {
     let invites = RwSignal::new(Vec::<Invite>::new());
@@ -392,7 +498,10 @@ fn InvitesPage(shell: Shell) -> impl IntoView {
     let made = RwSignal::new(None::<String>);
     let make = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let code = random_code();
+        let Some(random) = random() else {
+            return shell.tell(NO_CHANCE);
+        };
+        let code = secret::invite_code(&random);
         let address = email.get_untracked().trim().to_owned();
         let mailed = !address.is_empty();
         let command = CreateInvite {
@@ -413,8 +522,7 @@ fn InvitesPage(shell: Shell) -> impl IntoView {
         };
         spawn_local(async move {
             if act(shell, &command).await.is_some() {
-                let origin = window().location().origin().unwrap_or_default();
-                made.try_set(Some(format!("{origin}/invite/{code}")));
+                made.try_set(Some(secret::invite_link(&origin(), &code)));
                 email.try_set(String::new());
                 load(None);
             }

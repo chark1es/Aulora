@@ -1,8 +1,9 @@
 //! What to check of a bot before the server does, and what to show before somebody runs it.
 
 use aulora_api::{
+    MAX_LARGE_FRAME,
     access::Permission,
-    bots::{MAX_FILE_BYTES, Source},
+    bots::{File, MAX_FILE_BYTES, Source},
 };
 
 const MAX_PATH: usize = 128;
@@ -33,6 +34,37 @@ pub fn is_variable(name: &str) -> bool {
 
 pub fn fits(content: &str) -> bool {
     content.len() <= MAX_FILE_BYTES
+}
+
+/// The files in as few requests as they fit into. Each request makes a revision.
+pub fn requests(files: Vec<File>) -> Vec<Vec<File>> {
+    // Left for the rest of the frame, such as the paths to delete.
+    const ROOM: usize = MAX_LARGE_FRAME - 64 * 1024;
+    // As JSON writes them. The rest of the control characters take six bytes.
+    let written = |b: u8| {
+        if b"\"\\\n\r\t".contains(&b) {
+            2
+        } else if b.is_ascii_control() {
+            6
+        } else {
+            1
+        }
+    };
+    let mut all: Vec<Vec<File>> = vec![];
+    let mut room = 0;
+    for file in files {
+        let bytes: usize = file.content.bytes().map(written).sum();
+        let bytes = bytes + file.path.len() + 32;
+        if bytes > room {
+            all.push(vec![]);
+            room = ROOM;
+        }
+        room = room.saturating_sub(bytes);
+        if let Some(last) = all.last_mut() {
+            last.push(file);
+        }
+    }
+    all
 }
 
 /// What to think about before a bot gets this right.
@@ -115,6 +147,25 @@ mod tests {
         );
         assert_eq!(changes(None, &next).len(), 3);
         assert!(changes(Some(&next), &next).is_empty());
+    }
+
+    #[test]
+    fn many_large_files_go_in_requests_that_fit() {
+        let file = |path: &str, content: &str| File {
+            path: path.into(),
+            content: content.into(),
+        };
+        let small = requests(vec![file("a", "1"), file("b", "2")]);
+        assert_eq!(small.len(), 1);
+        assert!(requests(vec![]).is_empty());
+        // Each line break takes two bytes on the way.
+        let large = "\n".repeat(MAX_FILE_BYTES);
+        let all = requests((0..4).map(|n| file(&n.to_string(), &large)).collect());
+        assert_eq!(all.iter().map(Vec::len).sum::<usize>(), 4);
+        for one in all {
+            let text = serde_json::to_string(&one).unwrap();
+            assert!(text.len() < MAX_LARGE_FRAME, "{}", text.len());
+        }
     }
 
     #[test]

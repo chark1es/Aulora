@@ -3,6 +3,7 @@
 //! again.
 #![cfg(target_family = "wasm")]
 mod admin;
+pub mod asked;
 mod channels;
 mod join;
 mod model;
@@ -11,9 +12,8 @@ mod people;
 mod permissions;
 mod picker;
 mod roles;
-mod server;
 mod text;
-pub use admin::Admin;
+pub use admin::{Admin, administration, places_with};
 pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
 pub use join::Invitation;
 pub use model::{Standing, Workspace, chat_stream, workspace};
@@ -65,12 +65,17 @@ pub fn for_members(shell: Shell, view: impl Fn() -> AnyView + Send + Sync + 'sta
     .into_any()
 }
 
+/// Puts a text on the clipboard. Returns whether the browser allowed it.
+async fn copied(text: &str) -> bool {
+    let clipboard = window().navigator().clipboard();
+    let written = wasm_bindgen_futures::JsFuture::from(clipboard.write_text(text)).await;
+    written.is_ok()
+}
+
 /// Puts a text on the clipboard, and says so either way.
 pub fn copy(shell: Shell, text: String) {
     spawn_local(async move {
-        let clipboard = window().navigator().clipboard();
-        let written = wasm_bindgen_futures::JsFuture::from(clipboard.write_text(&text)).await;
-        if written.is_ok() {
+        if copied(&text).await {
             shell.say("Copied");
         } else {
             shell.tell("This browser didn't allow copying.");
