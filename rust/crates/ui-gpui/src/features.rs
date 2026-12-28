@@ -58,16 +58,19 @@ pub trait Screen: 'static {
     /// Shows a place from [`Self::anchor`] or a link. It may no longer exist.
     fn show(&self, _anchor: &str, _cx: &mut App) {}
 
-    /// Unsent input, kept in memory while the tab moves to another window.
+    /// Unsent input, kept in memory while the tab moves to another window or
+    /// its window is closed to the tray. Return it as [`Self::restore_draft`]
+    /// got it, or the tab stays where it is.
     fn draft(&self, _cx: &App) -> Option<SharedString> {
         None
     }
     fn restore_draft(&self, _draft: &SharedString, _cx: &mut App) {}
 
-    /// Whether the tab may close now. A screen that would lose work returns
-    /// false, asks, and closes the tab itself with [`Host::close`].
-    fn may_close(&self, _w: &mut Window, _cx: &mut App) -> bool {
-        true
+    /// Whether the screen holds work that would be lost with it. The shell
+    /// asks before it closes or replaces such a screen, and the app before it
+    /// ends. Say false for a draft that the feature keeps elsewhere.
+    fn unsaved(&self, cx: &App) -> bool {
+        self.draft(cx).is_some_and(|draft| !draft.trim().is_empty())
     }
 
     /// Opens the screen's own Find. False leaves Mod+F without an effect.
@@ -156,7 +159,7 @@ impl Host {
         });
     }
 
-    /// Closes this tab without asking [`Screen::may_close`] again.
+    /// Closes this tab without asking about [`Screen::unsaved`] work.
     pub fn close(&self, w: &mut Window, cx: &mut App) {
         let (host, w) = (self.clone(), w.window_handle());
         cx.defer(move |cx| {

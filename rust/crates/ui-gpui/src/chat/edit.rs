@@ -41,6 +41,18 @@ impl Unfinished {
             text: text.to_owned().into(),
         }
     }
+
+    /// The whole message as edited. Clearing the quote removes its line.
+    fn body(&self) -> String {
+        match &self.quote {
+            Some(quote) if !quote.trim().is_empty() => format!("{quote}\n{}", self.text),
+            _ => self.text.to_string(),
+        }
+    }
+
+    pub(crate) fn changed(&self) -> bool {
+        self.body() != *self.before
+    }
 }
 
 impl Edit {
@@ -88,13 +100,8 @@ impl Edit {
         self.quote.iter().chain([&self.text])
     }
 
-    /// The whole message as edited. Clearing the quote removes its line.
     fn body(&self, cx: &App) -> String {
-        let text = &self.text.read(cx).content;
-        match self.quote.as_ref().map(|quote| &quote.read(cx).content) {
-            Some(quote) if !quote.trim().is_empty() => format!("{quote}\n{text}"),
-            _ => text.to_string(),
-        }
+        self.unfinished(cx).body()
     }
 
     /// As when sending, a quote alone is not a message.

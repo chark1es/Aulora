@@ -246,6 +246,8 @@ pub struct Shell {
     notes: Entity<Vec<aulora_notes::Notes>>,
     schedules: Entity<Vec<aulora_schedule::Schedule>>,
     move_pending: bool,
+    /// The question about unsaved work is on screen, so don't ask it twice.
+    asking: bool,
     /// The pane command came from an arrow key, which stops at the edge.
     arrow_pane: bool,
     /// The next frame moves focus to the active tab, whose place was taken.
@@ -373,6 +375,7 @@ impl Shell {
             notes: cx.new(|_| Default::default()),
             schedules: cx.new(|_| Default::default()),
             move_pending: false,
+            asking: false,
             arrow_pane: false,
             refocus: false,
             held: false,

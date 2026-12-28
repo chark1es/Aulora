@@ -234,10 +234,8 @@ impl Shell {
                 self.views.tabs[&tab].clone()
             }
             Command::Close(tab) => {
-                let screen = self.views.screens.get(&tab).cloned();
-                if screen.is_some_and(|screen| !screen.may_close(w, cx)) {
-                    // It is asking about unsaved work, so bring it into view.
-                    return self.command(Command::Activate(tab), w, cx);
+                if !self.may_leave(Leaving::Close(tab), w, cx) {
+                    return;
                 }
                 self.close_tab(tab, true, w, cx)
             }
@@ -275,6 +273,10 @@ impl Shell {
         let tab = self.workspace.current().active();
         let old = self.views.routes[&tab];
         if old != route {
+            if self.screen_unsaved(tab, cx) {
+                // Nothing to ask, as the destination can have its own tab.
+                return self.open_route(route, self.workspace.focused(), w, cx);
+            }
             let history = self.views.history.entry(tab).or_default();
             history.0.push(old);
             history.1.clear();
@@ -288,6 +290,13 @@ impl Shell {
             return;
         }
         let tab = self.workspace.current().active();
+        let (back, next) = self.views.history.entry(tab).or_default();
+        let empty = if forward { next } else { back }.is_empty();
+        if !empty && self.may_leave(Leaving::Go(tab, forward), w, cx) {
+            self.go(tab, forward, w, cx);
+        }
+    }
+    fn go(&mut self, tab: Tab, forward: bool, w: &mut Window, cx: &mut Context<Self>) {
         let (back, next) = self.views.history.entry(tab).or_default();
         let (from, to) = if forward { (next, back) } else { (back, next) };
         if let Some(route) = from.pop() {
@@ -309,11 +318,6 @@ impl Shell {
                 self.prepare_editor(tab, route, cx);
             }
         }
-    }
-    /// A screen with unsaved work keeps its tab when the reader goes on.
-    fn may_leave(&self, tab: Tab, w: &mut Window, cx: &mut App) -> bool {
-        let screen = self.views.screens.get(&tab).cloned();
-        screen.is_none_or(|screen| screen.may_close(w, cx))
     }
     fn matching(&self, p: Pane, route: Tab, rail: bool) -> Option<Tab> {
         let leaf = self.workspace.root().leaf(p)?;
@@ -368,7 +372,6 @@ impl Shell {
                 && !across
                 && feature(self.views.routes[&origin]) == feature(route)
                 && feature(route) == DESIGN
-                && self.may_leave(origin, w, cx)
             {
                 return self.navigate(route, w, cx);
             }
@@ -484,4 +487,6 @@ impl Shell {
 }
 
 mod keys;
+mod leave;
 pub use keys::{CloseRequested, QuitRequested};
+use leave::Leaving;

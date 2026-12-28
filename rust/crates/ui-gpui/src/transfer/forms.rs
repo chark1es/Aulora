@@ -25,6 +25,30 @@ pub(crate) enum Form {
     Screen(SharedString),
 }
 
+impl Form {
+    /// Whether there is anything to lose. A filter or an open day isn't work.
+    pub(crate) fn unfinished(&self) -> bool {
+        let filled = |text: &SharedString| !text.trim().is_empty();
+        match self {
+            Self::Board { fields, .. } => filled(&fields[1]),
+            Self::Notes(fields) => fields.iter().any(filled),
+            Self::Schedule {
+                length,
+                meeting,
+                defaults,
+                fields: [_, title, place, start],
+                ..
+            } => {
+                filled(title)
+                    || filled(place)
+                    || (start, length, meeting) != (&defaults.0, &defaults.1, &defaults.2)
+            }
+            Self::Messages(edits) => edits.iter().any(|(_, edit)| edit.changed()),
+            Self::Screen(draft) => filled(draft),
+        }
+    }
+}
+
 impl Shell {
     pub(crate) fn composing_in(&self, tab: Tab, cx: &App) -> bool {
         self.views

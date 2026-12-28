@@ -53,8 +53,10 @@ register(Board { /* … */ });
   that doesn't exist.
 - **Places.** `Screen::anchor` returns the ID of a place to come back to, such as
   the top row. It is written to disk, so return an ID and never content.
-- **Unsaved work.** `Screen::may_close` can refuse and ask. `Screen::draft`
-  carries input to another window, in memory only.
+- **Unsaved work.** `Screen::draft` carries input along when the tab moves to
+  another window or its window goes to the tray, in memory only. The shell asks
+  before a screen with a draft is closed or replaced, and the app before it ends.
+  A screen whose drafts are kept elsewhere says so with `Screen::unsaved`.
 - **Two tabs on one object** call `Feature::open` twice. Keep the object in one
   model that both views read, and selection, scroll and carets in the view.
 - **Theme and text size.** Take colors from `Host::colors` and lengths from the

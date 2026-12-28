@@ -337,11 +337,30 @@ impl Shell {
     /// Call once after Shell::open, before the first frame. Invalid files
     /// leave the original offline fixture intact.
     pub fn restore_layout(&mut self, data: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.apply_layout(data, MAX_TABS, w, cx)
+    }
+
+    /// Everything that is open, for a window that goes on with it.
+    pub(super) fn window_layout(&self, cx: &App) -> Option<String> {
+        if self.live.is_some() || self.trace.is_some() {
+            return None;
+        }
+        self.layout(Reader::Window, cx)
+    }
+
+    /// `limit` is the most tabs to open, since a file can ask for any number.
+    pub(super) fn apply_layout(
+        &mut self,
+        data: &str,
+        limit: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.live.is_some() || self.trace.is_some() {
             return false;
         }
         let server = |code: &str| self.server_index(code, cx);
-        let Some(mut saved) = WindowLayout::read(data, self.views.next_id, server) else {
+        let Some(mut saved) = WindowLayout::read(data, limit, self.views.next_id, server) else {
             return false;
         };
         self.views.history.clear();
@@ -396,10 +415,16 @@ struct WindowLayout {
 impl WindowLayout {
     #[cfg(test)]
     fn parse(data: &str, next: u64) -> Option<Self> {
-        Self::read(data, next, |code| SERVERS.iter().position(|s| s.0 == code))
+        let server = |code: &str| SERVERS.iter().position(|s| s.0 == code);
+        Self::read(data, MAX_TABS, next, server)
     }
 
-    fn read(data: &str, mut next: u64, server: impl Fn(&str) -> Option<usize>) -> Option<Self> {
+    fn read(
+        data: &str,
+        limit: usize,
+        mut next: u64,
+        server: impl Fn(&str) -> Option<usize>,
+    ) -> Option<Self> {
         let mut lines = data.lines();
         let mut header = lines.next()?.split_whitespace();
         if header.next()? != "v1" {
@@ -453,7 +478,7 @@ impl WindowLayout {
             } else {
                 Workspace::from_snapshot(tree, |token| {
                     open_tabs += 1;
-                    if open_tabs > MAX_TABS {
+                    if open_tabs > limit {
                         return None;
                     }
                     register(SavedTab::parse(token)?)

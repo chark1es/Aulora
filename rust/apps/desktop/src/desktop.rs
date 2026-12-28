@@ -18,57 +18,89 @@ use std::{
 
 pub struct Desktop {
     pub windows: Rc<Windows<Shell>>,
+    /// A run without the reader's files, tray and questions.
+    diagnostic: bool,
     /// The last window's shell after it closed to the background. It keeps
-    /// the call, drafts and sent messages for the window that comes next.
+    /// the call and everything typed for the window that comes next.
     parked: RefCell<Option<Entity<Shell>>>,
     /// Links that wait for a window.
     links: RefCell<Vec<Link>>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     tray: RefCell<Option<tray::Tray>>,
     menus: Cell<Option<MenuState>>,
-    /// A question about the call is on screen, so don't ask it twice.
+    /// A question about closing is on screen, so don't ask it twice.
     asking: Rc<Cell<bool>>,
     /// Quit was chosen without a window, and the question needs one.
     quitting: Cell<bool>,
     events: Sender<Event>,
 }
 
-/// What to do when a window should close (I-14 Window).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Closing {
-    /// Close it. The app goes on in another window, the tray or the Dock, or
-    /// ends because this was all there was.
-    Close,
-    /// Ask first, since the call would end.
-    Ask,
+/// What ends with a window or with the app. Ask before either (I-14 Window).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Loss {
+    call: bool,
+    /// Unfinished forms and message edits.
+    work: bool,
 }
 
-fn closing(last: bool, quits: bool, in_call: bool) -> Closing {
-    if last && quits && in_call {
-        Closing::Ask
-    } else {
-        Closing::Close
+/// What the reader is about to close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ending {
+    /// One window of several.
+    Window,
+    /// The last window, and the app with it.
+    LastWindow,
+    App,
+}
+
+impl Loss {
+    /// What closing a window ends, given what it and the app have.
+    fn closing(last: bool, quits: bool, has: Self) -> Self {
+        if last && !quits {
+            // The next window goes on with all of it.
+            return Self::default();
+        }
+        Self {
+            // Another window keeps the call.
+            call: has.call && last,
+            work: has.work,
+        }
+    }
+
+    /// The question, what else to say, and the answer that goes ahead.
+    /// `None` if nothing is lost.
+    fn question(
+        self,
+        ending: Ending,
+    ) -> Option<(&'static str, Option<&'static str>, &'static str)> {
+        let (question, answer) = match (self.call, ending) {
+            _ if self == Self::default() => return None,
+            (true, Ending::App) => ("Leave the call and quit Aulora?", "Leave and quit"),
+            (true, _) => ("Leave the call and close Aulora?", "Leave and close"),
+            (false, Ending::App) => (
+                "Quit Aulora without saving your changes?",
+                "Discard and quit",
+            ),
+            (false, Ending::LastWindow) => (
+                "Close Aulora without saving your changes?",
+                "Discard and close",
+            ),
+            (false, Ending::Window) => (
+                "Close this window without saving your changes?",
+                "Discard and close",
+            ),
+        };
+        let detail = self
+            .work
+            .then_some("Unfinished forms and message edits will be lost.");
+        Some((question, detail, answer))
     }
 }
 
 impl Desktop {
     pub fn new(windows: Rc<Windows<Shell>>, events: Sender<Event>, cx: &mut App) -> Rc<Self> {
-        let desktop = Rc::new(Self {
-            windows,
-            parked: RefCell::default(),
-            links: RefCell::default(),
-            #[cfg(any(target_os = "linux", target_os = "windows"))]
-            tray: RefCell::default(),
-            menus: Cell::default(),
-            asking: Rc::default(),
-            quitting: Cell::default(),
-            events,
-        });
-        let this = Rc::downgrade(&desktop);
-        desktop.windows.when_empty(move |view, cx| {
-            this.upgrade().is_some_and(|desktop| desktop.park(view, cx))
-        });
-        if !diagnostic_run() {
+        let desktop = Self::idle(windows, events, diagnostic_run());
+        if !desktop.diagnostic {
             desktop.clone().keep_settings(cx);
             desktop.clone().take_commands(cx);
             motion::watch(&desktop.events);
@@ -83,9 +115,30 @@ impl Desktop {
         desktop
     }
 
+    /// Follows its windows, without anything from outside them.
+    fn idle(windows: Rc<Windows<Shell>>, events: Sender<Event>, diagnostic: bool) -> Rc<Self> {
+        let desktop = Rc::new(Self {
+            windows,
+            diagnostic,
+            parked: RefCell::default(),
+            links: RefCell::default(),
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            tray: RefCell::default(),
+            menus: Cell::default(),
+            asking: Rc::default(),
+            quitting: Cell::default(),
+            events,
+        });
+        let this = Rc::downgrade(&desktop);
+        desktop.windows.when_empty(move |view, cx| {
+            this.upgrade().is_some_and(|desktop| desktop.park(view, cx))
+        });
+        desktop
+    }
+
     /// The last window closed. Keeps the app running if there is a way back.
     fn park(&self, view: Option<Entity<Shell>>, cx: &mut App) -> bool {
-        if diagnostic_run() || Settings::get(cx).quits_on_close() {
+        if self.diagnostic || Settings::get(cx).quits_on_close() {
             return false;
         }
         if let Some(view) = view {
@@ -95,10 +148,19 @@ impl Desktop {
         self.parked.borrow().is_some()
     }
 
-    /// A shell whose session the next window goes on with.
+    /// A shell whose session the next window shares.
     pub fn peer(&self) -> Option<Entity<Shell>> {
         let open = self.windows.views().into_iter().next();
-        open.or_else(|| self.parked.borrow().clone())
+        open.or_else(|| self.parked())
+    }
+
+    /// The shell without a window that the next window goes on with.
+    pub fn parked(&self) -> Option<Entity<Shell>> {
+        self.parked.borrow().clone()
+    }
+
+    pub fn is_diagnostic(&self) -> bool {
+        self.diagnostic
     }
 
     fn shells(&self) -> Vec<Entity<Shell>> {
@@ -118,13 +180,15 @@ impl Desktop {
 
     /// The window in front, or else any.
     fn front(&self, cx: &App) -> Option<WindowHandle<Shell>> {
-        let active = cx.active_window().and_then(|it| it.downcast::<Shell>());
-        active.or_else(|| self.windows.handles().first()?.downcast())
+        let open = self.windows.handles();
+        // The system can still name one that has just closed.
+        let active = cx.active_window().filter(|it| open.contains(it));
+        active.or(open.first().copied())?.downcast()
     }
 
     /// Follows a new window's shell.
     pub fn attach(self: &Rc<Self>, shell: &Entity<Shell>, window: &mut Window, cx: &mut App) {
-        if diagnostic_run() {
+        if self.diagnostic {
             cx.subscribe(shell, |_, _: &QuitRequested, cx| cx.quit())
                 .detach();
             window
@@ -134,11 +198,8 @@ impl Desktop {
                 .detach();
             return;
         }
-        let parked = self.parked.take();
-        if let Some(parked) = parked {
-            let call = parked.read(cx).call_state();
-            shell.update(cx, |shell, cx| shell.resume_call(call, cx));
-        }
+        // The new shell has taken over what it had.
+        self.parked.take();
         let desktop = self.clone();
         cx.observe(shell, move |_, cx| desktop.refresh(cx)).detach();
         let desktop = self.clone();
@@ -148,15 +209,18 @@ impl Desktop {
         .detach();
         let desktop = self.clone();
         window
-            .subscribe(shell, cx, move |_, _: &CloseRequested, window, cx| {
-                if desktop.request_close(window, cx) {
+            .subscribe(shell, cx, move |shell, _: &CloseRequested, window, cx| {
+                if desktop.request_close(&shell, window, cx) {
                     window.remove_window();
                 }
             })
             .detach();
         // The window manager's own ways to close, such as Alt+F4.
-        let desktop = self.clone();
-        window.on_window_should_close(cx, move |window, cx| desktop.request_close(window, cx));
+        let (desktop, closing) = (self.clone(), shell.downgrade());
+        window.on_window_should_close(cx, move |window, cx| {
+            let shell = closing.upgrade();
+            shell.is_none_or(|shell| desktop.request_close(&shell, window, cx))
+        });
         // The setting can change while another app is in front.
         let events = self.events.clone();
         shell.update(cx, |_, cx| {
@@ -171,26 +235,33 @@ impl Desktop {
     }
 
     /// Whether the window may close now. If not, a question is on screen.
-    fn request_close(self: &Rc<Self>, window: &mut Window, cx: &mut App) -> bool {
+    fn request_close(&self, shell: &Entity<Shell>, window: &mut Window, cx: &mut App) -> bool {
         let last = self.windows.count() <= 1;
         let quits = Settings::get(cx).quits_on_close();
-        match closing(last, quits, self.call(cx).active) {
-            Closing::Close => true,
-            Closing::Ask => {
-                self.ask(
-                    "Leave the call and close Aulora?",
-                    "Leave and close",
-                    window,
-                    cx,
-                );
-                false
-            }
+        let has = Loss {
+            call: self.call(cx).active,
+            work: shell.read(cx).unsaved(cx),
+        };
+        let ending = if last {
+            Ending::LastWindow
+        } else {
+            Ending::Window
+        };
+        let loss = Loss::closing(last, quits, has);
+        !self.ask(loss, ending, window, cx)
+    }
+
+    fn quitting_loses(&self, cx: &App) -> Loss {
+        Loss {
+            call: self.call(cx).active,
+            work: self.shells().iter().any(|it| it.read(cx).unsaved(cx)),
         }
     }
 
-    /// Quits, after asking if that would end a call.
+    /// Quits, after asking if that would end a call or lose work.
     pub fn request_quit(self: &Rc<Self>, cx: &mut App) {
-        if !self.call(cx).active {
+        let loss = self.quitting_loses(cx);
+        if loss == Loss::default() {
             cx.quit();
             return;
         }
@@ -198,14 +269,10 @@ impl Desktop {
         // The request can come from the window that has to ask.
         cx.defer(move |cx| match desktop.front(cx) {
             Some(window) => {
-                let _ = window.update(cx, |_, window, cx| {
+                // Without its shell, which the question can then read.
+                let _ = AnyWindowHandle::from(window).update(cx, |_, window, cx| {
                     window.activate_window();
-                    desktop.ask(
-                        "Leave the call and quit Aulora?",
-                        "Leave and quit",
-                        window,
-                        cx,
-                    );
+                    desktop.ask(loss, Ending::App, window, cx);
                 });
             }
             None => {
@@ -216,26 +283,36 @@ impl Desktop {
         });
     }
 
-    fn ask(&self, question: &str, leave: &str, window: &mut Window, cx: &mut App) {
-        if self.asking.replace(true) {
-            return;
+    /// Asks before something is lost, and then goes ahead. False if nothing
+    /// is, and there was no need to ask.
+    fn ask(&self, loss: Loss, ending: Ending, window: &mut Window, cx: &mut App) -> bool {
+        let Some((question, detail, leave)) = loss.question(ending) else {
+            return false;
+        };
+        // The window can also be asking about one of its tabs.
+        if window.has_active_prompt() || self.asking.replace(true) {
+            return true;
         }
         // Cancel comes first, so it is the default as well as Escape.
-        let answers = [
-            PromptButton::cancel("Cancel"),
-            PromptButton::new(leave.to_owned()),
-        ];
-        let answer = window.prompt(PromptLevel::Warning, question, None, &answers, cx);
-        let asking = self.asking.clone();
+        let answers = [PromptButton::cancel("Cancel"), PromptButton::new(leave)];
+        let answer = window.prompt(PromptLevel::Warning, question, detail, &answers, cx);
+        let (asking, handle) = (self.asking.clone(), window.window_handle());
         cx.spawn(async move |cx| {
             // Closing the window counts as Cancel.
             let chosen = answer.await;
             asking.set(false);
-            if matches!(chosen, Ok(1)) {
+            if !matches!(chosen, Ok(1)) {
+                return;
+            }
+            if ending == Ending::App {
                 cx.update(|cx| cx.quit());
+            } else {
+                // The app ends with its last window.
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
         })
         .detach();
+        true
     }
 
     /// Brings Aulora to the front, in a new window if it has none.
@@ -446,19 +523,159 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aulora_ui_gpui::features::{self, Feature, Host, Manifest, Screen};
+    use aulora_workspace::Route;
+    use gpui::{
+        AnyView, AppContext, Context, Empty, FocusHandle, IntoElement, Render, SharedString,
+        TestAppContext, VisualTestContext,
+    };
 
     #[test]
-    fn only_ending_a_call_needs_a_question() {
-        // The last window, closing quits, in a call.
-        for (last, quits, in_call, expected) in [
-            (true, true, true, Closing::Ask),
-            (true, true, false, Closing::Close),
-            // The tray or the Dock keeps the call.
-            (true, false, true, Closing::Close),
-            // Another window does.
-            (false, true, true, Closing::Close),
+    fn only_a_loss_needs_a_question() {
+        let loss = |call, work| Loss { call, work };
+        // The last window, closing quits, what there is and what would go.
+        for (last, quits, has, lost) in [
+            (true, true, loss(true, false), loss(true, false)),
+            (true, true, loss(false, true), loss(false, true)),
+            (true, true, loss(false, false), loss(false, false)),
+            // The tray or the Dock keeps both.
+            (true, false, loss(true, true), loss(false, false)),
+            // Another window keeps the call, but not this one's tabs.
+            (false, true, loss(true, true), loss(false, true)),
+            (false, false, loss(true, true), loss(false, true)),
         ] {
-            assert_eq!(closing(last, quits, in_call), expected);
+            assert_eq!(Loss::closing(last, quits, has), lost);
+        }
+        for ending in [Ending::Window, Ending::LastWindow, Ending::App] {
+            assert_eq!(loss(false, false).question(ending), None);
+            let (question, detail, _) = loss(true, true).question(ending).unwrap();
+            assert!(question.starts_with("Leave the call"));
+            assert!(detail.is_some());
+        }
+    }
+
+    /// A feature whose screen always has something to lose.
+    struct Editor;
+    impl Feature for Editor {
+        fn manifest(&self) -> Manifest {
+            Manifest {
+                id: "editor",
+                name: "Editor",
+                glyph: "notes",
+            }
+        }
+        fn title(&self, _: &Route) -> Option<SharedString> {
+            Some("Editor".into())
+        }
+        fn open(&self, _: &Route, _: Host, cx: &mut App) -> Rc<dyn Screen> {
+            Rc::new(Page(cx.new(|_| Blank), cx.focus_handle()))
+        }
+    }
+    struct Page(Entity<Blank>, FocusHandle);
+    impl Screen for Page {
+        fn view(&self) -> AnyView {
+            self.0.clone().into()
+        }
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.1.clone()
+        }
+        fn draft(&self, _: &App) -> Option<SharedString> {
+            Some("half a thought".into())
+        }
+    }
+    struct Blank;
+    impl Render for Blank {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    fn windows(desktop: &Rc<Desktop>, cx: &mut TestAppContext) -> Vec<WindowHandle<Shell>> {
+        cx.run_until_parked();
+        let handles = desktop.windows.handles().into_iter();
+        handles.map(|it| it.downcast().unwrap()).collect()
+    }
+    fn answer(button: &str, cx: &mut TestAppContext) {
+        cx.simulate_prompt_answer(button);
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+    }
+    /// What the window manager does. True if the window may go.
+    fn close(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> bool {
+        let goes = VisualTestContext::from_window(window.into(), cx).simulate_close();
+        if goes {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+        cx.run_until_parked();
+        goes
+    }
+    fn leave_call(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+        shell.call_command("leave-call", cx);
+    }
+    fn work(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> bool {
+        window.update(cx, |shell, _, cx| shell.unsaved(cx)).unwrap()
+    }
+
+    #[gpui::test]
+    fn unsaved_work_survives_every_way_out(cx: &mut TestAppContext) {
+        cx.update(aulora_ui_gpui::init);
+        features::register(Editor);
+        let desktop = cx.update(|cx| {
+            let (events, _) = async_channel::unbounded();
+            Desktop::idle(Windows::new(None, Shell::snapshot, cx), events, false)
+        });
+        let new_window = |cx: &mut TestAppContext| {
+            let desktop = desktop.clone();
+            cx.update(|cx| open(desktop, None, &[], crate::DEFAULT_SIZE, None, cx));
+        };
+        let edit = |cx: &mut TestAppContext| {
+            let desktop = desktop.clone();
+            cx.update(|cx| desktop.follow("aulora://open/RS/editor", cx));
+            cx.run_until_parked();
+        };
+        new_window(cx);
+        let first = windows(&desktop, cx)[0];
+        edit(cx);
+        assert!(work(first, cx));
+        first.update(cx, leave_call).unwrap();
+
+        // One of two windows.
+        new_window(cx);
+        let second = windows(&desktop, cx)[1];
+        second.update(cx, leave_call).unwrap();
+        assert!(!close(first, cx));
+        answer("Cancel", cx);
+        assert_eq!(windows(&desktop, cx).len(), 2);
+        assert!(!close(first, cx));
+        answer("Discard and close", cx);
+        assert_eq!(windows(&desktop, cx), [second]);
+
+        // The tray or the Dock keeps it for the next window.
+        let tray = System {
+            tray: true,
+            ..System::default()
+        };
+        cx.update(|cx| Settings::set_system(tray, cx));
+        edit(cx);
+        assert!(close(second, cx));
+        assert!(windows(&desktop, cx).is_empty());
+        cx.update(|cx| desktop.show(cx));
+        let third = windows(&desktop, cx)[0];
+        assert!(work(third, cx));
+
+        // Quitting without a window brings one back to ask in.
+        assert!(close(third, cx));
+        cx.update(|cx| desktop.request_quit(cx));
+        let fourth = windows(&desktop, cx)[0];
+        answer("Cancel", cx);
+        assert!(work(fourth, cx));
+
+        // Without a tray, the app ends with its last window.
+        cx.update(|cx| Settings::set_system(System::default(), cx));
+        if !cfg!(target_os = "macos") {
+            assert!(!close(fourth, cx));
+            answer("Discard and close", cx);
+            assert!(windows(&desktop, cx).is_empty());
         }
     }
 }

@@ -497,6 +497,58 @@ impl Shell {
         }
     }
 
+    fn unload(&mut self, tab: Tab, cargo: Cargo, cx: &mut Context<Self>) {
+        if let Some(form) = cargo.form {
+            self.apply_form(tab, &form, cx);
+        }
+        if cargo.hidden {
+            self.views.hidden.insert(tab);
+        } else {
+            self.views.hidden.remove(&tab);
+        }
+        let groups = cargo.collapsed.into_iter().map(|group| (tab, group));
+        self.views.collapsed.extend(groups);
+        if let Some(history) = cargo.history {
+            self.views.history.insert(tab, history);
+        }
+        if let Some(scroll) = cargo.scroll {
+            self.scroll_like(tab, scroll, cx);
+        }
+    }
+
+    /// Goes on where a window that closed to the tray or the Dock left off:
+    /// its servers, tabs and closed tabs, with what was typed into them, and
+    /// its call. Call this after [`Self::join_desktop`] with the same shell.
+    pub fn take_over(&mut self, parked: &Entity<Shell>, w: &mut Window, cx: &mut Context<Self>) {
+        self.resume_call(parked.read(cx).call_state(), cx);
+        let old = parked.read(cx);
+        let Some(layout) = old.window_layout(cx) else {
+            return;
+        };
+        let pack = |(server, tab): (usize, Tab)| {
+            let mut cargo = old.pack(tab, cx);
+            // Rows are counted for the server on screen. The layout has the
+            // others' places.
+            if server != old.server && matches!(cargo.scroll, Some(Scroll::Message(..))) {
+                cargo.scroll = None;
+            }
+            cargo
+        };
+        let cargo: Vec<_> = old.open_tabs().into_iter().map(pack).collect();
+        if !self.apply_layout(&layout, usize::MAX, w, cx) {
+            return;
+        }
+        self.views.closed = parked.update(cx, |old, _| std::mem::take(&mut old.views.closed));
+        self.follow_profile(cx);
+        // One layout, so both have their tabs in the same order.
+        for ((_, tab), cargo) in self.open_tabs().into_iter().zip(cargo) {
+            if self.views.routes[&tab] == cargo.route {
+                self.unload(tab, cargo, cx);
+            }
+        }
+        cx.notify();
+    }
+
     /// Opens a tab from another window. False leaves this one's tabs alone.
     fn unpack(
         &mut self,
@@ -539,22 +591,7 @@ impl Shell {
                 self.workspace.current().active()
             }
         };
-        if let Some(form) = cargo.form {
-            self.apply_form(tab, &form, cx);
-        }
-        if cargo.hidden {
-            self.views.hidden.insert(tab);
-        } else {
-            self.views.hidden.remove(&tab);
-        }
-        let groups = cargo.collapsed.into_iter().map(|group| (tab, group));
-        self.views.collapsed.extend(groups);
-        if let Some(history) = cargo.history {
-            self.views.history.insert(tab, history);
-        }
-        if let Some(scroll) = cargo.scroll {
-            self.scroll_like(tab, scroll, cx);
-        }
+        self.unload(tab, cargo, cx);
         // As in one window, a dropped tab gets the focus itself.
         let select = match landing {
             Landing::Beside => Command::Activate(tab),

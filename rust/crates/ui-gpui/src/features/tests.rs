@@ -9,7 +9,7 @@ use std::cell::Cell;
 struct Boards {
     id: &'static str,
     opened: Rc<Cell<usize>>,
-    closable: Rc<Cell<bool>>,
+    dirty: Rc<Cell<bool>>,
 }
 impl Feature for Boards {
     fn manifest(&self) -> Manifest {
@@ -43,13 +43,13 @@ impl Feature for Boards {
                 place: None,
                 draft: None,
             }),
-            closable: self.closable.clone(),
+            dirty: self.dirty.clone(),
         })
     }
 }
 struct BoardScreen {
     view: Entity<BoardView>,
-    closable: Rc<Cell<bool>>,
+    dirty: Rc<Cell<bool>>,
 }
 struct BoardView {
     focus: FocusHandle,
@@ -94,8 +94,8 @@ impl Screen for BoardScreen {
         self.view
             .update(cx, |view, _| view.draft = Some(draft.clone()));
     }
-    fn may_close(&self, _: &mut Window, _: &mut App) -> bool {
-        self.closable.get()
+    fn unsaved(&self, cx: &App) -> bool {
+        self.dirty.get() || self.draft(cx).is_some_and(|draft| !draft.is_empty())
     }
 }
 
@@ -103,21 +103,21 @@ struct Rig {
     v: VisualTestContext,
     s: Entity<Shell>,
     opened: Rc<Cell<usize>>,
-    closable: Rc<Cell<bool>>,
+    dirty: Rc<Cell<bool>>,
 }
 fn rig() -> Rig {
     let (v, s) = shell();
-    let (opened, closable) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
+    let (opened, dirty) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
     register(Boards {
         id: "board",
         opened: opened.clone(),
-        closable: closable.clone(),
+        dirty: dirty.clone(),
     });
     Rig {
         v,
         s,
         opened,
-        closable,
+        dirty,
     }
 }
 impl Rig {
@@ -401,14 +401,17 @@ fn unsaved_work_keeps_its_tab_open_and_travels_with_it() {
     let mut rig = rig();
     rig.follow("aulora://open/RS/board/card/7").unwrap();
     let tab = rig.active();
-    rig.closable.set(false);
+    rig.dirty.set(true);
     let close = if cfg!(target_os = "macos") {
         "cmd-w"
     } else {
         "ctrl-w"
     };
     press(&mut rig.v, close);
+    rig.v.simulate_prompt_answer("Keep editing");
+    rig.v.run_until_parked();
     assert_eq!(rig.active(), tab);
+    rig.dirty.set(false);
     let s = rig.s.clone();
     rig.v.update(|_, cx| {
         s.update(cx, |s, cx| {
@@ -420,8 +423,11 @@ fn unsaved_work_keeps_its_tab_open_and_travels_with_it() {
             assert_eq!(screen.draft(cx).as_deref(), Some("half a thought"));
         })
     });
-    rig.closable.set(true);
+    // A draft is unsaved work unless the screen says otherwise.
     press(&mut rig.v, close);
+    assert_eq!(rig.active(), tab);
+    rig.v.simulate_prompt_answer("Discard");
+    rig.v.run_until_parked();
     assert_ne!(rig.active(), tab);
 }
 
@@ -488,7 +494,7 @@ fn a_registered_chat_moves_between_conversations_in_one_tab() {
     register(Boards {
         id: "chat",
         opened: rig.opened.clone(),
-        closable: rig.closable.clone(),
+        dirty: rig.dirty.clone(),
     });
     let s = rig.s.clone();
     // The first live conversation takes the sample's place in the tab.
@@ -510,8 +516,23 @@ fn a_registered_chat_moves_between_conversations_in_one_tab() {
         (rig.active(), rig.screen()),
         (tab, "chat/channel/one".into())
     );
+    // Going forward would replace the screen, and the work in it.
+    rig.dirty.set(true);
+    let forward = if cfg!(target_os = "macos") {
+        "cmd-]"
+    } else {
+        "alt-right"
+    };
+    press(&mut rig.v, forward);
+    assert_eq!(rig.screen(), "chat/channel/one");
+    rig.v.simulate_prompt_answer("Keep editing");
+    rig.v.run_until_parked();
+    assert_eq!(rig.screen(), "chat/channel/one");
+    press(&mut rig.v, forward);
+    rig.v.simulate_prompt_answer("Discard");
+    rig.v.run_until_parked();
+    assert_eq!(rig.screen(), "chat/channel/two");
     // Unsaved work stays where it is, and the next one gets its own tab.
-    rig.closable.set(false);
     rig.follow("aulora://open/RS/chat/channel/three").unwrap();
     assert_ne!(rig.active(), tab);
     rig.v

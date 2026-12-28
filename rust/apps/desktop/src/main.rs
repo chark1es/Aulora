@@ -99,6 +99,7 @@ fn open(
     // A window handle alone does not keep its chat alive if it is closed
     // while the platform is still creating the destination window.
     let source = moving.as_ref().map(|m| m.source.clone());
+    let parked = desktop.parked();
     let request = moving.as_ref().map(|m| m.request.clone());
     let group = desktop.clone();
     let accepted = Rc::new(Cell::new(false));
@@ -120,12 +121,16 @@ fn open(
         },
         move |window, cx| {
             let shell = Shell::open(window, cx);
-            if !diagnostic_run() {
-                remember_theme(ThemeFile::for_this_run(), &shell, group.windows.clone(), cx);
+            if !group.is_diagnostic() {
+                // A test leaves the reader's own choice alone.
+                let theme = (!cfg!(test)).then(ThemeFile::for_this_run).flatten();
+                remember_theme(theme, &shell, group.windows.clone(), cx);
                 let peer = source.or_else(|| group.peer());
                 shell.update(cx, |s, cx| s.join_desktop(peer.as_ref(), cx));
             }
-            if let Some(layout) = layout
+            if let Some(parked) = parked {
+                shell.update(cx, |s, cx| s.take_over(&parked, window, cx));
+            } else if let Some(layout) = layout
                 && !shell.update(cx, |s, cx| s.restore_layout(&layout, window, cx))
             {
                 report(
