@@ -6,9 +6,12 @@ extern crate self as aulora_backend;
 mod access;
 mod address;
 mod base;
+mod calendar;
 mod command;
+mod connections;
 mod env;
 mod error;
+mod github;
 mod http;
 mod hub;
 mod identity;
@@ -31,7 +34,7 @@ pub use http::COOKIE;
 pub use identity::{issue_setup_token, recover_factor, seed_owner};
 pub use jobs::{Run, run_next, spawn_workers};
 pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
-pub use outbound::{HttpClient, Outbound, Reply, Request, Sending, Unreachable};
+pub use outbound::{Exchanging, HttpClient, Outbound, Reply, Request, Sending, Unreachable};
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
 
@@ -58,7 +61,14 @@ const _: () = assert!(SETTLE.as_millis() >= socket::WRITE.as_millis() + 1000);
 
 /// Every feature of the product, one line each.
 pub fn modules() -> Vec<Module> {
-    vec![access::module(), identity::module(), mail::module()]
+    vec![
+        access::module(),
+        identity::module(),
+        mail::module(),
+        connections::module(),
+        github::module(),
+        calendar::module(),
+    ]
 }
 
 #[derive(Clone, Debug)]

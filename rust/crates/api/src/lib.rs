@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub mod access;
+pub mod calendar;
+pub mod connections;
 mod frame;
+pub mod github;
 mod id;
 pub mod identity;
 pub use frame::{Client, Server};

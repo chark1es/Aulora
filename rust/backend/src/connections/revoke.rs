@@ -1,0 +1,173 @@
+//! Gives grants back at the service.
+use super::{
+    MINUTE_MS, REVOCATION, open,
+    provider::{self, Refused, Tokens},
+    seal, service_name,
+};
+use crate::{Ctx, Error, Job, Result, Run, new_id};
+use aulora_api::{Code, connections::Service};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// A grant that nobody here uses any more.
+pub(super) struct Spent<'a> {
+    pub service: Service,
+    pub account: &'a str,
+    pub tokens: &'a Tokens,
+    pub expires_at: Option<i64>,
+}
+
+/// Has the grant revoked once this transaction commits. `replaced` means that
+/// the same person connected the same account again.
+pub(super) async fn retire(
+    ctx: &mut Ctx,
+    spent: &Spent<'_>,
+    replaced: bool,
+    channels: Value,
+) -> Result<()> {
+    let (state, now) = (ctx.state.clone(), ctx.now);
+    let id = new_id(now);
+    sqlx::query(
+        "INSERT INTO connection_revocations (id, service, account_id, tokens, token_expires_at,
+            replaced, channels, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(id.as_str())
+    .bind(service_name(spent.service))
+    .bind(spent.account)
+    .bind(seal(&state, REVOCATION, id.as_str(), spent.tokens)?)
+    .bind(spent.expires_at)
+    .bind(replaced)
+    .bind(channels)
+    .bind(now)
+    .execute(ctx.db())
+    .await?;
+    let job = Revoke { id: id.into() };
+    ctx.enqueue(&job, None, now).await
+}
+
+/// Google revokes everything that an account ever granted. So a revocation that
+/// still waits must not end the new grant, and one that runs has to finish.
+pub(super) async fn make_way(ctx: &mut Ctx, service: Service, account: &str) -> Result<()> {
+    if service == Service::Github {
+        return Ok(());
+    }
+    let now = ctx.now;
+    // The lock keeps a job from starting between the question and the answer.
+    let started: Vec<Option<i64>> = sqlx::query_scalar(
+        "SELECT started_at FROM connection_revocations WHERE service = $1 AND account_id = $2
+         FOR UPDATE",
+    )
+    .bind(service_name(service))
+    .bind(account)
+    .fetch_all(ctx.db())
+    .await?;
+    let running = started.iter().flatten().any(|at| *at > now - MINUTE_MS);
+    if running {
+        return Err(Error::new(
+            Code::Unavailable,
+            "The old connection is still being closed. Try again in a minute.",
+        ));
+    }
+    sqlx::query("DELETE FROM connection_revocations WHERE service = $1 AND account_id = $2")
+        .bind(service_name(service))
+        .bind(account)
+        .execute(ctx.db())
+        .await?;
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Revoke {
+    id: String,
+}
+
+type Row = (String, String, String, Option<i64>, bool, Value);
+
+impl Job for Revoke {
+    const KIND: &'static str = "connections.revoke";
+    /// Some hours. After a week the row goes, whatever happened.
+    const ATTEMPTS: i32 = 14;
+
+    async fn run(self, run: &Run) -> Result<()> {
+        let state = &run.state;
+        let mut ctx = run.begin().await?;
+        let now = ctx.now;
+        let row = sqlx::query_as::<_, Row>(
+            "UPDATE connection_revocations SET started_at = $2 WHERE id = $1
+             RETURNING service, account_id, tokens, token_expires_at, replaced, channels",
+        )
+        .bind(&self.id)
+        .bind(now)
+        .fetch_optional(ctx.db())
+        .await?;
+        let Some((service, account, tokens, expires_at, replaced, channels)) = row else {
+            return Ok(());
+        };
+        // Someone may use the same account: this person again, or another one.
+        let in_use: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM connections
+                WHERE service = $1 AND account_id = $2 AND tokens IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM connection_visits
+                WHERE service = $1 AND account_id = $2 AND gift IS NOT NULL AND expires_at > $3)",
+        )
+        .bind(&service)
+        .bind(&account)
+        .bind(now)
+        .fetch_one(ctx.db())
+        .await?;
+        ctx.commit().await?;
+
+        let service = provider::service(&service)?;
+        let mut tokens: Tokens = open(state, REVOCATION, &self.id, &tokens)?;
+        let only_this = replaced || in_use;
+        let channels = channels.as_array().cloned().unwrap_or_default();
+        let ends = service == Service::Github || !only_this;
+        // Without its settings, the server can't ask the service for anything.
+        if let Some(config) = provider::config(state, service)
+            && (ends || !channels.is_empty())
+        {
+            // GitHub wants an access token that still works.
+            if expires_at.is_some_and(|at| at <= now + MINUTE_MS)
+                && let Some(refresh) = &tokens.refresh
+            {
+                match provider::refresh(state, &config, service, refresh).await {
+                    Ok((fresh, expires_at)) => {
+                        // Saved first, because the old pair may be dead now.
+                        let sealed = seal(state, REVOCATION, &self.id, &fresh)?;
+                        sqlx::query(
+                            "UPDATE connection_revocations SET tokens = $2, token_expires_at = $3
+                             WHERE id = $1",
+                        )
+                        .bind(&self.id)
+                        .bind(sealed)
+                        .bind(expires_at)
+                        .execute(state.pool())
+                        .await?;
+                        tokens = fresh;
+                    }
+                    Err(Refused::Dead) => return self.done(run).await,
+                    Err(Refused::Unavailable) => {
+                        return Err(Error::new(Code::Unavailable, "The service doesn't answer."));
+                    }
+                }
+            }
+            for channel in &channels {
+                provider::stop_channel(state, &tokens.access, channel).await;
+            }
+            if ends {
+                provider::revoke(state, &config, service, &tokens, only_this).await?;
+            }
+        }
+        self.done(run).await
+    }
+}
+
+impl Revoke {
+    async fn done(&self, run: &Run) -> Result<()> {
+        sqlx::query("DELETE FROM connection_revocations WHERE id = $1")
+            .bind(&self.id)
+            .execute(run.state.pool())
+            .await?;
+        Ok(())
+    }
+}
