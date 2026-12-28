@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    hash::{DefaultHasher, Hash, Hasher},
     time::Duration,
 };
 
@@ -39,6 +40,16 @@ pub struct Model {
 }
 
 impl EventEmitter<Say> for Model {}
+
+/// Whether the store has notes about people that nobody has saved. `stream` is that of the
+/// person who wrote them.
+///
+/// # Errors
+///
+/// The store can't be read. Then there can be some.
+pub fn has_unsaved(store: &Store, stream: &str) -> aulora_storage::Result<bool> {
+    Ok(!store.draft(stream, SLOT)?.text.is_empty())
+}
 
 fn read(store: &Store, stream: &str) -> Option<(u64, String)> {
     let draft = store.draft(stream, SLOT).ok()?;
@@ -159,6 +170,13 @@ impl Model {
             }
         };
         self.access.store(write, cx).detach();
+    }
+
+    /// Stands for the notes about people that aren't saved. Another number after each change.
+    pub fn unsaved_mark(&self) -> Option<u64> {
+        let mut mark = DefaultHasher::new();
+        self.people()?.keep()?.hash(&mut mark);
+        Some(mark.finish())
     }
 
     /// Of the account that this belongs to. Whoever signs in again has another one.

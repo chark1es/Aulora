@@ -424,6 +424,8 @@ fn a_note_goes_from_the_field_to_the_server() {
     // Nothing is left to find after a restart.
     app.restart();
     assert_eq!(app.book().unsaved().count(), 0);
+    assert_eq!(app.book().unsaved_mark(), None);
+    assert!(!has_unsaved(&app.store).unwrap());
 }
 
 #[test]
@@ -434,8 +436,14 @@ fn what_was_typed_survives_a_restart_and_leaves_with_the_connection() {
     assert_eq!(app.saving("a"), Saving::Offline);
     app.pass(1000);
     assert!(app.page("a").is_kept());
+    let before = app.book().unsaved_mark();
+    app.write("a", "one three");
+    assert_ne!(app.book().unsaved_mark(), before);
+    app.write("a", "one two");
+    app.pass(1000);
     app.restart();
     // Nobody has opened it, and it is known all the same.
+    assert!(app.book().unsaved_mark().is_some() && has_unsaved(&app.store).unwrap());
     let unsaved: Vec<&str> = app
         .book()
         .unsaved()

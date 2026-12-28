@@ -17,6 +17,7 @@ use std::rc::Rc;
 use aulora_api::Id;
 use aulora_client_notes::Which;
 use aulora_feature::account;
+pub use aulora_notebook::has_unsaved;
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
 use aulora_workspace::Route;
 use gpui::{App, SharedString};
@@ -71,6 +72,14 @@ pub(crate) fn named(name: &str, what: &str) -> String {
     } else {
         name.to_owned()
     }
+}
+
+/// Stands for the notes of this account that aren't saved, also without a tab. Another number
+/// after each change. What nobody has looked at since the start is only in the store: see
+/// [`has_unsaved`].
+pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
+    let access = aulora_feature::numbered(account, cx)?;
+    Model::known(&access, cx)?.read(cx).book()?.unsaved_mark()
 }
 
 impl Feature for Notes {

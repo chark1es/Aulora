@@ -86,6 +86,15 @@ impl SecretVault for KeyStore {
     }
 }
 
+/// Whether the store of an account has words that the server doesn't have. Nothing where nobody
+/// knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unsaved {
+    pub messages: Option<bool>,
+    /// Those of the notebook, and those about people.
+    pub notes: Option<bool>,
+}
+
 const UNOPENED: &str = "What Aulora has kept of one of your servers on this computer can’t be \
     opened. It stays there, and until it can be opened again nothing new is kept.";
 
@@ -701,26 +710,33 @@ impl People {
         (writes || !unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
     }
 
-    /// Whether the store has anything that someone wrote and didn't send, also in conversations
-    /// that nobody has open. The answer comes from the store's thread. None comes if nobody
-    /// knows: only the server names the channels, and one of those that are missing can have some.
-    pub fn has_unsent_words(&self, number: u64) -> async_channel::Receiver<bool> {
+    /// What the store has of that, also in conversations and notes that nobody has open. The
+    /// answer comes from the store's thread, and none comes without a store.
+    pub fn unsaved(&self, number: u64) -> async_channel::Receiver<Unsaved> {
         let (sender, answer) = async_channel::bounded(1);
         if let Some(account) = self.accounts().account(number) {
+            // Only the server names the channels, and one of those that are missing can have some.
             let whole = account.lists.has_all_channels();
             let own = format!("user:{}", account.kept.user);
             let channels = account.lists.channels().map(|channel| channel.id.clone());
             let channels: Vec<Id> = channels.collect();
-            self.desk.store(
-                number,
-                move |store| aulora_conversation::has_unsent_words(store, &own, &channels),
-                move |has| {
-                    // A store that can't be read says nothing either.
-                    if let Some(has) = has.ok().filter(|has| *has || whole) {
-                        let _ = sender.try_send(has);
-                    }
-                },
-            );
+            let look = move |store: &mut Store| {
+                let messages = aulora_conversation::has_unsent_words(store, &own, &channels);
+                let notes = aulora_desktop_notes::has_unsaved(store);
+                let about = aulora_desktop_people::has_unsaved(store, &own);
+                Unsaved {
+                    messages: messages.ok().filter(|has| *has || whole),
+                    // One of them is enough to know.
+                    notes: match (notes, about) {
+                        (Ok(true), _) | (_, Ok(true)) => Some(true),
+                        (Ok(false), Ok(false)) => Some(false),
+                        _ => None,
+                    },
+                }
+            };
+            self.desk.store(number, look, move |found| {
+                let _ = sender.try_send(found);
+            });
         }
         answer
     }

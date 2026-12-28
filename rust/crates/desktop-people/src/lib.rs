@@ -21,7 +21,7 @@ use gpui::{
     AnyView, App, AppContext as _, Entity, FocusHandle, Focusable, Global, Render, SharedString,
 };
 
-pub use self::model::Model;
+pub use self::model::{Model, has_unsaved};
 use self::{begin::BeginView, channels::ChannelsView, members::MembersView, person::PersonView};
 
 const ID: &str = "people";

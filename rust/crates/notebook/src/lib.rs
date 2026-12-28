@@ -31,7 +31,7 @@ use aulora_api::{
 pub use self::{
     acts::Doing,
     history::{Against, Compared, History, Row},
-    keeper::{Back, Job, Keeper},
+    keeper::{Back, Job, Keeper, has_unsaved},
     notebook::{Age, Notebook, Places, State},
     page::{Page, Saving},
     runner::{Runner, Step},

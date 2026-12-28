@@ -6,7 +6,7 @@ use crate::{
     instance::Handed,
     licences::LicencesFeature,
     motion, notices, open,
-    people::{Heard, People, id_of},
+    people::{Heard, People, Unsaved, id_of},
     saving::Saving,
     session,
     sign_in::SignIn,
@@ -122,6 +122,9 @@ struct Loss {
     /// Unsent messages, which all windows share. `crates/account` will store
     /// them, and then this goes away.
     drafts: bool,
+    /// Text of notes that isn't saved. Only for leaving a server: everywhere else it is there
+    /// again after a restart.
+    notes: bool,
     /// Something of a feature is on its way to a server.
     busy: bool,
 }
@@ -143,6 +146,8 @@ impl Stake {
     /// What else to say in the question.
     fn detail(&self) -> Option<String> {
         let own = self.loss.detail().into_iter();
+        let notes = "Changes to notes that aren’t saved yet will be lost.";
+        let own = own.chain(self.loss.notes.then_some(notes));
         let all: Vec<&str> = own.chain(self.busy.iter().map(|words| &**words)).collect();
         (!all.is_empty()).then(|| all.join(" "))
     }
@@ -201,6 +206,7 @@ impl Loss {
             work: has.work,
             stuck: has.stuck,
             drafts: has.drafts && last,
+            notes: has.notes && last,
             busy: has.busy && last,
         }
     }
@@ -952,6 +958,15 @@ impl Desktop {
         }
         stake.loss.work = !stake.work.is_empty();
         stake.loss.drafts = !stake.texts.is_empty();
+        let faces = self.faces.borrow();
+        let known = faces.get(server).map(|(known, _)| known.read(cx));
+        let number = known.map(Known::number);
+        let notes = [
+            known.and_then(Known::unsaved_mark),
+            number.and_then(|number| aulora_desktop_notes::unsaved_mark(number, cx)),
+        ];
+        stake.loss.notes = notes.iter().any(Option::is_some);
+        stake.texts.extend(notes.into_iter().flatten());
         stake.busy = features::busy(server, cx);
         stake.loss.busy = !stake.busy.is_empty();
         stake
@@ -976,12 +991,12 @@ impl Desktop {
         let Some((number, name)) = account.map(|it| (it.number, it.name().to_owned())) else {
             return;
         };
-        // What is written in a conversation that nobody has open is only in the store.
-        let answer = people.read(cx).has_unsent_words(number);
+        // What is written where nobody looks is only in the store.
+        let answer = people.read(cx).unsaved(number);
         let (desktop, shell) = (self.clone(), shell.downgrade());
         let handle = window.window_handle();
         cx.spawn(async move |cx| {
-            let writes = answer.recv().await.ok();
+            let kept = answer.recv().await.unwrap_or_default();
             let _ = handle.update(cx, |_, window, cx| {
                 let Some(shell) = shell.upgrade() else {
                     return;
@@ -989,20 +1004,20 @@ impl Desktop {
                 // Someone can have gone to another server meanwhile.
                 if shell.read(cx).shown_server(cx).as_ref() == Some(&server) {
                     let who = (server, number, name);
-                    desktop.put_question(&shell, leaves, who, writes, window, cx);
+                    desktop.put_question(&shell, leaves, who, kept, window, cx);
                 }
             });
         })
         .detach();
     }
 
-    /// The question itself. `writes` says whether the store has unsent words, if anybody knows.
+    /// The question itself. `unsaved` is what the store has.
     fn put_question(
         self: &Rc<Self>,
         shell: &Entity<Shell>,
         leaves: AccountRequest,
         (server, number, name): (SharedString, u64, String),
-        writes: Option<bool>,
+        unsaved: Unsaved,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -1013,7 +1028,8 @@ impl Desktop {
             return;
         }
         let mut asked = self.lost_with(&server, cx);
-        asked.loss.drafts |= writes == Some(true);
+        asked.loss.drafts |= unsaved.messages == Some(true);
+        asked.loss.notes |= unsaved.notes == Some(true);
         let deletes = leaves == AccountRequest::Delete;
         let kept = if deletes {
             "Your account, its sessions and your personal settings are gone for good, also from \
@@ -1024,7 +1040,9 @@ impl Desktop {
         };
         // Nobody knows, and nothing is found yet. The phones say the same.
         let anything = "Whatever you haven’t sent or saved yet will be lost.";
-        let lost = if writes.is_none() && !asked.loss.drafts {
+        let unknown = unsaved.messages.is_none() && !asked.loss.drafts
+            || unsaved.notes.is_none() && !asked.loss.notes;
+        let lost = if unknown {
             // What is still on its way is certain all the same.
             let busy = asked.busy.iter().map(|words| &**words);
             let all: Vec<&str> = [anything].into_iter().chain(busy).collect();
@@ -1148,6 +1166,7 @@ impl Desktop {
             work: !work.is_empty(),
             stuck: any(Shell::stuck, false),
             drafts: any(|shell, _| shell.unsent(), true),
+            notes: false,
         };
         if closing.is_some() {
             loss = Loss::closing(last, quits, loss);
