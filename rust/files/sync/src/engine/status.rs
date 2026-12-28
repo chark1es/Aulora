@@ -34,11 +34,29 @@ pub struct LinkStatus {
     /// The versions recovered from Drive's history, oldest first.
     pub captures: Vec<Capture>,
     pub pins: Pins,
+    /// The conflicted copy, once there is one.
+    pub copy: Option<CopyStatus>,
+}
+
+/// The one conflicted copy of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopyStatus {
+    pub drive_file: String,
+    pub name: String,
+    /// Its own link, which `status` and `retry` take too.
+    pub link: Option<String>,
+    /// Everybody who may see the original sees it, and nobody else.
+    pub delivered: bool,
+    /// Why it is not delivered, if that is known.
+    pub withheld: Option<String>,
 }
 
 /// One durable gap.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GapNote {
+    pub id: i64,
+    /// Whether a person has reviewed, supplied or acknowledged it.
+    pub reviewed: bool,
     /// `G1` to `G8`.
     pub reason: String,
     pub detail: String,
@@ -93,13 +111,16 @@ const NOTICES: &str = "SELECT j.why FROM drive_jobs j JOIN drive_links l ON l.id
     WHERE link_id=$1 AND kind='full_bytes' AND state='queued'";
 
 async fn gaps(db: &mut PgConnection, link: &str) -> Result<Vec<GapNote>, Error> {
-    let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
-        "SELECT reason,detail,revision_id FROM drive_gaps WHERE link_id=$1 ORDER BY id",
+    let rows = sqlx::query_as::<_, (i64, bool, String, String, Option<String>)>(
+        "SELECT id, EXISTS (SELECT FROM drive_reviews r WHERE r.gap_id=g.id), reason, detail,
+           revision_id FROM drive_gaps g WHERE link_id=$1 ORDER BY id",
     )
     .bind(link)
     .fetch_all(db)
     .await?;
-    let gap = |(reason, detail, revision)| GapNote {
+    let gap = |(id, reviewed, reason, detail, revision)| GapNote {
+        id,
+        reviewed,
         reason,
         detail,
         revision,
@@ -164,6 +185,27 @@ async fn pins(db: &mut PgConnection, link: &Link) -> Result<Pins, Error> {
     })
 }
 
+async fn copy(db: &mut PgConnection, link: &str) -> Result<Option<CopyStatus>, Error> {
+    let row = sqlx::query_as::<_, (String, String, Option<String>, bool, Option<String>)>(
+        "SELECT c.drive_file, c.name, c.copy_link, c.copy_link IS NOT NULL AND NOT EXISTS
+           (SELECT FROM drive_halts h WHERE h.link_id=c.copy_link AND h.closed_at IS NULL
+            AND h.reason=$2), c.withheld
+         FROM drive_copies c WHERE c.link_id=$1",
+    )
+    .bind(link)
+    .bind(store::COPY_ACCESS)
+    .fetch_optional(db)
+    .await?;
+    let copy = |(drive_file, name, link, delivered, withheld)| CopyStatus {
+        drive_file,
+        name,
+        link,
+        delivered,
+        withheld,
+    };
+    Ok(row.map(copy))
+}
+
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub async fn status(&self, actor: &Actor, link: &str) -> Result<LinkStatus, Error> {
         let mut db = self.pool.acquire().await?;
@@ -181,14 +223,19 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             "SELECT kind,subject,detail FROM drive_owed
              WHERE link_id=$1 AND closed_at IS NULL ORDER BY id",
         );
+        let mut notices: Vec<String> = sqlx::query_scalar(NOTICES)
+            .bind(link)
+            .fetch_all(&mut *db)
+            .await?;
+        if store::unreachable(&mut db, link).await? > 0 {
+            notices.push("a notice about this file could not reach anybody".into());
+        }
         Ok(LinkStatus {
             audience,
             state: found.state,
             reasons: reasons.bind(link).fetch_all(&mut *db).await?,
-            notices: sqlx::query_scalar(NOTICES)
-                .bind(link)
-                .fetch_all(&mut *db)
-                .await?,
+            notices,
+            copy: copy(&mut db, link).await?,
             revision: found.pair.revision,
             drive_revision: found.pair.drive_revision,
             gaps: gaps(&mut db, link).await?,
@@ -260,7 +307,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 
     /// The link, if the actor may read its file. A link that does not exist and
     /// one they may not see answer alike.
-    async fn readable(
+    pub(super) async fn readable(
         &self,
         db: &mut PgConnection,
         actor: &Actor,
@@ -273,7 +320,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(found)
     }
 
-    async fn editable(
+    pub(super) async fn editable(
         &self,
         db: &mut PgConnection,
         actor: &Actor,

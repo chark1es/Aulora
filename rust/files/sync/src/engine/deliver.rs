@@ -158,7 +158,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         drop(db);
         let copy = copy.filter(|c| c.created && link.copy_of.is_none());
         if let Some(copy) = &copy {
-            self.call_copy(claim, &copy.drive_file, &resolved_name(&copy.name)).await?;
+            self.call_copy(claim, &copy.drive_file, &resolved_name(&copy.name))
+                .await?;
         }
         let copy = copy.and_then(|c| c.link);
         let mut db = self.begin().await?;

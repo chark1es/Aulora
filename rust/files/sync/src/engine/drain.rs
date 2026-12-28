@@ -170,6 +170,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         for change in changes {
             for link in watching(&mut db, log, Some(&change.file_id)).await? {
+                // It may be who can see it that changed.
+                store::look_at_copy(&mut db, &link, self.now()).await?;
                 self.observe_change(&mut db, &link, change).await?;
                 self.queue_pull(&mut db, &link).await?;
             }

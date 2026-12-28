@@ -116,6 +116,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             JobKind::FullBytes => self.run_full_bytes(&claim).await,
             JobKind::Retire => self.run_retire(&claim).await,
             JobKind::Inspect => self.run_inspect(&claim).await,
+            JobKind::Copy => self.run_copy(&claim).await,
+            JobKind::Share => self.run_share(&claim).await,
+            JobKind::Deliver => self.run_deliver(&claim).await,
+            JobKind::Notify => self.run_notify(&claim).await,
             JobKind::Drain | JobKind::Capture => Err(Error::Invalid("no job of a claimed link")),
         };
         match self.close(&claim, ran).await {
@@ -234,12 +238,15 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(())
     }
 
-    /// Queue what has become due: pushes of unpushed saves, inspections, periodic
-    /// rereads and watch retirements. Lets go of bytes that no inspection or
+    /// Queue what has become due: pushes of unpushed saves, inspections, resolutions,
+    /// a copy's access, notices, periodic rereads and watch retirements. Lets go of bytes that no inspection or
     /// branch needs any more.
     pub async fn schedule(&self) -> Result<(), Error> {
         self.schedule_pushes().await?;
         self.schedule_inspections().await?;
+        self.schedule_deliveries().await?;
+        self.schedule_shares().await?;
+        self.schedule_notices().await?;
         self.release_held().await?;
         let now = self.now();
         let stale = sqlx::query_scalar::<_, String>(
@@ -257,12 +264,16 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.schedule_retirement().await
     }
 
-    /// A save the pair does not name yet. A paused push of the same revision
+    /// A save the pair does not name yet. A copy follows Aulora's branch only while
+    /// its conflict waits for a person. A paused push of the same revision
     /// waits for `retry` rather than looping.
     async fn schedule_pushes(&self) -> Result<(), Error> {
         let unpushed = sqlx::query_as::<_, (String, i64)>(
             "SELECT l.id, h.revision_id FROM drive_links l JOIN file_heads h USING (file_id)
-             WHERE h.revision_id<>l.pair_revision AND drive_state(l.id)='active' AND NOT EXISTS
+             WHERE h.revision_id<>l.pair_revision AND drive_state(l.id)='active'
+             AND (l.copy_of IS NULL OR EXISTS (SELECT FROM drive_divergences d
+               JOIN conflicts c ON c.id=d.conflict_id WHERE d.link_id=l.copy_of
+               AND d.closed_at IS NULL AND c.resolved_by IS NULL)) AND NOT EXISTS
              (SELECT FROM drive_jobs j WHERE j.link_id=l.id AND j.kind='push' AND
               (j.state='queued' OR (j.state='paused' AND j.queued=h.revision_id)))
              ORDER BY l.id",
@@ -314,7 +325,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// When there is something to do next: the earliest queued job becomes
-    /// runnable, or `schedule` has an inspection to queue.
+    /// runnable, or `schedule` has something to queue.
     pub async fn next_due(&self) -> Result<Option<i64>, Error> {
         let mut db = self.pool.acquire().await?;
         let job: Option<i64> = sqlx::query_scalar(
@@ -325,7 +336,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         .fetch_one(&mut *db)
         .await?;
         let look = store::to_inspect(&mut db).await?.into_iter();
-        Ok(look.map(|(_, at)| at).chain(job).min())
+        let share = store::to_share(&mut db).await?.into_iter();
+        let notify = store::to_notify(&mut db).await?.into_iter();
+        let remind = store::to_remind(&mut db).await?.into_iter();
+        let due = look.chain(share).chain(notify).map(|(_, at)| at);
+        Ok(due.chain(remind.map(|(_, _, at)| at)).chain(job).min())
     }
 }
 

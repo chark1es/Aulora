@@ -474,10 +474,17 @@ CREATE TABLE drive_notices (
     link_id text NOT NULL REFERENCES drive_links,
     kind text NOT NULL,
     subject text NOT NULL,
-    body text NOT NULL,
-    version int NOT NULL DEFAULT 1,
+    -- What it says, as JSON strings.
+    lines text NOT NULL DEFAULT '[]',
+    -- Nothing is delivered of version 0.
+    version int NOT NULL DEFAULT 0,
     at bigint NOT NULL,
     UNIQUE (link_id, kind, subject)
+);
+-- Each capture and gap is told once, in one notice.
+CREATE TABLE drive_notice_items (
+    item text PRIMARY KEY,
+    notice_id bigint NOT NULL REFERENCES drive_notices
 );
 -- One inbox entry for each member and notice, whatever roles they have in it.
 CREATE TABLE drive_notice_entries (

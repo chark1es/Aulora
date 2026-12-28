@@ -32,7 +32,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let refused = unusable(&mut db, &link).await?;
         let copy = store::find_copy(&mut db, &link.id).await?;
         drop(db);
-        let open = link.divergence.as_ref().is_some_and(|d| d.delivered.is_none());
+        let open = link
+            .divergence
+            .as_ref()
+            .is_some_and(|d| d.delivered.is_none());
         if !open || link.copy_of.is_some() {
             return Ok(Outcome::Done);
         }
@@ -41,7 +44,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return Ok(Outcome::Done);
         }
         if self.now() > claim.job.deadline {
-            return Ok(Outcome::Paused("the conflicted copy could not be made".into()));
+            return Ok(Outcome::Paused(
+                "the conflicted copy could not be made".into(),
+            ));
         }
         let copy = match copy {
             Some(copy) => copy,
@@ -69,7 +74,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             .await?;
         let call = self.copy_call(link, crate::rules::REQUEST_MS);
         let id = self
-            .call(budget, point!("generate an ID"), || self.drive.generate_id(&call))
+            .call(budget, point!("generate an ID"), || {
+                self.drive.generate_id(&call)
+            })
             .await?;
         let holder = Holder::new(&link.holder);
         let head = self.files.head_for(&holder, &link.file).await?;

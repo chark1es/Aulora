@@ -379,7 +379,40 @@ pub(crate) async fn name_grant(
     Ok(())
 }
 
-/// Removed on Drive, or never made.
+/// A permission is gone from Drive.
+pub(crate) async fn end_grants(
+    db: &mut PgConnection,
+    file: &str,
+    permission: &str,
+    at: i64,
+) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE drive_copy_grants SET removed_at=$3
+         WHERE drive_file=$1 AND permission=$2 AND removed_at IS NULL",
+    )
+    .bind(file)
+    .bind(permission)
+    .bind(at)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Look at a copy's access again at `at`, not before.
+pub(crate) async fn put_off_copy(
+    db: &mut PgConnection,
+    copy_link: &str,
+    at: i64,
+) -> Result<(), Error> {
+    sqlx::query("UPDATE drive_copies SET look_at=$2 WHERE copy_link=$1")
+        .bind(copy_link)
+        .bind(at)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Drive refused to make it.
 pub(crate) async fn end_grant(db: &mut PgConnection, id: i64, at: i64) -> Result<(), Error> {
     sqlx::query("UPDATE drive_copy_grants SET removed_at=$2 WHERE id=$1")
         .bind(id)

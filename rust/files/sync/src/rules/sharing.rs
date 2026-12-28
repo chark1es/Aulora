@@ -3,10 +3,10 @@
 //! equal is not equal.
 
 use crate::drive::{Grantee, Permission, Role};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Access as it is compared: who, with what role, until when.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Access {
     pub who: Grantee,
     pub role: Role,
@@ -108,12 +108,7 @@ pub fn compare(
         if is_holder(&permission.who, holder) {
             continue;
         }
-        let has = Access {
-            who: permission.who.clone(),
-            role: permission.role,
-            expires: permission.expires.clone(),
-            discoverable: permission.discoverable,
-        };
+        let has = access_of(permission);
         let same = wanted.iter().find(|w| same_access(w, &has));
         match same {
             Some(want) if !met.contains(&want) => met.push(want),
@@ -130,6 +125,20 @@ pub fn compare(
     let grants = missing.map(|w| Repair::Grant(w.clone()));
     found.repairs.extend(grants);
     found
+}
+
+fn access_of(permission: &Permission) -> Access {
+    Access {
+        who: permission.who.clone(),
+        role: permission.role,
+        expires: permission.expires.clone(),
+        discoverable: permission.discoverable,
+    }
+}
+
+/// Whether a permission gives exactly this access.
+pub fn gives(permission: &Permission, access: &Access) -> bool {
+    same_access(&access_of(permission), access)
 }
 
 /// Times are compared as times: Drive may write one with another precision.

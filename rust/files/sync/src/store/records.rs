@@ -178,7 +178,8 @@ pub(crate) async fn has_gap(
 /// Whether a push waits for the review of a G8, which needs its bytes.
 pub(crate) async fn under_review(db: &mut PgConnection, operation: &str) -> Result<bool, Error> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM drive_gaps WHERE operation=$1 AND reason='G8')",
+        "SELECT EXISTS (SELECT FROM drive_gaps g WHERE g.operation=$1 AND g.reason='G8'
+           AND NOT EXISTS (SELECT FROM drive_reviews r WHERE r.gap_id=g.id))",
     )
     .bind(operation)
     .fetch_one(db)

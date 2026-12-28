@@ -16,7 +16,8 @@ pub use drive::{
 #[cfg(feature = "synthetic")]
 pub use engine::SyntheticDrive;
 pub use engine::{
-    Capture, Engine, GapNote, Ids, LinkStatus, Outcome, Pick, Pins, Planted, Setup, Time,
+    Capture, CopyStatus, Delivery, Engine, GapNote, Ids, Inbox, LinkStatus, Notice, Outcome, Pick,
+    Pins, Planted, Setup, Time, Unreached,
 };
 pub use store::{JobKind, LinkState};
 
