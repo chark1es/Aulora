@@ -1,0 +1,216 @@
+//! One note that someone looks at or writes in.
+
+use aulora_api::notes::{MAX_BODY, MAX_TITLE, Note, UpdateNote};
+use aulora_client_notes::{Editing, Kind, Next, lines};
+
+use crate::History;
+
+/// Whether the server has what someone wrote. [`words::saving`](crate::words::saving) says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Saving {
+    /// Nobody writes here.
+    Nothing,
+    Saved,
+    /// It is saved after a pause in typing.
+    Waiting,
+    Sending,
+    /// It is saved once there is a connection.
+    Offline,
+    /// Somebody else changed the same part. The person decides, with
+    /// [`Notebook::keep_mine`](crate::Notebook::keep_mine) or
+    /// [`Notebook::take_theirs`](crate::Notebook::take_theirs).
+    Contested,
+    Unnamed,
+    TooLong {
+        over: usize,
+    },
+    /// The server or the person's roles say no, for this reason.
+    Refused(String),
+    /// The note was deleted. See [`Notebook::as_new`](crate::Notebook::as_new).
+    Gone,
+    /// It isn't saved, and the device can't keep it.
+    Unkept,
+}
+
+/// Also there for a note that nobody looks at, for as long as something in it isn't saved.
+#[derive(Debug, Default)]
+pub struct Page {
+    pub(crate) views: usize,
+    /// As the server had it when this device last asked.
+    pub(crate) note: Option<Note>,
+    pub(crate) gone: bool,
+    pub(crate) editing: Option<Editing>,
+    /// The person is done, so this ends once it is saved.
+    pub(crate) finishing: bool,
+    /// A box was ticked, and nobody typed. That isn't worth a decision.
+    pub(crate) quick: bool,
+    pub(crate) contested: bool,
+    pub(crate) sending: Option<UpdateNote>,
+    /// Something is asked about it.
+    pub(crate) loading: bool,
+    /// The server has something newer than `note`, whatever the library says.
+    pub(crate) stale: bool,
+    /// When to ask again.
+    pub(crate) load_at: Option<u64>,
+    pub(crate) save_at: Option<u64>,
+    /// How often others were faster.
+    pub(crate) tries: u32,
+    /// Why it can't be saved.
+    pub(crate) problem: Option<String>,
+    /// Why it can't be loaded.
+    pub(crate) missing: Option<String>,
+    /// When the device should keep what was typed.
+    pub(crate) write_at: Option<u64>,
+    /// Counts what was given to the device. The answer to the last one is `kept`.
+    pub(crate) mark: u64,
+    pub(crate) kept: Option<bool>,
+    pub(crate) version: u64,
+    pub(crate) history: Option<History>,
+}
+
+impl Page {
+    /// Nothing until it is here. It can be older than what the library says; see
+    /// [`Notebook::is_behind`](crate::Notebook::is_behind).
+    pub fn note(&self) -> Option<&Note> {
+        self.note.as_ref()
+    }
+
+    /// What to show as its title: what someone wrote here, or else the note's.
+    pub fn title(&self) -> &str {
+        match (&self.editing, &self.note) {
+            (Some(editing), _) => &editing.text.title,
+            (None, Some(note)) => &note.summary.title,
+            (None, None) => "",
+        }
+    }
+
+    /// The same for its text.
+    pub fn body(&self) -> &str {
+        match (&self.editing, &self.note) {
+            (Some(editing), _) => &editing.text.body,
+            (None, Some(note)) => &note.body,
+            (None, None) => "",
+        }
+    }
+
+    /// Goes up when [`Page::title`] or [`Page::body`] change by anything but typing. Only
+    /// then a field has to take the new text over.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn is_writing(&self) -> bool {
+        self.editing.is_some() && !self.finishing
+    }
+
+    /// Whether something in it isn't on the server.
+    pub fn is_unsaved(&self) -> bool {
+        self.editing.as_ref().is_some_and(Editing::is_changed)
+    }
+
+    /// Whether this device has everything that isn't saved, so that it survives a restart.
+    pub fn is_kept(&self) -> bool {
+        !self.is_unsaved() || (self.write_at.is_none() && self.kept == Some(true))
+    }
+
+    /// This device can't keep what isn't saved, such as because its disk is full. Then it is
+    /// nowhere but in memory.
+    pub fn is_refused_here(&self) -> bool {
+        self.kept == Some(false)
+    }
+
+    /// Someone deleted it.
+    pub fn is_gone(&self) -> bool {
+        self.gone
+    }
+
+    pub fn is_contested(&self) -> bool {
+        self.contested
+    }
+
+    /// Why the note, or what is new in it, can't be loaded. The server says it.
+    pub fn problem(&self) -> Option<&str> {
+        self.missing.as_deref()
+    }
+
+    /// Since [`Notebook::look_back`](crate::Notebook::look_back).
+    pub fn history(&self) -> Option<&History> {
+        self.history.as_ref()
+    }
+
+    /// Only what belongs to the page itself. The notebook knows the rest.
+    pub(crate) fn saving(&self, online: bool) -> Saving {
+        let Some(editing) = &self.editing else {
+            return Saving::Nothing;
+        };
+        if !editing.is_changed() {
+            return Saving::Saved;
+        }
+        if self.kept == Some(false) {
+            return Saving::Unkept;
+        }
+        if self.gone {
+            return Saving::Gone;
+        }
+        if self.contested {
+            return Saving::Contested;
+        }
+        if editing.text.title.trim().is_empty() {
+            return Saving::Unnamed;
+        }
+        if let Some(over) = self.too_long() {
+            return Saving::TooLong { over };
+        }
+        if self.sending.is_some() {
+            return Saving::Sending;
+        }
+        if let Some(why) = &self.problem {
+            return Saving::Refused(why.clone());
+        }
+        if online {
+            Saving::Waiting
+        } else {
+            Saving::Offline
+        }
+    }
+
+    /// By how many characters the title or the text is.
+    pub(crate) fn too_long(&self) -> Option<usize> {
+        let text = &self.editing.as_ref()?.text;
+        let over = |text: &str, most: usize| {
+            // One with no more bytes than that needs no counting.
+            let long = text.len() > most;
+            let over = long.then(|| text.chars().count().saturating_sub(most));
+            over.unwrap_or(0)
+        };
+        let title = over(text.title.trim(), MAX_TITLE);
+        let most = title.max(over(&text.body, MAX_BODY));
+        (most > 0).then_some(most)
+    }
+
+    /// What there is to send now, if anything.
+    pub(crate) fn next(&self) -> Option<Next> {
+        Some(self.editing.as_ref()?.next(self.note.as_ref()?))
+    }
+
+    /// Whether somebody else changed the same part, now that either text is another one.
+    pub(crate) fn weigh(&mut self) {
+        let both = self.editing.as_ref().zip(self.note.as_ref());
+        self.contested = both.is_some_and(|(editing, note)| editing.is_contested(note));
+    }
+
+    /// The lines that this person wrote and that aren't saved. Empty if there are none.
+    pub(crate) fn own_words(&self) -> String {
+        let Some(editing) = &self.editing else {
+            return String::new();
+        };
+        let mut own = vec![];
+        if editing.text.title.trim() != editing.base.title.trim() {
+            own.push(editing.text.title.trim());
+        }
+        let changes = lines(&editing.base.body, &editing.text.body);
+        let added = changes.iter().filter(|line| line.kind == Kind::Added);
+        own.extend(added.map(|line| line.text));
+        own.join("\n").trim().to_owned()
+    }
+}
