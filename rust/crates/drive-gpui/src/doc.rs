@@ -123,7 +123,7 @@ impl DocView {
                     .is_some_and(|doc| doc.unsaved().is_some() && doc.stop().is_none());
                 // It is read once more after that is saved.
                 if !types {
-                    self.paper.grows_old();
+                    self.paper.grows_old(cx);
                 }
                 self.follow(cx);
             }
@@ -251,7 +251,7 @@ impl DocView {
     fn go_on(&mut self, cx: &mut Context<Self>) {
         let id = self.id.clone();
         self.call(cx, |drive, now| drive.go_on_doc(&id, None, now));
-        self.paper.grows_old();
+        self.paper.grows_old(cx);
         self.follow(cx);
         cx.notify();
     }

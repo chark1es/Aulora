@@ -327,6 +327,19 @@ fn slides_and_paragraphs_are_added_with_the_keyboard_alone(cx: &mut TestAppConte
     press_on(&stage, "Change: The lake", cx);
     assert_eq!(stage.focused(cx), "Text of this line");
     assert!(stage.page(cx).contains("Add a paragraph below"));
+    // The line stays open while it gets bold, for whatever comes next.
+    press_on(&stage, "Bold", cx);
+    std::thread::sleep(Duration::from_millis(900));
+    cx.executor().advance_clock(Duration::from_millis(900));
+    let saved = json!({"is": "saved", "merged": false, "staleCharts": false,
+        "saved": {"revision": 3, "head": 3, "conflict": null, "fork": null}});
+    stage.answer("files/edit", &saved, cx);
+    let mut bold = slide("The lake");
+    bold["shapes"][0]["paragraphs"][0]["runs"] =
+        json!([{"start": 0, "end": 8, "format": {"bold": true}}]);
+    stage.answer("files/view", &deck(3, vec![bold, slide("")]), cx);
+    says(&mut stage, "Text of this line", cx);
+    tab_until(&stage, "Text of this line", cx);
     // Whoever has typed something finishes that first, so that it isn't lost.
     type_in(stage.window, "x", cx);
     press_on(&stage, "Add a paragraph below", cx);

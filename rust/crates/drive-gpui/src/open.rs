@@ -221,7 +221,7 @@ impl FileView {
                 self.said = Some((why.clone().into(), true));
             }
             // Others' changes are in it. What is on screen is no longer what is saved.
-            Say::Reread(file) if *file == self.id => self.paper.grows_old(),
+            Say::Reread(file) if *file == self.id => self.paper.grows_old(cx),
             // The words are nowhere else any more. They stay on screen until someone took them.
             Say::Rescue(all) => {
                 let own = all.iter().find(|one| one.file == self.id);
@@ -273,7 +273,7 @@ impl FileView {
         let known = self.paper.held.as_ref().map(|held| held.version.clone());
         // Whoever types has more on screen than the server. That comes with a later version.
         let types = sheet.unsaved().is_some() && sheet.stop().is_none() && known.is_some();
-        let types = types || self.paper.is_changing();
+        let types = types || self.paper.is_changing(cx);
         let new = content.map(|(revision, content)| (revision.to_string(), content));
         let new = new.filter(|(version, _)| known.as_ref() != Some(version) && !types);
         let unsaved = sheet.unsaved();

@@ -8,6 +8,7 @@ use std::{
 
 use aulora_api::documents::{Content, Edits};
 use aulora_client_edit::{
+    format::{self, Marks, Toggle},
     look::{
         Line, Look, Spot, Table, cell_change, letters, line_change, lines, meant, name_of, tables,
     },
@@ -83,6 +84,8 @@ pub struct Paper {
     pub part: Option<Part>,
     /// What is saved reads differently than what is held.
     is_old: bool,
+    /// Somebody changes how the line looks that they are at, so it stays open.
+    stays: bool,
     scroll: ScrollHandle,
     /// Of a table, or of the lines of a text.
     rows: UniformListScrollHandle,
@@ -98,6 +101,7 @@ impl Paper {
             table: 0,
             part: None,
             is_old: false,
+            stays: false,
             scroll: ScrollHandle::new(),
             rows: UniformListScrollHandle::new(),
         }
@@ -105,12 +109,13 @@ impl Paper {
 
     pub fn clear(&mut self) {
         (self.held, self.editing, self.is_old) = (None, None, false);
+        self.stays = false;
     }
 
     /// The document reads differently now. What is held goes, but not under somebody who types
     /// into a line of it.
-    pub fn grows_old(&mut self) {
-        if self.is_changing() {
+    pub fn grows_old(&mut self, cx: &App) {
+        if self.is_changing(cx) {
             self.is_old = true;
         } else {
             self.held = None;
@@ -121,8 +126,22 @@ impl Paper {
     /// [`is_changing`](Self::is_changing) first.
     pub fn take(&mut self, held: Held) {
         self.table = self.table.min(held.tables.len().saturating_sub(1));
-        (self.held, self.editing, self.is_old) = (Some(held), None, false);
-        self.slide = None;
+        // The same line is still open if it reads the same there.
+        let table = held.tables.get(self.table);
+        let same = |editing: &Editing| match editing {
+            Editing::Line(spot, _) => {
+                let mut lines = held.lines.iter();
+                lines.any(|line| line.spot == Some(*spot) && line.text == self.before)
+            }
+            Editing::Cell(row, column, _) => {
+                let cell = table.and_then(|table| table.get(*row, *column));
+                cell.map_or("", |cell| cell.typed.as_str()) == self.before
+            }
+            Editing::Sheet(..) => false,
+        };
+        let stays = std::mem::take(&mut self.stays);
+        self.editing = self.editing.take().filter(|own| stays && same(own));
+        (self.held, self.is_old, self.slide) = (Some(held), false, None);
     }
 
     pub fn scroll(&self) -> &ScrollHandle {
@@ -162,8 +181,8 @@ impl Paper {
         true
     }
 
-    pub fn is_changing(&self) -> bool {
-        self.editing.is_some()
+    pub fn is_changing(&self, cx: &App) -> bool {
+        self.editing.is_some() && !(self.stays && self.typed(cx).is_none())
     }
 
     fn shown(&self) -> Option<&Table> {
@@ -190,6 +209,25 @@ impl Paper {
 pub trait Works {
     /// As [`Screen::revision`](aulora_ui_gpui::features::Screen::revision): 0 if there is nothing.
     fn revision(&self, cx: &App) -> u64;
+}
+
+fn marked<T: Styled>(text: T, marks: Marks) -> T {
+    let text = if marks.bold {
+        text.font_weight(gpui::FontWeight::BOLD)
+    } else {
+        text
+    };
+    let text = if marks.italic { text.italic() } else { text };
+    let text = if marks.underline {
+        text.underline()
+    } else {
+        text
+    };
+    if marks.strike {
+        text.line_through()
+    } else {
+        text
+    }
 }
 
 /// A view that shows a [`Paper`].
@@ -352,6 +390,18 @@ pub trait Shows: Sized + 'static {
         }
     }
 
+    /// Changes how the line or the cell looks that somebody is at. They stay there.
+    fn restyle(&mut self, edits: Edits, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        match self.send(edits, cx) {
+            Ok(()) => self.paper_mut().stays = true,
+            Err(why) => self.complain(why),
+        }
+        cx.notify();
+    }
+
     fn enter_sheet(&mut self, new: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy(cx) {
             return;
@@ -420,6 +470,24 @@ pub trait Shows: Sized + 'static {
         div().flex().flex_wrap().gap_2().py_2().children(all)
     }
 
+    /// How the place looks that somebody is at. What is on stands out.
+    fn styles(&self, all: Vec<Toggle>, cx: &Context<Self>) -> Div {
+        let colors = self.at().colors(cx);
+        let may = self.may_restructure(cx);
+        let all = all.into_iter().map(|Toggle { offer, on }| {
+            let kind = if on { Kind::Main } else { Kind::Other };
+            let id = self.part(&format!("look.{}", offer.key));
+            kit::button(colors, id, offer.words, kind, may)
+                .aria_selected(on)
+                .when(may, |x| {
+                    x.on_click(cx.listener(move |this, _, _, cx| {
+                        this.restyle(offer.edits.clone(), cx);
+                    }))
+                })
+        });
+        div().flex().flex_wrap().gap_2().py_2().children(all)
+    }
+
     fn drawn_lines(&self, held: &Held, w: &Window, cx: &Context<Self>) -> AnyElement {
         let may = self.may_change(cx);
         let row = |(at, line): (usize, &Line)| self.drawn_line(at, line, may, w, cx);
@@ -454,6 +522,7 @@ pub trait Shows: Sized + 'static {
             return div()
                 .w_full()
                 .child(self.field_row(field, w, cx))
+                .children(held.map(|held| self.styles(format::at_line(&held.content, own), cx)))
                 .child(self.offers(all.unwrap_or_default(), cx))
                 .into_any_element();
         }
@@ -513,7 +582,7 @@ pub trait Shows: Sized + 'static {
         let locked = line.locked.clone().filter(|_| may);
         div()
             .w_full()
-            .child(look(row).child(shown))
+            .child(marked(look(row), line.marks).child(shown))
             .children(locked.map(|why| {
                 let id = self.part(&format!("line.{at}.why"));
                 kit::note(colors, id, format!("Can’t be changed here: {why}")).px_2()
@@ -600,9 +669,17 @@ pub trait Shows: Sized + 'static {
             .collect();
         let field = match &paper.editing {
             Some(Editing::Cell(row, column, field)) => {
-                let all = at_cell(&held.content, table, (*row, *column));
+                let place = (*row, *column);
+                let all = at_cell(&held.content, table, place);
                 let row = self.field_row(field, w, cx);
-                Some(div().w_full().child(row).child(self.offers(all, cx)))
+                let looks = format::at_cell(&held.content, table, place);
+                Some(
+                    div()
+                        .w_full()
+                        .child(row)
+                        .child(self.styles(looks, cx))
+                        .child(self.offers(all, cx)),
+                )
             }
             Some(Editing::Sheet(_, field)) => Some(self.field_row(field, w, cx)),
             _ => None,
@@ -704,7 +781,7 @@ pub trait Shows: Sized + 'static {
                 .border_1()
                 .border_color(kit::color(colors.border))
                 .overflow_hidden()
-                .child(div().truncate().child(cell.shown.clone()))
+                .child(marked(div().truncate(), cell.marks).child(cell.shown.clone()))
                 .when(marked, |x| x.child("*"));
             own.when(may && !cell.locked, |x| {
                 x.on_click(cx.listener(move |this, _, w, cx| this.enter_cell(row, column, w, cx)))

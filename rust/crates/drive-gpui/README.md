@@ -49,7 +49,8 @@ through a document. Text that stands by itself is a `kit::paragraph` or a `kit::
 
 - The question about the place before a file that is here already is moved or shared. The server has to look at it, which
   comes with `files.tells` and `files.copy_clean`.
-- Marks in a PDF, and formats such as bold and headings.
+- Marks in a PDF. They go on top of `aulora-pdf-view`, which has the pages.
+- Formats for a part of a line. A whole line or cell can be bold, a heading, a list and so on.
 
 Later, in [the backlog](../../BACKLOG.md#files-section-of-the-native-apps): managing the tabs of a Google Doc, and two versions
 side by side.

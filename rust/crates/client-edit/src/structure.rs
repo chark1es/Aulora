@@ -23,13 +23,13 @@ const SHEET_LETTERS: [char; 7] = ['[', ']', ':', '*', '?', '/', '\\'];
 /// Where a paragraph stands, if it is in a table: the table, and how many rows and columns it
 /// has, and the row and the column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stands {
+pub(crate) struct Stands {
     table: usize,
     size: (usize, usize),
     at: (usize, usize),
 }
 
-fn find(
+pub(crate) fn find(
     blocks: &[Block],
     wanted: usize,
     stands: Option<Stands>,
