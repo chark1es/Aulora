@@ -41,6 +41,8 @@ test("a mention shows a notice, and a message that isn't wanted doesn't count", 
 
   await rail(page).getByRole("link", { name: "Settings" }).click();
   await expect(heading(page)).toHaveText("Settings");
+  await view(page).getByRole("link", { name: "Notifications" }).click();
+  await expect(heading(page)).toHaveText("Notifications");
   // The settings name each channel that differs.
   const channels = section(page, "Channels and conversations");
   await expect(channels.getByText("Only mentions")).toBeVisible();
@@ -49,7 +51,7 @@ test("a mention shows a notice, and a message that isn't wanted doesn't count", 
   await expect(cards(page)).toHaveCount(1);
   await expect(cards(page)).toContainText("Theo Park in #levels");
   await expect(cards(page)).toContainText("please look at the map");
-  await expect(page).toHaveTitle(/^\(\d+\) Settings · Aulora$/);
+  await expect(page).toHaveTitle(/^\(\d+\) Notifications · Aulora$/);
   await cards(page).getByRole("button", { name: "Open" }).click();
   await expect(heading(page)).toHaveText(/^levels/);
   await expect(row(page, "please look at the map")).toBeVisible();
@@ -95,7 +97,7 @@ test("choices for this browser stay, and only what they allow is shown", async (
   const theo = await member("Theo Park");
   const id = await newChannel("discreet");
   await theo.run("access.join_channel", { channel: id });
-  const page = await owner.open("/settings");
+  const page = await owner.open("/settings/notifications");
   const device = section(page, "In this browser");
   await device.getByLabel("What they show").selectOption({ label: "Only who and where" });
   await section(page, "Sounds in this browser").getByLabel("Volume").selectOption("25");
@@ -159,7 +161,7 @@ test("a push wakes the browser while no page is open, and says nothing of what i
     });
     const person = new Person(context);
     await person.post("/v2/auth/sign-in", { email: OWNER.email, password: PASSWORD });
-    const page = await person.open("/settings");
+    const page = await person.open("/settings/notifications");
     const away = section(page, "When Aulora is closed");
     await away.getByRole("button", { name: "Turn on notifications" }).click();
     await expect(away.getByText(/^On\. /)).toBeVisible();
@@ -195,7 +197,7 @@ test("a push wakes the browser while no page is open, and says nothing of what i
     // Taken off the list elsewhere, it doesn't come back by itself.
     const all = await owner.ask("notifications.devices");
     for (const { id: device } of all) await owner.run("notifications.revoke_device", { device });
-    await page.goto(`${SITE}/settings`);
+    await page.goto(`${SITE}/settings/notifications`);
     await expect(away.getByRole("button", { name: "Turn on notifications" })).toBeVisible();
     await expect(devices.getByText("None yet.")).toBeVisible();
   } finally {

@@ -560,8 +560,10 @@ dependencies = [
  "aulora-storage",
  "aulora-web-client",
  "aulora-web-storage",
+ "aulora-web-ui",
  "js-sys",
  "leptos",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -599,6 +601,7 @@ dependencies = [
 name = "aulora-web-ui"
 version = "2.0.0"
 dependencies = [
+ "aulora-web-theme",
  "js-sys",
  "leptos",
  "wasm-bindgen",

@@ -16,7 +16,7 @@ use aulora_api::{
 use aulora_web_identity::run;
 use aulora_web_notices::ChannelNotices;
 use aulora_web_shell::{Place, Route, Shell};
-use aulora_web_ui::{Dialog, Show, Timeline};
+use aulora_web_ui::{Dialog, IconButton, Show, Timeline, icons};
 use aulora_web_workspace::{ChannelPeople, ChannelSettings, copy, workspace};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
 
@@ -174,14 +174,24 @@ fn header(room: Room, title: Memo<String>) -> impl IntoView {
             </a>
             <h1>{move || title.get()}</h1>
             <p class="topic hint">{topic}</p>
-            <button
-                class="button"
-                type="button"
-                aria-haspopup="dialog"
-                on:click=move |_| menu.set(true)
-            >
-                "Channel menu"
-            </button>
+            <IconButton
+                icon=icons::SEARCH
+                label="Search here"
+                on_click=Callback::new(move |()| searching.set(true))
+                dialog=true
+            />
+            <IconButton
+                icon=icons::PEOPLE
+                label="Who is here"
+                on_click=Callback::new(move |()| people.set(true))
+                dialog=true
+            />
+            <IconButton
+                icon=icons::MORE
+                label="Channel menu"
+                on_click=Callback::new(move |()| menu.set(true))
+                dialog=true
+            />
             <Dialog open=menu title=title>
                 <div class="stack">
                     <button class="button" type="button" on:click=move |_| { close(); searching.set(true) }>

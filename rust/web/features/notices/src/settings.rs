@@ -44,15 +44,13 @@ fn options<T>(all: &[(&str, &str, T)]) -> Options {
 pub fn settings(shell: Shell, _: Option<Place>) -> AnyView {
     engine::ensure(shell);
     view! {
-        <div class="page settings">
-            {away(shell)}
-            {device()}
-            {sounds()}
-            {quiet()}
-            {workspace(shell)}
-            {channels(shell)}
-            {devices(shell)}
-        </div>
+        {away(shell)}
+        {device()}
+        {sounds()}
+        {quiet()}
+        {workspace(shell)}
+        {channels(shell)}
+        {devices(shell)}
     }
     .into_any()
 }
