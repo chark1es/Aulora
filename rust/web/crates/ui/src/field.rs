@@ -135,21 +135,27 @@ pub fn Toggle(
     }
 }
 
-/// A labelled choice from a list of value and text.
+/// A labelled choice from a list of value and text. `off` is a value that nobody can choose now,
+/// and `hint` says why, or what else to know before.
 #[component]
 pub fn Choice(
     #[prop(into)] label: String,
     #[prop(into)] options: Signal<Vec<(String, String)>>,
     #[prop(into)] value: Signal<String>,
     #[prop(into)] on_change: Callback<String>,
+    #[prop(optional, into)] off: Signal<Option<&'static str>>,
+    #[prop(optional, into)] hint: Signal<Option<String>>,
 ) -> impl IntoView {
     let id = fresh_id("choice");
+    let hint_id = format!("{id}-hint");
+    let described_by = hint_id.clone();
     view! {
         <div class="field">
             <label for=id.clone()>{label}</label>
             <select
                 id=id
                 autocomplete="off"
+                aria-describedby=move || hint.with(Option::is_some).then(|| described_by.clone())
                 on:change=move |event| on_change.run(event_target_value(&event))
             >
                 {move || {
@@ -157,10 +163,11 @@ pub fn Choice(
                         .get()
                         .into_iter()
                         .map(|(id, text)| {
-                            let own = id.clone();
+                            let (own, this) = (id.clone(), id.clone());
                             view! {
                                 <option
                                     value=id
+                                    disabled=move || off.get() == Some(this.as_str())
                                     prop:selected=move || {
                                         follow_refusals();
                                         value.get() == own
@@ -173,6 +180,10 @@ pub fn Choice(
                         .collect_view()
                 }}
             </select>
+            {move || {
+                let hint_id = hint_id.clone();
+                hint.get().map(|hint| view! { <p class="hint" id=hint_id>{hint}</p> })
+            }}
         </div>
     }
 }

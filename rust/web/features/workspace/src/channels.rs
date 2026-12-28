@@ -5,12 +5,12 @@ use aulora_api::{
     access::{
         AddChannelMember, ArchiveChannel, Channel, ChannelKind, ChannelMembers, CreateChannel,
         Cursor, GetOverrides, MoveChannel, Override, Permission, Permissions, Readers,
-        RemoveChannelMember, Scope, SetOverrides, SetPrivate, Target, UpdateChannel,
+        RemoveChannelMember, Scope, SetOverrides, SetPrivate, Staying, Target, UpdateChannel,
     },
 };
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Choice, Dialog, Show, TextArea, TextField, Toggle};
+use aulora_web_ui::{Choice, Confirm, Dialog, Show, TextArea, TextField, Toggle, set_back};
 use leptos::{prelude::*, task::spawn_local};
 use std::collections::BTreeSet;
 
@@ -258,6 +258,69 @@ async fn everyone_in(channel: Id) -> Result<Vec<Id>, Failure> {
     }
 }
 
+/// The question before a channel becomes private, with everybody who will be in it. Without
+/// having read that, nobody can say yes.
+#[component]
+fn Closing(open: RwSignal<bool>, channel: Id, on_yes: Callback<()>) -> impl IntoView {
+    let shell = workspace().shell();
+    let id = StoredValue::new(channel);
+    let people = RwSignal::new(Vec::<Id>::new());
+    let state = RwSignal::new(String::new());
+    let known = move || people.with(|people| !people.is_empty());
+    Effect::new(move |_| {
+        if !open.get() {
+            return;
+        }
+        people.set(vec![]);
+        state.set("Looking who would stay in it…".into());
+        let channel = id.get_value();
+        spawn_local(async move {
+            match shell.http().ask(&Staying { channel }).await {
+                Ok(found) => {
+                    let who = match found.len() {
+                        1 => "Only you stay in it.".to_owned(),
+                        count => format!("{count} people stay in it."),
+                    };
+                    let rest =
+                        "Nobody else can see this channel then, until somebody lets them in.";
+                    state.try_set(format!("{who} {rest}"));
+                    people.try_set(found);
+                }
+                Err(failure) => {
+                    state.try_set(failure.message);
+                }
+            }
+        });
+    });
+    view! {
+        <Dialog open title="Make this channel private?">
+            <p role="status">{move || state.get()}</p>
+            <ul role="list" class="rows">
+                {move || {
+                    let row = |user: Id| {
+                        view! { <li class="row">{move || workspace().name(&user)}</li> }
+                    };
+                    people.get().into_iter().map(row).collect_view()
+                }}
+            </ul>
+            <Show when=known>
+                <div class="actions">
+                    <button
+                        class="button primary"
+                        type="button"
+                        on:click=move |_| {
+                            open.set(false);
+                            on_yes.run(());
+                        }
+                    >
+                        "Make private"
+                    </button>
+                </div>
+            </Show>
+        </Dialog>
+    }
+}
+
 #[component]
 pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
     let shell = workspace().shell();
@@ -307,6 +370,16 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
     let step = move |down: bool| {
         id.with_value(|id| workspace().step_channel(id, down));
     };
+    let (closing, opening) = (RwSignal::new(false), RwSignal::new(false));
+    let set_private = move |private: bool| {
+        let command = SetPrivate {
+            channel: id.get_value(),
+            private,
+            // The server keeps whoever is in it.
+            members: vec![],
+        };
+        run(shell, command, |()| {});
+    };
     view! {
         <Dialog open title="Channel settings">
             <form on:submit=save>
@@ -334,18 +407,26 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
                 label="Private: only people in it can see it"
                 checked=private
                 on_change=Callback::new(move |private: bool| {
-                    // Nobody who is reading now should lose it by surprise.
-                    let channel = id.get_value();
-                    spawn_local(async move {
-                        let members = if private {
-                            let question = Readers { channel: channel.clone() };
-                            shell.http().ask(&question).await.unwrap_or_default()
-                        } else {
-                            vec![]
-                        };
-                        act(shell, &SetPrivate { channel, private, members }).await;
-                    });
+                    // Both are questions first, and until then it is as it was.
+                    set_back();
+                    if private {
+                        closing.set(true);
+                    } else {
+                        opening.set(true);
+                    }
                 })
+            />
+            <Closing
+                open=closing
+                channel=id.get_value()
+                on_yes=Callback::new(move |()| set_private(true))
+            />
+            <Confirm
+                open=opening
+                title="Make this channel public?"
+                text="Everybody whose roles allow it can see this channel then, with everything that was ever written in it. Those who are in it stay."
+                action="Make public"
+                on_yes=Callback::new(move |()| set_private(false))
             />
             <Toggle
                 label="Archived: people can read it, and nothing else"
