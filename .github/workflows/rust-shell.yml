@@ -133,7 +133,7 @@ jobs:
           # looked at, and each of them would take a round of its own.
           set -o pipefail
           cargo clippy --workspace --all-targets --locked --keep-going 2>&1 | tee "$RUNNER_TEMP/clippy.txt"
-          if grep -E '^warning: `[^`]+` \(.*\) generated [0-9]+ warning' "$RUNNER_TEMP/clippy.txt"; then
+          if grep -E '^warning: .+ generated [0-9]+ warning' "$RUNNER_TEMP/clippy.txt"; then
             echo '::error::Clippy has remarks'
             exit 1
           fi
