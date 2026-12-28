@@ -421,6 +421,17 @@ impl Played {
         self.happens(fetched, cx);
     }
 
+    /// Refuses it, as an address does that has ended.
+    pub fn refuse_part(&mut self, cx: &mut Context<Self>) {
+        let (ticket, ..) = self.fetches.remove(0);
+        let refused = Event::Fetched {
+            ticket,
+            status: 403,
+            bytes: None,
+        };
+        self.happens(refused, cx);
+    }
+
     /// The network goes.
     pub fn cut(&mut self, cx: &mut Context<Self>) {
         let socket = self.socket;

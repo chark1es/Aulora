@@ -18,7 +18,8 @@ use aulora_client_connections::{github::check, meeting::STREAM};
 use serde_json::Value;
 
 use crate::{
-    Agenda, Back, Ctx, GitHub, Goal, Letter, Links, Meetings, Part, Shown, Step, Subject, Wish,
+    Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Links, Meetings, Part, Shown, Step, Subject,
+    Transcripts, Wish,
     drafts::Drafts,
     github::Look,
     letters::{End, Letters},
@@ -40,12 +41,16 @@ struct Act {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Then {
+pub(crate) enum Then {
     /// A stream says what is new.
     Nothing,
     Calendar,
     /// The server says whether there is a calendar for the copy.
     Copy,
+    /// The links for guests.
+    Links,
+    /// The transcripts that someone reads.
+    Transcript,
     /// Its form shows what came of it, and looks with [`Services::ended`].
     Form,
 }
@@ -62,6 +67,8 @@ pub struct Services {
     github: GitHub,
     agenda: Agenda,
     meetings: Meetings,
+    pub(crate) guests: Guests,
+    pub(crate) transcripts: Transcripts,
     letters: Letters,
     drafts: Drafts,
     acts: Vec<Act>,
@@ -87,6 +94,8 @@ impl Services {
             github: GitHub::default(),
             agenda: Agenda::new(now.unix),
             meetings: Meetings::default(),
+            guests: Guests::default(),
+            transcripts: Transcripts::default(),
             letters: Letters::default(),
             drafts: Drafts::default(),
             acts: vec![],
@@ -131,7 +140,7 @@ impl Services {
     }
 
     /// Runs one call and collects what comes of it.
-    fn act(
+    pub(crate) fn act(
         &mut self,
         accounts: &mut Accounts,
         now: Now,
@@ -153,6 +162,8 @@ impl Services {
             self.links.wake(server),
             self.agenda.wake(server),
             self.meetings.wake(server),
+            self.guests.wake(server),
+            self.transcripts.wake(server),
         ];
         let next = wakes.into_iter().flatten().min();
         // A bit later than the moment itself, so that it is over then.
@@ -167,6 +178,8 @@ impl Services {
         self.github.online(ctx);
         self.agenda.refresh(ctx);
         self.letters.online(ctx);
+        self.guests.again(ctx);
+        self.transcripts.online(ctx);
         ctx.changed(Part::Links);
     }
 
@@ -198,13 +211,15 @@ impl Services {
             | News::Delayed { stream, .. }
             | News::Closed { stream, .. } => {
                 let own = stream.strip_prefix("user:");
-                stream == WORKSPACE || stream == STREAM || own == Some(self.me.as_str())
+                let ours = stream == WORKSPACE || stream == STREAM || Transcripts::hears(stream);
+                ours || own == Some(self.me.as_str())
             }
             News::Done { op, .. } | News::Failed { op, .. } => {
                 self.acts.iter().any(|act| act.op == *op)
                     || self.letters.all().iter().any(|one| one.op == *op)
                     || self.links.knows(op)
                     || self.meetings.knows(op)
+                    || self.guests.knows(op)
             }
             _ => false,
         }
@@ -231,6 +246,7 @@ impl Services {
             News::Link(link) if self.online && *link != Link::Online => {
                 self.online = false;
                 self.meetings.offline(ctx);
+                self.transcripts.offline(ctx);
                 ctx.changed(Part::Links);
             }
             News::Event {
@@ -258,6 +274,8 @@ impl Services {
                 self.github.whose(ctx, None);
                 self.agenda.whose(ctx, None);
                 self.meetings.close(ctx);
+                self.guests.close(ctx);
+                self.transcripts.close(ctx);
                 self.links.refresh(ctx);
             }
             News::Done { op, output } => {
@@ -268,10 +286,29 @@ impl Services {
             _ => {}
         }
         self.meetings.hear(ctx, news);
+        self.transcripts.hear(ctx, news);
+        match news {
+            News::Event {
+                stream, kind, data, ..
+            } if stream == STREAM => {
+                let data = data.as_ref().unwrap_or(&Value::Null);
+                if !self.guests.hear(ctx, kind, data) {
+                    self.guests.follow(ctx, &self.meetings.hosted_calls());
+                }
+            }
+            News::Snapshot { stream, .. } if stream == STREAM => {
+                self.guests.follow(ctx, &self.meetings.hosted_calls());
+            }
+            News::Closed { stream, .. } if stream == STREAM => self.guests.close(ctx),
+            _ => {}
+        }
     }
 
     fn done(&mut self, ctx: &mut Ctx<'_>, op: &Id, result: Result<&Value, &Failure>) {
-        if self.links.done(ctx, op, result.map(drop)) || self.meetings.done(ctx, op, result) {
+        if self.links.done(ctx, op, result.map(drop))
+            || self.meetings.done(ctx, op, result)
+            || self.guests.done(ctx, op, result.map(drop))
+        {
             return;
         }
         let Some(at) = self.acts.iter().position(|act| act.op == *op) else {
@@ -289,6 +326,8 @@ impl Services {
             }
             (Err(failure), _) => ctx.tell(failure.message.clone()),
             (Ok(_), Then::Calendar) => self.agenda.refresh(ctx),
+            (Ok(_), Then::Links) => self.guests.again(ctx),
+            (Ok(_), Then::Transcript) => self.transcripts.refresh(ctx),
             (Ok(Value::Bool(false)), Then::Copy) => ctx.tell(NO_CALENDAR),
             (Ok(_), _) => {}
         }
@@ -316,7 +355,9 @@ impl Services {
         // Nobody else has asked, or nobody waits for it any more.
         let _ = self.github.answered(ctx, ticket, answer)
             || self.agenda.answered(ctx, ticket, answer)
-            || self.meetings.answered(ctx, ticket, answer);
+            || self.meetings.answered(ctx, ticket, answer)
+            || self.guests.answered(ctx, ticket, answer)
+            || self.transcripts.answered(ctx, ticket, answer);
     }
 
     /// What came of jobs, in their order.
@@ -342,6 +383,8 @@ impl Services {
             this.links.tick(ctx);
             this.agenda.tick(ctx);
             this.meetings.tick(ctx);
+            this.transcripts.tick(ctx);
+            ctx.changed(Part::Guests);
         })
     }
 
@@ -621,7 +664,7 @@ impl Services {
         draft: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        self.fill_in(accounts, now, meeting, draft)
+        self.fill_in(accounts, now, meeting, Part::Meetings, draft)
     }
 
     /// The same for a change.
@@ -632,7 +675,7 @@ impl Services {
         draft: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        self.fill_in(accounts, now, meeting, draft)
+        self.fill_in(accounts, now, meeting, Part::Meetings, draft)
     }
 
     pub fn cancel_meeting(&mut self, accounts: &mut Accounts, meeting: Id, now: Now) -> Step {
@@ -709,17 +752,18 @@ impl Services {
         })
     }
 
-    /// What came of a change of a meeting, once. Nothing as long as the server hasn't said.
+    /// What came of a change that has a form, once. Nothing as long as the server hasn't said.
     pub fn ended(&mut self, op: &Id) -> Option<Result<Value, Failure>> {
         let at = self.ended.iter().position(|(own, _)| own == op)?;
         Some(self.ended.remove(at).1)
     }
 
-    fn fill_in<C: Command>(
+    pub(crate) fn fill_in<C: Command>(
         &mut self,
         accounts: &mut Accounts,
         now: Now,
         command: &C,
+        part: Part,
         draft: &str,
     ) -> (Option<Id>, Step) {
         let mut sent = None;
@@ -728,16 +772,16 @@ impl Services {
             sent = ctx.change(command);
             this.acts.extend(sent.clone().map(|op| Act {
                 op,
-                part: Part::Meetings,
+                part,
                 then: Then::Form,
-                draft: Some(draft.to_owned()),
+                draft: (!draft.is_empty()).then(|| draft.to_owned()),
             }));
-            ctx.changed(Part::Meetings);
+            ctx.changed(part);
         });
         (sent, step)
     }
 
-    fn simple<C: Command>(
+    pub(crate) fn simple<C: Command>(
         &mut self,
         accounts: &mut Accounts,
         now: Now,

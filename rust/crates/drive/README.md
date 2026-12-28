@@ -12,7 +12,7 @@ The rules for a single file are in [`aulora-client-files`](../client-files/READM
 | [`Runner`](src/runner.rs) | Joins it with `Accounts`, so that an app only passes things on |
 | [`Keeper`](src/keeper.rs) | Does its work on the account's store, in the store's thread |
 | [`List`](src/lists.rs), [`Search`](src/search.rs) | The open lists, and finding by name |
-| [`Sheet`](src/file.rs) | An open file: content, pages, versions, conflicts, links, and what isn't saved |
+| [`Sheet`](src/file.rs) | An open file: content, versions, conflicts, links, and what isn't saved. The pages of a PDF have a view of their own |
 | [`Change`](src/changes.rs), [`saves`](src/saves.rs) | A new name, place or reader; and new content, which has to arrive exactly once |
 | [`uploads`](src/uploads.rs), [`loads`](src/loads.rs) | Files on their way, in either direction |
 | [`Telling`](src/telling.rs) | Which question comes before others can read a picture that says where it was taken |
