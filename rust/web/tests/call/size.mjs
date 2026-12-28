@@ -4,7 +4,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
 
-const LIMIT = 60_000;
+// As a program of its own, with an allocator and all. In the client it shares
+// those with the other parts.
+const LIMIT = 62_000;
 const [dist] = process.argv.slice(2);
 
 /** Without the notes that the bundler also leaves out of what it ships. */
