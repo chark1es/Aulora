@@ -11,6 +11,7 @@ mod grants;
 mod host;
 mod keep;
 mod list;
+mod pages;
 mod picked;
 mod restore;
 mod rights;
@@ -22,6 +23,7 @@ mod tests;
 use edit::Editor;
 pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
 pub(crate) use grants::{Asked, Grants, TokenError, disconnecting, picked, use_grants};
+pub use pages::{PAGE_WORKER, page_worker};
 #[allow(unused_imports)] // For the installer's restore.
 pub(crate) use restore::{Checked, mark_restored, verify_restore};
 
@@ -108,6 +110,7 @@ pub(crate) struct Cache {
     /// What is being done to a file right now, by name.
     turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     views: Mutex<VecDeque<Seen>>,
+    pages: OnceLock<Arc<pages::Desk>>,
 }
 
 /// A version, and how its name says that it is shown.

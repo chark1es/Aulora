@@ -9,6 +9,7 @@ mod view;
 mod worker;
 
 pub use guard::WorkerHealth;
+pub(super) use places::half;
 pub use worker::document_worker;
 
 use super::edit::{Change, Changed, Editor, Refusal};

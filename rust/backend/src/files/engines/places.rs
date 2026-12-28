@@ -110,7 +110,7 @@ impl Drop for Place<'_> {
 
 /// Half of the machine's memory in MiB, or of what its container may use. Only Linux says
 /// how much that is. Elsewhere a server is for development.
-pub(super) fn half() -> u64 {
+pub(in crate::files) fn half() -> u64 {
     let read = |path: &str| std::fs::read_to_string(path).ok();
     let limits = [
         "/sys/fs/cgroup/memory.max",

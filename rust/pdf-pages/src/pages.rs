@@ -50,6 +50,8 @@ impl Default for Limits {
 #[derive(Clone, Debug)]
 pub struct Setup {
     pub worker: PathBuf,
+    /// What tells a program that does other things too to call [`run_worker`](crate::run_worker).
+    pub argument: Option<&'static str>,
     /// PDFium's library, by its whole path.
     pub library: PathBuf,
     pub limits: Limits,
@@ -167,7 +169,7 @@ impl Process {
             running,
             input,
             output,
-        } = start(&setup.worker, memory).map_err(Fault::Io)?;
+        } = start(&setup.worker, setup.argument, memory).map_err(Fault::Io)?;
         let mut process = Self {
             running,
             input,

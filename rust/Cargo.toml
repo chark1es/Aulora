@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["apps/*", "crates/*", "licenses", "server", "import", "backend"]
 # The file log, its editors and Drive sync: a workspace of its own that the server uses.
-exclude = ["files"]
+exclude = ["files", "pdf-pages"]
 
 [workspace.package]
 version = "0.1.0"

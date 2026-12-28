@@ -6,7 +6,7 @@ use super::{
     edit::{self, Author, Change, Changed, Refusal},
     engines, format_of, from_log,
     host::{access, actor, open_name},
-    log,
+    log, pages,
     rights::{self, Hold},
     to_format,
 };
@@ -75,9 +75,15 @@ pub(super) fn routes() -> Router<State> {
     router = route::<api::Import>(router);
     router = route::<api::Decide>(router);
     router = route::<api::GetLink>(router);
+    router = route::<api::GetPages>(router);
+    router = route::<api::GetPageText>(router);
     router
         .layer(DefaultBodyLimit::max(MOST_JSON))
         .route(&format!("{}/{{token}}", api::CONTENT), get(download))
+        .route(
+            &format!("{}/{{token}}/{{page}}/{{width}}", api::CONTENT),
+            get(pages::picture),
+        )
 }
 
 /// The caller, for something new. An old epoch still gets the answer to what was done.
@@ -171,7 +177,12 @@ impl Act for api::Save {
 }
 
 /// All bytes of one version that the actor may read.
-async fn version(state: &State, actor: &Actor, file: &Id, revision: i64) -> Result<Vec<u8>> {
+pub(super) async fn version(
+    state: &State,
+    actor: &Actor,
+    file: &Id,
+    revision: i64,
+) -> Result<Vec<u8>> {
     let bytes = log(state)
         .await?
         .bytes(actor, file.as_str(), revision)

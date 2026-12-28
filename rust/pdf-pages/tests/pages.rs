@@ -18,6 +18,7 @@ fn setup() -> Option<Setup> {
     };
     Some(Setup {
         worker: env!("CARGO_BIN_EXE_aulora-pdf-worker").into(),
+        argument: None,
         library: library.into(),
         limits: Limits::default(),
     })
@@ -266,6 +267,7 @@ fn a_process_that_takes_too_long_is_ended() {
 fn another_program_in_its_place_is_not_believed() {
     let setup = |worker: &str| Setup {
         worker: worker.into(),
+        argument: None,
         library: "/nowhere".into(),
         limits: Limits::default(),
     };

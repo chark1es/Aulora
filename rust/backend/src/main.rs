@@ -1,8 +1,8 @@
 use anyhow::{anyhow, bail};
 use aulora_backend::{
-    Error, Settings, State, WORKER, WorkerHealth, document_worker, examine_workers, import,
-    issue_setup_token, modules, operations::cli, recover_factor, seed_owner, spawn_workers, start,
-    start_serving, stopped,
+    Error, PAGE_WORKER, Settings, State, WORKER, WorkerHealth, document_worker, examine_workers,
+    import, issue_setup_token, modules, operations::cli, page_worker, recover_factor, seed_owner,
+    spawn_workers, start, start_serving, stopped,
 };
 use sqlx::PgPool;
 use std::{net::SocketAddr, path::Path, process::ExitCode};
@@ -14,6 +14,7 @@ fn main() -> anyhow::Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.split_first() {
         Some((first, limits)) if first == WORKER => Ok(document_worker(limits)),
+        Some((first, _)) if first == PAGE_WORKER => Ok(page_worker()),
         _ => serve().map(|()| ExitCode::SUCCESS),
     }
 }

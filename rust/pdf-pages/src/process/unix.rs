@@ -13,10 +13,11 @@ pub(crate) struct Running {
 }
 
 /// The limit of the memory is for Windows. Here the process sets its own.
-pub(crate) fn start(program: &Path, _: u64) -> io::Result<Started> {
+pub(crate) fn start(program: &Path, argument: Option<&str>, _: u64) -> io::Result<Started> {
     let (theirs, input) = io::pipe()?;
     let (output, ours) = io::pipe()?;
     let child = Command::new(program)
+        .args(argument)
         // The app's variables can hold secrets, and it needs none of them. With a time
         // zone the C library doesn't look for one.
         .env_clear()
