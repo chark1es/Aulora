@@ -25,7 +25,8 @@ test("storage has limits, and two owners don't undo each other", async ({ owner 
     // The server has a rule of its own, and its words show.
     await all.fill("1 MiB");
     await page.keyboard.press("Enter");
-    await expect(page.getByText("The largest upload can't exceed the storage quota.")).toBeVisible();
+    const refusal = page.getByText("The largest upload can't exceed the storage quota.");
+    await expect(refusal).toBeVisible();
 
     // Somebody else changes it while this one is being typed.
     await all.fill("70 GiB");
@@ -74,7 +75,8 @@ test("the server's own secrets are never shown", async ({ owner }) => {
   await expect(view(page).getByText("AULORA_ENCRYPTION_KEY", { exact: true })).toBeVisible();
   // Public test material: 32 zero bytes.
   await expect(view(page).getByText("AAAAAAAA")).toHaveCount(0);
-  await expect(view(page).getByRole("button", { name: /^Change: AULORA_ENCRYPTION_KEY/ })).toHaveCount(0);
+  const change = view(page).getByRole("button", { name: /^Change: AULORA_ENCRYPTION_KEY/ });
+  await expect(change).toHaveCount(0);
 });
 
 test("a backup is asked for once", async ({ owner }) => {
@@ -105,7 +107,8 @@ test("what isn't a license key is refused", async ({ owner }) => {
   await key.press("Enter");
   await expect(view(page).getByText("Paste an AULORA2 subscription license key.")).toBeVisible();
   await expect(key).toHaveValue("not-a-key");
-  await expect(view(page).getByRole("button", { name: "Ask the licensing server now" })).toHaveCount(0);
+  const ask = view(page).getByRole("button", { name: "Ask the licensing server now" });
+  await expect(ask).toHaveCount(0);
 });
 
 // Otherwise the service worker has every part.
@@ -119,7 +122,8 @@ test.describe("without a service worker", () => {
     await expect(page.getByText(/^This part of Aulora couldn't be loaded/)).toBeVisible();
     await stage(owner.context, "lose");
     await view(page).getByRole("button", { name: "Try again" }).click();
-    await expect(part(page, "The last ones").or(view(page).getByText("There is none yet."))).toBeVisible();
+    const none = view(page).getByText("There is none yet.");
+    await expect(part(page, "The last ones").or(none)).toBeVisible();
   });
 });
 

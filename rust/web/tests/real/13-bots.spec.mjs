@@ -109,7 +109,8 @@ test("a bot is made, written, looked at and deployed", async ({ owner }) => {
 
   // What the runner says about it.
   await view(page).getByRole("checkbox", { name: "Switched on" }).click();
-  await expect.poll(async () => (await owner.ask("bots.list")).find((b) => b.id === bot).enabled).toBe(true);
+  const enabled = async () => (await owner.ask("bots.list")).find((one) => one.id === bot).enabled;
+  await expect.poll(enabled).toBe(true);
   await runner(owner, "report", { botId: bot, status: "crashed", message: "Out of paper" });
   await expect(running.getByText("Crashed. Out of paper")).toBeVisible();
   await press(page, "Show what it wrote");
@@ -198,7 +199,8 @@ test("rights of a bot are given by whoever has them", async ({ owner, member, ne
   const theirs = await theo.open(`/admin/bots/${bot}`);
   await expect(view(theirs).getByText("This bot has rights that you don’t have.")).toBeVisible();
   await expect(view(theirs).getByRole("button", { name: "Save the code" })).toHaveCount(0);
-  await expect(part(theirs, "What it may do").getByRole("checkbox", { name: "Remove people" })).toBeDisabled();
+  const kick = part(theirs, "What it may do").getByRole("checkbox", { name: "Remove people" });
+  await expect(kick).toBeDisabled();
   // And in the middle of it, the right to manage bots is gone.
   await owner.run("access.unassign_role", { user: theo.user, role });
   await expect(theirs.getByText("Your roles don't allow this.")).toBeVisible();
