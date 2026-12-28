@@ -8,9 +8,13 @@ use crate::desktop::{
 use aulora_account::{Do, Event, Kept, Saved, fixtures};
 use aulora_api::{Failure, Server, access::Permission};
 use aulora_api_client::{Origin, Reply, Secret};
-use aulora_calls::fixtures::{Room, call, hosts};
+use aulora_calls::fixtures::{Limit, Room, call, hosts};
+use aulora_client_notices::Cue;
+use aulora_from_1x::{Past, Places};
 use aulora_media::{
-    audio::device::Broken,
+    audio::device::{
+        AudioHost, Broken, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
+    },
     engine::TileKey,
     settings::{BackgroundEffect, CameraResolution, ShareResolution, Suppression},
     synthetic::{ColourScreen, ToneAudio},
@@ -21,8 +25,45 @@ use gpui::{
     BorrowAppContext, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle,
 };
 use serde_json::{Value, json};
+use std::{
+    cell::Cell,
+    sync::atomic::{AtomicU32, Ordering},
+    time::Instant,
+};
+
+/// For one test: what 1.x has left, and what 2.0 keeps.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("aulora-calls-{}-{next}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir_all(folder.join("theirs/migration/v1")).unwrap();
+        fs::create_dir_all(folder.join("ours")).unwrap();
+        Self(folder)
+    }
+
+    /// What the app finds of 1.x when it starts.
+    fn past(&self) -> Past {
+        let places = Places {
+            data: Some(self.0.join("theirs")),
+            web: None,
+        };
+        Past::open(&self.0.join("ours"), &places).unwrap()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 struct Stage {
+    limit: Limit,
+    folder: Folder,
     desktop: Rc<Desktop>,
     people: Entity<People>,
     calling: Entity<Calling>,
@@ -36,8 +77,31 @@ struct Stage {
 }
 
 impl Stage {
-    /// Mira's app on the page with the calls. Theo is in the call of a voice channel.
+    /// Mira's app on the page with the calls. Theo is in the call of a voice channel. She never
+    /// had 1.x.
     fn new(cx: &mut TestAppContext) -> Self {
+        let this = Self::starts(cx);
+        this.finds(None, cx);
+        this
+    }
+
+    /// 1.x has left this in `choices.json`, and the app has just read it.
+    fn finds(&self, choices: Option<&str>, cx: &mut TestAppContext) {
+        if let Some(choices) = choices {
+            let file = self.folder.0.join("theirs/migration/v1/choices.json");
+            fs::write(file, choices).unwrap();
+        }
+        let past = self.folder.past();
+        cx.update(|cx| {
+            self.people
+                .update(cx, |people, cx| people.found_past(past, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    /// The same, before it is known what 1.x has left.
+    fn starts(cx: &mut TestAppContext) -> Self {
+        let limit = Limit::new(Duration::from_secs(180));
         let (desktop, events) = start(cx);
         // The store and the engine have threads of their own.
         cx.executor().allow_parking();
@@ -49,8 +113,14 @@ impl Stage {
         let window = windows(&desktop, cx)[0];
         let mut view = VisualTestContext::from_window(window.into(), cx);
         view.simulate_accessibility_activation();
+        let folder = Folder::new();
+        let calling = desktop.calling();
+        let file = folder.0.join("ours/calls.json");
+        cx.update(|cx| calling.update(cx, |calling, _| calling.file = Some(file)));
         let mut this = Self {
-            calling: desktop.calling(),
+            limit,
+            folder,
+            calling,
             desktop,
             people,
             window,
@@ -106,7 +176,9 @@ impl Stage {
         cx: &mut TestAppContext,
         done: impl Fn(&Self, &mut TestAppContext) -> bool,
     ) {
-        for _ in 0..1_500 {
+        self.limit.waits_for(what);
+        let end = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < end {
             cx.run_until_parked();
             for order in cx.update(|cx| self.people.read(cx).orders()) {
                 match order {
@@ -184,6 +256,45 @@ impl Stage {
         }
     }
 
+    /// Answers whatever the calls and the notices want to know about this person, until
+    /// `done`. Both ask by themselves.
+    fn knows_wishes(
+        &mut self,
+        what: &str,
+        cx: &mut TestAppContext,
+        done: impl Fn(&Self, &mut TestAppContext) -> bool,
+    ) {
+        let answers = [
+            (
+                "people.status",
+                json!({"choice": "automatic", "presence":
+                    {"user": "mira", "status": "online", "text": null, "version": 1}}),
+            ),
+            (
+                "notifications.preferences",
+                json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
+                    "noConnections": false, "channels": [], "next": null}),
+            ),
+            ("chat.unread", json!([])),
+            ("connections.list", json!([])),
+        ];
+        for _ in 0..1_500 {
+            // This takes what has been asked by now.
+            self.wait("questions", cx, |_, _| true);
+            for (query, answer) in &answers {
+                let path = format!("/{query}");
+                if self.asked.iter().any(|(_, to)| to.ends_with(&path)) {
+                    self.answer(query, answer, cx);
+                }
+            }
+            if done(self, cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{what} never came. Asked: {:?}", self.asked);
+    }
+
     /// Waits for a command, and takes it: its ID and what it says.
     fn command(&mut self, name: &str, cx: &mut TestAppContext) -> (Id, Value) {
         self.wait(name, cx, |this, _| {
@@ -227,6 +338,7 @@ impl Stage {
 
     /// Goes to a button with the keyboard, and presses it.
     fn choose(&self, name: &str, cx: &mut TestAppContext) {
+        self.limit.waits_for(name);
         let mut passed = vec![];
         for _ in 0..80 {
             let here = self.focused(cx);
@@ -469,6 +581,78 @@ fn a_ringing_call_takes_no_focus_and_goes_when_it_is_declined(cx: &mut TestAppCo
     stage.choose("Join the call in voice", cx);
 }
 
+/// Theo calls Mira, in no channel that anybody has to see.
+fn theirs() -> Value {
+    let mut ringing = call(1, &[("theo", 1)]);
+    ringing["id"] = json!("c2");
+    ringing["channel"] = Value::Null;
+    ringing["status"] = json!("ringing");
+    ringing["ringing"] = json!(["mira"]);
+    ringing
+}
+
+/// The app and the notices each have a ringtone.
+#[gpui::test]
+fn only_one_of_the_two_rings(cx: &mut TestAppContext) {
+    // Another test can have rung in this thread.
+    crate::notices::PLAYED.take();
+    let mut stage = Stage::new(cx);
+    let give = |stage: &Stage, speakers: Option<Speakers>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            stage.calling.update(cx, |calling, cx| {
+                calling.speakers = speakers;
+                calling.ring(cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    let own = |stage: &Stage, cx: &mut TestAppContext| {
+        let ringing = |cx: &mut App| Some(stage.calling.read(cx).ringing.as_ref()?.0);
+        cx.update(ringing)
+    };
+    let notices = || {
+        let is_ring = |(cue, _): &&(Cue, u8)| *cue == Cue::Ring;
+        crate::notices::PLAYED.with_borrow(|all| all.iter().filter(is_ring).count())
+    };
+    let later = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+    };
+    let alerts = cx.update(|_| stage.desktop.alerts().unwrap());
+    give(&stage, Some(Arc::new(ToneAudio::new(440.))), cx);
+    stage.event(2, &theirs(), cx);
+    stage.knows_wishes("the ringtone", cx, |stage, cx| own(stage, cx).is_some());
+    assert_eq!(own(&stage, cx), Some(70));
+    later(cx);
+    assert_eq!(notices(), 0, "the window rings");
+    // Somebody finds it too loud, while it rings.
+    alerts.update(cx, |alerts, cx| {
+        alerts.set(|all| all.sounds.volume = 40, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(own(&stage, cx), Some(40));
+
+    // Now this computer can't play it any more. The notice goes on at once.
+    give(&stage, None, cx);
+    assert_eq!((own(&stage, cx), notices()), (None, 1));
+    later(cx);
+    assert!(notices() > 1);
+    // And back.
+    give(&stage, Some(Arc::new(ToneAudio::new(440.))), cx);
+    let before = notices();
+    later(cx);
+    assert_eq!((own(&stage, cx), notices()), (Some(40), before));
+
+    // Nobody may hear it at all.
+    alerts.update(cx, |alerts, cx| {
+        alerts.set(|all| all.sounds.ring = false, cx);
+    });
+    cx.run_until_parked();
+    later(cx);
+    assert_eq!((own(&stage, cx), notices()), (None, before));
+    assert!(stage.page(cx).contains("Theo Park is calling."));
+}
+
 #[gpui::test]
 fn the_ringtone_ends_when_another_device_answers(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
@@ -478,33 +662,67 @@ fn the_ringtone_ends_when_another_device_answers(cx: &mut TestAppContext) {
             .calling
             .update(cx, |calling, _| calling.speakers = Some(speakers));
     });
-    let mut ringing = call(1, &[("theo", 1)]);
-    ringing["id"] = json!("c2");
-    ringing["channel"] = json!("both");
-    ringing["status"] = json!("ringing");
-    ringing["ringing"] = json!(["mira"]);
-    stage.event(2, &ringing, cx);
+    stage.event(2, &theirs(), cx);
     let rings = |stage: &Stage, cx: &mut TestAppContext| {
         cx.update(|cx| stage.calling.read(cx).ringing.is_some())
     };
     stage.sees("Theo Park is calling.", cx);
     assert!(!rings(&stage, cx), "nobody knows yet whether it may");
-    let status = json!({"choice": "automatic", "presence":
-        {"user": "mira", "status": "online", "text": null, "version": 1}});
-    stage.answer("people.status", &status, cx);
-    let wishes = json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
-        "noConnections": false, "channels": [], "next": null});
-    stage.answer("notifications.preferences", &wishes, cx);
-    assert!(rings(&stage, cx));
+    stage.knows_wishes("the ringtone", cx, rings);
+    assert!(cx.update(|cx| stage.calling.read(cx).rings_itself(cx)));
 
     // She answers on her phone.
     let mut answered = call(2, &[("theo", 1), ("mira", 1)]);
     answered["id"] = json!("c2");
-    answered["channel"] = json!("both");
+    answered["channel"] = Value::Null;
     answered["participants"][1]["client"] = json!("her-phone");
     stage.event(3, &answered, cx);
     assert!(!rings(&stage, cx));
     assert!(!stage.page(cx).contains("Theo Park is calling."));
+}
+
+/// A computer without any sound.
+struct NoSound;
+impl AudioHost for NoSound {
+    fn devices(&self) -> DeviceList {
+        DeviceList::default()
+    }
+    fn open_input(&self, _: Option<&str>, _: InputSink) -> Result<OpenStream, DeviceError> {
+        Err(DeviceError::Missing)
+    }
+    fn open_output(&self, _: Option<&str>, _: OutputSource) -> Result<OpenStream, DeviceError> {
+        Err(DeviceError::Missing)
+    }
+}
+
+#[gpui::test]
+fn a_notice_has_to_ring_where_the_app_cannot(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let itself = |stage: &Stage, cx: &mut TestAppContext| {
+        cx.update(|cx| stage.calling.read(cx).rings_itself(cx))
+    };
+    let give = |stage: &Stage, speakers: Option<Speakers>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            stage
+                .calling
+                .update(cx, |calling, _| calling.speakers = speakers);
+        });
+    };
+    // A build without the library for calls.
+    give(&stage, None, cx);
+    assert!(!itself(&stage, cx));
+    // One that finds out only when it tries.
+    give(&stage, Some(Arc::new(NoSound)), cx);
+    assert!(itself(&stage, cx));
+    stage.event(2, &theirs(), cx);
+    stage.knows_wishes("the notice's turn", cx, move |stage, cx| {
+        // It looks again every second.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        !itself(stage, cx)
+    });
+    assert!(cx.update(|cx| stage.calling.read(cx).ringing.is_none()));
+    assert!(stage.page(cx).contains("Theo Park is calling."));
 }
 
 #[gpui::test]
@@ -517,6 +735,7 @@ fn someone_sees_themselves_before_the_call(cx: &mut TestAppContext) {
     let own = |stage: &Stage, cx: &mut TestAppContext| {
         // The size of the picture is known once it is drawn.
         stage.page(cx);
+        cx.executor().advance_clock(pictures::PAUSE);
         cx.update(|cx| {
             let pictures = stage.calling.read(cx).pictures.read(cx);
             pictures.get(&TileKey::OwnCamera).is_some()
@@ -525,6 +744,30 @@ fn someone_sees_themselves_before_the_call(cx: &mut TestAppContext) {
     stage.wait("the camera", cx, own);
     stage.choose("Back", cx);
     stage.wait("the camera's end", cx, move |stage, cx| !own(stage, cx));
+}
+
+/// On a slow computer the next picture is there before the last one is drawn, again and again.
+#[gpui::test]
+fn pictures_that_never_stop_coming_leave_the_window_its_turn(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let taken = Rc::new(Cell::new(0));
+    let (news, _next) = cx.update(|cx| {
+        let pictures = stage.calling.read(cx).pictures.clone();
+        let news = pictures.read(cx).news.clone();
+        let (count, more) = (taken.clone(), news.clone());
+        let next = cx.observe(&pictures, move |_, _| {
+            count.set(count.get() + 1);
+            assert!(count.get() < 100, "nothing else gets a turn");
+            more.came(&TileKey::OwnCamera);
+        });
+        (news, next)
+    });
+    news.came(&TileKey::OwnCamera);
+    cx.run_until_parked();
+    assert_eq!(taken.get(), 1);
+    cx.executor().advance_clock(pictures::PAUSE);
+    cx.run_until_parked();
+    assert_eq!(taken.get(), 2, "the next one comes too");
 }
 
 #[gpui::test]
@@ -579,6 +822,114 @@ fn whoever_hid_their_room_is_asked_before_anybody_sees_it(cx: &mut TestAppContex
     assert!(settings.background_shown);
     // For the day when effects arrive.
     assert_eq!(settings.background_effect, BackgroundEffect::Image);
+}
+
+fn settings(stage: &Stage, cx: &mut TestAppContext) -> Settings {
+    cx.update(|cx| stage.calling.read(cx).settings(cx).clone())
+}
+
+/// What 1.9.2 leaves, with these choices for calls.
+fn choices(voice: &Value) -> String {
+    json!({"format": "aulora-choices-handoff", "version": 1, "theme": null, "voice": voice,
+        "sounds": null})
+    .to_string()
+}
+
+#[gpui::test]
+fn the_choices_of_1x_go_on(cx: &mut TestAppContext) {
+    let stage = Stage::starts(cx);
+    let file = stage.folder.0.join("ours/calls.json");
+    // Somebody can be quicker than the disk.
+    assert_eq!(
+        settings(&stage, cx).background_effect,
+        BackgroundEffect::Blur
+    );
+    let left = json!({"backgroundEffect": "image", "joinMuted": true});
+    stage.finds(Some(&choices(&left)), cx);
+    let now = settings(&stage, cx);
+    assert!(now.join_muted);
+    assert_eq!(now.background_effect, BackgroundEffect::Image);
+    assert_eq!(Settings::from_json(&fs::read_to_string(file).unwrap()), now);
+    assert!(stage.folder.past().voice().is_none(), "that is over");
+}
+
+#[gpui::test]
+fn without_choices_in_1x_all_is_as_usual(cx: &mut TestAppContext) {
+    let stage = Stage::starts(cx);
+    stage.finds(Some(&choices(&Value::Null)), cx);
+    assert_eq!(settings(&stage, cx), Settings::default());
+    assert!(!stage.folder.0.join("ours/calls.json").exists());
+}
+
+#[gpui::test]
+fn a_damaged_file_of_1x_asks_before_the_camera_goes_on(cx: &mut TestAppContext) {
+    let mut stage = Stage::starts(cx);
+    stage.finds(Some("{"), cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("Camera", cx);
+    stage.sees("everyone would see your room", cx);
+}
+
+/// Whatever 1.x has left, these stay.
+fn stays(stage: &Stage, own: &Settings, cx: &mut TestAppContext) {
+    let left = json!({"backgroundEffect": "blur", "joinMuted": false});
+    stage.finds(Some(&choices(&left)), cx);
+    assert_eq!(settings(stage, cx), *own);
+    assert!(stage.folder.past().voice().is_none());
+}
+
+fn muted() -> Settings {
+    Settings {
+        join_muted: true,
+        ..Settings::default()
+    }
+}
+
+#[gpui::test]
+fn what_somebody_chose_in_an_earlier_run_counts_more_than_1x(cx: &mut TestAppContext) {
+    let stage = Stage::starts(cx);
+    let own = muted();
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            assert!(calling.keep(&own));
+            calling.load(cx);
+        });
+    });
+    stays(&stage, &own, cx);
+}
+
+#[gpui::test]
+fn what_somebody_chose_before_1x_was_read_counts_more(cx: &mut TestAppContext) {
+    let stage = Stage::starts(cx);
+    let own = muted();
+    cx.update(|cx| {
+        stage
+            .calling
+            .update(cx, |calling, cx| calling.set(|all| *all = own.clone(), cx));
+    });
+    stays(&stage, &own, cx);
+}
+
+#[gpui::test]
+fn choices_of_1x_that_could_not_be_saved_are_offered_again(cx: &mut TestAppContext) {
+    let stage = Stage::starts(cx);
+    // Nothing can be written below a file.
+    let blocked = stage.folder.0.join("blocked");
+    fs::write(&blocked, "").unwrap();
+    let file = blocked.join("calls.json");
+    cx.update(|cx| {
+        stage
+            .calling
+            .update(cx, |calling, _| calling.file = Some(file));
+    });
+    let left = json!({"backgroundEffect": "blur", "joinMuted": true});
+    stage.finds(Some(&choices(&left)), cx);
+    // They count in this run.
+    let now = settings(&stage, cx);
+    assert!(now.join_muted);
+    assert_eq!(now.background_effect, BackgroundEffect::Blur);
+    assert!(stage.folder.past().voice().is_some());
 }
 
 #[gpui::test]

@@ -26,7 +26,8 @@ pub trait System: 'static {
     /// [`Model::clicked`].
     fn show(&self, notice: &Notice, cx: &mut App);
     fn hide(&self, id: &str, cx: &mut App);
-    /// `volume` is in percent.
+    /// `volume` is in percent. A call that rings comes again and again, unless the app does that
+    /// by itself: see [`Model::rings_itself`].
     fn play(&self, cue: Cue, volume: u8, cx: &mut App);
     /// The number on the app's icon.
     fn badge(&self, badge: Badge, cx: &mut App);

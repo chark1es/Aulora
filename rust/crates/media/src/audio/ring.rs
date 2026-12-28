@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use super::device::{AudioHost, output_buffer, pick};
+use super::device::{AudioHost, Broken, output_buffer, pick};
 
 /// When each note begins, in seconds, and how high it is. An upward figure, twice.
 const NOTES: [(f32, f32); 6] = [
@@ -99,32 +99,49 @@ impl Cue {
 }
 
 /// Rings until it is dropped.
-pub struct Ringing(Arc<AtomicBool>);
+pub struct Ringing {
+    over: Arc<AtomicBool>,
+    silent: Broken,
+}
 
 impl Ringing {
-    /// Plays on `device`, or on the system's own without one or if it is gone. A computer
-    /// without any sound stays quiet. It returns at once.
+    /// Plays on `device`, or on the system's own without one or if it is gone. `volume` is
+    /// from 0 to 1. A computer without any sound stays quiet. It returns at once.
     #[must_use]
-    pub fn start(host: Arc<dyn AudioHost>, device: Option<String>) -> Self {
+    pub fn start(host: Arc<dyn AudioHost>, device: Option<String>, volume: f32) -> Self {
         let over = Arc::new(AtomicBool::new(false));
-        let own = Arc::clone(&over);
+        let silent = Broken::default();
+        let (own, fails) = (Arc::clone(&over), silent.clone());
         let started = thread::Builder::new()
             .name("ringing".into())
-            .spawn(move || play(&*host, device.as_deref(), &own));
+            .spawn(move || {
+                play(&*host, device.as_deref(), volume.clamp(0.0, 1.0), &own);
+                // Nobody has ended it, so it couldn't go on.
+                if !own.load(Ordering::Acquire) {
+                    fails.set();
+                }
+            });
         if let Err(error) = started {
             log::warn!("can't ring: {error}");
+            silent.set();
         }
-        Self(over)
+        Self { over, silent }
+    }
+
+    /// Nobody hears it: there is no sound output, or it has gone. It takes a moment to know.
+    #[must_use]
+    pub fn is_silent(&self) -> bool {
+        self.silent.get()
     }
 }
 
 impl Drop for Ringing {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
+        self.over.store(true, Ordering::Release);
     }
 }
 
-fn play(host: &dyn AudioHost, device: Option<&str>, over: &AtomicBool) {
+fn play(host: &dyn AudioHost, device: Option<&str>, volume: f32, over: &AtomicBool) {
     let devices = host.devices();
     let default = devices.default_output.as_deref();
     let device = pick(device, &devices.outputs, default);
@@ -141,7 +158,7 @@ fn play(host: &dyn AudioHost, device: Option<&str>, over: &AtomicBool) {
     let mut at = 0;
     while !over.load(Ordering::Acquire) && !stream.broken.get() {
         while feed.slots() >= 2 {
-            let sample = ringtone(at, stream.rate);
+            let sample = volume * ringtone(at, stream.rate);
             // There is room for both.
             let _ = feed.push(sample);
             let _ = feed.push(sample);
@@ -209,14 +226,42 @@ mod tests {
     }
 
     #[test]
+    fn it_says_when_nobody_can_hear_it() {
+        use crate::audio::device::{DeviceError, DeviceList, InputSink, OpenStream, OutputSource};
+        struct NoSound;
+        impl AudioHost for NoSound {
+            fn devices(&self) -> DeviceList {
+                DeviceList::default()
+            }
+            fn open_input(&self, _: Option<&str>, _: InputSink) -> Result<OpenStream, DeviceError> {
+                Err(DeviceError::Missing)
+            }
+            fn open_output(
+                &self,
+                _: Option<&str>,
+                _: OutputSource,
+            ) -> Result<OpenStream, DeviceError> {
+                Err(DeviceError::Missing)
+            }
+        }
+        let ringing = Ringing::start(Arc::new(NoSound), None, 1.0);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ringing.is_silent() {
+            assert!(Instant::now() < end, "it never said so");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn it_rings_until_it_is_dropped() {
         let audio = Arc::new(ToneAudio::new(440.0));
-        let ringing = Ringing::start(audio.clone(), Some("gone".into()));
+        let ringing = Ringing::start(audio.clone(), Some("gone".into()), 1.0);
         let end = Instant::now() + Duration::from_secs(10);
         while audio.heard(523.25) < 0.005 {
             assert!(Instant::now() < end, "nothing rang");
             thread::sleep(Duration::from_millis(20));
         }
+        assert!(!ringing.is_silent());
         drop(ringing);
         thread::sleep(AHEAD);
         // Nothing is played any more, so what was heard last stays the same.

@@ -302,27 +302,32 @@ Each service has a limit for memory, which is where one that went wrong stops. I
 needs, so together they may be more than the machine has. [SETTINGS.md](SETTINGS.md#memory-and-processor) has
 a setting for each.
 
-| Service | Memory | Why |
-| --- | --- | --- |
-| `server` | 2 GB | Half is for the processes that read documents, which look at this limit. The other half holds four large files that are saved at once (4 × 100 MB, plain and sealed), four password checks (4 × 51 MB) and 150 MB for the rest, which is just enough. Sixteen slow downloads of 100 MB at the same time need more: set 4 GB |
-| `postgres` | 1 GB | 128 MB of shared buffers, 36 connections with some megabytes each, 256 MB of shared memory. What is left is its cache |
-| `minio` | 1 GB | It takes its own share from this limit |
-| `livekit` | 1 GB | It forwards and doesn't encode. Large calls need a processor before they need memory |
-| `backup` | 512 MB | It copies in pieces of 1 MB, beside one `pg_dump` |
-| `operator`, `setup` | 2 GB | A restore reads files of 100 MB, and the import whole tables |
-| `proxy`, `coturn` | 256 MB | They pass everything on as it comes |
-| `vault` | 512 MB | |
-| `transcriber` | 2 GB | Its model takes up to 1.5 GB |
-| `push-relay` | 256 MB | Node, and 64 wakes at once |
+| Service | Memory | Measured | Why |
+| --- | --- | ---: | --- |
+| `server` | 2 GB | 1,033 MB | Half is for the processes that read documents, which look at this limit. The rest is 300 MB when nothing happens, twice the size of each file that is being saved, at most four at once, and 51 MB for each of at most four password checks. More of them wait in line. A download takes about 2 MB, however large its file is. Four files of 100 MB with four password checks are 1,300 MB, so 2 GB isn't enough if large documents are read in the same moment. Where that happens, set 4 GB |
+| `postgres` | 1 GB | 175 MB | 128 MB of shared buffers, 36 connections with some megabytes each, 256 MB of shared memory. What is left is its cache |
+| `minio` | 1 GB | 380 MB | It takes its own share from this limit |
+| `livekit` | 1 GB | 36 MB, without a call | It forwards and doesn't encode. Large calls need a processor before they need memory |
+| `backup` | 512 MB | not at work | The nightly ones. It copies in pieces of 1 MB, beside one `pg_dump` |
+| `operator`, `setup` | 2 GB | 25 MB for a backup | A restore reads files of 100 MB, and the import whole tables. `auloractl backup` runs here too |
+| `proxy`, `coturn` | 256 MB | 33 MB for the proxy | They pass everything on as it comes |
+| `vault` | 512 MB | | |
+| `transcriber` | 2 GB | | Its model takes up to 1.5 GB |
+| `push-relay` | 256 MB | | Node, and 64 wakes at once |
 
 **Processors** are shared by weight, and only when there aren't enough: calls first (2048), then people
 (1024), storage (512), transcripts (256) and backups (128). A fixed limit would leave processors idle, so
 there is none for the server, Postgres, the storage and LiveKit. The small services get one processor, because
 Docker refuses more than a machine has.
 
-**These numbers are calculated.** `test/limits.sh` measures them under load when
-[the workflow](../../.github/workflows/rust-deploy.yml) is started by hand. Compare its table with the limits
-before 2.0.
+**What was measured** is the most that each service needed in CI on 28 December 2026: 50 first visits, 40
+sign-ins, four uploads and four saves of 90 MB, sixteen downloads of 90 MB, twelve small documents, and a backup.
+The server needed the most during the saves. Large documents, calls, a restore, the import and transcripts weren't
+part of it, so what the table says of those is calculated. It is what the kernel can't give back by itself. The
+bundled storage also had 623 MB of files in memory, which it may lose at any time.
+
+`test/limits.sh` does this again when [the workflow](../../.github/workflows/rust-deploy.yml) is started by hand.
+Its table also names the step in which each service needed the most.
 
 `aulora doctor` and the owners' overview say when the server came close to its limit, lost a process to it, or
 waited for a processor. `auloractl check` says the same of every other service, and names those that ended and
@@ -354,22 +359,27 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
   `state.held()`.
 - **A new address** needs a place in [site.conf](proxy/site.conf) unless it begins with `/v2/` or `/api/`.
   Otherwise visitors get the client's page there. A test compares it with every route of the server.
-- **The web client** is the output of `rust/web/crates/bundle`. It replaces `index.html` and `guest.html` in
-  `/srv/aulora` of the proxy's image and puts its
-  files beside them. `/call/guest` always shows `guest.html`, with a stricter policy, no referrer and no copy
-  in any cache. If `headers.json` of the bundle changes, change `page.conf`, `files.conf` or `site.conf` too:
-  `test/web.py` compares them with the real bundler, also after a change of that alone.
+- **The web client** is built by the Dockerfile with `rust/web/build.sh aulora-web web parts`, as in
+  `rust-web.yml`: change the tools in both. It is in `/srv/aulora` of the proxy's image, with a copy of each
+  asset in Brotli and one in gzip, and its licences are in `/licenses/web-client.txt`. A client that isn't
+  whole, isn't cut into parts or is over its budget stops the build. `/call/guest` always shows `guest.html`,
+  with a stricter policy, no referrer and no copy in any cache. If `headers.json` of the bundle changes, change
+  `page.conf`, `files.conf` or `site.conf` too: `test/web.py` compares them, also after a change of the bundler
+  alone.
 - **After an update**, files with a digest in their name are other files. An open tab has its own ones from the
-  service worker until somebody switches to the new version. Without one it gets a 404 that nothing
-  remembers, and the client then says that the page has to be reloaded.
+  service worker until somebody switches to the new version. A first visit or a private window has no worker, so
+  the proxy keeps the files of the three versions before in the volume `web`. It holds nothing else, needs no
+  backup and can be lost. A tab that is older still gets a 404 that nothing remembers, and the client then
+  offers to reload the page.
 - **A new setting** goes into [settings.rs](../crates/operator/src/settings.rs), the Compose files and
   SETTINGS.md. Tests compare them with the server's source.
 
 ## Tests
 
 [rust-deploy.yml](../../.github/workflows/rust-deploy.yml) builds two versions of the images once and
-signs them with a key that ends with that job. Then three jobs run `test/` on the real stack, each
+signs them with a key that ends with that job. Then four jobs run `test/` on the real stack, each
 with an installation of its own: install, the guard of second factors, update, a broken version, an
 interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; an owner with
 an awkward password, a rehearsed move from 1.x, TLS, the old addresses, calls, the transcriber and the
-push relay.
+push relay; the web client in Chromium, with a guest's link and an update while a page is open. The second
+version has a client with next to nothing in it, so that all files of the first are gone from it.

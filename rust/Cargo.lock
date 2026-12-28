@@ -693,6 +693,23 @@ name = "aulora-board"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-boards"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-board",
+ "aulora-client-chat",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "aulora-bot"
 version = "0.1.0"
 dependencies = [
@@ -779,6 +796,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-edit"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+]
+
+[[package]]
 name = "aulora-client-emoji"
 version = "0.1.0"
 
@@ -812,6 +836,15 @@ dependencies = [
  "serde",
  "serde_json",
  "zeroize",
+]
+
+[[package]]
+name = "aulora-client-settings"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -885,11 +918,17 @@ dependencies = [
  "aulora-client-files",
  "aulora-client-notices",
  "aulora-conversation",
+ "aulora-desktop-board",
  "aulora-desktop-notes",
+ "aulora-desktop-people",
+ "aulora-drive-gpui",
  "aulora-feature",
  "aulora-for-you",
+ "aulora-from-1x",
  "aulora-local-files",
  "aulora-media",
+ "aulora-people",
+ "aulora-player",
  "aulora-preferences",
  "aulora-prose",
  "aulora-settings-desktop",
@@ -916,6 +955,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-desktop-board"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-boards",
+ "aulora-client-board",
+ "aulora-client-chat",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-prose",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-desktop-notes"
 version = "0.1.0"
 dependencies = [
@@ -935,6 +996,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-desktop-people"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-avatars",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-people",
+ "aulora-storage",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "image",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-documents"
 version = "0.1.0"
 dependencies = [
@@ -942,6 +1023,42 @@ dependencies = [
  "quick-xml",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aulora-drive"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-clean",
+ "aulora-client-edit",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aulora-drive-gpui"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-client-edit",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-drive",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "serde_json",
 ]
 
 [[package]]
@@ -1008,6 +1125,17 @@ dependencies = [
  "gpui",
  "jiff 0.2.46",
  "serde_json",
+]
+
+[[package]]
+name = "aulora-from-1x"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1266,6 +1394,24 @@ dependencies = [
  "image",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aulora-player"
+version = "0.1.0"
+dependencies = [
+ "aulora-ui-gpui",
+ "gpui",
+ "image",
+ "libloading",
+ "objc2 0.6.5",
+ "objc2-av-foundation",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -6253,7 +6399,9 @@ dependencies = [
  "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-core-media",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
 ]

@@ -29,7 +29,7 @@ impl One {
         }
         // A push has to be answered soon, and the server decided about it already.
         let account = cx.accounts.account(self.number);
-        let listed = account.is_some_and(|account| account.lists.me().is_some());
+        let listed = account.is_some_and(|account| account.lists().me().is_some());
         let waits = saying.reason.is_some() && !(listed && self.choices.is_known());
         let Some(book) = self.book.as_ref().filter(|_| !waits) else {
             self.sayings.push(saying);
@@ -72,10 +72,10 @@ impl One {
         let Some(account) = cx.accounts.account(self.number) else {
             return false;
         };
-        let known = account.lists.me().is_some();
+        let known = account.lists().me().is_some();
         match saying.place.channel() {
             Some(channel) if known || saying.wake.is_none() => {
-                account.lists.channel(channel).is_some()
+                account.lists().channel(channel).is_some()
             }
             _ => true,
         }
@@ -151,7 +151,7 @@ impl One {
         cx.step.shows.push(notice);
     }
 
-    fn words_of(&self, saying: &Saying, account: &Account) -> (Said, Option<i64>) {
+    fn words_of(&self, saying: &Saying, account: &dyn Known) -> (Said, Option<i64>) {
         let who = saying.who.as_ref();
         let who = who.map_or("Someone", |who| name(account, who));
         let thread = matches!(saying.place, Place::Thread { .. });

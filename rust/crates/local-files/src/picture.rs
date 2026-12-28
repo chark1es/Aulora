@@ -96,6 +96,23 @@ pub fn drawn(bytes: &[u8], most: u32) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![Frame::new(picture)])))
 }
 
+/// The same picture after so many quarter turns clockwise. Nothing if it has no pixels.
+pub fn turned(picture: &Arc<RenderImage>, turns: u8) -> Option<Arc<RenderImage>> {
+    if turns.is_multiple_of(4) {
+        return Some(picture.clone());
+    }
+    let size = picture.size(0);
+    let wide = u32::try_from(size.width.0).ok()?;
+    let high = u32::try_from(size.height.0).ok()?;
+    let own = image::RgbaImage::from_raw(wide, high, picture.as_bytes(0)?.to_vec())?;
+    let turned = match turns % 4 {
+        1 => image::imageops::rotate90(&own),
+        2 => image::imageops::rotate180(&own),
+        _ => image::imageops::rotate270(&own),
+    };
+    Some(Arc::new(RenderImage::new(vec![Frame::new(turned)])))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +124,29 @@ mod tests {
         let to = &mut Cursor::new(&mut bytes);
         picture.write_to(to, ImageFormat::Png).unwrap();
         bytes
+    }
+
+    #[test]
+    fn a_picture_turns_clockwise() {
+        // Red and green beside each other.
+        let mut picture = RgbaImage::from_pixel(2, 1, Rgba([255, 0, 0, 255]));
+        picture.put_pixel(1, 0, Rgba([0, 255, 0, 255]));
+        let mut bytes = vec![];
+        let to = &mut Cursor::new(&mut bytes);
+        picture.write_to(to, ImageFormat::Png).unwrap();
+        let own = drawn(&bytes, 100).unwrap();
+        let colors = |turns| {
+            let turned = turned(&own, turns).unwrap();
+            let size = turned.size(0);
+            let first = turned.as_bytes(0).unwrap()[..3].to_vec();
+            ((size.width.0, size.height.0), first)
+        };
+        // Blue comes first here.
+        let (red, green) = (vec![0, 0, 255], vec![0, 255, 0]);
+        assert_eq!(colors(0), ((2, 1), red.clone()));
+        assert_eq!(colors(1), ((1, 2), red));
+        assert_eq!(colors(2), ((2, 1), green.clone()));
+        assert_eq!(colors(3), ((1, 2), green));
     }
 
     #[test]

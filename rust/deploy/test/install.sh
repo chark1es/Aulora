@@ -90,20 +90,21 @@ for path in oauth/github oauth/google/calendar oauth/google/picker oauth/github/
   bots/v1/api/query bots/token api/webhooks/a/b api/mcp api/auth/callback/github \
   v2/connections/go v2/github/webhook v2/calendar/notify v2/files/content/x v2/guest/preview \
   .well-known/aulora-v2.json .well-known/aulora.json; do
-  if get "http://localhost:8080/$path" | has 'This server runs Aulora'; then
+  if get "http://localhost:8080/$path" | has 'src="/assets/app-boot\.'; then
     fail "/$path shows the client"
   fi
 done
 # And these are the client's own.
 for path in '' invite/code reset auth/return; do
-  get "http://localhost:8080/$path" | has 'This server runs Aulora' || fail "/$path isn't the client"
+  get "http://localhost:8080/$path" | has 'src="/assets/app-boot\.' || fail "/$path isn't the client"
 done
 
 # Links of guests, as 2.0 and 1.x write them. A browser keeps the code to itself.
 for path in call/guest call/guest/ 'call/guest?from=mail'; do
   get -D "$work/headers" "http://localhost:8080/$path" > "$work/page"
   grep -q '<title>Join a call' "$work/page" || fail "/$path isn't the page for guests"
-  if grep -q 'This server runs Aulora' "$work/page"; then fail "/$path shows the client"; fi
+  grep -q 'src="/assets/guest-boot\.' "$work/page" || fail "/$path starts no program"
+  if grep -q '/assets/app' "$work/page"; then fail "/$path shows the client"; fi
   for header in 'cache-control: no-store' 'referrer-policy: no-referrer' 'content-type: text/html' \
     "content-security-policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self';"; do
     [ "$(grep -ci "^$header" "$work/headers")" = 1 ] || { cat "$work/headers"; fail "/$path lacks $header"; }
@@ -150,7 +151,15 @@ for path in '' v2/config v2/connections/github-app/start v2/connections/github-a
   if grep -q 'github' "$work/policies"; then fail "/$path may send forms to GitHub"; fi
 done
 
-step 'the web client gets the headers that it asks for, and an old tab hears what is gone'
+step 'the web client in the image is whole, packed, and gets the headers that it asks for'
+docker cp "$(compose ps -q proxy):/srv" "$work/image"
+python3 -I "$here/web.py" http://localhost:8080 "$work/image/aulora"
+docker cp "$(compose ps -q proxy):/licenses/web-client.txt" "$work/web-client.txt"
+for name in 'DM Sans' 'Space Grotesk' leptos; do
+  grep -q "^$name" "$work/web-client.txt" || fail "the licences of the client lack $name"
+done
+
+step 'after an update an old tab still gets its files'
 # Two versions, by the real bundler and with next to nothing in them.
 client() {
   printf 'services: {proxy: {volumes: ["%s:/srv/aulora:ro"]}}\n' "$WEB/$1" > "$site/compose.override.yaml"
@@ -161,10 +170,12 @@ client() {
 client first
 python3 -I "$here/web.py" http://localhost:8080 "$WEB/first"
 client next
-python3 -I "$here/web.py" http://localhost:8080 "$WEB/next" "$WEB/first"
+python3 -I "$here/web.py" http://localhost:8080 "$WEB/next" "$WEB/first" "$work/image/aulora"
 rm -f -- "$site/compose.override.yaml"
 compose up -d proxy
 proxy_ready
+# The way back is an update like any other.
+python3 -I "$here/web.py" http://localhost:8080 "$work/image/aulora" "$WEB/next" "$WEB/first"
 
 step 'uploads over the limit stop at the proxy'
 truncate -s 105000000 "$work/large"

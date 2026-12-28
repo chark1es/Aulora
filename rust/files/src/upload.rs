@@ -154,21 +154,22 @@ impl<S: ObjectStore> Files<S> {
         digest: &[u8],
         length: i64,
     ) -> Result<Loaded, Error> {
-        let max = usize::try_from(length).map_err(|_| Error::Altered)? + crypto::OVERHEAD;
-        let envelope = match self.store.get(key, max).await {
+        let max = usize::try_from(length).map_err(|_| Error::Altered)?;
+        let envelope = match self.store.get(key, crypto::largest(max)).await {
             Err(StoreError::TooLarge) => return Err(Error::Altered),
             found => found?.ok_or(Error::Missing)?,
         };
         let binding = crypto::Binding { key, file, digest };
-        let (plaintext, version) = crypto::open(&*self.keys, &binding, &envelope)?;
+        let (sha256, stored) = (Sha256::digest(&envelope).to_vec(), envelope.len() as i64);
+        let (plaintext, version) = crypto::open_all(&*self.keys, &binding, envelope)?;
         if plaintext.len() as i64 != length || self.digests.content(&plaintext) != digest {
             return Err(Error::Altered);
         }
         Ok(Loaded {
             bytes: plaintext,
             version,
-            sha256: Sha256::digest(&envelope).to_vec(),
-            length: envelope.len() as i64,
+            sha256,
+            length: stored,
         })
     }
 }

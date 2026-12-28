@@ -325,11 +325,23 @@ impl Palette {
         rows.collect()
     }
 
+    /// The first row in view, or the one that it goes to with the next frame. GPUI's own answer
+    /// is for tests alone, and is always the first row of such a list.
+    fn top(&self) -> usize {
+        let scroll = self.scroll.0.borrow();
+        if let Some(next) = &scroll.deferred_scroll_to_item {
+            return next.item_index;
+        }
+        // All rows are equally high. Half a pixel, because a row can begin a little later than
+        // it should.
+        let above = px(0.5) - scroll.base_handle.offset().y;
+        (above / kit::space(SIDE)).max(0.) as usize
+    }
+
     /// Leads to each group, by its picture.
     fn groups(&self, cx: &Context<Self>) -> Div {
         let colors = self.host.colors(cx);
-        let top = self.scroll.logical_scroll_top_index();
-        let now = self.picker.section_of(top);
+        let now = self.picker.section_of(self.top());
         let each = self.picker.sections().into_iter().map(|(section, row)| {
             let sign = match section {
                 Section::Group(group) => Group::sample(group),
