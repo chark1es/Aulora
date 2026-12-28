@@ -45,6 +45,8 @@ struct Records {
     excused: HashMap<String, i64>,
     /// The operations that a G8 names.
     doubted: HashSet<String>,
+    /// The saves carried by a push whose G8 a person has reviewed.
+    reviewed: HashSet<String>,
     annotated: HashSet<String>,
     /// In the ledger, and not yet matched against the sessions' digests.
     unmatched: HashSet<String>,
@@ -109,6 +111,12 @@ async fn records(world: &World) -> Records {
             world,
             "SELECT operation FROM drive_gaps
              WHERE link_id=$1 AND reason='G8' AND operation IS NOT NULL",
+        )
+        .await,
+        reviewed: ids(
+            world,
+            "SELECT p.queued_revision::text FROM drive_gaps g JOIN drive_reviews r ON r.gap_id=g.id
+             JOIN drive_pushes p ON p.operation=g.operation WHERE g.link_id=$1",
         )
         .await,
         annotated: ids(
@@ -374,7 +382,10 @@ async fn proofs_and_echoes(world: &World, records: &Records) -> Check {
         .unwrap();
         ensure!(!imported, "an import was pushed back as an echo");
         if !irregular.contains(&write.revision) {
-            ensure!(carried.insert(queued), "save {queued} was committed twice");
+            // After a review it is sent again if Drive does not show it.
+            let reviewed = records.reviewed.contains(&queued.to_string());
+            let first = carried.insert(queued) || reviewed;
+            ensure!(first, "save {queued} was committed twice");
         } else if disclosed.contains(&write.revision) && records.state == "active" {
             let noted = records.noticed(&write.revision, session);
             ensure!(noted, "late completion {} went unnoticed", write.revision);

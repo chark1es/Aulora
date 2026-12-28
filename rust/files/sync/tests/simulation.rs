@@ -12,13 +12,16 @@ use aulora_sync::Planted;
 use common::{runner::setting, *};
 
 /// What any full run must have been through.
-const REQUIRED: [&str; 18] = [
+const REQUIRED: [&str; 21] = [
     "Aulora committed",
     "resumed",
     "ended Active",
     "ended Stopped",
     "owed delivery",
     "owed revision",
+    "copy delivered: true",
+    "resolution delivered",
+    "reviewed",
     "captured",
     "pin acked-unproven",
     "G1 a listing left it out",
@@ -121,4 +124,33 @@ fn catches_taking_an_earlier_row_for_an_older_revision() {
 #[test]
 fn catches_looking_for_nothing_after_the_watch() {
     caught(Planted::OlderBySeq, 471, "first seen after the watch");
+}
+
+#[test]
+fn catches_a_capture_that_nobody_verified() {
+    caught(Planted::UnverifiedCapture, 1, "other bytes than Drive");
+}
+
+#[test]
+fn catches_an_order_taken_from_the_times() {
+    caught(Planted::ChainByTime, 1, "no proof of their order");
+}
+
+#[test]
+fn catches_a_pin_spent_on_the_head() {
+    caught(
+        Planted::PinWithoutLooking,
+        1,
+        "though Drive had shown it as the head",
+    );
+}
+
+#[test]
+fn catches_a_pin_asked_for_twice_unread() {
+    caught(Planted::AskAgainUnread, 1, "its flag not read since");
+}
+
+#[test]
+fn catches_going_over_a_revision_that_could_not_be_captured() {
+    caught(Planted::GapEndsDoubt, 1, "went over it");
 }

@@ -103,7 +103,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let holder = Holder::new(&link.holder);
         let bytes = self.bytes_of(&holder, &link.file, copy.revision).await?;
         let budget = claim.budget(Phase::Job);
-        while !copy.created {
+        // Known to be there: nothing to ask.
+        let mut there = copy.created;
+        while !there {
             let call = self.copy_call(link, crate::rules::REQUEST_MS);
             let found = self
                 .call(budget, point!("metadata"), || {
@@ -111,12 +113,15 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 })
                 .await;
             match found {
-                Ok(_) => break,
+                Ok(_) => {
+                    there = true;
+                    continue;
+                }
                 Err(Error::Drive(DriveError::NotFound)) => {}
                 Err(error) => return Err(error),
             }
             match self.create_whole(claim, link, copy, &bytes).await? {
-                Ok(()) | Err(DriveError::Exists) => break,
+                Ok(()) | Err(DriveError::Exists) => there = true,
                 Err(error) if error.retryable() && self.back_off(budget).await? => {}
                 Err(error) => return Err(error.into()),
             }
