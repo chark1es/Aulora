@@ -1,5 +1,6 @@
 //! Connected accounts and GitHub in a whole window, with the keyboard alone.
 use crate::{chat::tests::Stage, desktop::tests::type_in};
+use aulora_api::{Code, Failure, Id, Server};
 use gpui::TestAppContext;
 use serde_json::{Value, json};
 
@@ -72,4 +73,60 @@ fn a_comment_is_written_and_sent_with_the_keyboard_alone(cx: &mut TestAppContext
     );
     // The server doesn't have it yet, and the page says so.
     assert!(stage.page(cx).contains("Not sent yet"));
+}
+
+#[gpui::test]
+fn a_transcript_is_read_and_corrected_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("meetings/transcript/roof", cx);
+    let transcript = json!({
+        "id": "roof", "call": "c1", "channel": null, "meeting": null, "startedBy": "eli",
+        "startedAt": 1_800_000_000_000_i64, "endedAt": 1_800_000_600_000_i64, "status": "ended",
+        "title": "Roof repairs", "lines": 1, "summary": "none", "expiresAt": null,
+        "canEdit": true,
+    });
+    let line = json!({
+        "id": "l1", "speaker": "user:eli", "name": "Eli", "text": "We need new tyles",
+        "startMs": 0, "endMs": 1_000, "confidence": null, "language": null, "edited": false,
+    });
+    let live = json!({"transcript": transcript, "lines": [line]});
+    stage.snapshot("transcript:roof", 1, live, cx);
+    let detail = json!({
+        "transcript": transcript, "summary": null, "summaryModel": null, "summaryAt": null,
+        "summaryEditedAt": null, "summaryError": null, "summariesGoTo": null,
+    });
+    stage.answer("transcripts.get", &detail, cx);
+    let lines = json!({"lines": [line], "next": null});
+    stage.answer("transcripts.lines", &lines, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Roof repairs"), "{page}");
+    assert!(page.contains("We need new tyles"), "{page}");
+    // Whoever reads this has to know whose voices are missing.
+    assert!(page.contains("Whoever joined with a phone app"), "{page}");
+
+    stage.tab_to("Correct what Eli said at 0:00", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Part 1");
+    type_in(stage.window, " today", cx);
+    stage.tab_to("Save", cx);
+    stage.press("enter", cx);
+    stage.wait("the correction", cx, |this, _| {
+        this.left("transcripts.edit_line").len() == 1
+    });
+    let sent = stage.left("transcripts.edit_line")[0].clone();
+    assert_eq!(sent["args"]["line"], "l1");
+    assert!(sent["args"]["text"].as_str().unwrap().contains("today"));
+    assert!(stage.page(cx).contains("Not saved yet"));
+
+    // It is refused, so the words stay in their field.
+    let error = Failure {
+        code: Code::Denied,
+        message: "You can’t correct this any more.".into(),
+        retry_after_ms: None,
+    };
+    let op = Id::new(sent["op"].as_str().unwrap()).unwrap();
+    stage.hear(Server::Failed { op, error }, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("You can’t correct this any more."), "{page}");
+    assert!(page.contains("today"), "{page}");
 }

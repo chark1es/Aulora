@@ -838,6 +838,87 @@ fn a_refusal_of_the_outbox_can_be_given_up() {
     assert!(app.outbox.is_empty() && app.services.letters().is_empty());
 }
 
+const PULL: &str = "https://github.com/ridgeline/maps/pull/7";
+
+fn pull(title: &str) -> Value {
+    json!({"url": PULL, "title": title, "kind": "pull", "state": "open"})
+}
+
+/// The title under a message, and whether its author showed it to everyone.
+fn under(app: &App, message: &str) -> Vec<(String, bool)> {
+    let shown = app.services.linked().of(&id(message));
+    let shown = shown
+        .iter()
+        .map(|one| (one.shared.title.clone(), one.by_author));
+    shown.collect()
+}
+
+fn see(app: &mut App, message: &str) {
+    let seen = [
+        (id(message), format!("See {PULL}")),
+        (id("other"), "Lunch?".into()),
+    ];
+    app.call(|services, accounts, now| services.see_messages(accounts, &seen, now));
+}
+
+#[test]
+fn a_reader_without_an_account_sees_only_what_the_author_showed() {
+    let mut app = App::online();
+    app.links(&[]);
+    see(&mut app, "m1");
+    let (ticket, asked) = app.request("github.cards");
+    // Nobody hears about a message without such a link.
+    assert!(asked.to_string().contains("m1") && !asked.to_string().contains("other"));
+    app.reply(ticket, 200, "[]".into());
+    assert!(under(&app, "m1").is_empty());
+    assert!(!app.is_asked("github/resolve"));
+    assert!(app.services.linked().own(&id("m1")).is_empty());
+
+    app.event("chat:general", "github", json!({"message": "m1"}));
+    let shared = json!([{"message": "m1", "shared": pull("Faster maps")}]);
+    app.answer("github.cards", shared);
+    assert_eq!(under(&app, "m1"), [(String::from("Faster maps"), true)]);
+}
+
+#[test]
+fn what_an_account_sees_goes_with_it() {
+    let mut app = App::connected();
+    see(&mut app, "m1");
+    app.answer("github.cards", json!([]));
+    app.answer(
+        "github/resolve",
+        json!([{"url": PULL, "now": pull("Secret plan")}]),
+    );
+    assert_eq!(under(&app, "m1"), [(String::from("Secret plan"), false)]);
+    app.event("user:mira", "connection", json!({"service": "github"}));
+    app.links(&[github("c9")]);
+    assert!(under(&app, "m1").is_empty());
+    // The other account can't see it.
+    app.answer("github/resolve", json!([{"url": PULL, "now": null}]));
+    assert!(under(&app, "m1").is_empty());
+    app.close("workspace");
+    assert!(app.services.linked().own(&id("m1")).is_empty());
+}
+
+#[test]
+fn an_author_shows_a_title_after_reading_what_others_will_see() {
+    let mut app = App::connected();
+    see(&mut app, "m1");
+    app.answer("github.cards", json!([]));
+    app.call(|services, accounts, now| services.open_preview(accounts, PULL, now));
+    assert!(app.services.linked().preview(PULL).unwrap().is_loading());
+    let preview = json!({"id": "p1", "private": true, "shared": pull("Faster maps")});
+    app.answer("github/preview", preview);
+    let found = app.services.linked().preview(PULL).unwrap().get().unwrap();
+    assert!(found.private);
+    let preview = found.id.clone();
+    app.call(|services, accounts, now| services.share_link(accounts, id("m1"), preview, now).1);
+    let sent = app.left("github.shareLink");
+    assert_eq!(sent[0]["args"], json!({"message": "m1", "preview": "p1"}));
+    app.call(Services::close_preview);
+    assert!(app.services.linked().preview(PULL).is_none());
+}
+
 #[test]
 fn a_calendar_without_a_connection_shows_what_it_knows_and_reminds_once() {
     let mut app = App::connected();
@@ -869,6 +950,40 @@ fn a_calendar_without_a_connection_shows_what_it_knows_and_reminds_once() {
     app.pass(MINUTE);
     app.call(Services::tick);
     assert_eq!(count(&app), 1);
+}
+
+#[test]
+fn a_start_reminds_again_of_what_is_still_to_come() {
+    let reminders = |app: &App| -> Vec<String> {
+        let all = app.says.iter().filter_map(|say| match say {
+            Say::Remind(entry) => Some(entry.title.clone()),
+            _ => None,
+        });
+        all.collect()
+    };
+    let mut app = App::connected();
+    let all = [
+        event("Begun", START + 40 * MINUTE),
+        event("Call", START + HOUR),
+        event("Lunch", START + 2 * HOUR),
+    ];
+    app.answer("calendar.list", work());
+    app.answer("calendar.events", events(&all));
+    app.pass(30 * MINUTE + 100);
+    app.pass(25 * MINUTE);
+    assert_eq!(reminders(&app), ["Begun", "Call"]);
+    app.restart();
+    assert_eq!(reminders(&app), ["Call"]);
+    app.pass(MINUTE);
+    app.call(Services::tick);
+    assert_eq!(reminders(&app), ["Call"]);
+
+    // Another setting sends nothing at once, and a start knows it before it reminds.
+    app.call(|services, accounts, now| services.set_reminder(accounts, Some(60), now));
+    assert_eq!(reminders(&app), ["Call"]);
+    app.call(|services, accounts, now| services.set_reminder(accounts, None, now));
+    app.restart();
+    assert!(reminders(&app).is_empty());
 }
 
 #[test]
@@ -909,6 +1024,21 @@ fn a_reminder_goes_with_its_event_and_no_other() {
     );
     app.links(&[]);
     assert_eq!(reminders(&app).1, ["Call", "Lunch"]);
+}
+
+#[test]
+fn a_reminder_of_long_ago_goes_as_well() {
+    let mut app = App::connected();
+    app.answer("calendar.list", work());
+    let call = event("Call", START + HOUR);
+    app.answer("calendar.events", events(&[call]));
+    app.pass(50 * MINUTE + 100);
+    let gone = |app: &App| app.says.iter().any(|say| matches!(say, Say::Forget(_)));
+    // Days later the list is about other days, and the call isn't in it.
+    app.pass(3 * DAY);
+    assert!(!gone(&app));
+    app.answer("calendar.events", events(&[]));
+    assert!(gone(&app));
 }
 
 #[test]
@@ -1054,4 +1184,292 @@ fn a_meeting_that_the_server_has_leaves_no_draft_to_send_again() {
     // Nobody has the form open any more.
     app.done("meetings.create", json!("m1"));
     assert_eq!(app.services.draft("meeting"), Some(""));
+}
+
+fn lobby(call: &str, names: &[&str]) -> Value {
+    let guest = |name: &&str| {
+        json!({
+            "guest": name, "name": name, "affiliation": null, "requestedAt": START,
+            "expiresAt": START + 10 * MINUTE,
+        })
+    };
+    let pending: Vec<_> = names.iter().map(guest).collect();
+    json!({"call": call, "lobby": {"pending": pending, "admitted": []}})
+}
+
+/// A meeting that Mira hosts, with a call that goes on.
+fn hosted() -> Value {
+    let mut meeting = meeting("roadmap", START, true);
+    meeting["hosts"] = json!(true);
+    meeting["call"] = json!("call");
+    meeting
+}
+
+fn waits(app: &App) -> Vec<String> {
+    let call = id("call");
+    let lobbies = app.services.guests().lobbies();
+    let guests = lobbies.pending(&call, app.now().unix);
+    guests.map(|guest| guest.name.clone()).collect()
+}
+
+#[test]
+fn a_host_sees_who_waits_and_an_old_answer_takes_nobody_away() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[hosted()]));
+    // While that is on its way, somebody knocks.
+    app.event("meetings", "lobby", lobby("call", &["Ada"]));
+    assert_eq!(waits(&app), ["Ada"]);
+    app.answer("guests.lobby", json!({"pending": [], "admitted": []}));
+    assert_eq!(waits(&app), ["Ada"]);
+    app.event("meetings", "lobby", lobby("call", &["Ada", "Ben"]));
+    assert_eq!(waits(&app), ["Ada", "Ben"]);
+    // It is known now, and only the stream has something new to say.
+    app.event(
+        "meetings",
+        "meeting",
+        json!({"id": "roadmap", "meeting": hosted()}),
+    );
+    assert!(!app.is_asked("guests.lobby"));
+
+    app.call(|services, accounts, now| services.answer_guest(accounts, id("Ada"), true, now));
+    assert_eq!(app.left("guests.admit")[0]["args"]["guest"], "Ada");
+    // Nobody answered Ben for ten minutes.
+    app.pass(10 * MINUTE + 100);
+    assert!(waits(&app).is_empty());
+    app.close("meetings");
+    assert!(!app.services.guests().lobbies().answers(&id("call")));
+}
+
+#[test]
+fn a_link_is_shown_once_and_the_server_sees_only_its_code() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[hosted()]));
+    let hosted = Hosted::Meeting(id("roadmap"));
+    let new = NewLink {
+        hosted: hosted.clone(),
+        label: " Roofers ".into(),
+        life_ms: HOUR,
+        max_uses: 5,
+    };
+    app.call(|services, accounts, now| services.open_guests(accounts, &hosted, now));
+    app.answer("guests.links", json!([]));
+    app.call(|services, accounts, now| services.make_link(accounts, new.clone(), now));
+    assert!(app.services.guests().is_making());
+    assert!(app.services.guests().made(&hosted).is_none());
+    let sent = app.left("guests.create_link")[0]["args"].clone();
+    assert_eq!(
+        (&sent["label"], &sent["maxUses"]),
+        (&json!("Roofers"), &json!(5))
+    );
+
+    app.done("guests.create_link", json!({}));
+    let made = app.services.guests().made(&hosted).unwrap();
+    let code = sent["code"].as_str().unwrap();
+    let address = format!("https://chat.example.org/call/guest#{code}");
+    assert_eq!(made.expose(), address);
+    assert!(!format!("{:?}", app.says).contains(code));
+    // Another page doesn't show it.
+    let other = Hosted::Meeting(id("board"));
+    assert!(app.services.guests().made(&other).is_none());
+    assert!(app.is_asked("guests.links"));
+    app.call(Services::put_link_away);
+    assert!(app.services.guests().made(&hosted).is_none());
+
+    app.call(|services, accounts, now| services.make_link(accounts, new, now));
+    let last = app.left("guests.create_link")[1]["op"].clone();
+    app.hear(Server::Failed {
+        op: id(last.as_str().unwrap()),
+        error: failure(Code::Denied, "Guests are turned off."),
+    });
+    let guests = app.services.guests();
+    assert_eq!(guests.problem(), Some("Guests are turned off."));
+    assert!(guests.made(&hosted).is_none() && !guests.is_making());
+}
+
+fn transcript(name: &str, summary: &str) -> Value {
+    json!({
+        "id": name, "call": "call", "channel": null, "meeting": null, "startedBy": "eli",
+        "startedAt": START, "endedAt": START + HOUR, "status": "ended", "title": name,
+        "lines": 2, "summary": summary, "expiresAt": null, "canEdit": true,
+    })
+}
+
+fn detail_of(name: &str, summary: &str) -> Value {
+    json!({
+        "transcript": transcript(name, summary), "summary": null, "summaryModel": null,
+        "summaryAt": null, "summaryEditedAt": null, "summaryError": null,
+        "summariesGoTo": "summaries.example",
+    })
+}
+
+fn said(name: &str, at: i64) -> Value {
+    json!({
+        "id": name, "speaker": "user:eli", "name": "Eli", "text": name, "startMs": at,
+        "endMs": at + 500, "confidence": null, "language": null, "edited": false,
+    })
+}
+
+fn library(all: &[Value]) -> Value {
+    json!({
+        "transcripts": all,
+        "service": {
+            "installed": true, "ready": true, "model": "m", "modelStatus": "ready",
+            "progress": null, "error": null,
+        },
+    })
+}
+
+fn words(app: &App, name: &str) -> Vec<String> {
+    let sheet = app.services.transcripts().sheet(&id(name)).unwrap();
+    let turns = sheet.reading().turns();
+    let lines = turns.iter().flat_map(|turn| &turn.lines);
+    lines.map(|line| line.text.clone()).collect()
+}
+
+fn live(name: &str, lines: &[Value]) -> Value {
+    json!({"transcript": transcript(name, "none"), "lines": lines})
+}
+
+#[test]
+fn a_transcript_is_read_to_its_beginning_and_by_two_tabs_at_once() {
+    let mut app = App::online();
+    let roof = id("roof");
+    app.call(|services, accounts, now| services.open_transcript(accounts, &roof, now));
+    app.snapshot("transcript:roof", live("roof", &[said("late", 9_000)]));
+    let next = json!({"startMs": 1_000, "place": 1});
+    app.answer(
+        "transcripts.lines",
+        json!({"lines": [said("first", 0)], "next": next}),
+    );
+    // The second page breaks off.
+    app.refuse("transcripts.lines", &failure(Code::Unavailable, "Later."));
+    let sheet = app.services.transcripts().sheet(&roof).unwrap();
+    assert!(sheet.problem().is_some() && !sheet.is_loading());
+    assert_eq!(words(&app, "roof"), ["first", "late"]);
+    app.asked.clear();
+    app.call(|services, accounts, now| services.open_transcript(accounts, &roof, now));
+    assert!(!app.is_asked("transcripts.lines"));
+
+    app.call(|services, accounts, now| services.reread_transcript(accounts, &roof, now));
+    let all = [said("first", 0), said("middle", 4_000), said("late", 9_000)];
+    app.answer("transcripts.lines", json!({"lines": all, "next": null}));
+    // Somebody corrects a line while others read.
+    let mut fixed = said("middle", 4_000);
+    fixed["text"] = json!("the middle");
+    app.event("transcript:roof", "line", fixed);
+    assert_eq!(words(&app, "roof"), ["first", "the middle", "late"]);
+
+    // One tab is closed, and the other goes on.
+    app.call(|services, accounts, now| services.leave_transcript(accounts, &roof, now));
+    app.event("transcript:roof", "line", said("end", 9_800));
+    assert_eq!(words(&app, "roof").len(), 4);
+    app.close("transcript:roof");
+    let sheet = app.services.transcripts().sheet(&roof).unwrap();
+    assert!(sheet.closed().is_some() && sheet.reading().turns().is_empty());
+    app.call(|services, accounts, now| services.leave_transcript(accounts, &roof, now));
+    assert!(app.services.transcripts().sheet(&roof).is_none());
+}
+
+#[test]
+fn a_break_in_the_connection_leaves_no_gap_in_a_transcript() {
+    let mut app = App::online();
+    let roof = id("roof");
+    app.call(|services, accounts, now| services.open_transcript(accounts, &roof, now));
+    app.snapshot("transcript:roof", live("roof", &[said("first", 0)]));
+    app.answer(
+        "transcripts.lines",
+        json!({"lines": [said("first", 0)], "next": null}),
+    );
+    app.cut();
+    app.reconnect();
+    let all = [said("first", 0), said("missed", 2_000)];
+    app.answer("transcripts.lines", json!({"lines": all, "next": null}));
+    assert_eq!(words(&app, "roof"), ["first", "missed"]);
+}
+
+#[test]
+fn a_search_goes_on_until_it_finds_something() {
+    let mut app = App::online();
+    app.call(Services::open_library);
+    app.snapshot("transcripts", library(&[transcript("roof", "none")]));
+    app.call(|services, accounts, now| services.look_for(accounts, " tiles ", now));
+    let next = json!({"startedAt": START, "transcript": "roof", "after": null});
+    app.answer("transcripts.search", json!({"hits": [], "next": next}));
+    assert!(app.services.transcripts().search().is_busy());
+    let hit = json!({"transcript": transcript("roof", "none"), "line": said("tiles", 0)});
+    app.answer("transcripts.search", json!({"hits": [hit], "next": next}));
+    let search = app.services.transcripts().search();
+    assert_eq!(search.words().as_deref(), Some("One line"));
+    assert!(search.has_more() && !search.is_busy());
+
+    // An answer to an earlier search shows nowhere.
+    app.call(Services::look_further);
+    let (late, _) = app.request("transcripts.search");
+    app.call(|services, accounts, now| services.look_for(accounts, "rope", now));
+    app.reply(late, 200, json!({"hits": [hit], "next": null}).to_string());
+    assert!(app.services.transcripts().search().hits().is_empty());
+    app.answer("transcripts.search", json!({"hits": [hit], "next": null}));
+
+    // It is deleted for everyone, and so it isn't found any more either.
+    let gone = json!({"id": "roof", "transcript": null});
+    app.event("transcripts", "transcript", gone);
+    let transcripts = app.services.transcripts();
+    assert!(transcripts.shelf().unwrap().all().is_empty());
+    assert!(transcripts.search().hits().is_empty());
+}
+
+#[test]
+fn a_file_has_all_of_a_transcript_or_is_none() {
+    let mut app = App::online();
+    let roof = id("roof");
+    app.call(|services, accounts, now| services.open_transcript(accounts, &roof, now));
+    app.call(|services, accounts, now| services.export(accounts, &roof, now));
+    let next = json!({"startMs": 1_000, "place": 1});
+    app.answer(
+        "transcripts.export",
+        json!({"text": "# Roof\n", "next": next}),
+    );
+    app.answer(
+        "transcripts.export",
+        json!({"text": "Eli: tiles\n", "next": null}),
+    );
+    let text = "# Roof\nEli: tiles\n".to_owned();
+    let transcript = roof.clone();
+    assert!(app.says.contains(&Say::Exported { transcript, text }));
+
+    app.says.clear();
+    app.call(|services, accounts, now| services.export(accounts, &roof, now));
+    app.answer(
+        "transcripts.export",
+        json!({"text": "# Roof\n", "next": next}),
+    );
+    app.refuse("transcripts.export", &failure(Code::Unavailable, "Later."));
+    assert_eq!(app.told(), ["Later."]);
+    assert!(
+        !app.says
+            .iter()
+            .any(|say| matches!(say, Say::Exported { .. }))
+    );
+    let sheet = app.services.transcripts().sheet(&roof).unwrap();
+    assert!(!sheet.is_exporting());
+}
+
+#[test]
+fn a_summary_that_never_comes_can_be_asked_for_again() {
+    use aulora_client_calls::transcript::summary;
+    let mut app = App::online();
+    let roof = id("roof");
+    app.call(|services, accounts, now| services.open_transcript(accounts, &roof, now));
+    app.snapshot("transcript:roof", live("roof", &[]));
+    app.answer("transcripts.get", detail_of("roof", "none"));
+    app.call(|services, accounts, now| services.summarize(accounts, roof.clone(), now));
+    app.done("transcripts.summarize", json!(null));
+    app.answer("transcripts.get", detail_of("roof", "pending"));
+    let button = |app: &App| {
+        let sheet = app.services.transcripts().sheet(&roof).unwrap();
+        summary(sheet.detail().get().unwrap(), sheet.pending_ms(app.now())).button
+    };
+    assert_eq!(button(&app), None);
+    app.pass(11 * MINUTE);
+    assert_eq!(button(&app), Some("Ask again"));
 }

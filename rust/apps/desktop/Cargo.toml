@@ -28,6 +28,7 @@ aulora-desktop-board = { path = "../../crates/desktop-board" }
 aulora-drive-gpui = { path = "../../crates/drive-gpui" }
 aulora-desktop-notes = { path = "../../crates/desktop-notes" }
 aulora-feature = { path = "../../crates/feature" }
+aulora-pdf-view = { path = "../../crates/pdf-view" }
 aulora-desktop-people = { path = "../../crates/desktop-people" }
 aulora-people = { path = "../../crates/people" }
 aulora-from-1x = { path = "../../crates/from-1x" }

@@ -3,6 +3,7 @@
 mod emoji;
 mod find;
 mod lane;
+mod paper;
 #[cfg(test)]
 pub(crate) mod tests;
 mod viewer;
@@ -25,7 +26,8 @@ use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     KeyDownEvent, SharedString, Subscription, Window, div, prelude::*,
 };
-use lane::{Lane, OpenPicture, OpenThread};
+use lane::{Lane, OpenPdf, OpenPicture, OpenThread};
+use paper::Paper;
 use viewer::{Closed, Viewer};
 
 /// What is beside the messages.
@@ -34,9 +36,31 @@ enum Side {
     Pins(FocusHandle),
 }
 
-/// A picture in place of everything else, and where it came from.
+/// What can take the place of everything else.
+enum Shown {
+    Picture(Entity<Viewer>),
+    Pdf(Entity<Paper>),
+}
+
+impl Shown {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self {
+            Self::Picture(viewer) => viewer.focus_handle(cx),
+            Self::Pdf(paper) => paper.focus_handle(cx),
+        }
+    }
+
+    fn drawn(&self) -> AnyElement {
+        match self {
+            Self::Picture(viewer) => viewer.clone().into_any_element(),
+            Self::Pdf(paper) => paper.clone().into_any_element(),
+        }
+    }
+}
+
+/// A picture or a PDF in place of everything else, and where it came from.
 struct Viewing {
-    viewer: Entity<Viewer>,
+    shown: Shown,
     from: Entity<Lane>,
     message: Id,
     _closed: Subscription,
@@ -57,7 +81,7 @@ pub struct ChatView {
     acting: Acting,
     /// The message that this tab goes to, which can be in a thread.
     wanted: Option<Id>,
-    _follows: [Subscription; 5],
+    _follows: [Subscription; 6],
 }
 
 impl ChatView {
@@ -82,6 +106,9 @@ impl ChatView {
             }),
             cx.subscribe(&main, |this, lane, open: &OpenPicture, cx| {
                 this.open_picture(lane, open, cx);
+            }),
+            cx.subscribe(&main, |this, lane, open: &OpenPdf, cx| {
+                this.open_pdf(lane, open, cx);
             }),
             cx.on_release(move |this, cx| {
                 closing.update(cx, |people, cx| {
@@ -169,6 +196,10 @@ impl ChatView {
                 this.open_picture(lane, open, cx);
             })
             .detach();
+            cx.subscribe(&lane, |this, lane, open: &OpenPdf, cx| {
+                this.open_pdf(lane, open, cx);
+            })
+            .detach();
             self.side = Some(Side::Thread(root, lane));
         }
         cx.notify();
@@ -178,24 +209,49 @@ impl ChatView {
         let (people, host, number) = (self.people.clone(), self.host.clone(), self.number);
         let (files, at) = (open.files.clone(), open.at);
         let viewer = cx.new(|cx| Viewer::new(people, host, number, files, at, cx));
+        let closed = cx.subscribe(&viewer, |this, _, _: &Closed, cx| this.close_shown(cx));
+        self.show_alone(
+            Shown::Picture(viewer),
+            closed,
+            from,
+            open.message.clone(),
+            cx,
+        );
+    }
+
+    fn open_pdf(&mut self, from: Entity<Lane>, open: &OpenPdf, cx: &mut Context<Self>) {
+        let (people, host, number) = (self.people.clone(), self.host.clone(), self.number);
+        let (file, name) = (open.file.clone(), open.name.clone());
+        let paper = cx.new(|cx| Paper::new(people, host, number, file, name, cx));
+        let closed = cx.subscribe(&paper, |this, _, _: &Closed, cx| this.close_shown(cx));
+        self.show_alone(Shown::Pdf(paper), closed, from, open.message.clone(), cx);
+    }
+
+    fn show_alone(
+        &mut self,
+        shown: Shown,
+        closed: Subscription,
+        from: Entity<Lane>,
+        message: Id,
+        cx: &mut Context<Self>,
+    ) {
         // Nobody sees the messages meanwhile, so nothing of them counts as read.
         self.main.update(cx, |lane, cx| lane.look_away(cx));
         if let Some(Side::Thread(_, lane)) = &self.side {
             lane.update(cx, |lane, cx| lane.look_away(cx));
         }
-        let closed = cx.subscribe(&viewer, |this, _, _: &Closed, cx| this.close_picture(cx));
         self.viewing = Some(Viewing {
-            viewer,
+            shown,
             from,
-            message: open.message.clone(),
+            message,
             _closed: closed,
         });
         self.enters = true;
         cx.notify();
     }
 
-    /// Back to the message that the picture is in.
-    fn close_picture(&mut self, cx: &mut Context<Self>) {
+    /// Back to the message that the file is in.
+    fn close_shown(&mut self, cx: &mut Context<Self>) {
         if let Some(Viewing { from, message, .. }) = self.viewing.take() {
             from.update(cx, |lane, cx| lane.come_back(message, cx));
             cx.notify();
@@ -220,6 +276,17 @@ impl ChatView {
         self.viewing = None;
         self.wanted = Some(message.clone());
         self.main.update(cx, |lane, cx| lane.go_to(message, cx));
+    }
+
+    /// Mod+F, for a PDF that is open.
+    pub fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+        match self.viewing.as_ref().map(|viewing| &viewing.shown) {
+            Some(Shown::Pdf(paper)) => {
+                let paper = paper.clone();
+                paper.update(cx, |paper, cx| paper.find(w, cx))
+            }
+            Some(Shown::Picture(_)) | None => false,
+        }
     }
 
     fn name(&self, user: &Id, cx: &App) -> SharedString {
@@ -498,7 +565,7 @@ impl Acts for ChatView {
 impl Focusable for ChatView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.viewing {
-            Some(viewing) => viewing.viewer.focus_handle(cx),
+            Some(viewing) => viewing.shown.focus_handle(cx),
             None => self.main.focus_handle(cx),
         }
     }
@@ -509,7 +576,7 @@ impl Render for ChatView {
         let colors = self.host.colors(cx);
         if std::mem::take(&mut self.enters) {
             match (&self.viewing, &self.side) {
-                (Some(viewing), _) => w.focus(&viewing.viewer.focus_handle(cx), cx),
+                (Some(viewing), _) => w.focus(&viewing.shown.focus_handle(cx), cx),
                 (None, Some(Side::Thread(_, lane))) => w.focus(&lane.focus_handle(cx), cx),
                 (None, Some(Side::Pins(focus))) => w.focus(focus, cx),
                 (None, None) => {}
@@ -524,7 +591,7 @@ impl Render for ChatView {
             return div()
                 .id(self.id("viewing"))
                 .size_full()
-                .child(viewing.viewer.clone());
+                .child(viewing.shown.drawn());
         }
         let note = self.note(cx).map(|note| {
             div()

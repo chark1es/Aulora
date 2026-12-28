@@ -5,7 +5,7 @@ use aulora_api::{
     Command, Failure, Id,
     calendar::{Refresh, Select},
     connections::{Access, Service},
-    github::RefreshQueue,
+    github::{RefreshQueue, ShareLink, UnshareLink},
     identity::Return,
     meetings::{
         AdmitEarly, AdmitWaiting, CancelMeeting, CopyMeeting, CreateMeeting, DeclineWaiting,
@@ -18,7 +18,8 @@ use aulora_client_connections::{github::check, meeting::STREAM};
 use serde_json::Value;
 
 use crate::{
-    Agenda, Back, Ctx, GitHub, Goal, Letter, Links, Meetings, Part, Shown, Step, Subject, Wish,
+    Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Linked, Links, Meetings, Part, Shown, Step,
+    Subject, Transcripts, Wish,
     drafts::Drafts,
     github::Look,
     letters::{End, Letters},
@@ -28,6 +29,11 @@ const WORKSPACE: &str = "workspace";
 const NO_ID: &str = "This device can’t do that right now. Try again.";
 const NO_CALENDAR: &str =
     "There is no calendar to put it in. Connect Google Calendar and allow changes first.";
+
+/// Whether an author has shown a link to others in a conversation, or took that back.
+fn is_shared(stream: &str, kind: &str) -> bool {
+    kind == "github" && stream.starts_with("chat:")
+}
 
 /// A change of which only the result matters.
 struct Act {
@@ -40,12 +46,16 @@ struct Act {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Then {
+pub(crate) enum Then {
     /// A stream says what is new.
     Nothing,
     Calendar,
     /// The server says whether there is a calendar for the copy.
     Copy,
+    /// The links for guests.
+    Links,
+    /// The transcripts that someone reads.
+    Transcript,
     /// Its form shows what came of it, and looks with [`Services::ended`].
     Form,
 }
@@ -60,8 +70,11 @@ pub struct Services {
     online: bool,
     links: Links,
     github: GitHub,
+    linked: Linked,
     agenda: Agenda,
     meetings: Meetings,
+    pub(crate) guests: Guests,
+    pub(crate) transcripts: Transcripts,
     letters: Letters,
     drafts: Drafts,
     acts: Vec<Act>,
@@ -85,8 +98,11 @@ impl Services {
             online: false,
             links: Links::new(back),
             github: GitHub::default(),
+            linked: Linked::default(),
             agenda: Agenda::new(now.unix),
             meetings: Meetings::default(),
+            guests: Guests::default(),
+            transcripts: Transcripts::default(),
             letters: Letters::default(),
             drafts: Drafts::default(),
             acts: vec![],
@@ -112,6 +128,11 @@ impl Services {
         &self.github
     }
 
+    /// What is under messages.
+    pub fn linked(&self) -> &Linked {
+        &self.linked
+    }
+
     pub fn calendar(&self) -> &Agenda {
         &self.agenda
     }
@@ -131,7 +152,7 @@ impl Services {
     }
 
     /// Runs one call and collects what comes of it.
-    fn act(
+    pub(crate) fn act(
         &mut self,
         accounts: &mut Accounts,
         now: Now,
@@ -153,6 +174,8 @@ impl Services {
             self.links.wake(server),
             self.agenda.wake(server),
             self.meetings.wake(server),
+            self.guests.wake(server),
+            self.transcripts.wake(server),
         ];
         let next = wakes.into_iter().flatten().min();
         // A bit later than the moment itself, so that it is over then.
@@ -165,8 +188,11 @@ impl Services {
         self.links.refresh(ctx);
         self.meetings.follow(ctx);
         self.github.online(ctx);
+        self.linked.online(ctx);
         self.agenda.refresh(ctx);
         self.letters.online(ctx);
+        self.guests.again(ctx);
+        self.transcripts.online(ctx);
         ctx.changed(Part::Links);
     }
 
@@ -178,6 +204,7 @@ impl Services {
         let id = |service| self.links.active(service).and_then(|one| one.id.clone());
         let (github, calendar) = (id(Service::Github), id(Service::GoogleCalendar));
         self.github.whose(ctx, github.as_ref());
+        self.linked.whose(ctx, github.as_ref());
         self.agenda.whose(ctx, calendar.as_ref());
     }
 
@@ -192,19 +219,22 @@ impl Services {
         };
         match news {
             News::Welcome { .. } | News::Link(_) => true,
+            News::Event { stream, kind, .. } if is_shared(stream, kind) => true,
             News::Snapshot { stream, .. }
             | News::Event { stream, .. }
             | News::Ready { stream }
             | News::Delayed { stream, .. }
             | News::Closed { stream, .. } => {
                 let own = stream.strip_prefix("user:");
-                stream == WORKSPACE || stream == STREAM || own == Some(self.me.as_str())
+                let ours = stream == WORKSPACE || stream == STREAM || Transcripts::hears(stream);
+                ours || own == Some(self.me.as_str())
             }
             News::Done { op, .. } | News::Failed { op, .. } => {
                 self.acts.iter().any(|act| act.op == *op)
                     || self.letters.all().iter().any(|one| one.op == *op)
                     || self.links.knows(op)
                     || self.meetings.knows(op)
+                    || self.guests.knows(op)
             }
             _ => false,
         }
@@ -231,6 +261,7 @@ impl Services {
             News::Link(link) if self.online && *link != Link::Online => {
                 self.online = false;
                 self.meetings.offline(ctx);
+                self.transcripts.offline(ctx);
                 ctx.changed(Part::Links);
             }
             News::Event {
@@ -246,6 +277,14 @@ impl Services {
                     _ => {}
                 }
             }
+            News::Event {
+                stream, kind, data, ..
+            } if is_shared(stream, kind) => {
+                let message = data.as_ref().and_then(|data| data["message"].as_str());
+                if let Some(message) = message.and_then(Id::new) {
+                    self.linked.changed(ctx, &message);
+                }
+            }
             // Meetings may have been turned on, or this person was let into the workspace.
             News::Snapshot { stream, .. } | News::Event { stream, .. } if stream == WORKSPACE => {
                 self.meetings.follow(ctx);
@@ -256,8 +295,11 @@ impl Services {
             News::Closed { stream, .. } if stream == WORKSPACE => {
                 // Someone who left can still disconnect, and see nothing else.
                 self.github.whose(ctx, None);
+                self.linked.close(ctx);
                 self.agenda.whose(ctx, None);
                 self.meetings.close(ctx);
+                self.guests.close(ctx);
+                self.transcripts.close(ctx);
                 self.links.refresh(ctx);
             }
             News::Done { op, output } => {
@@ -268,10 +310,29 @@ impl Services {
             _ => {}
         }
         self.meetings.hear(ctx, news);
+        self.transcripts.hear(ctx, news);
+        match news {
+            News::Event {
+                stream, kind, data, ..
+            } if stream == STREAM => {
+                let data = data.as_ref().unwrap_or(&Value::Null);
+                if !self.guests.hear(ctx, kind, data) {
+                    self.guests.follow(ctx, &self.meetings.hosted_calls());
+                }
+            }
+            News::Snapshot { stream, .. } if stream == STREAM => {
+                self.guests.follow(ctx, &self.meetings.hosted_calls());
+            }
+            News::Closed { stream, .. } if stream == STREAM => self.guests.close(ctx),
+            _ => {}
+        }
     }
 
     fn done(&mut self, ctx: &mut Ctx<'_>, op: &Id, result: Result<&Value, &Failure>) {
-        if self.links.done(ctx, op, result.map(drop)) || self.meetings.done(ctx, op, result) {
+        if self.links.done(ctx, op, result.map(drop))
+            || self.meetings.done(ctx, op, result)
+            || self.guests.done(ctx, op, result.map(drop))
+        {
             return;
         }
         let Some(at) = self.acts.iter().position(|act| act.op == *op) else {
@@ -289,6 +350,8 @@ impl Services {
             }
             (Err(failure), _) => ctx.tell(failure.message.clone()),
             (Ok(_), Then::Calendar) => self.agenda.refresh(ctx),
+            (Ok(_), Then::Links) => self.guests.again(ctx),
+            (Ok(_), Then::Transcript) => self.transcripts.refresh(ctx),
             (Ok(Value::Bool(false)), Then::Copy) => ctx.tell(NO_CALENDAR),
             (Ok(_), _) => {}
         }
@@ -315,8 +378,11 @@ impl Services {
         }
         // Nobody else has asked, or nobody waits for it any more.
         let _ = self.github.answered(ctx, ticket, answer)
+            || self.linked.answered(ctx, ticket, answer)
             || self.agenda.answered(ctx, ticket, answer)
-            || self.meetings.answered(ctx, ticket, answer);
+            || self.meetings.answered(ctx, ticket, answer)
+            || self.guests.answered(ctx, ticket, answer)
+            || self.transcripts.answered(ctx, ticket, answer);
     }
 
     /// What came of jobs, in their order.
@@ -342,6 +408,8 @@ impl Services {
             this.links.tick(ctx);
             this.agenda.tick(ctx);
             this.meetings.tick(ctx);
+            this.transcripts.tick(ctx);
+            ctx.changed(Part::Guests);
         })
     }
 
@@ -451,6 +519,52 @@ impl Services {
 
     pub fn sync_queue(&mut self, accounts: &mut Accounts, now: Now) -> Step {
         self.simple(accounts, now, &RefreshQueue {}, Part::GitHub, Then::Nothing)
+    }
+
+    /// These messages are drawn, or have other words now. Nothing is asked about those without
+    /// a link to GitHub.
+    pub fn see_messages(
+        &mut self,
+        accounts: &mut Accounts,
+        messages: &[(Id, String)],
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| this.linked.see(ctx, messages))
+    }
+
+    /// What others would see of a link. Show it before [`Services::share_link`].
+    pub fn open_preview(&mut self, accounts: &mut Accounts, url: &str, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.linked.open_preview(ctx, url);
+        })
+    }
+
+    pub fn close_preview(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.linked.close_preview(ctx))
+    }
+
+    /// Shows everyone who can read this message what the preview showed.
+    /// [`Services::ended`] says what came of it, for the ID that this returns.
+    pub fn share_link(
+        &mut self,
+        accounts: &mut Accounts,
+        message: Id,
+        preview: Id,
+        now: Now,
+    ) -> (Option<Id>, Step) {
+        let share = ShareLink { message, preview };
+        self.fill_in(accounts, now, &share, Part::Cards, "")
+    }
+
+    pub fn unshare_link(
+        &mut self,
+        accounts: &mut Accounts,
+        message: Id,
+        url: String,
+        now: Now,
+    ) -> (Option<Id>, Step) {
+        let unshare = UnshareLink { message, url };
+        self.fill_in(accounts, now, &unshare, Part::Cards, "")
     }
 
     pub fn open_owners(&mut self, accounts: &mut Accounts, again: bool, now: Now) -> Step {
@@ -621,7 +735,7 @@ impl Services {
         draft: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        self.fill_in(accounts, now, meeting, draft)
+        self.fill_in(accounts, now, meeting, Part::Meetings, draft)
     }
 
     /// The same for a change.
@@ -632,7 +746,7 @@ impl Services {
         draft: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        self.fill_in(accounts, now, meeting, draft)
+        self.fill_in(accounts, now, meeting, Part::Meetings, draft)
     }
 
     pub fn cancel_meeting(&mut self, accounts: &mut Accounts, meeting: Id, now: Now) -> Step {
@@ -709,17 +823,18 @@ impl Services {
         })
     }
 
-    /// What came of a change of a meeting, once. Nothing as long as the server hasn't said.
+    /// What came of a change that has a form, once. Nothing as long as the server hasn't said.
     pub fn ended(&mut self, op: &Id) -> Option<Result<Value, Failure>> {
         let at = self.ended.iter().position(|(own, _)| own == op)?;
         Some(self.ended.remove(at).1)
     }
 
-    fn fill_in<C: Command>(
+    pub(crate) fn fill_in<C: Command>(
         &mut self,
         accounts: &mut Accounts,
         now: Now,
         command: &C,
+        part: Part,
         draft: &str,
     ) -> (Option<Id>, Step) {
         let mut sent = None;
@@ -728,16 +843,16 @@ impl Services {
             sent = ctx.change(command);
             this.acts.extend(sent.clone().map(|op| Act {
                 op,
-                part: Part::Meetings,
+                part,
                 then: Then::Form,
-                draft: Some(draft.to_owned()),
+                draft: (!draft.is_empty()).then(|| draft.to_owned()),
             }));
-            ctx.changed(Part::Meetings);
+            ctx.changed(part);
         });
         (sent, step)
     }
 
-    fn simple<C: Command>(
+    pub(crate) fn simple<C: Command>(
         &mut self,
         accounts: &mut Accounts,
         now: Now,

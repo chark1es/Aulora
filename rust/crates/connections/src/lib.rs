@@ -7,8 +7,10 @@
 
 mod agenda;
 mod cabinet;
+mod cards;
 mod drafts;
 mod github;
+mod guests;
 mod letters;
 mod links;
 mod loaded;
@@ -16,22 +18,26 @@ mod meetings;
 mod services;
 #[cfg(test)]
 mod tests;
+mod transcripts;
 
 use aulora_account::{Accounts, Do, Now};
 use aulora_api::{Command, Id, Query, github::Fetch};
-use aulora_api_client::sign_in::Request;
+use aulora_api_client::{Reader, sign_in::Request};
 use aulora_client_chat::outbox::Posting;
 use aulora_client_connections::calendar::Entry;
 
 pub use self::{
     agenda::Agenda,
     cabinet::{Back, Cabinet, Job},
+    cards::Linked,
     github::{GitHub, Shown, Subject, Thread},
+    guests::{Guests, Hosted, NewLink},
     letters::{Letter, Standing, Wish},
     links::{Goal, Links, Stage},
     loaded::{List, Loaded},
     meetings::Meetings,
     services::{Services, comment_draft},
+    transcripts::{Search, Sheet, Transcripts},
 };
 
 /// What an app has to do after a call, all of it before the next one. Afterwards take
@@ -73,6 +79,8 @@ pub enum Say {
     Enter(Id),
     /// This event begins soon.
     Remind(Box<Entry>),
+    /// All of a transcript as Markdown, for a file.
+    Exported { transcript: Id, text: String },
     /// Take the reminder of this event away again. It is gone, or no longer theirs to see.
     Forget(Box<Entry>),
 }
@@ -81,8 +89,12 @@ pub enum Say {
 pub enum Part {
     Links,
     GitHub,
+    /// Under messages with a link.
+    Cards,
     Calendar,
     Meetings,
+    Guests,
+    Transcripts,
     Drafts,
 }
 
@@ -118,6 +130,11 @@ impl Ctx<'_> {
         let (key, dos) = sent?;
         self.step.dos.extend(dos);
         Some(key)
+    }
+
+    pub fn unfollow(&mut self, reader: Reader) {
+        let dos = self.accounts.unfollow(self.number, reader, self.now);
+        self.step.dos.extend(dos);
     }
 
     pub fn ask<Q: Query>(&mut self, question: &Q) -> Option<u64> {

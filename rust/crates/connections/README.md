@@ -1,4 +1,4 @@
-# GitHub, the calendar and meetings in a native app
+# GitHub, the calendar, meetings and transcripts in a native app
 
 `Services` holds what one account has at GitHub and Google Calendar, and its planned meetings: what was read
 and how old it is, what is on its way, drafts, and a visit to the browser. It is for the desktop, iOS and Android.
@@ -41,6 +41,17 @@ Tell it what happens:
 A meeting is planned and changed with `plan` and `replan`. They return an ID: keep the form and its draft until
 `ended` says what came of it.
 
+**Links to GitHub in messages.** Call `see_messages` for every message that is drawn. `linked` says what to show under it:
+what its author showed to everyone, or what this person's own account sees. Before `share_link`, show what `open_preview`
+found, in the words of `card::question`.
+
+**Guests.** `guests` has who waits at each call that this person answers for. Meetings that they host are asked about
+by themselves, and `open_lobby` is for the call of a channel. A new link is in `made` once and only on this device:
+show it until the person puts it away.
+
+**Transcripts.** Call `open_library` for the list, and `open_transcript` for one, with `leave_transcript` when its tab is
+gone. The rules are in [`aulora-client-calls`](../client-calls/README.md). `Say::Exported` has the text for a file.
+
 `Say::Enter` means that a door opened for someone who waits on this device. Join the meeting for them, with
 `aulora-client-calls`.
 
@@ -49,6 +60,8 @@ A meeting is planned and changed with `plan` and `replan`. They return an ID: ke
 The connections, the queue of GitHub, the calendar around today with the last two ranges that someone looked at, the
 meetings, drafts and an open visit. All of it is in the sealed store, in the person's own stream. It goes when the
 person disconnects, uses another account, leaves the workspace or signs out. Drafts stay until someone signs out.
+
+Transcripts and guests are only in memory, because they can be deleted for everyone at any time.
 
 Repositories, issues and pull requests are only in memory. The server doesn't keep them either.
 
