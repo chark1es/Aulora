@@ -230,7 +230,10 @@ impl App {
             Some(visit) => {
                 self.visit.replace(Some((number, visit)));
             }
-            None => self.client.borrow_mut().no_browser(),
+            None => {
+                let todo = self.client.borrow_mut().no_browser();
+                self.carry_out(todo);
+            }
         }
     }
 
