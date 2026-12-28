@@ -550,6 +550,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-account"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-storage",
+]
+
+[[package]]
 name = "aulora-api"
 version = "0.1.0"
 dependencies = [

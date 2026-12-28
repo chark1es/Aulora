@@ -1,0 +1,10 @@
+[package]
+name = "aulora-account"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-api = { path = "../api" }
+aulora-api-client = { path = "../api-client" }
+aulora-storage = { path = "../storage" }
