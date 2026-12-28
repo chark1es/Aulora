@@ -131,7 +131,8 @@ async function freeze() {
     }
     return jobs.filter((job) => job.state === "inProgress").map((job) => job.name);
   });
-  log("the server is frozen: reads continue, every write is refused");
+  log("the server is frozen: reads continue, and changes are refused");
+  log("this includes changes from requests that were already running");
 }
 
 /** Sets or clears the version that sends 1.x clients to the update screen. */
@@ -263,6 +264,13 @@ async function exportFinal() {
     const digest = createHash("sha256").update(text).digest("hex");
     writeFileSync(join(directory, "manifest.json"), text);
     writeFileSync(join(directory, "manifest.sha256"), `${digest}  manifest.json\n`);
+    const { usersWithoutSignIn, membersWithoutUser } = manifest.identity;
+    if (usersWithoutSignIn + membersWithoutUser > 0) {
+      log(
+        `WARNING: ${usersWithoutSignIn} users have no sign-in method and ` +
+          `${membersWithoutUser} members have no user; a sign-up or deletion was cut short`,
+      );
+    }
     log(`export ready in ${directory}`);
     log(`manifest SHA-256: ${digest}`);
     log("Write the digest down. The 2.0 importer asks for it.");

@@ -10,6 +10,8 @@ export const AUTH = "_components/betterAuth/";
 
 const DOCUMENTS = "/documents.jsonl";
 const STORAGE = "_storage/";
+/** A session check may still write these on a frozen server; neither is imported. */
+const WRITTEN_WHILE_FROZEN = new Set([`${AUTH}session`, `${AUTH}jwks`]);
 const ENVELOPE = /aulora-sse-v1\.([^."\\]+)\./g;
 
 export function increment(counts, key) {
@@ -50,6 +52,14 @@ async function readLines(zip, entry, visit) {
   return { rows, bytes: entry.size, sha256: hash.digest("hex") };
 }
 
+/** The latest time a row says it was created or changed, or 0. */
+function latestTime(row) {
+  return Math.max(
+    0,
+    ...[row._creationTime, row.createdAt, row.updatedAt].filter((time) => Number.isFinite(time)),
+  );
+}
+
 /** Collects the facts row by row, so no table is ever held in memory. */
 class Snapshot {
   problems = [];
@@ -64,6 +74,10 @@ class Snapshot {
   users = new Set();
   accounts = [];
   factors = 0;
+  /** Latest row time by Better Auth table, to find a write after the freeze. */
+  authTimes = new Map();
+  members = new Set();
+  bots = new Set();
   stored = new Map();
   references = [];
   listed = new Set();
@@ -90,7 +104,14 @@ class Snapshot {
         this.refer("server", row, "logoStorageId", row.logoStorageId);
       },
     ],
-    ["members", (row) => this.refer("members", row, "avatarStorageId", row.avatarStorageId)],
+    [
+      "members",
+      (row) => {
+        this.members.add(row.userId);
+        this.refer("members", row, "avatarStorageId", row.avatarStorageId);
+      },
+    ],
+    ["bots", (row) => this.bots.add(row.userId)],
     [
       "files",
       (row) => {
@@ -118,9 +139,15 @@ class Snapshot {
       if (!entry.name.endsWith(DOCUMENTS)) continue;
       const table = entry.name.slice(0, -DOCUMENTS.length);
       const visitor = this.visitors.get(table);
+      const timed = table.startsWith(AUTH) && !WRITTEN_WHILE_FROZEN.has(table);
       const read = await readLines(zip, entry, (text) => {
         for (const match of text.matchAll(ENVELOPE)) increment(this.envelopes, match[1]);
-        visitor?.(JSON.parse(text));
+        if (visitor === undefined && !timed) return;
+        const row = JSON.parse(text);
+        visitor?.(row);
+        if (timed) {
+          this.authTimes.set(table, Math.max(this.authTimes.get(table) ?? 0, latestTime(row)));
+        }
       });
       this.tables.set(table, read);
     }

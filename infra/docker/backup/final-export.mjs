@@ -66,6 +66,21 @@ function freezeProblems({ freeze }, { freezes }) {
     : ["the snapshot was not taken during this freeze"];
 }
 
+/**
+ * `authWrites.ts` refuses these writes, so this is a second look at the result.
+ * It cannot see a deletion, or a change to a row that records no change time,
+ * such as `twoFactor`.
+ */
+function lateAuthProblems({ freeze }, { authTimes }) {
+  return [...authTimes]
+    .filter(([, latest]) => latest > freeze.frozenAt)
+    .map(
+      ([table]) =>
+        `${table} has a row written after the freeze; ` +
+        'run "bridge unfreeze", then "bridge drain" and "bridge freeze" again',
+    );
+}
+
 function identityProblems(snapshot) {
   if (!snapshot.tables.has(`${AUTH}user`)) return ["the snapshot has no Better Auth data"];
   if (snapshot.owners.length === 0) return ["the workspace has no owner"];
@@ -128,11 +143,16 @@ function encryptionSection(readiness, snapshot) {
 function identitySection(snapshot, providers) {
   const accounts = new Map();
   for (const { provider } of snapshot.accounts) increment(accounts, provider);
+  const signIns = new Set(snapshot.accounts.map(({ user }) => user));
+  const known = new Set([...snapshot.users, ...snapshot.bots]);
   return {
     users: snapshot.users.size,
     owners: snapshot.owners,
     twoFactor: snapshot.factors,
     accounts: sortedObject(accounts),
+    // An interrupted sign-up or account deletion leaves one of these behind.
+    usersWithoutSignIn: [...snapshot.users].filter((user) => !signIns.has(user)).length,
+    membersWithoutUser: [...snapshot.members].filter((user) => !known.has(user)).length,
     orphanedAccounts: snapshot.accounts.filter(({ user }) => !snapshot.users.has(user)).length,
     providers,
   };
@@ -156,6 +176,7 @@ export async function buildManifest(directory, facts) {
     ...sourceProblems(source),
     ...backfillProblems(readiness),
     ...freezeProblems(readiness, snapshot),
+    ...lateAuthProblems(readiness, snapshot),
     ...identityProblems(snapshot),
     ...keyProblems(readiness, snapshot),
     ...snapshot.problems,

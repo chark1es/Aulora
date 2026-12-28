@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import betterAuthTest from "@convex-dev/better-auth/test";
 import { ConvexError } from "convex/values";
@@ -153,6 +154,24 @@ describe("frozen server", () => {
     const targets = Object.values(crons.crons).map((cron) => cron.name);
     expect(targets.length).toBeGreaterThan(10);
     expect(targets.filter((name) => !functions.has(name))).toEqual([]);
+  });
+
+  it("lets nothing else write to the Better Auth component", () => {
+    const root = fileURLToPath(new URL("../convex", import.meta.url));
+    const uses = readdirSync(root, { recursive: true, encoding: "utf8" })
+      .map((file) => file.replaceAll("\\", "/"))
+      .filter((file) => file.endsWith(".ts") && !file.startsWith("_generated/"))
+      .flatMap((file) =>
+        [...readFileSync(join(root, file), "utf8").matchAll(/\bcomponents\.\w+(?:\.\w+)*/g)].map(
+          ([use]) => `${file} ${use}`,
+        ),
+      );
+    expect([...new Set(uses)].sort()).toEqual([
+      "auth.ts components.betterAuth",
+      "auth.ts components.betterAuth.adapter.findMany",
+      "auth.ts components.betterAuth.adapter.findOne",
+      "authWrites.ts components.betterAuth.adapter",
+    ]);
   });
 
   it("has one component, and that component starts nothing by itself", () => {

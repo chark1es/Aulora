@@ -4,8 +4,9 @@
  * They add one check: while the 2.0 cutover freeze is on, mutations, actions and
  * HTTP routes are refused (see `freeze.ts`). `test/freeze-coverage.test.ts` calls
  * every function and route on a frozen server and fails on a new open one. The
- * `…WhileFrozen` builders skip the check and are only for work that stores
- * nothing: discovery, downloads and priming the key cache.
+ * `…WhileFrozen` builders skip the check. They are only for work that stores
+ * nothing (discovery, downloads, priming the key cache) and for `authWrites.ts`,
+ * which makes the same check itself with two exceptions.
  */
 import { ConvexError } from "convex/values";
 import { internal } from "../_generated/api";
@@ -28,21 +29,26 @@ export {
   query,
 } from "../_generated/server";
 
+type Handler<Ctx> = (ctx: Ctx, args: unknown) => unknown;
+
 interface Definition<Ctx> {
-  readonly handler: (ctx: Ctx, args: unknown) => unknown;
+  readonly handler: Handler<Ctx>;
 }
 
 /** Keeps the builder's own type, so argument and return inference is unchanged. */
 function guarded<Ctx, Builder>(builder: Builder, check: (ctx: Ctx) => Promise<void>): Builder {
   const build = builder as unknown as (definition: Definition<Ctx>) => unknown;
-  return ((definition: Definition<Ctx>) =>
-    build({
+  return ((given: Definition<Ctx> | Handler<Ctx>) => {
+    // Convex also accepts the handler alone, as in `mutation(async (ctx) => …)`.
+    const definition = typeof given === "function" ? { handler: given } : given;
+    return build({
       ...definition,
       handler: async (ctx, args) => {
         await check(ctx);
         return await definition.handler(ctx, args);
       },
-    })) as unknown as Builder;
+    });
+  }) as unknown as Builder;
 }
 
 async function actionPhase(ctx: ActionCtx): Promise<FreezePhase> {
@@ -78,5 +84,6 @@ export const httpAction: typeof rawHttpAction = (handler) =>
   );
 
 export const actionWhileFrozen: typeof rawAction = rawAction;
+export const internalMutationWhileFrozen: typeof rawInternalMutation = rawInternalMutation;
 export const internalActionWhileFrozen: typeof rawInternalAction = rawInternalAction;
 export const httpActionWhileFrozen: typeof rawHttpAction = rawHttpAction;

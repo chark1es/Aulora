@@ -13,6 +13,7 @@ import type * as addons from "../addons.js";
 import type * as auditLog from "../auditLog.js";
 import type * as auth from "../auth.js";
 import type * as authActions from "../authActions.js";
+import type * as authWrites from "../authWrites.js";
 import type * as backups from "../backups.js";
 import type * as botAuthInternal from "../botAuthInternal.js";
 import type * as botEvents from "../botEvents.js";
@@ -163,6 +164,7 @@ declare const fullApi: ApiFromModules<{
   auditLog: typeof auditLog;
   auth: typeof auth;
   authActions: typeof authActions;
+  authWrites: typeof authWrites;
   backups: typeof backups;
   botAuthInternal: typeof botAuthInternal;
   botEvents: typeof botEvents;

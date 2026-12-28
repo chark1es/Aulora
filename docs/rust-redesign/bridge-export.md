@@ -58,15 +58,17 @@ Two settings, passed with `run -e`, relax one check each. Both leave a trace in 
 | `frozen` | refused | none | yes |
 
 The phase is one row in `bridgeFreeze`. Every mutation reads it in its own transaction, so
-a write either commits before the freeze or is refused. Actions check it before they run,
-so no push, email, webhook, summary or licence report leaves a frozen server. HTTP routes
-answer 503 with `Retry-After`, except discovery and file downloads. Sign-in and account
-changes answer 503; session checks and token refresh continue so people can still read.
+a write either commits before the freeze or is refused. Better Auth's writes work the same
+way. Actions check it before they run, so no new push, email, summary or licence report
+starts on a frozen server. HTTP routes answer 503 with `Retry-After`, except discovery and
+file downloads. Sign-in and account changes answer 503. Session checks and token refresh
+continue so people can still read, and they use the owner's saved settings, such as the rate
+limit.
 
 - The Convex WebSocket stays open because it also carries reads. A frozen server refuses
   every write on it. Media and bot sockets end when their containers stop.
-- A session check can still delete an expired session row or create a token signing key.
-  Neither is imported.
+- A session check can still delete an expired session row or create a missing token signing
+  key. Neither is imported.
 - An upload address issued up to an hour before the freeze still accepts bytes. They have
   no `files` row and are counted in `storage.unreferenced`.
 - Future jobs are moved to `bridgeHeldJobs` with sealed arguments. The importer rebuilds
@@ -79,21 +81,34 @@ changes answer 503; session checks and token refresh continue so people can stil
 | Public and internal mutations | `assertNotFrozen` in [`lib/freeze.ts`](../../packages/convex/convex/lib/freeze.ts), added to each by [`lib/functions.ts`](../../packages/convex/convex/lib/functions.ts) |
 | Public and internal actions | `assertActionAllowed` in `lib/functions.ts`, before the action runs |
 | HTTP routes: bots, MCP, webhooks, transcription, native sign-in, setup | The guarded `httpAction` in `lib/functions.ts` |
-| Better Auth routes, which write through the component | `createAuth` in [`auth.ts`](../../packages/convex/convex/auth.ts), which allows only the reads listed in `lib/freeze.ts` |
+| Better Auth routes | `createAuth` in [`auth.ts`](../../packages/convex/convex/auth.ts) turns away new requests, except the reads listed in `lib/freeze.ts` |
+| Better Auth's writes, from any request | [`authWrites.ts`](../../packages/convex/convex/authWrites.ts), which replaces the component's own write functions and checks the freeze row in the same transaction |
 | Crons and scheduled jobs | They call the functions above, so the same check refuses them |
 | Component functions | Only this app's own functions and routes can call them. Better Auth is the only component and has no crons |
 
 These stay open on purpose: the `bridge:` controls, `files:download`, `encryptionKeys:prime`,
-discovery, the OpenID redirect and the four session reads.
+discovery, the OpenID redirect and the four session reads. A session check can delete an expired
+session and create a missing signing key, and nothing else.
 
 [`freeze-coverage.test.ts`](../../packages/convex/test/freeze-coverage.test.ts) finds every
 function, route, auth endpoint and cron at run time and calls the functions and routes on a
 frozen server. A new one without the check fails it, and so does a second component.
 
-An action that was already running when the freeze began can finish a request it has already
-sent. Its later writes are refused. `bridge freeze` waits for running jobs first, so this
-only concerns an action a client started in that moment. The admin key, the dashboard and
-direct database access are not covered.
+**Requests already running.** A request can pass its first check just before the freeze. Each
+database write it makes afterwards still checks the freeze row in its own transaction, so it is
+refused and the person gets an error. This also holds for sign-ups, password changes and
+account deletions. No waiting time is needed, because nothing depends on how long a request
+may run.
+
+What such a request can still do:
+
+- Call another service, for example to send an email. `bridge freeze` waits for scheduled
+  jobs first, so this only concerns requests that a client had just started.
+- Store or remove the bytes of an upload that has no `files` row.
+- Stop halfway. A sign-up can leave a user without a sign-in method, and a deletion can leave
+  a member without a user. `bridge export` warns about both and counts them in the manifest.
+
+The admin key, the dashboard and direct database access are not covered.
 
 The error text contains “temporarily unavailable” on purpose. Released 1.x clients read
 that as an outage and keep the message in their local queue, where it can be exported.
@@ -136,6 +151,7 @@ All digests are lowercase hexadecimal SHA-256. Times are Unix milliseconds.
 | `identity.users`, `owners[]`, `twoFactor` | Accounts, owner IDs and authenticator enrolments |
 | `identity.accounts` | Sign-in methods by provider ID, such as `credential` or `oidc` |
 | `identity.orphanedAccounts` | Sign-in methods whose account no longer exists |
+| `identity.usersWithoutSignIn`, `membersWithoutUser` | What an interrupted sign-up or deletion leaves. Bots are not counted |
 | `identity.providers[]` | Public provider settings, including the OIDC issuer |
 | `artifacts.snapshot`, `artifacts.postgres` | `file`, `bytes` and `sha256` |
 | `tables.<name>` | `rows`, `bytes` and `sha256` |
@@ -167,6 +183,11 @@ of them, and the exporter compares each one with its recorded size and digest.
   counters, owner list, pending owner deletions, `setup` migrations and the active key.
 - The backup image and the server are the same release, and the engine is known.
 - Better Auth data is present and every owner has an account.
+- No Better Auth row was created or changed after `frozenAt`. This is a second look, because
+  `authWrites.ts` already refuses such a write. It can't see a deletion, or a change to a row
+  that records no change time, such as `twoFactor`. Session and signing-key rows are left out,
+  since a session check may still write them. A write that finished in the same instant as the
+  freeze can also be reported. If so, unfreeze, drain and freeze again.
 - Every key version used in a row or file is registered.
 - Every stored file is present and intact, and every reference to one resolves.
 - No job is still scheduled or running.

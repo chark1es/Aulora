@@ -115,6 +115,43 @@ test("a snapshot from before the freeze is refused", async () => {
   assert.match(await refusal({}, rows), /not taken during this freeze/);
 });
 
+test("a Better Auth row written after the freeze is refused", async () => {
+  for (const field of ["_creationTime", "createdAt", "updatedAt"]) {
+    const rows = snapshotRows();
+    rows["_components/betterAuth/user"][0][field] = FREEZE.frozenAt + 1;
+    assert.match(await refusal({}, rows), /betterAuth\/user has a row written after the freeze/);
+  }
+  // A table without its own visitor is checked as well.
+  const verification = snapshotRows();
+  verification["_components/betterAuth/verification"] = [
+    { _id: "code1", createdAt: FREEZE.frozenAt + 1 },
+  ];
+  assert.match(await refusal({}, verification), /betterAuth\/verification has a row/);
+});
+
+test("rows a frozen server may still write do not refuse the export", async () => {
+  const rows = snapshotRows();
+  const late = { _creationTime: FREEZE.frozenAt + 1, createdAt: FREEZE.frozenAt + 1 };
+  rows["_components/betterAuth/session"] = [{ _id: "session1", ...late }];
+  rows["_components/betterAuth/jwks"] = [{ _id: "key1", ...late }];
+  rows["_components/betterAuth/user"][0].updatedAt = FREEZE.frozenAt;
+  await withExport(async (directory) => {
+    await buildManifest(directory, facts());
+  }, rows);
+});
+
+test("the manifest counts what an interrupted sign-up or deletion leaves", async () => {
+  const rows = snapshotRows();
+  rows["_components/betterAuth/user"].push({ _id: "user2" });
+  rows.members.push({ _id: "member2", userId: "deleted" }, { _id: "member3", userId: "bot_1" });
+  rows.bots = [{ _id: "1", userId: "bot_1" }];
+  await withExport(async (directory) => {
+    const { identity } = await buildManifest(directory, facts());
+    assert.equal(identity.usersWithoutSignIn, 1);
+    assert.equal(identity.membersWithoutUser, 1);
+  }, rows);
+});
+
 test("missing Better Auth data, owners and keys are refused", async () => {
   const rows = snapshotRows();
   delete rows["_components/betterAuth/user"];
