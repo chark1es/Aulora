@@ -693,10 +693,18 @@ fn read<T: DeserializeOwned>(text: &str) -> Option<T> {
 }
 
 pub(crate) fn query<Q: Query>(query: &Q) -> Ask {
+    asking(Q::NAME, serde_json::to_string(query).ok())
+}
+
+pub(crate) fn query_by_name(name: &str, args: &serde_json::Value) -> Ask {
+    asking(name, Some(args.to_string()))
+}
+
+fn asking(name: &str, body: Option<String>) -> Ask {
     Ask {
         method: Method::Post,
-        path: format!("{}/{}", aulora_api::QUERY, Q::NAME),
-        body: serde_json::to_string(query).ok().map(Secret::new),
+        path: format!("{}/{name}", aulora_api::QUERY),
+        body: body.map(Secret::new),
     }
 }
 
