@@ -127,6 +127,14 @@ pub(crate) fn live_label<'a>(snapshot: &'a serde_json::Value, id: Option<&str>) 
 #[test]
 fn reader_live_events() {
     let (mut view, shell) = shell();
+    // Only the diagnosis has these keys.
+    view.shell_keys("f8 f9");
+    view.update(|_, cx| {
+        shell.update(cx, |s, _| {
+            assert_eq!(s.messages.len(), 1000);
+            s.reader = true;
+        })
+    });
     let mut changes = vec![];
     let mut previous = String::new();
     for (key, count) in [

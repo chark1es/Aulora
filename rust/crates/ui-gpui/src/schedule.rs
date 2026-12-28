@@ -14,7 +14,7 @@ const SIDE: f32 = t::space(72);
 /// A narrower day shows a dot for each entry, not its title.
 const TITLED_DAY: f32 = t::space(24);
 const AGENDA_MAX: f32 = t::space(180);
-const LENGTHS: [(&str, Option<u16>); 4] = [
+pub(super) const LENGTHS: [(&str, Option<u16>); 4] = [
     ("30 min", Some(30)),
     ("1 h", Some(60)),
     ("2 h", Some(120)),
@@ -962,7 +962,9 @@ impl Shell {
             return;
         };
         let date = entry.date;
-        let view = &self.views.schedules[&tab];
+        let Some(view) = self.views.schedules.get(&tab) else {
+            return;
+        };
         let tab = if self.views.routes[&tab] == MEETINGS {
             if !entry.matches(&view.filter.read(cx).content) {
                 view.filter.update(cx, |f, cx| f.reset(w, cx));
@@ -980,7 +982,9 @@ impl Shell {
         } else {
             tab
         };
-        let view = self.views.schedules.get_mut(&tab).unwrap();
+        let Some(view) = self.views.schedules.get_mut(&tab) else {
+            return;
+        };
         if self.views.routes[&tab] == MEETINGS {
             view.past |= date < TODAY;
         } else {

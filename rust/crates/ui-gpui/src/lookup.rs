@@ -3,8 +3,11 @@
 use super::*;
 use aulora_chat::Matches;
 mod find;
+mod scan;
 mod work;
 pub(super) use find::{Find, layered};
+use scan::{Hay, Hits, SHORT, Scan, Snapshot};
+use std::sync::Arc;
 use work::Destination;
 #[cfg(test)]
 mod tests;
@@ -35,10 +38,46 @@ pub(super) struct Search {
     index: usize,
     scroll: ScrollHandle,
     pub dirty: bool,
+    /// Still looking through long conversations. The rows are the ones from
+    /// before.
+    scan: Option<Scan>,
+    /// Enter was pressed meanwhile, so open the first result once it is there.
+    /// Only for this phrase, and while the field has the keyboard.
+    open: bool,
+}
+
+/// The conversations that were searched lately. They outlast a search, so that
+/// opening it again copies nothing.
+#[derive(Default)]
+pub(super) struct Copies {
+    kept: HashMap<drafts::DraftKey, Snapshot>,
+    /// Counts the changes in each conversation that its length doesn't show.
+    edits: HashMap<drafts::DraftKey, u64>,
+    /// How many messages were copied.
+    #[cfg(test)]
+    copied: usize,
+}
+
+impl Search {
+    /// Nobody waits for the results any more. What is on screen by then is out
+    /// of date, so the next look at it searches again.
+    fn stop(&mut self) {
+        if self.scan.take().is_some() {
+            self.dirty = true;
+        }
+        self.open = false;
+    }
+    /// The window is no longer in front. Nothing opens behind its reader's back.
+    pub(super) fn left(&mut self) {
+        self.open = false;
+    }
+    pub(super) fn searching(&self) -> bool {
+        self.scan.is_some()
+    }
 }
 
 struct Message<'a> {
-    author: &'a str,
+    author: &'static str,
     body: &'a str,
     file: Option<&'static str>,
 }
@@ -125,7 +164,67 @@ impl Shell {
         )
     }
 
+    /// The same messages for a search on another thread.
+    fn hays(&mut self, route: Tab) -> Arc<Vec<Hay>> {
+        let count = self.message_count(route);
+        let first = (route == DESIGN).then(|| self.messages.first()).flatten();
+        let key = (self.server, route);
+        let edits = self.copies.edits.get(&key).copied().unwrap_or_default();
+        let stamp = (count, first.map(|message| message.id), edits);
+        if let Some(copy) = self.copies.kept.get(&key)
+            && copy.stamp == stamp
+        {
+            return copy.hays.clone();
+        }
+        let hays = Arc::new(self.copy_messages(route, count));
+        #[cfg(test)]
+        {
+            self.copies.copied += count;
+        }
+        let copy = Snapshot {
+            stamp,
+            hays: hays.clone(),
+        };
+        // They are large, so keep only those of one server.
+        self.copies.kept.retain(|(server, _), _| *server == key.0);
+        self.copies.kept.insert(key, copy);
+        hays
+    }
+
+    /// A message of this conversation has changed or is new.
+    pub(super) fn message_changed(&mut self, key: drafts::DraftKey) {
+        self.lookup.dirty = true;
+        *self.copies.edits.entry(key).or_default() += 1;
+    }
+
+    fn copy_messages(&self, route: Tab, count: usize) -> Vec<Hay> {
+        (0..count)
+            .map(|index| {
+                let message = self.search_message(route, index);
+                Hay {
+                    author: message.author,
+                    body: match self.design_message(index) {
+                        // Shares the text.
+                        Some(row) if route == DESIGN => row.body.clone(),
+                        _ => message.body.to_owned().into(),
+                    },
+                    file: message.file,
+                }
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
     fn conversation_result(&self, route: Tab, query: &str) -> Option<ResultRow> {
+        self.conversation_row(route, query, self.message_matches(route, query))
+    }
+
+    fn conversation_row(
+        &self,
+        route: Tab,
+        query: &str,
+        found: Option<Matches>,
+    ) -> Option<ResultRow> {
         if let Some(draft) = self.views.drafts.get(&(self.server, route))
             && let Some(text) = aulora_chat::matching_text(draft, query)
         {
@@ -136,7 +235,7 @@ impl Shell {
             });
         }
         let title = navigation::title(route).to_lowercase();
-        if let Some(found) = self.message_matches(route, query) {
+        if let Some(found) = found {
             let message = self.search_message(route, found.current());
             return Some(ResultRow {
                 target: Destination::Page(route),
@@ -163,31 +262,14 @@ impl Shell {
             && !self.search.read(cx).content.trim().is_empty()
     }
 
-    pub(super) fn refresh_lookup(&mut self, w: &Window, cx: &App) {
+    pub(super) fn refresh_lookup(&mut self, w: &Window, cx: &mut Context<Self>) {
         if self.search_open(w, cx) {
             let content = self.search.read(cx).content.clone();
             if self.lookup.query != content || self.lookup.dirty {
-                let query = content.trim().to_lowercase();
-                let mut rows: Vec<_> = CHATS
-                    .into_iter()
-                    .filter_map(|route| self.conversation_result(route, &query))
-                    .collect();
-                self.work_results(&query, &mut rows, cx);
-                let search = &mut self.lookup;
-                search.index = if search.query == content {
-                    search
-                        .rows
-                        .get(search.index)
-                        .and_then(|old| rows.iter().position(|r| r.target == old.target))
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                search.rows = rows;
-                search.query = content;
-                search.scroll.scroll_to_item(search.index);
-                search.dirty = false;
+                self.search_for(content, w, cx);
             }
+        } else {
+            self.lookup.stop();
         }
         if !self.views.finds.is_empty() && !self.detached {
             let width = self.width(w);
@@ -195,10 +277,105 @@ impl Shell {
             for (pane, _) in columns.iter() {
                 if !columns.collapsed(width) || pane == self.workspace.focused() {
                     let tab = self.workspace.root().leaf(pane).unwrap().active();
-                    self.refresh_find(tab, cx);
+                    self.refresh_find(tab, w, cx);
                 }
             }
         }
+    }
+
+    fn search_for(&mut self, content: SharedString, w: &Window, cx: &mut Context<Self>) {
+        let query = content.trim().to_lowercase();
+        let same = self.lookup.query == content;
+        self.lookup.query = content;
+        self.lookup.dirty = false;
+        // Enter was meant for the phrase that was there then.
+        self.lookup.open &= same;
+        let mut chats = CHATS.to_vec();
+        chats.retain(|route| self.has_sample(*route, cx));
+        let count: usize = chats.iter().map(|route| self.message_count(*route)).sum();
+        if count > SHORT {
+            let chats = chats.into_iter().map(|route| (route, self.hays(route)));
+            let chats = chats.collect();
+            let phrase = query.clone();
+            let scan = Scan::start(chats, query, w, cx, move |shell, hits, w, cx| {
+                shell.found(&phrase, hits, same, w, cx)
+            });
+            self.lookup.scan = Some(scan);
+            return;
+        }
+        // The results are there now, and so is the choice.
+        self.lookup.open = false;
+        let rows = |route| {
+            let found = self.message_matches(route, &query);
+            found.map_or_else(Vec::new, |found| found.rows().to_vec())
+        };
+        let hits: Hits = chats
+            .into_iter()
+            .map(|route| (route, rows(route)))
+            .collect();
+        self.show_results(&query, hits, same, cx);
+    }
+
+    /// A search on the other thread is over. Its phrase, the messages or the
+    /// servers can have changed since, and then the next frame searches again.
+    fn found(
+        &mut self,
+        query: &str,
+        hits: Hits,
+        same: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.search_open(w, cx) {
+            return self.lookup.stop();
+        }
+        if self.is_outdated(cx) {
+            // Enter still counts if the phrase is the same.
+            self.lookup.dirty = true;
+            self.lookup.scan = None;
+            return;
+        }
+        self.show_results(query, hits, same, cx);
+        let first = self.lookup.rows.get(self.lookup.index);
+        let first = first.map(|row| row.target);
+        if std::mem::take(&mut self.lookup.open)
+            && let Some(target) = first
+        {
+            self.open_result(target, w, cx);
+        }
+    }
+
+    /// Whether the results on screen are for something else than what is asked
+    /// now.
+    fn is_outdated(&self, cx: &App) -> bool {
+        self.lookup.dirty || self.lookup.query != self.search.read(cx).content
+    }
+
+    /// A press on a result. During the next search the old ones are still on
+    /// screen, but no answer to it.
+    fn press_result(&mut self, target: Destination, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.lookup.searching() && !self.is_outdated(cx) {
+            self.open_result(target, w, cx);
+        }
+    }
+
+    /// `same` keeps the chosen row, as only what is behind the results changed.
+    fn show_results(&mut self, query: &str, hits: Hits, same: bool, cx: &App) {
+        let chats = hits.into_iter();
+        let mut rows: Vec<_> = chats
+            .filter_map(|(route, found)| self.conversation_row(route, query, Matches::new(found)))
+            .collect();
+        self.work_results(query, &mut rows, cx);
+        Self::feature_results(query, &mut rows, cx);
+        let search = &mut self.lookup;
+        search.index = same
+            .then(|| search.rows.get(search.index))
+            .flatten()
+            .and_then(|old| rows.iter().position(|r| r.target == old.target))
+            .unwrap_or(0);
+        search.rows = rows;
+        search.scroll.scroll_to_item(search.index);
+        search.scan = None;
     }
 
     fn open_result(&mut self, target: Destination, w: &mut Window, cx: &mut Context<Self>) {
@@ -234,6 +411,11 @@ impl Shell {
             if self.search_open(w, cx) && matches!(key, "up" | "down" | "enter") {
                 self.refresh_lookup(w, cx);
                 let search = &mut self.lookup;
+                if search.searching() {
+                    // The rows on screen answer an older question.
+                    search.open |= key == "enter";
+                    return true;
+                }
                 let count = search.rows.len();
                 if count == 0 {
                     return true;
@@ -286,7 +468,12 @@ impl Shell {
                     }
                 }))
                 .when(search.rows.is_empty(), |x| {
-                    x.child(label("No matches").p_3().text_color(c(colors.text_muted)))
+                    let state = if search.searching() {
+                        "Searching…"
+                    } else {
+                        "No matches"
+                    };
+                    x.child(label(state).p_3().text_color(c(colors.text_muted)))
                 })
                 .children(search.rows.iter().enumerate().map(|(i, result)| {
                     let target = result.target;
@@ -308,7 +495,10 @@ impl Shell {
                         .px_3()
                         .py_2()
                         .rounded(s(1))
-                        .cursor_pointer()
+                        .when(!search.searching(), |x| x.cursor_pointer())
+                        .when(search.searching(), |x| {
+                            x.opacity(0.6).a11y_synthetic_children(document::disable)
+                        })
                         .when(selected, |x| {
                             x.bg(c(colors.surface_3)).aria_active_descendant()
                         })
@@ -329,7 +519,7 @@ impl Shell {
                             )
                         })
                         .on_click(
-                            cx.listener(move |this, _, w, cx| this.open_result(target, w, cx)),
+                            cx.listener(move |this, _, w, cx| this.press_result(target, w, cx)),
                         )
                 })),
         )
