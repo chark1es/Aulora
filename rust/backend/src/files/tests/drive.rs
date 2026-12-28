@@ -829,17 +829,20 @@ async fn nobody_agrees_for_a_channel_by_moving_the_file_meanwhile() {
         .await
         .unwrap();
     let moment = Duration::from_millis(500);
-    let mut agreeing = std::pin::pin!(world.act("mira", &approve));
+    // Both are dropped before the server closes, which takes the world apart.
+    let mut agreeing = Box::pin(world.act("mira", &approve));
     let early = tokio::time::timeout(moment, &mut agreeing).await;
     assert!(early.is_err(), "it waits: {early:?}");
-    let mut moving = std::pin::pin!(into(open_channel()));
+    let mut moving = Box::pin(into(open_channel()));
     let moved = tokio::time::timeout(moment, &mut moving).await.is_ok();
     held.rollback().await.unwrap();
-    let agreed = agreeing.await;
+    let agreed = agreeing.as_mut().await;
+    drop(agreeing);
     assert!(agreed.is_err(), "{agreed:?}");
     if !moved {
-        moving.await;
+        moving.as_mut().await;
     }
+    drop(moving);
     settle(&world).await;
     stands().await;
 

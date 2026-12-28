@@ -268,13 +268,16 @@ async fn a_link_waits_for_room_before_it_fetches_the_file() {
     let (files, mira) = (world.server.state.files(), id("mira"));
     let one = files.room(&mira).await.unwrap();
     let _two = files.room(&mira).await.unwrap();
-    let mut linking = std::pin::pin!(world.act("mira", &asked));
+    // Dropped before the server closes, which takes the world apart.
+    let mut linking = Box::pin(world.act("mira", &asked));
     let half = std::time::Duration::from_millis(500);
     let early = tokio::time::timeout(half, &mut linking).await;
     assert!(early.is_err(), "{early:?}");
     assert!(google.seen("/files/plan").is_empty(), "no byte is here yet");
     drop(one);
-    linking.await.unwrap();
+    let linked = linking.as_mut().await;
+    drop(linking);
+    linked.unwrap();
     assert_eq!(world.read("mira", 1).await, pdf("from Drive"));
     world.server.close().await;
 }
@@ -299,13 +302,16 @@ async fn a_right_that_ends_during_the_download_ends_the_link_too() {
     let (files, mira) = (world.server.state.files(), id("mira"));
     let one = files.room(&mira).await.unwrap();
     let _two = files.room(&mira).await.unwrap();
-    let mut linking = std::pin::pin!(world.act("mira", &asked));
+    // Dropped before the server closes, which takes the world apart.
+    let mut linking = Box::pin(world.act("mira", &asked));
     let half = std::time::Duration::from_millis(500);
     let early = tokio::time::timeout(half, &mut linking).await;
     assert!(early.is_err(), "it waits for room: {early:?}");
     manages(false).await;
     drop(one);
-    assert!(linking.await.is_err());
+    let linked = linking.as_mut().await;
+    drop(linking);
+    assert!(linked.is_err(), "{linked:?}");
     assert_eq!(world.count("SELECT count(*) FROM drive_links").await, 0);
     assert_eq!(code(world.open("mira", 1).await), Code::NotFound);
     world.server.close().await;
