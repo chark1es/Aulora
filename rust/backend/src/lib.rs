@@ -28,6 +28,7 @@ mod roles;
 mod session;
 mod socket;
 mod view;
+mod waiting;
 
 pub use address::{Address, Proxies};
 pub use command::{Ctx, check, execute};
@@ -40,6 +41,7 @@ pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
 pub use outbound::{HttpClient, Outbound, Reply, Request, Sending, Unreachable};
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
+pub use waiting::start_serving;
 
 use aulora_crypto::Keyring;
 use axum::Router;
@@ -103,6 +105,9 @@ pub struct Settings {
     pub migrations: Option<PgPool>,
     /// Refuses to start if the server's role could change the tables.
     pub separate_roles: bool,
+    /// Only for single commands such as `doctor`: a key that can't be used is
+    /// something to report. A server must not serve like this.
+    pub without_keys: bool,
 }
 
 impl Settings {
@@ -118,6 +123,7 @@ impl Settings {
             proxies: Proxies::default(),
             migrations: None,
             separate_roles: false,
+            without_keys: false,
         }
     }
 

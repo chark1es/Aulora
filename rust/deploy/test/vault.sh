@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # The bundled Vault for real: the root key moves in, old data stays readable, a
-# restart seals it, and the server can't start before somebody opens it. Runs on
+# restart seals it, and the server waits until somebody opens it. Runs on
 # the installation that backup.sh leaves, whose owner has a second factor.
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
-trap logs ERR
 api=http://localhost:8080
 
 session() { python3 -I "$here/client.py" $api sign-in "$(cat "$work/factor")" | tail -n 1; }
@@ -66,10 +65,25 @@ operator restore "$new" > "$work/report" || { cat "$work/report"; fail 'the new 
 step 'a restart seals it, and the server waits'
 compose restart vault
 compose restart server
-sleep 15
-if aulora health 2>/dev/null; then fail 'the server started without its key'; fi
-compose logs --no-color --tail=20 server | has "the active encryption key can't be used"
+since() { docker inspect -f '{{.State.StartedAt}}' "$(compose ps -q server)"; }
+started=$(since)
+says_why() { get $api/health/ready | has 'Vault is sealed'; }
+wait_for 60 'the reason in /health/ready' says_why
+# Long enough for several more tries.
+sleep 20
+[ "$(since)" = "$started" ] || fail 'the server ended instead of waiting'
+if aulora health 2>/dev/null; then fail 'the server is ready without its key'; fi
+[ "$(status $api/health/live)" = 200 ]
+[ "$(status $api/health/ready)" = 503 ]
 [ "$(status $api/v2/config)" = 503 ]
+get $api/v2/config | has '"code":"unavailable"'
+[ "$(compose logs --no-color --since "$started" server | grep -c 'Vault is sealed')" = 1 ] ||
+  fail 'it says so at every try'
+
+step 'meanwhile the doctor says what is wrong, and backups go on'
+if aulora doctor > "$work/doctor"; then fail 'the doctor saw nothing wrong'; fi
+has "active version 2 from vault can't be used: Vault is sealed" < "$work/doctor"
+ctl backup
 
 step 'a wrong key does not open it, the right one does'
 unseal=$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["unsealKey"])' < "$site/vault-unseal.json")
@@ -81,6 +95,6 @@ if ctl vault unseal --ask <<<"$wrong"; then fail 'a wrong key opened it'; fi
 ctl vault unseal --ask <<<"$unseal" > "$work/vault.log"
 if grep -qF "$unseal" "$work/vault.log"; then fail 'it showed the key'; fi
 server_ready || fail 'the server did not come back'
-proxy_ready
+[ "$(since)" = "$started" ] || fail 'the server had to be restarted'
 ctl vault unseal | has 'open already'
 python3 -I "$here/client.py" $api alive "$token"
