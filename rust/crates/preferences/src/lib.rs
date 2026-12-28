@@ -447,12 +447,14 @@ pub fn run_dir() -> Option<PathBuf> {
 }
 
 /// M0a runs pass a flag, and M0b and the X11 smoke check set variables. Any
-/// argument counts, so a new diagnostic flag is isolated from the start.
+/// argument counts, so a new diagnostic flag is isolated from the start. Of the
+/// variables only these do: whoever runs a server can have its `AULORA_` settings
+/// around, and the app would keep nothing.
 fn diagnostic(arguments: usize, mut names: impl Iterator<Item = OsString>) -> bool {
     arguments > 0
         || names.any(|name| {
             let name = name.to_string_lossy();
-            name.starts_with("M0B_") || name.starts_with("AULORA_")
+            name.starts_with("M0B_") || name == "AULORA_X11_SMOKE"
         })
 }
 
@@ -837,6 +839,7 @@ mod tests {
         assert!(run(1, &["HOME"]));
         assert!(run(0, &["HOME", "M0B_ORIGIN"]));
         assert!(run(0, &["AULORA_X11_SMOKE"]));
+        assert!(!run(0, &["AULORA_SITE_URL", "AULORA_VERSION"]));
     }
 
     /// No other test here asks for the real directory.
