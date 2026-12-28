@@ -386,6 +386,23 @@ fn read_relay(bytes: &[u8]) -> Option<Relay> {
     Some(found)
 }
 
+/// LiveKit names public STUN servers of other companies unless its operator says
+/// otherwise. Nobody needs them: it has an address that everyone can reach, or a
+/// relay. So a call tells nobody else that it happens.
+#[must_use]
+pub fn relays(servers: &[Relay]) -> Vec<Relay> {
+    let is_relay = |url: &String| url.starts_with("turn:") || url.starts_with("turns:");
+    let mut found: Vec<Relay> = Vec::new();
+    for server in servers {
+        let mut relay = server.clone();
+        relay.urls.retain(is_relay);
+        if !relay.urls.is_empty() && !found.contains(&relay) {
+            found.push(relay);
+        }
+    }
+    found
+}
+
 fn read_join(bytes: &[u8]) -> Option<Join> {
     let mut found = Join::default();
     for (field, value) in fields(bytes)? {
@@ -773,6 +790,26 @@ mod tests {
             body(picture("TR", Some((320, 180)))),
             [(1, 0), (5, 320), (6, 180)]
         );
+    }
+
+    #[test]
+    fn only_relays_are_used_and_each_once() {
+        let server = |urls: &[&str]| Relay {
+            urls: urls.iter().map(ToString::to_string).collect(),
+            username: "u".into(),
+            credential: "p".into(),
+        };
+        let given = [
+            server(&["stun:stun.example.test:19302", "stun:other.example.test"]),
+            server(&["turn:relay.test?transport=udp", "stun:relay.test"]),
+            server(&["turn:relay.test?transport=udp"]),
+            server(&["turns:relay.test:5349"]),
+        ];
+        let expected = [
+            server(&["turn:relay.test?transport=udp"]),
+            server(&["turns:relay.test:5349"]),
+        ];
+        assert_eq!(relays(&given), expected);
     }
 
     #[test]
