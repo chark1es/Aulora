@@ -22,7 +22,7 @@ use aulora_conversation::Picked;
 use serde_json::Value;
 
 use crate::{
-    Act, BoardSpot, Boards, FormState, Now, Out, Read, Say, Setting, Spot, Want,
+    Act, BoardSpot, Boards, FormState, Fresh, Now, Out, Read, Say, Setting, Spot, Want,
     boards::Asked,
     open::{Changing, Open, Sent, outline},
     settings, uploads,
@@ -492,6 +492,10 @@ impl Boards {
         if matches!(form.state, FormState::Saving | FormState::Contested) {
             return Ok(());
         }
+        // Against the card from before, there can seem to be nothing to do.
+        if sheet.forms.is_open(spot) && sheet.fresh != Fresh::Now {
+            return Ok(());
+        }
         let writing = form.writing.clone();
         let text = writing.text.clone();
         let trimmed = Writing {
@@ -524,7 +528,11 @@ impl Boards {
             queue.any(|one| one.from.as_ref().is_some_and(|(own, _)| own == spot))
         });
         if waits && let Some(sheet) = self.cards.get_mut(card) {
-            sheet.forms.set(spot, FormState::Saving, now.ticks);
+            if *spot == Spot::NewItem {
+                sheet.forms.set(spot, FormState::Saving, now.ticks);
+            } else {
+                sheet.forms.sends(spot, now.ticks);
+            }
         }
         Ok(())
     }
@@ -591,7 +599,7 @@ impl Boards {
         let board = self.board_of(card).ok_or(words::NOT_HERE)?;
         let spot = Spot::EditComment(comment.clone());
         if let Some(sheet) = self.cards.get_mut(card) {
-            sheet.forms.set(&spot, FormState::Saving, now.ticks);
+            sheet.forms.sends(&spot, now.ticks);
         }
         let command = EditComment {
             comment: comment.clone(),
@@ -770,7 +778,11 @@ impl Boards {
             }
         }
         if let Some(spot) = &spot {
-            open.forms.set(spot, FormState::Saving, now.ticks);
+            if matches!(spot, BoardSpot::NewColumn | BoardSpot::NewLabel) {
+                open.forms.set(spot, FormState::Saving, now.ticks);
+            } else {
+                open.forms.sends(spot, now.ticks);
+            }
         }
         open.changing.push_back(Changing {
             setting,
@@ -933,11 +945,16 @@ impl Boards {
     }
 
     fn save_board_text(&mut self, board: &Id, spot: &BoardSpot, now: Now) -> Result<(), String> {
-        let form = self.boards.get(board).and_then(|open| open.form(spot));
-        let Some(form) = form else {
+        let Some(open) = self.boards.get(board) else {
+            return Ok(());
+        };
+        let Some(form) = open.form(spot) else {
             return Ok(());
         };
         if matches!(form.state, FormState::Saving | FormState::Contested) {
+            return Ok(());
+        }
+        if open.forms.is_open(spot) && open.fresh != Fresh::Now {
             return Ok(());
         }
         let writing = Writing {
