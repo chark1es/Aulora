@@ -20,8 +20,9 @@ The measurements above still decide whether it is enough.
   has no API for native context menus, and showing one runs a nested event loop
   while GPUI's state is borrowed.
 - **Shortcuts** can be changed in the model and stay changed after a restart, but
-  Settings only lists them. Matching physical keys and following a change of
-  keyboard layout (I-15) needs scancodes that GPUI 0.3 doesn't pass on.
+  Settings only lists them. Matching physical keys (I-15) needs scancodes that
+  GPUI 0.3 doesn't pass on. So on Linux, Shift with a digit reaches a server only
+  on the keyboard layouts listed in `Shifted::named`, and does nothing on others.
 - **Servers** can only be added to the end of a running shell's profile. Removing
   or reordering one needs its tabs, drafts and closed tabs to be kept by ID.
 - **Unsent messages** in the sample live only in memory, so quitting asks before
