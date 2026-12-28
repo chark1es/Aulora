@@ -476,7 +476,7 @@ impl Client {
                     allowed: self.notices_allowed(),
                     quiet_until: self.quiet_until(),
                 },
-                loss: self.loss(account.number, settings),
+                loss: self.loss(account, settings),
                 authority: self.authority,
                 several: self.accounts.all().len() > 1,
                 now: self.now,
@@ -492,7 +492,8 @@ impl Client {
 
     /// Looks everywhere for something that the server doesn't have: in the conversations that
     /// are open, among the files on their way into a message, and in what the store has said.
-    fn loss(&self, account: u64, settings: &Settings) -> Loss {
+    fn loss(&self, own: &Account, settings: &Settings) -> Loss {
+        let account = own.number;
         let talks = self.rooms.talks(account);
         let writes = talks.is_some_and(|talks| {
             let waits = !talks.unsent().is_empty() || !talks.posted().is_empty();
@@ -500,9 +501,12 @@ impl Client {
         });
         let mut files = self.coming.fetched.keys().chain(self.coming.asking.keys());
         let has_words = self.sections.setting.has_unsent_words(account);
-        if writes || files.any(|(own, _)| *own == account) || has_words == Some(true) {
+        // A long list comes in pages, and none is kept on the phone. A channel that is missing
+        // can have something too.
+        let has_none = has_words == Some(false) && own.lists.has_all_channels();
+        if writes || files.any(|(number, _)| *number == account) || has_words == Some(true) {
             Loss::Messages
-        } else if has_words.is_none() || !settings.changed_pages().is_empty() {
+        } else if !has_none || !settings.changed_pages().is_empty() {
             Loss::Perhaps
         } else {
             Loss::Nothing

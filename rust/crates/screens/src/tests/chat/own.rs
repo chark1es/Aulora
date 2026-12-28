@@ -644,7 +644,7 @@ fn whoever_leaves_reads_first_that_something_is_half_written() {
         assert!(asks(&mut phone, words).starts_with(LOST), "{words}");
     }
 
-    // Without a connection the phone doesn't know its channels, and says no more than it knows.
+    // Without a connection the phone knows no channels, and says no more than it knows.
     let stores = phone.stores.into_iter();
     let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
     let (client, out) = one_account();
@@ -655,6 +655,34 @@ fn whoever_leaves_reads_first_that_something_is_half_written() {
         let text = asks(&mut phone, words);
         assert!(text.starts_with("Whatever you haven’t sent"), "{text}");
     }
+}
+
+#[test]
+fn half_a_list_of_channels_doesnt_prove_that_nothing_is_lost() {
+    let lists = |more: bool| {
+        let mut general = channel("general", "text", 0);
+        general["permissions"] = json!(Permissions::ALL.bits().to_string());
+        let mut all = workspace(&[], &[general]);
+        all["access"]["more"] = more.into();
+        snapshot("workspace", all)
+    };
+    let perhaps = "Whatever you haven’t sent";
+    let mut phone = Phone::at_home();
+    phone.hear(lists(true));
+    assert!(asks(&mut phone, "Sign out").starts_with(perhaps));
+    phone.hear(lists(false));
+    assert!(!asks(&mut phone, "Sign out").contains("lost"));
+
+    // What is found counts, whatever is still missing.
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    phone.write("Half a thought");
+    phone.pass(5_000);
+    phone.act(&Action::Back);
+    phone.pass(5_000);
+    phone.act(&Action::OpenAccount(phone.account));
+    phone.hear(lists(true));
+    assert!(phone.client.shown.is_empty());
+    assert!(asks(&mut phone, "Sign out").starts_with("Unsent messages will be lost."));
 }
 
 #[test]
