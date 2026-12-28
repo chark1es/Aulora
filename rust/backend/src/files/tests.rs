@@ -590,7 +590,7 @@ async fn lost_access_ends_the_stream_the_address_and_the_save() {
     world.server.close().await;
 }
 
-/// No client offers it yet. Whoever builds one can rely on this.
+/// For a client that writes the file itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_version_made_of_both_ends_the_conflict() {
     let Some(world) = world().await else { return };

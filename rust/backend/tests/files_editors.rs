@@ -16,7 +16,10 @@ use aulora_api::{
         Block, CellContent, CellResult, Content, Edits, GridEdit, Mark, PictureEdit, Point,
         SheetEdit, SlideEdit, TextEdit, WordEdit,
     },
-    files::{Action, Create, Edit, Edited, FilePlace, Format, New, Once, Saved, View, Viewed},
+    files::{
+        Action, Create, Decision, Edit, Edited, FilePlace, Format, New, Once, Resolve, Save, Saved,
+        Side, View, Viewed,
+    },
 };
 use aulora_backend::{WorkerHealth, examine_workers, execute, modules};
 use bucket::Bucket;
@@ -238,6 +241,38 @@ impl World {
         self.run(user, Finish { id: started.id }).await
     }
 
+    /// A version that a client has written itself.
+    async fn save(&self, user: &str, n: u32, save: &str, base: i64, bytes: &[u8]) -> Saved {
+        let save = Save {
+            file: file(n),
+            once: self.once(save),
+            base,
+            upload: self.upload(user, bytes).await,
+        };
+        self.act(user, &save).await.unwrap()
+    }
+
+    /// A text as it is, with its line ends.
+    async fn text(&self, n: u32, revision: i64) -> String {
+        let Content::Text(text) = self.view("mira", n, revision).await else {
+            panic!("not a text");
+        };
+        text.text.concat()
+    }
+
+    /// The current version, and how many decisions the file waits for.
+    async fn stands(&self, n: u32) -> (i64, i64) {
+        sqlx::query_as(
+            "SELECT revision_id, (SELECT count(*) FROM file_conflicts c
+               WHERE c.file_id = h.file_id AND c.resolved_by IS NULL)
+             FROM file_heads h WHERE file_id = $1",
+        )
+        .bind(file(n).as_str())
+        .fetch_one(self.server.state.pool())
+        .await
+        .unwrap()
+    }
+
     /// A file of these bytes in the channel.
     async fn create(&self, n: u32, name: &str, format: Format, bytes: &[u8]) -> Saved {
         let create = Create {
@@ -291,6 +326,66 @@ fn insert(text: &str) -> Edits {
         seen: String::new(),
         new: text.into(),
     }])
+}
+
+/// A client has compared both, and says with which one the new version begins and what goes over it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_is_made_of_both_by_the_server_s_own_editor() {
+    let Some(world) = world(&[]).await else {
+        return;
+    };
+    let old = b"one\r\ntwo\r\nthree\r\n";
+    let made = world.create(1, "Plan.txt", Format::Text, old).await;
+    let (hers, theirs) = (b"ONE\r\ntwo\r\nthree\r\n", b"one\r\ntwo\r\nTHREE\r\n");
+    let first = world.save("mira", 1, "a", made.head, hers).await;
+    let stale = world.save("theo", 1, "b", made.head, theirs).await;
+    let step = |start: usize, seen: &str, new: &str| {
+        Edits::Text(vec![TextEdit {
+            start,
+            end: start + seen.len(),
+            seen: seen.into(),
+            new: new.into(),
+        }])
+    };
+    let both = |save: &str, head: i64, side: Side, edits: Edits| Resolve {
+        file: file(1),
+        once: world.once(save),
+        conflict: stale.conflict.unwrap(),
+        head,
+        tip: stale.revision,
+        decision: Decision::Edited { side, edits },
+    };
+    let third = || step(10, "three\r\n", "THREE\n");
+    // Steps that don't fit change nothing, and neither does who may not change the file.
+    let wrong = both("wrong", first.head, Side::Current, step(10, "seven", "x"));
+    let refused = world.act("mira", &wrong).await.unwrap_err();
+    assert_eq!(refused.code, Code::Invalid);
+    // The editor says so. Without one, every step would be refused.
+    assert!(!refused.message.contains("damaged"), "{refused:?}");
+    let right = both("both", first.head, Side::Current, third());
+    assert!(world.act("stranger", &right).await.is_err());
+    assert_eq!(world.stands(1).await, (first.head, 1));
+
+    // Somebody has added a version meanwhile. It isn't written over.
+    let longer = b"ONE\r\ntwo\r\nthree\r\nfour\r\n";
+    let newer = world.save("theo", 1, "c", first.head, longer).await;
+    let late = world.act("mira", &right).await.unwrap_err();
+    assert_eq!(late.code, Code::Conflict, "{late:?}");
+    assert_eq!(world.stands(1).await, (newer.head, 1));
+
+    // The new version begins with the current one, so the line stays.
+    let right = both("again", newer.head, Side::Current, third());
+    let done = world.act("mira", &right).await.unwrap();
+    assert_eq!((done.head, done.conflict), (done.revision, None));
+    let text = world.text(1, done.head).await;
+    assert_eq!(text, "ONE\r\ntwo\r\nTHREE\r\nfour\r\n");
+    assert_eq!(world.stands(1).await, (done.head, 0));
+    // The answer was lost. Nothing is made twice, and the same name asks for nothing else.
+    assert_eq!(world.act("mira", &right).await.unwrap(), done);
+    let other = both("again", newer.head, Side::Other, step(0, "one", "ONE"));
+    assert!(world.act("mira", &other).await.is_err());
+    assert_eq!(world.stands(1).await, (done.head, 0));
+    world.server.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

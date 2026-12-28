@@ -55,7 +55,10 @@ narrower circle must name only the people in it.
 2. Not whoever is at one of their devices, because they see it there. A call rings everywhere. `@here` is
    only for those who are connected, not hiding it, and away from the device.
 3. The level, mute and broadcast setting of the channel, then of the workspace. Someone who is only in a
-   mentioned channel hears of it by the settings of that channel.
+   mentioned channel hears of it by the settings of that channel. At the level `mentions` they hear what is
+   meant for them. A message in a conversation, with one person or with a group, is, and one in a channel or a
+   thread isn't. [`heard.json`](../../../crates/api/fixtures/heard.json) has a row for each case, and the clients
+   are tested with the same one.
 4. Do Not Disturb silences broadcasts and comments on cards that one follows, and more if the person
    wants that.
 5. A reply in a thread that names nobody is only for those who follow it: they wrote in it, began it, were

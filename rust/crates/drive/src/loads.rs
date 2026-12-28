@@ -10,7 +10,7 @@ use aulora_account::Bytes;
 use aulora_api::{
     Failure, Id,
     attachments::PART,
-    files::{self as api, Content, File, Page, Shelf},
+    files::{self as api, Content, File, History, Page, Shelf, Version},
 };
 use aulora_client_files::{Trouble, making, trouble::again, words::clean};
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,7 @@ const TRIES: u32 = 6;
 const ADDRESS_MS: u64 = 4 * 60 * 1000;
 
 const SHORT: &str = "The file came back shorter than it is. Try again.";
+const NOT_KEPT: &str = "This version is no longer kept.";
 const NO_LIST: &str = "The files couldn’t be listed. Try again.";
 
 /// Where the bytes go. Only the app knows what it means.
@@ -67,6 +68,9 @@ pub(crate) struct Kept {
     revision: i64,
     name: String,
     size: u64,
+    /// An older version, and only the server knows how large that is.
+    #[serde(default)]
+    unmeasured: bool,
     /// The app has written so much.
     got: u64,
     to: To,
@@ -188,11 +192,12 @@ impl Loads {
         !self.sweeps.is_empty()
     }
 
-    /// Saves these versions. In a folder each gets a name of its own.
+    /// Saves these versions. In a folder each gets a name of its own. The size is missing for an
+    /// older one that nobody knows here yet.
     pub fn add(
         &mut self,
         hub: &mut Hub,
-        files: &[(Id, i64, String, u64)],
+        files: &[(Id, i64, String, Option<u64>)],
         to: &To,
         batch: Option<u64>,
     ) -> u64 {
@@ -208,7 +213,8 @@ impl Loads {
                 file: file.clone(),
                 revision: *revision,
                 name,
-                size: *size,
+                size: size.unwrap_or_default(),
+                unmeasured: size.is_none(),
                 got: 0,
                 to: to.clone(),
                 place: None,
@@ -264,7 +270,12 @@ impl Loads {
             let files: Vec<_> = readable
                 .filter_map(|file| {
                     let size = u64::try_from(file.size).ok()?;
-                    Some((file.id.clone(), file.revision, file.name.clone()?, size))
+                    Some((
+                        file.id.clone(),
+                        file.revision,
+                        file.name.clone()?,
+                        Some(size),
+                    ))
                 })
                 .collect();
             self.add(hub, &files, &To::Folder(sweep.folder), Some(batch));
@@ -373,6 +384,31 @@ impl Loads {
         let item = self.all.get_mut(&number)?;
         item.busy = false;
         Some(item)
+    }
+
+    /// The first of these is the version itself, if the server still has it.
+    pub fn measured(
+        &mut self,
+        hub: &mut Hub,
+        number: u64,
+        answer: Result<Vec<Version>, Failure>,
+        now: Now,
+    ) {
+        let Some(item) = self.at(number) else { return };
+        match answer {
+            Ok(versions) => {
+                let own = versions.iter().find(|it| it.revision == item.kept.revision);
+                let size = own
+                    .filter(|it| it.kept && !it.lost)
+                    .and_then(|it| u64::try_from(it.size).ok());
+                match size {
+                    Some(size) => (item.kept.size, item.kept.unmeasured) = (size, false),
+                    None => item.kept.failed = Some(NOT_KEPT.into()),
+                }
+            }
+            Err(why) => item.fail(hub, &why, now),
+        }
+        self.touch(hub, number);
     }
 
     pub fn address(
@@ -528,6 +564,14 @@ impl Item {
                 to,
                 name,
             });
+        }
+        if kept.unmeasured {
+            let question = History {
+                file: kept.file.clone(),
+                after: kept.revision - 1,
+            };
+            hub.ask(question, Asked::Size(number));
+            return;
         }
         if kept.size == 0 {
             return self.write(hub, Bytes::default());

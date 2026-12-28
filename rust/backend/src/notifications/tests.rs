@@ -1854,6 +1854,83 @@ async fn whoever_wants_all_messages_of_a_channel_hears_of_its_replies_too() {
     world.server.close().await;
 }
 
+/// Who hears of which message. The clients' test has the same table, so that a phone in a pocket
+/// and an open app agree.
+const HEARD: &str = include_str!("../../../crates/api/fixtures/heard.json");
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_wakes_as_the_table_says() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world.browsers(&["mira"]).await;
+    let open = |users: &[&str], group| rights::OpenDirect {
+        users: users.iter().map(|user| id(user)).collect(),
+        group,
+    };
+    let dm = world.run("mira", open(&["theo"], false)).await.unwrap();
+    let group = open(&["theo", "zoe"], true);
+    let group = world.run("mira", group).await.unwrap();
+    let rows: Vec<Value> = serde_json::from_str(HEARD).unwrap();
+    for row in rows {
+        // So that no limit is in the way of so many choices.
+        world.server.advance(MINUTE);
+        let place = match row["where"].as_str().unwrap() {
+            "dm" => dm.clone(),
+            "group" => group.clone(),
+            _ => id("general"),
+        };
+        let level = |channel, level: &Value| SetLevel {
+            channel,
+            level: serde_json::from_value(level.clone()).unwrap(),
+        };
+        let everywhere = level(None, &row["everywhere"]);
+        world.run("mira", everywhere).await.unwrap();
+        let here = level(Some(place.clone()), &row["here"]);
+        world.run("mira", here).await.unwrap();
+        let mute = SetMute {
+            channel: Some(place.clone()),
+            mute: (row["muted"] == true).then_some(Mute::Forever),
+        };
+        world.run("mira", mute).await.unwrap();
+        let dnd: Option<Dnd> = serde_json::from_value(row["dnd"].clone()).unwrap();
+        let choice = match dnd {
+            Some(_) => people::Choice::Dnd,
+            None => people::Choice::Automatic,
+        };
+        let status = people::SetStatus { choice };
+        world.run("mira", status).await.unwrap();
+        let silences = dnd.unwrap_or_default();
+        world.run("mira", SetDnd { silences }).await.unwrap();
+
+        let say = |mentions| say(place.as_str(), "hi", mentions);
+        let mut message = say(chat::Mentions::default());
+        if row["named"] == true {
+            message.mentions.users = vec![id("mira")];
+        }
+        if row["thread"] == true {
+            // Whoever began it follows it.
+            let root = world.run("mira", say(chat::Mentions::default())).await;
+            message.thread = Some(root.unwrap().id);
+        }
+        world.run("theo", message).await.unwrap();
+        drain(&world.server.state).await;
+        let heard: &[&str] = if row["heard"] == true { &["mira"] } else { &[] };
+        assert_eq!(world.services.take(), heard, "{row}");
+
+        // The next one begins without what was chosen for this place.
+        let own = level(Some(place.clone()), &Value::Null);
+        world.run("mira", own).await.unwrap();
+        let mute = SetMute {
+            channel: Some(place),
+            mute: None,
+        };
+        world.run("mira", mute).await.unwrap();
+    }
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reply_wakes_whom_it_names_and_whoever_follows_the_thread() {
     let Some(world) = world().await else {

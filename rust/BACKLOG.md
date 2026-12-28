@@ -181,10 +181,17 @@ bundle (24,898 of 80,000, and 33,699 of 52,000), because more of it is now in th
 
 - **Tabs of a Google Doc** can be opened and changed, but not added, renamed or removed. The server takes all three
   (`GoogleChange::AddTab` and the two after it).
-- **Two versions side by side.** Someone who decides between two versions looks at one after the other.
-- **Merging two versions by hand.** Someone can keep one of the two, or both as two files, and nothing gets lost by that.
-  The server also takes a third version that somebody made of both (`Decision::Merged`), and no client offers it. That
-  needs both versions side by side first.
+- **Two versions side by side, beyond the desktop.** The desktop compares both and makes one of them. The browser and the
+  phones keep one, or both as two files. What to compare and which steps that takes is in `aulora-client-edit`
+  (`compare`), so they only need to draw it.
+- **What the comparison doesn't take over:** formats, pictures and widths, which stay as in the version that the new one
+  begins with, and paragraphs more or less in a table, lines more or less on a slide and whole sheets. For those somebody
+  has to begin with the version that has them, or keep one as a whole.
+- **Google documents beyond the desktop.** If somebody else was faster there, the desktop shows what was typed beside how
+  it reads now, and takes single changes. The browser and the phones show it without marks. What to compare is in
+  `aulora-client-edit` (`meanwhile`).
+- **What that doesn't take over:** formats, and whole paragraphs, rows, slides and tabs that were added, moved or deleted.
+  It says what was done, and somebody does it again.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 

@@ -710,11 +710,14 @@ impl Drive {
             let file = self.known(id)?;
             let sheet = self.sheets.get(id);
             let versions = sheet.and_then(Sheet::versions);
-            let version = revision.and_then(|own| versions?.get(own));
-            let size = version.map_or(file.size, |version| version.size);
-            let size = u64::try_from(size).ok()?;
-            let name = file.name.clone()?;
-            Some((id.clone(), revision.unwrap_or(file.revision), name, size))
+            let revision = revision.unwrap_or(file.revision);
+            // The size of the current version says nothing about that of another one.
+            let size = match versions.and_then(|versions| versions.get(revision)) {
+                Some(version) => Some(version.size),
+                None => (revision == file.revision).then_some(file.size),
+            };
+            let size = size.map(u64::try_from).transpose().ok()?;
+            Some((id.clone(), revision, file.name.clone()?, size))
         };
         let all: Option<Vec<_>> = files.iter().map(of).collect();
         let result = match all {
@@ -1438,6 +1441,7 @@ impl Drive {
                 round,
                 index,
             } => self.uploads.put(hub, (upload, round, index), answer, now),
+            Asked::Size(load) => self.loads.measured(hub, load, parsed(answer), now),
             Asked::Address(load) => self.loads.address(hub, load, parsed(answer), now),
             // Those come by another way.
             Asked::Bytes { .. } => {}

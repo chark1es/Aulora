@@ -85,6 +85,8 @@ pub struct Doc {
     /// Those that were asked for last.
     asked: Cells,
     problem: Option<String>,
+    /// The server didn't take a change, and how the document reads since then isn't here yet.
+    behind: bool,
     all: All,
     session: Option<Session>,
     /// What each revision has become by a save from here alone.
@@ -193,6 +195,17 @@ impl Doc {
 
     pub fn stop(&self) -> Option<&Stop> {
         self.session.as_ref()?.stop()
+    }
+
+    /// Whether what is shown can be compared with what was typed: it was read after the saving
+    /// stopped, and is the tab that was typed into. The steps of a sheet name theirs.
+    pub fn is_beside(&self) -> bool {
+        let tab = match self.session.as_ref().map(Session::target) {
+            Some(Target::Google { tab, .. }) => tab.as_deref(),
+            _ => None,
+        };
+        let same = tab.is_none_or(|tab| self.tab() == Some(tab));
+        self.stop().is_some() && !self.behind && self.is_whole() && same
     }
 
     pub fn unsaved(&self) -> Option<Edits> {
@@ -304,6 +317,7 @@ impl Docs {
                 shown: FIRST_CELLS,
                 asked: FIRST_CELLS,
                 problem: None,
+                behind: false,
                 all: All::default(),
                 session: None,
                 own: BTreeMap::new(),
@@ -483,8 +497,10 @@ impl Docs {
                 doc.problem = opened.trashed.then(|| TRASHED.to_owned());
                 doc.opened = Some(opened);
                 doc.fresh = Fresh::Now;
-                // Whoever types here hears of others' changes with the answer.
-                if doc.views > 0 && newer && doc.unsaved().is_none() {
+                // Whoever types here hears of others' changes with the answer. Whoever compares
+                // what they typed needs the newest one.
+                let waits = doc.unsaved().is_none() || doc.stop().is_some();
+                if doc.views > 0 && (doc.behind || newer && waits) {
                     doc.read(hub);
                 }
             }
@@ -653,7 +669,10 @@ impl Docs {
                 doc.look(hub);
             }
             // How it is now belongs beside what was typed.
-            Effect::Stopped => doc.read(hub),
+            Effect::Stopped => {
+                doc.behind = true;
+                doc.read(hub);
+            }
         }
         if doc.views == 0 && stopped && !gone {
             hub.tell(UNDECIDED);
@@ -816,6 +835,7 @@ impl Doc {
 
     /// The tab is here as a whole.
     fn arrived(&mut self, hub: &mut Hub) {
+        self.behind = false;
         let file = self.id.clone();
         let nothing = self.unsaved().is_none();
         let read = matches!(self.stop(), Some(Stop::Read { review }) if review.is_empty());

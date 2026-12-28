@@ -273,7 +273,7 @@ pub fn name_of(row: usize, column: usize) -> String {
     format!("{}{}", letters(column), row + 1)
 }
 
-fn words(content: &CellContent) -> String {
+pub(crate) fn words(content: &CellContent) -> String {
     match content {
         CellContent::Empty => String::new(),
         CellContent::Number(number) => number.to_string(),

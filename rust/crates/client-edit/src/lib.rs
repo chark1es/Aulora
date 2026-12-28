@@ -3,12 +3,14 @@
 //! nothing, and sends nothing. See the README.
 
 pub mod canvas;
+pub mod compare;
 pub mod dates;
 pub mod find;
 pub mod format;
 pub mod grid;
 pub mod look;
 pub mod marks;
+pub mod meanwhile;
 pub mod picture;
 pub mod read;
 pub mod structure;

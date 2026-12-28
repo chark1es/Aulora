@@ -129,10 +129,14 @@ fn written(minutes: u16) -> String {
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
+/// The phones have the same words.
+const MEANT: &str = "What is meant for you";
+const MEANT_IS: &str = "What is meant for you: Mentions, conversations and calls.";
+
 fn level_name(level: Option<Level>, workspace: bool) -> &'static str {
     match level {
         Some(Level::All) => "All messages",
-        Some(Level::Mentions) => "Only mentions",
+        Some(Level::Mentions) => MEANT,
         Some(Level::Nothing) => "Nothing",
         None if workspace => "All messages",
         None => "As the workspace",
@@ -590,6 +594,7 @@ impl Settings {
                 x.child(kit::note(colors, own, "Its channels differ now."))
             })
             .child(levels)
+            .child(kit::note(colors, self.id(&format!("{id}.meant")), MEANT_IS))
             .child(mutes)
             .children(until.map(|words| kit::note(colors, self.id(&format!("{id}.until")), words)))
             .child(everyone)
