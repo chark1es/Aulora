@@ -73,13 +73,14 @@ pub fn NewChannel(open: RwSignal<bool>) -> impl IntoView {
             roles: vec![],
             overrides: vec![],
         };
+        let from = shell.route().get_untracked();
         spawn_local(async move {
             if let Some(channel) = act(shell, &command).await {
                 open.try_set(false);
                 name.try_set(String::new());
                 topic.try_set(String::new());
                 members.try_set(BTreeSet::new());
-                shell.go(&Route::Channel(channel));
+                shell.follow(from.as_ref(), &Route::Channel(channel));
             }
         });
     };
