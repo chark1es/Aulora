@@ -50,6 +50,7 @@ pub fn icon(colors: super::Colors, name: &str) -> Svg {
         "storage" => include_bytes!("../assets/storage.svg"),
         "hash" => include_bytes!("../assets/hash.svg"),
         "bell-off" => include_bytes!("../assets/bell-off.svg"),
+        "list" => include_bytes!("../assets/list.svg"),
         "lock" => include_bytes!("../assets/lock.svg"),
         "plus" => include_bytes!("../assets/plus.svg"),
         "wave" => include_bytes!("../assets/wave.svg"),
