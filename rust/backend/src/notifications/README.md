@@ -120,6 +120,25 @@ back of the queue. The row in `wakes` keeps a device from being woken twice.
 - **The sweep** revives a job that gave up, and removes notices after 29 days and devices that weren't used
   for `DEVICE_RETENTION_DAYS` (180, and 0 keeps them).
 
+## When a connection dies without a word
+
+A laptop that falls asleep, or a phone without a network, doesn't say that it is gone. The server notices that after 75
+to 105 seconds, and until then its owner seems to be at that device. So what was dropped only for that reason is kept in
+[`silence.rs`](silence.rs) for two minutes.
+
+- **The last sign of life decides:** any frame of the device, the answer to a ping, or its goodbye. Up to then its owner
+  was there. When the connection ends, everything that came later is decided once more, 20 seconds later, by the same
+  rules as always. So whoever has read it isn't woken, and neither is who is back by then.
+- **Whoever had the app open for two seconds since** has seen what was waiting, and nothing of it is left. A device that
+  only connects by itself says at once that nobody is there, and doesn't count.
+- **No pile:** at most three wakes, one for each channel. The newest stands for the others there, and what names somebody
+  or is only for them goes first. Everything else waits in the app, as always.
+- **Bounded:** 20 for each person and 50,000 for all, which is about 10 MB. When it is full, the oldest go first.
+- **Only in memory.** A restart of the server loses it, and then nobody is woken for those. Each server process keeps its
+  own, so with several it works only if the one that delivered the notice also has the connection.
+
+It asks no device anything, and stores nothing more in the database: a wake that is decided again is the same row.
+
 ## When a notice is over
 
 [`hush.rs`](hush.rs) tells phones to take away what they still show, because it was read on another device or

@@ -206,8 +206,9 @@ async fn sees(
 #[derive(Default)]
 pub(super) struct Wanted {
     pub now: HashSet<String>,
-    /// Only that they seem to be at a device keeps it back.
-    pub there: HashSet<String>,
+    /// Only that they seem to be at a device keeps it back. The value says whether it names
+    /// them or is only for them.
+    pub there: HashMap<String, bool>,
 }
 
 /// Those of these people who have seen what the notice is about since, on any device.
@@ -310,7 +311,8 @@ pub(super) async fn wanted(
                 ..standing
             };
             if hears(reached.reason, gone) {
-                wanted.there.insert(name.clone());
+                let is_meant = matches!(reason, api::Reason::Mention | api::Reason::Direct);
+                wanted.there.insert(name.clone(), is_meant);
             }
             continue;
         }

@@ -6,7 +6,7 @@ use super::{PEOPLE, open, seal, tell};
 use crate::{
     Answer, Caller, Ctx, Error, Handle, Job, Result, Run, State, View,
     access::{self, Scope},
-    new_id, stored_id,
+    new_id, notifications, stored_id,
 };
 use aulora_api::{
     Code, Id,
@@ -23,7 +23,7 @@ use std::{
     collections::{HashMap, hash_map::Entry},
     sync::{
         Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
     },
     time::Duration,
 };
@@ -40,7 +40,7 @@ const RENEW: Duration = Duration::from_secs(20);
 /// Without a sign of life for this long, a process and its connections are gone.
 pub(super) const LEASE_MS: i64 = 90_000;
 /// A device that comes back within this time never went offline.
-pub(super) const GRACE_MS: i64 = 20_000;
+pub(crate) const GRACE_MS: i64 = 20_000;
 /// Clients that were away for longer than this start over from now, instead of
 /// going through everyone's comings and goings.
 const KEEP_EVENTS_MS: i64 = 60 * 60 * 1000;
@@ -197,6 +197,8 @@ enum Saved {
 struct Live {
     caller: Caller,
     active: bool,
+    /// When someone came to the device, or left it.
+    since: i64,
     saved: Saved,
 }
 
@@ -298,6 +300,8 @@ pub(crate) struct Connection {
     state: State,
     caller: Caller,
     id: Id,
+    /// The last sign of life, by the server's clock.
+    heard: AtomicI64,
 }
 
 impl Connection {
@@ -306,7 +310,13 @@ impl Connection {
             state: state.clone(),
             caller: caller.clone(),
             id: new_id(state.now()),
+            heard: AtomicI64::new(state.now()),
         }
+    }
+
+    /// The device has said something, or answered a ping. Costs nothing.
+    pub(crate) fn heard(&self) {
+        self.heard.store(self.state.now(), Ordering::Relaxed);
     }
 
     /// Never fails: a socket is worth more than its owner's presence.
@@ -318,6 +328,7 @@ impl Connection {
         let live = Live {
             caller: self.caller.clone(),
             active: true,
+            since: self.state.now(),
             saved: Saved::Opening,
         };
         let (user, connections) = (&self.caller.user, self.state.connections());
@@ -340,8 +351,8 @@ impl Connection {
     /// Someone came to the device or left it. Only notes it, so it costs the same however
     /// often a client says so.
     pub(crate) fn active(&self, active: bool) {
-        let user = &self.caller.user;
-        {
+        let (user, now) = (&self.caller.user, self.state.now());
+        let since = {
             let mut people = self.state.connections().people();
             let live = people
                 .get_mut(user)
@@ -350,6 +361,10 @@ impl Connection {
                 return;
             };
             live.active = active;
+            std::mem::replace(&mut live.since, now)
+        };
+        if !active {
+            self.state.doubts().was_there(user, since, now);
         }
         write_soon(&self.state, user);
     }
@@ -374,15 +389,20 @@ impl Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         let user = &self.caller.user;
-        {
+        let live = {
             let mut people = self.state.connections().people();
             let Some(devices) = people.get_mut(user) else {
                 return;
             };
-            if devices.live.remove(&self.id).is_none() {
+            let Some(live) = devices.live.remove(&self.id) else {
                 return;
-            }
+            };
             devices.closed.push(self.id.clone());
+            live
+        };
+        if live.active {
+            let heard = self.heard.load(Ordering::Relaxed);
+            notifications::ended(&self.state, user, (live.since, heard));
         }
         // Without a runtime the process is ending, and its lease ends too.
         if tokio::runtime::Handle::try_current().is_ok() {

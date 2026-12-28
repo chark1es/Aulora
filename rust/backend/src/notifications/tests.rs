@@ -2,7 +2,9 @@
 use super::{Audience, Notice, notify, withdraw};
 use crate::{
     Ctx, Delivering, HttpClient, Outbound, Reply, Request, Result, Sending, State, Undelivered,
-    Unreachable, execute, modules, new_id, query, run_next,
+    Unreachable, execute, modules, new_id,
+    people::Connection,
+    query, run_next,
     support::{Fixture, Socket, call, server_with},
 };
 use aulora_api::{
@@ -826,8 +828,7 @@ async fn whoever_stays_at_the_device_is_left_alone_for_good() {
     drop(socket);
     world.until(MIRA_IS_OPEN, 0).await;
     assert!(world.woken_later().await.is_empty());
-    let waiting = "SELECT count(*) FROM wakes WHERE state = 'waiting'";
-    assert_eq!(world.count(waiting).await, 0);
+    assert_eq!(world.count(WAITING).await, 0);
     world.server.close().await;
 }
 
@@ -891,6 +892,172 @@ async fn a_card_that_was_seen_in_the_app_wakes_nobody_later() {
         let expected: &[&str] = if sees { &[] } else { &["mira"] };
         assert_eq!(world.woken_later().await, expected, "sees: {sees}");
     }
+    world.server.close().await;
+}
+
+const WAITING: &str = "SELECT count(*) FROM wakes WHERE state = 'waiting'";
+
+impl World {
+    /// Someone is at a device, whose connection the test ends by dropping it. It says goodbye
+    /// only if it was heard just before.
+    async fn sits(&self, user: &str) -> Connection {
+        let (caller, _) = self.server.sign_in(user).await;
+        let connection = Connection::new(&self.server.state, &caller);
+        connection.open().await;
+        connection
+    }
+
+    /// Who is woken once a lost connection could have come back.
+    async fn woken_after_silence(&self) -> Vec<String> {
+        self.server.advance(crate::people::GRACE_MS);
+        drain(&self.server.state).await;
+        self.services.take()
+    }
+
+    async fn sent(&self, subject: &Id) -> i64 {
+        let sql = format!(
+            "SELECT count(*) FROM wakes w JOIN notices n ON n.id = w.notice_id
+             WHERE n.subject = '{subject}' AND w.state = 'sent'"
+        );
+        self.count(&sql).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_came_after_the_last_sign_of_life_wakes_once_the_connection_ends() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world.browsers(&["mira"]).await;
+    let (mut laptop, _) = world.opens("mira").await;
+    let before = world.posted("in front of them").await;
+    world.server.advance(3_000);
+    laptop.send(&Client::Ping).await;
+    assert_eq!(laptop.next().await, Some(Server::Pong));
+    // The laptop falls asleep now, and nobody hears of it.
+    world.server.advance(1_000);
+    let after = world.posted("in front of nobody").await;
+    assert!(world.woken_later().await.is_empty());
+    world.server.advance(50_000);
+    assert_eq!(world.count(WAITING).await, 0);
+    drop(laptop);
+    world.until(MIRA_IS_OPEN, 0).await;
+    world.until(WAITING, 1).await;
+    // Not at once, because it could come back.
+    drain(&world.server.state).await;
+    assert!(world.services.take().is_empty());
+    assert_eq!(world.woken_after_silence().await, ["mira"]);
+    let sent = [world.sent(&before).await, world.sent(&after).await];
+    assert_eq!(sent, [0, 1]);
+    assert!(world.woken_after_silence().await.is_empty());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_is_back_or_has_read_it_is_not_woken_after_a_silence() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world.browsers(&["mira"]).await;
+    // The network breaks for a moment. The app is back long before the server gives up the old
+    // connection.
+    let old = world.sits("mira").await;
+    world.server.advance(1_000);
+    world.posted("while it was broken").await;
+    assert!(world.woken_later().await.is_empty());
+    let new = world.sits("mira").await;
+    world.server.advance(30_000);
+    new.heard();
+    drop(old);
+    world.until(WAITING, 1).await;
+    assert!(world.woken_after_silence().await.is_empty());
+    // They had it in front of them, so nothing is left of it when they go.
+    drop(new);
+    world.until(MIRA_IS_OPEN, 0).await;
+    assert!(world.woken_after_silence().await.is_empty());
+
+    // Read on another device, before the server knows that this one is gone.
+    let laptop = world.sits("mira").await;
+    let (_, phone) = world.server.sign_in("mira").await;
+    world.server.advance(1_000);
+    world.posted("read on the phone").await;
+    assert!(world.woken_later().await.is_empty());
+    world.reads(&phone).await;
+    drop(laptop);
+    world.until(MIRA_IS_OPEN, 0).await;
+    world.until(WAITING, 1).await;
+    assert!(world.woken_after_silence().await.is_empty());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_somebody_who_stays_has_seen_what_was_waiting() {
+    for stays in [true, false] {
+        let Some(world) = world().await else {
+            return;
+        };
+        talkative(&world).await;
+        world.browsers(&["mira"]).await;
+        let laptop = world.sits("mira").await;
+        world.server.advance(1_000);
+        let missed = world.posted("missed").await;
+        assert!(world.woken_later().await.is_empty());
+        // Somebody opens the tablet and puts it away, or it only connects by itself.
+        let tablet = world.sits("mira").await;
+        if stays {
+            world.server.advance(3_000);
+        }
+        tablet.active(false);
+        world.server.advance(30_000);
+        drop(laptop);
+        world.until(MIRA_IS_THERE, 0).await;
+        if !stays {
+            world.until(WAITING, 1).await;
+        }
+        let expected: &[&str] = if stays { &[] } else { &["mira"] };
+        assert_eq!(
+            world.woken_after_silence().await,
+            expected,
+            "stays: {stays}"
+        );
+        assert_eq!(world.sent(&missed).await, i64::from(!stays));
+        world.server.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silence_ends_with_one_wake_for_each_channel() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world.browsers(&["mira"]).await;
+    let open = rights::OpenDirect {
+        users: vec![id("theo")],
+        group: false,
+    };
+    let direct = world.run("mira", open).await.unwrap();
+    let laptop = world.sits("mira").await;
+    world.server.advance(1_000);
+    let message = say(direct.as_str(), "are you there?", chat::Mentions::default());
+    let asked = world.run("theo", message).await.unwrap().id;
+    let mut last = asked.clone();
+    for n in 0..5 {
+        world.server.advance(10);
+        last = world.posted(&format!("number {n}")).await;
+    }
+    assert!(world.woken_later().await.is_empty());
+    world.server.advance(50_000);
+    drop(laptop);
+    world.until(MIRA_IS_OPEN, 0).await;
+    world.until(WAITING, 2).await;
+    assert_eq!(world.woken_after_silence().await, ["mira", "mira"]);
+    let sent = [world.sent(&asked).await, world.sent(&last).await];
+    assert_eq!(sent, [1, 1]);
+    // Everything else waits in the app, and nothing comes later.
+    assert!(world.woken_after_silence().await.is_empty());
     world.server.close().await;
 }
 

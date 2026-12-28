@@ -6,9 +6,14 @@ use super::{
     for_you, hush,
     push::{self, Kind, Outcome, Push, Sent, Wake},
     room::Place,
+    silence::{self, Doubt},
     wakes::{self, Candidate, Reached, Reason},
 };
-use crate::{Ctx, Job, Result, Run, State, people::BEHIND_MS, stored_id};
+use crate::{
+    Ctx, Job, Result, Run, State,
+    people::{BEHIND_MS, GRACE_MS},
+    stored_id,
+};
 use aulora_api::{Id, notifications::NoticeKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -430,7 +435,7 @@ async fn claim(run: &Run, id: &Id, is_ring: bool, most: usize) -> Result<Batch> 
     // that is certain. By then they have read it, are still there, or are woken.
     let certain_at = notice.created_at + BEHIND_MS;
     for (device, user, kind, sealed, _, _, attempts, unanswered, silent_until) in due {
-        if now < certain_at && wanted.there.contains(&user) {
+        if now < certain_at && wanted.there.contains_key(&user) {
             there.push(device);
             continue;
         }
@@ -483,7 +488,74 @@ async fn claim(run: &Run, id: &Id, is_ring: bool, most: usize) -> Result<Batch> 
             .await?;
     }
     ctx.commit().await?;
+    if now >= certain_at {
+        doubt(&run.state, id, &notice, &reached, &wanted.there, now).await;
+    }
     Ok(Batch { found, wakes, push })
+}
+
+/// These people were left alone, because they are at a device. Whether that is true shows only
+/// once the device is heard again, or isn't.
+async fn doubt(
+    state: &State,
+    id: &Id,
+    notice: &Stored,
+    reached: &HashMap<String, Reached>,
+    there: &HashMap<String, bool>,
+    now: i64,
+) {
+    let mut lost = Vec::new();
+    for (name, is_meant) in there {
+        let (Some(reached), Some(user)) = (reached.get(name), Id::new(name.clone())) else {
+            continue;
+        };
+        let doubt = Doubt {
+            user,
+            notice: id.clone(),
+            kind: notice.kind,
+            reason: reached.reason,
+            place: reached.place.clone(),
+            channel: notice.channel.clone(),
+            is_meant: *is_meant,
+            created_at: notice.created_at,
+        };
+        lost.extend(state.doubts().keep(doubt, now));
+    }
+    silence::look_again(state, lost).await;
+}
+
+/// Brings back the wakes of one person that were dropped, so that the job decides once more.
+/// Not at once: whoever only lost the connection is back by then.
+pub(super) async fn again(state: &State, doubt: &Doubt) -> Result<()> {
+    let mut ctx = Ctx::begin(state, None).await?;
+    let (id, now) = (&doubt.notice, ctx.now);
+    let at = now + GRACE_MS;
+    // In the order of the job: its own row, the notice, the wakes.
+    come_back(&mut ctx, id, doubt.kind, at).await?;
+    let open = sqlx::query("UPDATE notices SET done = false WHERE id = $1 AND expires_at > $2")
+        .bind(id.as_str())
+        .bind(at)
+        .execute(ctx.db())
+        .await?;
+    // It was taken back, or is over.
+    if open.rows_affected() == 0 {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO wakes AS w (notice_id, device_id, user_id, reason, place, next_at)
+         SELECT $1, d.id, d.user_id, $3, $4, $5 FROM devices d
+         WHERE d.user_id = $2 AND d.kind IS NOT NULL AND d.session_id IS NOT NULL
+         ON CONFLICT (notice_id, device_id) DO UPDATE SET state = 'waiting', next_at = $5
+         WHERE w.state = 'dropped'",
+    )
+    .bind(id.as_str())
+    .bind(doubt.user.as_str())
+    .bind(doubt.reason.name())
+    .bind(doubt.place.as_ref().map(Id::as_str))
+    .bind(at)
+    .execute(ctx.db())
+    .await?;
+    ctx.commit().await
 }
 
 pub(super) fn address(state: &State, device: &str, sealed: &str) -> Option<String> {
