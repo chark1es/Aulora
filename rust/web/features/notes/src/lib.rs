@@ -10,11 +10,15 @@ mod shelf;
 mod write;
 
 use aulora_api::access::{Addon, Permission};
-use aulora_web_shell::{Feature, Place, Route, Shell, View};
+use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
 use aulora_web_workspace::{for_members, workspace};
 use leptos::prelude::*;
 
-pub struct Notes;
+/// One note, with its editor and history, is a part of its own beside the
+/// library. `note` is the one that draws [`one`].
+pub struct Notes {
+    pub note: Part,
+}
 
 impl Feature for Notes {
     fn name(&self) -> &'static str {
@@ -43,11 +47,17 @@ impl View for Notes {
 
     fn view(&self, shell: Shell, place: Place) -> AnyView {
         match place.route.get_untracked() {
-            Route::Note(id) => for_members(shell, move || note::note(shell, place, id.clone())),
-            Route::NoteHistory(id) => {
-                for_members(shell, move || history::history(shell, place, id.clone()))
-            }
+            Route::Note(_) | Route::NoteHistory(_) => later(shell, "Notes", self.note, Some(place)),
             _ => for_members(shell, move || library::library(shell)),
         }
     }
+}
+
+/// Draws one note or its history.
+pub fn one(shell: Shell, place: Place) -> AnyView {
+    for_members(shell, move || match place.route.get_untracked() {
+        Route::NoteHistory(id) => history::history(shell, place, id),
+        Route::Note(id) => note::note(shell, place, id),
+        _ => ().into_any(),
+    })
 }

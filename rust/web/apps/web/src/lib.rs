@@ -11,7 +11,7 @@ fn features() -> Vec<Box<dyn View>> {
     vec![
         Box::new(aulora_web_chat::Chat),
         Box::new(Later(parts::BOARDS, parts::BOARD)),
-        Box::new(Later(aulora_web_notes::Notes, parts::NOTES)),
+        Box::new(Later(parts::LIBRARY, parts::NOTES)),
         Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
         Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
         Box::new(Later(aulora_web_identity::Preferences, parts::PREFERENCES)),
@@ -50,6 +50,7 @@ pub fn start() {
             parts::PREFERENCES,
             parts::PEOPLE,
             parts::CARD,
+            parts::NOTE,
             parts::NOTES,
             parts::BOARD,
         ],
