@@ -22,7 +22,8 @@ const connected = [
 // The service worker would ask by itself, and the test couldn't answer.
 test.use({ serviceWorkers: "block" });
 
-/** Answers these paths of the server. A function gets what was asked, and can say `refused`. */
+/** Answers these paths of the server. A function gets what was asked, and can say `refused`, with
+ * its `code` if it isn't that the server can't now. */
 async function played(owner, answers) {
   const asked = [];
   for (const [path, answer] of Object.entries(answers)) {
@@ -30,8 +31,9 @@ async function played(owner, answers) {
       const body = route.request().postDataJSON();
       asked.push([path, body]);
       const json = typeof answer === "function" ? await answer(body, route) : answer;
-      const failure = { code: "unavailable", message: json?.refused };
-      await route.fulfill(json?.refused ? { status: 503, json: failure } : { json });
+      const failure = { code: json?.code ?? "unavailable", message: json?.refused };
+      const status = json?.code ? 400 : 503;
+      await route.fulfill(json?.refused ? { status, json: failure } : { json });
     });
   }
   return (path) => asked.filter(([own]) => own === path).map(([, body]) => body);
@@ -168,4 +170,87 @@ test("a linked file says how its link stands", async ({ owner, member }) => {
   await expect(stands).toContainText("has to agree to them first. Ask Theo Park.");
   await expect(stands).not.toContainText("You can settle this");
   await expect(stands).toContainText("A version of this file has waited since");
+});
+
+test("a link is ended with the keyboard, and goes from every open page", async ({ owner }) => {
+  const file = randomUUID().replaceAll("-", "");
+  const once = { save: randomUUID(), epoch: Date.now() };
+  const name = `Moon ${file.slice(0, 8)}.txt`;
+  const place = { kind: "private" };
+  await owner.post("/v2/files/new", { file, once, name, format: "text", place });
+  const nothing = { unsent: false, uncertain: false, missing: false, conflict: false, copy: false };
+  const link = {
+    state: "active", reasons: [], notices: [], audience: "a1", revision: 1, copy: null, gaps: [],
+    history: { versions: 2, pinned: 0, unpinned: 2, headroom: 180, earlyPurge: false },
+    ending: { ...nothing },
+  };
+  let links = ["l1"];
+  const asked = await played(owner, {
+    "/v2/query/files.open": async (_, route) => {
+      const opened = await (await route.fetch()).json();
+      return { ...opened, links };
+    },
+    "/v2/files/drive/status": () => link,
+    "/v2/files/drive/decide": async ({ step }) => {
+      // Somebody has saved it since the question was opened.
+      if (!step.seen.unsent) {
+        link.ending.unsent = true;
+        return { refused: "More is open on this link by now. Look at it again.", code: "invalid" };
+      }
+      links = [];
+      // The real server says so to everybody who has the file open.
+      await owner.run("files.rename", { file, name: `New ${name}` });
+      return null;
+    },
+  });
+  const [page, other] = [await owner.open(`/drive/${file}`), await owner.open(`/drive/${file}`)];
+  const stands = (page) => view(page).getByRole("region", { name: "Google Drive" });
+  for (const one of [page, other]) await expect(stands(one)).toContainText("Both are kept the same.");
+  const button = stands(page).getByRole("button", { name: "End the link…" });
+  const dialog = page.getByRole("dialog", { name: "End the link to Google Drive?" });
+  await button.press("Enter");
+  await expect(dialog).toContainText("Both files stay as they are");
+  await expect(dialog).toContainText("This can’t be undone.");
+  // Escape keeps the link, and the button has the focus again.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(button).toBeFocused();
+  expect(asked("/v2/files/drive/decide")).toEqual([]);
+
+  await page.keyboard.press("Enter");
+  await dialog.getByRole("button", { name: "End the link", exact: true }).press("Enter");
+  // The question stays open, and says what is new.
+  await expect(dialog.getByRole("alert")).toContainText("More is open on this link by now.");
+  await expect(dialog).toContainText("The newest version from here isn’t in Google Drive yet.");
+  await expect(dialog.getByRole("button", { name: "Wait", exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "End it all the same", exact: true }).press("Enter");
+  await expect(page.getByText(/^The link to Google Drive has ended\. Both files stay/)).toBeVisible();
+  for (const one of [page, other]) await expect(stands(one)).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  await expect(heading(page)).toBeFocused();
+  const step = (seen) => ({ link: "l1", step: { do: "end", seen: { ...nothing, ...seen } } });
+  expect(asked("/v2/files/drive/decide")).toEqual([step({}), step({ unsent: true })]);
+});
+
+test("whoever may not end a link isn't offered it", async ({ owner }) => {
+  const file = randomUUID().replaceAll("-", "");
+  const once = { save: randomUUID(), epoch: Date.now() };
+  const place = { kind: "private" };
+  const name = `Star ${file.slice(0, 8)}.txt`;
+  await owner.post("/v2/files/new", { file, once, name, format: "text", place });
+  await played(owner, {
+    "/v2/query/files.open": async (_, route) => {
+      const opened = await (await route.fetch()).json();
+      return { ...opened, links: ["l1"] };
+    },
+    "/v2/files/drive/status": {
+      state: "active", reasons: [], notices: [], audience: null, revision: 1, copy: null, gaps: [],
+      history: { versions: 2, pinned: 0, unpinned: 2, headroom: 180, earlyPurge: false },
+      ending: null,
+    },
+  });
+  const page = await owner.open(`/drive/${file}`);
+  const stands = view(page).getByRole("region", { name: "Google Drive" });
+  await expect(stands).toContainText("Both are kept the same.");
+  await expect(stands.getByRole("button", { name: "End the link…" })).toHaveCount(0);
 });

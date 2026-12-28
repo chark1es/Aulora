@@ -256,9 +256,13 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             shared_drive: None,
         };
         let mut db = self.pool.acquire().await?;
-        let shared = store::load_link(&mut db, &link).await?.shared();
+        let there = store::load_link(&mut db, &link).await?;
         drop(db);
-        let request = self.drive.metadata(&call, &pick.drive_file, shared);
+        if there.ended {
+            // The answer to a repeat, and nothing more.
+            return Ok(Some(link));
+        }
+        let request = self.drive.metadata(&call, &pick.drive_file, there.shared());
         self.once(point!("metadata"), request).await?;
         sqlx::query(
             "INSERT INTO drive_link_grants SELECT $1,$2 WHERE NOT EXISTS

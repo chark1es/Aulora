@@ -101,6 +101,7 @@ pub fn module() -> Module {
             "entries of file notices",
             include_str!("../../migrations/1314_file_notice_entries.sql"),
         )
+        .migration(1315, "ended links to drive", aulora_drive_sync::ENDS)
         // The bytes of versions and what Drive's sync remembers are sealed with the
         // log's own keys. Those are sealed here, so nothing else has to change.
         .sealed("file_keys", "sealed", LOG_KEY, "version::text")

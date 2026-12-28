@@ -1,5 +1,5 @@
 //! How a file's link to Google Drive stands, and what somebody can do about it.
-use aulora_api::files::{DriveHistory, DriveLink, Gap, LinkState, LinkStep};
+use aulora_api::files::{DriveHistory, DriveLink, Ending, Gap, LinkState, LinkStep};
 
 /// Why a link waits, as the server writes it. There are more, and those need no button of
 /// their own.
@@ -8,6 +8,8 @@ const MOVED: &str = "the Drive file moved";
 const PICK_AGAIN: &str = "pick this file again in Drive to go on";
 /// Only connecting that account again brings it back.
 const DISCONNECTED: &str = "the grant was disconnected";
+/// Nothing brings it back. The file's next answer has this link no more.
+const ENDED: &str = "the link was ended";
 /// A save of which nobody knows whether Drive has it.
 const UNCERTAIN: &str = "G8";
 
@@ -21,7 +23,7 @@ pub enum Standing {
     Gaps,
     /// It waits for somebody, or for both sides to be the same again.
     Waiting,
-    /// The account isn't connected any more.
+    /// The account isn't connected any more, or somebody has ended the link.
     Stopped,
 }
 
@@ -29,9 +31,13 @@ fn because(link: &DriveLink, why: &str) -> bool {
     link.reasons.iter().any(|reason| reason == why)
 }
 
+fn is_over(link: &DriveLink) -> bool {
+    because(link, DISCONNECTED) || because(link, ENDED)
+}
+
 pub fn standing(link: &DriveLink) -> Standing {
     match link.state {
-        LinkState::Stopped if because(link, DISCONNECTED) => Standing::Stopped,
+        LinkState::Stopped if is_over(link) => Standing::Stopped,
         // Nothing moves until a person has done something, or only pulls go on.
         LinkState::Stopped | LinkState::Blocked => Standing::Waiting,
         LinkState::Active if link.gaps.iter().any(|gap| !gap.reviewed) => Standing::Gaps,
@@ -53,7 +59,7 @@ pub enum Offer {
 
 /// What can be done about the link as a whole. The first one is what its reasons ask for.
 pub fn offers(link: &DriveLink, can_edit: bool) -> Vec<Offer> {
-    if !can_edit || because(link, DISCONNECTED) {
+    if !can_edit || is_over(link) {
         return Vec::new();
     }
     if because(link, PICK_AGAIN) {
@@ -106,6 +112,87 @@ pub fn asks_holder(link: &DriveLink) -> Option<&'static str> {
 /// agree to them. The server gives nobody else an audience, so say whom it waits for.
 pub fn waits_for_holder(link: &DriveLink) -> bool {
     link.audience.is_none() && because(link, AUDIENCE)
+}
+
+/// The question before a link is ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ends {
+    /// For [`LinkStep::End`], together with this very text: the server refuses if more is open by
+    /// then. Ask for the link again when the question is opened.
+    pub seen: Ending,
+    /// Each is a paragraph of its own.
+    pub text: Vec<&'static str>,
+    /// The two buttons.
+    pub end: &'static str,
+    pub keep: &'static str,
+}
+
+impl Ends {
+    pub fn step(&self) -> LinkStep {
+        LinkStep::End { seen: self.seen }
+    }
+}
+
+/// On the button that opens the question.
+pub const END: &str = "End the link…";
+/// Once it is done.
+pub const HAS_ENDED: &str =
+    "The link to Google Drive has ended. Both files stay as they are, each on its own.";
+
+/// What ending this link does, for those who may. Nothing if this person may not.
+pub fn ends(link: &DriveLink) -> Option<Ends> {
+    let seen = link.ending?;
+    let mut text = vec![
+        "Both files stay as they are, here and in Google Drive. Nothing goes back and forth \
+         between them any more. The versions that Aulora has stay here.",
+        "This can’t be undone. If you link the file again later, that makes a new file here.",
+    ];
+    let open = [
+        (
+            seen.conflict,
+            "Both sides have changed, and nobody has decided between the versions yet. Both are \
+             kept here, and you can still decide. What you decide doesn’t go to Google Drive any \
+             more.",
+        ),
+        (
+            seen.unsent,
+            "The newest version from here isn’t in Google Drive yet. It stays here, and Google \
+             Drive keeps the older one.",
+        ),
+        (
+            seen.uncertain,
+            "Nobody knows yet whether an upload has reached Google Drive. The version stays here \
+             either way. Look in Google Drive afterwards whether it is there too.",
+        ),
+        (
+            seen.missing,
+            "Google Drive has a version that isn’t here yet. It stays in Google Drive only.",
+        ),
+    ];
+    let waits = open.iter().any(|(is, _)| *is);
+    text.extend(open.iter().filter(|(is, _)| *is).map(|(_, words)| *words));
+    if seen.copy {
+        text.push(
+            "There is a separate copy in Google Drive from when both sides had changed. It stays \
+             there, and whoever can see it there still can, until somebody changes that in Google \
+             Drive.",
+        );
+    }
+    // Without the account nothing gets done by waiting.
+    let waits = waits && !because(link, DISCONNECTED);
+    if waits {
+        text.push("You can wait until that is done, or end the link all the same.");
+    }
+    let (end, keep) = match waits {
+        true => ("End it all the same", "Wait"),
+        false => ("End the link", "Keep the link"),
+    };
+    Some(Ends {
+        seen,
+        text,
+        end,
+        keep,
+    })
 }
 
 /// For [`DriveLink::waiting_since`], with that time in words.
@@ -233,7 +320,62 @@ mod tests {
             gaps: Vec::new(),
             history: DriveHistory::default(),
             copy: None,
+            ending: None,
         }
+    }
+
+    #[test]
+    fn whoever_may_end_a_link_reads_first_what_that_does() {
+        let mut link = link(LinkState::Active, &[]);
+        assert_eq!(ends(&link), None, "the server lets only some do it");
+        link.ending = Some(Ending::default());
+        let plain = ends(&link).unwrap();
+        assert_eq!((plain.end, plain.keep), ("End the link", "Keep the link"));
+        assert_eq!(plain.text.len(), 2);
+        for words in ["stay as they are", "back and forth", "stay here"] {
+            assert!(plain.text[0].contains(words), "{words}");
+        }
+        assert!(plain.text[1].contains("can’t be undone"));
+        assert!(matches!(plain.step(), LinkStep::End { seen } if seen == Ending::default()));
+    }
+
+    #[test]
+    fn what_is_still_open_is_named_and_can_be_waited_for() {
+        let mut link = link(LinkState::Active, &[]);
+        let one = |set: fn(&mut Ending)| {
+            let mut one = Ending::default();
+            set(&mut one);
+            one
+        };
+        for (open, words) in [
+            (one(|it| it.unsent = true), "isn’t in Google Drive yet"),
+            (one(|it| it.uncertain = true), "Nobody knows yet"),
+            (one(|it| it.missing = true), "isn’t here yet"),
+            (one(|it| it.conflict = true), "Both are kept here"),
+        ] {
+            link.ending = Some(open);
+            let asked = ends(&link).unwrap();
+            assert!(asked.text[2].contains(words), "{words}: {asked:?}");
+            assert_eq!((asked.text.len(), asked.keep), (4, "Wait"));
+            assert_eq!(asked.seen, open);
+        }
+        // The copy is no reason to wait.
+        link.ending = Some(one(|it| it.copy = true));
+        let asked = ends(&link).unwrap();
+        assert!(asked.text[2].contains("whoever can see it there still can"));
+        assert_eq!((asked.text.len(), asked.keep), (3, "Keep the link"));
+        // Nor does it help to wait for an account that isn't connected any more.
+        link.ending = Some(one(|it| it.unsent = true));
+        (link.state, link.reasons) = (LinkState::Stopped, vec![DISCONNECTED.into()]);
+        let asked = ends(&link).unwrap();
+        assert_eq!((asked.text.len(), asked.keep), (3, "Keep the link"));
+    }
+
+    #[test]
+    fn an_ended_link_offers_nothing() {
+        let over = link(LinkState::Stopped, &["diverged", ENDED]);
+        assert_eq!(standing(&over), Standing::Stopped);
+        assert!(offers(&over, true).is_empty());
     }
 
     fn gap(reason: &str) -> Gap {
