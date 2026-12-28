@@ -712,6 +712,7 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-calls",
  "aulora-media",
  "futures-util",
  "serde",

@@ -8,6 +8,7 @@ publish.workspace = true
 aulora-account = { path = "../account" }
 aulora-api = { path = "../api" }
 aulora-api-client = { path = "../api-client" }
+aulora-client-calls = { path = "../client-calls" }
 # Without its features the engine is plain Rust: no LiveKit, no libwebrtc and no
 # devices. Whoever builds an app adds those.
 aulora-media = { path = "../media", default-features = false }

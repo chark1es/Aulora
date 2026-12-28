@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use aulora_account::{Accounts, Do, Now, Told};
+use aulora_account::{Accounts, Do, Lists, Now, Told};
 use aulora_api::{
     Id,
     calls::{Call, CallChange, CallStatus, Calls},
 };
 use aulora_api_client::{News, Reader};
+use aulora_client_calls::Service;
 use aulora_media::control::ServerEvent;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
@@ -63,6 +64,13 @@ impl Exchange {
     #[must_use]
     pub fn available(&self) -> Option<bool> {
         self.available
+    }
+
+    /// Whether there can be calls, and what to say if not. `lists` are the same account's.
+    #[must_use]
+    pub fn service(&self, lists: &Lists) -> Service {
+        let switched_on = lists.workspace().map(|about| about.voice_enabled);
+        Service::of(self.available, switched_on)
     }
 
     /// Every live call that this person may see.

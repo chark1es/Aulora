@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aulora_account::{Accounts, Chance, Do, Event, Kept, Now, Saved, fixtures::id};
+use aulora_account::{
+    Accounts, Chance, Do, Event, Kept, Lists, Now, Saved,
+    fixtures::{self, id},
+};
 use aulora_api::{Code, Failure, Server, identity::Device};
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_media::{
@@ -17,8 +20,9 @@ use aulora_media::{
     control::{Grant, JoinTarget, Refusal, SeatIdentity, UserId, VideoCodec},
     engine::{CallView, Command, Hosts, Phase},
     quality::LinkSample,
-    session::{LinkEvent, Notice},
+    session::{LinkEvent, Notice, TranscriptNotice},
     synthetic::{ColourCamera, ColourScreen, ToneAudio},
+    transcriber::TranscriberState,
     transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
     video::{CameraEncoding, Picture, ShareProfile, VideoSink},
 };
@@ -429,6 +433,56 @@ fn the_engine_hears_what_the_stream_says() {
     let view = stage.see("the reason", |view| view.put_out.is_some());
     assert_eq!(view.notice, Some(Notice::Removed));
     assert_eq!(view.put_out.unwrap().ask, [UserId::from("theo")]);
+}
+
+#[test]
+fn a_server_without_calls_says_why() {
+    let mut stage = Stage::new();
+    let number = stage.number(0);
+    let mut lists = Lists::new(id("mira"));
+    let mut workspace = fixtures::workspace(&[], &[]);
+    lists.snapshot("workspace", &workspace);
+    let service = |stage: &Stage, lists: &Lists| stage.calls.of(number).unwrap().service(lists);
+    assert_eq!(service(&stage, &lists), Service::On);
+
+    stage.snapshot(json!({"available": false, "calls": []}));
+    assert_eq!(service(&stage, &lists), Service::Off(Off::NotSetUp));
+    workspace["workspace"]["voiceEnabled"] = json!(false);
+    lists.snapshot("workspace", &workspace);
+    assert_eq!(service(&stage, &lists), Service::Off(Off::SwitchedOff));
+    let unknown = Lists::new(id("mira"));
+    assert_eq!(service(&stage, &unknown), Service::Unknown);
+}
+
+#[test]
+fn the_notice_about_a_transcript_says_what_becomes_of_the_own_voice() {
+    let mut stage = Stage::new();
+    stage.seated();
+    let view = stage.calls.view().unwrap().1;
+    assert_eq!(
+        (words::own_voice(&view), words::unheard(&view)),
+        (None, None)
+    );
+
+    let mut entered = call(3, &[("theo", 1), ("mira", 4)]);
+    entered["transcript"] = json!("t1");
+    stage.event(2, json!({"id": "c1", "call": entered}));
+    let mut view = stage.see("the transcript", |view| view.transcription.is_some());
+    let says = |view: &CallView, part: &str| words::own_voice(view).unwrap().contains(part);
+    // This engine has no way to the transcriber, like the one on phones.
+    assert!(says(&view, "on this device isn’t written down"));
+    // It began while they were heard already.
+    assert_eq!(words::unheard(&view), None);
+
+    view.transcriber = TranscriberState::Off;
+    assert!(says(&view, "in a moment"));
+    let about = view.transcription.as_mut().unwrap();
+    about.notice = TranscriptNotice::Stood;
+    assert!(says(&view, "while your microphone is on"));
+    view.transcriber = TranscriberState::KeptOut;
+    assert!(says(&view, "You opted out"));
+    view.transcription.as_mut().unwrap().holds_sound = true;
+    assert!(words::unheard(&view).is_some());
 }
 
 #[test]

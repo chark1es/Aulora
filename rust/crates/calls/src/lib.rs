@@ -8,5 +8,6 @@ mod exchange;
 mod tests;
 pub mod words;
 
+pub use aulora_client_calls::{Off, Service};
 pub use calls::{Calls, MakeHosts, Unsent};
 pub use exchange::{Exchange, concerns};
