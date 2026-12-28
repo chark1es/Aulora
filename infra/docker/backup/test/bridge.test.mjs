@@ -36,7 +36,7 @@ if (command === "export") {
   result = state.readiness;
 } else if (name === "server:publicConfig") {
   result = { clientVersion: { minClientVersion: state.minimum }, auth: { providers: [] } };
-} else if (name === "bridge:jobs") {
+} else if (name === "bridge:scanJobs") {
   // Each phase lists its scans in order. The last one repeats.
   const scans = state.jobs[state.paused ? "pausing" : state.readiness.freeze.phase] ?? [[]];
   result = { jobs: scans.length > 1 ? scans.shift() : scans[0], isDone: true, cursor: "" };
@@ -201,7 +201,7 @@ test("freeze lets a deletion finish its further steps, within the time", { skip 
       const result = await bridge("freeze");
       assert.equal(result.status, 0, result.output);
       const before = state().calls.slice(0, state().calls.indexOf("bridge:pauseJobs"));
-      assert.equal(before.filter((name) => name === "bridge:jobs").length, draining.length);
+      assert.equal(before.filter((name) => name === "bridge:scanJobs").length, draining.length);
     },
     { readiness: phase("draining"), jobs: { draining } },
   );

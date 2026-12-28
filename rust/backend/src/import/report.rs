@@ -40,7 +40,7 @@ pub struct Table {
     /// In the export.
     pub rows: u64,
     pub stored: u64,
-    /// Another feature's part takes them.
+    /// This feature has nothing to do for them. Most are another feature's to store.
     pub passed: u64,
     pub left: u64,
     pub rejected: u64,
@@ -243,15 +243,15 @@ impl fmt::Display for Report {
         }
         writeln!(
             f,
-            "\n{:<44} {:>9} {:>9} {:>9} {:>9}",
-            "Table", "in 1.x", "stored", "left", "rejected"
+            "\n{:<44} {:>9} {:>9} {:>13} {:>9} {:>9}",
+            "Table", "in 1.x", "stored", "nothing to do", "left", "rejected"
         )?;
         for table in self.tables.iter().filter(|table| table.rows > 0) {
             let name = format!("{} ({})", table.table, table.feature);
             writeln!(
                 f,
-                "{name:<44} {:>9} {:>9} {:>9} {:>9}",
-                table.rows, table.stored, table.left, table.rejected
+                "{name:<44} {:>9} {:>9} {:>13} {:>9} {:>9}",
+                table.rows, table.stored, table.passed, table.left, table.rejected
             )?;
         }
         let behind: Vec<_> = self.behind.iter().filter(|table| table.rows > 0).collect();

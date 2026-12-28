@@ -5,6 +5,9 @@
 pub mod callback;
 #[cfg(target_os = "ios")]
 pub mod deck;
+#[cfg(target_os = "ios")]
+pub mod input;
+pub mod rows;
 pub mod saved;
 #[cfg(target_os = "ios")]
 pub mod speech;

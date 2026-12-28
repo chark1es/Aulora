@@ -108,9 +108,16 @@ pub fn same_host(one: &str, other: &str) -> bool {
     plain(one) == plain(other)
 }
 
-fn has_profile(env: &EnvFile, name: &str) -> bool {
+fn profiles_of(env: &EnvFile) -> impl Iterator<Item = &str> {
     let profiles = env.get("COMPOSE_PROFILES").unwrap_or_default();
-    profiles.split(',').any(|profile| profile.trim() == name)
+    profiles
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+pub fn has_profile(env: &EnvFile, name: &str) -> bool {
+    profiles_of(env).any(|profile| profile == name)
 }
 
 /// `LIVEKIT_VIDEO_CODECS` as Compose puts it into LiveKit's list, from that form or
@@ -135,12 +142,48 @@ pub fn video_codecs(text: &str) -> Result<String, &'static str> {
     Ok(names.join(", "))
 }
 
-/// LiveKit asks the Internet for its address. In a private network that is the one of
-/// the router, and then calls connect and stay silent.
-pub fn private_address(machine: &dyn Machine, env: &EnvFile) -> Option<String> {
-    if !has_profile(env, "calls") || env.get("NODE_IP").is_some() {
+/// Addresses that lead nowhere on the Internet, also those that providers and VPNs
+/// share. The relay's command knows the same.
+fn is_private(ip: &Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    let shared = a == 100 && (64..128).contains(&b);
+    ip.is_private() || ip.is_loopback() || ip.is_link_local() || shared
+}
+
+/// The address that apps send media to, if it is certain without asking anyone
+/// outside. Behind a router nobody here can see it.
+pub fn own_address(machine: &dyn Machine, env: &EnvFile) -> Option<Ipv4Addr> {
+    let own = machine.own_address();
+    if let Some(public) = own.filter(|ip| !is_private(ip)) {
+        return Some(public);
+    }
+    let site = env.get("AULORA_SITE_URL").and_then(host)?;
+    let mut found = machine.addresses(&site).into_iter();
+    found.find_map(|address| match address {
+        // Nobody but this machine itself uses such a server.
+        IpAddr::V4(ip) if ip.is_loopback() => own,
+        IpAddr::V4(ip) if machine.owns(ip) => Some(ip),
+        _ => None,
+    })
+}
+
+/// Why apps would get a wrong address for the media of calls, as far as this machine
+/// can see it.
+pub fn wrong_address(machine: &dyn Machine, env: &EnvFile) -> Option<String> {
+    if !has_profile(env, "calls") {
         return None;
     }
+    if let Some(node) = env.get("NODE_IP") {
+        let node: Ipv4Addr = node.parse().ok()?;
+        return (is_private(&node) && !machine.owns(node)).then(|| {
+            format!(
+                "NODE_IP is {node}, and this machine has no such address. If it got another one, \
+                 set that, or calls stay silent"
+            )
+        });
+    }
+    // Then LiveKit asks this server, and hears the address of the router.
+    env.get("LIVEKIT_STUN_SERVERS")?;
     let site = env.get("AULORA_SITE_URL").and_then(host)?;
     let found: Vec<Ipv4Addr> = machine
         .addresses(&site)
@@ -150,16 +193,11 @@ pub fn private_address(machine: &dyn Machine, env: &EnvFile) -> Option<String> {
             IpAddr::V6(_) => None,
         })
         .collect();
-    // As in the relay's command: these, and those that providers and VPNs share.
-    let private = |ip: &Ipv4Addr| {
-        let [a, b, ..] = ip.octets();
-        ip.is_private() || (a == 100 && (64..128).contains(&b))
-    };
-    let one = found.first().filter(|_| found.iter().all(private))?;
+    let one = found.first().filter(|_| found.iter().all(is_private))?;
     Some(format!(
-        "{site} leads to {one}, which is a private address, and NODE_IP isn't set. LiveKit would \
-         tell apps the address of your Internet connection instead, and calls would stay silent. \
-         Set NODE_IP to this machine's own address in that network"
+        "{site} leads to {one}, which is a private address, and NODE_IP isn't set. LiveKit then \
+         tells apps the address of your Internet connection, and calls stay silent. Set NODE_IP \
+         to this machine's own address in that network"
     ))
 }
 
@@ -277,7 +315,39 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
         )),
         _ => {}
     }
+    if let Some(servers) = get("LIVEKIT_STUN_SERVERS") {
+        let sound = |server: &str| {
+            let parts = server.trim().rsplit_once(':');
+            parts.is_some_and(|(name, port)| {
+                let fits = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
+                !name.is_empty() && name.chars().all(fits) && port.parse().is_ok_and(|p: u16| p > 0)
+            })
+        };
+        if !servers.split(',').all(sound) {
+            problems.push(
+                "LIVEKIT_STUN_SERVERS must be names with a port, such as stun.example.com:3478, \
+                 with commas between them"
+                    .into(),
+            );
+        }
+    }
     let on = |name: &str| has_profile(env, name);
+    if on("calls") && get("NODE_IP").is_none() && get("LIVEKIT_STUN_SERVERS").is_none() {
+        // Whoever installs from a script reads only this.
+        let others: Vec<_> = profiles_of(env)
+            .filter(|name| !["calls", "turn"].contains(name))
+            .collect();
+        problems.push(format!(
+            "calls are on, and nobody knows the address that apps send sound and pictures to. \
+             Behind a router or the NAT of a cloud it can't be seen from here. Do one of these:\n    \
+             With calls: add the option  --set NODE_IP=<public IPv4 address>\n      \
+             or this line to the answers or .env:  NODE_IP=<public IPv4 address>\n      \
+             The router has to pass 7881/tcp and 7882/udp on to this machine.\n    \
+             Without calls: leave out --calls and --relay. If the answers or .env turn them on, \
+             add\n      --set COMPOSE_PROFILES={} --set LIVEKIT_API_URL=",
+            others.join(",")
+        ));
+    }
     if on("calls") && (get("LIVEKIT_API_SECRET").is_none() || get("LIVEKIT_API_URL").is_none()) {
         problems.push("calls are on, and LIVEKIT_API_SECRET or LIVEKIT_API_URL is missing".into());
     }
@@ -524,7 +594,7 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
                    auloractl vault unseal";
         tell("vault", Err(anyhow::anyhow!(why)), false);
     }
-    if let Some(why) = private_address(machine, &env) {
+    if let Some(why) = wrong_address(machine, &env) {
         tell("calls", Err(anyhow::anyhow!(why)), false);
     }
     tell("backup disk", backups(machine, &env), false);
@@ -730,7 +800,35 @@ mod tests {
     }
 
     #[test]
-    fn a_private_server_with_calls_has_to_say_its_address() {
+    fn the_media_address_is_found_only_where_it_is_certain() {
+        use crate::host::fake::Fake;
+        let fake = Fake::new(|_| Ok(String::new()));
+        let mut env = EnvFile::default();
+        env.set("AULORA_SITE_URL", "https://team.example.com:8443");
+        let look = |own: &str, leads_to: &str| {
+            fake.own.set(own.parse().ok());
+            let to: Vec<IpAddr> = leads_to.parse().ok().into_iter().collect();
+            fake.names
+                .borrow_mut()
+                .insert("team.example.com".into(), to);
+            own_address(&fake, &env).map(|ip| ip.to_string())
+        };
+        let is = |text: &str| Some(text.to_owned());
+        // Its own public address, also while the name still leads to an old server.
+        assert_eq!(look("203.0.113.7", "198.51.100.1"), is("203.0.113.7"));
+        assert_eq!(look("203.0.113.7", ""), is("203.0.113.7"));
+        // At home and in an office, and for a trial on one machine.
+        assert_eq!(look("192.168.1.20", "192.168.1.20"), is("192.168.1.20"));
+        assert_eq!(look("192.168.1.20", "127.0.0.1"), is("192.168.1.20"));
+        // Behind a router the name can lead to it, or to some proxy on the way.
+        assert_eq!(look("192.168.1.20", "203.0.113.7"), None);
+        assert_eq!(look("100.64.0.9", "192.168.1.1"), None);
+        assert_eq!(look("192.168.1.20", ""), None);
+        assert_eq!(look("", "192.168.1.20"), None);
+    }
+
+    #[test]
+    fn a_wrong_media_address_is_noticed() {
         use crate::host::fake::Fake;
         let fake = Fake::new(|_| Ok(String::new()));
         let mut env = EnvFile::default();
@@ -742,27 +840,34 @@ mod tests {
                 .borrow_mut()
                 .insert("team.example.com".into(), to);
         };
+        leads(&["192.168.1.20"]);
+        assert_eq!(wrong_address(&fake, &env), None, "nobody is asked");
+        env.set("LIVEKIT_STUN_SERVERS", "stun.example.com:3478");
         for private in ["192.168.1.20", "10.1.2.3", "172.20.0.1", "100.64.0.9"] {
             leads(&[private, "fd00::1"]);
-            let why = private_address(&fake, &env).unwrap();
+            let why = wrong_address(&fake, &env).unwrap();
             assert!(why.contains(private) && why.contains("NODE_IP"), "{why}");
         }
         for other in [
             &["203.0.113.7"][..],
             &["203.0.113.7", "10.0.0.1"],
-            &["127.0.0.1"],
             &["fd00::1"],
             &[],
         ] {
             leads(other);
-            assert_eq!(private_address(&fake, &env), None, "{other:?}");
+            assert_eq!(wrong_address(&fake, &env), None, "{other:?}");
         }
-        leads(&["192.168.1.20"]);
+        // The router gave this machine another one.
         env.set("NODE_IP", "192.168.1.20");
-        assert_eq!(private_address(&fake, &env), None);
-        env.set("NODE_IP", "");
+        assert!(wrong_address(&fake, &env).unwrap().contains("192.168.1.20"));
+        fake.own.set("192.168.1.20".parse().ok());
+        assert_eq!(wrong_address(&fake, &env), None);
+        // Behind a router, this machine can't see the public one.
+        env.set("NODE_IP", "198.51.100.1");
+        assert_eq!(wrong_address(&fake, &env), None);
+        env.set("NODE_IP", "10.0.0.1");
         env.set("COMPOSE_PROFILES", "vault");
-        assert_eq!(private_address(&fake, &env), None);
+        assert_eq!(wrong_address(&fake, &env), None);
     }
 
     #[test]
@@ -783,6 +888,33 @@ mod tests {
         env.set("SMTP_TLS", "none");
         env.set("COMPOSE_PROFILES", "calls,turn");
         env.set("AULORA_TLS", "on");
+        let silent = |env: &EnvFile| problems(env).iter().any(|p| p.contains("nobody knows"));
+        assert!(silent(&env));
+        // With what somebody can copy, and without turning anything else off.
+        env.set("COMPOSE_PROFILES", "calls,vault,turn");
+        let said = problems(&env).join("\n");
+        for line in [
+            "--set NODE_IP=<public IPv4 address>\n",
+            "leave out --calls and --relay",
+            "--set COMPOSE_PROFILES=vault --set LIVEKIT_API_URL=",
+        ] {
+            assert!(said.contains(line), "{said}");
+        }
+        env.set("COMPOSE_PROFILES", "calls,turn");
+        for (servers, count) in [
+            ("stun.example.com:3478", 4),
+            ("a.example:3478, 192.0.2.1:19302", 4),
+            ("stun:a.example:3478", 5),
+            ("a.example", 5),
+            ("a.example:0", 5),
+            ("a.example:3478], x: [b:1", 5),
+        ] {
+            env.set("LIVEKIT_STUN_SERVERS", servers);
+            assert_eq!(problems(&env).len(), count, "{servers}");
+            assert!(!silent(&env));
+        }
+        env.set("LIVEKIT_STUN_SERVERS", "");
+        env.set("NODE_IP", "192.168.1.20");
         let found = problems(&env);
         assert_eq!(found.len(), 4, "{found:?}");
         assert!(!found.join(" ").contains("hunter2"));

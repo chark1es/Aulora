@@ -35,6 +35,7 @@ new=$(setting AULORA_ENCRYPTION_KEY)
   cat "$old/answers"
   "$ctl" push-keys
   echo 'POSTGRES_PASSWORD=synthetic-of-the-old-server'
+  echo 'SEND_RATE_LIMIT=98765'
 } > "$work/old.env"
 of_old() { sed -n "s/^$1=//p" "$work/old.env" | tr -d "'\""; }
 cp "$site/.env" "$work/before"
@@ -43,13 +44,14 @@ cmp "$site/.env" "$work/before" || fail 'it changed something without an answer'
 grep -q 'missing here: .*BETTER_AUTH_SECRET' "$work/compared"
 grep -q 'different here: .*AULORA_ENCRYPTION_KEY' "$work/compared"
 grep -q 'API had a port of its own' "$work/compared"
-for name in AULORA_ENCRYPTION_KEY BETTER_AUTH_SECRET VAPID_PRIVATE_KEY; do
+grep -q 'SEND_RATE_LIMIT is 30 here' "$work/compared"
+for name in AULORA_ENCRYPTION_KEY BETTER_AUTH_SECRET VAPID_PRIVATE_KEY SEND_RATE_LIMIT; do
   if grep -qF -- "$(of_old $name)" "$work/compared"; then fail "it showed $name"; fi
 done
 if grep -q POSTGRES_PASSWORD "$work/compared"; then fail 'the new database has its own password'; fi
 printf 'yes\n%.0s' {1..9} | ctl import --old-env "$work/old.env"
 for name in AULORA_ENCRYPTION_KEY AULORA_ENCRYPTION_KEY_VERSION BETTER_AUTH_SECRET \
-  VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY; do
+  VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY SEND_RATE_LIMIT; do
   [ "$(setting $name)" = "$(of_old $name)" ] || fail "it didn't take over $name"
 done
 [ "$(setting AULORA_ENCRYPTION_KEY)" != "$new" ]
@@ -103,11 +105,11 @@ ctl import "$old" --verify
 step 'a rehearsal opens only on purpose'
 refuses 'AULORA_OPEN_REHEARSAL'
 echo AULORA_OPEN_REHEARSAL=1 >> "$site/.env"
-code=0
-ctl install --yes > "$work/output" 2> "$work/errors" || code=$?
-cat "$work/output" "$work/errors"
-# It runs, and its setup can't be complete without mail.
-[ "$code" = 3 ] || fail "expected exit code 3, got $code"
+# It sends nothing on purpose, so that is no failure, and it can never go live.
+ctl install --yes > "$work/output" 2> "$work/errors" || { cat "$work/output" "$work/errors"; fail 'a rehearsal counts as a failure'; }
+grep -q 'because it is a rehearsal of the move from 1.x' "$work/output"
+grep -q 'down --volumes$' "$work/output"
+if has 'go-live\|test-mail\|Sending a test mail' "$work/output"; then fail 'it gives advice that leads nowhere'; fi
 proxy_ready
 [ "$(status $api/health/ready)" = 200 ]
 [ "$(sql 'SELECT name FROM workspace')" = Ridgeline ]
@@ -148,6 +150,8 @@ sleep 5
 [ "$(sql "SELECT state || attempts FROM jobs WHERE id = 'due'")" = queued0 ] || fail 'a job ran'
 if aulora test-mail owner@example.com; then fail 'it sent a letter'; fi
 [ "$(mail_count)" = 0 ]
+if aulora go-live 2> "$work/errors"; then fail 'a rehearsal went live'; fi
+grep -q 'can never become the real server' "$work/errors"
 aulora doctor > "$work/doctor" || true
 has 'it is a rehearsal of the move from 1.x' < "$work/doctor"
 

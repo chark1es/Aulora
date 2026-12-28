@@ -297,6 +297,8 @@ dialog::backdrop { background: var(--scrim); }
 }
 .column h2 { font-size: 0.9375rem; }
 .column ol { display: grid; align-content: start; gap: 0.5rem; min-height: 2rem; overflow-y: auto; }
+.new-card, .new-card ul { display: grid; gap: 0.5rem; }
+.tile.coming { padding-right: 0.75rem; border-style: dashed; overflow-wrap: anywhere; }
 .column.drop-end ol { box-shadow: 0 0.1875rem 0 var(--focus); }
 .tile {
   position: relative; display: grid; gap: 0.25rem; padding: 0.625rem 2.75rem 0.625rem 0.75rem;
