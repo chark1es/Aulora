@@ -315,6 +315,31 @@ test("losing a channel takes it away at once, also from this browser", async ({
   await expect(composer(page)).toHaveValue("");
 });
 
+test("a channel lost while the browser was closed leaves no draft in it", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("old-plans", [theo]);
+  await owner.say(id, "The hut is behind the ridge");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "The hut is behind the ridge")).toBeVisible();
+  await composer(page).fill("a private draft");
+  await page.close();
+  await owner.run("access.remove_channel_member", { channel: id, user: theo.user });
+  const again = await theo.open(`/chat/${id}`);
+  await expect(heading(again)).toHaveText("Not available");
+  await expect(again.getByText("The hut is behind the ridge")).toHaveCount(0);
+  await expect(composer(again)).toHaveCount(0);
+  // Closed at once, so that the next start has to finish the deletion.
+  await again.close();
+  await owner.run("access.add_channel_member", { channel: id, user: theo.user });
+  const last = await theo.open(`/chat/${id}`);
+  await expect(row(last, "The hut is behind the ridge")).toBeVisible();
+  await expect(composer(last)).toHaveValue("");
+});
+
 test("search finds words here, and forgets what was deleted", async ({ owner, newChannel }) => {
   const id = await newChannel("archive");
   const old = await owner.say(id, "The heliotrope compass points north");

@@ -229,9 +229,12 @@ test("a busy server ends a stream without costing a draft", async ({ page, serve
   await expect(rows(page).last()).toContainText("after the trouble");
   await page.reload();
   await expect(composer(page)).toHaveValue("half a thought");
-  // Losing access is different.
+  // Losing access is different. Only an open stream can hear of it.
+  await expect(rows(page)).not.toHaveCount(0);
   await server("close", { code: "denied" });
   await expect(page.getByText("This conversation is gone.")).toBeVisible();
+  // At once, so that the next start has to finish the deletion. The browser
+  // must not put the text back into the field either.
   await page.reload();
   await expect(composer(page)).toHaveValue("");
 });
