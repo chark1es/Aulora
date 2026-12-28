@@ -67,9 +67,11 @@ pub fn prepare() {
     }
 }
 
+/// The answers that came from another thread, and who hears them.
+type Answers = (Receiver<bool>, fn(bool));
+
 thread_local! {
-    /// The answers that came from another thread, and who hears them.
-    static ANSWERS: RefCell<Option<(Receiver<bool>, fn(bool))>> = const { RefCell::new(None) };
+    static ANSWERS: RefCell<Option<Answers>> = const { RefCell::new(None) };
 }
 
 fn answered() {
