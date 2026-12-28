@@ -7,7 +7,7 @@
 
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
-use aulora_storage::{DraftSave, MAX_DRAFT, Store};
+use aulora_storage::{DraftSave, Error, MAX_DRAFT, Result, Store};
 
 /// The stream of everything that is on its way, with one text for each. No server has it.
 pub(crate) const WORK: &str = "drive:work";
@@ -147,6 +147,24 @@ fn pieces(mut text: &str) -> Vec<&str> {
         text = rest;
     }
     all
+}
+
+/// What is kept in a slot, for whoever only looks. Empty if nothing is.
+pub(crate) fn whole(store: &Store, slot: &Slot) -> Result<String> {
+    let text = store.draft(&slot.stream, &slot.name)?.text;
+    let Some(split) = Split::of(&text) else {
+        return Ok(text);
+    };
+    let mut all = String::new();
+    for at in 0..split.parts {
+        let part = slot.part(split.side, at);
+        let part = store.draft(&part.stream, &part.name)?.text;
+        if part.is_empty() {
+            return Err(Error::Damaged("a part of a long text"));
+        }
+        all.push_str(&part);
+    }
+    Ok(all)
 }
 
 /// Lives beside the store of one account.

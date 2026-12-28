@@ -180,13 +180,14 @@ both!(e_consecutive_pushes_have_a_branch_each, |shared| {
 });
 
 // Fixture (a): ten races on each drive type, each with a distinct edit.
-both!(a_ten_races_recover_ten_exact_revisions, |shared| {
+async fn ten_races(shared: bool, chunk: u64) {
     let base = Base::new().await;
     for seed in 1..=10 {
         base.retire_all().await;
         let shape = Shape {
             shared,
             seed,
+            chunk,
             ..Shape::default()
         };
         let world = World::shaped(base.clone(), shape).await;
@@ -200,6 +201,15 @@ both!(a_ten_races_recover_ten_exact_revisions, |shared| {
         world.recovered(&b, p, &[OMISSION]).await;
         paired(&world, queued).await;
     }
+}
+
+both!(a_ten_races_recover_ten_exact_revisions, |shared| {
+    ten_races(shared, CHUNK).await;
+});
+
+// Then the whole upload waits for the last check.
+both!(a_ten_races_with_a_single_chunk, |shared| {
+    ten_races(shared, 4096).await;
 });
 
 /// `P → B → U → C` with C committed before the first post-check.

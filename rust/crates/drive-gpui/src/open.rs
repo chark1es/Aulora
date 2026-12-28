@@ -1,5 +1,7 @@
 //! An open file: what it is, whether what was typed is saved, its versions, and what it holds.
 
+use std::collections::BTreeMap;
+
 use aulora_account::Account;
 use aulora_api::{
     Id,
@@ -7,10 +9,12 @@ use aulora_api::{
     files::{Decision, File, Side},
 };
 use aulora_client_edit::{
-    look::{text_change, with_steps},
+    find::Phrase,
+    look::{text_change, typed_change, with_plain_breaks, with_steps},
     told::{did, fits_anywhere},
 };
 use aulora_client_files::{
+    conflict::{Compared, Standing},
     history,
     rights::Rights,
     session::{State, Stop},
@@ -25,15 +29,16 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
-    Modifiers, ObjectFit, PathPromptOptions, Role, SharedString, Stateful, Subscription, Window,
-    div, img, prelude::*, px, uniform_list,
+    Modifiers, PathPromptOptions, Role, ScrollStrategy, SharedString, Stateful, Subscription,
+    Window, div, prelude::*, px, rgba, uniform_list,
 };
 use jiff::tz::TimeZone;
 
-use self::{frame::Frame, link::Supplying, marks::Sheets};
+use self::{frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
 use crate::{
     adding::{Adding, LEFT},
     browser::save_as,
+    find::{Finding, Finds, Hit},
     managing::{Manages, Managing, readers},
     model::{Files, Heard, MOST_SHOWN, Picture},
     paper::{Held, Paper, Shows, Works},
@@ -44,6 +49,7 @@ use crate::{
 mod frame;
 mod link;
 mod marks;
+mod zoom;
 
 /// Longer texts are shown, and changed elsewhere.
 const MOST_TYPED: usize = 200_000;
@@ -62,7 +68,47 @@ pub const RESCUED: &str = "What you typed couldn’t be saved. It is in your cli
 /// Nothing is sent that a restart wouldn't know of.
 pub const UNKEPT: &str = "This computer can’t keep your changes right now, so they aren’t sent either. Is its disk full? \
                           Aulora tries again by itself.";
+/// So many changes are named that aren't saved. Copying takes the words of all.
+const MOST_NAMED: usize = 10;
+const MOVED: &str =
+    "Somebody has saved since you opened this. Look at the versions again before you decide.";
 const BROKEN: &str = "This can’t be shown. You can still save the file.";
+
+/// What somebody has changed while this computer can't keep it. It is nowhere but here, and a line
+/// can show its old words again, so they can be copied.
+pub fn held_back<V: Shows>(view: &V, edits: &Edits, cx: &Context<V>, copied: fn(&mut V)) -> Div {
+    let own = typed(edits);
+    let changes = did(edits).into_iter().take(MOST_NAMED).enumerate();
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap_2()
+        .px_6()
+        .py_3()
+        .child(kit::note(
+            view.at().colors(cx),
+            view.part("held"),
+            "This isn’t saved yet:",
+        ))
+        .children(changes.map(|(at, words)| {
+            kit::paragraph(view.part(&format!("held.{at}")), words).line_clamp(4)
+        }))
+        .children((!own.is_empty()).then(|| {
+            let copy = view.press(
+                "held.copy",
+                "Copy what I typed",
+                true,
+                cx,
+                move |this, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(own.clone()));
+                    copied(this);
+                    cx.notify();
+                },
+            );
+            div().flex().child(copy)
+        }))
+}
 
 /// What is beside the content.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,13 +122,17 @@ enum Beside {
 /// Someone types into a text.
 struct Writing {
     field: Field,
-    /// What the shared state knows of it.
+    /// What the shared state knows of it, with the line breaks of the file. The field has only
+    /// one kind.
     known: String,
     _follows: Subscription,
 }
 
 pub struct FileView {
     files: Entity<Files>,
+    /// The two versions of each conflict as somebody has them before them. Others can save while
+    /// they decide.
+    compared: BTreeMap<i64, Compared>,
     host: Host,
     id: Id,
     /// The title that the tab has.
@@ -92,11 +142,14 @@ pub struct FileView {
     looking: Option<i64>,
     paper: Paper,
     writing: Option<Writing>,
+    /// Somebody looks for words in it.
+    finding: Option<Finding>,
     /// The version of a picture that somebody wants to turn, until its size is here.
     framing: Option<i64>,
     frame: Option<Frame>,
     /// The picture's version, and its number in the model.
     picture: Option<(i64, u64)>,
+    zoom: Zoom,
     /// The pages of a PDF, and what is marked on them.
     pdf: Option<Sheets>,
     /// A new version that waits for an answer.
@@ -150,6 +203,7 @@ impl FileView {
         });
         Self {
             files,
+            compared: BTreeMap::new(),
             host,
             id,
             named: SharedString::default(),
@@ -157,9 +211,11 @@ impl FileView {
             looking: None,
             paper: Paper::new(),
             writing: None,
+            finding: None,
             framing: None,
             frame: None,
             picture: None,
+            zoom: Zoom::default(),
             pdf: None,
             asking: None,
             supplying: None,
@@ -304,6 +360,7 @@ impl FileView {
                 self.write(text, steps, may && !looks, cx);
             }
             self.paper.take(held);
+            self.count_hits(cx);
         }
         if let Some(revision) = picture {
             let id = self.id.clone();
@@ -315,13 +372,32 @@ impl FileView {
                 files.open_picture(&id, revision, cx)
             });
             self.picture = Some((revision, view));
+            self.zoom = Zoom::default();
         }
         self.follow_frame(cx);
         self.follow_pdf(cx);
+        self.follow_conflicts(cx);
         let name: SharedString = self.name(cx).into();
         if name != self.named {
             self.named = name.clone();
             self.host.set_title(name, cx);
+        }
+    }
+
+    /// Remembers which versions are shown for each conflict. It doesn't follow when one of them moves
+    /// on: a decision counts only for what somebody saw.
+    fn follow_conflicts(&mut self, cx: &App) {
+        let mut open = vec![];
+        if self.beside == Some(Beside::Conflicts)
+            && let Some(sheet) = self.sheet(cx)
+        {
+            let all = sheet.conflicts().iter();
+            open.extend(all.filter_map(|one| sheet.compare(one.id)));
+        }
+        let is_open = |id: &i64| open.iter().any(|one: &Compared| one.conflict.id == *id);
+        self.compared.retain(|id, _| is_open(id));
+        for one in open {
+            self.compared.entry(one.conflict.id).or_insert(one);
         }
     }
 
@@ -348,14 +424,20 @@ impl FileView {
             self.writing = None;
             return;
         }
-        let shown = steps.unwrap_or_else(|| text.clone());
+        let known = steps.unwrap_or_else(|| text.clone());
+        let shown = with_plain_breaks(&known);
         let field = match &self.writing {
             Some(writing) => writing.field.clone(),
-            None => Field::text(self.id("text"), "Text of the file", LINES, cx),
+            None => {
+                // Enter begins a new line, unlike in a message.
+                let field = Field::editor(self.id("text"), "Text of the file", cx);
+                field.set_rows(LINES, cx);
+                field
+            }
         };
         // Known first, so that this isn't taken for typing.
         if let Some(writing) = &mut self.writing {
-            writing.known.clone_from(&shown);
+            writing.known.clone_from(&known);
         }
         if *field.value(cx) != *shown {
             field.set_value(shown.clone(), cx);
@@ -368,7 +450,7 @@ impl FileView {
             let follows = field.observe(cx, Self::typed);
             self.writing = Some(Writing {
                 field,
-                known: shown,
+                known,
                 _follows: follows,
             });
         }
@@ -379,19 +461,26 @@ impl FileView {
             return;
         };
         let value = writing.field.value(cx);
-        let Some(edits) = text_change(&writing.known, &value) else {
-            return;
+        let before = writing.known.clone();
+        let sent = match typed_change(&before, &value) {
+            Ok(None) => return,
+            Ok(Some((edits, after))) => {
+                writing.known = after;
+                self.edit(edits, cx)
+            }
+            Err(why) => Err(why.to_owned()),
         };
-        let before = std::mem::replace(&mut writing.known, value.to_string());
-        if let Err(why) = self.edit(edits, cx) {
+        if let Err(why) = sent {
             // It can't be kept, so it must not look as if it were.
             if let Some(writing) = &mut self.writing {
-                writing.known.clone_from(&before);
+                let shown = with_plain_breaks(&before);
+                writing.known = before;
                 let field = writing.field.clone();
-                field.set_value(before, cx);
+                field.set_value(shown, cx);
             }
             self.said = Some((why.into(), true));
         }
+        self.count_hits(cx);
         cx.notify();
     }
 
@@ -500,12 +589,16 @@ impl FileView {
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let plain = stroke.modifiers == Modifiers::default() && !event.is_held;
-        if self.manage_key(event, w, cx) {
-            // It was for a form.
+        if self.manage_key(event, w, cx) || self.find_key(event, w, cx) {
+            // It was for a form, or for the search.
         } else if plain && stroke.key == "escape" && self.asks.contains_focused(w, cx) {
             self.answer(None, w, cx);
         } else if plain && self.marks_key(event, w, cx) {
             // It was for a mark.
+        } else if self.is_looking(w, cx) {
+            return;
+        } else if !self.managing.has_form() && self.zoom_key(event, cx) {
+            // It was for a picture.
         } else {
             // The field of a text has its own way of scrolling.
             let writes = self.writing.is_some() && self.looking.is_none();
@@ -517,8 +610,8 @@ impl FileView {
     }
 
     fn decide(&mut self, conflict: i64, keep: Option<Side>, cx: &mut Context<Self>) {
-        let Some(sheet) = self.sheet(cx) else { return };
-        let (Some(compared), Some(file)) = (sheet.compare(conflict), sheet.file().cloned()) else {
+        let file = self.sheet(cx).and_then(|sheet| sheet.file().cloned());
+        let (Some(compared), Some(file)) = (self.compared.get(&conflict).cloned(), file) else {
             return;
         };
         self.act(cx, |drive, now| {
@@ -637,7 +730,7 @@ impl FileView {
         });
         let is_pdf = shown.is_some_and(|it| matches!(it.viewer, Viewer::Pages(_)));
         let comments = is_pdf.then(|| {
-            self.button("comments", "Comments", true, cx, |this, cx| {
+            self.button("comments", "Marks and comments", true, cx, |this, cx| {
                 this.open_side(Beside::Comments, cx);
             })
         });
@@ -702,6 +795,7 @@ impl FileView {
                             this.open_side(Beside::History, cx);
                         }),
                     )
+                    .children(self.zoom_buttons(cx))
                     .children(turns)
                     .children(comments)
                     .children(conflicts)
@@ -822,7 +916,7 @@ impl FileView {
         let name = match self.beside? {
             Beside::History => "Versions",
             Beside::Conflicts => "Decide between versions",
-            Beside::Comments => "Comments",
+            Beside::Comments => "Marks and comments",
         };
         let rows: Vec<Div> = match self.beside? {
             Beside::History => self.history(sheet, account, cx),
@@ -928,8 +1022,16 @@ impl FileView {
     fn conflicts(&self, sheet: &Sheet, cx: &Context<Self>) -> Vec<Div> {
         let colors = self.host.colors(cx);
         let may = sheet.file().is_some_and(|file| file.can_edit);
-        let row = |conflict: &aulora_api::files::Conflict| {
+        let head = sheet.file().map_or(0, |file| file.revision);
+        let row = |own: &Compared| {
+            let conflict = &own.conflict;
             let (id, tip) = (conflict.id, conflict.tip);
+            // Another version is there now than the one that they may have looked at.
+            let moved = match own.standing(head, sheet.conflicts()) {
+                Standing::Moved(now) => Some(now),
+                Standing::Same | Standing::Decided => None,
+            };
+            let may = may && moved.is_none();
             let from = if conflict.from_drive {
                 "It comes from Google Drive."
             } else {
@@ -946,7 +1048,10 @@ impl FileView {
                 .gap_2()
                 .child(kit::paragraph(
                     self.id(&format!("waits.{id}")),
-                    format!("Version {tip} waits beside the current one."),
+                    format!(
+                        "Version {tip} waits beside version {}, the current one.",
+                        own.head
+                    ),
                 ))
                 .child(kit::note(colors, self.id(&format!("from.{id}")), from))
                 .child(self.button(
@@ -961,8 +1066,32 @@ impl FileView {
                 .child(keep("current", "Keep the current one", Some(Side::Current)))
                 .child(keep("tip", "Keep the other one", Some(Side::Other)))
                 .child(keep("both", "Keep both, as two files", None))
+                .children(moved.map(|now| {
+                    let again = self.button(
+                        &format!("again.{id}"),
+                        "Decide between the newest ones",
+                        true,
+                        cx,
+                        move |this, cx| {
+                            this.compared.insert(id, now.clone());
+                            this.look_at(None, cx);
+                        },
+                    );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_2()
+                        .child(kit::status(
+                            colors,
+                            self.id(&format!("moved.{id}")),
+                            MOVED,
+                            true,
+                        ))
+                        .child(again)
+                }))
         };
-        sheet.conflicts().iter().map(row).collect()
+        self.compared.values().map(row).collect()
     }
 
     // The content.
@@ -1015,18 +1144,9 @@ impl FileView {
             .picture
             .and_then(|(_, view)| self.files.read(cx).picture(view));
         match picture {
-            Some(Picture::Here(picture)) => div()
-                .id(self.id("picture"))
-                .role(Role::Image)
-                .aria_label(format!("Picture {}", self.name(cx)))
-                .size_full()
-                .p_4()
-                .child(
-                    img(picture.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::ScaleDown),
-                )
-                .into_any_element(),
+            Some(Picture::Here(picture)) => {
+                self.zoomed(picture, format!("Picture {}", self.name(cx)))
+            }
             Some(Picture::Loading) => say("Loading…".into(), false),
             Some(Picture::Failed) => say(BROKEN.into(), true),
             None => say(
@@ -1062,11 +1182,26 @@ impl FileView {
         // Only the lines in view are drawn.
         let lines: Vec<SharedString> = text.lines().map(|it| it.to_owned().into()).collect();
         let own = self.id("lines");
+        let finding = self.finding.as_ref();
+        let row = |hit: &Hit| match hit {
+            Hit::Row(at) => Some(*at),
+            Hit::Letters(_) | Hit::At(_) => None,
+        };
+        let found: Vec<usize> =
+            finding.map_or_else(Vec::new, |own| own.hits.iter().filter_map(row).collect());
+        let here = finding.and_then(|own| row(own.hits.get(own.at?)?));
         let list = uniform_list(own.clone(), lines.len(), move |range, _, _| {
             let shown = range.filter_map(|at| Some((at, lines.get(at)?.clone())));
             let line = |(at, line): (usize, SharedString)| {
                 let id = SharedString::from(format!("{own}.{at}"));
-                div().whitespace_nowrap().child(kit::paragraph(id, line))
+                div()
+                    .whitespace_nowrap()
+                    // They are in the order of the lines.
+                    .when(found.binary_search(&at).is_ok(), |x| {
+                        x.bg(kit::color(colors.surface_2))
+                    })
+                    .when(here == Some(at), |x| x.bg(rgba(colors.field_selection.0)))
+                    .child(kit::paragraph(id, line))
             };
             shown.map(line).collect::<Vec<_>>()
         })
@@ -1184,6 +1319,64 @@ impl Manages for FileView {
     }
 }
 
+impl FileView {
+    /// The text that is shown, and whether somebody can write in it.
+    fn text(&self) -> Option<(String, bool)> {
+        if let Some(writing) = self.writing.as_ref().filter(|_| self.looking.is_none()) {
+            return Some((with_plain_breaks(&writing.known), true));
+        }
+        match &self.paper.held.as_ref()?.content {
+            Content::Text(text) => Some((text.text.concat(), false)),
+            _ => None,
+        }
+    }
+}
+
+impl Finds for FileView {
+    fn finding(&self) -> Option<&Finding> {
+        self.finding.as_ref()
+    }
+
+    fn finding_mut(&mut self) -> &mut Option<Finding> {
+        &mut self.finding
+    }
+
+    fn places(&self, phrase: &Phrase) -> Vec<Hit> {
+        match self.text() {
+            Some((text, true)) => phrase
+                .in_text(&text)
+                .into_iter()
+                .map(Hit::Letters)
+                .collect(),
+            Some((text, false)) => phrase
+                .in_rows(text.lines())
+                .into_iter()
+                .map(Hit::Row)
+                .collect(),
+            None => self.places_on_paper(phrase),
+        }
+    }
+
+    fn reveal(&mut self, hit: &Hit, w: &mut Window, cx: &mut Context<Self>) {
+        match hit {
+            Hit::Letters(part) => {
+                if let Some(writing) = &self.writing {
+                    writing.field.select(part.clone(), w, cx);
+                }
+            }
+            Hit::Row(at) => self
+                .paper
+                .rows()
+                .scroll_to_item(*at, ScrollStrategy::Center),
+            Hit::At(place) => self.go_to(*place, cx),
+        }
+    }
+
+    fn after_find(&self, cx: &Context<Self>) -> FocusHandle {
+        Focusable::focus_handle(self, cx)
+    }
+}
+
 impl Works for FileView {
     fn revision(&self, cx: &App) -> u64 {
         // A new version that waits for an answer is nowhere else either.
@@ -1191,8 +1384,8 @@ impl Works for FileView {
         self.paper.revision(cx) + u64::from(waits) + self.marks_revision(cx) + self.waiting(cx)
     }
 
-    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
-        self.find_in_pdf(w, cx)
+    fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.find_in_pdf(w, cx) || self.begin_find(w, cx)
     }
 }
 
@@ -1244,7 +1437,19 @@ impl Render for FileView {
             let status = kit::status(colors, self.id("gone"), why.clone(), true);
             return page.children(said).child(div().p_6().child(status));
         }
-        let stop = sheet.stop().and_then(|stop| self.stopped(stop, sheet, cx));
+        let unkept = files.drive(cx).is_some_and(Drive::is_unkept);
+        let stop = match sheet.stop() {
+            Some(stop) => self.stopped(stop, sheet, cx),
+            // In a text that somebody writes, all of it is on screen.
+            None => sheet
+                .unsaved()
+                .filter(|_| unkept && self.writing.is_none())
+                .map(|edits| {
+                    held_back(self, &edits, cx, |this| {
+                        this.said = Some(("Copied.".into(), false));
+                    })
+                }),
+        };
         page.child(self.head(sheet, account, cx))
             .children(said)
             .children(self.asking.as_ref().and_then(|asking| {
@@ -1253,6 +1458,7 @@ impl Render for FileView {
             .children(self.drawn_question(cx))
             .children(self.drawn_form(account, w, cx))
             .children(stop)
+            .children(self.drawn_find(w, cx))
             .child(
                 div()
                     .flex()

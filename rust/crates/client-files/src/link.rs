@@ -1,9 +1,10 @@
 //! How a file's link to Google Drive stands, and what somebody can do about it.
-use aulora_api::files::{DriveLink, Gap, LinkState, LinkStep};
+use aulora_api::files::{DriveHistory, DriveLink, Gap, LinkState, LinkStep};
 
 /// Why a link waits, as the server writes it. There are more, and those need no button of
 /// their own.
 const AUDIENCE: &str = "the file's audience changed: review it";
+const MOVED: &str = "the Drive file moved";
 const PICK_AGAIN: &str = "pick this file again in Drive to go on";
 /// Only connecting that account again brings it back.
 const DISCONNECTED: &str = "the grant was disconnected";
@@ -70,16 +71,76 @@ pub fn offers(link: &DriveLink, can_edit: bool) -> Vec<Offer> {
     }
     // A save that nobody is sure of has a button beside its version.
     let of_file = |reason: &String| reason != AUDIENCE && !reason.starts_with(UNCERTAIN);
-    if link.reasons.iter().any(of_file) {
+    if link.reasons.iter().any(of_file) && !(because(link, MOVED) && !is_holder(link)) {
         all.push(Offer::Step(LinkStep::Resume));
     }
     all
+}
+
+/// The server gives an audience to nobody else.
+fn is_holder(link: &DriveLink) -> bool {
+    link.audience.is_some()
+}
+
+/// Why the link stands until the person whose Google account it uses has done something, for
+/// everybody else. [`DriveLink::holder`] says who that is.
+pub fn asks_holder(link: &DriveLink) -> Option<&'static str> {
+    if is_holder(link) {
+        None
+    } else if because(link, AUDIENCE) {
+        Some(
+            "Other people can use this file now. The person whose Google account it is linked with \
+             has to agree to them first.",
+        )
+    } else if because(link, MOVED) {
+        Some(
+            "This file was moved in Google Drive, where other people may be able to read it. Only \
+             the person whose Google account it is linked with can let the link follow it.",
+        )
+    } else {
+        None
+    }
 }
 
 /// Other people can use the file now, and only the person whose Google account the link uses can
 /// agree to them. The server gives nobody else an audience, so say whom it waits for.
 pub fn waits_for_holder(link: &DriveLink) -> bool {
     link.audience.is_none() && because(link, AUDIENCE)
+}
+
+/// For [`DriveLink::waiting_since`], with that time in words.
+pub fn turn(when: &str) -> String {
+    format!(
+        "A version of this file has waited since {when} for its turn. It goes on by itself, and \
+         nothing is lost."
+    )
+}
+
+/// What Drive's history of a file holds, in words. Show it before a file is linked and afterwards.
+pub fn depth(history: &DriveHistory) -> String {
+    let versions = match history.versions {
+        1 => "one version".to_owned(),
+        many => format!("{many} versions"),
+    };
+    let pinned = match history.pinned {
+        0 => "None of them is".to_owned(),
+        1 => "One of them is".to_owned(),
+        many => format!("{many} of them are"),
+    };
+    let more = match history.headroom {
+        0 => "Aulora keeps no more there, so a version that somebody replaces can be lost."
+            .to_owned(),
+        1 => "Aulora can keep one more there.".to_owned(),
+        many => format!("Aulora can keep {many} more there."),
+    };
+    let purge = if history.early_purge {
+        " The next upload can make Google Drive delete old ones earlier than after 30 days."
+    } else {
+        ""
+    };
+    format!(
+        "Google Drive has at least {versions} of this file. {pinned} kept for good. {more}{purge}"
+    )
 }
 
 /// What can be done about one version that is missing or in doubt.
@@ -101,6 +162,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_history_is_told_in_numbers_and_with_what_can_be_lost() {
+        let mut history = DriveHistory {
+            versions: 102,
+            pinned: 3,
+            unpinned: 99,
+            headroom: 177,
+            early_purge: false,
+        };
+        assert_eq!(
+            depth(&history),
+            "Google Drive has at least 102 versions of this file. 3 of them are kept for good. \
+             Aulora can keep 177 more there."
+        );
+        (history.unpinned, history.early_purge) = (100, true);
+        assert!(depth(&history).ends_with("earlier than after 30 days."));
+        history.headroom = 0;
+        assert!(depth(&history).contains("can be lost"));
+        let new = DriveHistory {
+            versions: 1,
+            headroom: 1,
+            ..DriveHistory::default()
+        };
+        assert!(depth(&new).contains("at least one version of this file. None of them is kept"));
+    }
+
+    #[test]
     fn only_whose_account_it_is_can_agree_to_new_people() {
         let mut waiting = link(LinkState::Stopped, &[AUDIENCE]);
         let approves = |link: &DriveLink| {
@@ -118,17 +205,33 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn only_whose_account_it_is_lets_a_link_follow_a_moved_file() {
+        let mut moved = link(LinkState::Stopped, &[MOVED]);
+        assert_eq!((offers(&moved, true).len(), asks_holder(&moved)), (1, None));
+        moved.audience = None;
+        assert!(offers(&moved, true).is_empty());
+        assert!(asks_holder(&moved).unwrap().contains("was moved"));
+        // Anybody who can edit it goes on with one that was in the trash.
+        let mut trashed = link(LinkState::Stopped, &["the Drive file is in the trash"]);
+        trashed.audience = None;
+        assert_eq!(
+            (offers(&trashed, true).len(), asks_holder(&trashed)),
+            (1, None)
+        );
+    }
+
     fn link(state: LinkState, reasons: &[&str]) -> DriveLink {
         DriveLink {
             state,
             reasons: reasons.iter().map(|it| (*it).into()).collect(),
             notices: Vec::new(),
+            waiting_since: None,
             audience: Some("a1".into()),
+            holder: None,
             revision: 1,
             gaps: Vec::new(),
-            pinned: 0,
-            headroom: 0,
-            early_purge: false,
+            history: DriveHistory::default(),
             copy: None,
         }
     }
