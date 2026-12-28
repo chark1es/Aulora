@@ -23,9 +23,20 @@ const PATIENCE: Duration = Duration::from_millis(500);
 
 pub enum Start {
     /// This is the first app. Keep the lock until it ends.
-    First(#[allow(dead_code)] File),
+    First(#[allow(dead_code)] Lock),
     /// Another app took the message.
     HandedOver,
+}
+
+/// Says that this is the first app, until it is dropped.
+pub struct Lock(File);
+
+impl Drop for Lock {
+    /// Closing the file isn't enough. A program that is being started holds a
+    /// copy of every open file for a moment, and the lock with it.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 /// Becomes the first app, or hands `link` to the one that is.
@@ -39,6 +50,7 @@ pub fn start(dir: &Path, link: Option<&str>, events: Sender<Event>) -> io::Resul
     let address = dir.join("instance");
     match lock.try_lock() {
         Ok(()) => {
+            let lock = Lock(lock);
             listen(&address, events)?;
             return Ok(Start::First(lock));
         }
@@ -54,6 +66,7 @@ pub fn start(dir: &Path, link: Option<&str>, events: Sender<Event>) -> io::Resul
         }
         thread::sleep(Duration::from_millis(100));
         if lock.try_lock().is_ok() {
+            let lock = Lock(lock);
             listen(&address, events)?;
             return Ok(Start::First(lock));
         }
@@ -91,10 +104,8 @@ fn listen(address: &Path, events: Sender<Event>) -> io::Result<()> {
             for stream in listener.incoming() {
                 // One at a time, each with a time limit, so a stuck sender
                 // delays others by half a second at most.
-                let event = stream.and_then(|stream| receive(stream, &token));
-                if let Ok(Some(event)) = event
-                    && events.send_blocking(event).is_err()
-                {
+                let _ = stream.and_then(|stream| receive(stream, &token, &events));
+                if events.is_closed() {
                     break;
                 }
             }
@@ -102,25 +113,30 @@ fn listen(address: &Path, events: Sender<Event>) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads `token link\n` or `token\n` and answers `ok`.
-fn receive(mut stream: TcpStream, token: &str) -> io::Result<Option<Event>> {
+/// Reads `token link\n` or `token\n`, passes the event on and answers `ok`. In
+/// this order, because the sender ends once it has the answer: an app that is
+/// closing must not say `ok` to a link that it won't open.
+fn receive(mut stream: TcpStream, token: &str, events: &Sender<Event>) -> io::Result<()> {
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
     let mut line = String::new();
     BufReader::new((&stream).take(MAX_MESSAGE)).read_line(&mut line)?;
     let Some(line) = line.strip_suffix('\n') else {
-        return Ok(None);
+        return Ok(());
     };
     let (sent, link) = line.split_once(' ').unwrap_or((line, ""));
     if !same(sent, token) {
-        return Ok(None);
+        return Ok(());
     }
-    stream.write_all(b"ok\n")?;
-    Ok(Some(if link.is_empty() {
+    let event = if link.is_empty() {
         Event::Show
     } else {
         Event::Open(link.to_owned())
-    }))
+    };
+    events
+        .send_blocking(event)
+        .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+    stream.write_all(b"ok\n")
 }
 
 /// Takes as long for a wrong token as for the right one.
@@ -165,7 +181,7 @@ mod tests {
                 .join(format!("instance-{test}-{}", std::process::id()));
             Self(dir)
         }
-        fn first(&self) -> (File, Receiver<Event>) {
+        fn first(&self) -> (Lock, Receiver<Event>) {
             let (events, received) = unbounded();
             match start(&self.0, None, events).unwrap() {
                 Start::First(lock) => (lock, received),
@@ -193,6 +209,31 @@ mod tests {
         // The file it left behind doesn't stop the next one.
         drop(lock);
         scratch.first();
+    }
+
+    #[test]
+    fn a_copy_of_the_lock_file_does_not_keep_the_place() {
+        let scratch = Scratch::new("copy");
+        let (lock, received) = scratch.first();
+        // As a program that is being started has it.
+        let _copy = lock.0.try_clone().unwrap();
+        drop((lock, received));
+        scratch.first();
+    }
+
+    #[test]
+    fn an_app_that_is_closing_does_not_take_a_link() {
+        let scratch = Scratch::new("closing");
+        let (lock, received) = scratch.first();
+        let link = Some("aulora://open/RS/drive");
+        // It still listens, but nothing reads its events any more.
+        drop(received);
+        assert!(hand_over(&scratch.0.join("instance"), link).is_err());
+        // So whoever brings the link becomes the first app and opens it.
+        drop(lock);
+        let (events, _received) = unbounded();
+        let next = start(&scratch.0, link, events).unwrap();
+        assert!(matches!(next, Start::First(_)));
     }
 
     #[test]

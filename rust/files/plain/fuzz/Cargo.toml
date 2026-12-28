@@ -1,0 +1,29 @@
+[package]
+name = "aulora-plain-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Apart from the crates it tests: it needs a nightly compiler.
+[workspace]
+
+[dependencies]
+aulora-plain = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "picture"
+path = "fuzz_targets/picture.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
+test = false
+doc = false
+bench = false

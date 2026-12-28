@@ -1,8 +1,9 @@
-//! The highlight's two objects: the annotation, and the appearance drawn for
+//! A mark's two objects: the annotation, and the appearance drawn for
 //! readers that don't draw their own.
 
-use crate::highlight::{Highlight, Point, Quad};
-use crate::page::Rect;
+use crate::highlight::{Highlight, Quad};
+use crate::mark::{Ink, Mark};
+use crate::page::Page;
 use crate::value::ObjectId;
 use std::fmt::Write;
 
@@ -80,42 +81,51 @@ fn without_language(text: &str) -> String {
     plain
 }
 
-/// The smallest upright rectangle round every quadrilateral.
-pub(crate) fn around(quads: &[Quad]) -> Rect {
-    let points = || quads.iter().flat_map(Quad::listed);
-    let least = |f: fn(Point) -> f64| points().map(f).fold(f64::INFINITY, f64::min);
-    let most = |f: fn(Point) -> f64| points().map(f).fold(f64::NEG_INFINITY, f64::max);
-    Rect {
-        left: least(|p| p.x),
-        bottom: least(|p| p.y),
-        right: most(|p| p.x),
-        top: most(|p| p.y),
-    }
-}
-
 pub(crate) fn points(quads: &[Quad]) -> impl Iterator<Item = f64> {
     let points = quads.iter().flat_map(Quad::listed);
     points.flat_map(|p| [p.x, p.y])
 }
 
-pub(crate) fn annotation(highlight: &Highlight, page: ObjectId, appearance: ObjectId) -> Vec<u8> {
-    let date = highlight.date;
+/// The entries that only this kind of mark has, its `/Subtype` first.
+fn own(mark: &Mark) -> String {
+    match mark {
+        Mark::Highlight(mark) => format!(
+            "/Subtype /Highlight /QuadPoints [{}]\n/CA {}",
+            numbers(points(&mark.quads)),
+            number(mark.opacity)
+        ),
+        Mark::Ink(mark) => {
+            let strokes = mark.strokes.iter();
+            let strokes =
+                strokes.map(|s| format!("[{}]", numbers(s.iter().flat_map(|p| [p.x, p.y]))));
+            let width = number(mark.width);
+            format!(
+                "/Subtype /Ink /InkList [{}]\n/BS << /W {width} /S /S >> /CA {}",
+                strokes.collect::<Vec<_>>().join("\n"),
+                number(mark.opacity)
+            )
+        }
+        Mark::Comment(_) => "/Subtype /Text /Name /Note /Open false".to_owned(),
+    }
+}
+
+pub(crate) fn annotation(mark: &Mark, page: &Page, appearance: ObjectId) -> Vec<u8> {
+    let date = mark.date();
     let date = format!(
         "(D:{:04}{:02}{:02}{:02}{:02}{:02}Z)",
         date.year, date.month, date.day, date.hour, date.minute, date.second
     );
     let mut made = format!(
-        "<< /Type /Annot /Subtype /Highlight /Rect [{}] /QuadPoints [{}]\n\
-         /C [{}] /CA {} /F 4 /P {} /T {} /NM {}\n/M {date} /CreationDate {date}",
-        numbers(around(&highlight.quads).corners()),
-        numbers(points(&highlight.quads)),
-        numbers(highlight.color),
-        number(highlight.opacity),
-        reference(page),
-        text(&highlight.author),
-        text(&highlight.name),
+        "<< /Type /Annot {} /Rect [{}]\n\
+         /C [{}] /F 4 /P {} /T {} /NM {}\n/M {date} /CreationDate {date}",
+        own(mark),
+        numbers(mark.bounds(page).corners()),
+        numbers(mark.color()),
+        reference(page.id),
+        text(mark.author()),
+        text(mark.name()),
     );
-    if let Some(note) = &highlight.note {
+    if let Some(note) = mark.note() {
         let _ = write!(made, " /Contents {}", text(note));
     }
     let _ = write!(made, " /AP << /N {} >> >>", reference(appearance));
@@ -138,18 +148,65 @@ fn path(quads: &[Quad]) -> String {
     made
 }
 
-pub(crate) fn appearance(highlight: &Highlight) -> Vec<u8> {
-    let content = format!(
-        "/G gs {} rg\n{}f",
-        numbers(highlight.color),
-        path(&highlight.quads)
+fn highlighted(mark: &Highlight) -> String {
+    format!("/G gs {} rg\n{}f", numbers(mark.color), path(&mark.quads))
+}
+
+/// Round ends and corners, so that a stroke of one point is a dot.
+fn drawn(mark: &Ink) -> String {
+    let mut made = format!(
+        "/G gs {} RG {} w 1 J 1 j\n",
+        numbers(mark.color),
+        number(mark.width)
     );
-    let opacity = number(highlight.opacity);
+    for stroke in &mark.strokes {
+        let first = stroke[0];
+        let _ = write!(made, "{} m", numbers([first.x, first.y]));
+        let rest = if stroke.len() == 1 {
+            stroke
+        } else {
+            &stroke[1..]
+        };
+        for point in rest {
+            let _ = write!(made, "\n{} l", numbers([point.x, point.y]));
+        }
+        // One at a time: strokes that cross darken alike in every reader.
+        made.push_str(" S\n");
+    }
+    made
+}
+
+/// A sheet of paper with lines on it, 20 by 20.
+fn sheet(color: [f64; 3]) -> String {
     format!(
-        "<< /Type /XObject /Subtype /Form /BBox [{}]\n\
-         /Resources << /ExtGState << /G << /Type /ExtGState /BM /Multiply /ca {opacity} /CA {opacity} >> >> >>\n\
+        "/G gs {} rg 0.25 G 1 w 1 j\n2.5 2.5 15 15 re B\n\
+         5.5 13.5 m 14.5 13.5 l 5.5 10 m 14.5 10 l 5.5 6.5 m 11 6.5 l S",
+        numbers(color)
+    )
+}
+
+pub(crate) fn appearance(mark: &Mark, page: &Page) -> Vec<u8> {
+    let bounds = numbers(mark.bounds(page).corners());
+    let (bounds, content, blend) = match mark {
+        Mark::Highlight(mark) => (bounds, highlighted(mark), "Multiply"),
+        Mark::Ink(mark) => (bounds, drawn(mark), "Normal"),
+        // Turned back by what the page is turned, so that it stands upright.
+        Mark::Comment(mark) => {
+            let upright = match page.rotate {
+                90 => "0 1 -1 0 0 0",
+                180 => "-1 0 0 -1 0 0",
+                270 => "0 -1 1 0 0 0",
+                _ => "1 0 0 1 0 0",
+            };
+            let bounds = format!("0 0 20 20] /Matrix [{upright}");
+            (bounds, sheet(mark.color), "Normal")
+        }
+    };
+    let opacity = number(mark.opacity());
+    format!(
+        "<< /Type /XObject /Subtype /Form /BBox [{bounds}]\n\
+         /Resources << /ExtGState << /G << /Type /ExtGState /BM /{blend} /ca {opacity} /CA {opacity} >> >> >>\n\
          /Length {} >>\nstream\n{content}\nendstream",
-        numbers(around(&highlight.quads).corners()),
         content.len(),
     )
     .into_bytes()

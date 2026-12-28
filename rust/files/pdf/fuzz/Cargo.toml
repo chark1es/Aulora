@@ -1,0 +1,29 @@
+[package]
+name = "aulora-pdf-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Apart from the crates it tests: it needs a nightly compiler.
+[workspace]
+
+[dependencies]
+aulora-pdf = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "file"
+path = "fuzz_targets/file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "content"
+path = "fuzz_targets/content.rs"
+test = false
+doc = false
+bench = false

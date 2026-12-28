@@ -1,8 +1,7 @@
 //! Commands: at most once for each operation ID, with their events.
 use crate::{Caller, Error, Job, Result, SETTLE, State, hub, jobs, new_id};
 use aulora_api::{Call, Code, EPOCH_MS, Id, MAX_CLIENT_FRAME};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
+use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::{collections::BTreeMap, time::Duration};
 
@@ -180,10 +179,44 @@ fn canonical(value: &Value, out: &mut String) {
     }
 }
 
-fn digest(call: &Call) -> Vec<u8> {
-    let mut text = Value::from(call.name.as_str()).to_string();
+/// Everything that makes two copies the same command. Whose it is and its ID are
+/// in it so that a receipt doesn't tell that two people wrote the same.
+fn canonical_call(user: &Id, call: &Call) -> String {
+    let mut text = String::new();
+    canonical(&json!([user, call.op, call.name]), &mut text);
     canonical(&call.args, &mut text);
-    Sha256::digest(text.as_bytes()).to_vec()
+    text
+}
+
+/// What a receipt remembers of a command: enough to recognize it, and too little
+/// to confirm a guess without the server's key.
+struct Content {
+    text: String,
+    digest: String,
+}
+
+impl Content {
+    const PURPOSE: &'static str = "receipt";
+
+    fn of(state: &State, user: &Id, call: &Call) -> Result<Self> {
+        let text = canonical_call(user, call);
+        let digest = state.keys().fingerprint(Self::PURPOSE, text.as_bytes());
+        let digest = digest.map_err(anyhow::Error::from)?;
+        Ok(Self { text, digest })
+    }
+
+    /// Whether a receipt is about the same content. It may have been made under
+    /// an older key. Without that key this fails, and the command isn't applied.
+    fn check(&self, state: &State, known: &str) -> Result<()> {
+        if known == self.digest {
+            return Ok(());
+        }
+        let same = state
+            .keys()
+            .matches(Self::PURPOSE, self.text.as_bytes(), known)
+            .map_err(anyhow::Error::from)?;
+        if same { Ok(()) } else { Err(reused()) }
+    }
 }
 
 fn reused() -> Error {
@@ -215,10 +248,10 @@ pub async fn execute(state: &State, caller: &Caller, call: &Call) -> Result<Valu
         .commands
         .get(call.name.as_str())
         .ok_or_else(|| Error::invalid("This server doesn't know that command."))?;
-    let digest = digest(call);
+    let content = Content::of(state, &caller.user, call)?;
     let mut tries = 1;
     let output = loop {
-        match attempt(state, caller, call, &digest, entry.run).await {
+        match attempt(state, caller, call, &content, entry.run).await {
             Err(e) if e.lost_race() && tries < TRIES => {
                 let pause = rand::random_range(5..40) * u64::from(tries);
                 tokio::time::sleep(Duration::from_millis(pause)).await;
@@ -266,27 +299,25 @@ async fn attempt(
     state: &State,
     caller: &Caller,
     call: &Call,
-    digest: &[u8],
+    content: &Content,
     run: Run,
 ) -> Result<Value> {
     let mut ctx = Ctx::begin(state, Some(caller.clone())).await?;
     let now = ctx.now;
     // First of all, so that a second copy waits here for the first to finish.
-    let (known, output, fence) = sqlx::query_as::<_, (Vec<u8>, Option<Value>, i64)>(
+    let (known, output, fence) = sqlx::query_as::<_, (String, Option<Value>, i64)>(
         "INSERT INTO receipts (user_id, op, digest, created_at) VALUES ($1, $2, $3, $4)
          ON CONFLICT (user_id, op) DO UPDATE SET op = excluded.op
          RETURNING digest, output, fence",
     )
     .bind(caller.user.as_str())
     .bind(call.op.as_str())
-    .bind(digest)
+    .bind(&content.digest)
     .bind(now)
     .fetch_one(ctx.db())
     .await?;
     caller.again(ctx.db(), now, true).await?;
-    if known != digest {
-        return Err(reused());
-    }
+    content.check(state, &known)?;
     if let Some(output) = output {
         return Ok(output);
     }
@@ -309,13 +340,13 @@ async fn attempt(
 /// What became of an operation. `None` means that nothing was committed and
 /// that no copy from an epoch before `call.epoch` ever will be.
 pub async fn check(state: &State, caller: &Caller, call: &Call) -> Result<Option<Value>> {
-    let digest = digest(call);
+    let content = Content::of(state, &caller.user, call)?;
     let mut ctx = Ctx::begin(state, Some(caller.clone())).await?;
     let now = ctx.now;
     check_epoch(call, now)?;
     // Waits for a copy that is still running, then either sees its output or
     // leaves the fence that stops every later copy.
-    let (known, output) = sqlx::query_as::<_, (Vec<u8>, Option<Value>)>(
+    let (known, output) = sqlx::query_as::<_, (String, Option<Value>)>(
         "INSERT INTO receipts AS r (user_id, op, digest, fence, created_at)
          VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (user_id, op) DO UPDATE SET fence = greatest(r.fence, $4)
@@ -323,15 +354,13 @@ pub async fn check(state: &State, caller: &Caller, call: &Call) -> Result<Option
     )
     .bind(caller.user.as_str())
     .bind(call.op.as_str())
-    .bind(&digest)
+    .bind(&content.digest)
     .bind(call.epoch)
     .bind(now)
     .fetch_one(ctx.db())
     .await?;
     caller.again(ctx.db(), now, true).await?;
-    if known != digest {
-        return Err(reused());
-    }
+    content.check(state, &known)?;
     ctx.commit().await?;
     Ok(output)
 }
@@ -339,6 +368,10 @@ pub async fn check(state: &State, caller: &Caller, call: &Call) -> Result<Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Env, Handle, Module, Settings, support};
+    use aulora_api::Command;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Serialize};
 
     fn call(args: &str) -> Call {
         Call {
@@ -350,16 +383,29 @@ mod tests {
     }
 
     #[test]
-    fn a_digest_ignores_key_order_and_nothing_else() {
-        let one = digest(&call(r#"{"a":1,"b":[{"c":2,"d":3}]}"#));
-        assert_eq!(one, digest(&call(r#"{"b":[{"d":3,"c":2}],"a":1}"#)));
+    fn a_command_is_the_same_in_any_key_order_and_nothing_else() {
+        let content = |user: &str, call: &Call| canonical_call(&Id::new(user).unwrap(), call);
+        let first = call(r#"{"a":1,"b":[{"c":2,"d":3}]}"#);
+        let one = content("mira", &first);
+        assert_eq!(
+            one,
+            content("mira", &call(r#"{"b":[{"d":3,"c":2}],"a":1}"#))
+        );
         for other in [
             r#"{"a":"1","b":[{"c":2,"d":3}]}"#,
             r#"{"a":1,"b":[{"c":2},{"d":3}]}"#,
             r#"{"a":1,"b":[{"c":2,"d":3}],"e":null}"#,
         ] {
-            assert_ne!(one, digest(&call(other)), "{other}");
+            assert_ne!(one, content("mira", &call(other)), "{other}");
         }
+        // Equal texts of two people, or in two messages, look different.
+        assert_ne!(one, content("theo", &first));
+        let mut again = first.clone();
+        again.op = Id::new("b").unwrap();
+        assert_ne!(one, content("mira", &again));
+        again = first;
+        again.name = "y".into();
+        assert_ne!(one, content("mira", &again));
     }
 
     #[test]
@@ -392,5 +438,89 @@ mod tests {
         assert_eq!(late.code(), Code::Expired);
         let early = check_epoch(&call, call.epoch - CLOCK_SKEW_MS - 1).unwrap_err();
         assert_eq!(early.code(), Code::Invalid);
+    }
+    #[derive(Serialize, Deserialize)]
+    struct Note {
+        text: String,
+    }
+    impl Command for Note {
+        const NAME: &'static str = "test.note";
+        type Output = Id;
+    }
+    impl Handle for Note {
+        async fn run(self, ctx: &mut Ctx) -> Result<Id> {
+            // Another one each time, so a second run would show.
+            Ok(ctx.new_id())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retry_is_recognized_after_a_rotation_a_restart_and_elsewhere() {
+        let feature = || vec![Module::new().command::<Note>()];
+        let Some(server) = support::server(feature()).await else {
+            return;
+        };
+        let note = |op: &str, text: &str| {
+            let text = text.into();
+            support::call(op, server.now(), &Note { text })
+        };
+        let (mira, _) = server.sign_in("mira").await;
+        let first = &server.state;
+        let output = execute(first, &mira, &note("a", "yes")).await.unwrap();
+        execute(first, &mira, &note("b", "yes")).await.unwrap();
+        let digests: Vec<String> = sqlx::query_scalar("SELECT digest FROM receipts")
+            .fetch_all(first.pool())
+            .await
+            .unwrap();
+        assert!(digests.iter().all(|d| d.starts_with("aulora-mac-v1.1.")));
+        assert_ne!(digests[0], digests[1]);
+
+        // The operator moves to another key. This process goes on, and a second
+        // one starts with the new settings.
+        let key = STANDARD.encode([1; 32]);
+        let old = format!(r#"{{"1":{{"AULORA_ENCRYPTION_KEY":"{}"}}}}"#, support::KEY);
+        let rotated = first
+            .env()
+            .with("AULORA_ENCRYPTION_KEY", &key)
+            .with("AULORA_ENCRYPTION_KEY_VERSION", "2");
+        let both = rotated.with("AULORA_RETIRED_KEYS", &old);
+        crate::keys::rotate_to(first, &both).await.unwrap();
+        let restart = async |env: Env| {
+            let settings = Settings {
+                env,
+                ..first.settings().clone()
+            };
+            let started = crate::start(first.pool().clone(), settings, feature()).await;
+            started.unwrap().1
+        };
+        let second = restart(both).await;
+        for state in [first, &second] {
+            let again = note("a", "yes");
+            assert_eq!(execute(state, &mira, &again).await.unwrap(), output);
+            let known = check(state, &mira, &again).await.unwrap();
+            assert_eq!(known.as_ref(), Some(&output));
+            let changed = note("a", "no");
+            let refused = execute(state, &mira, &changed).await.unwrap_err();
+            assert_eq!(refused.code(), Code::Conflict);
+            let refused = check(state, &mira, &changed).await.unwrap_err();
+            assert_eq!(refused.code(), Code::Conflict);
+        }
+        // And from the new key back to the server that was there before.
+        let output = execute(&second, &mira, &note("c", "new")).await.unwrap();
+        let again = execute(first, &mira, &note("c", "new")).await.unwrap();
+        assert_eq!(again, output);
+
+        // Without the old key the server can't tell, so it applies nothing.
+        let forgetful = restart(rotated).await;
+        for text in ["yes", "no"] {
+            let unsure = execute(&forgetful, &mira, &note("a", text)).await;
+            assert_eq!(unsure.unwrap_err().code(), Code::Unavailable);
+        }
+        let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM receipts")
+            .fetch_one(first.pool())
+            .await
+            .unwrap();
+        assert_eq!(receipts, 3);
+        server.close().await;
     }
 }
