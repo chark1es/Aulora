@@ -38,11 +38,13 @@ const limits = [
   ["With the first call: its stage", /^part-stage\./, 18_000],
   ["Later: settings of a board", /^part-board_settings\./, 40_000],
   ["Later: showing attachments", /^part-attached\./, 30_000],
-  ["Later: uploading", /^part-attach\./, 40_000],
+  // A third of it finds and takes out where and with what a photo, film or voice was
+  // made, in 13 formats. It comes with the first file that somebody picks.
+  ["Later: uploading", /^part-attach\./, 88_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
-  ["Later: lists of files", /^part-files\./, 60_000],
-  ["Later: one file", /^part-file\./, 60_000],
+  ["Later: lists of files", /^part-files\./, 30_000],
+  ["Later: one file", /^part-file\./, 35_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.

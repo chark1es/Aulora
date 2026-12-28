@@ -19,7 +19,7 @@ use aulora_web_shell::Shell;
 use aulora_web_ui::{For, Show};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, File};
 
@@ -70,18 +70,50 @@ struct Picked {
     as_it_is: Option<bool>,
 }
 
+/// Something for each row, by its number. There are few rows, and a `BTreeMap` for each of
+/// these is several times as large in the file that people load.
+struct ByRow<T>(Vec<(u32, T)>);
+
+impl<T> Default for ByRow<T> {
+    fn default() -> Self {
+        Self(vec![])
+    }
+}
+
+impl<T> ByRow<T> {
+    /// In place of what was there.
+    fn put(&mut self, row: u32, value: T) {
+        self.take(row);
+        self.0.push((row, value));
+    }
+
+    fn take(&mut self, row: u32) -> Option<T> {
+        let at = self.0.iter().position(|(own, _)| *own == row)?;
+        Some(self.0.swap_remove(at).1)
+    }
+
+    fn get_mut(&mut self, row: u32) -> Option<&mut T> {
+        let own = self.0.iter_mut().find(|(own, _)| *own == row);
+        own.map(|(_, value)| value)
+    }
+
+    fn keep(&mut self, rows: &[u32]) {
+        self.0.retain(|(own, _)| rows.contains(own));
+    }
+}
+
 /// What belongs to one tray. Everything is by the number of its row.
 #[derive(Clone, Copy)]
 pub struct Desk {
     shell: Shell,
     tray: Tray,
-    files: StoredValue<BTreeMap<u32, Picked>, LocalStorage>,
+    files: StoredValue<ByRow<Picked>, LocalStorage>,
     /// Each waits for an answer, whether to take it as it is. Without a sender
     /// there is none to come.
-    questions: StoredValue<BTreeMap<u32, oneshot::Sender<bool>>, LocalStorage>,
+    questions: StoredValue<ByRow<oneshot::Sender<bool>>, LocalStorage>,
     asked: RwSignal<Vec<Asked>>,
     rows: RwSignal<Vec<Row>>,
-    jobs: StoredValue<BTreeMap<u32, Rc<Job>>, LocalStorage>,
+    jobs: StoredValue<ByRow<Rc<Job>>, LocalStorage>,
 }
 
 /// Draws the tray that is in the context, and uploads what comes into it.
@@ -93,11 +125,11 @@ pub fn draw(shell: Shell) -> AnyView {
     let desk = Desk {
         shell,
         tray,
-        files: StoredValue::new_local(BTreeMap::new()),
-        questions: StoredValue::new_local(BTreeMap::new()),
+        files: StoredValue::new_local(ByRow::default()),
+        questions: StoredValue::new_local(ByRow::default()),
         asked: RwSignal::new(vec![]),
         rows,
-        jobs: StoredValue::new_local(BTreeMap::new()),
+        jobs: StoredValue::new_local(ByRow::default()),
     };
     let Desk {
         files,
@@ -149,7 +181,7 @@ pub fn draw(shell: Shell) -> AnyView {
             });
             files.update_value(|files| {
                 let as_it_is = None;
-                files.insert(row.number, Picked { file, as_it_is });
+                files.put(row.number, Picked { file, as_it_is });
             });
             rows.update(|rows| rows.push(row.clone()));
             spawn_local(begin(desk, row, batch.clone()));
@@ -160,9 +192,9 @@ pub fn draw(shell: Shell) -> AnyView {
         let held: Vec<u32> = tray
             .held
             .with(|held| held.iter().map(|one| one.number).collect());
-        jobs.update_value(|jobs| jobs.retain(|number, _| held.contains(number)));
-        files.update_value(|files| files.retain(|number, _| held.contains(number)));
-        questions.update_value(|all| all.retain(|number, _| held.contains(number)));
+        jobs.update_value(|jobs| jobs.keep(&held));
+        files.update_value(|files| files.keep(&held));
+        questions.update_value(|all| all.keep(&held));
         // Nothing is left to answer if all of them were removed.
         let over = |one: &Asked| one.rows.iter().all(|row| !held.contains(row));
         if asked.with_untracked(|asked| asked.iter().any(over)) {
@@ -173,7 +205,11 @@ pub fn draw(shell: Shell) -> AnyView {
     let link = shell.link();
     Effect::new(move |_| {
         if link.get() == Link::Online {
-            for job in jobs.with_value(|jobs| jobs.values().cloned().collect::<Vec<_>>()) {
+            let all = jobs.with_value(|jobs| {
+                let jobs = jobs.0.iter().map(|(_, job)| job.clone());
+                jobs.collect::<Vec<Rc<Job>>>()
+            });
+            for job in all {
                 job.upload.borrow_mut().go_on();
                 job.pump();
             }
@@ -183,13 +219,14 @@ pub fn draw(shell: Shell) -> AnyView {
         let left = jobs.try_update_value(std::mem::take).unwrap_or_default();
         // A message can have taken those that have arrived. If not, the server
         // clears them after a while.
-        let on_their_way = |job: &&Rc<Job>| *job.upload.borrow().state() != State::Done;
-        for job in left.values().filter(on_their_way) {
-            job.give_up();
+        for (_, job) in left.0 {
+            if *job.upload.borrow().state() != State::Done {
+                job.give_up();
+            }
         }
     });
     let remove = move |number: u32| {
-        let job = jobs.try_update_value(|jobs| jobs.remove(&number));
+        let job = jobs.try_update_value(|jobs| jobs.take(number));
         if let Some(job) = job.flatten() {
             job.give_up();
         }
@@ -325,7 +362,7 @@ async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
     };
     let picked = desk
         .files
-        .try_with_value(|files| files.get(&row.number).cloned());
+        .try_update_value(|files| files.get_mut(row.number).cloned());
     let Some(Picked { file, as_it_is }) = picked.flatten() else {
         return;
     };
@@ -422,7 +459,7 @@ async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
         job.give_up();
         return;
     }
-    jobs.try_update_value(|jobs| jobs.insert(row.number, job.clone()));
+    jobs.try_update_value(|jobs| jobs.put(row.number, job.clone()));
     job.pump();
 }
 
@@ -452,7 +489,7 @@ impl Desk {
     /// Lets these files go on.
     pub fn answer(self, rows: &[u32], as_it_is: bool) {
         for row in rows {
-            let waiting = self.questions.try_update_value(|all| all.remove(row));
+            let waiting = self.questions.try_update_value(|all| all.take(*row));
             if let Some(waiting) = waiting.flatten() {
                 let _ = waiting.send(as_it_is);
             }
@@ -474,7 +511,7 @@ impl Desk {
         let (sender, answer) = oneshot::channel();
         let (number, own) = (row.number, row.stand.clone());
         self.questions.try_update_value(|all| {
-            all.insert(number, sender);
+            all.put(number, sender);
         });
         if stand == Stand::Asking {
             self.tray.asks(number, true);
@@ -483,7 +520,7 @@ impl Desk {
         async move {
             let answer = answer.await.ok()?;
             self.files.try_update_value(|files| {
-                if let Some(own) = files.get_mut(&number) {
+                if let Some(own) = files.get_mut(number) {
                     own.as_it_is = Some(answer);
                 }
             });
