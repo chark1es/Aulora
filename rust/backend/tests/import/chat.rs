@@ -203,7 +203,7 @@ async fn what_someone_has_not_read_stays_unread_and_nothing_else_lights_up() {
 }
 
 /// The least that a server can have.
-fn small() -> (Export, Root) {
+pub fn small() -> (Export, Root) {
     let mut export = Export::empty();
     export.versions = vec![("2", "active")];
     export.active = "2";
