@@ -2,8 +2,8 @@
 //! what it has to remember waits in `sessionStorage`, which only this tab sees.
 use crate::{account, with_proof};
 use aulora_api::{Id, identity::Return};
-use aulora_web_client::{Origin, sign_in::PendingVisit};
-use aulora_web_shell::{Part, Shell};
+use aulora_web_client::{Origin, Section, sign_in::PendingVisit};
+use aulora_web_shell::{Part, Route, Shell};
 use leptos::{prelude::*, task::spawn_local};
 use serde::{Serialize, de::DeserializeOwned};
 use std::cell::RefCell;
@@ -13,6 +13,8 @@ use wasm_bindgen::JsValue;
 /// whoever is signed in. The way back looks the same for both.
 pub(crate) const SIGN_IN: &str = "aulora.visit";
 const CONNECT: &str = "aulora.connect";
+/// One that connects an account at another service, such as GitHub.
+const SERVICE: &str = "aulora.service";
 const FAILED: &str = "The visit to the provider didn't work. Try again.";
 
 thread_local! {
@@ -50,12 +52,17 @@ pub(crate) fn arrived(path: &str) -> Option<String> {
     ARRIVED.with_borrow_mut(|arrived| arrived.take_if(|address| begun(address)))
 }
 
-pub(crate) fn origin() -> Option<Origin> {
+/// Where someone connects accounts at other services.
+pub(crate) fn connections() -> Route {
+    Route::Settings(Section::new("connections"))
+}
+
+pub fn origin() -> Option<Origin> {
     Origin::parse(&window().location().origin().ok()?).ok()
 }
 
 /// From the browser's source for secrets.
-pub(crate) fn random() -> Option<[u8; 64]> {
+pub fn random() -> Option<[u8; 64]> {
     let mut bytes = [0; 64];
     let crypto = window().crypto().ok()?;
     crypto.get_random_values_with_u8_array(&mut bytes).ok()?;
@@ -75,7 +82,7 @@ pub(crate) fn leave(kind: &str, visit: &impl Serialize, page: &str) -> bool {
     let Ok(text) = serde_json::to_string(visit) else {
         return false;
     };
-    for other in [SIGN_IN, CONNECT] {
+    for other in [SIGN_IN, CONNECT, SERVICE] {
         let _ = storage.remove_item(other);
     }
     storage.set_item(kind, &text).is_ok() && window().location().assign(page).is_ok()
@@ -103,15 +110,43 @@ pub(crate) fn connect(shell: Shell, provider: &str) {
     }
 }
 
+/// The way to another service and back, for `aulora-web-connections`.
+pub struct Trip;
+
+impl Trip {
+    /// Remembers the visit in this tab and leaves for `page`. False if this browser can't
+    /// remember it, because the way back would lead nowhere.
+    pub fn leave(visit: &impl Serialize, page: &str) -> bool {
+        leave(SERVICE, visit, page)
+    }
+
+    /// The visit that this tab came back from, and the address with its result. It can be
+    /// taken once.
+    pub fn returned<T: DeserializeOwned>() -> Option<(T, String)> {
+        // Without a visit, the address is for somebody else.
+        let visit = remembered(SERVICE)?;
+        Some((visit, arrived("/")?))
+    }
+}
+
 /// Someone is signed in, so a visit that was to sign in is over. It would sign
 /// its person in as soon as this one signs out. One that was to connect a
 /// provider goes on, in its part.
 pub(crate) fn settle(shell: Shell, visit: Part) {
     let storage = window().session_storage().ok().flatten();
-    let connects = storage.is_some_and(|storage| {
+    let has = |kind| {
+        let storage = storage.as_ref();
+        storage.is_some_and(|storage| matches!(storage.get_item(kind), Ok(Some(_))))
+    };
+    if has(SERVICE) && ARRIVED.with_borrow(Option::is_some) {
+        // The page for connected accounts takes both.
+        shell.replace(&connections());
+        return;
+    }
+    if let Some(storage) = &storage {
         let _ = storage.remove_item(SIGN_IN);
-        matches!(storage.get_item(CONNECT), Ok(Some(_)))
-    });
+    }
+    let connects = has(CONNECT);
     if !connects {
         arrived("/");
         return;

@@ -106,6 +106,11 @@ impl Http {
         }
     }
 
+    /// The same with its answer.
+    pub async fn obtain<T: DeserializeOwned>(&self, request: &Request) -> Result<T, Failure> {
+        answered(self.carry(request).await)
+    }
+
     /// The same for a caller that only wants to know why it failed.
     pub async fn finish(&self, request: &Request) -> Result<(), Failure> {
         answered(self.carry(request).await)

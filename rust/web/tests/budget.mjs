@@ -23,6 +23,7 @@ const limits = [
   ["Later: sign-in", /^part-sign_in\./, 30_000],
   ["Later: people and invites", /^part-people\./, 33_000],
   ["Later: settings", /^part-settings\./, 43_000],
+  ["Later: connected accounts", /^part-connections\./, 30_000],
   ["Later: administration", /^part-admin\./, 65_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
@@ -37,6 +38,7 @@ const waits = {
   sign_in: ["Sign-in", ["sign_in"], 660_000],
   // The card opens beside its board.
   card: ["One card, by its link", ["board", "card"], 750_000],
+  connections: ["Connected accounts", ["settings", "connections"], USUAL],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
 };
 

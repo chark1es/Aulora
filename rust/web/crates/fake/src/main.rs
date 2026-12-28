@@ -3,7 +3,9 @@
 //! and query are called `demo`: they are not product types.
 //!
 //! `POST /test/<name>` changes what it does. Nothing here is a security model.
+mod scripted;
 mod tls;
+mod transcriber;
 
 use aulora_api::{
     CONFIG, Call, Client, Code, Config, DISCOVERY, Discovery, Failure, Id, QUERY, Query, SYNC,
@@ -50,6 +52,8 @@ enum Wake {
     SignedOut,
     /// Ends the stream for this reason.
     Close(Code),
+    /// Something in a stream that a test plays: see [`scripted`].
+    Played(Server),
 }
 
 struct World {
@@ -66,6 +70,8 @@ struct World {
     release: u32,
     /// Refuses questions and sockets, like a proxy without its server.
     outage: bool,
+    script: scripted::Script,
+    transcriber: transcriber::Heard,
 }
 
 impl World {
@@ -81,6 +87,8 @@ impl World {
             next_session: 1,
             release: 0,
             outage: false,
+            script: scripted::Script::default(),
+            transcriber: transcriber::Heard::default(),
         }
     }
     fn head(&self) -> i64 {
@@ -184,12 +192,14 @@ async fn legacy(State(shared): App) -> Response {
 }
 
 async fn config(State(shared): App) -> Json<Config> {
+    // Locked once. Twice in one expression, and the second waits for the first.
+    let world = shared.world();
     Json(Config {
         api_version: aulora_api::API_VERSION,
         version: "2.0.0".into(),
-        min_client_version: shared.world().minimum.clone(),
+        min_client_version: world.minimum.clone(),
         recommended_client_version: None,
-        capabilities: vec!["chat".into()],
+        capabilities: world.script.capabilities(),
     })
 }
 
@@ -223,6 +233,12 @@ async fn query(
         })
         .into_response();
     }
+    if let Some(answer) = shared.world().script.answer(&name) {
+        return match answer {
+            Ok(output) => Json(output).into_response(),
+            Err(failure) => (StatusCode::BAD_REQUEST, Json(failure)).into_response(),
+        };
+    }
     if name != "demo.page" {
         return refuse(StatusCode::NOT_FOUND, Code::NotFound, "Unknown query.");
     }
@@ -231,6 +247,41 @@ async fn query(
     let end = before.saturating_sub(1).min(world.messages.len());
     let start = end.saturating_sub(TAIL);
     Json(json!({"messages": world.messages[start..end]})).into_response()
+}
+
+/// The routes of guests, with what a test has said about `guest.<name>`. Like the
+/// server, `watch` waits until its answer is another one.
+async fn guest(
+    State(shared): App,
+    UrlPath(name): UrlPath<String>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> Response {
+    if shared.world().outage {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let cookie = session(&headers).is_some();
+    shared
+        .world()
+        .log
+        .push(json!({"guest": name, "cookie": cookie, "bearer": bearer, "args": args}));
+    for _ in 0..250 {
+        let answer = shared.world().script.answer(&format!("guest.{name}"));
+        match answer {
+            Some(Ok(output)) if name == "watch" && output["version"] == args["known"] => {}
+            Some(Ok(output)) => return Json(output).into_response(),
+            Some(Err(failure)) => {
+                return (StatusCode::BAD_REQUEST, Json(failure)).into_response();
+            }
+            None => return refuse(StatusCode::NOT_FOUND, Code::NotFound, "Nothing here."),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    StatusCode::GATEWAY_TIMEOUT.into_response()
 }
 
 async fn sync(State(shared): App, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
@@ -244,6 +295,31 @@ async fn sync(State(shared): App, headers: HeaderMap, ws: WebSocketUpgrade) -> R
         // An error only means that the page is gone.
         let _ = serve(socket, &shared).await;
     })
+}
+
+/// Routes that take a secret, and so are no commands. A test answers them by the name
+/// `transcription.<name>`.
+async fn transcription(
+    State(shared): App,
+    UrlPath(name): UrlPath<String>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> Response {
+    if !signed_in(&shared, &headers) {
+        return sign_in_first();
+    }
+    let mut world = shared.world();
+    let name = format!("transcription.{name}");
+    world.log.push(json!({"route": name, "args": args}));
+    match world.script.answer(&name) {
+        Some(Ok(output)) => Json(output).into_response(),
+        Some(Err(failure)) => (StatusCode::BAD_REQUEST, Json(failure)).into_response(),
+        None => refuse(StatusCode::NOT_FOUND, Code::NotFound, "Nothing here."),
+    }
+}
+
+async fn transcribe(State(shared): App, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| transcriber::serve(socket, shared))
 }
 
 async fn send(socket: &mut WebSocket, frame: &Server) -> Result<(), axum::Error> {
@@ -291,6 +367,7 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
     };
     send(&mut socket, &welcome).await?;
     let mut cursor = None::<i64>;
+    let mut played = BTreeSet::<String>::new();
     loop {
         tokio::select! {
             wake = wakes.recv() => match wake {
@@ -311,6 +388,11 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
                     };
                     let stream = ROOM.into();
                     send(&mut socket, &Server::Closed { stream, error }).await?;
+                }
+                Ok(Wake::Played(frame)) => {
+                    if scripted::stream(&frame).is_some_and(|name| played.contains(name)) {
+                        send(&mut socket, &frame).await?;
+                    }
                 }
                 Ok(Wake::SignedOut) => return send(&mut socket, &Server::SignInRequired).await,
                 _ => return Ok(()),
@@ -336,6 +418,15 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
                         let ready = Server::Ready { stream, cursor: head };
                         send(&mut socket, &ready).await?;
                     }
+                    Client::Subscribe { stream, cursor: from }
+                        if shared.world().script.has(&stream) =>
+                    {
+                        let frames = shared.world().script.open(&stream, from);
+                        played.insert(stream);
+                        for frame in &frames {
+                            send(&mut socket, frame).await?;
+                        }
+                    }
                     Client::Subscribe { stream, .. } => {
                         let error = Failure {
                             code: Code::NotFound,
@@ -344,7 +435,11 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
                         };
                         send(&mut socket, &Server::Closed { stream, error }).await?;
                     }
-                    Client::Unsubscribe { .. } => cursor = None,
+                    Client::Unsubscribe { stream } => {
+                        if !played.remove(&stream) {
+                            cursor = None;
+                        }
+                    }
                     Client::Ping => send(&mut socket, &Server::Pong).await?,
                     Client::Signal { .. } | Client::Activity { .. } => {}
                     Client::Check(call) => {
@@ -385,6 +480,16 @@ fn run(world: &mut World, call: Call) -> Server {
             Server::Done { op, output }
         } else {
             fail(op, Code::Conflict, "That ID was used for something else.")
+        };
+    }
+    if let Some(answer) = world.script.answer(&name) {
+        return match answer {
+            Ok(output) => {
+                let receipt = (name, args, output.clone());
+                world.receipts.insert(op.clone(), receipt);
+                Server::Done { op, output }
+            }
+            Err(error) => Server::Failed { op, error },
         };
     }
     if name != "demo.send" || !args["body"].is_string() {
@@ -441,6 +546,16 @@ async fn control(
         }
         "lose-next-answer" => world.lose_next_answer = true,
         "release" => world.release += 1,
+        "play" => {
+            if let Some(frame) = world.script.play(&args) {
+                let _ = shared.wakes.send(Wake::Played(frame));
+            }
+        }
+        "answer" => {
+            if !world.script.expect(&args) {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+        }
         "outage" => {
             world.outage = args["on"] == json!(true);
             let _ = shared.wakes.send(Wake::Drop);
@@ -449,6 +564,10 @@ async fn control(
             let messages = world.messages.len();
             let log = std::mem::take(&mut world.log);
             return Json(json!({"log": log, "messages": messages})).into_response();
+        }
+        "transcriber" => {
+            world.transcriber.set(&args);
+            return Json(json!(world.transcriber)).into_response();
         }
         // Whether a request arrived with a member's session.
         "cookie" => return Json(json!(session(&headers).is_some())).into_response(),
@@ -552,6 +671,9 @@ async fn main() {
         .route(CONFIG, get(config))
         .route(&format!("{QUERY}/{{name}}"), post(query))
         .route(SYNC, get(sync))
+        .route("/v2/guest/{name}", post(guest))
+        .route("/v2/transcription/{name}", post(transcription))
+        .route(aulora_api::transcripts::SOCKET, get(transcribe))
         .route("/test/evaluate.js", get(evaluate))
         .route("/test/{name}", post(control))
         .fallback(get(page))

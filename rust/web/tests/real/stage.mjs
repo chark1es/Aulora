@@ -64,6 +64,9 @@ function launch() {
       OIDC_DISCOVERY_URL: `${PROVIDER}/.well-known/openid-configuration`,
       OIDC_CLIENT_ID: "aulora",
       OIDC_CLIENT_SECRET: "fixture-secret",
+      // Never used at GitHub: the tests answer in its place.
+      GITHUB_APP_CLIENT_ID: "fixture-app",
+      GITHUB_APP_CLIENT_SECRET: "fixture-secret",
       ...(limited ? {} : { SEND_RATE_LIMIT: "100000" }),
     },
   });

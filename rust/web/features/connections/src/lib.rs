@@ -1,0 +1,35 @@
+//! Accounts at other services: GitHub, Google Calendar and Google Drive. The rules
+//! and the words are in `aulora-client-connections`, for every client.
+#![cfg(target_family = "wasm")]
+mod model;
+mod page;
+mod setup;
+mod visit;
+pub use model::{Links, links};
+pub use page::page;
+
+use aulora_client_connections::day::MINUTE;
+use aulora_web_shell::Shell;
+use leptos::prelude::*;
+use std::cell::RefCell;
+
+thread_local! {
+    static ROOT: RefCell<Option<(Shell, Owner)>> = const { RefCell::new(None) };
+}
+
+/// Once, before anything is drawn, and after the workspace's `begin`. The rest begins
+/// with the first part that needs it.
+pub fn begin(shell: Shell) {
+    let owner = Owner::current().expect("a page that is being built");
+    ROOT.set(Some((shell, owner)));
+}
+
+pub(crate) fn root() -> (Shell, Owner) {
+    ROOT.with_borrow(|root| root.clone().expect("begin ran first"))
+}
+
+/// How far this browser's clocks are ahead of UTC at a moment.
+pub fn offset(at: i64) -> i64 {
+    let there = js_sys::Date::new(&(at as f64).into());
+    -(there.get_timezone_offset() as i64) * MINUTE
+}

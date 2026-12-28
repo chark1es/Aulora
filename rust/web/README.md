@@ -191,6 +191,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: people and invites | 33 kB (now 22 kB) |
 | Later: settings | 43 kB (now 38 kB) |
 | Later: administration | 65 kB (now 50 kB) |
+| Later: connected accounts | 30 kB (not measured yet) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
 | Later: settings of a board | 40 kB (not measured yet) |
@@ -261,6 +262,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`apps/web`](apps/web/src/lib.rs) | The signed-in client: the shell and the list of features |
 | [`apps/guest`](apps/guest/src/lib.rs) | The guest page. A separate program: no member cookie, no stored data, none of the client |
 | [`features/identity`](features/identity/src/lib.rs) | Signing in, the account's settings, and the server's mail and sign-in settings |
+| [`features/connections`](features/connections/src/lib.rs) | Accounts at GitHub, Google Calendar and Google Drive, and an owner's GitHub App. Other sections ask [`links()`](features/connections/src/model.rs) what is connected |
 | [`features/workspace`](features/workspace/src/lib.rs) | Joining, people, channels, roles, invites and the audit log |
 | [`features/chat`](features/chat/src/lib.rs) | Channels and conversations |
 | [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
@@ -275,6 +277,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 `./build.sh <package> <name>` writes `dist/<name>`, with `parts` at the end for the released client, and `trial/build.sh` writes the trial to `dist/`.
 The [platform checks](tests/harness.spec.mjs) cover storage, the connection, the gate, the worker and
 the guest page. The [shell checks](tests/demo.spec.mjs) cover everything around the features.
-The released client runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a
+What the real server can't show in a test, such as an account that GitHub confirms, runs in the released
+client with the fake one: `tests/web-*.spec.mjs`. Everything else about it runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a
 mail relay and an identity provider around them, and can cut the connection or end a stream.
 `rust-web.yml` fails when any check fails in any browser.

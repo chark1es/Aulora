@@ -18,7 +18,7 @@ pub use server::{MailPage, SignInPage, unfinished};
 pub(crate) use sessions::NOTHING;
 pub use sessions::{moment, sign_out};
 pub use sign_in::{Recovery, sign_in};
-pub use visits::{arrive, finish_visit};
+pub use visits::{Trip, arrive, finish_visit, origin as visit_origin, random as visit_random};
 
 use aulora_web_shell::{Part, Shell};
 use leptos::prelude::*;

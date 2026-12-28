@@ -3,12 +3,16 @@ use crate::{
     security::{LeaveForGood, PasswordForm, SecondFactor},
     sessions::SessionList,
     sign_in::Providers,
+    visits::connections,
 };
-use aulora_web_shell::{Feature, Place, Route, Shell, ThemePicker, View};
+use aulora_web_shell::{Feature, Part, Place, Route, Shell, ThemePicker, View, later};
 use leptos::prelude::*;
 
 /// The account's own settings, for members and everyone else with an account.
-pub struct Preferences;
+/// Accounts at other services have a page and a part of their own.
+pub struct Preferences {
+    pub connections: Part,
+}
 
 impl Feature for Preferences {
     fn name(&self) -> &'static str {
@@ -23,7 +27,11 @@ impl Feature for Preferences {
 }
 
 impl View for Preferences {
-    fn view(&self, shell: Shell, _: Place) -> AnyView {
+    fn view(&self, shell: Shell, place: Place) -> AnyView {
+        let other = connections();
+        if place.route.with_untracked(|route| *route == other) {
+            return later(shell, "Connected accounts", self.connections, Some(place));
+        }
         view! {
             <div class="page settings">
                 <h1>"Settings"</h1>
@@ -33,6 +41,15 @@ impl View for Preferences {
                 <PasswordForm shell />
                 <SecondFactor shell />
                 <Providers shell />
+                <section aria-labelledby="connections-title">
+                    <h2 id="connections-title">"Connected accounts"</h2>
+                    <p>"GitHub, Google Calendar and Google Drive, with your own accounts there."</p>
+                    <p>
+                        <a class="button" href=other.to_string()>
+                            "Manage connected accounts"
+                        </a>
+                    </p>
+                </section>
                 <SessionList shell />
                 <LeaveForGood shell />
             </div>

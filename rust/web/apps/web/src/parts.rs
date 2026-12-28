@@ -36,12 +36,13 @@ part!(
     RECOVERY,
     feature!(aulora_web_identity::Recovery)
 );
-part!(
-    settings,
-    draw_preferences,
-    PREFERENCES,
-    feature!(aulora_web_identity::Preferences)
-);
+part!(settings, draw_preferences, PREFERENCES, feature!(SETTINGS));
+pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Preferences {
+    connections: CONNECTIONS,
+};
+part!(connections, draw_connections, CONNECTIONS, |shell, _| {
+    aulora_web_connections::page(shell)
+});
 part!(settings, end_visit, VISIT, |shell, _| {
     aulora_web_identity::finish_visit(shell);
     ().into_any()

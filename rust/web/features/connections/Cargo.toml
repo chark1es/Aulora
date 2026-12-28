@@ -1,0 +1,17 @@
+[package]
+name = "aulora-web-connections"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+aulora-api.workspace = true
+aulora-client-connections.workspace = true
+aulora-web-client.workspace = true
+aulora-web-identity.workspace = true
+aulora-web-shell.workspace = true
+aulora-web-ui.workspace = true
+aulora-web-workspace.workspace = true
+js-sys.workspace = true
+leptos.workspace = true
+serde = { version = "1", features = ["derive"] }
