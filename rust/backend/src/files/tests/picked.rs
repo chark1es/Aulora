@@ -4,7 +4,9 @@ use super::{
     *,
 };
 use crate::attachments::tests::world_with;
-use aulora_api::files::{GetPicked, GetTerms, Import, Link, Picked, PickedUse};
+use aulora_api::files::{
+    GetDriveHistory, GetLink, GetPicked, GetTerms, Import, Link, Picked, PickedUse,
+};
 use google::{Does, Google};
 
 async fn world_of(google: &Google) -> Option<World> {
@@ -96,7 +98,19 @@ async fn only_whoever_picked_a_file_hears_of_it_and_for_a_day() {
         people: vec![],
         agreed: terms.id.clone(),
     };
+    // Before that, whoever picked it is told what its history holds.
+    let ask = GetDriveHistory {
+        connection: id("connection"),
+        drive_file: "plan".into(),
+    };
+    let history = world.act("mira", &ask).await.unwrap();
+    assert_eq!((history.versions, history.pinned), (1, 0));
+    assert_eq!((history.headroom, history.early_purge), (180, false));
+    let theirs = world.act("theo", &ask).await.unwrap_err();
+    assert_eq!(theirs.code, Code::Invalid);
     let made = world.act("mira", &link(file(1), "plan")).await.unwrap();
+    let after = world.act("mira", &GetLink { link: made.clone() }).await;
+    assert_eq!(after.unwrap().history, history);
     let list = seen(&world, "mira").await;
     let plan = list.iter().find(|one| one.drive_file == "plan").unwrap();
     assert_eq!(plan.linked, Some(file(1)));

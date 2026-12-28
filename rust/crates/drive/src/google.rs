@@ -6,9 +6,9 @@ use aulora_api::{
     Failure, Id,
     connections::{Connection, Connections, Disconnect, Service, State},
     files::{
-        AddGoogle, AffectedLink, CopyGoogle, FilePlace, Format, GetGoogleFiles, GetNotices,
-        GetPicked, GetTerms, GoogleFile, Import, Link, Notice, Once, Person, Picked,
-        PreviewDisconnect, RefreshCopy, RemoveGoogle, Terms,
+        AddGoogle, AffectedLink, CopyGoogle, DriveHistory, FilePlace, Format, GetDriveHistory,
+        GetGoogleFiles, GetNotices, GetPicked, GetTerms, GoogleFile, Import, Link, Notice, Once,
+        Person, Picked, PreviewDisconnect, RefreshCopy, RemoveGoogle, Terms,
     },
 };
 use aulora_client_files::save::Work;
@@ -20,6 +20,7 @@ use crate::{
 };
 
 const NO_TERMS: &str = "Read first what linking a file means.";
+const NO_HISTORY: &str = "Look first at how many versions Google Drive has of this file.";
 const NOT_REVIEWED: &str = "Look first at the files that stop being the same.";
 
 #[derive(Default)]
@@ -31,6 +32,8 @@ pub struct Google {
     picks: Option<Vec<Picked>>,
     picking: bool,
     terms: Option<Terms>,
+    /// Of the picked file that somebody may link, by Drive's ID. Or why Drive doesn't say.
+    history: Option<(String, Result<DriveHistory, String>)>,
     affected: Option<Vec<AffectedLink>>,
     notices: Vec<Notice>,
 }
@@ -63,6 +66,13 @@ impl Google {
     /// To be shown in full before a file is linked.
     pub fn terms(&self) -> Option<&Terms> {
         self.terms.as_ref()
+    }
+
+    /// What Drive's history of this picked file holds, once the server has asked, or why it can't
+    /// say so. To be shown with the terms. Nothing is linked without it.
+    pub fn history(&self, drive_file: &str) -> Option<Result<&DriveHistory, &str>> {
+        let (own, history) = self.history.as_ref()?;
+        (own == drive_file).then_some(history.as_ref().map_err(String::as_str))
     }
 
     /// Links that stop with the connection. Show them before somebody disconnects.
@@ -171,6 +181,25 @@ impl Google {
         hub.ask(GetTerms {}, Asked::Terms);
     }
 
+    pub(crate) fn ask_history(&mut self, hub: &mut Hub, pick: &Picked) {
+        self.history = None;
+        let question = GetDriveHistory {
+            connection: pick.connection.clone(),
+            drive_file: pick.drive_file.clone(),
+        };
+        hub.send(question, Asked::DriveHistory(pick.drive_file.clone()));
+    }
+
+    pub(crate) fn said_history(
+        &mut self,
+        hub: &mut Hub,
+        drive_file: String,
+        answer: Result<DriveHistory, Failure>,
+    ) {
+        self.history = Some((drive_file, answer.map_err(|why| refusal(&why))));
+        hub.say(Say::Google);
+    }
+
     pub(crate) fn said_terms(&mut self, hub: &mut Hub, answer: Result<Terms, Failure>) {
         match answer {
             Ok(terms) => self.terms = Some(terms),
@@ -222,7 +251,8 @@ impl Google {
         act
     }
 
-    /// Keeps a picked file the same here and there. The person has read [`Google::terms`].
+    /// Keeps a picked file the same here and there. The person has read [`Google::terms`] and
+    /// [`Google::history`].
     pub(crate) fn link(
         &mut self,
         hub: &mut Hub,
@@ -231,6 +261,9 @@ impl Google {
         people: Vec<Person>,
     ) -> Result<u64, String> {
         let terms = self.terms.as_ref().ok_or(NO_TERMS)?;
+        if !matches!(self.history(&pick.drive_file), Some(Ok(_))) {
+            return Err(NO_HISTORY.into());
+        }
         let order = Link {
             connection: pick.connection.clone(),
             drive_file: pick.drive_file.clone(),

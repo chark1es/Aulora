@@ -116,11 +116,12 @@ impl Report {
             sqlx::query_as("SELECT kind, count(*) FROM import_notes GROUP BY kind")
                 .fetch_all(pool)
                 .await?;
-        // The first of each reason come first, so that no reason is left out for another.
+        // The examples of each reason come first, and the most frequent reasons before others. So
+        // thousands of rows with a reason of their own don't hide what is wrong with most.
         let notes = sqlx::query_as::<_, (String, String, String, String, String, i64)>(
             "SELECT feature, source, row_id, kind, message, same FROM (
                 SELECT *, row_number() OVER (PARTITION BY kind
-                    ORDER BY nth, feature, source, message) AS place
+                    ORDER BY nth > $3, same DESC, feature, source, message, nth) AS place
                 FROM (
                     SELECT *, row_number() OVER (reason ORDER BY row_id) AS nth,
                         count(*) OVER reason AS same
@@ -131,6 +132,7 @@ impl Report {
         )
         .bind(SAME)
         .bind(OF_A_KIND)
+        .bind(EXAMPLES as i64)
         .fetch_all(pool)
         .await?;
         let tables = plan.steps.iter().map(|entry| {

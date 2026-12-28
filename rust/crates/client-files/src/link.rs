@@ -1,5 +1,5 @@
 //! How a file's link to Google Drive stands, and what somebody can do about it.
-use aulora_api::files::{DriveLink, Gap, LinkState, LinkStep};
+use aulora_api::files::{DriveHistory, DriveLink, Gap, LinkState, LinkStep};
 
 /// Why a link waits, as the server writes it. There are more, and those need no button of
 /// their own.
@@ -82,6 +82,33 @@ pub fn waits_for_holder(link: &DriveLink) -> bool {
     link.audience.is_none() && because(link, AUDIENCE)
 }
 
+/// What Drive's history of a file holds, in words. Show it before a file is linked and afterwards.
+pub fn depth(history: &DriveHistory) -> String {
+    let versions = match history.versions {
+        1 => "one version".to_owned(),
+        many => format!("{many} versions"),
+    };
+    let pinned = match history.pinned {
+        0 => "None of them is".to_owned(),
+        1 => "One of them is".to_owned(),
+        many => format!("{many} of them are"),
+    };
+    let more = match history.headroom {
+        0 => "Aulora keeps no more there, so a version that somebody replaces can be lost."
+            .to_owned(),
+        1 => "Aulora can keep one more there.".to_owned(),
+        many => format!("Aulora can keep {many} more there."),
+    };
+    let purge = if history.early_purge {
+        " The next upload can make Google Drive delete old ones earlier than after 30 days."
+    } else {
+        ""
+    };
+    format!(
+        "Google Drive has at least {versions} of this file. {pinned} kept for good. {more}{purge}"
+    )
+}
+
 /// What can be done about one version that is missing or in doubt.
 pub fn gap_offers(gap: &Gap, can_edit: bool) -> Vec<Offer> {
     if !can_edit || gap.reviewed {
@@ -99,6 +126,32 @@ pub fn gap_offers(gap: &Gap, can_edit: bool) -> Vec<Offer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_history_is_told_in_numbers_and_with_what_can_be_lost() {
+        let mut history = DriveHistory {
+            versions: 102,
+            pinned: 3,
+            unpinned: 99,
+            headroom: 177,
+            early_purge: false,
+        };
+        assert_eq!(
+            depth(&history),
+            "Google Drive has at least 102 versions of this file. 3 of them are kept for good. \
+             Aulora can keep 177 more there."
+        );
+        (history.unpinned, history.early_purge) = (100, true);
+        assert!(depth(&history).ends_with("earlier than after 30 days."));
+        history.headroom = 0;
+        assert!(depth(&history).contains("can be lost"));
+        let new = DriveHistory {
+            versions: 1,
+            headroom: 1,
+            ..DriveHistory::default()
+        };
+        assert!(depth(&new).contains("at least one version of this file. None of them is kept"));
+    }
 
     #[test]
     fn only_whose_account_it_is_can_agree_to_new_people() {
@@ -126,8 +179,7 @@ mod tests {
             audience: Some("a1".into()),
             revision: 1,
             gaps: Vec::new(),
-            pinned: 0,
-            headroom: 0,
+            history: DriveHistory::default(),
             early_purge: false,
             copy: None,
         }
