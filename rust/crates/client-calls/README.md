@@ -17,7 +17,9 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
   event about it.
 - **Two answers are read by hand** in [`answer`](src/answer.rs), because serde's code for them is large and the web
   client has to load it.
-- **Sound is held back for three seconds** when a transcript begins, also for someone who enters later.
+- **Sound is held back for three seconds** for someone who enters a call that is being transcribed. When a transcript
+  begins in the middle of a call, the call goes on: the server's rule is about the sound for the transcriber, which
+  always has to wait until its notice was on screen for that long.
 - **Asked before anything is taken:** the seat from another device, or the way out of the present call.
 
 The web client uses it in [`features/calls`](../../web/features/calls/src/lib.rs). The desktop's engine has its own

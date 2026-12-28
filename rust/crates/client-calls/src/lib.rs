@@ -784,11 +784,14 @@ impl Session {
         }
         if call.transcript != seat.transcript {
             seat.transcript.clone_from(&call.transcript);
-            seat.held_until = call
-                .transcript
-                .as_ref()
-                .map(|_| now + NOTICE_MS.unsigned_abs());
-            effects.push(Effect::Hold(seat.held_until.is_some()));
+            // Whoever is heard already goes on. What the transcriber gets waits
+            // for the notice by itself.
+            let held = seat.held_until.is_some();
+            let hold = call.transcript.is_some() && (held || seat.link == Link::Connecting);
+            seat.held_until = hold.then(|| now + NOTICE_MS.unsigned_abs());
+            if hold != held {
+                effects.push(Effect::Hold(hold));
+            }
         }
         let mut media = self.media;
         let rights = own.rights.unwrap_or_default();
