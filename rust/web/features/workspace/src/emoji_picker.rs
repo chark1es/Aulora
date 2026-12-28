@@ -8,7 +8,7 @@ use aulora_client_emoji::{
     Key, Move, Picker, Row, Section, Support, Tone, find, shortcode, spoken,
 };
 use aulora_web_shell::{Shell, pause};
-use aulora_web_ui::{Dialog, For, Show, fresh_id, icon, icons, once_drawn};
+use aulora_web_ui::{Dialog, For, Show, composes, fresh_id, icon, icons, once_drawn};
 use leptos::{
     ev::{KeyboardEvent, MouseEvent, PointerEvent},
     html,
@@ -262,7 +262,7 @@ fn Choices(wish: Wish) -> impl IntoView {
     let searches = move || query.with(|query| !query.trim().is_empty());
     let active = Memo::new(move |_| at.get().filter(|_| inside.get() || searches()));
     let key = move |event: KeyboardEvent| {
-        if event.is_composing() {
+        if composes(&event) {
             return;
         }
         let within = inside.get_untracked();

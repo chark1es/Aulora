@@ -33,6 +33,23 @@ test("an old client is told to reload", async ({ page, server }) => {
   await expect(page.getByRole("button", { name: "Reload" })).toBeVisible();
 });
 
+test("a page that is open while its server becomes too new for it says so, and goes on", async ({
+  page,
+  server,
+}) => {
+  await enter(page, server, "/chat");
+  await composer(page).fill("half a thought");
+  await server("server", { minimum: "9.0.0" });
+  await server("drop");
+  await expect(page.getByText(/^The server needs a newer version of Aulora than this page/)).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(composer(page)).toHaveValue("half a thought");
+  await server("server", { minimum: "2.0.0" });
+  await server("drop");
+  await expect(page.getByText(/^The server needs a newer version/)).toHaveCount(0, { timeout: 30_000 });
+});
+
 test("signs in by keyboard, and an ended session closes everything", async ({ page, server }) => {
   await start(page, "/chat");
   const name = page.getByRole("textbox", { name: "Name" });

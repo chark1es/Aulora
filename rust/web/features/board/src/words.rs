@@ -7,7 +7,7 @@ use crate::{
 use aulora_client_board::{Change, Writing};
 use aulora_client_chat::document::{Tick, ticked};
 use aulora_web_shell::Draft;
-use aulora_web_ui::{Show, TextField, focus_when_drawn};
+use aulora_web_ui::{Show, TextField, composes, focus_when_drawn};
 use aulora_web_workspace::document;
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
 
@@ -208,8 +208,7 @@ pub fn NotesForm(
         save();
     };
     let keys = move |event: KeyboardEvent| {
-        if event.key() == "Enter" && (event.ctrl_key() || event.meta_key()) && !event.is_composing()
-        {
+        if event.key() == "Enter" && (event.ctrl_key() || event.meta_key()) && !composes(&event) {
             event.prevent_default();
             save();
         }

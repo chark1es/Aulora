@@ -7,7 +7,7 @@ use aulora_client_chat::{
     text::{apart, fenced, from_utf16, to_utf16},
 };
 use aulora_client_emoji::shortcode;
-use aulora_web_ui::{Assist, Show, fresh_id, once_drawn};
+use aulora_web_ui::{Assist, Show, composes, fresh_id, once_drawn};
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*};
 use std::ops::Range;
 use wasm_bindgen::JsCast;
@@ -251,7 +251,7 @@ impl Naming {
 
     fn key(&self, event: &KeyboardEvent) -> bool {
         let count = self.found.with_untracked(Vec::len);
-        if count == 0 || event.is_composing() {
+        if count == 0 || composes(event) {
             return false;
         }
         match event.key().as_str() {

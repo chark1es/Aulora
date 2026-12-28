@@ -1,11 +1,15 @@
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*};
 
-/// Whether this key sends. The Enter that accepts a composition never does:
+/// Whether this key belongs to an input method, such as the Enter that accepts a word.
 /// WebKit ends the composition first and marks that Enter only with 229.
+pub fn composes(event: &KeyboardEvent) -> bool {
+    event.is_composing() || event.key_code() == 229
+}
+
+/// Whether this key sends. The Enter that accepts a composition never does.
 pub fn sends(event: &KeyboardEvent) -> bool {
     event.key() == "Enter"
-        && !event.is_composing()
-        && event.key_code() != 229
+        && !composes(event)
         && !(event.shift_key() || event.ctrl_key() || event.alt_key() || event.meta_key())
 }
 

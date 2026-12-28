@@ -525,7 +525,7 @@ fn notices(shell: Shell) -> impl IntoView {
             );
         }
     });
-    let update = shell.worker().update_ready();
+    let (update, outdated) = (shell.worker().update_ready(), shell.outdated);
     let unshown = shell.worker().unshown();
     let storage = shell.storage();
     let saving = shell.saving();
@@ -569,9 +569,15 @@ fn notices(shell: Shell) -> impl IntoView {
                     </button>
                 </p>
             </Show>
-            <Show when=move || update.get()>
+            <Show when=move || update.get() || outdated.get()>
                 <p class="notice">
-                    "A new version is ready. "
+                    {move || {
+                        if outdated.get() {
+                            "The server needs a newer version of Aulora than this page. "
+                        } else {
+                            "A new version is ready. "
+                        }
+                    }}
                     <button class="button" type="button" on:click=move |_| shell.worker().update()>
                         "Reload"
                     </button>

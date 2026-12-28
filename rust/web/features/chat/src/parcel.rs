@@ -64,6 +64,15 @@ pub struct Field {
     pub also: RwSignal<bool>,
 }
 
+impl Field {
+    /// Whether something can be put back into it.
+    pub fn is_empty(self) -> Memo<bool> {
+        Memo::new(move |_| {
+            self.draft.text.with(|text| text.trim().is_empty()) && self.tray.get().is_empty()
+        })
+    }
+}
+
 impl Parcels {
     pub fn new() -> Self {
         let owner = Owner::current().expect("a view that is being built");
@@ -270,9 +279,7 @@ pub fn WaitingForFiles(
                 .is_some_and(|(before, now)| same(before, now))
         },
     );
-    let field_is_empty = Memo::new(move |_| {
-        field.draft.text.with(|text| text.trim().is_empty()) && field.tray.get().is_empty()
-    });
+    let field_is_empty = field.is_empty();
     let row = move |parcel: Parcel| {
         let tray = parcel.tray;
         let body = parcel.written.with_value(|w| w.message.body.clone());

@@ -261,19 +261,16 @@ pub fn Writer(
         let names: Vec<String> = people.iter().map(|id| workspace().name(id)).collect();
         line(&names)
     };
+    let field = Field {
+        draft,
+        node,
+        tray,
+        quoting,
+        also,
+    };
     view! {
-        <Waiting room thread=thread_id() />
-        <WaitingForFiles
-            room
-            thread=thread_id()
-            field=Field {
-                draft,
-                node,
-                tray,
-                quoting,
-                also,
-            }
-        />
+        <Waiting room thread=thread_id() field />
+        <WaitingForFiles room thread=thread_id() field />
         <div
             class="write"
             on:focusin=move |_| ask_readers()
@@ -380,7 +377,12 @@ pub fn Writer(
 
 /// What the server hasn't confirmed yet, in order, below the messages.
 #[component]
-fn Waiting(room: Room, #[prop(optional_no_strip)] thread: Option<Id>) -> impl IntoView {
+fn Waiting(
+    room: Room,
+    #[prop(optional_no_strip)] thread: Option<Id>,
+    field: Field,
+) -> impl IntoView {
+    let field_is_empty = field.is_empty();
     let thread = StoredValue::new(thread);
     let own = Memo::new(move |_| {
         let channel = room.id();
@@ -397,6 +399,17 @@ fn Waiting(room: Room, #[prop(optional_no_strip)] thread: Option<Id>) -> impl In
         let failed = unsent.failed.clone();
         let is_failed = failed.is_some();
         let (again, gone) = (unsent.clone(), unsent.id.clone());
+        let words = StoredValue::new((unsent.id.clone(), unsent.message.body.clone()));
+        let has_words = !unsent.message.body.is_empty();
+        // Its files can be gone from the server, and then no other try helps.
+        let change = move |_| {
+            let (id, body) = words.get_value();
+            outbox().discard(&id);
+            field.draft.text.set(body);
+            if let Some(area) = field.node.get_untracked() {
+                let _ = area.focus();
+            }
+        };
         view! {
             <li class="unsent" class:failed=is_failed>
                 <p dir="auto">{unsent.message.body}</p>
@@ -418,6 +431,11 @@ fn Waiting(room: Room, #[prop(optional_no_strip)] thread: Option<Id>) -> impl In
                                 >
                                     "Try again"
                                 </button>
+                                <Show when=move || has_words && field_is_empty.get()>
+                                    <button class="button" type="button" on:click=change>
+                                        "Change it"
+                                    </button>
+                                </Show>
                                 <button
                                     class="button"
                                     type="button"

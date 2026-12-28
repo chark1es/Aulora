@@ -11,7 +11,7 @@ mod menu;
 mod once;
 mod rows;
 pub use aulora_web_theme::icons::{self, Icon};
-pub use composer::{Assist, Composer, sends};
+pub use composer::{Assist, Composer, composes, sends};
 pub use dialog::{Confirm, Dialog};
 pub use drag::{Drag, Point, scroll_near_edge};
 pub use field::{Choice, Field, TextArea, TextField, Toggle, focus_when_drawn, set_back};

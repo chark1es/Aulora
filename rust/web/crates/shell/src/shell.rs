@@ -81,6 +81,10 @@ pub struct Shell {
     announcement: Shared<String>,
     saving: Shared<Saving>,
     told: RwSignal<Option<String>>,
+    /// The server needs a newer client than this one.
+    pub(crate) outdated: RwSignal<bool>,
+    /// Connected before.
+    met: StoredValue<bool>,
     account: Signal<Option<Id>>,
     start: StoredValue<Option<Route>>,
     worker: Worker,
@@ -119,6 +123,8 @@ impl Shell {
             announcement: Shared::new(String::new()),
             saving: Shared::new(Saving::Saved),
             told: RwSignal::new(None),
+            outdated: RwSignal::new(false),
+            met: StoredValue::new(false),
             account,
             start: StoredValue::new(start),
             worker: Worker::new(),
@@ -312,6 +318,27 @@ impl Shell {
         self.look();
     }
 
+    /// The server can be another version since the connection broke. An older client goes on,
+    /// so that nobody loses what they were doing, and says that it is too old.
+    fn look_again(&self) {
+        let shell = *self;
+        spawn_local(async move {
+            match check(&Http::session(), VERSION).await {
+                Gate::Open(config) => {
+                    shell.outdated.set(false);
+                    if shell
+                        .config
+                        .with_untracked(|own| own.as_ref() != Some(&*config))
+                    {
+                        shell.config.set(Some(*config));
+                    }
+                }
+                Gate::OldClient { .. } => shell.outdated.set(true),
+                _ => {}
+            }
+        });
+    }
+
     /// Asks which server this is, now.
     pub(crate) fn look(&self) {
         if self.checking.get_value() || self.config.with_untracked(Option::is_some) {
@@ -345,7 +372,16 @@ impl Shell {
                 self.link.set(*link);
                 match link {
                     _ if self.leaving.get_value() => self.close(),
-                    Link::Online => self.phase.set(Phase::Open),
+                    Link::Online => {
+                        self.phase.set(Phase::Open);
+                        // The first time, it was asked a moment ago.
+                        let again = self
+                            .met
+                            .try_update_value(|met| std::mem::replace(met, true));
+                        if again == Some(true) {
+                            self.look_again();
+                        }
+                    }
                     Link::SignedOut => {
                         // The account's stored data stays. An expired session
                         // must not cost anyone a draft.
