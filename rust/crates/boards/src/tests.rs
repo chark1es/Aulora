@@ -16,8 +16,8 @@ use aulora_api::{
     attachments::Started,
     board::{
         Board, BoardChange, BoardSnapshot, BoardSummary, Card, CardChange, CardHit, CardPage,
-        CardSnapshot, CardSummary, ChecklistItem, Column, ColumnOrder, Comment, CommentChange,
-        CommentPage, Label, Priority, SearchCards, Timer, UpdateCard,
+        CardSnapshot, CardSummary, ChecklistItem, Column, ColumnOrder, Comment, CommentPage, Label,
+        Priority, SearchCards, Timer, UpdateCard,
     },
 };
 use aulora_api_client::{Link, News};

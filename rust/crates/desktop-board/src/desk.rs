@@ -420,10 +420,7 @@ mod tests {
 
     #[test]
     fn only_a_color_of_six_digits_is_one() {
-        assert_eq!(
-            label_color("#15803d"),
-            Some(aulora_tokens::Color(0x15_80_3d))
-        );
+        assert_eq!(label_color("#15803d"), Some(aulora_tokens::Color(0x15803d)));
         for bad in ["15803d", "#158", "#15803g", ""] {
             assert_eq!(label_color(bad), None, "{bad}");
         }
