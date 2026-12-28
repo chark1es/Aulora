@@ -10,6 +10,7 @@ use objc2_ui_kit::{UIBarButtonItem, UINavigationItem, UIViewController};
 use crate::app;
 use crate::form::Form;
 use crate::list::List;
+use crate::talk::Talk;
 
 /// Where a screen is, which decides how someone leaves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +24,9 @@ pub enum Place {
 }
 
 pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<UIViewController> {
-    if view.shape.is_list {
+    if let Some(room) = &view.shape.room {
+        Retained::into_super(Talk::new(view, room, mtm))
+    } else if view.shape.is_list {
         Retained::into_super(Retained::into_super(List::new(view, place, mtm)))
     } else {
         Retained::into_super(Form::new(view, place, mtm))
@@ -36,6 +39,8 @@ pub fn show(screen: &UIViewController, view: &View) -> bool {
         form.show(view)
     } else if let Some(list) = screen.downcast_ref::<List>() {
         list.show(view)
+    } else if let Some(talk) = screen.downcast_ref::<Talk>() {
+        talk.show(view)
     } else {
         false
     }
@@ -47,6 +52,7 @@ pub fn is_same(old: &Shape, new: &Shape, place: Place) -> bool {
     let title_counts = place == Place::Cover || (!new.is_list && new.fields.is_empty());
     old.is_list == new.is_list
         && old.spot == new.spot
+        && old.room == new.room
         && old.fields == new.fields
         && (!title_counts || old.title == new.title)
 }

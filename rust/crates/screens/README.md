@@ -1,7 +1,8 @@
 # What the phones show
 
 `aulora-screens` decides what the Android and the iPhone app show, and what a tap means. It has no JNI, no
-UIKit, no network and no files, so all of it runs in host tests. The desktop has its own screens.
+UIKit and no network, so all of it runs in host tests. Only `stores` and `copies` touch the disk. The desktop has
+its own screens.
 
 | Module | What it does |
 | --- | --- |
@@ -15,6 +16,7 @@ UIKit, no network and no files, so all of it runs in host tests. The desktop has
 | [`finding`](src/finding.rs) | The search for messages |
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
+| [`copies`](src/copies.rs) | Copies of the files that someone adds to a message, until the server has them |
 
 An app tells the client what happened, carries out what it returns, and draws what is open:
 

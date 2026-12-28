@@ -3,25 +3,37 @@
 //! describes. iOS can take the window away and give another one, and nothing is lost,
 //! because all of it is here.
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aulora_account::{Chance, Do, Now, thread::Net};
+use aulora_account::{Chance, Do, Now, shelf, thread::Net};
 use aulora_api::identity::Device;
 use aulora_screens::{
     Client, Place,
-    view::{Action, Kind, Typed},
+    chat::{Board, Hint, Room, Said},
+    stores::Stores,
+    view::{Action, Kind, Open, Typed},
 };
-use aulora_ui_uikit::{saved::File, turn};
-use objc2::{ClassType, MainThreadMarker};
+use aulora_storage::VaultKeys;
+use aulora_ui_uikit::{saved::File, speech, turn};
+use block2::RcBlock;
+use objc2::runtime::Bool;
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{
-    NSSearchPathDirectory, NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString,
+    NSDictionary, NSNumber, NSSearchPathDirectory, NSSearchPathDomainMask,
+    NSSearchPathForDirectoriesInDomains, NSString, NSURL, NSURLIsExcludedFromBackupKey,
 };
-use objc2_ui_kit::{UIApplication, UIDevice, UIWindowScene};
+use objc2_ui_kit::{UIApplication, UIDevice, UIPasteboard, UIWindowScene};
 
 use crate::scene::{self, Window};
-use crate::{keychain::Keychain, network::Network, trust::AppleTrust, vault::Vault, visit::Visit};
+use crate::{
+    keychain::{Keychain, StoreSecrets},
+    network::{Network, Path as Way, Power, is_saving},
+    trust::AppleTrust,
+    vault::Vault,
+    visit::Visit,
+};
 
 /// The version that a server's minimum is compared with.
 pub const VERSION: &str = "2.0.0";
@@ -38,6 +50,13 @@ pub struct App {
     /// Never borrowed across a call to UIKit.
     client: RefCell<Client>,
     net: Net,
+    /// Nothing here waits for them. They have threads of their own.
+    stores: RefCell<Stores<VaultKeys<StoreSecrets>>>,
+    pause: Pause,
+    /// Where the lists of messages have to go.
+    moves: RefCell<Vec<Hint>>,
+    /// The conversation in front is asked to look at its list soon.
+    soon: Cell<bool>,
     window: RefCell<Option<Rc<Window>>>,
     /// The sheet for signing in with a provider, with its number.
     visit: RefCell<Option<(u64, Visit)>>,
@@ -47,6 +66,39 @@ pub struct App {
     written: RefCell<Option<Place>>,
     /// Tells about the network for as long as the process lives.
     _network: Option<Network>,
+    /// The same for Low Power Mode.
+    _power: Power,
+    /// Whether the network costs something. It does until iOS has said otherwise.
+    metered: Cell<bool>,
+}
+
+/// When the client wants to be called although nothing happened.
+#[derive(Default)]
+struct Pause {
+    at: Cell<Option<u64>>,
+    /// Only the last one counts. The others can't be stopped.
+    number: Cell<u64>,
+}
+
+impl Pause {
+    fn set(&self, at: Option<u64>) {
+        if self.at.replace(at) == at {
+            return;
+        }
+        let number = self.number.get() + 1;
+        self.number.set(number);
+        if let Some(at) = at {
+            turn::pause(at.saturating_sub(ticks()), number, over);
+        }
+    }
+}
+
+/// A pause is over.
+fn over(number: u64) {
+    let Some(app) = running() else { return };
+    if app.pause.number.get() == number {
+        news();
+    }
 }
 
 pub fn main() {
@@ -103,6 +155,19 @@ fn own_folder() -> PathBuf {
     folder.map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
+/// Messages can be loaded again, and their keys never leave this phone. So a backup has no use
+/// for them.
+fn without_backup(folder: &Path) {
+    if std::fs::create_dir_all(folder).is_err() {
+        return;
+    }
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&folder.to_string_lossy()));
+    let yes = NSNumber::new_bool(true);
+    // SAFETY: a constant on every iOS, with the kind of value that it expects. If it fails, the
+    // backup is only larger than it has to be.
+    let _ = unsafe { url.setResourceValue_forKey_error(Some(&yes), NSURLIsExcludedFromBackupKey) };
+}
+
 /// The app, if it has started.
 pub fn running() -> Option<Rc<App>> {
     APP.with_borrow(Clone::clone)
@@ -127,6 +192,13 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     )
     // Without this thread the app can do nothing, so a crash that iOS reports is better.
     .expect("the network's thread starts");
+    let messages = folder.join("stores");
+    without_backup(&messages);
+    let place = shelf::Place::new(messages, || VaultKeys(StoreSecrets));
+    let stores = Stores::new(Some(place), || {
+        turn::wake(news);
+        true
+    });
     let device = Device {
         // iOS only tells the kind of device. People see it in the list of their sessions.
         name: UIDevice::currentDevice(mtm).model().to_string(),
@@ -140,35 +212,56 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     let app = Rc::new(App {
         client: RefCell::new(client),
         net,
+        stores: RefCell::new(stores),
+        pause: Pause::default(),
+        moves: RefCell::default(),
+        soon: Cell::new(false),
         window: RefCell::new(None),
         visit: RefCell::new(None),
         visits: Cell::new(0),
         file,
         written: RefCell::new(None),
         _network: Network::watch(network),
+        _power: Power::watch(power),
+        metered: Cell::new(true),
     });
     APP.set(Some(app.clone()));
     app.carry_out(first);
     app
 }
 
-/// The network's thread has something to say.
+/// The network or a store has something to say, or a pause is over.
 fn news() {
     let Some(app) = running() else { return };
-    let events = app.net.events();
+    let (events, stored) = (app.net.events(), app.stores.borrow().events());
+    // Whatever still has to wait sets it again.
+    app.pause.at.set(None);
     app.run(|client, now| {
         let mut todo = Vec::new();
         for event in events {
             todo.extend(client.handle(event, now));
         }
+        for event in stored {
+            todo.extend(client.stored(event, now));
+        }
+        todo.extend(client.tick(now));
         todo
     });
 }
 
 /// The network came, went, or is another one.
-fn network(there: bool) {
+fn network(way: Way) {
     if let Some(app) = running() {
-        app.run(|client, now| client.network(there, now));
+        app.metered.set(way.metered);
+        app.run(|client, now| client.network(way.there, now));
+        app.tell_limits();
+    }
+}
+
+/// Low Power Mode was turned on or off.
+fn power() {
+    if let Some(app) = running() {
+        app.tell_limits();
     }
 }
 
@@ -202,6 +295,191 @@ pub fn act(action: &Action, typed: &Typed) {
 pub fn typed(kind: Kind) -> String {
     let app = running();
     app.map_or_else(String::new, |app| app.client.borrow().typed(kind).into())
+}
+
+/// Opens a link of a message in whatever app the person uses for it.
+fn open_page(address: &str, mtm: MainThreadMarker) {
+    fn failed() {
+        if let Some(mtm) = MainThreadMarker::new() {
+            speech::say("No app on this phone opens that link", mtm);
+        }
+    }
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(address)) else {
+        return failed();
+    };
+    let opened = RcBlock::new(|opened: Bool| {
+        if !opened.as_bool() {
+            failed();
+        }
+    });
+    let app = UIApplication::sharedApplication(mtm);
+    // SAFETY: there are no options. UIKit copies the block, and calls it on the main thread.
+    unsafe { app.openURL_options_completionHandler(&url, &NSDictionary::new(), Some(&opened)) };
+}
+
+fn copy(text: &str) {
+    // SAFETY: takes any text.
+    unsafe { UIPasteboard::generalPasteboard().setString(Some(&NSString::from_str(text))) };
+}
+
+/// Whether the room that a hint is about is still open.
+fn is_open(open: &Open, hint: &Hint) -> bool {
+    let (Hint::Show(room, _) | Hint::End(room) | Hint::Write(room)) = hint else {
+        return false;
+    };
+    let mut screens = open.stack.iter().flat_map(|(_, screens)| screens);
+    screens.any(|view| view.shape.room.as_ref() == Some(room))
+}
+
+// What a conversation asks and says.
+
+/// Where the list of this room has to go now.
+pub fn moves(room: &Room) -> Vec<Hint> {
+    let Some(app) = running() else { return vec![] };
+    let mut own = Vec::new();
+    app.moves.borrow_mut().retain(|hint| {
+        let is_own =
+            matches!(hint, Hint::Show(of, _) | Hint::End(of) | Hint::Write(of) if of == room);
+        if is_own {
+            own.push(hint.clone());
+        }
+        !is_own
+    });
+    own
+}
+
+pub fn board(room: &Room) -> Option<Board> {
+    running()?.client.borrow_mut().board(room, now())
+}
+
+/// One row of a room.
+pub fn said(room: &Room, at: usize) -> Option<Said> {
+    running()?.client.borrow().said(room, at)
+}
+
+pub fn write(room: &Room, text: String) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.write(room, text, now));
+    }
+}
+
+/// The field got this text from the client itself. Nothing is drawn, because that is going on.
+pub fn wrote(room: &Room, text: String) {
+    if let Some(app) = running() {
+        let todo = app.client.borrow_mut().write(room, text, now());
+        app.carry_out(todo);
+    }
+}
+
+pub fn send(room: &Room) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.send(room, now));
+    }
+}
+
+/// Where the caret is in the field, or nothing if someone has selected something or left it.
+pub fn caret(room: &Room, caret: Option<usize>) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.caret(room, caret, now));
+    }
+}
+
+/// Takes one of the names that are offered.
+pub fn complete(room: &Room, at: usize) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.complete(room, at, now));
+    }
+}
+
+/// What the search of this workspace looks for.
+pub fn searched() -> String {
+    let app = running();
+    app.map_or_else(String::new, |app| app.client.borrow().searched().into())
+}
+
+/// The field of the search has this text now. UIKit also says so when nothing has changed.
+pub fn search(words: &str) {
+    if searched() == words {
+        return;
+    }
+    if let Some(app) = running() {
+        app.run(|client, now| client.search(words, now));
+    }
+}
+
+/// Gives up a reply or an edit.
+pub fn cancel(room: &Room) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.cancel(room, now));
+    }
+}
+
+/// The end of this row is the last in view.
+pub fn look(room: &Room, last: Option<i64>) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.look(room, last, now));
+    }
+}
+
+pub fn wants_look(room: &Room) -> bool {
+    running().is_some_and(|app| app.client.borrow().wants_look(room))
+}
+
+pub fn has_newer(room: &Room) -> bool {
+    running().is_some_and(|app| app.client.borrow().has_newer(room))
+}
+
+/// Loads more where someone is near one end of the list, if there is any.
+pub fn near(room: &Room, start: bool, end: bool) {
+    let Some(app) = running() else { return };
+    let (start, end) = {
+        let client = app.client.borrow();
+        (
+            start && client.has_older(room),
+            end && client.has_newer(room),
+        )
+    };
+    if !start && !end {
+        return;
+    }
+    app.run(|client, now| {
+        let mut todo = Vec::new();
+        if start {
+            todo.extend(client.near_start(room, now));
+        }
+        if end {
+            todo.extend(client.near_end(room, now));
+        }
+        todo
+    });
+}
+
+pub fn reading(room: &Room) -> Option<(i64, f32)> {
+    running()?.client.borrow().reading(room)
+}
+
+pub fn leave_reading(room: &Room, top: Option<(i64, f32)>) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().leave_reading(room, top);
+    }
+}
+
+/// Has the conversation in front look at its list, once UIKit is done with what it does now.
+pub fn soon() {
+    if let Some(app) = running()
+        && !app.soon.replace(true)
+    {
+        turn::wake(later);
+    }
+}
+
+fn later() {
+    let Some(app) = running() else { return };
+    app.soon.set(false);
+    let window = app.window.borrow().clone();
+    if let Some(talk) = window.and_then(|window| window.talk()) {
+        talk.later();
+    }
 }
 
 /// The sheet of a visit has closed, with the address that it ended at if someone got so far.
@@ -248,6 +526,14 @@ impl App {
                 order => self.net.order(order),
             }
         }
+        let (errands, wake) = {
+            let mut client = self.client.borrow_mut();
+            (client.errands(), client.wake())
+        };
+        for errand in errands {
+            self.stores.borrow_mut().carry_out(errand);
+        }
+        self.pause.set(wake);
     }
 
     fn browse(&self, page: &str) {
@@ -282,8 +568,34 @@ impl App {
         let open = self.client.borrow_mut().open();
         let window = self.window.borrow().clone();
         // Until the sign-ins are here, which takes an instant, the window stays empty.
-        if let (Some(open), Some(window)) = (open, window) {
-            window.draw(open, |account| self.client.borrow().has(account));
+        let (Some(open), Some(window)) = (open, window) else {
+            return;
+        };
+        let hints = self.client.borrow_mut().hints();
+        let mut after = Vec::new();
+        for hint in hints {
+            match hint {
+                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) => after.push(hint),
+                to => self.moves.borrow_mut().push(to),
+            }
+        }
+        // Nobody goes anywhere in a room that has closed meanwhile.
+        self.moves.borrow_mut().retain(|hint| is_open(&open, hint));
+        window.draw(open, |account| self.client.borrow().has(account));
+        for hint in after {
+            let text = match hint {
+                Hint::Copy(text) => {
+                    copy(&text);
+                    "Copied".to_owned()
+                }
+                Hint::Open(address) => {
+                    open_page(&address, window.window().mtm());
+                    continue;
+                }
+                Hint::Say(text) => text,
+                _ => continue,
+            };
+            speech::say(&text, window.window().mtm());
         }
     }
 
@@ -302,10 +614,22 @@ impl App {
     pub fn shown(&self, shown: bool) {
         if !shown {
             let window = self.window.borrow().clone();
-            if let Some(typed) = window.and_then(|window| window.typed()) {
-                self.client.borrow_mut().remember(&typed);
+            if let Some(window) = window {
+                window.leave();
+                if let Some(typed) = window.typed() {
+                    self.client.borrow_mut().remember(&typed);
+                }
             }
         }
         self.run(|client, now| client.shown(shown, now));
+        if shown {
+            self.tell_limits();
+        }
+    }
+
+    /// The search fills its index in the background only if the phone can spare it.
+    fn tell_limits(&self) {
+        let (metered, saving) = (self.metered.get(), is_saving());
+        self.run(|client, now| client.limits(metered, saving, now));
     }
 }

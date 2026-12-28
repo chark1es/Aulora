@@ -13,6 +13,7 @@ use objc2_ui_kit::{
 use crate::app;
 use crate::form::Form;
 use crate::screen::{self, Place};
+use crate::talk::Talk;
 
 define_class!(
     // SAFETY: UIResponder has no subclassing requirements, and no Drop here.
@@ -173,5 +174,18 @@ impl Window {
         let screens = self.deck.stack(COVER)?.screens();
         let form = screens.last()?.downcast_ref::<Form>()?;
         Some(form.typed())
+    }
+
+    /// The conversation in front, if one is.
+    pub fn talk(&self) -> Option<Retained<Talk>> {
+        let top = self.deck.front()?.screens().pop()?;
+        top.downcast::<Talk>().ok()
+    }
+
+    /// iOS may end the app now.
+    pub fn leave(&self) {
+        if let Some(talk) = self.talk() {
+            talk.leave();
+        }
     }
 }

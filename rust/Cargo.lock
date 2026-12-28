@@ -884,6 +884,7 @@ dependencies = [
  "aulora-api-client",
  "aulora-chat",
  "aulora-screens",
+ "aulora-storage",
  "aulora-tokens",
  "aulora-ui-uikit",
  "block2 0.6.2",
@@ -897,6 +898,7 @@ dependencies = [
  "objc2-ui-kit",
  "rustls",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

@@ -44,6 +44,7 @@ extern "C" fn register() {
     // prove.sh counts them.
     checks! {
         testShows: shows,
+        testKeyboard: an_address_has_its_own_keyboard,
         testTurning: typing_goes_on_when_the_phone_is_turned,
         testServerAway: a_server_that_is_away_is_explained,
         testAudit: everyone_can_use_the_first_screen,
@@ -91,6 +92,13 @@ fn shows() {
 }
 
 const ADDRESS: &str = "Server address";
+
+/// Only the keyboard for addresses has this key beside the letters.
+fn an_address_has_its_own_keyboard() {
+    let app = open();
+    app.element(Kind::Field, ADDRESS).tap();
+    app.element(Kind::Key, "/").wait();
+}
 
 /// Someone turns the phone while they type.
 fn typing_goes_on_when_the_phone_is_turned() {
