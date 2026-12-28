@@ -1,0 +1,145 @@
+// Shows where a Wasm file's bytes are: by crate, by function, and in functions
+// that exist many times for different types. It needs a file with names.
+// usage: weigh.mjs <title> <file.wasm>
+import { readFileSync } from "node:fs";
+import { brotliCompressSync, constants } from "node:zlib";
+
+const [title, path] = process.argv.slice(2);
+const file = readFileSync(path);
+const brotli = (body) =>
+  brotliCompressSync(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 9 } }).length;
+
+let at = 8;
+const number = () => {
+  let value = 0;
+  for (let shift = 0; ; shift += 7) {
+    const byte = file[at++];
+    value += (byte & 127) * 2 ** shift;
+    if (byte < 128) return value;
+  }
+};
+const text = () => {
+  const length = number();
+  at += length;
+  return file.toString("utf8", at - length, at);
+};
+
+const names = new Map();
+const bodies = [];
+const sections = [];
+let imported = 0;
+while (at < file.length) {
+  const id = file[at++];
+  const length = number();
+  const end = at + length;
+  const start = at;
+  let label = `section ${id}`;
+  if (id === 0) {
+    const name = text();
+    label = `custom ${name}`;
+    while (name === "name" && at < end) {
+      const part = file[at++];
+      const after = number() + at;
+      if (part === 1) {
+        for (let left = number(); left > 0; left--) {
+          const index = number();
+          names.set(index, text());
+        }
+      }
+      at = after;
+    }
+  } else if (id === 2) {
+    label = "imports";
+    for (let left = number(); left > 0; left--) {
+      text();
+      text();
+      const kind = file[at++];
+      if (kind === 0) {
+        imported++;
+        number();
+      } else if (kind === 1) {
+        at++;
+        if (number() & 1) number();
+        number();
+      } else if (kind === 2) {
+        if (number() & 1) number();
+        number();
+      } else if (kind === 3) at += 2;
+      else throw new Error(`import of kind ${kind}`);
+    }
+  } else if (id === 10) {
+    label = "code";
+    const count = number();
+    for (let n = 0; n < count; n++) {
+      const size = number();
+      bodies.push(file.subarray(at, at + size));
+      at += size;
+    }
+  } else if (id === 11) label = "data";
+  sections.push([label, length, id === 0 ? 0 : brotli(file.subarray(start, end))]);
+  at = end;
+}
+
+/** Without hashes and compiler counters. */
+const plain = (name) => name.replace(/::h[0-9a-f]{16}$/, "").replace(/\[[0-9a-f]{8,}\]/g, "");
+/** Without what stands for a type, so that copies have one name. */
+function generic(name) {
+  let out = "";
+  let depth = 0;
+  for (let i = 0; i < name.length; i++) {
+    const c = name[i];
+    if (c === "<" && (depth > 0 || /[\w:]/.test(name[i - 1] ?? ""))) depth++;
+    else if (c === ">" && depth > 0 && name[i - 1] !== "-") depth--;
+    else if (depth === 0) out += c;
+  }
+  return out.replace(/\{closure#\d+\}/g, "{closure}").replace(/::$/, "");
+}
+const crate = (name) => /[a-z_][a-z0-9_]*(?=::)/i.exec(name)?.[0] ?? "without a crate";
+const functions = bodies.map((body, index) => {
+  const name = plain(names.get(index + imported) ?? "no name");
+  return { name, body, size: body.length };
+});
+
+const group = (key) => {
+  const groups = new Map();
+  for (const one of functions) {
+    const name = key(one.name);
+    const held = groups.get(name) ?? { name, size: 0, count: 0, bodies: [] };
+    held.size += one.size;
+    held.count++;
+    held.bodies.push(one.body);
+    groups.set(name, held);
+  }
+  return [...groups.values()].sort((a, b) => b.size - a.size);
+};
+const short = (name) => `\`${name.replaceAll("|", "\\|").slice(0, 150)}\``;
+const table = (heading, columns, rows) => {
+  console.log(`\n**${heading}**\n\n| ${columns.join(" | ")} |\n|${"---|".repeat(columns.length)}`);
+  for (const row of rows) console.log(`| ${row.join(" | ")} |`);
+};
+
+console.log(`\n### ${title}\n\n${file.length} bytes with names, ${functions.length} functions`);
+table("Sections", ["section", "bytes", "brotli"], sections);
+table(
+  "Crates. Brotli is for each crate alone, so the sum is a little too high",
+  ["crate", "bytes", "brotli", "functions"],
+  group(crate)
+    .slice(0, 30)
+    .map((c) => [c.name, c.size, brotli(Buffer.concat(c.bodies)), c.count]),
+);
+table(
+  "Largest functions",
+  ["function", "bytes"],
+  [...functions]
+    .sort((a, b) => b.size - a.size)
+    .slice(0, 40)
+    .map((f) => [short(f.name), f.size]),
+);
+table(
+  "Generics with the most bytes in copies",
+  ["function", "bytes", "copies"],
+  group(generic)
+    .filter((g) => g.count > 1)
+    .slice(0, 40)
+    .map((g) => [short(g.name), g.size, g.count]),
+);
