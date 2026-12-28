@@ -1,0 +1,210 @@
+//! What a revision changes, before a person lets it run. An AI client can write
+//! a revision and never deploy it, so this is where somebody reads it.
+use crate::{bot::Page, overview};
+use aulora_api::{
+    Failure, Id,
+    bots::{Deploy, GetSource, Source},
+};
+use aulora_client_settings::{
+    bot::{FileChange, changes, variables},
+    words::RIGHTS,
+};
+use aulora_web_notes::Changes;
+use aulora_web_ui::{Dialog, Show};
+use leptos::{prelude::*, task::spawn_local};
+
+/// A revision beside the one that runs now. What is deployed is exactly what
+/// stands here, because a revision never changes.
+#[derive(Clone, PartialEq)]
+struct Pair {
+    next: Source,
+    runs: Option<Source>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Approve {
+    page: Page,
+    open: RwSignal<bool>,
+    revision: RwSignal<i64>,
+    found: RwSignal<Option<Pair>>,
+    problem: RwSignal<Option<String>>,
+}
+
+fn file(change: FileChange<'_>) -> AnyView {
+    let what = match (change.before, change.after) {
+        (None, _) => "new",
+        (_, None) => "deleted",
+        _ => "changed",
+    };
+    let text = |text: Option<&str>| text.unwrap_or_default().to_owned();
+    view! {
+        <h3>
+            <code>{change.path.to_owned()}</code>
+            {format!(", {what}")}
+        </h3>
+        <Changes before=text(change.before) after=text(change.after) />
+    }
+    .into_any()
+}
+
+impl Pair {
+    fn draw(&self) -> AnyView {
+        let (next, runs) = (&self.next, self.runs.as_ref());
+        let files: Vec<AnyView> = changes(runs, next).into_iter().map(file).collect();
+        let same = files
+            .is_empty()
+            .then(|| view! { <p>"The code is the same."</p> });
+        let compared = match runs {
+            Some(runs) => format!(
+                "Compared with revision {}, which runs now.",
+                runs.revision.revision
+            ),
+            None => "Nothing of this bot is deployed, so all of it is new.".into(),
+        };
+        let languages = runs.filter(|runs| runs.revision.language != next.revision.language);
+        let language = languages.map(|_| view! { <p>"It is written in another language."</p> });
+        let variables = variables(runs, next);
+        let variables = (!variables.is_empty())
+            .then(|| view! { <p>{format!("Variables: {}.", variables.join(", "))}</p> });
+        view! {
+            <p class="hint">{compared}</p>
+            {language}
+            {variables}
+            {same}
+            {files}
+        }
+        .into_any()
+    }
+}
+
+impl Approve {
+    pub fn new(page: Page) -> Self {
+        let own = Self {
+            page,
+            open: RwSignal::new(false),
+            revision: RwSignal::new(0),
+            found: RwSignal::new(None),
+            problem: RwSignal::new(None),
+        };
+        // Somebody else can deploy meanwhile. Then the comparison is another.
+        let runs = Memo::new(move |_| page.bot.with(|bot| bot.as_ref()?.deployed));
+        Effect::new(move |_| {
+            let (open, next, runs) = (own.open.get(), own.revision.get(), runs.get());
+            own.found.set(None);
+            own.problem.set(None);
+            if open {
+                let bot = page.id();
+                spawn_local(async move {
+                    let answer = own.load(&bot, next, runs).await;
+                    let same =
+                        own.revision.try_get_untracked() == Some(next) && own.deployed() == runs;
+                    match answer {
+                        _ if !same => {}
+                        Ok(pair) => {
+                            own.found.try_set(Some(pair));
+                        }
+                        Err(failure) => {
+                            own.problem.try_set(Some(failure.message));
+                        }
+                    }
+                });
+            }
+        });
+        own
+    }
+
+    fn deployed(self) -> Option<i64> {
+        let bot = self.page.bot.try_get_untracked().flatten();
+        bot.and_then(|bot| bot.deployed)
+    }
+
+    async fn load(self, bot: &Id, next: i64, runs: Option<i64>) -> Result<Pair, Failure> {
+        let http = self.page.shell.http();
+        let one = |revision| GetSource {
+            bot: bot.clone(),
+            revision: Some(revision),
+        };
+        let runs = match runs {
+            Some(runs) => Some(http.ask(&one(runs)).await?),
+            None => None,
+        };
+        let next = http.ask(&one(next)).await?;
+        Ok(Pair { next, runs })
+    }
+
+    pub fn look(self, revision: i64) {
+        self.revision.set(revision);
+        self.open.set(true);
+    }
+
+    /// What it may do is as important as what it wants to do.
+    fn rights(self) -> AnyView {
+        let words = move || {
+            let grants = self.page.bot.with(|bot| Some(bot.as_ref()?.grants))?;
+            let all = RIGHTS.iter().flat_map(|(_, rights)| rights.iter());
+            let own = all.filter(|(one, _)| grants.contains(*one));
+            let own: Vec<&str> = own.map(|(_, words)| *words).collect();
+            Some(if own.is_empty() {
+                "This bot has no rights yet.".to_owned()
+            } else {
+                format!("This bot may: {}.", own.join(", "))
+            })
+        };
+        view! { <p>{words}</p> }.into_any()
+    }
+
+    pub fn dialog(self) -> AnyView {
+        let page = self.page;
+        let offered = move || {
+            let hosts = page.runner.with(|runner| runner.hosting) == Some(true);
+            let other = page.bot.with(|bot| {
+                let bot = bot.as_ref()?;
+                Some(bot.deployed != Some(self.revision.get()))
+            });
+            hosts && page.can() && other == Some(true) && self.found.with(Option::is_some)
+        };
+        let deploy = move |_| {
+            let shown = self.found.with_untracked(|found| {
+                let found = found.as_ref()?;
+                Some(found.next.revision.revision)
+            });
+            let Some(revision) = shown else { return };
+            let command = Deploy {
+                bot: page.id(),
+                revision,
+            };
+            page.all.then(command, move |()| {
+                self.open.try_set(false);
+                page.shell.say(format!("Revision {revision} is deployed"));
+            });
+        };
+        let title = Signal::derive(move || format!("Revision {}", self.revision.get()));
+        let off = move || {
+            page.bot
+                .with(|bot| bot.as_ref().is_some_and(|bot| !bot.enabled))
+        };
+        view! {
+            <Dialog open=self.open title>
+                <p class="problem" role="alert">
+                    {move || self.problem.get()}
+                </p>
+                <Show when=move || self.found.with(Option::is_none) && self.problem.with(Option::is_none)>
+                    <p role="status">"Loading…"</p>
+                </Show>
+                {move || self.found.with(|found| found.as_ref().map(Pair::draw))}
+                {self.rights()}
+                {overview::warning(page.runner)}
+                <Show when=offered>
+                    <Show when=off>
+                        <p>"It is switched off, and starts once somebody switches it on."</p>
+                    </Show>
+                    <p>"This exact code runs then, with all of the bot's variables and rights."</p>
+                    <button class="button primary" type="button" on:click=deploy>
+                        "Deploy this revision"
+                    </button>
+                </Show>
+            </Dialog>
+        }
+        .into_any()
+    }
+}

@@ -603,11 +603,10 @@ impl Client {
                     settings.change(accounts, &Page::Devices, RevokeDevice { device }, now)
                 })
             }
-            Act::Delete => {
-                let desks = &mut self.sections.setting;
-                let outcome = desks.delete_account(&mut self.accounts, account, now);
-                self.take(outcome)
-            }
+            // `aulora-account` knows it when it sees it, and the account leaves with everything.
+            Act::Delete => self.with_settings(account, now, |settings, accounts, now| {
+                settings.change(accounts, &security, DeleteAccount {}, now)
+            }),
             Act::Turn(turn) => self.turn_notices(*turn, now),
             Act::Wish(wish) => self.choose_notices(account, &(*wish).into(), now),
             Act::CopyLog => {

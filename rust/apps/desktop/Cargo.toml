@@ -29,8 +29,8 @@ aulora-feature = { path = "../../crates/feature" }
 aulora-for-you = { path = "../../crates/for-you" }
 aulora-media = { path = "../../crates/media", default-features = false }
 aulora-preferences = { path = "../../crates/preferences" }
-aulora-settings-desktop = { path = "../../crates/settings-desktop" }
 aulora-prose = { path = "../../crates/prose" }
+aulora-settings-desktop = { path = "../../crates/settings-desktop" }
 aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
 aulora-ui-connections = { path = "../../crates/ui-connections" }

@@ -102,7 +102,7 @@ impl<I: Item> thread::Vault for Vault<I> {
         }
         // What was there is better than nothing, unless it would bring back an account that
         // left this phone, or there was nothing.
-        let left = |held: &Kept| !saved.accounts.contains(held);
+        let left = |held: &Kept| !saved.accounts.iter().any(|kept| kept.is_same(held));
         if self.holds.is_empty() || self.holds.iter().any(left) {
             self.clear();
         }
@@ -183,6 +183,7 @@ mod tests {
             user: Id::new(*user).unwrap(),
             session: Id::new("s1").unwrap(),
             token: Secret::new("t0ken"),
+            deleting: false,
         };
         Saved {
             accounts: users.iter().map(kept).collect(),

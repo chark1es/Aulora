@@ -6,7 +6,7 @@ use aulora_api::{
 };
 use aulora_web_client::new_id;
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Dialog, TextField};
+use aulora_web_ui::{Dialog, TextField, set_back};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
@@ -83,6 +83,7 @@ async fn act_as(shell: Shell, name: &'static str, args: Value) -> Option<Value> 
     match with_proof(|| live.send(new_id(), name, args.clone())).await {
         Ok(output) => Some(output),
         Err(failure) => {
+            set_back();
             // The page says by itself that nobody is signed in any more.
             if failure.code != Code::SignInRequired {
                 shell.tell(failure.message);
@@ -125,6 +126,18 @@ pub fn run<C: Command>(shell: Shell, command: C, done: impl FnOnce(C::Output) + 
         }
     };
     run_as(shell, C::NAME, args, Box::new(done));
+}
+
+/// Deletes the account. Whatever comes of it, the shell clears this browser if the account is
+/// or may be gone.
+pub(crate) fn delete_account(shell: Shell) {
+    spawn_local(async move {
+        if let Err(failure) = with_proof(|| shell.delete_account()).await
+            && failure.code != Code::SignInRequired
+        {
+            shell.tell(failure.message);
+        }
+    });
 }
 
 #[component]

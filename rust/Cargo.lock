@@ -806,6 +806,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-settings"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-connections"
 version = "0.1.0"
 dependencies = [
@@ -1310,6 +1319,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-clean",
+ "aulora-client-settings",
  "serde",
  "serde_json",
 ]
@@ -1321,6 +1331,7 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-notes",
  "aulora-feature",
  "aulora-local-files",
  "aulora-settings",

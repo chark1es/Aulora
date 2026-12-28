@@ -5,7 +5,7 @@ use std::ops::Range;
 use aulora_api::{
     Call, Code, Command, Failure, Id, Query,
     access::{Join, RedeemInvite, normalize_code},
-    identity::{Device, RevokeSession, SignIn as Progress, path},
+    identity::{DeleteAccount, Device, RevokeSession, SignIn as Progress, path},
 };
 use aulora_api_client::{
     Connection, Effect, Reader, Reply, Secret,
@@ -13,8 +13,8 @@ use aulora_api_client::{
 };
 
 use crate::{
-    Account, Act, Ask, Asked, Bytes, Chance, Do, Enter, Event, Kept, Now, Refusal, Saved, Tickets,
-    Timer, Told, Unopened,
+    Account, Act, Ask, Asked, Bytes, Chance, Do, Enter, Event, Gone, Kept, Now, Refusal, Saved,
+    Tickets, Timer, Told, Unopened,
     account::{Work, query},
     enter::Outcome,
 };
@@ -107,15 +107,27 @@ impl Accounts {
         find: impl Fn(&Account) -> bool,
         act: impl FnOnce(&mut Account, &mut Tickets) -> Vec<Do>,
     ) -> Vec<Do> {
+        let mut marks = false;
         let mut out = match self.accounts.iter_mut().find(|account| find(account)) {
-            Some(account) => act(account, &mut self.tickets),
+            Some(account) => {
+                let before = account.kept.deleting;
+                let mut out = act(account, &mut self.tickets);
+                out.extend(account.clear_up(&mut self.tickets));
+                marks = account.kept.deleting != before;
+                out
+            }
             None => vec![],
         };
         self.pass_on();
         while let Some(at) = self.accounts.iter().position(|account| account.over) {
             let mut gone = self.accounts.remove(at);
             out.extend(gone.close());
-            out.push(self.left(&gone, true));
+            out.push(self.left(&gone, gone.why()));
+            // That writes down all of them.
+            marks = false;
+        }
+        if marks {
+            out.push(self.keep(Asked::Mark));
         }
         out
     }
@@ -130,12 +142,12 @@ impl Accounts {
         }
     }
 
-    /// After an account is gone from the list. Nothing of it stays, here or on disk.
-    fn left(&mut self, gone: &Account, by_server: bool) -> Do {
+    /// After an account is gone from the list. Its sign-in doesn't stay, here or on disk.
+    fn left(&mut self, gone: &Account, why: Gone) -> Do {
         self.told.push(Told::Left {
             number: gone.number,
             name: gone.name().to_owned(),
-            by_server,
+            why,
         });
         self.keep(Asked::Nothing)
     }
@@ -170,6 +182,7 @@ impl Accounts {
                     let waits = enter.is_some_and(|enter| enter.still_opens(ticket));
                     waits.then_some(Do::Browse(page)).into_iter().collect()
                 }
+                Some(Asked::Mark) => vec![],
                 _ => {
                     if !kept && !self.accounts.is_empty() {
                         self.told.push(Told::Unsaved);
@@ -394,6 +407,23 @@ impl Accounts {
                     }
                 },
             ),
+            Asked::StillThere(number) => self.with(
+                |account| account.number == number,
+                |account, tickets| {
+                    account.has_asked();
+                    match answer(reply) {
+                        Ok(_) => {
+                            account.is_there();
+                            vec![]
+                        }
+                        Err(failure) if failure.code == Code::SignInRequired => {
+                            account.unauthorized(now.ticks, tickets)
+                        }
+                        // Still nobody knows, until the server says anything else.
+                        Err(_) => vec![],
+                    }
+                },
+            ),
             Asked::SignOut => {
                 let told = match answer(reply) {
                     Ok(_) => true,
@@ -422,7 +452,9 @@ impl Accounts {
                     |account, tickets| account.unauthorized(now.ticks, tickets),
                 )
             }
-            Asked::Check | Asked::Nothing | Asked::Browse(_) | Asked::Bytes(_) => vec![],
+            Asked::Check | Asked::Mark | Asked::Nothing | Asked::Browse(_) | Asked::Bytes(_) => {
+                vec![]
+            }
         }
     }
 
@@ -711,7 +743,8 @@ impl Accounts {
     }
 
     /// Changes something, under an operation of its own. It is sent again until there is an
-    /// answer, which is [`News::Done`] or [`News::Failed`] with this ID. It is lost if the
+    /// answer, which is [`News::Done`] or [`News::Failed`] with this ID. After
+    /// [`DeleteAccount`], [`Told::Left`] says what became of the account. It is lost if the
     /// app ends. For what has to survive that, see [`Accounts::transmit`]. Nothing without
     /// the account, or if the system has no chance to give.
     ///
@@ -727,14 +760,29 @@ impl Accounts {
         let op = self.new_id()?;
         let args = serde_json::to_value(command).ok()?;
         let own = op.clone();
-        let out = self.live(number, now, |live, now| {
+        // Whoever sends it. An account that is deleted must not leave anything behind.
+        let mut out = if C::NAME == DeleteAccount::NAME {
+            self.begin_deletion(number, &op)
+        } else {
+            vec![]
+        };
+        out.extend(self.live(number, now, |live, now| {
             if C::LARGE {
                 live.large_command(own, C::NAME, args, now)
             } else {
                 live.command(own, C::NAME, args, now)
             }
-        });
+        }));
         Some((op, out))
+    }
+
+    /// Before the command, in case the app ends now.
+    fn begin_deletion(&mut self, number: u64, op: &Id) -> Vec<Do> {
+        let mut accounts = self.accounts.iter_mut();
+        if let Some(account) = accounts.find(|account| account.number == number) {
+            account.deletes(op.clone());
+        }
+        vec![self.keep(Asked::Mark)]
     }
 
     /// Sends an operation that the app keeps itself, such as in an outbox, once. It left if
@@ -788,7 +836,7 @@ impl Accounts {
         let mut gone = self.accounts.remove(at);
         let mut out = gone.leave(now.ticks, &mut self.tickets);
         out.push(gone.send(sign_out(), Asked::SignOut, &mut self.tickets));
-        out.push(self.left(&gone, false));
+        out.push(self.left(&gone, Gone::SignedOut));
         out
     }
 }

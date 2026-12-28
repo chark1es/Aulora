@@ -1,4 +1,4 @@
-use crate::{Kept, Shared, View, worker::Worker};
+use crate::{Kept, Servers, Shared, View, worker::Worker};
 use aulora_api::{Config, Id};
 use aulora_storage::{Account, Purged, Store, Window};
 use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
@@ -59,6 +59,8 @@ pub struct Shell {
     checking: StoredValue<bool>,
     pub(crate) phase: Shared<Phase>,
     pub(crate) leaving: StoredValue<bool>,
+    /// This page waits for what the server says about deleting the account.
+    pub(crate) deleting: StoredValue<bool>,
     /// The server can't be told yet that someone has signed out.
     pub(crate) stuck: RwSignal<bool>,
     /// For [`Phase::SomeoneElse`]: the address of whoever is signed in now, and
@@ -80,6 +82,7 @@ pub struct Shell {
     account: Signal<Option<Id>>,
     start: StoredValue<Option<Route>>,
     worker: Worker,
+    servers: Servers,
 }
 
 fn here() -> Option<Route> {
@@ -100,6 +103,7 @@ impl Shell {
             checking: StoredValue::new(false),
             phase: Shared::new(Phase::Starting),
             leaving: StoredValue::new(false),
+            deleting: StoredValue::new(false),
             stuck: RwSignal::new(false),
             newcomer: RwSignal::new(None),
             stays: RwSignal::new(true),
@@ -117,10 +121,16 @@ impl Shell {
             account,
             start: StoredValue::new(start),
             worker: Worker::new(),
+            servers: Servers::new(),
         }
     }
 
     // What features use.
+
+    /// Links to other servers.
+    pub fn servers(&self) -> Servers {
+        self.servers
+    }
 
     /// The connection: streams, commands and signals.
     pub fn live(&self) -> Live {
@@ -329,6 +339,7 @@ impl Shell {
                 match link {
                     _ if self.leaving.get_value() => self.close(),
                     Link::Online => self.phase.set(Phase::Open),
+                    Link::SignedOut if self.ends_deletion() => {}
                     Link::SignedOut => {
                         // The account's stored data stays. An expired session
                         // must not cost anyone a draft.
@@ -342,7 +353,10 @@ impl Shell {
                     Link::Offline | Link::Connecting => {}
                 }
             }
-            News::Welcome { user, .. } if !self.leaving.get_value() => self.welcome(user.clone()),
+            News::Welcome { user, .. } if !self.leaving.get_value() => {
+                self.is_still_there();
+                self.welcome(user.clone());
+            }
             // Access ended for certain. A server that is only busy says
             // `Delayed`, and that must not cost anyone a draft.
             News::Closed { stream, .. } => self.purge(&[stream.as_str()]),
