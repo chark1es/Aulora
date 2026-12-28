@@ -83,6 +83,7 @@ impl World {
             eprintln!("skipped: AULORA_TEST_DATABASE_URL isn't set");
             return None;
         };
+        crate::support::watch();
         let admin = PgPool::connect(&url).await.unwrap();
         let database = format!("test_import_{:032x}", rand::random::<u128>());
         // Only the generated hexadecimal name goes into the statement.
@@ -249,7 +250,10 @@ impl World {
     pub async fn close(self) {
         // Missing if the test never wrote an export.
         drop(std::fs::remove_dir_all(&self.directory));
-        self.pool.close().await;
+        assert!(
+            crate::support::close(&self.pool).await,
+            "something in this test still has a connection of the pool"
+        );
         sqlx::query(AssertSqlSafe(format!(
             "DROP DATABASE {} WITH (FORCE)",
             self.database
