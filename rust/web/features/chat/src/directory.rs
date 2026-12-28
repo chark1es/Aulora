@@ -280,7 +280,7 @@ fn GroupView(kind: Kind, all: Memo<Vec<Group>>, arranging: Arranging, folds: Fol
     };
     view! {
         <div
-            class="group"
+            class="channel-group"
             data-category=place
             class:dragged=move || held(Arranging::holds)
             // Behind the last category comes what isn't one.
