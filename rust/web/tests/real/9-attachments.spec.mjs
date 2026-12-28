@@ -1,7 +1,7 @@
 // Files on messages and cards: sending, seeing and saving them.
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { composer, expect, row, stage, test, view, write } from "./people.mjs";
+import { asSaved, composer, expect, row, stage, test, view, write } from "./people.mjs";
 import { png } from "./pictures.mjs";
 
 const picture = (name = "lake.png") => ({ name, mimeType: "image/png", buffer: png(1200, 800) });
@@ -37,7 +37,7 @@ test("a picture and a text are sent, seen, opened and saved", async ({
   }
   const files = row(theirs, "From the lake").getByRole("list", { name: "Files" });
   const file = await saved(theirs, files.getByRole("button", { name: "Save notes & more.txt" }));
-  expect([file.name, file.body.toString()]).toEqual(["notes & more.txt", "Bring tar"]);
+  expect([file.name, file.body.toString()]).toEqual([asSaved("notes & more.txt"), "Bring tar"]);
   await files.getByRole("button", { name: "Open lake.png" }).click();
   const large = theirs.getByRole("dialog").getByRole("img", { name: "lake.png" });
   await expect.poll(() => large.evaluate((one) => one.naturalWidth)).toBe(1200);
@@ -87,6 +87,10 @@ test("files are dropped and pasted, and removed before they are sent", async ({
           type === "drop"
             ? new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data })
             : new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: data });
+        // Firefox gives an event that a script makes an empty clipboard instead.
+        if (type === "paste" && event.clipboardData !== data) {
+          Object.defineProperty(event, "clipboardData", { value: data });
+        }
         document.querySelector(selector).dispatchEvent(event);
         return event.defaultPrevented;
       },

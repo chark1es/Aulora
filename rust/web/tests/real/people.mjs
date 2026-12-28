@@ -10,6 +10,15 @@ export const phone = () => base.info().project.name.endsWith("-phone");
 export const measure = (name, value) =>
   base.info().annotations.push({ type: `measure:${name}`, description: String(value) });
 
+/**
+ * What a saved file is called. WebKit on Linux puts `_` in place of each blank: that is
+ * libsoup, which no Apple device has (microsoft/playwright#44130).
+ */
+export const asSaved = (name) =>
+  base.info().project.name.startsWith("webkit") && process.platform === "linux"
+    ? name.replaceAll(" ", "_")
+    : name;
+
 /** Says something to the stage in front of the server. */
 export async function stage(context, name, body = {}) {
   const answer = await context.request.post(`${SITE}/test/${name}`, { data: body });

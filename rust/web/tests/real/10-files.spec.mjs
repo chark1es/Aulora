@@ -1,7 +1,7 @@
 // Files with a history: their lists, one file, its versions and who sees it.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { expect, heading, stage, test, view } from "./people.mjs";
+import { asSaved, expect, heading, stage, test, view } from "./people.mjs";
 import { png } from "./pictures.mjs";
 
 const press = (within, name) => within.getByRole("button", { name, exact: true }).click();
@@ -40,7 +40,7 @@ test("a file gets versions, and an old one is made current again", async ({ owne
   await expect(content(page)).toHaveText("Bring tar and rope");
   await expect(heading(page)).toHaveText(name);
   const file = await saved(page, view(page).getByRole("button", { name: "Save to disk" }).first());
-  expect(file).toEqual({ name, body: "Bring tar and rope" });
+  expect(file).toEqual({ name: asSaved(name), body: "Bring tar and rope" });
 
   await press(view(page), "Versions");
   const versions = view(page).getByRole("list", { name: "Versions of this file" });
