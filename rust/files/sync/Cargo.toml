@@ -4,8 +4,8 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# The Drive sync engine. Nothing here talks to Google: `Drive` is a trait, and
-# the only implementation is the deterministic fake in the tests.
+# The Drive sync engine. Nothing here talks to Google: `Drive` is a trait. Its
+# implementations are the adapter in `google` and the deterministic fake in the tests.
 [dependencies]
 aulora-files = { path = ".." }
 # Drive states content as MD5. It identifies bytes here, and guards nothing.

@@ -1,0 +1,84 @@
+# Google Drive adapter · M0d and M0f
+
+The Drive API v3 behind the sync engine's [`Drive`](../src/drive.rs) trait.
+
+**It has never talked to Google.** Its tests run against
+[a fake of the HTTP API](tests/google/mod.rs), written from Google's documentation. The
+[live checks](#owed-live) need the owner's test accounts, and none of them is claimed.
+
+| Part | Holds |
+| --- | --- |
+| [`lib`](src/lib.rs) | Each method of the trait as one request, with its fields and parameters |
+| [`http`](src/http.rs) | One request: quota, token, deadline, trace |
+| [`upload`](src/upload.rs) | Resumable sessions: chunks, status queries, 308 and `Range` |
+| [`error`](src/error.rs) | What each error of Drive's means to the engine |
+| [`quota`](src/quota.rs) | Requests in flight for the project and each user, and the pause after a limit |
+| [`wire`](src/wire.rs) | Drive's JSON. A missing field makes a reply unreadable |
+| [`trace`](src/trace.rs) | What is known of a request afterwards |
+
+## Rules it keeps
+
+- **One scope, `drive.file`.** Every call works on a file the grant has picked or the
+  app has made, or on a Changes log. There is no `drives.list` and no search.
+- **Nothing is taken away.** No request deletes a file or a revision, and the only
+  body `revisions.update` ever gets is `{"keepForever":true}`. Permissions are made or
+  deleted only where the engine asks, which is on its own copies.
+- **No retries of its own.** The engine journals each job's five and waits between
+  them with full jitter. The one exception is a 401: the token is refreshed once. A
+  chunk is never sent twice, not even then. Its connection is not pooled, so nothing
+  below sends it again either.
+- **Deadlines close the connection.** They cover waiting for a slot, the token, the
+  request and its whole answer.
+- **`supportsAllDrives=true`** goes with every file, change and permission call on a
+  shared-drive item. The revision methods have no such parameter, and Google refuses
+  unknown ones. Those calls name the drive in the trace instead (A10).
+  `changes.list` on a shared drive also has `driveId` and
+  `includeItemsFromAllDrives=true`.
+- **Tokens go to one origin.** Redirects are not followed, and a session address
+  anywhere else is refused. That address is treated as a token.
+- **The trace** has the method, file ID, grant reference, drive, parameter, status,
+  outcome and time. No token, session address, mail address, name or content is in it,
+  in an error or in a `Debug`.
+- **Copies are private** when made: no parent, and `ignoreDefaultVisibility=true`,
+  since a Workspace may share new files with its domain.
+
+The server supplies [`Tokens`](src/lib.rs): access tokens by the engine's opaque
+reference, from grants it keeps encrypted. OAuth, the Picker and revoking a token at
+Google belong to the connection service.
+
+## Choices
+
+- A 403 with a reason nobody expects is a refused request, not lost access. Before it
+  stops a link the engine asks for the file itself.
+- A 2xx that ends an upload is a completion whatever its body holds. A body that
+  lacks a field, breaks off or cannot be read names no revision, which the engine
+  records as G8 (K2, K4).
+- `Retry-After` is honoured up to 16 seconds. A request that would have to wait longer
+  than its deadline is not sent, and counts as rate limited.
+- A permission without an address stays in the list as somebody unknown, so a copy is
+  withheld rather than shared with too few or too many.
+
+## Owed live
+
+For the owner's two test accounts, on My Drive and on a shared drive. Each measurement
+of the gate's fixture (m) is among them.
+
+- Revision methods work on shared-drive files without `supportsAllDrives` (A10).
+- Whether the 2xx of a status query has a body (A5), and whether a completion names a
+  later head (A4).
+- Whether a resume after 308 makes exactly one revision (A6), whether a session goes on
+  without `Authorization` (A15), and whether status queries keep it alive (A14).
+- That the head, bytes and history of a file stay as they are until the last chunk.
+- Whether a pin changes `modifiedTime` or `version` (A7), and what a client-set time
+  does to a revision's.
+- The error at 200 pins (A11), and the reasons in real 403 answers.
+- Whether `permissions.list` answers under `drive.file` for a file the holder does not
+  own, and what it shows of inherited and group access.
+- That `ignoreDefaultVisibility` keeps a copy private in a Workspace that shares new
+  files with its domain, and that `expirationTime` is taken on a copy in My Drive.
+- That Changes under `drive.file` shows picked and app-made files, on both kinds of log.
+- How long head reads, listings and Changes lag, and how often `version` moves on a
+  busy file. The budgets rest on guesses until then.
+- The production capture test (10/10), F1–F8, RT1–RT6, and revoke, reconnect and
+  re-pick with real consent.
+- Real quotas with many links.

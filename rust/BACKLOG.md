@@ -44,7 +44,10 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 
-The [sync engine](files/sync/README.md) has run only against its fake.
+The [sync engine](files/sync/README.md) has run only against its fake, and the
+[Google adapter](files/sync/google/README.md) only against a fake of the HTTP API. What
+Google itself [still has to show](files/sync/google/README.md#owed-live) needs the
+owner's accounts.
 
 - **Pins on busy files, for the owner.** A busy synthetic file costs
   [6 permanent pins a day](files/sync/README.md#what-a-busy-file-costs-in-pins), 11 at the
@@ -56,7 +59,7 @@ The [sync engine](files/sync/README.md) has run only against its fake.
 - Two links to one Drive file count pins apart, so both can take the 180th.
 - A head that every read hides can be pinned and captured, then imported again.
   Its bytes are then in the log twice, on a branch nobody needs.
-- No `Drive` adapter for Google exists.
+- The adapter does not combine redundant reads, and holds a chunk in memory twice.
 - Linking an existing Aulora file, approval of a workspace link by a manager, and
   unlinking are not built.
 - The simulations drive no change of who may see a file, no supplied bytes and no

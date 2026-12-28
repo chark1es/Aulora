@@ -7,10 +7,11 @@ head, the recovery of what a push displaced, and what follows when both sides
 changed: the conflicted copy, notices, reviews and delivery. The rules are [the gate document][gate] and
 [Two-way Drive sync][plan]; names such as R6 or K13 in the code are theirs.
 
-**This is not an M0d pass, and nothing here has run against Google.** The only
-implementation of the `Drive` trait is the [deterministic fake](tests/common/fake/mod.rs)
-in the tests, built from the behaviour the gate document records and leaves open.
-There is no HTTP adapter in this crate, no OAuth and no UI.
+**This is not an M0d pass, and nothing here has run against Google.** The
+[Google adapter](google/README.md) has met a fake of its HTTP API only. The engine's
+own tests use the [deterministic fake](tests/common/fake/mod.rs)
+instead, built from the behaviour the gate document records and leaves open. There is
+no OAuth and no UI.
 
 [gate]: ../../../docs/rust-redesign/drive-sync-gate.md
 [plan]: ../../../docs/rust-redesign/architecture.md#two-way-drive-sync
@@ -542,9 +543,8 @@ Each takes the side that cannot lose a version or write to Drive on a guess.
 
 ## Not covered
 
-- No real adapter: how `supportsAllDrives`, `Range`, errors, deadlines and the
-  256 KiB chunk multiple appear on the wire is untested, as are assumptions
-  A1–A15.
+- Google itself. How it behaves where its documentation is silent, assumptions A1–A15
+  among it, is [owed live](google/README.md#owed-live).
 - The interleaving switches only at probe points: statements of one transaction
   between two of them run together, and in-window head reads are not a place to
   switch. At most one worker waits for a lock at a time, because Postgres does
