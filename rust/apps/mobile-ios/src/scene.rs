@@ -176,6 +176,15 @@ impl Window {
         Some(form.typed())
     }
 
+    /// Shows a sheet that iOS has made over everything else.
+    pub fn present(&self, sheet: &UIViewController) {
+        let mut top: Retained<UIViewController> = Retained::into_super(self.deck.clone());
+        while let Some(next) = top.presentedViewController() {
+            top = next;
+        }
+        top.presentViewController_animated_completion(sheet, true, None);
+    }
+
     /// The conversation in front, if one is.
     pub fn talk(&self) -> Option<Retained<Talk>> {
         let top = self.deck.front()?.screens().pop()?;

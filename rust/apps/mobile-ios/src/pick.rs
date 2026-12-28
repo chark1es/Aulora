@@ -1,0 +1,137 @@
+//! Choosing photos and documents, in the sheets that iOS has for it. Both run outside of the
+//! app, which sees only what someone picks and needs no permission.
+//!
+//! There are no bindings for PhotosUI here, so the few calls are below.
+use std::path::PathBuf;
+
+use aulora_screens::chat::Room;
+use objc2::rc::{Allocated, Retained};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
+use objc2_foundation::{NSArray, NSInteger, NSItemProvider, NSURL};
+use objc2_ui_kit::{UIDocumentPickerDelegate, UIDocumentPickerViewController, UIViewController};
+use objc2_uniform_type_identifiers::UTTypeData;
+
+use crate::app;
+
+#[link(name = "PhotosUI", kind = "framework")]
+unsafe extern "C" {}
+
+/// Where files come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Photos,
+    Documents,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and no Drop here.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AuloraChooser"]
+    #[ivars = Room]
+    pub struct Chooser;
+
+    impl Chooser {
+        /// The one method of PHPickerViewControllerDelegate. Nothing is picked if someone
+        /// closed the sheet.
+        #[unsafe(method(picker:didFinishPicking:))]
+        fn photos(&self, sheet: &UIViewController, results: &NSArray) {
+            sheet.dismissViewControllerAnimated_completion(true, None);
+            let results = results.to_vec();
+            let photos = results.iter().map(|result| {
+                // SAFETY: a property that every PHPickerResult has, and that is never null.
+                unsafe { msg_send![&**result, itemProvider] }
+            });
+            app::photos(self.ivars(), photos.collect());
+        }
+    }
+
+    unsafe impl NSObjectProtocol for Chooser {}
+
+    unsafe impl UIDocumentPickerDelegate for Chooser {
+        #[unsafe(method(documentPicker:didPickDocumentsAtURLs:))]
+        fn documents(&self, _: &UIDocumentPickerViewController, urls: &NSArray<NSURL>) {
+            let paths = urls.to_vec().into_iter();
+            let paths: Vec<PathBuf> = paths.filter_map(|url| url.to_file_path()).collect();
+            app::documents(self.ivars(), paths);
+        }
+    }
+);
+
+/// The sheet, and what hears from it. The sheet holds that weakly, so it has to be kept.
+pub struct Sheet {
+    pub sheet: Retained<UIViewController>,
+    _chooser: Retained<Chooser>,
+}
+
+impl Sheet {
+    /// Lets someone pick up to `most` files for the message that they write in `room`.
+    pub fn new(from: Origin, room: &Room, most: usize, mtm: MainThreadMarker) -> Option<Self> {
+        let chooser = Chooser::alloc(mtm).set_ivars(room.clone());
+        // SAFETY: NSObject's initializer.
+        let chooser: Retained<Chooser> = unsafe { msg_send![super(chooser), init] };
+        let sheet = match from {
+            Origin::Photos => photos(&chooser, most)?,
+            Origin::Documents => documents(&chooser, mtm),
+        };
+        Some(Self {
+            sheet,
+            _chooser: chooser,
+        })
+    }
+}
+
+fn photos(chooser: &Chooser, most: usize) -> Option<Retained<UIViewController>> {
+    // Zero would be any number of them.
+    let most = most.max(1) as NSInteger;
+    // PHPickerConfigurationAssetRepresentationModeCurrent. The app makes the JPEG itself.
+    let as_it_is: NSInteger = 1;
+    // SAFETY: initializers, a class method and properties of PhotosUI's classes, with what they
+    // expect. This is the main thread, because the chooser lives there.
+    let sheet: Retained<AnyObject> = unsafe {
+        let setup: Retained<AnyObject> = msg_send![class!(PHPickerConfiguration), new];
+        let pictures: Retained<AnyObject> = msg_send![class!(PHPickerFilter), imagesFilter];
+        let () = msg_send![&*setup, setFilter: &*pictures];
+        let () = msg_send![&*setup, setSelectionLimit: most];
+        let () = msg_send![&*setup, setPreferredAssetRepresentationMode: as_it_is];
+        let new: Allocated<AnyObject> = msg_send![class!(PHPickerViewController), alloc];
+        let sheet: Retained<AnyObject> = msg_send![new, initWithConfiguration: &*setup];
+        let () = msg_send![&*sheet, setDelegate: chooser];
+        sheet
+    };
+    sheet.downcast::<UIViewController>().ok()
+}
+
+/// iOS copies what someone picks into the app's own temporary folder, and downloads it first
+/// if it has to. Folders can't be picked.
+fn documents(chooser: &Chooser, mtm: MainThreadMarker) -> Retained<UIViewController> {
+    // SAFETY: a constant on every iOS.
+    let any = NSArray::from_slice(&[unsafe { UTTypeData }]);
+    let new = mtm.alloc();
+    let sheet = UIDocumentPickerViewController::initForOpeningContentTypes_asCopy(new, &any, true);
+    sheet.setAllowsMultipleSelection(true);
+    sheet.setDelegate(Some(ProtocolObject::from_ref(chooser)));
+    Retained::into_super(sheet)
+}
+
+/// Whether the photo library has this as a picture.
+pub const PICTURE: &str = "public.image";
+
+/// The name that the library has for a photo, without its ending, because that can change.
+pub fn name(photo: &NSItemProvider) -> String {
+    let name = photo.suggestedName().map(|name| name.to_string());
+    let name = name.unwrap_or_default();
+    let (stem, ending) = name.rsplit_once('.').unwrap_or((name.as_str(), ""));
+    let ending = ending.to_ascii_lowercase();
+    let is_known = matches!(
+        ending.as_str(),
+        "heic" | "heif" | "jpg" | "jpeg" | "png" | "gif" | "webp" | "dng" | "tiff"
+    );
+    let stem = if is_known { stem } else { name.as_str() };
+    if stem.is_empty() {
+        "Photo".into()
+    } else {
+        stem.into()
+    }
+}

@@ -1,8 +1,10 @@
 //! One message in the list, as a cell. It has every part that a message can have, and hides
 //! those that this one doesn't.
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
-use aulora_screens::chat::{Said, State, Text};
+use aulora_api::Id;
+use aulora_screens::chat::{Room, Said, State, Text};
+use aulora_screens::files::File;
 use aulora_screens::text::{Look, Mark};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::theme::{Role, code, color, font, label, string, strong};
@@ -18,9 +20,11 @@ use objc2_ui_kit::{
     NSLayoutConstraint, NSLineBreakMode, NSObjectUIAccessibility, NSObliquenessAttributeName,
     NSUnderlineStyle, NSUnderlineStyleAttributeName, UIAccessibilityTraitButton,
     UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel,
-    UILayoutConstraintAxis, UIStackView, UITableViewCell, UITableViewCellSelectionStyle,
-    UITableViewCellStyle,
+    UILayoutConstraintAxis, UIStackView, UIStackViewAlignment, UITableViewCell,
+    UITableViewCellSelectionStyle, UITableViewCellStyle, UIView,
 };
+
+use crate::tile::Tile;
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
@@ -31,6 +35,9 @@ struct Parts {
     head: Retained<UILabel>,
     quote: Retained<UILabel>,
     body: Retained<UILabel>,
+    files: Retained<UIStackView>,
+    /// Files that a message still waits for.
+    going: Retained<UILabel>,
     notes: Retained<UILabel>,
     state: Retained<UILabel>,
 }
@@ -38,6 +45,15 @@ struct Parts {
 #[derive(Default)]
 pub struct MessageIvars {
     parts: OnceCell<Parts>,
+    /// The files of the message that it shows, with that message's ID and room.
+    tiles: RefCell<Option<Shown>>,
+}
+
+struct Shown {
+    room: Room,
+    message: Id,
+    files: Vec<File>,
+    tiles: Vec<Tile>,
 }
 
 define_class!(
@@ -171,24 +187,33 @@ impl Message {
             head: label(empty, strong, 0, |p| p.accent_text, mtm),
             quote: label(empty, small, 2, |p| p.text_muted, mtm),
             body: label(empty, plain, 0, |p| p.text, mtm),
+            files: UIStackView::new(mtm),
+            going: label(empty, small, 0, |p| p.text_muted, mtm),
             notes: label(empty, small, 0, |p| p.text_muted, mtm),
             state: label(empty, small, 0, |p| p.text_muted, mtm),
         };
         parts
             .quote
             .setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        parts.files.setAxis(UILayoutConstraintAxis::Vertical);
+        parts.files.setAlignment(UIStackViewAlignment::Leading);
+        parts.files.setSpacing(f64::from(tokens::space(1)));
+        parts.files.setHidden(true);
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
         column.setSpacing(2.);
-        for part in [
+        let rows: [&UIView; 9] = [
             &parts.day,
             &parts.new,
             &parts.head,
             &parts.quote,
             &parts.body,
+            &parts.files,
+            &parts.going,
             &parts.notes,
             &parts.state,
-        ] {
+        ];
+        for part in rows {
             column.addArrangedSubview(part);
         }
         column.setTranslatesAutoresizingMaskIntoConstraints(false);
@@ -225,16 +250,61 @@ impl Message {
         assert!(is_first, "a cell is built once");
     }
 
+    /// Pictures that have come since. The rest of the row stays as it is.
+    pub fn paint(&self) {
+        // Nothing that this calls comes back to the cell.
+        if let Some(shown) = &*self.ivars().tiles.borrow() {
+            for tile in &shown.tiles {
+                tile.paint();
+            }
+        }
+    }
+
+    fn show_files(&self, parts: &Parts, room: &Room, said: Option<&Said>) {
+        let said = said.filter(|said| !said.files.is_empty());
+        let is_same = match (&*self.ivars().tiles.borrow(), said) {
+            (None, None) => true,
+            (Some(old), Some(said)) => {
+                old.message == said.message && old.files == said.files && old.room == *room
+            }
+            _ => false,
+        };
+        if is_same {
+            return self.paint();
+        }
+        let old = self.ivars().tiles.take();
+        for tile in old.iter().flat_map(|old| &old.tiles) {
+            tile.frame.removeFromSuperview();
+        }
+        parts.files.setHidden(said.is_none());
+        let Some(said) = said else { return };
+        let each = said.files.iter();
+        let tiles: Vec<_> = each
+            .map(|file| Tile::new(room, &said.message, file, self.mtm()))
+            .collect();
+        for tile in &tiles {
+            parts.files.addArrangedSubview(&tile.frame);
+        }
+        self.ivars().tiles.replace(Some(Shown {
+            room: room.clone(),
+            message: said.message.clone(),
+            files: said.files.clone(),
+            tiles,
+        }));
+        self.paint();
+    }
+
     /// Sets everything each time, because the cell may have shown another message.
-    pub fn show(&self, said: Option<&Said>) {
+    pub fn show(&self, room: &Room, said: Option<&Said>) {
         let mtm: MainThreadMarker = self.mtm();
         let parts = self.ivars().parts.get().expect("the initializer built it");
+        self.show_files(parts, room, said);
         let Some(said) = said else {
             // It is gone, and the table hears of that next.
             for part in [&parts.day, &parts.new, &parts.head, &parts.quote] {
                 put(part, None);
             }
-            for part in [&parts.body, &parts.notes, &parts.state] {
+            for part in [&parts.body, &parts.going, &parts.notes, &parts.state] {
                 put(part, None);
             }
             self.setAccessibilityLabel(None, mtm);
@@ -276,7 +346,13 @@ impl Message {
         };
         let body = rich(said.words(), &said.marks, ink);
         parts.body.setAttributedText(Some(&body));
-        parts.body.setHidden(false);
+        // A message with files can have no words.
+        let has_files = !said.files.is_empty() || !said.going.is_empty();
+        parts.body.setHidden(has_files && said.words().is_empty());
+        let going = said.going.iter().map(|file| file.spoken());
+        let going: Vec<_> = going.collect();
+        let going = (!going.is_empty()).then(|| going.join("\n"));
+        put(&parts.going, going.as_deref());
         let state = if matches!(said.state, State::Failed(_)) {
             color(|p| p.danger)
         } else {

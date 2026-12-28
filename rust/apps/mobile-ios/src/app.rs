@@ -3,33 +3,44 @@
 //! describes. iOS can take the window away and give another one, and nothing is lost,
 //! because all of it is here.
 use std::cell::{Cell, RefCell};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aulora_account::{Chance, Do, Now, shelf, thread::Net};
-use aulora_api::identity::Device;
+use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
 use aulora_screens::{
     Client, Place,
     chat::{Board, Hint, Room, Said},
+    files::File as Shown,
+    pictures::Key,
     stores::Stores,
     view::{Action, Kind, Open, Typed},
 };
 use aulora_storage::VaultKeys;
 use aulora_ui_uikit::{saved::File, speech, turn};
 use block2::RcBlock;
-use objc2::runtime::Bool;
+use objc2::rc::{Retained, Weak};
+use objc2::runtime::{AnyObject, Bool};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{
-    NSDictionary, NSNumber, NSSearchPathDirectory, NSSearchPathDomainMask,
-    NSSearchPathForDirectoriesInDomains, NSString, NSURL, NSURLIsExcludedFromBackupKey,
+    NSArray, NSDictionary, NSError, NSItemProvider, NSNumber, NSSearchPathDirectory,
+    NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL,
+    NSURLIsExcludedFromBackupKey,
 };
-use objc2_ui_kit::{UIApplication, UIDevice, UIPasteboard, UIWindowScene};
+use objc2_ui_kit::{
+    UIActivityType, UIActivityViewController, UIApplication, UIBackgroundTaskIdentifier,
+    UIBackgroundTaskInvalid, UIDevice, UIImage, UIPasteboard, UIWindowScene,
+};
 
 use crate::scene::{self, Window};
 use crate::{
+    files::{Done, Files, Purpose},
     keychain::{Keychain, StoreSecrets},
+    look::Look,
     network::{Network, Path as Way, Power, is_saving},
+    pick::{self, Sheet},
     trust::AppleTrust,
     vault::Vault,
     visit::Visit,
@@ -52,6 +63,14 @@ pub struct App {
     net: Net,
     /// Nothing here waits for them. They have threads of their own.
     stores: RefCell<Stores<VaultKeys<StoreSecrets>>>,
+    /// The same, for files in messages.
+    files: Files,
+    /// The sheet in which someone picks files holds what hears from it only weakly.
+    picking: RefCell<Option<Sheet>>,
+    /// Somebody will look soon how far photos are, or load pictures.
+    watches: Cell<bool>,
+    fetches: Cell<bool>,
+    rest: Rest,
     pause: Pause,
     /// Where the lists of messages have to go.
     moves: RefCell<Vec<Hint>>,
@@ -90,6 +109,47 @@ impl Pause {
         if let Some(at) = at {
             turn::pause(at.saturating_sub(ticks()), number, over);
         }
+    }
+}
+
+/// What goes on for a while after someone has left the app, so that files get where they go.
+struct Rest {
+    /// iOS lets the app run until this ends, or until it runs out.
+    task: Cell<Option<UIBackgroundTaskIdentifier>>,
+    /// The time ran out, so the client has stopped everything.
+    is_paused: Cell<bool>,
+}
+
+impl Rest {
+    fn begin(&self, mtm: MainThreadMarker) {
+        if self.task.get().is_some() {
+            return;
+        }
+        let expires = RcBlock::new(expired);
+        let app = UIApplication::sharedApplication(mtm);
+        let name = NSString::from_str("Files in messages");
+        let task = app.beginBackgroundTaskWithName_expirationHandler(Some(&name), Some(&expires));
+        // SAFETY: a constant on every iOS.
+        let none = unsafe { UIBackgroundTaskInvalid };
+        self.task.set(Some(task).filter(|task| *task != none));
+    }
+
+    /// Says that iOS can stop the app now. Without that it would end it.
+    fn end(&self) {
+        if let (Some(task), Some(mtm)) = (self.task.take(), MainThreadMarker::new()) {
+            UIApplication::sharedApplication(mtm).endBackgroundTask(task);
+        }
+    }
+}
+
+/// The time is almost over. Everything is written down, and [`Hint::Rested`] ends the rest.
+fn expired() {
+    let Some(app) = running() else { return };
+    app.rest.is_paused.set(true);
+    app.run(|client, now| client.pause(now));
+    if app.window.borrow().is_none() {
+        // Nobody asks for hints then.
+        app.rest.end();
     }
 }
 
@@ -194,6 +254,9 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     .expect("the network's thread starts");
     let messages = folder.join("stores");
     without_backup(&messages);
+    let files = folder.join("files");
+    without_backup(&files);
+    let files = Files::start(&files, messages.clone(), news);
     let place = shelf::Place::new(messages, || VaultKeys(StoreSecrets));
     let stores = Stores::new(Some(place), || {
         turn::wake(news);
@@ -213,6 +276,14 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         client: RefCell::new(client),
         net,
         stores: RefCell::new(stores),
+        files,
+        picking: RefCell::new(None),
+        watches: Cell::new(false),
+        fetches: Cell::new(false),
+        rest: Rest {
+            task: Cell::new(None),
+            is_paused: Cell::new(false),
+        },
         pause: Pause::default(),
         moves: RefCell::default(),
         soon: Cell::new(false),
@@ -230,10 +301,13 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     app
 }
 
-/// The network or a store has something to say, or a pause is over.
+/// The network, a store or a file has something to say, or a pause is over.
 fn news() {
     let Some(app) = running() else { return };
     let (events, stored) = (app.net.events(), app.stores.borrow().events());
+    let files = app.files.events(&app.client.borrow(), random);
+    // UIKit hears of these once the client is done.
+    let mut after = Vec::new();
     // Whatever still has to wait sets it again.
     app.pause.at.set(None);
     app.run(|client, now| {
@@ -244,15 +318,46 @@ fn news() {
         for event in stored {
             todo.extend(client.stored(event, now));
         }
+        for done in files {
+            todo.extend(match done {
+                Done::Picked(account, file, picked) => client.picked(account, file, picked, now),
+                Done::Lost(account, file, lost) => client.lost(account, file, lost, now),
+                Done::Read(account, read, bytes) => client.read(account, &read, bytes, now),
+                Done::Wrote(account, load) => client.wrote(account, load, now),
+                Done::Unsaved(why) => {
+                    client.inform(&why);
+                    vec![]
+                }
+                done => {
+                    after.push(done);
+                    vec![]
+                }
+            });
+        }
         todo.extend(client.tick(now));
         todo
     });
+    for done in after {
+        match done {
+            Done::Large(look, picture) => {
+                if let Some(look) = look.load() {
+                    look.loaded(picture);
+                }
+            }
+            Done::Ready(path, name) => app.share(path, &name),
+            _ => {}
+        }
+    }
 }
 
 /// The network came, went, or is another one.
 fn network(way: Way) {
     if let Some(app) = running() {
         app.metered.set(way.metered);
+        if way.there {
+            // What failed can work now.
+            app.files.small().borrow_mut().try_again();
+        }
         app.run(|client, now| client.network(way.there, now));
         app.tell_limits();
     }
@@ -482,6 +587,169 @@ fn later() {
     }
 }
 
+// Files in messages.
+
+/// Someone wants to add files to what they write here. `has` is how many it has already.
+pub fn choose(room: &Room, from: pick::Origin, has: usize) {
+    let Some(app) = running() else { return };
+    app.run(|client, now| client.choosing(room.account, now));
+    let window = app.window.borrow().clone();
+    let Some(window) = window else { return };
+    let most = MAX_ATTACHMENTS.saturating_sub(has);
+    match Sheet::new(from, room, most, window.window().mtm()) {
+        Some(sheet) => {
+            window.present(&sheet.sheet);
+            app.picking.replace(Some(sheet));
+        }
+        None => app.inform("This phone can’t show its photos here."),
+    }
+}
+
+/// Someone picked these.
+pub fn photos(room: &Room, photos: Vec<Retained<NSItemProvider>>) {
+    let Some(app) = running() else { return };
+    for photo in photos {
+        let name = pick::name(&photo);
+        let Some(file) = app.attach(room, &name) else {
+            break;
+        };
+        app.files.take_photo((room.account, file), name, &photo);
+    }
+    app.watch();
+}
+
+pub fn documents(room: &Room, paths: Vec<PathBuf>) {
+    let Some(app) = running() else { return };
+    let mut paths = paths.into_iter();
+    for path in paths.by_ref() {
+        let name = path.file_name().map(|name| name.to_string_lossy());
+        let name = name.map_or_else(|| "File".into(), |name| name.into_owned());
+        let Some(file) = app.attach(room, &name) else {
+            let _ = fs::remove_file(path);
+            break;
+        };
+        app.files.take_document((room.account, file), name, path);
+    }
+    // There is no place for the rest, which only these copies are of.
+    for path in paths {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Looks how far photos are that iOS gets ready.
+fn watch(_: u64) {
+    let Some(app) = running() else { return };
+    app.watches.set(false);
+    let (news, waits) = app.files.progress();
+    if !news.is_empty() {
+        app.run(|client, _| {
+            for ((account, file), fetched) in news {
+                client.fetching(account, file, fetched);
+            }
+            vec![]
+        });
+    }
+    if waits {
+        app.watch();
+    }
+}
+
+/// Someone doesn't want this file in the message.
+pub fn take_out(account: u64, file: u64) {
+    if let Some(app) = running() {
+        app.files.drop_pick((account, file));
+        app.run(|client, now| client.take_out(account, file, now));
+    }
+}
+
+pub fn try_again(account: u64, file: u64) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.try_again(account, file, now));
+    }
+}
+
+/// A picture among the messages.
+pub enum Preview {
+    Here(Retained<UIImage>),
+    Coming,
+    /// There is none, or not now.
+    Nothing,
+}
+
+/// The longest side of a picture among the messages, in pixels.
+const SMALL: i32 = 800;
+
+pub fn preview(account: u64, file: &Shown) -> Preview {
+    let (Some(app), Some(variant)) = (running(), file.preview) else {
+        return Preview::Nothing;
+    };
+    let key = Key {
+        account,
+        file: file.id.clone(),
+        variant,
+        side: SMALL,
+    };
+    if let Some(image) = app.files.picture(&key) {
+        return Preview::Here(image);
+    }
+    if app.files.small().borrow().has_failed(&key) {
+        return Preview::Nothing;
+    }
+    // The list asks while it lays out its rows, and may not change then.
+    if !app.fetches.replace(true) {
+        turn::wake(fetch);
+    }
+    Preview::Coming
+}
+
+/// Loads the pictures that the list has asked for.
+fn fetch() {
+    let Some(app) = running() else { return };
+    app.fetches.set(false);
+    let wanted = app.files.small().borrow().wanted();
+    if wanted.is_empty() {
+        return;
+    }
+    app.run(|client, now| {
+        let mut todo = Vec::new();
+        for key in wanted {
+            let purpose = Purpose::Small(key.side.unsigned_abs());
+            let (load, out) = app.load(client, key.account, &key.file, key.variant, purpose, now);
+            app.files.small().borrow_mut().begun(&key, load);
+            todo.extend(out);
+        }
+        todo
+    });
+}
+
+/// Loads the picture that this screen is for, and gives it the number of that. Nothing is
+/// drawn, because that is going on.
+pub fn look_at(look: &Look, account: u64, file: &Id) -> Option<u64> {
+    let app = running()?;
+    let purpose = Purpose::Large(Weak::new(look));
+    let (load, todo) = {
+        let mut client = app.client.borrow_mut();
+        app.load(
+            &mut client,
+            account,
+            file,
+            Variant::Original,
+            purpose,
+            now(),
+        )
+    };
+    app.carry_out(todo);
+    load
+}
+
+/// Its screen is gone.
+pub fn look_away(account: u64, load: u64) {
+    if let Some(app) = running() {
+        app.files.drop_load((account, load));
+        app.client.borrow_mut().stop(account, load);
+    }
+}
+
 /// The sheet of a visit has closed, with the address that it ended at if someone got so far.
 fn visited(number: u64, address: Option<String>) {
     let Some(app) = running() else { return };
@@ -519,6 +787,98 @@ impl App {
         }
     }
 
+    fn inform(&self, text: &str) {
+        self.run(|client, _| {
+            client.inform(text);
+            vec![]
+        });
+    }
+
+    /// Shows a file above the field. Nothing if there is no place for it, which is said.
+    fn attach(&self, room: &Room, name: &str) -> Option<u64> {
+        let mut file = None;
+        self.run(|client, now| {
+            let (number, todo) = client.attach(room, name.to_owned(), now);
+            file = number;
+            todo
+        });
+        file
+    }
+
+    /// Looks again soon how far photos are.
+    fn watch(&self) {
+        const OFTEN: u64 = 500;
+        if !self.watches.replace(true) {
+            turn::pause(OFTEN, 0, watch);
+        }
+    }
+
+    fn load(
+        &self,
+        client: &mut Client,
+        account: u64,
+        file: &Id,
+        variant: Variant,
+        purpose: Purpose,
+        now: Now,
+    ) -> (Option<u64>, Vec<Do>) {
+        let owner = client.owner(account).map(str::to_owned);
+        let Some(owner) = owner else {
+            return (None, vec![]);
+        };
+        let (load, todo) = client.load(account, file, variant, now);
+        if let Some(load) = load {
+            self.files.collect((account, load), owner, purpose);
+        }
+        (load, todo)
+    }
+
+    /// Someone wants to have a file of a message. The sheet for that comes once it is here.
+    fn save(&self, account: u64, file: &Id, name: String) {
+        self.run(|client, now| {
+            client.inform("Loading the file…");
+            let purpose = Purpose::Save(name);
+            let (_, todo) = self.load(client, account, file, Variant::Original, purpose, now);
+            todo
+        });
+    }
+
+    /// Lets someone decide where a file goes: to their photos, to Files, or to another app.
+    fn share(&self, path: PathBuf, name: &str) {
+        let window = self.window.borrow().clone();
+        // In a folder of its own it can have its name, which the client has made safe.
+        let folder = path.with_extension("named");
+        let named = folder.join(name);
+        let moved = fs::create_dir_all(&folder).and_then(|()| fs::rename(&path, &named));
+        let url = NSURL::from_file_path(&named).filter(|_| moved.is_ok());
+        let (Some(window), Some(url)) = (window, url) else {
+            self.files.forget(path);
+            self.files.forget(named);
+            return self.inform("Couldn’t save the file. This phone may have no room for it.");
+        };
+        self.inform("The file is here.");
+        let done = RcBlock::new(
+            move |_: *mut UIActivityType, _: Bool, _: *mut NSArray, _: *mut NSError| {
+                if let Some(app) = running() {
+                    app.files.forget(named.clone());
+                }
+            },
+        );
+        let item: Retained<AnyObject> = Retained::into_super(Retained::into_super(url));
+        let items = NSArray::from_retained_slice(&[item]);
+        let new = window.window().mtm().alloc::<UIActivityViewController>();
+        // SAFETY: a URL is an item that the sheet knows. The block is valid, and UIKit copies
+        // it and calls it on the main thread, once for each thing that someone did.
+        let sheet = unsafe {
+            let sheet = UIActivityViewController::initWithActivityItems_applicationActivities(
+                new, &items, None,
+            );
+            sheet.setCompletionWithItemsHandler(RcBlock::as_ptr(&done));
+            sheet
+        };
+        window.present(&sheet);
+    }
+
     fn carry_out(&self, todo: Vec<Do>) {
         for one in todo {
             match one {
@@ -526,10 +886,17 @@ impl App {
                 order => self.net.order(order),
             }
         }
-        let (errands, wake) = {
+        let (errands, chores, wake, is_busy) = {
             let mut client = self.client.borrow_mut();
-            (client.errands(), client.wake())
+            let (errands, chores) = (client.errands(), client.chores());
+            (errands, chores, client.wake(), client.is_busy())
         };
+        for chore in chores {
+            self.files.carry_out(chore);
+        }
+        if !is_busy && !self.rest.is_paused.get() {
+            self.rest.end();
+        }
         for errand in errands {
             self.stores.borrow_mut().carry_out(errand);
         }
@@ -572,10 +939,18 @@ impl App {
             return;
         };
         let hints = self.client.borrow_mut().hints();
+        // Nothing stays in memory of whoever has signed out.
+        let client = self.client.borrow();
+        let mut small = self.files.small().borrow_mut();
+        small.retain(|account| client.has(account));
+        drop((small, client));
         let mut after = Vec::new();
         for hint in hints {
             match hint {
-                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) => after.push(hint),
+                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } => {
+                    after.push(hint);
+                }
+                Hint::Rested => self.rest.end(),
                 to => self.moves.borrow_mut().push(to),
             }
         }
@@ -590,6 +965,15 @@ impl App {
                 }
                 Hint::Open(address) => {
                     open_page(&address, window.window().mtm());
+                    continue;
+                }
+                Hint::Save {
+                    account,
+                    file,
+                    name,
+                    ..
+                } => {
+                    self.save(account, &file, name);
                     continue;
                 }
                 Hint::Say(text) => text,
@@ -623,7 +1007,15 @@ impl App {
         }
         self.run(|client, now| client.shown(shown, now));
         if shown {
+            self.rest.end();
+            if self.rest.is_paused.take() {
+                self.run(|client, now| client.go_on(now));
+            }
             self.tell_limits();
+        } else if self.client.borrow().is_busy()
+            && let Some(mtm) = MainThreadMarker::new()
+        {
+            self.rest.begin(mtm);
         }
     }
 

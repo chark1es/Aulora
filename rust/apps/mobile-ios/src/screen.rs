@@ -10,6 +10,7 @@ use objc2_ui_kit::{UIBarButtonItem, UINavigationItem, UIViewController};
 use crate::app;
 use crate::form::Form;
 use crate::list::List;
+use crate::look::Look;
 use crate::talk::Talk;
 
 /// Where a screen is, which decides how someone leaves it.
@@ -26,6 +27,8 @@ pub enum Place {
 pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<UIViewController> {
     if let Some(room) = &view.shape.room {
         Retained::into_super(Talk::new(view, room, mtm))
+    } else if let Some((account, file)) = &view.shape.picture {
+        Retained::into_super(Look::new(view, place, *account, file, mtm))
     } else if view.shape.is_list {
         Retained::into_super(Retained::into_super(List::new(view, place, mtm)))
     } else {
@@ -41,6 +44,8 @@ pub fn show(screen: &UIViewController, view: &View) -> bool {
         list.show(view)
     } else if let Some(talk) = screen.downcast_ref::<Talk>() {
         talk.show(view)
+    } else if let Some(look) = screen.downcast_ref::<Look>() {
+        look.show(view)
     } else {
         false
     }
@@ -53,11 +58,13 @@ pub fn is_same(old: &Shape, new: &Shape, place: Place) -> bool {
     old.is_list == new.is_list
         && old.spot == new.spot
         && old.room == new.room
+        && old.picture == new.picture
         && old.fields == new.fields
         && (!title_counts || old.title == new.title)
 }
 
-/// The buttons in the bar. A list has its own there, and a form below its fields.
+/// The buttons in the bar. A list and a picture have their own there, and a form below its
+/// fields.
 pub fn dress(item: &UINavigationItem, shape: &Shape, place: Place, mtm: MainThreadMarker) {
     let tap = |action: Action| move || app::act(&action, &Typed::default());
     let button = |title: &str, symbol: Option<&str>, run: Action| {
@@ -73,7 +80,7 @@ pub fn dress(item: &UINavigationItem, shape: &Shape, place: Place, mtm: MainThre
         Place::Above => None,
     };
     item.setLeftBarButtonItem(back.as_deref());
-    if !shape.is_list {
+    if !shape.is_list && shape.picture.is_none() {
         return;
     }
     // The first screen has the way to the workspaces on its other side.
