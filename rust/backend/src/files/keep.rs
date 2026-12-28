@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 const BATCH: i64 = 100;
+const EDITS_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// The latest notices of a person that are kept.
 const NOTICES_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
@@ -30,6 +31,11 @@ impl Job for Keep {
         log.expire().await.map_err(from_log)?;
         sqlx::query("DELETE FROM file_notices WHERE at < $1")
             .bind(state.now() - NOTICES_MS)
+            .execute(state.pool())
+            .await?;
+        // Twice as long as an edit could be sent again under its name.
+        sqlx::query("DELETE FROM google_edits WHERE sent_at < $1")
+            .bind(state.now() - EDITS_MS)
             .execute(state.pool())
             .await?;
         // Objects go only while no backup copies the bucket.

@@ -77,6 +77,8 @@ pub(super) fn routes() -> Router<State> {
     router = route::<api::OpenGoogle>(router);
     router = route::<api::ViewGoogle>(router);
     router = route::<api::CopyGoogle>(router);
+    router = route::<api::ReadGoogle>(router);
+    router = route::<api::EditGoogle>(router);
     router = route::<api::RefreshCopy>(router);
     router = route::<api::Decide>(router);
     router = route::<api::GetLink>(router);

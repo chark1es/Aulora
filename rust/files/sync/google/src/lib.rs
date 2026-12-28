@@ -9,6 +9,7 @@
 //! - There is no `drives.list`, no delete of a file or a revision, and no way to
 //!   take a pin back.
 
+mod editors;
 mod error;
 mod http;
 mod native;
@@ -17,6 +18,7 @@ mod trace;
 mod upload;
 mod wire;
 
+pub use editors::undone;
 pub use native::{MOST_EXPORT, Native};
 pub use quota::Quota;
 pub use trace::{Event, NoTrace, Trace};
@@ -79,10 +81,22 @@ pub struct Endpoint {
     pub origin: String,
 }
 
+const GOOGLE: &str = "https://www.googleapis.com";
+
 impl Default for Endpoint {
     fn default() -> Self {
         Self {
-            origin: "https://www.googleapis.com".into(),
+            origin: GOOGLE.into(),
+        }
+    }
+}
+
+impl Endpoint {
+    /// A stand-in is all of Google in one place.
+    fn of(&self, service: http::Service) -> &str {
+        match service {
+            http::Service::Docs if self.origin == GOOGLE => "https://docs.googleapis.com",
+            _ => &self.origin,
         }
     }
 }

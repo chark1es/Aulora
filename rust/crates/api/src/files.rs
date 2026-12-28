@@ -554,8 +554,6 @@ pub struct GoogleFile {
     /// As of the last look. `None` if it can't be opened any more.
     pub name: Option<String>,
     pub kind: GoogleKind,
-    /// Google's own page for it. Open it only after a click.
-    pub url: String,
     /// When it last changed, as of the last look.
     pub modified_at: i64,
     pub added_at: i64,
@@ -603,6 +601,129 @@ pub struct OpenedGoogle {
     pub formats: Vec<Format>,
     /// Files here that Google wrote from it, latest first.
     pub copies: Vec<Id>,
+}
+
+/// What a Google Doc holds right now, one tab at a time and one part after another. It is
+/// the model of a Word file, so the same editor shows it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadGoogle {
+    pub google: Id,
+    /// The first one without it.
+    #[serde(default)]
+    pub tab: Option<String>,
+    /// From the answer to the first part, for the others. If an answer has another one,
+    /// the document has changed: start again with part 0.
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub part: usize,
+}
+action!(ReadGoogle, "/v2/files/google/read", GoogleContent);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleContent {
+    /// Google's name for what was read. An edit says it.
+    pub revision: String,
+    /// What the person may do in Google counts, and whether everything in this tab can be
+    /// told for certain.
+    pub can_edit: bool,
+    pub tabs: Vec<GoogleTab>,
+    /// The one that is shown.
+    pub tab: String,
+    pub parts: usize,
+    pub content: Holds,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleTab {
+    pub id: String,
+    pub title: String,
+    /// 0 for one that is inside no other. Those inside a tab follow it.
+    pub level: u32,
+}
+
+/// Changes a Google document in Google, in the name and with the rights of whoever asks.
+///
+/// **Keep what was typed until the answer is `Saved`.** Without an answer, or after
+/// `unavailable`, send the same request with the same `save` again. The server then finds
+/// out whether the change is in before it sends anything.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EditGoogle {
+    pub google: Id,
+    pub once: Once,
+    /// The revision that the change counts places in.
+    pub revision: String,
+    pub change: GoogleChange,
+}
+action!(EditGoogle, "/v2/files/google/edit", EditedGoogle);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "do",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum GoogleChange {
+    /// At most 100 steps. All are made, or none.
+    Edit {
+        tab: String,
+        edits: Edits,
+    },
+    /// An empty tab behind this one, or in front of all.
+    AddTab {
+        title: String,
+        #[serde(default)]
+        after: Option<String>,
+    },
+    /// `seen` is what it was called.
+    RenameTab {
+        tab: String,
+        seen: String,
+        title: String,
+    },
+    RemoveTab {
+        tab: String,
+        seen: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum EditedGoogle {
+    /// It is in the document.
+    Saved {
+        /// The document's by now. `None` if it couldn't be read again.
+        revision: Option<String>,
+        /// The tab reads differently than after this change alone: read it again.
+        merged: bool,
+        /// Whether the result was compared at all.
+        checked: bool,
+        /// Paragraphs of this change that somebody else has changed at the same time.
+        /// Google has put both together. Show each, so that the person can look.
+        review: Vec<Review>,
+    },
+    /// Nothing was changed, because the document is another one by now. Show `revision`
+    /// beside what was typed, and make the change again there.
+    Moved { revision: String, why: String },
+    /// Google never answered, and somebody has written since. Nobody can say whether the
+    /// change is in, and it isn't sent again by itself. Show the document beside what was
+    /// typed and let the person decide.
+    Unsure { revision: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    /// What it should read.
+    pub yours: String,
+    /// Where it is and what it reads now, if it can be found.
+    pub paragraph: Option<usize>,
+    pub now: Option<String>,
 }
 
 /// What it holds, by way of a copy that isn't kept. Google writes that as an Office file,

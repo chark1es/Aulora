@@ -4,6 +4,7 @@
 //! what Google would give. What it was sent is kept for the tests to look at.
 #![allow(dead_code)]
 
+pub mod docs;
 mod fields;
 mod routes;
 mod uploads;
@@ -126,6 +127,10 @@ pub struct State {
     pub cut: u64,
     /// Google Docs, Sheets and Slides by ID. Each is among `files` too.
     pub natives: BTreeMap<String, Native>,
+    /// What the Docs among them hold.
+    pub docs: BTreeMap<String, docs::Document>,
+    /// Why requests to change one were refused.
+    pub refusals: Vec<String>,
     /// Another user's write, made just before the final chunk is taken.
     pub before_final: VecDeque<(String, Vec<u8>)>,
 }
@@ -204,6 +209,18 @@ impl Google {
             exports: BTreeMap::new(),
         };
         state.natives.insert(id.into(), native);
+    }
+
+    /// A Google Doc with these tabs, each a title and its paragraphs.
+    pub fn create_doc(&self, id: &str, name: &str, tabs: &[(&str, &[&str])]) {
+        self.create_native(id, None, "document", name);
+        let doc = docs::Document::new(tabs);
+        self.state().docs.insert(id.into(), doc);
+    }
+
+    /// Something that happens to a Doc in Google.
+    pub fn in_doc<T>(&self, id: &str, what: impl FnOnce(&mut docs::Document) -> T) -> T {
+        what(self.state().docs.get_mut(id).unwrap())
     }
 
     /// Somebody writes in it. From then on an export into `mime` gives these bytes.

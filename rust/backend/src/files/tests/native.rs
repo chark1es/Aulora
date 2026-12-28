@@ -100,7 +100,6 @@ async fn a_list_of_google_documents_is_its_owner_s_alone() {
         (first.name.as_deref(), first.kind, first.connected),
         (Some("Harbour plan"), GoogleKind::Document, true)
     );
-    assert_eq!(first.url, "https://docs.google.com/document/d/plan/edit");
     // Added again, also by two at once, it is the same one.
     let (one, two) = (add("plan"), add("plan"));
     let (one, two) = tokio::join!(world.act("mira", &one), world.act("mira", &two));

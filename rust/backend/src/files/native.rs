@@ -71,16 +71,6 @@ fn office(kind: GoogleKind) -> Format {
     }
 }
 
-/// Google's own page for it. It is made here, so that nothing from Drive becomes a link.
-fn address(kind: GoogleKind, drive_file: &str) -> String {
-    let editor = match kind {
-        GoogleKind::Document => "document",
-        GoogleKind::Spreadsheet => "spreadsheets",
-        GoogleKind::Presentation => "presentation",
-    };
-    format!("https://docs.google.com/{editor}/d/{drive_file}/edit")
-}
-
 /// An ID as Google makes them, which can't leave its place in an address.
 fn plain(drive_file: &str) -> bool {
     let fine = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
@@ -120,30 +110,27 @@ async fn export(
         return Err(Error::invalid("It is in Google Drive's trash."));
     }
     if !native.can_download {
-        return Err(Error::invalid(
-            "Its owner doesn't let you copy it. You can still open it in Google.",
-        ));
+        return Err(Error::invalid("Its owner doesn't let you copy it."));
     }
     let google = google(state).await?;
     let mut call = call(connection, EXPORT_MS);
     call.shared_drive = native.drive_id.clone();
     let bytes = google.export(&call, drive_file, to_format(format).mime());
     bytes.await.map_err(|e| match e {
-        DriveError::Refused(_) => Error::invalid(
-            "Google doesn't write a copy of this one. Above 10 MB it never does. You can still \
-             open it in Google.",
-        ),
+        DriveError::Refused(_) => {
+            Error::invalid("Google doesn't write a copy of this one. Above 10 MB it never does.")
+        }
         e => from_sync(e.into()),
     })
 }
 
 /// One document in somebody's list.
-struct Entry {
-    id: Id,
+pub(super) struct Entry {
+    pub id: Id,
     /// None if the connection has ended.
     connection: Option<String>,
-    drive_file: String,
-    kind: GoogleKind,
+    pub drive_file: String,
+    pub kind: GoogleKind,
     name: String,
     modified_at: i64,
     added_at: i64,
@@ -178,7 +165,6 @@ impl Entry {
                 .inspect_err(|e| eprintln!("a stored name can't be opened: {e}"))
                 .ok(),
             kind: self.kind,
-            url: address(self.kind, &self.drive_file),
             modified_at: self.modified_at,
             added_at: self.added_at,
             connected: self.connection.is_some(),
@@ -186,7 +172,7 @@ impl Entry {
         }
     }
 
-    fn connection(&self) -> Result<&str> {
+    pub fn connection(&self) -> Result<&str> {
         self.connection.as_deref().ok_or_else(|| {
             Error::invalid("Connect Google Drive and pick this one again to see it here.")
         })
@@ -194,7 +180,7 @@ impl Entry {
 }
 
 /// The caller's own, and nobody else's.
-async fn own(state: &State, caller: &Caller, id: &Id) -> Result<Entry> {
+pub(super) async fn own(state: &State, caller: &Caller, id: &Id) -> Result<Entry> {
     let mut db = state.pool().acquire().await?;
     policy::member(&mut db, &caller.user, false, state.now()).await?;
     let row: Option<Row> = sqlx::query_as(&format!("{ENTRY} AND g.id = $2"))
@@ -635,11 +621,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_address_leads_to_google_and_nowhere_else() {
-        assert_eq!(
-            address(GoogleKind::Spreadsheet, "a_B-9"),
-            "https://docs.google.com/spreadsheets/d/a_B-9/edit"
-        );
+    fn only_ids_and_kinds_that_google_has_are_taken() {
         for odd in [
             "",
             "a/b",

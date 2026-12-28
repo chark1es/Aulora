@@ -585,3 +585,52 @@ async fn a_google_document_is_looked_at_and_exported_and_never_changed() {
         assert!(state.violations.is_empty(), "{:?}", state.violations);
     }
 }
+
+#[tokio::test]
+async fn a_google_doc_is_changed_once_and_from_the_revision_that_was_seen() {
+    let rig = Rig::new(false).await;
+    rig.google.create_doc("doc", "Plan", &[("One", &["one"])]);
+    let read = async || {
+        let bytes = rig.drive.document(&rig.call(), "doc").await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        body["revisionId"].as_str().unwrap().to_owned()
+    };
+    let insert = |revision: &str, text: &str| {
+        let place = serde_json::json!({"index": 1, "tabId": "t.0"});
+        let request = serde_json::json!({"insertText": {"location": place, "text": text}});
+        let control = serde_json::json!({"targetRevisionId": revision});
+        serde_json::json!({"requests": [request], "writeControl": control})
+    };
+    let text = || rig.google.in_doc("doc", |doc| doc.text(0));
+    let seen = read().await;
+    let after = rig
+        .drive
+        .change_document(&rig.call(), "doc", &insert(&seen, "a"))
+        .await;
+    assert_eq!(after.unwrap(), Some(read().await));
+    assert_eq!(text(), "aone\n");
+    // An answer that is lost can hide a success, and nothing here tries again.
+    rig.google.fault("POST", ":batchUpdate", Does::Lose);
+    let lost = rig
+        .drive
+        .change_document(&rig.call(), "doc", &insert(&seen, "b"));
+    assert!(!aulora_google_drive::undone(lost.await.unwrap_err()));
+    assert_eq!(rig.google.seen(":batchUpdate").len(), 2);
+    assert_eq!(text().matches('b').count(), 1);
+    // These say for certain that nothing was done.
+    let before = text();
+    let odd = rig
+        .drive
+        .change_document(&rig.call(), "doc", &insert("rev-0", "c"));
+    assert!(aulora_google_drive::undone(odd.await.unwrap_err()));
+    rig.google.in_doc("doc", |doc| doc.read_only = true);
+    let refused = rig
+        .drive
+        .change_document(&rig.call(), "doc", &insert(&seen, "d"));
+    assert_eq!(refused.await, Err(DriveError::Refused(403)));
+    let missing = rig.drive.document(&rig.call(), "other").await;
+    assert_eq!(missing, Err(DriveError::NotFound));
+    assert_eq!(text(), before);
+    let state = rig.google.state();
+    assert!(state.violations.is_empty(), "{:?}", state.violations);
+}

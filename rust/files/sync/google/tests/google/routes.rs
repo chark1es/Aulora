@@ -1,7 +1,9 @@
 //! Each method of the API that Aulora may call, with the parameters its reference
 //! page lists. Anything else is noted as a violation.
 
-use super::{Answer, Asked, Refusal, State, answer, fields::masked, md5_hex, refuse, uploads};
+use super::{
+    Answer, Asked, Refusal, State, answer, docs, fields::masked, md5_hex, refuse, uploads,
+};
 use serde_json::{Value, json};
 
 /// Everything in a path after a prefix.
@@ -40,6 +42,11 @@ pub fn route(origin: &str, state: &mut State, asked: &Asked, take: Option<usize>
         }
         ("POST", ["upload", "drive", "v3", "files"]) => uploads::start(origin, state, asked, None),
         ("PUT", ["upload", "drive", "v3", "files"]) => uploads::put(state, asked, take),
+        ("GET", ["v1", "documents", file]) => docs::get(state, asked, file),
+        ("POST", ["v1", "documents", file]) if file.ends_with(":batchUpdate") => {
+            let file = file.trim_end_matches(":batchUpdate");
+            docs::update(state, asked, file)
+        }
         _ => {
             state.violations.push(format!("{method} {}", asked.path));
             Err(refuse(404, "notFound"))

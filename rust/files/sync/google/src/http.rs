@@ -24,8 +24,19 @@ pub(crate) fn segment(text: &str) -> String {
     out
 }
 
+/// Each has an address of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Service {
+    #[default]
+    Drive,
+    Docs,
+}
+
 /// A request as the API reference names it.
 pub(crate) struct Request {
+    service: Service,
+    /// Must not be sent again by anything, also not on a connection that just ended.
+    once: bool,
     pub method: &'static str,
     pub verb: Method,
     pub path: String,
@@ -39,6 +50,8 @@ pub(crate) struct Request {
 impl Request {
     pub fn new(method: &'static str, verb: Method, path: impl Into<String>) -> Self {
         Self {
+            service: Service::Drive,
+            once: false,
             method,
             verb,
             path: path.into(),
@@ -48,6 +61,16 @@ impl Request {
             body: None,
             paged: false,
         }
+    }
+
+    pub fn at(mut self, service: Service) -> Self {
+        self.service = service;
+        self
+    }
+
+    pub fn once(mut self) -> Self {
+        self.once = true;
+        self
     }
 
     /// The file it is about, for the trace.
@@ -194,9 +217,14 @@ impl GoogleDrive {
     }
 
     async fn once(&self, request: &Request, token: &AccessToken) -> Reply<Answer> {
-        let url = format!("{}{}", self.endpoint.origin, request.path);
-        let mut sent = self
-            .client
+        let url = format!("{}{}", self.endpoint.of(request.service), request.path);
+        // The client for uploads keeps no connection, see there.
+        let client = if request.once {
+            &self.uploads
+        } else {
+            &self.client
+        };
+        let mut sent = client
             .request(request.verb.clone(), url)
             .query(&request.query)
             .bearer_auth(&token.0);

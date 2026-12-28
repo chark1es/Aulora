@@ -14,6 +14,7 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | [`change.rs`](change.rs) | Rename, move, share, delete and bring back |
 | [`list.rs`](list.rs), [`search.rs`](search.rs), [`stream.rs`](stream.rs) | Queries, finding by name, and live news |
 | [`native.rs`](native.rs) | Google Docs, Sheets and Slides: a list, a look, and copies |
+| [`live`](live/README.md) | Google Docs read and edited in Google |
 | [`picked.rs`](picked.rs) | What somebody picked in Drive, and copies of it |
 | [`drive.rs`](drive.rs), [`grants.rs`](grants.rs) | Google Drive, and the connection to it |
 | [`keep.rs`](keep.rs) | Retention, purging and deleted accounts |
@@ -157,8 +158,8 @@ and the server's shared client can't promise that.
 
 ## Google Docs, Sheets and Slides
 
-They stay in Drive, and **nothing here ever writes to one**: the adapter has two requests for them, and both
-only read. A person puts picked ones into a list of their own. Nobody else sees that list, and every request
+They stay in Drive. **A look and a copy never write to one.** Only [an edit](live/README.md) by the person
+does. A person puts picked ones into a list of their own. Nobody else sees that list, and every request
 goes out with that person's access.
 
 - **A look** (`ViewGoogle`) shows what Google writes as an Office file. The bytes are shown like any other
@@ -167,8 +168,7 @@ goes out with that person's access.
   reads what the document held at that moment. They see that it is a copy, and not of which document.
 - **Fetched again** (`RefreshCopy`), the copy gets a new version, if the document has changed since. The person
   who made it asks for that. If somebody has changed the copy meanwhile, both versions wait for a decision.
-- **Google exports at most 10 MB**, and nothing if the document's owner forbids copies. Then only the address
-  of Google's own page is left.
+- **Google exports at most 10 MB**, and nothing if the document's owner forbids copies. A Doc can still be read and edited, see below.
 
 What counts as a change is `modifiedTime`. The bytes can't tell: two exports of one document are never the same.
 

@@ -1,0 +1,607 @@
+//! Reading and editing Google Docs, against a stand-in for the Docs API that counts places
+//! as Google does and puts changes to an older revision together with later ones.
+use super::{
+    drive::{OneConnection, connected, google, picks},
+    *,
+};
+use crate::attachments::tests::world_with;
+use aulora_api::{
+    documents::{Align, Block, ListItem, ListKind, Paragraph, TextFormat, Word, WordEdit},
+    files::{
+        AddGoogle, EditGoogle, EditedGoogle, GoogleChange, GoogleContent, GoogleFile, ReadGoogle,
+    },
+};
+use google::{Does, Google, docs::What};
+use serde_json::json;
+
+const MINUTE: i64 = 60 * 1000;
+
+struct Rig {
+    google: Google,
+    world: World,
+    doc: GoogleFile,
+}
+
+impl Rig {
+    /// Mira's document with these paragraphs in its first tab, and a second tab.
+    async fn new(paragraphs: &[&str]) -> Option<Self> {
+        let google = Google::start().await;
+        google.create_doc("plan", "Plan", &[("One", paragraphs), ("Two", &["other"])]);
+        let world = world_with(&[("AULORA_DRIVE_ENDPOINT", google.origin.as_str())]).await?;
+        use_grants(&world.server.state, std::sync::Arc::new(OneConnection));
+        connected(&world).await;
+        picks(&world, &["plan"]).await;
+        let add = AddGoogle {
+            connection: id("connection"),
+            drive_file: "plan".into(),
+        };
+        let doc = world.act("mira", &add).await.unwrap();
+        Some(Self { google, world, doc })
+    }
+
+    async fn read(&self, tab: Option<&str>) -> GoogleContent {
+        let read = ReadGoogle {
+            google: self.doc.id.clone(),
+            tab: tab.map(str::to_owned),
+            revision: None,
+            part: 0,
+        };
+        self.world.act("mira", &read).await.unwrap()
+    }
+
+    async fn revision(&self) -> String {
+        self.read(None).await.revision
+    }
+
+    fn edit(&self, save: &str, revision: &str, change: GoogleChange) -> EditGoogle {
+        EditGoogle {
+            google: self.doc.id.clone(),
+            once: once(&self.world, save),
+            revision: revision.into(),
+            change,
+        }
+    }
+
+    fn steps(&self, save: &str, revision: &str, steps: Vec<WordEdit>) -> EditGoogle {
+        let tab = "t.0".into();
+        let edits = Edits::Word(steps);
+        self.edit(save, revision, GoogleChange::Edit { tab, edits })
+    }
+
+    async fn send(&self, edit: &EditGoogle) -> Result<EditedGoogle, Failure> {
+        self.world.act("mira", edit).await
+    }
+
+    fn text(&self) -> String {
+        self.google.in_doc("plan", |doc| doc.text(0))
+    }
+
+    /// Somebody else in Google.
+    fn theirs(&self, requests: serde_json::Value) {
+        let body = json!({"requests": requests});
+        let done = self.google.in_doc("plan", |doc| doc.change(&body));
+        done.unwrap();
+    }
+
+    fn writes(&self) -> usize {
+        self.google.seen(":batchUpdate").len()
+    }
+}
+
+fn typed(paragraph: usize, seen: &str, start: usize, end: usize, new: &str) -> WordEdit {
+    WordEdit::Type {
+        paragraph,
+        seen: seen.into(),
+        start,
+        end,
+        new: new.into(),
+    }
+}
+
+fn word(content: &GoogleContent) -> &Word {
+    match &content.content {
+        Content::Word(word) => word,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// All paragraphs, those in tables included, and the size of each table.
+fn walk(blocks: &[Block], paragraphs: &mut Vec<Paragraph>, tables: &mut Vec<(usize, usize)>) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(paragraph) => paragraphs.push(paragraph.clone()),
+            Block::Table(table) => {
+                tables.push((table.rows.len(), table.rows[0].cells.len()));
+                for cell in table.rows.iter().flat_map(|row| &row.cells) {
+                    walk(&cell.blocks, paragraphs, tables);
+                }
+            }
+            Block::Other => {}
+        }
+    }
+}
+
+fn parts(content: &GoogleContent) -> (Vec<Paragraph>, Vec<(usize, usize)>) {
+    let (mut paragraphs, mut tables) = (Vec::new(), Vec::new());
+    walk(&word(content).blocks, &mut paragraphs, &mut tables);
+    (paragraphs, tables)
+}
+
+/// In the document, as asked for and with nothing of anybody else.
+fn alone(answer: &EditedGoogle) -> String {
+    match answer {
+        EditedGoogle::Saved {
+            revision: Some(revision),
+            merged: false,
+            checked: true,
+            review,
+        } if review.is_empty() => revision.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_google_doc_reads_like_a_word_file() {
+    let Some(rig) = Rig::new(&["Grüße 🌊 an alle", "Zweite", ""]).await else {
+        return;
+    };
+    let first = rig.read(None).await;
+    assert!(first.can_edit);
+    let tabs: Vec<_> = first.tabs.iter().map(|tab| tab.title.as_str()).collect();
+    assert_eq!((tabs, first.tab.as_str()), (vec!["One", "Two"], "t.0"));
+    let styles = &word(&first).styles;
+    let heading = styles.iter().find(|style| style.id == "HEADING_2").unwrap();
+    assert_eq!(
+        (heading.name.as_str(), heading.heading),
+        ("Heading 2", Some(2))
+    );
+    let bold = TextFormat {
+        bold: Some(true),
+        size: Some(25),
+        color: Some("0a7bff".into()),
+        font: Some("DM Sans".into()),
+        ..TextFormat::default()
+    };
+    let list = |kind, level| Some(ListItem { kind, level });
+    let format = |paragraph, seen: &str, list| WordEdit::FormatParagraph {
+        paragraph,
+        seen: seen.into(),
+        style: Some("HEADING_2".into()),
+        align: Some(Align::Center),
+        list,
+        no_list: false,
+    };
+    let steps = vec![
+        // Behind a letter that takes two of Google's units.
+        WordEdit::FormatText {
+            paragraph: 0,
+            seen: "Grüße 🌊 an alle".into(),
+            start: 6,
+            end: 10,
+            format: bold.clone(),
+            clear: false,
+        },
+        format(1, "Zweite", list(ListKind::Check, 2)),
+        WordEdit::InsertTable {
+            paragraph: 2,
+            seen: String::new(),
+            rows: 2,
+            columns: 3,
+        },
+        // The cells follow the paragraph, row by row.
+        typed(7, "", 0, 0, "Zelle\n🌊"),
+    ];
+    let answer = rig.send(&rig.steps("a", &first.revision, steps)).await;
+    alone(&answer.unwrap());
+    let now = rig.read(None).await;
+    let (paragraphs, tables) = parts(&now);
+    assert_eq!(tables, [(2, 3)]);
+    let runs = &paragraphs[0].runs;
+    assert_eq!((runs[1].start, runs[1].end), (6, 10));
+    assert_eq!(runs[1].format, bold);
+    assert_eq!(paragraphs[1].style.as_deref(), Some("HEADING_2"));
+    assert_eq!(paragraphs[1].align, Some(Align::Center));
+    assert_eq!(paragraphs[1].list, list(ListKind::Check, 2));
+    assert_eq!(paragraphs[1].text, "Zweite");
+    assert_eq!(
+        (paragraphs[7].index, paragraphs[7].text.as_str()),
+        (7, "Zelle\n🌊")
+    );
+
+    // What can't be typed over says why, and the text around it can.
+    rig.google.in_doc("plan", |doc| {
+        doc.put_object(0, 1, "inlineObjectElement");
+        doc.alter(|tab| {
+            let letters = tab.units.iter_mut();
+            let letters = letters.filter(|unit| matches!(unit.what, What::Letter(..)));
+            letters.take(2).for_each(|unit| unit.suggested = true);
+        });
+    });
+    let now = rig.read(None).await;
+    let seen = parts(&now).0[0].clone();
+    assert_eq!(seen.text, "\u{fffc}Grüße 🌊 an alle");
+    let locked: Vec<_> = seen.locked.iter().map(|it| (it.start, it.end)).collect();
+    assert_eq!(locked, [(0, 1), (1, 3)]);
+    for (start, end) in [(0, 1), (2, 5)] {
+        let over = vec![typed(0, &seen.text, start, end, "x")];
+        let refused = rig.send(&rig.steps("b", &now.revision, over)).await;
+        assert_eq!(refused.unwrap_err().code, Code::Invalid);
+    }
+    let beside = vec![typed(0, &seen.text, 3, 4, "u")];
+    alone(
+        &rig.send(&rig.steps("c", &now.revision, beside))
+            .await
+            .unwrap(),
+    );
+
+    // Whoever may only read in Google reads here too.
+    rig.google.in_doc("plan", |doc| doc.read_only = true);
+    let now = rig.read(Some("t.1")).await;
+    assert!(!now.can_edit);
+    assert_eq!(parts(&now).0[0].text, "other");
+    let refused = vec![typed(0, "other", 0, 0, "x")];
+    let refused = rig.send(&rig.steps("d", &now.revision, refused)).await;
+    assert_eq!(refused.unwrap_err().code, Code::Denied);
+    for other in ["theo", "owner"] {
+        let read = ReadGoogle {
+            google: rig.doc.id.clone(),
+            tab: None,
+            revision: None,
+            part: 0,
+        };
+        let refused = rig.world.act(other, &read).await.unwrap_err();
+        assert_eq!(refused.code, Code::NotFound);
+    }
+    rig.world.server.close().await;
+}
+
+/// A step that fits, on a document with this content.
+fn any_step(dice: &mut impl FnMut(usize) -> usize, content: &GoogleContent) -> WordEdit {
+    let (paragraphs, tables) = parts(content);
+    let at = dice(paragraphs.len());
+    let chosen = &paragraphs[at];
+    let (paragraph, seen) = (chosen.index, chosen.text.clone());
+    let count = seen.chars().count();
+    let (a, b) = (dice(count + 1), dice(count + 1));
+    let (start, end) = (a.min(b), a.max(b));
+    let words = ["", "x", "über", "🌊🌊", "a\tb\nc", "漢字"];
+    let table = (!tables.is_empty()).then(|| dice(tables.len()));
+    match (dice(14), table) {
+        (0 | 1, _) => WordEdit::SplitParagraph {
+            paragraph,
+            seen,
+            at: start,
+        },
+        (2, _) => WordEdit::JoinParagraphs { paragraph, seen },
+        (3, _) => WordEdit::RemoveParagraph { paragraph, seen },
+        (4, _) if tables.len() < 4 => WordEdit::InsertTable {
+            paragraph,
+            seen,
+            rows: 1 + dice(3),
+            columns: 1 + dice(3),
+        },
+        (5, Some(table)) => WordEdit::InsertRow {
+            table,
+            seen: tables[table].0,
+            row: dice(tables[table].0 + 1),
+        },
+        (6, Some(table)) => WordEdit::RemoveRow {
+            table,
+            seen: tables[table].0,
+            row: dice(tables[table].0),
+        },
+        (7, Some(table)) => WordEdit::InsertColumn {
+            table,
+            seen: tables[table].1,
+            column: dice(tables[table].1 + 1),
+        },
+        (8, Some(table)) => WordEdit::RemoveColumn {
+            table,
+            seen: tables[table].1,
+            column: dice(tables[table].1),
+        },
+        (9, _) => WordEdit::FormatText {
+            paragraph,
+            seen,
+            start,
+            end,
+            format: TextFormat {
+                italic: Some(dice(2) == 0),
+                ..TextFormat::default()
+            },
+            clear: dice(2) == 0,
+        },
+        (10 | 11, _) => WordEdit::FormatParagraph {
+            paragraph,
+            seen,
+            style: (dice(2) == 0).then(|| "TITLE".into()),
+            align: None,
+            list: (dice(3) > 0).then(|| ListItem {
+                kind: [ListKind::Bullet, ListKind::Number, ListKind::Check][dice(3)],
+                level: dice(4) as u8,
+            }),
+            no_list: dice(3) == 0,
+        },
+        _ => WordEdit::Type {
+            paragraph,
+            seen,
+            start,
+            end,
+            new: words[dice(words.len())].into(),
+        },
+    }
+}
+
+/// The planner keeps its own books of Google's places. Here they are compared with a
+/// document that is kept in another way, step after step.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_step_lands_where_it_was_meant() {
+    let Some(rig) = Rig::new(&["Eins 🌊", "", "Drei"]).await else {
+        return;
+    };
+    let mut number = 0x5eed_u64;
+    let mut dice = move |most: usize| {
+        number ^= number << 13;
+        number ^= number >> 7;
+        number ^= number << 17;
+        (number % most as u64) as usize
+    };
+    let (mut made, mut refused) = (0, 0);
+    for round in 0..250 {
+        // So that nobody asks too often.
+        rig.world.server.advance(5_000);
+        let content = rig.read(None).await;
+        assert!(content.can_edit, "{round}: {}", rig.text());
+        let step = any_step(&mut dice, &content);
+        let before = rig.text();
+        let edit = rig.steps(&format!("r{round}"), &content.revision, vec![step.clone()]);
+        match rig.send(&edit).await {
+            Ok(answer) => {
+                alone(&answer);
+                made += 1;
+            }
+            // Only what the planner itself refuses, such as the last row of a table.
+            Err(why) => {
+                assert_eq!(why.code, Code::Invalid, "{round}: {step:?}: {why:?}");
+                assert_eq!(rig.text(), before);
+                refused += 1;
+            }
+        }
+        let odd = rig.google.state().refusals.clone();
+        assert!(odd.is_empty(), "{round}: {step:?}: {odd:?}");
+    }
+    assert!(made > 150 && refused > 5, "{made} made, {refused} refused");
+    // Each edit takes away the marker of the one before.
+    assert_eq!(rig.google.in_doc("plan", |doc| doc.marks()), 1);
+    rig.world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn others_who_write_at_the_same_time_lose_nothing() {
+    let Some(rig) = Rig::new(&["one", "two", "three"]).await else {
+        return;
+    };
+    let at = |index: u32| json!({"index": index, "tabId": "t.0"});
+    let seen = rig.revision().await;
+    rig.theirs(json!([{"insertText": {"location": at(1), "text": "new\n"}}]));
+    // Elsewhere: Google puts both together, and there is nothing to look at.
+    let edit = rig.steps("a", &seen, vec![typed(2, "three", 0, 5, "drei")]);
+    let EditedGoogle::Saved {
+        merged,
+        checked,
+        review,
+        ..
+    } = rig.send(&edit).await.unwrap()
+    else {
+        panic!("not saved");
+    };
+    assert!(merged && checked && review.is_empty(), "{review:?}");
+    assert_eq!(rig.text(), "new\none\ntwo\ndrei\n");
+
+    // In the same place: both are there, and the person is told what it reads now.
+    let seen = rig.revision().await;
+    rig.theirs(json!([{"insertText": {"location": at(12), "text": "!"}}]));
+    let edit = rig.steps("b", &seen, vec![typed(2, "two", 0, 0, "zwei, ")]);
+    let answer = rig.send(&edit).await.unwrap();
+    let EditedGoogle::Saved { review, .. } = &answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(rig.text(), "new\none\nzwei, two!\ndrei\n");
+    assert_eq!(review.len(), 1);
+    assert_eq!(review[0].yours, "zwei, two");
+    assert_eq!(
+        (review[0].paragraph, review[0].now.as_deref()),
+        (Some(2), Some("zwei, two!"))
+    );
+    // A repeat hears the same, and what was typed isn't readable in the database.
+    assert_eq!(rig.send(&edit).await.unwrap(), answer);
+    let plain = "SELECT count(*) FROM google_edits WHERE answer LIKE '%zwei%'";
+    assert_eq!(rig.world.count(plain).await, 0);
+
+    // Too far behind for Google: its places are found again, or nothing happens.
+    let seen = rig.revision().await;
+    rig.google.in_doc("plan", |doc| doc.reach = 0);
+    rig.theirs(json!([{"insertText": {"location": at(1), "text": "top\n"}}]));
+    let steps = vec![
+        typed(3, "drei", 4, 4, "?"),
+        WordEdit::SplitParagraph {
+            paragraph: 3,
+            seen: "drei?".into(),
+            at: 2,
+        },
+        typed(4, "ei?", 0, 2, "🌊"),
+    ];
+    let answer = rig.send(&rig.steps("c", &seen, steps)).await.unwrap();
+    alone(&answer);
+    assert_eq!(rig.text(), "top\nnew\none\nzwei, two!\ndr\n🌊?\n");
+    let seen = rig.revision().await;
+    rig.theirs(json!([{"insertText": {"location": at(1), "text": "x"}}]));
+    let before = rig.text();
+    let edit = rig.steps("d", &seen, vec![typed(0, "top", 0, 3, "oben")]);
+    let answer = rig.send(&edit).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    assert_eq!(rig.text(), before);
+    // The same save can be used for the next try, since nothing of it was done.
+    let seen = rig.revision().await;
+    let edit = rig.steps("d", &seen, vec![typed(0, "xtop", 0, 4, "oben")]);
+    alone(&rig.send(&edit).await.unwrap());
+
+    // Half an hour later the server has forgotten what they saw.
+    let seen = rig.revision().await;
+    rig.world.server.advance(31 * MINUTE);
+    let late = rig.steps("e", &seen, vec![typed(0, "oben", 0, 0, "ganz ")]);
+    alone(&rig.send(&late).await.unwrap());
+    rig.theirs(json!([{"insertText": {"location": at(1), "text": "y"}}]));
+    rig.world.server.advance(31 * MINUTE);
+    let late = rig.steps("f", &seen, vec![typed(1, "new", 0, 0, "x")]);
+    let answer = rig.send(&late).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    rig.world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_is_made_once_also_when_google_s_answer_is_lost() {
+    let Some(rig) = Rig::new(&["one"]).await else {
+        return;
+    };
+    // It arrived, and nobody said so.
+    let seen = rig.revision().await;
+    let edit = rig.steps("a", &seen, vec![typed(0, "one", 3, 3, "!")]);
+    rig.google.fault("POST", ":batchUpdate", Does::Lose);
+    let answer = rig.send(&edit).await.unwrap();
+    alone(&answer);
+    assert_eq!(rig.send(&edit).await.unwrap(), answer);
+    assert_eq!((rig.text().as_str(), rig.writes()), ("one!\n", 1));
+    // Another change under the same name is a mistake.
+    let mut other = edit.clone();
+    other.change = GoogleChange::RenameTab {
+        tab: "t.0".into(),
+        seen: "One".into(),
+        title: "Uno".into(),
+    };
+    let refused = rig.send(&other).await.unwrap_err();
+    assert_eq!(refused.code, Code::Conflict);
+
+    // It didn't arrive. That is certain only after a while, and then it is sent again.
+    let seen = rig.revision().await;
+    let edit = rig.steps("b", &seen, vec![typed(0, "one!", 4, 4, "!")]);
+    rig.google
+        .fault("POST", ":batchUpdate", Does::Fail(503, "backendError"));
+    for _ in 0..2 {
+        let waiting = rig.send(&edit).await.unwrap_err();
+        assert_eq!(waiting.code, Code::Unavailable);
+        rig.world.server.advance(MINUTE / 2);
+    }
+    assert_eq!((rig.text().as_str(), rig.writes()), ("one!\n", 2));
+    rig.world.server.advance(2 * MINUTE);
+    // By two of the client's requests and on two servers at once.
+    let (pool, settings) = (
+        rig.world.server.state.pool().clone(),
+        rig.world.server.state.settings().clone(),
+    );
+    let (_, second) = crate::start(pool, settings, crate::modules())
+        .await
+        .unwrap();
+    use_grants(&second, std::sync::Arc::new(OneConnection));
+    let (caller, _) = rig.world.server.sign_in("mira").await;
+    let there = super::super::act::Act::act(edit.clone(), &second, &caller);
+    let (one, two, three) = tokio::join!(rig.send(&edit), rig.send(&edit), there);
+    let done = [one.is_ok(), two.is_ok(), three.is_ok()];
+    assert!(done.contains(&true), "{one:?} {two:?}");
+    assert_eq!((rig.text().as_str(), rig.writes()), ("one!!\n", 3));
+
+    // It didn't arrive, and somebody else has written: nobody can say, so nothing is sent.
+    let seen = rig.revision().await;
+    let edit = rig.steps("c", &seen, vec![typed(0, "one!!", 0, 0, "?")]);
+    rig.google
+        .fault("POST", ":batchUpdate", Does::Fail(500, "internalError"));
+    assert!(rig.send(&edit).await.is_err());
+    let place = json!({"index": 1, "tabId": "t.0"});
+    rig.theirs(json!([{"insertText": {"location": place, "text": "x"}}]));
+    rig.world.server.advance(3 * MINUTE);
+    let answer = rig.send(&edit).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Unsure { .. }), "{answer:?}");
+    assert_eq!(rig.send(&edit).await.unwrap(), answer);
+    assert_eq!((rig.text().as_str(), rig.writes()), ("xone!!\n", 4));
+
+    // Refused for certain: nothing was done, and the next try is a new one.
+    let seen = rig.revision().await;
+    let edit = rig.steps("d", &seen, vec![typed(0, "xone!!", 0, 1, "")]);
+    rig.google.fault(
+        "POST",
+        ":batchUpdate",
+        Does::Limit(429, "rateLimitExceeded", 1),
+    );
+    assert_eq!(rig.send(&edit).await.unwrap_err().code, Code::Unavailable);
+    alone(&rig.send(&edit).await.unwrap());
+    assert_eq!(rig.text(), "one!!\n");
+
+    // A month later nobody needs to know any more, and nothing old is sent again.
+    rig.world.server.advance(31 * DAY);
+    rig.world.job("files.keep").await;
+    let left = "SELECT count(*) FROM google_edits";
+    assert_eq!(rig.world.count(left).await, 0);
+    let expired = rig.send(&edit).await.unwrap_err();
+    assert_eq!(expired.code, Code::Expired);
+    rig.world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tabs_are_added_renamed_and_removed() {
+    let Some(rig) = Rig::new(&["one"]).await else {
+        return;
+    };
+    let titles = async || {
+        let content = rig.read(None).await;
+        let titles = content.tabs.iter().map(|tab| tab.title.clone());
+        (content.revision, titles.collect::<Vec<_>>())
+    };
+    let saved = |answer: Result<EditedGoogle, Failure>| {
+        let answer = answer.unwrap();
+        assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
+    };
+    let (seen, _) = titles().await;
+    let add = GoogleChange::AddTab {
+        title: " Drei ".into(),
+        after: Some("t.0".into()),
+    };
+    // Twice, with the first answer lost: one tab.
+    let edit = rig.edit("a", &seen, add);
+    rig.google.fault("POST", ":batchUpdate", Does::Lose);
+    saved(rig.send(&edit).await);
+    saved(rig.send(&edit).await);
+    let (seen, now) = titles().await;
+    assert_eq!(now, ["One", "Drei", "Two"]);
+    let rename = |seen: &str, title: &str| GoogleChange::RenameTab {
+        tab: "t.1".into(),
+        seen: seen.into(),
+        title: title.into(),
+    };
+    saved(rig.send(&rig.edit("b", &seen, rename("Two", "Zwei"))).await);
+    let (seen, now) = titles().await;
+    assert_eq!(now, ["One", "Drei", "Zwei"]);
+    let wrong = rig.send(&rig.edit("c", &seen, rename("Two", "2"))).await;
+    assert!(matches!(wrong.unwrap(), EditedGoogle::Moved { .. }));
+    let wrong = rig.send(&rig.edit("d", &seen, rename("Zwei", " \n"))).await;
+    assert_eq!(wrong.unwrap_err().code, Code::Invalid);
+    for (save, tab, title) in [("e", "t.0", "One"), ("f", "t.1", "Zwei")] {
+        let (seen, _) = titles().await;
+        let remove = GoogleChange::RemoveTab {
+            tab: tab.into(),
+            seen: title.into(),
+        };
+        saved(rig.send(&rig.edit(save, &seen, remove)).await);
+    }
+    let (seen, now) = titles().await;
+    assert_eq!(now, ["Drei"]);
+    let content = rig.read(None).await;
+    let last = GoogleChange::RemoveTab {
+        tab: content.tab,
+        seen: "Drei".into(),
+    };
+    let refused = rig.send(&rig.edit("g", &seen, last)).await;
+    assert_eq!(refused.unwrap_err().code, Code::Invalid);
+    let odd = rig.google.state().refusals.clone();
+    assert!(odd.is_empty(), "{odd:?}");
+    rig.world.server.close().await;
+}

@@ -11,6 +11,7 @@ mod grants;
 mod host;
 mod keep;
 mod list;
+mod live;
 mod native;
 mod picked;
 mod restore;
@@ -78,6 +79,11 @@ pub fn module() -> Module {
             "google documents",
             include_str!("../../migrations/1312_google_files.sql"),
         )
+        .migration(
+            1313,
+            "edits of google documents",
+            include_str!("../../migrations/1313_google_edits.sql"),
+        )
         .command::<api::Rename>()
         .command::<api::Move>()
         .command::<api::Share>()
@@ -118,6 +124,8 @@ pub(crate) struct Cache {
     /// What is being done to a file right now, by name.
     turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     views: Mutex<VecDeque<Seen>>,
+    /// Google documents as somebody saw them.
+    docs: Mutex<VecDeque<live::Kept>>,
 }
 
 /// A version, and how its name says that it is shown.
