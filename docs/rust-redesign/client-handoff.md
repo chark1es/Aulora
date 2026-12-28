@@ -6,6 +6,9 @@ This implements the [client replacement contract](architecture.md#client-replace
 No file here contains a password, token, cookie or cached server endpoint. 2.0 asks each
 address for its endpoints and requires a new sign-in.
 
+[Beside Aulora 2](../releases.md#beside-aulora-2) says how people get the 2.0 app, and what its packages must
+keep so that the 1.x updater can install them.
+
 ## Where the native files are
 
 Both files are in `migration/v1` under the private data directory of `dev.spwnd.aulora`. 2.0

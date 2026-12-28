@@ -6,8 +6,7 @@ const output = "dist/release-desktop";
 mkdirSync(output, { recursive: true });
 let artifacts = 0;
 for (const file of readdirSync(source, { recursive: true })) {
-  if (!/\.(dmg|app\.tar\.gz|app\.tar\.gz\.sig|exe|exe\.sig|AppImage|AppImage\.sig|deb)$/.test(file))
-    continue;
+  if (!/\.(dmg|(app\.tar\.gz|exe|AppImage|deb)(\.sig)?)$/.test(file)) continue;
   let name = basename(file);
   if (name === "Aulora.app.tar.gz" || name === "Aulora.app.tar.gz.sig") {
     name = `Aulora_${process.env.RELEASE_VERSION}_${process.env.RELEASE_PLATFORM}.app.tar.gz${name.endsWith(".sig") ? ".sig" : ""}`;

@@ -10,6 +10,7 @@ const ARTIFACTS = [
   "Aulora_1.0.0_darwin-x86_64.app.tar.gz",
   "Aulora_1.0.0_x64-setup.exe",
   "Aulora_1.0.0_amd64.AppImage",
+  "Aulora_1.0.0_amd64.deb",
 ];
 const EXTRA_SUFFIXES = [
   "_android.apk",
@@ -53,7 +54,10 @@ test("release assembly keeps both Mac architectures and refuses incomplete relea
     await assembleRelease("1.0.0", "chark1es/Aulora", notes);
     const manifest = JSON.parse(readFileSync(join(dist, "latest.json"), "utf8"));
     expect(manifest.notes).toBe(notes);
-    expect(Object.keys(manifest.platforms)).toHaveLength(4);
+    expect(Object.keys(manifest.platforms)).toHaveLength(5);
+    // The updater of an installed Debian package refuses an AppImage.
+    expect(manifest.platforms["linux-x86_64"].url).toMatch(/\.AppImage$/);
+    expect(manifest.platforms["linux-x86_64-deb"].url).toMatch(/_amd64\.deb$/);
     expect(manifest.platforms["darwin-aarch64"].url).not.toBe(
       manifest.platforms["darwin-x86_64"].url,
     );

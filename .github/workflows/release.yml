@@ -43,6 +43,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       build: ${{ steps.plan.outputs.build }}
       publish: ${{ steps.plan.outputs.publish }}
+      latest: ${{ steps.plan.outputs.latest }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -82,7 +83,8 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version }}
       build-number: ${{ format('{0}', github.run_number) }}
-      play-track: ${{ inputs.play-track || vars.PLAY_TRACK }}
+      # Once 2.0 is on this listing, a 1.x build would replace it on people's phones.
+      play-track: ${{ vars.STORES_SERVE_2 != 'true' && (inputs.play-track || vars.PLAY_TRACK) || '' }}
       release-notes: ${{ inputs.notes }}
 
   images:
@@ -193,6 +195,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      LATEST: ${{ needs.plan.outputs.latest }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -208,11 +211,12 @@ jobs:
           else
             gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Aulora ${RELEASE_VERSION}" --notes-file dist/release/RELEASE_NOTES.md dist/release/*
           fi
-          gh release edit "$tag" --notes-file dist/release/RELEASE_NOTES.md --draft=false --latest
+          gh release edit "$tag" --notes-file dist/release/RELEASE_NOTES.md --draft=false --latest="$LATEST"
 
   testflight:
     name: Upload iOS build to TestFlight
     needs: [plan, publish]
+    if: vars.STORES_SERVE_2 != 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/mobile-testing.yml

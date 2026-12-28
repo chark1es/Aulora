@@ -2,7 +2,7 @@
 //! they do what the keys do and show the keys in force. Other systems have no
 //! menu bar in 01g. They reach the same commands through Jump and the keys.
 use super::*;
-use aulora_workspace::commands::{COMMANDS, Keymap};
+use aulora_workspace::commands::COMMANDS;
 
 /// Runs a command in the window that is in front.
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
@@ -94,6 +94,9 @@ pub fn menu_bar(state: MenuState) -> Vec<gpui::Menu> {
         bar(
             "Edit",
             vec![
+                MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+                line(),
                 MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
                 MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
                 MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
@@ -127,6 +130,11 @@ pub fn menu_bar(state: MenuState) -> Vec<gpui::Menu> {
                 item("next-pane"),
                 item("previous-pane"),
                 item("other-pane"),
+                line(),
+                item("split-left"),
+                item("split-right"),
+                item("pane-left"),
+                item("pane-right"),
             ],
         ),
         bar("Call", call_items(state.call)),
@@ -143,64 +151,68 @@ pub fn dock_menu(call: CallState) -> Vec<MenuItem> {
     call_items(call)
 }
 
-/// Bindings that let macOS show and match the menu items' keys. Mute and
-/// Deafen are bound only during a call (I-15).
-pub fn menu_keys(keymap: &Keymap, call: bool) -> Vec<KeyBinding> {
-    COMMANDS
+/// Bindings that let macOS show the menu items' keys, and match them while no
+/// window is open. Call this again when the shortcuts change, and not more
+/// often. It replaces every binding of the app.
+///
+/// No window has the context they ask for. A binding would run before the
+/// shell's own key handler, which knows whether the key is held down, came from
+/// an arrow (I-14) or is free outside a call (I-15).
+pub fn bind_menu_keys(cx: &mut App) {
+    let nowhere = KeyBindingContextPredicate::parse("MenuBar").expect("a valid context");
+    let nowhere = std::rc::Rc::new(nowhere);
+    let keymap = settings::Settings::get(cx).keymap();
+    let keys: Vec<_> = COMMANDS
         .iter()
-        .filter(|command| call || !matches!(command.id, "mute" | "deafen"))
         .filter_map(|command| {
             let chord = keymap.chord(command.id)?.to_string();
-            let action = RunCommand { id: command.id };
-            // GPUI keeps bindings for the life of the app and asks for a
-            // static string. There are a few dozen.
-            Some(KeyBinding::new(
-                Box::leak(chord.into_boxed_str()),
-                action,
-                None,
-            ))
+            let action = Box::new(RunCommand { id: command.id });
+            KeyBinding::load(&chord, action, Some(nowhere.clone()), false, None, cx).ok()
         })
-        .collect()
+        .collect();
+    cx.clear_key_bindings();
+    input::bind(cx);
+    cx.bind_keys(keys);
 }
 
 impl Shell {
-    pub fn call_state(&self) -> CallState {
-        CallState {
-            active: self.call,
-            muted: self.muted,
-            deafened: self.deafened,
-        }
+    pub fn call_state(&self, cx: &App) -> CallState {
+        *self.call.read(cx)
     }
 
-    pub fn menu_state(&self) -> MenuState {
+    /// Changes the call for every window.
+    pub(super) fn change_call(
+        &mut self,
+        change: impl FnOnce(&mut CallState),
+        cx: &mut Context<Self>,
+    ) {
+        self.call.update(cx, |call, cx| {
+            change(call);
+            cx.notify();
+        });
+    }
+
+    pub fn menu_state(&self, cx: &App) -> MenuState {
         MenuState {
-            call: self.call_state(),
+            call: self.call_state(cx),
             tab_open: !self.detached,
         }
     }
 
     /// The tray's and the Dock's call commands, also without a window.
     pub fn call_command(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.call {
+        if !self.call_state(cx).active {
             return;
         }
         match id {
             "mute" | "deafen" => self.call_key(id == "mute", cx),
             "leave-call" => {
-                self.call = false;
+                self.change_call(|call| *call = CallState::default(), cx);
                 self.feedback.toast = None;
                 cx.notify();
             }
             _ => {}
         }
-    }
-
-    /// Goes on with the call of a window that was closed to the background.
-    pub fn resume_call(&mut self, call: CallState, cx: &mut Context<Self>) {
-        self.call = call.active;
-        self.muted = call.muted;
-        self.deafened = call.deafened;
-        cx.notify();
     }
 }
 
@@ -264,10 +276,75 @@ mod tests {
         }
         assert_eq!(find(idle, "close-tab").1, "Close Window");
         assert_eq!(find(call, "close-tab").1, "Close Tab");
-        let keymap = Keymap::default();
-        assert_eq!(
-            menu_keys(&keymap, true).len(),
-            menu_keys(&keymap, false).len() + 2
-        );
+    }
+
+    /// The menu shows the keys, and the shell's own handler acts on them.
+    #[test]
+    fn menu_keys_leave_the_rules_to_the_shell() {
+        use std::{cell::Cell, rc::Rc};
+        let (mut v, s) = crate::tests::shell();
+        let (chosen, closing) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        v.update(|_, cx| {
+            let count = chosen.clone();
+            cx.on_action(move |_: &RunCommand, _| count.set(count.get() + 1));
+            let count = closing.clone();
+            cx.subscribe(&s, move |_, _: &CloseRequested, _| {
+                count.set(count.get() + 1)
+            })
+            .detach();
+            let bound = |cx: &App| cx.key_bindings().borrow().bindings().len();
+            let fields = bound(cx);
+            bind_menu_keys(cx);
+            let once = bound(cx);
+            assert!(once > fields + 30);
+            bind_menu_keys(cx);
+            assert_eq!(bound(cx), once, "they don't pile up");
+            let keys = cx.key_bindings();
+            let quit = RunCommand { id: "quit" };
+            assert!(keys.borrow().bindings_for_action(&quit).next().is_some());
+        });
+        let mac = cfg!(target_os = "macos");
+        let hold = |v: &mut VisualTestContext, key: &str| {
+            let os = v.read(|cx| cx.platform_info().os);
+            v.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse_with_os(key, os).unwrap(),
+                is_held: true,
+                prefer_character_input: false,
+            });
+            v.run_until_parked();
+        };
+        for _ in 0..10 {
+            hold(&mut v, if mac { "cmd-w" } else { "ctrl-w" });
+        }
+        // Held, the key stops at the empty pane.
+        v.update(|_, cx| assert!(s.read(cx).detached));
+        assert_eq!((chosen.get(), closing.get()), (0, 0));
+        if mac {
+            crate::tests::press(&mut v, "cmd-w");
+            assert_eq!((chosen.get(), closing.get()), (0, 1));
+        }
+        // Typing in a field still works.
+        crate::tests::press(&mut v, if mac { "cmd-k" } else { "ctrl-k" });
+        crate::tests::type_text(&mut v, "map");
+        crate::tests::press(&mut v, "backspace");
+        v.update(|_, cx| assert_eq!(s.read(cx).query.read(cx).content, "ma"));
+    }
+
+    #[test]
+    fn the_arrow_keys_stop_at_the_last_pane() {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let (mut v, s) = crate::tests::shell();
+        v.update(|_, cx| bind_menu_keys(cx));
+        let mut pane = |key: &str| {
+            crate::tests::press(&mut v, key);
+            v.update(|_, cx| s.read(cx).workspace.focused())
+        };
+        assert_eq!(pane("alt-cmd-right"), DRIVE);
+        assert_eq!(pane("alt-cmd-right"), DRIVE);
+        assert_eq!(pane("alt-cmd-left"), CHAT);
+        assert_eq!(pane("alt-cmd-left"), CHAT);
+        assert_eq!(pane("shift-f6"), DRIVE);
     }
 }

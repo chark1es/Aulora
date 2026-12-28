@@ -168,6 +168,24 @@ impl Shell {
         Ok(())
     }
 
+    /// Fits this window to the servers of the shared profile.
+    pub(super) fn follow_profile(&mut self, cx: &mut Context<Self>) {
+        let count = self.profile.read(cx).servers.len();
+        self.fit_servers(count, cx);
+        self.open_absent(cx);
+        self.leave_samples(cx);
+        // A server that went live has other things to find.
+        self.lookup.dirty = true;
+    }
+
+    /// A new tab for a server that isn't necessarily the one on screen.
+    fn allocate_on(&mut self, server: usize, route: Tab, cx: &mut Context<Self>) -> Tab {
+        let shown = std::mem::replace(&mut self.server, server);
+        let tab = self.allocate(route, cx);
+        self.server = shown;
+        tab
+    }
+
     fn workspace_of(&mut self, server: usize) -> Option<&mut Workspace> {
         if server == self.server {
             Some(&mut self.workspace)
@@ -176,11 +194,26 @@ impl Shell {
         }
     }
 
+    /// What was written in a sample conversation goes with it, or quitting would
+    /// ask about messages that nobody can find or send.
+    fn leave_sample_drafts(&mut self, live: &[usize], cx: &mut Context<Self>) {
+        let gone = |(server, route): &drafts::DraftKey| {
+            live.contains(server) && features::typed(*route).is_none()
+        };
+        self.views.drafts.retain(|key, _| !gone(key));
+        self.views.replies.retain(|key, _| !gone(key));
+        self.views.edits.retain(|(_, key), _| !gone(key));
+        if let Some(shared) = self.shared_chat.clone() {
+            shared.update(cx, |shared, _| shared.forget(gone));
+        }
+    }
+
     /// Closes the sample tabs of servers that have gone live. What they show
     /// doesn't exist there.
     pub(super) fn leave_samples(&mut self, cx: &mut Context<Self>) {
         let servers = &self.profile.read(cx).servers;
         let live: Vec<_> = (0..servers.len()).filter(|i| servers[*i].live).collect();
+        self.leave_sample_drafts(&live, cx);
         let shown = self.server;
         for server in live {
             let open: Vec<_> = self.views.routes.keys().copied().collect();
@@ -200,10 +233,10 @@ impl Shell {
                 continue;
             }
             if samples.len() == tabs.len() {
-                self.server = server;
-                let inbox = self.allocate(INBOX, cx);
-                *self.workspace_of(server).unwrap() = Workspace::new(CHAT, inbox);
-                self.server = shown;
+                let inbox = self.allocate_on(server, INBOX, cx);
+                if let Some(workspace) = self.workspace_of(server) {
+                    *workspace = Workspace::new(CHAT, inbox);
+                }
             } else if let Some(workspace) = self.workspace_of(server) {
                 for tab in &samples {
                     workspace.close(*tab);
@@ -236,6 +269,9 @@ impl Shell {
         let count = count.max(self.views.closed.len());
         self.views.closed.resize_with(count, Vec::new);
         self.design_tail.resize_with(count, Vec::new);
+        while self.server_tiles.len() < count {
+            self.server_tiles.push(cx.focus_handle().tab_stop(true));
+        }
     }
 }
 

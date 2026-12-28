@@ -171,6 +171,44 @@ fn text_still_being_composed_is_not_saved_or_submitted() {
 }
 
 #[test]
+fn text_composed_while_a_peer_edits_the_entry_joins_its_edit() {
+    let (mut view, shell) = open();
+    let item = entry(&view, &shell, Section::Packing, 0);
+    focus(&mut view, &shell, |v, cx| v.handles(item, cx).text);
+    press(&mut view, "enter");
+    let old = texts(&view, &shell, Section::Packing)[0].clone();
+    let compose = |view: &mut VisualTestContext, done: bool| {
+        view.update(|w, cx| {
+            let field = shell.read(cx).views.notes[&TAB].field.clone();
+            field.update(cx, |f, cx| {
+                if done {
+                    f.unmark_text(w, cx);
+                } else {
+                    f.replace_and_mark_text_in_range(None, "地図", None, w, cx);
+                }
+            })
+        });
+        view.run_until_parked();
+    };
+    compose(&mut view, false);
+    view.update(|_, cx| {
+        let notes = shell.read(cx).notes.clone();
+        notes.update(cx, |notes, cx| {
+            assert!(notes[0].edit(item, &format!("Two: {old}")));
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    compose(&mut view, true);
+    let joined = format!("Two: {old}地図");
+    assert_eq!(texts(&view, &shell, Section::Packing)[0], joined);
+    view.update(|_, cx| {
+        let field = &shell.read(cx).views.notes[&TAB].field;
+        assert_eq!(field.read(cx).content, joined);
+    });
+}
+
+#[test]
 fn focus_survives_an_entry_removed_in_another_window() {
     let (mut view, shell) = open();
     let item = entry(&view, &shell, Section::Packing, 0);

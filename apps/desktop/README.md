@@ -126,6 +126,9 @@ Windows host**; cargo-xwin only produces NSIS.
 
 ## Updates
 
+An update never leaves the major version. How people get to 2.0 is in
+[Beside Aulora 2](../../docs/releases.md#beside-aulora-2).
+
 Release builds check `https://github.com/chark1es/Aulora/releases/latest/download/latest.json`,
 check automatically at startup and every six hours. **Your settings → Updates**
 shows the installed version and offers **Check for updates**, **Download update**,

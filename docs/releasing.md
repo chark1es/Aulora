@@ -125,7 +125,7 @@ The desktop updater reads an optional top-level `rollout` percentage from the st
 
 - [ ] Review the release notes (GitHub Releases is the changelog). Later versions generate notes automatically; supply the manual Release workflow's `notes` input, or commit `docs/release-notes-vX.Y.Z.md` and add a `checkedInNotes` case before merging the version bump, to include known limitations and any migration steps.
 - [ ] Download the candidate `complete-release` artifact and inspect every distributable.
-- [ ] Verify `latest.json` has all four desktop updater targets and valid signatures.
+- [ ] Verify `latest.json` has all five desktop updater targets, including `linux-x86_64-deb`, and valid signatures.
 - [ ] Verify `SHA256SUMS`, license/notice files, and the web/docs and legal ZIP contents.
 - [ ] Host the docs site and privacy policy at stable public URLs and test navigation on desktop and mobile.
 - [ ] Merge the version bump to publish, or manually dispatch Release on `main` with `publish=true` for an unpublished current version.

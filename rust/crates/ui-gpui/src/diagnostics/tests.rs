@@ -66,7 +66,7 @@ fn a_report_describes_the_panes_without_naming_what_is_open() {
     let (mut v, s) = shell();
     v.update(|w, cx| {
         s.update(cx, |s, cx| s.navigate(GENERAL, w, cx));
-        let report = s.read(cx).diagnostic_report(w, cx);
+        let report = Log::new().report(&s.read(cx).diagnostic_state(w, cx));
         for part in [
             "Panes 2",
             "1, focused:",
@@ -97,12 +97,40 @@ fn the_screen_copies_what_it_shows_and_clears_it() {
         press(&mut v, "shift-tab");
     }
     assert_eq!(crate::tests::focused(&mut v), id("diagnostics.copy"));
-    press(&mut v, "enter");
-    v.update(|_, cx| {
-        let copied = cx.read_from_clipboard().and_then(|it| it.text()).unwrap();
-        assert!(copied.contains("a distinct failure"), "{copied}");
-        assert_eq!(s.read(cx).feedback.announcement, "Diagnostics copied");
+    let copied = |v: &mut VisualTestContext| {
+        press(v, "enter");
+        let item = v.update(|_, cx| cx.read_from_clipboard());
+        item.and_then(|it| it.text()).unwrap()
+    };
+    let report = copied(&mut v);
+    assert!(report.contains("a distinct failure"), "{report}");
+    // One that comes right before Copy has not been on screen yet.
+    let report = v.update(|_, cx| {
+        let screen = s.read(cx).views.screens[&tab].view();
+        let view = screen.downcast::<view::DiagnosticsView>().unwrap();
+        view.update(cx, |view, cx| {
+            record(Level::Error, "test", "a later failure");
+            view.copy(cx);
+        });
+        cx.read_from_clipboard().and_then(|it| it.text()).unwrap()
     });
+    assert!(report.contains("a distinct failure"), "{report}");
+    assert!(!report.contains("a later failure"), "{report}");
+    v.update(|_, cx| assert_eq!(s.read(cx).feedback.announcement, "Diagnostics copied"));
+    // The oldest entry of a full log is on screen as well as in the report.
+    for i in 0..MAX_ENTRIES {
+        record(Level::Info, "test", format!("filler {i}"));
+    }
+    v.executor().advance_clock(at(2));
+    v.run_until_parked();
+    v.update(|w, cx| w.draw(cx).clear(cx));
+    let report = copied(&mut v);
+    let page = tree(&mut v).to_string();
+    let lines: Vec<_> = report.lines().filter(|it| it.contains("filler")).collect();
+    assert!(lines.len() > MAX_ENTRIES / 2);
+    for line in lines {
+        assert!(page.contains(line), "{line} is only in the report");
+    }
     press(&mut v, "tab");
     press(&mut v, "tab");
     press(&mut v, "enter");

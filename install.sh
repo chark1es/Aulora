@@ -88,10 +88,11 @@ lower_slug() {
 # --- release checkout -------------------------------------------------------
 
 # Installs come from a GitHub release: a checkout whose HEAD is exactly a stable
-# vX.Y.Z tag. On any other ref the installer moves a clean checkout to the newest
-# stable tag (detached) and runs itself again from there. A dirty tree, a failed
+# v1.Y.Z tag. On any other ref the installer moves a clean checkout to the newest
+# of these (detached) and runs itself again from there. It never moves to 2.0,
+# which is another server with an installer of its own. A dirty tree, a failed
 # fetch, or --allow-any-branch leaves the checkout alone.
-STABLE_TAG_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+STABLE_TAG_RE='^v1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
 head_stable_tag() {
   git -C "$ROOT" tag --points-at HEAD 2>/dev/null | grep -E "$STABLE_TAG_RE" | sort -V | tail -n 1 || true

@@ -1,7 +1,7 @@
 //! Preferences that every window shares, and the Settings screen. The app
 //! stores them: see [`Saved`]. Nothing here is private.
 use super::*;
-use aulora_workspace::commands::Keymap;
+use aulora_workspace::commands::{Keymap, Shifted};
 
 mod view;
 pub(super) use view::SettingsFeature;
@@ -56,6 +56,8 @@ pub(super) fn init(cx: &mut App) {
         keymap: Keymap::default(),
         system: System::default(),
     });
+    follow_keyboard(cx);
+    cx.on_keyboard_layout_change(follow_keyboard).detach();
     set_text_size(100, cx);
     cx.on_text_scale_factor_change(|cx| {
         let size = Settings::get(cx).text_size;
@@ -65,6 +67,30 @@ pub(super) fn init(cx: &mut App) {
     features::reset();
     features::register(SettingsFeature);
     features::register(diagnostics::DiagnosticsFeature);
+}
+
+/// What Shift makes of a digit depends on the keyboard layout. macOS tells that
+/// with each key press and has no shortcut with both.
+fn follow_keyboard(cx: &mut App) {
+    let shifted = if cfg!(target_os = "windows") {
+        let mapper = cx.keyboard_mapper().clone();
+        Shifted::ask(|key| {
+            let press = Keystroke {
+                modifiers: Modifiers::shift(),
+                key: key.to_owned(),
+                key_char: None,
+            };
+            let mapped = mapper.map_key_equivalent(press, false);
+            Some(mapped.inner().key.clone())
+        })
+    } else if cfg!(target_os = "linux") && !cfg!(test) {
+        // The tests' layout has a name of its own and US keys.
+        Shifted::named(cx.keyboard_layout().name())
+    } else {
+        Shifted::default()
+    };
+    let keymap = &mut cx.global_mut::<Settings>().keymap;
+    keymap.set_shifted(shifted);
 }
 
 impl Settings {
@@ -88,7 +114,8 @@ impl Settings {
             .into_iter()
             .min_by_key(|size| size.abs_diff(saved.text_size))
             .unwrap_or(100);
-        let mut keymap = Keymap::default();
+        // Keep what it knows about the keyboard.
+        let mut keymap = Self::get(cx).keymap.fresh();
         keymap.apply(&saved.keys);
         Self::change(cx, |settings| {
             settings.text_size = text_size;

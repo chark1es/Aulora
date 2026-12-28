@@ -58,7 +58,7 @@ impl Shell {
     fn channel_header(&self, tab: Tab, dock: bool, cx: &Context<Self>) -> Div {
         let colors = self.colors();
         let route = self.views.routes[&tab];
-        let in_call = route == DESIGN && self.call;
+        let in_call = route == DESIGN && self.call_state(cx).active;
         let id = if route == DESIGN {
             "heading.design"
         } else {
