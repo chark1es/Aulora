@@ -14,7 +14,7 @@ use aulora_api::{
     identity::{Device, GetMe, Me},
 };
 use aulora_api_client::News;
-use aulora_client_chat::{Names, text::Unsendable};
+use aulora_client_chat::{Names, text::Unsendable, unread::Total};
 use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Slot, Talks,
 };
@@ -96,6 +96,8 @@ pub struct People {
     /// This computer has data and battery to spare. Not known at first.
     spare: bool,
     talking: BTreeMap<u64, Talking>,
+    /// What waits in each account, from whoever knows more than its lists do.
+    waiting: BTreeMap<u64, Total>,
     /// What came of work on a store, in its order.
     backs: async_channel::Sender<(u64, Vec<Back>)>,
 }
@@ -240,6 +242,7 @@ impl People {
             said: vec![],
             spare: false,
             talking: BTreeMap::new(),
+            waiting: BTreeMap::new(),
             backs,
         });
         aulora_feature::install(features::Behind(people.downgrade()), cx);
@@ -317,12 +320,14 @@ impl People {
             } else {
                 Presence::Offline
             };
+            let waiting = self.waiting.get(&account.number).copied();
+            let waiting = waiting.unwrap_or_else(|| account.waiting());
             Some(Server {
                 id: id_of(account)?,
                 name: account.name().to_owned().into(),
                 monogram: monogram(account.name()),
-                for_you: account.waiting().for_you,
-                unread: account.waiting().activity,
+                for_you: waiting.for_you,
+                unread: waiting.activity,
                 live: true,
                 account: Some(profile::Account {
                     name: me
@@ -336,6 +341,15 @@ impl People {
         let mut profile = Profile::nobody();
         profile.servers = self.accounts().all().iter().filter_map(server).collect();
         profile
+    }
+
+    /// What waits for the person in this account, from now on instead of what its lists say:
+    /// with their levels and mutes, and also what isn't a message.
+    pub fn set_waiting(&mut self, number: u64, total: Total, cx: &mut Context<Self>) {
+        let is_here = self.accounts().account(number).is_some();
+        if is_here && self.waiting.insert(number, total) != Some(total) {
+            cx.notify();
+        }
     }
 
     fn handle(&mut self, happened: Happened, cx: &mut Context<Self>) {
@@ -726,6 +740,7 @@ impl People {
                 by_server,
             } => {
                 self.names.remove(number);
+                self.waiting.remove(number);
                 self.talking.remove(number);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);

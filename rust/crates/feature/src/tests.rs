@@ -265,6 +265,37 @@ fn nothing_goes_on_without_the_account(cx: &mut TestAppContext) {
     cx.update(|_| drop(board));
 }
 
+/// What belongs to the app and not to one account.
+struct Bell {
+    heard: usize,
+    _hears: Option<Subscription>,
+}
+
+#[gpui::test]
+fn the_app_itself_hears_of_every_account(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let number = stage.access.number();
+    let bell = cx.update(|cx| {
+        cx.new(|cx| Bell {
+            heard: 0,
+            _hears: hear_all(cx, |bell: &mut Bell, told, _| {
+                let left = matches!(told, Told::Left { .. });
+                bell.heard += usize::from(left);
+            }),
+        })
+    });
+    cx.update(|cx| {
+        let own = numbered(number, cx).unwrap();
+        assert_eq!(own.server(cx).as_deref(), Some(SERVER));
+        assert!(numbered(number + 1, cx).is_none());
+        let count = decide(cx, |accounts, _| (accounts.all().len(), vec![]));
+        assert_eq!(count, Some(1));
+    });
+    stage.play(cx, Played::sign_out);
+    assert_eq!(bell.read_with(cx, |bell, _| bell.heard), 1);
+    cx.update(|cx| assert!(numbered(number, cx).is_none()));
+}
+
 /// A file of six bytes, for a server that takes four at a time.
 fn upload(stage: &Stage, cx: &mut TestAppContext) -> Entity<Sending> {
     let start = Start {

@@ -60,6 +60,8 @@ register(Board { /* … */ });
   that doesn't exist.
 - **Places.** `Screen::anchor` returns the ID of a place to come back to, such as
   the top row. It is written to disk, so return an ID and never content.
+- **What is in front.** `Shell::in_front` says what someone sees in a window, so that no notice comes for it. If a
+  screen shows a part of its object, such as a thread, `Screen::within` names it, or says that something covers it all.
 - **Unsaved work.** Every feature that takes input follows this contract:
   1. `Screen::unsaved` says whether the screen holds work that is nowhere else.
      The shell then asks before the screen is closed or replaced, and the app

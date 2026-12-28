@@ -65,6 +65,12 @@ pub trait Screen: 'static {
     fn anchor(&self, _cx: &App) -> Option<String> {
         None
     }
+    /// What of its object someone sees right now beside the object itself, such as the ID of an
+    /// open thread. `None` while something else is in its place, like a picture over a
+    /// conversation. It decides what [`Shell::in_front`] says, and so what needs no notice.
+    fn within(&self, _cx: &App) -> Option<Vec<String>> {
+        Some(vec![])
+    }
     /// Shows a place from [`Self::anchor`] or a link. It may no longer exist.
     fn show(&self, _anchor: &str, _cx: &mut App) {}
 
@@ -100,6 +106,43 @@ pub trait Screen: 'static {
     /// Opens the screen's own Find. False leaves Mod+F without an effect.
     fn find(&self, _w: &mut Window, _cx: &mut App) -> bool {
         false
+    }
+}
+
+/// Something that is in front of whoever looks at a window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    /// The ID of the server.
+    pub server: SharedString,
+    pub route: Route,
+    /// From [`Screen::within`].
+    pub within: Vec<String>,
+}
+
+impl Shell {
+    /// What someone sees in this window now, one for each pane. Empty unless they work in it.
+    /// Ask when something arrives: the shell doesn't hear of changes inside a screen.
+    pub fn in_front(&self, w: &Window, cx: &App) -> Vec<Seen> {
+        if !w.is_window_active() || self.has_cover() || self.detached {
+            return vec![];
+        }
+        let Some(server) = self.profile.read(cx).at(self.server) else {
+            return vec![];
+        };
+        let leaves = self.workspace.root().leaves();
+        let seen = leaves.iter().filter_map(|leaf| {
+            let tab = leaf.active();
+            let within = match self.views.screens.get(&tab) {
+                Some(screen) => screen.within(cx)?,
+                None => vec![],
+            };
+            Some(Seen {
+                server: server.id.clone(),
+                route: route_of(*self.views.routes.get(&tab)?)?,
+                within,
+            })
+        });
+        seen.collect()
     }
 }
 

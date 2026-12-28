@@ -91,6 +91,12 @@ impl Screen for WorkspaceScreen {
         let find = || view.find.as_ref().map(|find| find.focus_handle(cx));
         chat.or_else(find).unwrap_or_else(|| view.focus.clone())
     }
+    fn within(&self, cx: &App) -> Option<Vec<String>> {
+        match &self.0.read(cx).chat {
+            Some(chat) => chat.read(cx).within(),
+            None => Some(vec![]),
+        }
+    }
     /// The place in a conversation is one of its messages.
     fn show(&self, anchor: &str, cx: &mut App) {
         if let Some(message) = Id::new(anchor) {
