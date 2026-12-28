@@ -21,12 +21,13 @@ The measurements above still decide whether it is enough.
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
 
-- **Typing in a very long note, before 2.0.** Not measured yet. The workflow
-  `rust-typing.yml` measures a note of 500 paragraphs by hand: on the desktop
-  with a screen reader and without one, and the part that both phones share, beside 2,000 other notes. A letter
-  should fit into one frame. With a screen reader, every frame describes the whole text again: if that is too slow,
-  keep the description of the lines that didn't change, as `input/shape.rs` does for shaping. On the phones, the
-  lists that a page covers are made again with every letter: if that is too slow, keep them until the next pause.
+- **Typing in a very long note on the phones, before 2.0.** The part that both share is fast enough. The field and
+  the lists of the apps aren't measured yet. The iPhone's `fit` in `paper.rs` measures the height of the whole text
+  again with every letter. That is measured on the simulator, once it has its server.
+- **Typing in a very long note with a screen reader, on a slow computer.** Every frame describes the whole text to the
+  screen reader again. That takes half a frame on a fast machine, so a slow laptop could leave out frames. Nothing to
+  do now. If anybody says that typing is slow, look at this first: keep the description of the lines that didn't
+  change, as `input/shape.rs` does for shaping. The numbers are in [the notes' README](crates/notebook/README.md).
 
 ## Desktop shell (M1)
 

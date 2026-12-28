@@ -894,8 +894,8 @@ fn how_long_a_key_takes() {
     phone.begin(&long);
     let (account, paper) = (phone.account, paper("n0"));
     let mut text = long.body.clone();
-    let mut times = vec![];
-    for _ in 0..200 {
+    let (mut times, mut pauses) = (vec![], vec![]);
+    for typed in 1..=200 {
         text.push('a');
         let end = text.encode_utf16().count();
         let typing = Typing {
@@ -909,18 +909,30 @@ fn how_long_a_key_takes() {
         let client = &mut phone.client;
         let mut out = client.wrote_page((account, &paper, 1), typing, now);
         // What waits for a pause comes between two letters, and holds up the next one.
-        if client.wake().is_some_and(|at| at <= now.ticks) {
+        let pauses_now = client.wake().is_some_and(|at| at <= now.ticks);
+        if pauses_now {
+            let begun = std::time::Instant::now();
             out.extend(client.tick(now));
+            pauses.push(begun.elapsed().as_micros().to_string());
         }
         let page = client.page(account, &paper, now).unwrap();
-        let open = client.open();
+        let open = client.open().unwrap();
         times.push(begun.elapsed().as_micros().to_string());
-        assert!(page.fields[1].fill.is_none() && open.is_some());
+        assert!(page.fields[1].fill.is_none());
+        if pauses_now {
+            // The whole text was read again: the note below the fields ends with every letter.
+            let (_, screens) = open.stack.unwrap();
+            let [.., reading, _] = &screens[..] else {
+                panic!("no note below its fields")
+            };
+            let last = &reading.rows.last().unwrap().detail;
+            assert_eq!(last.len() - last.trim_end_matches('a').len(), typed);
+        }
         phone.settle(out);
     }
-    println!(
-        "typing: Shared part of the phones | {} | {}",
-        text.split("\n\n").count(),
-        times.join(" ")
-    );
+    assert!(pauses.len() > 10);
+    let paragraphs = text.split("\n\n").count();
+    let (times, pauses) = (times.join(" "), pauses.join(" "));
+    println!("typing: Shared part of the phones | {paragraphs} | {times}");
+    println!("typing: Of that, a pause in typing | {paragraphs} | {pauses}");
 }

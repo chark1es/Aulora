@@ -76,3 +76,17 @@ There are no favourites and no sharing of single notes in the API. Everyone who 
 
 The device keeps the texts of the 100 notes that were read last, and what isn't saved up to 1 MiB for each note.
 Collections 24 to 28 of the store are the ones used here.
+
+## How long a letter takes
+
+In a note of 500 paragraphs, over 200 letters, on 28 December 2026 (commit `cd3fdca3`):
+
+| | Median | 95th percentile | Worst |
+| --- | ---: | ---: | ---: |
+| Desktop, with a screen reader | 8.1 ms | 8.2 ms | 14.7 ms |
+| Desktop, without one | 1.6 ms | 2.5 ms | 5.9 ms |
+| Shared part of the phones | 1.0 ms | 1.1 ms | 1.2 ms |
+
+One frame has 16.7 ms. This was a machine of GitHub's with an Intel Xeon 6975P-C, which is fast. A phone is several times
+slower, and its own field and lists come on top: those aren't measured yet. The workflow `rust-typing.yml` measures
+again, by hand.
