@@ -461,7 +461,10 @@ impl Act for api::GetLink {
             .await
             .map_err(from_sync)?;
         // Only they can approve it, so nobody else gets what that takes.
-        let holder = holder_of(&mut *state.pool().acquire().await?, &self.link).await?;
+        let holder = {
+            let mut db = state.pool().acquire().await?;
+            holder_of(&mut db, &self.link).await?
+        };
         let is_holder = holder.as_deref() == Some(caller.user.as_str());
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let copy = status.copy.map(|copy| {

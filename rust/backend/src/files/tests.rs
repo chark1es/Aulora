@@ -743,6 +743,59 @@ async fn a_file_that_nobody_can_show_costs_an_engine_only_once() {
     world.server.close().await;
 }
 
+/// An engine reads a whole file for each edit, and for each version that somebody looks at first.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_keeps_the_engines_busy_waits_and_nobody_else_does() {
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, open_channel(), vec![]).await;
+    let editor = std::sync::Arc::new(Appending::default());
+    let shared: std::sync::Arc<dyn Editor> = editor.clone();
+    use_editors(&world.server.state, vec![shared]);
+    let view = |revision| View {
+        file: file(1),
+        revision,
+        part: 0,
+    };
+    let edit = |save: &str| Edit {
+        file: file(1),
+        once: once(&world, save),
+        base: made.head,
+        edits: comments(&["more"]),
+        beside: false,
+    };
+    // So much is left of what Mira may do at once.
+    let left = async |tokens: u32| {
+        let now = world.server.now();
+        let set = format!(
+            "INSERT INTO rate_limits (key, tokens, at) VALUES ('files.engine:mira', {tokens}, {now})
+             ON CONFLICT (key) DO UPDATE SET tokens = excluded.tokens, at = excluded.at"
+        );
+        world.sql(&set).await;
+    };
+    left(1).await;
+    world.act("mira", &view(made.head)).await.unwrap();
+    // It is in memory now, and costs nothing.
+    world.act("mira", &view(made.head)).await.unwrap();
+    let before = editor.called();
+    let refused = world.act("mira", &edit("e")).await.unwrap_err();
+    assert_eq!(refused.code, Code::RateLimited);
+    assert!(refused.retry_after_ms.is_some());
+    assert_eq!(editor.called(), before);
+    world.act("theo", &edit("f")).await.unwrap();
+
+    // A second later the same edit goes in. If its answer was lost, it is there at once.
+    world.server.advance(1_000);
+    let wanted = edit("e");
+    let (saved, _) = saved_as(world.act("mira", &wanted).await.unwrap());
+    left(0).await;
+    let again = saved_as(world.act("mira", &wanted).await.unwrap());
+    assert_eq!(again.0, saved);
+    let refused = world.act("mira", &view(saved.head)).await.unwrap_err();
+    assert_eq!(refused.code, Code::RateLimited);
+    world.act("theo", &view(saved.head)).await.unwrap();
+    world.server.close().await;
+}
+
 /// The log's snapshot is older than its wait for the policy. Without the row that every
 /// change of policy moves on, it would go on with rights that are gone.
 #[tokio::test(flavor = "multi_thread")]
