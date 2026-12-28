@@ -57,8 +57,8 @@ The measurements above still decide whether it is enough.
   work is lost there. Nobody has tried it on a real desktop yet, so check it at
   Checkpoint B. On macOS Aulora cancels the logout and asks. Windows waits for the
   answer and shows the reason.
-- **Back from the tray,** conversations and notes go on in the same field, but not in the one over the list
-  of conversations. Boards, Drive, GitHub and Calendar begin where their pages do. Each needs `Screen::part` and `Screen::come_back`.
+- **Back from the tray,** conversations and notes go on in the same field.
+  Boards, Drive, GitHub and Calendar begin where their pages do. Each needs `Screen::part` and `Screen::come_back`.
 - **A tab let go outside its window on Wayland** goes to the window that the
   pointer enters within 0.2 seconds, and otherwise gets a window of its own.
   Wayland says neither where windows are nor where a drag ended, and GPUI's raw

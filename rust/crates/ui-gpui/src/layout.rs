@@ -316,10 +316,18 @@ impl Shell {
     fn begin_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         if std::mem::take(&mut self.arrived) {
             self.update_conversation(w);
-            let shell = cx.weak_entity();
+            let (shell, before) = (cx.weak_entity(), w.focused(cx));
             // It changes the search field, which is drawn in this frame too.
             w.defer(cx, move |w, cx| {
-                let _ = shell.update(cx, |shell, cx| shell.focus_server(w, cx));
+                let _ = shell.update(cx, |shell, cx| {
+                    // A page can have gone back to a place of its own while it was drawn, such
+                    // as the field that someone was in before the window went to the tray.
+                    if w.focused(cx) == before {
+                        shell.focus_server(w, cx);
+                    } else {
+                        shell.name_server(w, cx);
+                    }
+                });
             });
         }
         if std::mem::take(&mut self.refocus) {
