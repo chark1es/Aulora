@@ -3,6 +3,9 @@ use super::{preferences::wishes, spread::Stored, spread::parse_kind};
 use crate::{
     Answer, Error, Result, View,
     access::{self, Permission, Scope},
+    board,
+    chat::unfollowed,
+    connections, github,
     people::{Standing, standings},
     stored_id,
 };
@@ -44,8 +47,10 @@ impl Reason {
         .find(|reason| reason.name() == name)
         .ok_or_else(|| Error::Internal(anyhow::anyhow!("a stored reason is unknown")))
     }
-    fn wire(self) -> api::Reason {
+    fn wire(self, kind: NoticeKind) -> api::Reason {
         match self {
+            // Nobody is in a channel here. They follow the card.
+            Self::Message if kind == NoticeKind::Card => api::Reason::Follow,
             Self::Message => api::Reason::Message,
             Self::Mention => api::Reason::Mention,
             Self::Everyone | Self::Here => api::Reason::Broadcast,
@@ -86,6 +91,8 @@ pub(super) async fn page(
         joined.extend(source.clone());
     }
     let people: Vec<String> = to.people.iter().map(Id::to_string).collect();
+    let mut concerned = people.clone();
+    concerned.extend(to.followers.iter().map(Id::to_string));
     let users: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT d.user_id FROM devices d
          WHERE d.kind IS NOT NULL AND d.session_id IS NOT NULL
@@ -97,7 +104,7 @@ pub(super) async fn page(
     .bind(&notice.reached)
     .bind(&notice.sender)
     .bind(to.everyone || to.here)
-    .bind(&people)
+    .bind(&concerned)
     .bind(&joined)
     .bind(limit)
     .fetch_all(&mut *db)
@@ -159,21 +166,29 @@ async fn sees(
     db: &mut PgConnection,
     user: &Id,
     kind: NoticeKind,
+    subject: &Id,
     channel: Option<&Id>,
     now: i64,
 ) -> Result<bool> {
     let scope = channel.map_or(Scope::Workspace, |id| Scope::Channel(id.clone()));
-    let permission = match kind {
-        NoticeKind::Message => Some(Permission::ReadHistory),
-        NoticeKind::Card => Some(Permission::ViewKanban),
-        _ => None,
+    let answer = match kind {
+        NoticeKind::Message => access::allowed(db, user, Permission::ReadHistory, &scope, now)
+            .await
+            .map(drop),
+        // The board may be private, or the card gone.
+        NoticeKind::Card => board::may_see_card(db, user, subject, now).await,
+        _ => access::look(db, user, &scope, now).await.map(drop),
     };
-    let member = match permission {
-        Some(permission) => access::allowed(db, user, permission, &scope, now).await,
-        None => access::look(db, user, &scope, now).await,
-    };
-    match member {
-        Ok(_) => Ok(true),
+    if answer.is_ok() {
+        // Done, or connected again, and then there is nothing to say any more.
+        match kind {
+            NoticeKind::Review => return github::still_waiting(db, user, subject).await,
+            NoticeKind::Connection => return connections::is_lost(db, user, subject).await,
+            _ => {}
+        }
+    }
+    match answer {
+        Ok(()) => Ok(true),
         Err(Error::Failure(_)) => Ok(false),
         Err(e) => Err(e),
     }
@@ -193,18 +208,31 @@ pub(super) async fn wanted(
         .collect();
     let standings = standings(db, &users, now).await?;
     let mut wishes = wishes(db, &users, &places).await?;
+    let to = &notice.audience;
+    let left = match &to.thread {
+        Some(thread) => unfollowed(db, thread, &users).await?,
+        None => HashSet::new(),
+    };
     let mut wanted = HashSet::new();
     for (name, reached) in people {
         let user = stored_id(name.clone())?;
         let standing = standings.get(&user).copied().unwrap_or_default();
         let own = wishes.remove(&user).unwrap_or_default();
         let place = reached.place.as_ref().and_then(|id| own.places.get(id));
-        let reason = reached.reason.wire();
+        let reason = reached.reason.wire(notice.kind);
+        let unwanted = match notice.kind {
+            NoticeKind::Review => own.no_reviews,
+            NoticeKind::Connection => own.no_connections,
+            _ => false,
+        };
         let silent = notice.withdrawn.contains(name)
+            || unwanted
+            || (left.contains(name) && !to.people.contains(&user))
             || !hears(reached.reason, standing)
             || !Effective::of(&own.workspace, place, now).wants(reason)
             || (standing.dnd && own.dnd.silences(reason));
-        if !silent && sees(db, &user, notice.kind, notice.channel.as_ref(), now).await? {
+        let (kind, channel) = (notice.kind, notice.channel.as_ref());
+        if !silent && sees(db, &user, kind, &notice.subject, channel, now).await? {
             wanted.insert(name.clone());
         }
     }
@@ -251,11 +279,12 @@ impl Answer for GetWake {
         for (id, kind, subject, channel, at) in rows {
             let kind = parse_kind(&kind)?;
             let channel = channel.map(stored_id).transpose()?;
-            if sees(view.db(), &caller.user, kind, channel.as_ref(), now).await? {
+            let (user, subject) = (&caller.user, stored_id(subject)?);
+            if sees(view.db(), user, kind, &subject, channel.as_ref(), now).await? {
                 return Ok(Some(Woken {
                     wake: stored_id(id)?,
                     kind,
-                    subject: stored_id(subject)?,
+                    subject,
                     channel,
                     at,
                 }));

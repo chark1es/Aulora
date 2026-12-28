@@ -207,6 +207,8 @@ test("a sign-in that was given up signs nobody in later", async ({ member, page,
   // The next person is quicker than that answer.
   await giveUp();
   await signIn(page, nora);
+  // Hers waits for its turn, and the page says that it waits.
+  await expect(page.getByText("Waiting for the server…")).toBeVisible();
   await stage(context, "hold");
   await expect(heading(page)).toHaveText("Chat", { timeout: 30_000 });
   await page.waitForTimeout(4_000);

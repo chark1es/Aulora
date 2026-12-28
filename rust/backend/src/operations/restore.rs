@@ -4,11 +4,17 @@ use super::{
     archive::{self, Archive, Manifest},
     backup::{self, Reference, archive_of, references},
     database::{Accounts, database_exists, quoted},
+    replaced::{BEFORE, FAILED},
     store::Store,
 };
-use crate::{Clock, Env, Settings, installation, keys, migrations_of, modules};
-use anyhow::{Context, bail, ensure};
+use crate::{
+    Clock, Env, Settings, administration, attachments,
+    files::{self, Checked},
+    installation, keys, migrations_of, modules,
+};
+use anyhow::{Context, anyhow, bail, ensure};
 use aulora_crypto::{FileHead, KeyState, Keyring};
+use aulora_files::Loss;
 use serde::Serialize;
 use sqlx::PgPool;
 use std::{
@@ -34,12 +40,15 @@ pub(super) struct Report {
     pub backup: String,
     /// Anything here means that the backup isn't whole.
     pub problems: Vec<String>,
+    /// Stored files that the database needs and the storage doesn't have whole.
+    /// `--force` gives them up for good.
+    pub lost: Vec<String>,
     pub notes: Vec<String>,
 }
 
 impl Report {
     pub fn passed(&self) -> bool {
-        self.problems.is_empty()
+        self.problems.is_empty() && self.lost.is_empty()
     }
 }
 
@@ -136,6 +145,24 @@ fn check_keys(used: &BTreeSet<String>, ring: &Keyring, report: &mut Report) {
             },
         }
     }
+}
+
+/// Names no content: only IDs, which an operator can look up.
+fn lost(loss: &Loss) -> String {
+    let versions = match loss.revisions.len() {
+        1 => "a version".to_owned(),
+        count => format!("{count} versions"),
+    };
+    let how = if loss.altered { "altered" } else { "missing" };
+    let current = if loss.current {
+        ", the current one among them"
+    } else {
+        ""
+    };
+    format!(
+        "{versions} of the file {}{current}: {} is {how}",
+        loss.file, loss.key
+    )
 }
 
 /// Makes a copy that can do no harm: it is held, nothing that was waiting runs
@@ -255,6 +282,14 @@ impl<'a> Restore<'a> {
         .bind(&manifest.name)
         .execute(&pool)
         .await?;
+        // Nobody wrote since the backup before a failed update, so that needs none
+        // of this.
+        if mode == Mode::Replace && !self.settle(&pool, force, &mut report).await? {
+            pool.close().await;
+            return Ok(report);
+        }
+        // Whoever restores has decided already.
+        installation::set_trial(&pool, None).await?;
         if mode == Mode::Replace {
             quiet(&pool, &manifest.name).await?;
             report.notes.push(
@@ -264,10 +299,16 @@ impl<'a> Restore<'a> {
             );
         }
         pool.close().await;
-        let kept = self.swap(copy).await?;
-        report.notes.push(format!(
-            "the database from before the restore is still there, as {kept}"
-        ));
+        let kept = self.swap(copy, mode).await?;
+        report.notes.push(if mode == Mode::Replace {
+            format!(
+                "the database from before the restore is still there, as {kept}. `auloractl \
+                 restore --undo` goes back to it. Until `auloractl restore --forget` removes it, \
+                 files that people delete stay in the storage"
+            )
+        } else {
+            format!("the database of the failed update is still there, as {kept}")
+        });
         Ok(report)
     }
 
@@ -372,11 +413,101 @@ impl<'a> Restore<'a> {
         Ok(())
     }
 
+    /// Makes a database fit the bucket, which is newer or older than it, before a
+    /// server uses the two together. Returns whether it may take its place.
+    async fn settle(
+        &self,
+        pool: &PgPool,
+        force: bool,
+        report: &mut Report,
+    ) -> anyhow::Result<bool> {
+        files::mark_restored(pool).await?;
+        let mut bucket: Vec<(String, i64)> = Vec::new();
+        if let Some(store) = Store::of_server(self.env)? {
+            store.create().await?;
+            for (key, bytes) in store.list("").await? {
+                bucket.push((key, i64::try_from(bytes)?));
+            }
+        }
+        let there: BTreeMap<&str, i64> = bucket.iter().map(|(k, b)| (k.as_str(), *b)).collect();
+        let mut db = pool.acquire().await?;
+        let wanted = references(&mut db).await?;
+        drop(db);
+        for (key, reference) in &wanted {
+            let bytes = there.get(key.as_str()).copied();
+            // The files with a history are read whole, below.
+            let whole = bytes.is_some_and(|b| reference.bytes.is_none_or(|want| want == b));
+            if !whole && !key.starts_with("o/") {
+                let how = if bytes.is_some() {
+                    "altered"
+                } else {
+                    "missing"
+                };
+                report.lost.push(format!("the stored file {key} is {how}"));
+            }
+        }
+
+        let ring = keys::inspect(pool, &self.settings).await?;
+        let mut checked = files::verify_restore(pool, &ring, &self.settings, &[]).await;
+        let losses: Vec<Loss> = match &checked {
+            Ok(Checked::Lost(losses)) => losses.clone(),
+            _ => Vec::new(),
+        };
+        report.lost.extend(losses.iter().map(lost));
+        if force && !losses.is_empty() {
+            let keys: Vec<String> = losses.into_iter().map(|loss| loss.key).collect();
+            checked = files::verify_restore(pool, &ring, &self.settings, &keys).await;
+        }
+        let surplus = match checked {
+            Ok(Checked::Open(restored)) => restored.surplus as u64,
+            Ok(Checked::Lost(_)) if !force => 0,
+            Ok(Checked::Lost(_)) => bail!("more files were lost just now. Run it again"),
+            // Without its key nobody can tell whether a file is whole. Whoever has lost
+            // a key for good still wants the rest.
+            Err(e)
+                if force
+                    && ring
+                        .readiness()
+                        .iter()
+                        .any(|key| matches!(key.state, KeyState::Blocked(_))) =>
+            {
+                report.notes.push(format!(
+                    "files with a history can be read where their key is there, and can't be \
+                     changed, because they couldn't be checked: {e:#}"
+                ));
+                0
+            }
+            Err(e) => return Err(e.context("the stored files couldn't be checked. Run it again")),
+        };
+        if !report.lost.is_empty() && !force {
+            return Ok(false);
+        }
+
+        // What this database doesn't know is still in the bucket. It counts as deleted,
+        // and goes once nobody can go back any more.
+        let now = Clock::System.now();
+        let uploads = attachments::adopt(pool, &bucket, now).await?;
+        files::measure(pool, &bucket).await?;
+        administration::recount(pool, now)
+            .await
+            .map_err(|e| anyhow!(e.into_failure().message))?;
+        if surplus + uploads > 0 {
+            report.notes.push(format!(
+                "{} stored files are unknown to this database, such as those from after the \
+                 backup. They count as deleted, and stay until `auloractl restore --forget`",
+                surplus + uploads
+            ));
+        }
+        Ok(true)
+    }
+
     /// Exchanges the databases by name. The old one stays under another name.
-    async fn swap(&self, copy: &str) -> anyhow::Result<String> {
+    async fn swap(&self, copy: &str, mode: Mode) -> anyhow::Result<String> {
         let live = &self.accounts.server.database;
         let stamp = archive::name(Clock::System.now()).to_lowercase();
-        let kept = format!("aulora_before_{stamp}");
+        // Nobody wrote into the database of a failed update.
+        let prefix = if mode == Mode::Rewind { FAILED } else { BEFORE };
+        let kept = format!("{live}{prefix}{stamp}");
         if database_exists(&self.admin, live).await? {
             let admin = &self.admin;
             quoted(admin, "ALTER DATABASE %I ALLOW_CONNECTIONS false", &[live]).await?;
@@ -413,13 +544,53 @@ impl<'a> Restore<'a> {
         }
     }
 
-    /// Removes the databases that earlier restores replaced.
-    pub async fn forget(&self) -> anyhow::Result<Vec<String>> {
-        let old: Vec<String> = sqlx::query_scalar(
-            "SELECT datname::text FROM pg_database WHERE datname LIKE 'aulora\\_before\\_%'",
+    /// Goes back to the database from before the last restore. What was written
+    /// since is kept the same way, so this can be undone too.
+    pub async fn undo(&self, force: bool) -> anyhow::Result<Report> {
+        let kept = self.kept(BEFORE).await?;
+        let name = kept.into_iter().next_back();
+        let name = name.context("there is no database from before a restore any more")?;
+        let pool = self.accounts.owner.with_database(&name).pool().await?;
+        let schema = installation::schema(&pool, &migrations_of(modules())?).await;
+        pool.close().await;
+        match schema? {
+            installation::Schema::Current | installation::Schema::Behind(_) => {}
+            installation::Schema::Ahead(_) | installation::Schema::Changed(_) => bail!(
+                "another version of Aulora used the database {name}, and this one can't read it. \
+                 Install that version first"
+            ),
+        }
+        self.accounts.prepare(&name).await?;
+        let mut report = Report {
+            backup: name.clone(),
+            ..Report::default()
+        };
+        let pool = self.accounts.owner.with_database(&name).pool().await?;
+        let whole = self.settle(&pool, force, &mut report).await;
+        pool.close().await;
+        if whole? {
+            let kept = self.swap(&name, Mode::Replace).await?;
+            report.notes.push(format!(
+                "the database from before the restore is back. The other one is kept as {kept}"
+            ));
+        }
+        Ok(report)
+    }
+
+    /// The databases that were replaced, the oldest first.
+    async fn kept(&self, what: &str) -> anyhow::Result<Vec<String>> {
+        let names = sqlx::query_scalar(
+            "SELECT datname::text FROM pg_database WHERE starts_with(datname::text, $1)
+             ORDER BY datname::text COLLATE \"C\"",
         )
-        .fetch_all(&self.admin)
-        .await?;
+        .bind(format!("{}{what}", self.accounts.server.database));
+        Ok(names.fetch_all(&self.admin).await?)
+    }
+
+    /// Removes the databases that earlier restores and failed updates replaced.
+    pub async fn forget(&self) -> anyhow::Result<Vec<String>> {
+        let mut old = self.kept(BEFORE).await?;
+        old.extend(self.kept(FAILED).await?);
         for name in &old {
             self.remove(name).await?;
         }
@@ -444,6 +615,25 @@ pub(super) async fn note(env: &Env, report: &Report) {
 mod tests {
     use super::*;
     use crate::operations::archive::{FORMAT, File, Object};
+
+    #[test]
+    fn a_lost_version_is_named_by_its_ids() {
+        let mut loss = Loss {
+            key: "o/1".into(),
+            file: "f1".into(),
+            revisions: vec![3],
+            current: false,
+            altered: true,
+        };
+        assert_eq!(lost(&loss), "a version of the file f1: o/1 is altered");
+        (loss.revisions, loss.current, loss.altered) = (vec![3, 4], true, false);
+        assert!(lost(&loss).starts_with("2 versions of the file f1, the current one"));
+        let report = Report {
+            lost: vec![lost(&loss)],
+            ..Report::default()
+        };
+        assert!(!report.passed());
+    }
 
     #[test]
     fn every_difference_is_reported() {

@@ -80,6 +80,7 @@ impl Answer for GetOverview {
         let queue = Queue::read(&state, db).await?;
         let license = licensing::status(&state, db, now).await?;
         let limits = limits(&state, db).await?;
+        let old_database = operations::replaced_since(&mut *db).await?;
         let members = counts::read(db, "members").await?;
         let channels = counts::read(db, "channels").await?;
         let devices = counts::read(db, "devices").await?;
@@ -110,6 +111,9 @@ impl Answer for GetOverview {
                 "Mail, storage, calls and push weren't tried for hours, so what is said about \
                  them here may be old.",
             ));
+        }
+        if let Some(since) = old_database {
+            checks.push(checkup::old_database(since, now));
         }
         checks.extend(last.findings);
         checks.sort_by_key(|check| rank(check.level));
