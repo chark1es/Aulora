@@ -130,6 +130,16 @@ picture-in-picture, but the owner wants every feature. Each part is a pull reque
 `aulora-screens` describes the stage and its pictures from the first part on, for both phones, so that nothing is built
 twice.
 
+**Whoever hid their background in 1.x never shows their room without being asked.** This is a condition for the third
+part, on both phones. 1.9.2 leaves the choices for calls in `migration/v1/choices.json`, and 2.0 has no such effects yet.
+
+- The choices are taken over and kept on the phone from the first part on, also before there is a camera, so that this
+  one isn't lost.
+- With such a choice the camera never goes on by itself. If someone turns it on, the engine leaves it off and says why,
+  and the app asks: "Leave it off", or "Turn on the camera anyway".
+- A yes is kept beside the choice, which stays as it was for the day when effects arrive.
+- A test shows that nothing goes on by itself, and that nothing is sent before the yes.
+
 ### When the app isn't in front
 
 A call goes on when the phone is locked or another app is in front, as it does in 1.x. This replaces the first plan,

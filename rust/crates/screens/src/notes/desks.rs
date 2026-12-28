@@ -14,7 +14,7 @@ use crate::{
     input::{Held, one_line},
     paper::{At, Page, Paper, Typing},
     prose::{Line, lines},
-    sections::{Outcome, Part},
+    sections::{Fits, Outcome, Part},
     stores::Work,
 };
 
@@ -48,7 +48,7 @@ pub(super) struct Naming {
 pub(super) enum After {
     Nothing,
     /// Closes the first pane that fits, with everything on top of it.
-    Close(fn(&crate::Pane) -> bool),
+    Close(Fits),
     /// What someone gave a name to is there.
     Named,
 }
