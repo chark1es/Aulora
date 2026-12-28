@@ -140,7 +140,7 @@ pub fn draws_emoji(emoji: &str) -> bool {
         }
         let mut units = [0; 2];
         let count = c.encode_utf16(&mut units).len() as isize;
-        let mut glyphs = [0; 2];
+        let mut glyphs = [0_u16; 2];
         // SAFETY: both have place for as many as `count` says.
         unsafe {
             CTFontGetGlyphsForCharacters(

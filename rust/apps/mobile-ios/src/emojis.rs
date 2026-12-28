@@ -195,7 +195,7 @@ enum Content {
 
 /// What the table shows now.
 #[derive(Clone, Default, PartialEq)]
-pub struct Shown {
+pub struct Grid {
     pub rows: Vec<Row>,
     pub emojis: Vec<Emoji>,
     pub sections: Vec<(Section, usize)>,
@@ -212,7 +212,7 @@ struct Parts {
 pub struct EmojisIvars {
     /// Never borrowed across a call to UIKit, like the next one.
     view: RefCell<View>,
-    shown: RefCell<Shown>,
+    shown: RefCell<Grid>,
     place: Place,
     parts: OnceCell<Parts>,
     columns: Cell<usize>,
