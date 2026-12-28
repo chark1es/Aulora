@@ -626,10 +626,18 @@ impl Shell {
     }
     fn return_to_call(&self, cx: &Context<Self>) -> Control {
         let colors = self.colors();
+        let real = self.call.read(cx).real.as_ref();
+        let (place, (clock, words)) = match real {
+            Some(call) => (call.place.clone(), menus::duration(call.elapsed)),
+            None => (
+                "#design-review".into(),
+                ("12:48".into(), "12 minutes 48 seconds".into()),
+            ),
+        };
         control(
             colors,
             "return",
-            "Return to the call in #design-review, 12 minutes 48 seconds",
+            format!("Return to the call in {place}, {words}"),
         )
         .w(s(12))
         .h(s(14))
@@ -640,8 +648,20 @@ impl Shell {
                 .size(s(5))
                 .text_color(c(colors.secondary)),
         )
-        .child(tiny("12:48"))
-        .on_click(cx.listener(|this, _, w, cx| this.visit(DESIGN, false, false, false, w, cx)))
+        .child(tiny(clock))
+        .on_click(cx.listener(|this, _, w, cx| {
+            let real = this.call.read(cx).real.as_ref();
+            let Some((server, route)) = real.map(|it| (it.server.clone(), it.route.clone())) else {
+                return this.visit(DESIGN, false, false, false, w, cx);
+            };
+            // The account or the channel can be gone, and then there is nothing to show.
+            if let (Some(server), Some(route)) =
+                (this.server_index(&server, cx), features::resolve(&route))
+            {
+                this.switch_server(server, w, cx);
+                this.visit(route, false, false, false, w, cx);
+            }
+        }))
     }
     fn calls(&self, compact: bool, cx: &Context<Self>) -> Div {
         let colors = self.colors();
@@ -679,6 +699,9 @@ impl Shell {
         self.end_call(w, cx);
     }
     pub(super) fn end_call(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_call(CallRequest::Leave, cx) {
+            return;
+        }
         self.change_call(|call| *call = CallState::default(), cx);
         self.feedback.toast = None;
         w.focus(&self.target(self.workspace.current().active(), cx), cx);
