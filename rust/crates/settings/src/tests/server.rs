@@ -6,7 +6,7 @@ use aulora_api::{
 };
 
 use super::*;
-use crate::words::{RIGHTS, bytes, largest_upload, parse_bytes, right};
+use crate::words::{RIGHTS, bytes, parse_bytes, right};
 
 fn overview(quota: i64, largest: i64) -> Value {
     let count = json!({"value": 1, "exact": true});
@@ -36,7 +36,8 @@ fn updates(phase: &str) -> Value {
 #[test]
 fn limits_are_read_as_people_write_them() {
     let mut app = App::owner();
-    let overview = overview(0, 16 << 30);
+    // More than any server takes.
+    let overview = overview(0, 1 << 50);
     app.server.insert("administration.overview", overview);
     let page = Page::Storage;
     app.open(&page);
@@ -66,13 +67,7 @@ fn a_size_reads_back_as_it_was() {
     for bad in ["", "-1", "1 xb", "1.2.3 MB", "99999999999 TB", "."] {
         assert_eq!(parse_bytes(bad), None, "{bad}");
     }
-    let storage = Storage {
-        used_bytes: None,
-        deleted_bytes: None,
-        quota_bytes: 0,
-        max_upload_bytes: i64::MAX,
-    };
-    assert_eq!(bytes(largest_upload(&storage)), "16 GiB");
+    assert_eq!(bytes(Storage::LARGEST_UPLOAD), "16 GiB");
 }
 
 #[test]

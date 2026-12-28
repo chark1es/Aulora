@@ -4,7 +4,7 @@ use aulora_account::Lists;
 use aulora_api::{
     Id,
     access::{Addon, Decision, InviteMail, InviteStatus, Permission, Scope, Source, Target},
-    administration::{Level, Storage},
+    administration::Level,
     bots,
     licensing::LicenseState,
     operations::{BackupState, UpdatePhase},
@@ -351,14 +351,7 @@ pub fn action(action: &str) -> &str {
     }
 }
 
-/// No server takes a larger file, whatever its setting says.
-pub const LARGEST: i64 = 16 << 30;
 const UNITS: [(&str, i64); 3] = [("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)];
-
-/// The largest file that someone can really upload.
-pub fn largest_upload(storage: &Storage) -> i64 {
-    storage.max_upload_bytes.min(LARGEST)
-}
 
 /// A limit in the form in which [`parse_bytes`] reads it, without rounding it.
 pub fn bytes(bytes: i64) -> String {

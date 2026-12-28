@@ -65,7 +65,7 @@ pub fn overview(view: &mut View, form: &mut Form) {
         }
         form.link("storage", "Storage", words, Page::Storage);
     }
-    let largest = words::bytes(words::largest_upload(&found.storage));
+    let largest = words::bytes(found.storage.largest_upload());
     form.row("largest", "Largest upload", largest, vec![]);
 
     form.section("Backups");

@@ -274,6 +274,22 @@ fn a_change_in_a_channel_leaves_every_other_override_alone() {
 }
 
 #[test]
+fn settings_that_are_made_later_know_the_connection() {
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    app.server.insert("access.settings", settings(&[]));
+    // Nobody tells them again that there is a connection, or who Mira is.
+    app.settings = Settings::new(app.number);
+    let page = Page::Workspace;
+    app.open(&page);
+    assert!(app.settings.is_online());
+    let seen = app.settings.answer(&GetSettings {});
+    assert!(seen.value.is_some() && !seen.old);
+    app.write(&page, Field::Name, "Ridge");
+    app.save(&page);
+    assert_eq!(app.count("access.update_workspace"), 1);
+}
+
+#[test]
 fn offline_nothing_leaves_and_everything_stays() {
     let mut app = App::member(false, &[Permission::ManageWorkspace]);
     app.server

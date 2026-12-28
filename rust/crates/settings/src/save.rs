@@ -139,7 +139,7 @@ impl Settings {
                 let storage = &self.answer(&GetOverview {}).value?.storage;
                 match field {
                     Field::Quota => Some(words::bytes(storage.quota_bytes)),
-                    Field::LargestUpload => Some(words::bytes(words::largest_upload(storage))),
+                    Field::LargestUpload => Some(words::bytes(storage.largest_upload())),
                     _ => None,
                 }
             }
