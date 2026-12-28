@@ -88,7 +88,7 @@ fn initialise(mut client: AudioClient) -> Result<AudioClient, String> {
     let format = WaveFormat::new(
         32,
         32,
-        &SampleType::Float,
+        SampleType::Float,
         RATE as usize,
         CHANNELS.into(),
         None,

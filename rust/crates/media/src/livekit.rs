@@ -25,6 +25,8 @@ use libwebrtc::{
     video_stream::native::NativeVideoStream,
 };
 use livekit::{
+    // The room's events use the protocol's reasons, not the prelude's.
+    DisconnectReason,
     options::{AudioEncoding, TrackPublishOptions, VideoCodec, VideoEncoding, VideoPreset},
     prelude::*,
     rtc_engine::EngineError,

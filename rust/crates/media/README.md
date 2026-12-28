@@ -29,6 +29,9 @@ An application that links this crate needs the link arguments in
 [.cargo/config.toml](.cargo/config.toml), because Cargo reads them from the
 workspace it builds.
 
+On Linux the C++ part needs clang 21 or later, because the archive brings its own
+libc++. Set `CC` and `CXX` to it. Ubuntu 24.04 has only clang 18.
+
 [webrtc.py](webrtc.py) downloads libwebrtc and checks its digest. The SDK's build
 script would fetch the same file without checking it. Set `LK_CUSTOM_WEBRTC` to
 the directory that it prints.
