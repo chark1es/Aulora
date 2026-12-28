@@ -1808,7 +1808,7 @@ mod tests {
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
                 let text = text.replace("\r\n", "\n");
-                let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
                 for name in text.split('"') {
                     // One that ends in `_` is only the beginning of a name.
                     let shouted = name.contains('_')

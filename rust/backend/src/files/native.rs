@@ -34,7 +34,7 @@ use aulora_google_drive::Native;
 use serde_json::json;
 use sqlx::PgConnection;
 
-const NAME: &str = "file.google.name";
+pub(super) const NAME: &str = "file.google.name";
 /// An export takes Google a while.
 const EXPORT_MS: i64 = 60_000;
 const LOOK_MS: i64 = 15_000;

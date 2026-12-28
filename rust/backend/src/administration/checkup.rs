@@ -235,8 +235,10 @@ fn sign_in_due(last: Option<i64>, same: bool, now: i64) -> bool {
     !same || last.is_none_or(|at| now - at >= DAY_MS)
 }
 
+pub(super) const MAIL: &str = "checkup.mail";
+
 fn mail_context() -> Context {
-    Context::new("checkup.mail")
+    Context::new(MAIL)
 }
 
 struct Before {

@@ -20,6 +20,7 @@ pub use watch::{Admission, CallInfo, CallMoment, CallWatch};
 
 use crate::{Module, Result};
 use aulora_api::{Id, calls as api};
+use aulora_crypto::scope;
 use axum::{Router, extract::DefaultBodyLimit, routing::post};
 use sqlx::PgConnection;
 
@@ -40,6 +41,12 @@ pub fn module() -> Module {
             701,
             "call rooms",
             include_str!("../../migrations/0701_call_rooms.sql"),
+        )
+        .sealed(
+            "call_seats",
+            "guest_name",
+            scope::GUEST_PARTICIPANT,
+            "user_id",
         )
         .capability_if("calls", livekit::configured)
         .stream::<stream::Feed>()

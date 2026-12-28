@@ -87,6 +87,18 @@ pub fn module() -> Module {
             "edits of google documents",
             include_str!("../../migrations/1313_google_edits.sql"),
         )
+        // The bytes of versions and what Drive's sync remembers are sealed with the
+        // log's own keys. Those are sealed here, so nothing else has to change.
+        .sealed("file_keys", "sealed", LOG_KEY, "version::text")
+        .sealed("files", "name", host::NAME, "id")
+        .sealed("drive_copies", "name", host::COPY, "''")
+        .sealed("google_files", "name", native::NAME, "id")
+        .sealed(
+            "google_edits",
+            "answer",
+            live::ANSWER,
+            "google_id || ':' || save_id",
+        )
         .command::<api::Rename>()
         .command::<api::Move>()
         .command::<api::Share>()
@@ -316,8 +328,10 @@ impl Clock for Now {
 /// digests, and never changes.
 struct Keys(BTreeMap<u32, Zeroizing<[u8; 32]>>);
 
+const LOG_KEY: &str = "file.log.key";
+
 fn key_context(version: i32) -> Context {
-    Context::new("file.log.key").record(version.to_string())
+    Context::new(LOG_KEY).record(version.to_string())
 }
 
 impl Keys {

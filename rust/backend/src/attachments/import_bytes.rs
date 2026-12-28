@@ -350,8 +350,8 @@ async fn keep(
         let key = name(&salt, wanted, index);
         put(storage, &key, &sealed).await?;
         sqlx::query(
-            "INSERT INTO attachment_objects (key, record, size, state, sha256, bytes, changed_at)
-             VALUES ($1, $2, $3, 'stored', $4, $5, $6)",
+            "INSERT INTO attachment_objects (key, record, size, state, sha256, bytes, changed_at,
+                key_version) VALUES ($1, $2, $3, 'stored', $4, $5, $6, $7)",
         )
         .bind(&key)
         .bind(&record)
@@ -359,6 +359,7 @@ async fn keep(
         .bind(Sha256::digest(&sealed).to_vec())
         .bind(sealed.len() as i64)
         .bind(now)
+        .bind(super::reseal::version(&sealed))
         .execute(to.db())
         .await?;
         sqlx::query("INSERT INTO attachment_parts VALUES ($1, $2, $3, $4)")
