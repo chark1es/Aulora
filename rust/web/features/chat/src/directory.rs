@@ -7,7 +7,7 @@ use aulora_api::{
 use aulora_client_chat::unread::{describe, label};
 use aulora_web_shell::Route;
 use aulora_web_ui::{For, Show, fresh_id};
-use aulora_web_workspace::{NewChannel, NewConversation, workspace};
+use aulora_web_workspace::{NewChannel, NewConversation, OwnStatus, workspace};
 use leptos::prelude::*;
 
 /// One group of the list, with the IDs in their order.
@@ -138,6 +138,7 @@ pub fn Directory() -> impl IntoView {
     view! {
         <nav class="directory" aria-label="Channels">
             <p class="workspace">{name}</p>
+            <OwnStatus />
             <button class="button" type="button" on:click=move |_| searching.set(true)>
                 "Search messages"
             </button>

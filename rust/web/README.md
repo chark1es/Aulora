@@ -160,6 +160,8 @@ the message that quotes it.
   dialog. All three make the same move, and a screen reader hears where the card went.
 - **Changing a card.** [`Whole::change`](features/board/src/card.rs) shows a change at once and sends one
   at a time. After a conflict it goes over the card as it is by then.
+- **Links.** A link names only a kind and an ID. The card [asks](features/board/src/facts.rs) for the title, and
+  whoever may not see the target reads "A note" or "A file".
 - **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
   changed it, their text stands beside it.
 
@@ -171,7 +173,7 @@ the message that quotes it.
 - **The library.** One [list](features/notes/src/shelf.rs) of all notes makes every view of it. A note goes
   into a folder by dragging or in its dialog.
 - **Writing.** The [editor](features/notes/src/write.rs) is the browser's own text field. Buttons and keys
-  change its text as typing does, so the browser's undo takes them back. It saves after a pause, and what
+  change its text as typing does, so the browser's undo takes them back. The keys are those of 1.x. It saves after a pause, and what
   isn't saved is a draft.
 - **Together.** Where nobody typed, the other person's changes show up at once. Where both did, their
   version stands beside it, line by line.

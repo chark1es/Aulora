@@ -424,3 +424,38 @@ withBoard("cards are found on every board, also archived ones", async ({ owner, 
   await press(own, "Close card");
   await expect(card(page, "Paint the signs")).toBeVisible();
 });
+
+withBoard("links on a card have the titles that the reader may see", async ({
+  owner,
+  member,
+  trail,
+}) => {
+  await owner.run("access.set_addon", { addon: "notes", enabled: true });
+  const note = await owner.run("notes.create", { title: "Tar and brushes", body: "" });
+  const board = await owner.run("board.create", { name: "Roofs" });
+  const title = "Order shingles";
+  const other = await owner.run("board.create_card", { board, column: "todo", title });
+  const id = trail.cards["Buy tar"];
+  const links = [
+    { kind: "note", id: note },
+    { kind: "card", id: other },
+  ];
+  await owner.run("board.update_card", { card: id, revision: 0, links });
+  const theo = await worker(owner, member);
+  const [page, theirs] = [
+    await owner.open(`/board/${trail.id}/card/${id}`),
+    await theo.open(`/board/${trail.id}/card/${id}`),
+  ];
+  const [own, theos] = [page, theirs].map((page) => sheet(page, "Buy tar"));
+  await expect(own.getByRole("link", { name: "Tar and brushes" })).toBeVisible();
+  await expect(own.getByRole("button", { name: `Remove the link to ${title}` })).toBeVisible();
+  // Theo has no right to see notes.
+  await expect(theos.getByRole("link", { name: title })).toBeVisible();
+  await expect(theos.getByRole("link", { name: "A note" })).toBeVisible();
+  await expect(theos.getByText("Tar and brushes")).toHaveCount(0);
+  await own.getByRole("link", { name: title }).click();
+  await expect(sheet(page, title)).toBeVisible();
+  await expect(heading(page)).toHaveText("Roofs");
+  await owner.run("board.delete", { board });
+  await owner.run("notes.delete", { note });
+});

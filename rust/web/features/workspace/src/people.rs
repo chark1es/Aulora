@@ -12,9 +12,9 @@ use aulora_api::{
     },
     people::{GetNote, GetProfile, Status, WriteNote},
 };
-use aulora_web_identity::{moment, run};
+use aulora_web_identity::{StatusForm, moment, run};
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
-use aulora_web_ui::{Choice, Confirm, For, Show, TextArea, TextField, Toggle};
+use aulora_web_ui::{Choice, Confirm, Dialog, For, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 
 const HOUR: i64 = 60 * 60 * 1000;
@@ -112,6 +112,38 @@ pub fn Presence(user: Id) -> impl IntoView {
     view! { <span class="hint">{shown}</span> }
 }
 
+/// What others see of this account now. It opens what sets that.
+#[component]
+pub fn OwnStatus() -> impl IntoView {
+    let shell = workspace().shell();
+    let open = RwSignal::new(false);
+    let me = shell.user();
+    view! {
+        {move || {
+            me.get()
+                .map(|user| {
+                    let named = user.clone();
+                    view! {
+                        <button
+                            class="own-status"
+                            type="button"
+                            aria-haspopup="dialog"
+                            title="Your status"
+                            on:click=move |_| open.set(true)
+                        >
+                            <span>{move || workspace().name(&named)}</span>
+                            " "
+                            <Presence user />
+                        </button>
+                    }
+                })
+        }}
+        <Dialog open title="Your status">
+            <StatusForm shell />
+        </Dialog>
+    }
+}
+
 /// What someone is here, in a few words. Tracks the roles.
 fn standing(member: &MemberView) -> String {
     let mut parts = vec![];
@@ -146,6 +178,27 @@ fn person(shell: Shell, id: Id) -> AnyView {
     });
     let name = move || own.with_value(|id| workspace().name(id));
     let (bio, note) = (RwSignal::new(None::<String>), RwSignal::new(String::new()));
+    let last_online = RwSignal::new(None::<i64>);
+    let offline = Memo::new(move |_| {
+        let presence = own.with_value(|id| workspace().presence(id));
+        presence.is_some_and(|presence| presence.status == Status::Offline)
+    });
+    // Again when they leave, because the time is known only then.
+    Effect::new(move |_| {
+        if !offline.get() {
+            return;
+        }
+        let user = user();
+        spawn_local(async move {
+            if let Ok(profile) = shell.http().ask(&GetProfile { user }).await {
+                last_online.try_set(profile.last_online_at);
+            }
+        });
+    });
+    let last_seen = move || {
+        let at = last_online.get().filter(|_| offline.get())?;
+        Some(view! { <p class="hint">{format!("Last online {}", moment(at))}</p> })
+    };
     let about = user();
     spawn_local(async move {
         let http = shell.http();
@@ -252,6 +305,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
             <p>
                 <Presence user=user() />
             </p>
+            {last_seen}
             <Show when=move || member.with(|m| matches!(m, Some(None)))>
                 <p>"This person isn't in the workspace any more."</p>
             </Show>
