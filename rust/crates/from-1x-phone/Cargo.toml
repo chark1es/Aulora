@@ -1,0 +1,13 @@
+[package]
+name = "aulora-from-1x-phone"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-from-1x = { path = "../from-1x" }
+# The name of a value's own file on an iPhone is the MD5 of its key.
+md-5 = "0.10"
+# The same as in aulora-storage. Move both together.
+rusqlite = { version = "0.32.1", default-features = false, features = ["bundled"] }
+serde_json = "1"

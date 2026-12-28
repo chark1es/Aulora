@@ -152,7 +152,7 @@ itself. *Flat* noise reaches 24 kHz. *Hiss* falls off from about 5 kHz.
 | | Why |
 | --- | --- |
 | Voice isolation (V12) | Needs an inference runtime, which the owner hasn't approved. The setting is kept and the enhanced level runs |
-| Finding the person for V13 | The same. The compositing is complete and takes any `Segmenter`; the tests use a synthetic one |
+| Backgrounds on phones (V13) | `phone::hosts` has no effects yet, so the camera stays off for whoever hid their room, and the app asks. Computers find the person with [`crates/person`](../person/README.md) |
 | Transcribing people on phones | libwebrtc has the microphone there and doesn't hand its sound out, so they are missing from transcripts. `StoppedBecause::Unsupported` lets the window say so |
 | Previews on macOS 13, and any list on Wayland | The system offers neither. Wayland shows its own picker |
 | Leaving the call out of shared sound on Linux | PulseAudio can't. `SystemAudio::WithCall` lets the window say so |

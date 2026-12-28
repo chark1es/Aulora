@@ -1,0 +1,73 @@
+name: Rust devices
+
+# How long a change of everybody's access holds up many devices, each of which follows as
+# much as a desktop does in a large workspace, and how many transactions that takes. By hand
+# only, or with the label rust-devices on a pull request: the numbers belong into the
+# benchmark of M5. Each state runs on a machine of its own.
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      devices:
+        description: How many devices, from the fewest to the most
+        default: "50,200,1000"
+      before:
+        description: Another commit to compare with. This one is the last that checked each stream by itself
+        default: 0a54f22cc10a1f704ec06d5cb95f731da065c042
+
+concurrency:
+  group: rust-devices-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  devices:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'rust-devices'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        state: [before, now]
+    services:
+      postgres:
+        image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ["127.0.0.1:55432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.state == 'before' && (inputs.before || '0a54f22cc10a1f704ec06d5cb95f731da065c042') || github.event.pull_request.head.sha || github.sha }}
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: devices
+      # Optimized and with as many connections as the real one.
+      - run: cargo test --release --locked -p aulora-backend --test devices --no-run
+      - name: Measure one size after the other
+        env:
+          AULORA_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
+          AULORA_TEST_CONNECTIONS: "32"
+          SIZES: ${{ inputs.devices || '50,200,1000' }}
+        run: |
+          ulimit -n 65536
+          for size in ${SIZES//,/ }; do
+            AULORA_SCALE_DEVICES=$size cargo test --release --locked -p aulora-backend --test devices \
+              -- --ignored --nocapture 2>&1 | tee -a "$RUNNER_TEMP/devices.txt"
+            test "${PIPESTATUS[0]}" = 0
+          done
+      - name: Report
+        if: always()
+        run: |
+          { echo "**${{ matrix.state }}**"; echo; echo '```'; grep -o 'devices: .*' "$RUNNER_TEMP/devices.txt" || echo 'devices: nothing was measured'
+            nproc | sed 's/$/ processors/'; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"

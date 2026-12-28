@@ -105,7 +105,8 @@ beside its views on a wide page.
 | `say(text)` | Speaks through the shell's live region |
 | `offers(capability)`, `user()`, `link()` | The server, the account and the connection |
 
-The shell drops all views when the session ends, keeps the five most recent ones mounted while they
+When a session ends by itself, whoever signs in again goes on where they were, and anybody else begins at the
+start. The shell drops all views when the session ends, keeps the five most recent ones mounted while they
 are hidden, moves focus to a new view's heading, and purges what was cached for a stream that this
 account may no longer read. `place.visible` says whether anyone sees the view.
 

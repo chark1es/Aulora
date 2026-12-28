@@ -1,6 +1,6 @@
 //! A bot's code and environment. Both are kept as revisions that never change,
 //! so that what a person deploys is exactly what they looked at.
-use super::{Actor, changed, managing, store};
+use super::{Actor, changed, managing, reach::Beyond, store};
 use crate::{Answer, Ctx, Error, Handle, Result, State, View, access::Member, stored_id};
 use aulora_api::{
     Code, Id,
@@ -153,7 +153,8 @@ pub(super) async fn load(
 }
 
 /// Changing what a bot does is acting as that bot. So nobody may do it who
-/// couldn't have given it these rights.
+/// couldn't have given it these rights. What the bot reads is another question,
+/// see [`Beyond`].
 pub(super) fn control(member: &Member, bot: &Bot) -> Result<()> {
     member.may_grant(bot.grants).map_err(|_| {
         Error::new(
@@ -215,6 +216,10 @@ pub(super) async fn save(ctx: &mut Ctx, actor: &Actor, bot: &Id, change: Change)
     let member = actor.manages(ctx).await?;
     let bot = store::lock(ctx.db(), bot).await?;
     control(&member, &bot)?;
+    let now = ctx.now;
+    Beyond::of(ctx.db(), &bot, &actor.user, now)
+        .await?
+        .check()?;
     let (_, mut env) = load(&state, ctx.db(), &bot.id, bot.revision).await?;
     let before = env.clone();
     env.retain(|name, _| !change.remove.contains(name));

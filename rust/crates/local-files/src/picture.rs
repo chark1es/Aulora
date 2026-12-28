@@ -82,6 +82,25 @@ pub fn small(path: &Path) -> Option<Small> {
     Some(small)
 }
 
+/// A picture for this computer only, drawn anew as a JPEG with no side longer than `most`. So
+/// it is small, and where it was taken isn't in it any more. Nothing if it isn't a picture.
+pub fn redrawn(path: &Path, most: u32) -> Option<Vec<u8>> {
+    let mut picture = decode(ImageReader::open(path).ok()?)?;
+    if picture.width() > most || picture.height() > most {
+        picture = picture.thumbnail(most, most);
+    }
+    let mut bytes = vec![];
+    let encoder = JpegEncoder::new_with_quality(&mut bytes, 85);
+    picture.into_rgb8().write_with_encoder(encoder).ok()?;
+    Some(bytes)
+}
+
+/// The width and height of a picture, and red, green and blue of each pixel, row by row.
+pub fn pixels(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let picture = decode(ImageReader::new(Cursor::new(bytes)))?.into_rgb8();
+    Some((picture.width(), picture.height(), picture.into_raw()))
+}
+
 /// What the window draws, with no side longer than `most`. Nothing if this can't be drawn.
 pub fn drawn(bytes: &[u8], most: u32) -> Option<Arc<RenderImage>> {
     let mut picture = decode(ImageReader::new(Cursor::new(bytes)))?;
@@ -124,6 +143,27 @@ mod tests {
         let to = &mut Cursor::new(&mut bytes);
         picture.write_to(to, ImageFormat::Png).unwrap();
         bytes
+    }
+
+    #[test]
+    fn a_picture_for_this_computer_is_small_and_drawn_anew() {
+        let name = format!("aulora-redrawn-{}.png", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        std::fs::write(&file, png(3_000, 1_000, [200, 100, 50, 255])).unwrap();
+        let drawn = redrawn(&file, 1_280);
+        std::fs::write(&file, "no picture").unwrap();
+        let other = redrawn(&file, 1_280);
+        std::fs::remove_file(&file).unwrap();
+        assert!(other.is_none());
+        let drawn = drawn.unwrap();
+        assert!(drawn.starts_with(&[0xff, 0xd8]), "a JPEG");
+        let (wide, high, rgb) = pixels(&drawn).unwrap();
+        assert_eq!((wide, rgb.len()), (1_280, (wide * high * 3) as usize));
+        assert!(high.abs_diff(427) <= 1, "{high}");
+        for (found, wanted) in rgb.iter().zip([200, 100, 50]) {
+            assert!(found.abs_diff(wanted) <= 4, "{found} for {wanted}");
+        }
+        assert!(pixels(b"no picture").is_none());
     }
 
     #[test]

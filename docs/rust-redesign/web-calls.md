@@ -156,7 +156,7 @@ turned on.
 | With step 5 | V08 | Resolution, rate and sound of a share | The engine has it | S | No |
 | 1 | V14 | Camera down and then off on a bad network, with undo | `getStats` every 3 seconds, in the engine | S | No |
 | 2 | V10 | Input gain, levels, noise gate, push-to-talk | An audio worklet of our own | M | No |
-| 3 | V15 | Picture in picture: a document where the browser has it, else a drawn video | A second window with the stage's styles, and a canvas for Safari and Firefox | M | No |
+| 3 | V15 | Picture in picture: a document where the browser has it, else a drawn video. Off, and closed at once, without `Workspace::pip_video_enabled` | A second window with the stage's styles, and a canvas for Safari and Firefox | M | No |
 | 4 | V11 | Enhanced noise suppression, RNNoise in 1.x | The worklet of 2, and a small network in plain Rust, about 100 kB. Its crate and weights go into the license inventory | M | **No runtime,** but it has learned weights. I read Q1 as allowing it. Please confirm |
 | 5 | V13 | Built-in and own backgrounds, blur: the drawing, the settings, the pictures | A canvas between camera and `Call.send`, tested with a made-up mask | M | No |
 | 6 | V13 | Finding the person in the picture | A segmentation model and what runs it. 1.x uses MediaPipe and a model of 250 kB | L | **Q1** |

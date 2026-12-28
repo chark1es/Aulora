@@ -122,6 +122,7 @@ type Row = (String, String, Option<String>, String, Option<i64>);
 
 impl Job for Post {
     const KIND: &'static str = "github.comment";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const ATTEMPTS: i32 = 10;
 
     async fn run(self, run: &Run) -> Result<()> {

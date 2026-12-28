@@ -145,6 +145,7 @@ enum Outcome {
 
 impl Job for Write {
     const KIND: &'static str = "transcripts.summarize";
+    const LANE: crate::Lane = crate::Lane::Models;
 
     async fn run(self, run: &Run) -> Result<()> {
         let outcome = self.write(&run.state).await?;

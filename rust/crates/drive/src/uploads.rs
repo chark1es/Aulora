@@ -1,8 +1,11 @@
 //! Files on their way to the server: single ones, whole folders, and new versions. Each goes on
 //! by itself after a pause, a lost connection and a restart. `aulora_client_files::upload`
 //! decides which part leaves next, and nothing in here holds a file.
+//!
+//! **A file can change while it is sent.** So each part is remembered by its digest, and before a
+//! file is made of them all are read once more. If one isn't what was sent, nothing is made.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::Bytes;
 use aulora_api::{
@@ -17,10 +20,12 @@ use aulora_client_files::{
     words::{clean, size},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::{
     Now, Read, Say, Want,
     hub::{Acted, Asked, Hub, NO_CHANCE},
+    saves::work,
 };
 
 /// So many files are on their way at once.
@@ -104,9 +109,13 @@ pub(crate) struct Kept {
     format: Format,
     goal: Goal,
     record: Option<Record>,
+    /// What was sent of each part.
+    #[serde(default)]
+    sums: BTreeMap<u32, String>,
     paused: bool,
     failed: Option<String>,
-    /// All of it has arrived, and this save makes the file.
+    /// All of it has arrived, and this save makes the file. It is in the same record.
+    #[serde(skip)]
     pub save: Option<u64>,
 }
 
@@ -120,6 +129,24 @@ struct Item {
     done: Option<Id>,
     /// Nothing is tried before.
     not_before: u64,
+    /// The version of its record without which nothing may leave. Nothing if there is none yet.
+    needs: Option<u64>,
+    /// So many parts were read once more and are what was sent.
+    checked: u32,
+    checking: bool,
+}
+
+/// What came of reading it once more.
+enum Check {
+    Going,
+    Same,
+    /// Nobody knows what was sent of a part.
+    Unknown,
+}
+
+fn sum(bytes: &Bytes) -> String {
+    let digest = Sha256::digest(&bytes.0);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 impl Item {
@@ -132,6 +159,9 @@ impl Item {
             tries: 0,
             done: None,
             not_before: 0,
+            needs: None,
+            checked: 0,
+            checking: false,
         }
     }
 
@@ -171,6 +201,8 @@ impl Item {
     /// From its first byte again.
     fn begin(&mut self) {
         (self.live, self.kept.record, self.starting) = (None, None, false);
+        self.kept.sums.clear();
+        (self.checked, self.checking) = (0, false);
         self.round += 1;
     }
 }
@@ -178,25 +210,49 @@ impl Item {
 #[derive(Default)]
 pub(crate) struct Uploads {
     all: BTreeMap<u64, Item>,
-    /// Something has to be written down.
-    pub changed: bool,
+    /// Their records aren't what they are now.
+    pub dirty: BTreeSet<u64>,
+    /// Copies of files that can go once the record of their upload is gone.
+    free: Vec<(u64, u64, String)>,
 }
 
 impl Uploads {
-    pub fn kept(&self) -> Vec<Kept> {
-        // What is over is only shown until the app ends, except for what went wrong.
-        let open = self.all.values().filter(|item| item.done.is_none());
-        open.map(|item| item.kept.clone()).collect()
+    /// What has to be written down of one. Nothing once it is over: what is there is only shown
+    /// until the app ends, except for what went wrong.
+    pub fn kept(&self, number: u64) -> Option<&Kept> {
+        let item = self.all.get(&number)?;
+        item.done.is_none().then_some(&item.kept)
     }
 
-    /// From before a restart.
-    pub fn restore(&mut self, hub: &mut Hub, kept: Vec<Kept>) {
-        for kept in kept {
-            hub.after(kept.number.max(kept.batch));
-            self.all
-                .entry(kept.number)
-                .or_insert_with(|| Item::new(kept));
+    /// This version of its record has it as it is now, or it is gone with it.
+    pub fn written(&mut self, number: u64, version: u64) {
+        match self.all.get_mut(&number).filter(|item| item.done.is_none()) {
+            // The first one counts: from then on a restart knows of it.
+            Some(item) => {
+                item.needs.get_or_insert(version);
+            }
+            None => {
+                for free in self.free.iter_mut().filter(|free| free.0 == number) {
+                    free.1 = version;
+                }
+            }
         }
+    }
+
+    /// Numbers that are in use here.
+    pub fn numbers(&self) -> impl Iterator<Item = u64> {
+        let of = |item: &Item| [item.kept.number, item.kept.batch];
+        self.all.values().flat_map(of)
+    }
+
+    /// From before a restart. `is_there` says that its record is as it is now.
+    pub fn restore(&mut self, kept: Kept, is_there: bool) {
+        let mut item = Item::new(kept);
+        item.needs = is_there.then_some(0);
+        if !is_there {
+            self.dirty.insert(item.kept.number);
+        }
+        self.all.insert(item.kept.number, item);
     }
 
     /// What the app still needs. Every other copy can go.
@@ -271,19 +327,28 @@ impl Uploads {
                     people: people.to_vec(),
                 },
                 record: None,
+                sums: BTreeMap::new(),
                 paused: false,
                 failed: format.is_none().then(|| NO_KIND.to_owned()),
                 save: None,
                 source,
             };
+            self.dirty.insert(kept.number);
             self.all.insert(kept.number, Item::new(kept));
         }
-        self.touch(hub);
+        hub.say(Say::Moving);
         batch
     }
 
-    /// A new version of a file, over the one that somebody saw.
-    pub fn replace(&mut self, hub: &mut Hub, file: &File, source: Source) -> Result<u64, String> {
+    /// A new version of a file, over the one that somebody saw when they wanted that. If there
+    /// is a newer one by now, both wait for a decision.
+    pub fn replace(
+        &mut self,
+        hub: &mut Hub,
+        file: &File,
+        seen: i64,
+        source: Source,
+    ) -> Result<u64, String> {
         let format = making::format(&source.name, &source.mime);
         if format != Some(file.format) {
             return Err(NO_CHANGE.into());
@@ -297,21 +362,22 @@ impl Uploads {
             format: file.format,
             goal: Goal::Version {
                 file: file.id.clone(),
-                base: file.revision,
+                base: seen,
                 format: file.format,
             },
             record: None,
+            sums: BTreeMap::new(),
             paused: false,
             failed: None,
             save: None,
         };
         self.all.insert(number, Item::new(kept));
-        self.touch(hub);
+        self.touch(hub, number);
         Ok(number)
     }
 
-    fn touch(&mut self, hub: &mut Hub) {
-        self.changed = true;
+    fn touch(&mut self, hub: &mut Hub, number: u64) {
+        self.dirty.insert(number);
         hub.say(Say::Moving);
     }
 
@@ -321,6 +387,13 @@ impl Uploads {
         self.all.values_mut().filter(own)
     }
 
+    /// The same, when all of them change.
+    fn touch_each(&mut self, hub: &mut Hub, number: u64) {
+        let own: Vec<u64> = self.each(number).map(|item| item.kept.number).collect();
+        self.dirty.extend(own);
+        hub.say(Say::Moving);
+    }
+
     pub fn pause(&mut self, hub: &mut Hub, number: u64, paused: bool) {
         for item in self.each(number).filter(|item| !item.is_over()) {
             item.kept.paused = paused;
@@ -328,7 +401,7 @@ impl Uploads {
                 if paused { live.pause() } else { live.go_on() }
             }
         }
-        self.touch(hub);
+        self.touch_each(hub, number);
     }
 
     /// Begins those again that went wrong. `source` is another place for a single one, if the
@@ -356,7 +429,7 @@ impl Uploads {
                 (item.tries, item.not_before) = (0, 0);
             }
         }
-        self.touch(hub);
+        self.touch_each(hub, number);
     }
 
     /// Gives one up, or a whole batch, and forgets those that are over.
@@ -372,13 +445,15 @@ impl Uploads {
             .collect();
         for number in gone {
             if let Some(mut item) = self.all.remove(&number) {
-                hub.want(Want::Free(item.kept.source.source.clone()));
                 if let Some(discard) = item.live.as_mut().and_then(Upload::cancel) {
                     hub.change(discard, Acted::Nothing);
                 }
+                if item.done.is_none() {
+                    self.let_go(number, item.kept.source.source);
+                }
             }
         }
-        self.touch(hub);
+        hub.say(Say::Moving);
     }
 
     /// Everything that is there or went wrong leaves the list.
@@ -394,9 +469,22 @@ impl Uploads {
         }
     }
 
+    /// Its copy can go as soon as no restart would look for it.
+    fn let_go(&mut self, number: u64, source: String) {
+        self.dirty.insert(number);
+        self.free.push((number, u64::MAX, source));
+    }
+
     /// Sends what is next. Gives the saves that make files of what has arrived.
     pub fn pump(&mut self, hub: &mut Hub, now: Now) -> Vec<(u64, Work)> {
         let mut made = vec![];
+        let gone = |free: &mut (u64, u64, String)| {
+            free.1 != u64::MAX && hub.is_down(&work(free.0), free.1)
+        };
+        let gone: Vec<_> = self.free.extract_if(.., gone).collect();
+        for (_, _, source) in gone {
+            hub.want(Want::Free(source));
+        }
         if !hub.is_online() {
             return made;
         }
@@ -405,32 +493,49 @@ impl Uploads {
             if item.is_over() || item.kept.paused || item.kept.save.is_some() {
                 continue;
             }
+            if free == 0 && !item.is_going() {
+                continue;
+            }
+            // Without a record, a restart would know nothing of what is on the server.
+            let slot = work(item.kept.number);
+            if !item.needs.is_some_and(|needs| hub.is_down(&slot, needs)) {
+                continue;
+            }
             if item.not_before > now.ticks {
                 hub.wake(item.not_before);
                 continue;
             }
             if !item.is_going() {
-                if free == 0 {
-                    continue;
-                }
                 free -= 1;
             }
             if item.live.is_none() {
                 item.start(hub);
             }
             if item.go(hub, now) {
-                self.changed = true;
+                self.dirty.insert(item.kept.number);
             }
             let there = item
                 .live
                 .as_ref()
                 .is_some_and(|live| *live.state() == State::Done);
             if there {
-                match item.work(hub) {
-                    Some(work) => made.push((item.kept.number, work)),
-                    None => item.kept.failed = Some(NO_CHANCE.into()),
+                match item.check(hub) {
+                    Check::Going => continue,
+                    Check::Same => match item.work(hub) {
+                        Some(work) => made.push((item.kept.number, work)),
+                        None => item.kept.failed = Some(NO_CHANCE.into()),
+                    },
+                    Check::Unknown => {
+                        item.tries += 1;
+                        item.begin();
+                        if item.tries >= TRIES {
+                            item.kept.failed = Some(GIVEN_UP.into());
+                        } else {
+                            item.start(hub);
+                        }
+                    }
                 }
-                self.changed = true;
+                self.dirty.insert(item.kept.number);
             }
         }
         made
@@ -449,17 +554,18 @@ impl Uploads {
             return false;
         };
         item.kept.save = None;
+        let (number, source) = (item.kept.number, item.kept.source.source.clone());
         match result {
             Ok(file) => {
                 item.done = Some(file);
-                hub.want(Want::Free(item.kept.source.source.clone()));
+                self.let_go(number, source);
             }
             Err(why) => {
                 item.begin();
                 item.kept.failed = Some(why);
             }
         }
-        self.touch(hub);
+        self.touch(hub, number);
         true
     }
 
@@ -502,7 +608,7 @@ impl Uploads {
                 _ => item.kept.failed = Some(why.message),
             },
         }
-        self.touch(hub);
+        self.touch(hub, upload);
     }
 
     pub fn progress(
@@ -517,7 +623,7 @@ impl Uploads {
                 Ok(found) => live.progress(&found),
                 Err(why) => live.failed(None, Trouble::of(Some(&why)), now.ticks),
             }
-            self.touch(hub);
+            self.touch(hub, upload);
         }
     }
 
@@ -532,8 +638,17 @@ impl Uploads {
         let (Some(live), true) = (&mut item.live, same) else {
             return;
         };
-        match bytes {
-            Some(bytes) => {
+        // Everything has arrived, so this is only to compare it.
+        let compares = *live.state() == State::Done;
+        let own = bytes.as_ref().map(sum);
+        if compares && own.is_some() && own.as_ref() == item.kept.sums.get(&read.index) {
+            (item.checked, item.checking) = (read.index + 1, false);
+            return hub.say(Say::Moving);
+        }
+        match bytes.zip(own).filter(|_| !compares) {
+            Some((bytes, sum)) => {
+                item.kept.sums.insert(read.index, sum);
+                self.dirty.insert(read.upload);
                 let (round, index) = (item.round, read.index);
                 let id = &live.record().id;
                 let path = aulora_api::attachments::part(id, Variant::Original, index);
@@ -551,7 +666,7 @@ impl Uploads {
                 }
                 item.begin();
                 item.kept.failed = Some(UNREADABLE.into());
-                self.touch(hub);
+                self.touch(hub, read.upload);
             }
         }
     }
@@ -572,7 +687,7 @@ impl Uploads {
                 Ok(_) => live.arrived(piece),
                 Err(why) => live.failed(Some(piece), Trouble::of(Some(&why)), now.ticks),
             }
-            self.touch(hub);
+            self.touch(hub, upload);
         }
     }
 
@@ -588,12 +703,13 @@ impl Uploads {
                 Ok(()) => live.finished(),
                 Err(why) => live.failed(None, Trouble::of(Some(&why)), now.ticks),
             }
-            self.touch(hub);
+            self.touch(hub, upload);
         }
     }
 
     pub fn online(&mut self) {
         for item in self.all.values_mut() {
+            // What was asked of the disk comes back in any case.
             item.not_before = 0;
             if let Some(live) = item.live.as_mut().filter(|_| !item.kept.paused) {
                 live.go_on();
@@ -606,7 +722,12 @@ impl Uploads {
         for item in std::mem::take(&mut self.all).into_values() {
             hub.want(Want::Free(item.kept.source.source));
         }
-        self.touch(hub);
+        for (_, _, source) in std::mem::take(&mut self.free) {
+            hub.want(Want::Free(source));
+        }
+        // Their records are erased together.
+        self.dirty.clear();
+        hub.say(Say::Moving);
     }
 }
 
@@ -679,6 +800,35 @@ impl Item {
             State::Running | State::Paused | State::SignIn | State::Done => {}
         }
         changed
+    }
+
+    /// Reads what was sent once more, a part at a time. Between two parts the file can have
+    /// become another one, and nobody would see that in its size or its time.
+    fn check(&mut self, hub: &mut Hub) -> Check {
+        let Some(record) = self.live.as_ref().map(Upload::record) else {
+            return Check::Unknown;
+        };
+        let parts = u32::try_from(record.size.div_ceil(record.part_size)).unwrap_or(u32::MAX);
+        if self.checked >= parts {
+            return Check::Same;
+        }
+        // The server can have a part that this device didn't write down in time.
+        if !(0..parts).all(|part| self.kept.sums.contains_key(&part)) {
+            return Check::Unknown;
+        }
+        if !std::mem::replace(&mut self.checking, true) {
+            let piece = Piece {
+                variant: Variant::Original,
+                index: self.checked,
+            };
+            hub.want(Want::Read(Read {
+                upload: self.kept.number,
+                source: self.kept.source.source.clone(),
+                index: self.checked,
+                bytes: record.range(piece),
+            }));
+        }
+        Check::Going
     }
 
     /// What makes a file, or a new version, of what has arrived.

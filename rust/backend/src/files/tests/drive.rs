@@ -13,6 +13,7 @@ use aulora_api::files::{
     Decide, DriveLink, FilePlace, GetLink, GetNotices, GetTerms, Link, LinkState, LinkStep,
     PreviewDisconnect, Share,
 };
+use aulora_api::notifications::{Deed, GetForYou, NoticeKind};
 use google::Google;
 use std::time::Duration;
 
@@ -218,6 +219,82 @@ async fn a_linked_file_is_the_same_here_and_in_drive() {
     world.server.close().await;
 }
 
+/// Whoever may use a linked file writes to Drive in Mira's name. So somebody new in a private
+/// channel stops the link, and nobody but Mira lets it go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_people_in_a_channel_wait_for_whose_account_it_is() {
+    let google = Google::start().await;
+    let Some((world, link)) = linked(&google).await else {
+        return;
+    };
+    world
+        .sql("UPDATE members SET owner = true WHERE user_id IN ('mira', 'theo')")
+        .await;
+    let into = |place| Move {
+        file: file(1),
+        place,
+    };
+    let turn = async |text: &str| {
+        google.write("drive-file", &pdf(text), "account-mira");
+        settle(&world).await;
+        status(&world, &link).await
+    };
+    let approve = |audience: Option<String>| Decide {
+        link: link.clone(),
+        step: LinkStep::Approve {
+            audience: audience.unwrap(),
+        },
+    };
+    world.run("mira", into(secret())).await.unwrap();
+    let waiting = turn("two").await;
+    assert_eq!(waiting.state, LinkState::Stopped);
+    // Theo can change the file and manages the workspace, and still can't agree for Mira.
+    let ask = GetLink { link: link.clone() };
+    let seen = world.act("theo", &ask).await.unwrap();
+    assert_eq!((seen.state, seen.audience), (LinkState::Stopped, None));
+    let theirs = approve(waiting.audience.clone());
+    let refused = world.act("theo", &theirs).await.unwrap_err();
+    assert_eq!(refused.code, Code::Denied);
+    let told = world.question("mira", GetNotices {}).await.unwrap();
+    let access = told.iter().filter(|notice| notice.kind == "access");
+    assert_eq!(access.count(), 1, "{told:?}");
+    world.act("mira", &theirs).await.unwrap();
+    assert_eq!(turn("three").await.state, LinkState::Active);
+
+    // Vera comes into the channel.
+    world
+        .sql("INSERT INTO channel_members VALUES ('secret', 'vera', 1)")
+        .await;
+    let waiting = turn("four").await;
+    assert_eq!(waiting.state, LinkState::Stopped);
+    assert_eq!(world.read("vera", 1).await, pdf("three"));
+    world.act("mira", &approve(waiting.audience)).await.unwrap();
+    settle(&world).await;
+    assert_eq!(world.read("vera", 1).await, pdf("four"));
+
+    // The same channel is opened to the whole workspace. Those are other readers too.
+    world
+        .sql("UPDATE channels SET private = false WHERE id = 'secret'")
+        .await;
+    let waiting = turn("opened").await;
+    assert_eq!(waiting.state, LinkState::Stopped);
+    assert_eq!(world.read("mira", 1).await, pdf("four"));
+    world.act("mira", &approve(waiting.audience)).await.unwrap();
+    settle(&world).await;
+    assert_eq!(world.read("mira", 1).await, pdf("opened"));
+
+    // An open channel is open to all, also to who joins the workspace later.
+    world.run("mira", into(open_channel())).await.unwrap();
+    let waiting = turn("five").await;
+    assert_eq!(waiting.state, LinkState::Stopped);
+    world.act("mira", &approve(waiting.audience)).await.unwrap();
+    world
+        .sql("INSERT INTO members (user_id, owner, joined_at) VALUES ('stranger', false, 9)")
+        .await;
+    assert_eq!(turn("six").await.state, LinkState::Active);
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn drive_s_jobs_run_among_the_server_s() {
     let google = Google::start().await;
@@ -260,6 +337,21 @@ async fn drive_s_jobs_run_among_the_server_s() {
             .iter()
             .any(|n| n.kind == "conflict" && n.file == file(1))
     );
+    // The same entry is on the list "For you", until they can't read the file any more.
+    let conflict = notices.iter().find(|n| n.kind == "conflict").unwrap();
+    let listed = async || {
+        let all = world.question("mira", GetForYou {}).await.unwrap().entries;
+        let mut all = all.into_iter().filter(|one| one.kind == NoticeKind::File);
+        all.find(|one| Some(&one.subject) == conflict.entry.as_ref())
+    };
+    let entry = listed().await.expect("it waits for them");
+    assert_eq!((entry.deed, entry.seen), (Deed::Told, false));
+    let deleted = "UPDATE file_details SET deleted_at = 1";
+    let back = "UPDATE file_details SET deleted_at = NULL";
+    world.sql(deleted).await;
+    assert_eq!(listed().await, None);
+    world.sql(back).await;
+    assert!(listed().await.is_some());
     let news =
         "SELECT count(*) FROM stream_events WHERE stream = 'user:mira' AND kind = 'file_notice'";
     assert!(world.count(news).await > 0);

@@ -214,3 +214,30 @@ async fn features_see_the_settings_and_client_of_their_server() {
     assert!(outbound.send(slow).await.is_err());
     server.close().await;
 }
+
+/// An orchestrator restarts a server that isn't ready, and that would only make it worse.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_a_free_connection_is_busy_and_not_broken() {
+    let Some(server) = server(vec![]).await else {
+        return;
+    };
+    let ready = async || {
+        let url = format!("http://{}/health/ready", server.address);
+        let answer = reqwest::get(url).await.unwrap();
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    };
+    assert_eq!(ready().await, (200, "ready".into()));
+    // One of the twelve always listens for what other servers do. All others come back, also
+    // after a check of the health.
+    for _ in 0..2 {
+        let mut all = Vec::new();
+        while all.len() < 11 {
+            all.push(server.state.pool().acquire().await.unwrap());
+        }
+        assert!(server.state.pool().try_acquire().is_none());
+        assert_eq!(ready().await, (200, "busy".into()));
+        drop(all);
+        assert_eq!(ready().await, (200, "ready".into()));
+    }
+    server.close().await;
+}

@@ -264,6 +264,14 @@ fn a_card_is_changed_and_two_people_have_to_decide(cx: &mut TestAppContext) {
     let page = stage.page(cx);
     assert!(page.contains("Someone else changed this description meanwhile"));
     assert!(page.contains("Bring screws") && page.contains("Bring nails and tar"));
+    // The key that saves a description replaces nothing while there is a question.
+    let save = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    stage.press(save, cx);
+    assert!(stage.left("board.update_card").is_empty());
     tab_to(&stage, "Replace it with mine", cx);
     stage.press("enter", cx);
     let args = sent(&mut stage, "board.update_card", cx);

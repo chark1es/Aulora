@@ -41,6 +41,8 @@ const LEAVE: &str = "call-leave";
 // Which question an answer is for.
 const ASKS_MICROPHONE: jint = 2;
 const ASKS_NOTIFICATIONS: jint = 3;
+const ASKS_CAMERA: jint = 4;
+const ASKS_PHOTO: jint = 5;
 
 const REFUSED: &str = "Android didn’t let the call begin. Open Aulora and try again.";
 const INTERRUPTED: &str = "Something else has the sound now.";
@@ -55,6 +57,8 @@ thread_local! {
     static STARTS: Cell<bool> = const { Cell::new(false) };
     /// Someone is being asked for the microphone. Android takes one question at a time.
     static ASKS: Cell<bool> = const { Cell::new(false) };
+    /// Someone was asked for the camera because of a photo since the app started.
+    static ASKED_FOR_PHOTO: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What Android holds during a call.
@@ -156,9 +160,10 @@ pub fn is_mine(id: jlong) -> bool {
     HELD.with_borrow(|held| held.as_ref().is_some_and(|held| held.id == id))
 }
 
-fn is_allowed(env: &mut Env, context: &Context) -> Result<bool> {
-    let microphone = env.new_string(voice::MICROPHONE)?;
-    Ok(context.check_self_permission(env, &microphone)? == PERMISSION_GRANTED)
+/// Whether the app may use the microphone or the camera now.
+fn is_allowed(env: &mut Env, context: &Context, permission: &str) -> Result<bool> {
+    let permission = env.new_string(permission)?;
+    Ok(context.check_self_permission(env, &permission)? == PERMISSION_GRANTED)
 }
 
 /// The call that someone is in or comes into.
@@ -208,7 +213,7 @@ fn update(env: &mut Env, call: &Call) -> Result<()> {
         return Ok(());
     };
     let context: &Context = service.as_ref();
-    let new = Notice::of(call, is_allowed(env, context)?);
+    let new = Notice::of(call, is_allowed(env, context, voice::MICROPHONE)?);
     let old = HELD.with_borrow_mut(|held| held.as_mut()?.notice.replace(new.clone()));
     if old.as_ref() == Some(&new) {
         return Ok(());
@@ -255,7 +260,7 @@ fn begin(env: &mut Env, id: jlong, service: &Service) -> Result<()> {
     let context: &Context = service.as_ref();
     let app = app::running();
     let call = app.as_ref().and_then(|app| current(app));
-    let allowed = is_allowed(env, context)?;
+    let allowed = is_allowed(env, context, voice::MICROPHONE)?;
     let notice = match &call {
         Some(call) => Notice::of(call, allowed),
         // It has ended meanwhile, and Android wants to see a notification all the same.
@@ -472,11 +477,36 @@ fn tell_outputs(env: &mut Env, manager: &AudioManager) -> Result<()> {
 
 /// Someone wants to be heard. Android asks once, and later only in its settings.
 pub fn ask_for_microphone(env: &mut Env, app: &Rc<App>, activity: &Activity) -> Result<()> {
-    if is_allowed(env, activity.as_ref())? {
+    if is_allowed(env, activity.as_ref(), voice::MICROPHONE)? {
         return app.microphone(env, true);
     }
     ASKS.set(true);
     voice::request(env, activity, voice::MICROPHONE, ASKS_MICROPHONE)
+}
+
+/// Someone wants to be seen. Also when Android was asked before, because people change it in its
+/// settings.
+pub fn ask_for_camera(env: &mut Env, app: &Rc<App>, activity: &Activity) -> Result<()> {
+    if is_allowed(env, activity.as_ref(), voice::CAMERA)? {
+        return app.camera(env, true);
+    }
+    ASKS.set(true);
+    voice::request(env, activity, voice::CAMERA, ASKS_CAMERA)
+}
+
+/// Whether someone can take a photo with the phone's camera app. In a build with calls Android
+/// allows even that only to an app that may use the camera itself.
+pub fn can_take_photo(env: &mut Env, activity: &Activity) -> Result<bool> {
+    Ok(!cfg!(feature = "calls") || is_allowed(env, activity.as_ref(), voice::CAMERA)?)
+}
+
+/// Asks for the camera before someone adds a photo. False if they were asked already, and then
+/// there are only the files.
+pub fn ask_for_photo(env: &mut Env, activity: &Activity) -> Result<bool> {
+    if ASKED_FOR_PHOTO.replace(true) {
+        return Ok(false);
+    }
+    voice::request(env, activity, voice::CAMERA, ASKS_PHOTO).map(|()| true)
 }
 
 /// Asks for the notification, which has the shortest way to leave. The call never waits for the
@@ -502,6 +532,15 @@ pub fn answered(env: &mut Env, app: &Rc<App>, code: jint, results: &[jint]) -> R
             }
             ask_for_notifications(env, app)
         }
+        (ASKS_CAMERA, answer) => {
+            ASKS.set(false);
+            if let Some(answer) = answer {
+                app.camera(env, *answer == PERMISSION_GRANTED)?;
+            }
+            ask_for_notifications(env, app)
+        }
+        // Whatever they said, they still want to add something.
+        (ASKS_PHOTO, _) => app.attach_now(env),
         (ASKS_NOTIFICATIONS, Some(&PERMISSION_GRANTED)) => {
             // Android didn't show the one that is there already.
             Held::update(|held| held.notice = None);
@@ -512,8 +551,12 @@ pub fn answered(env: &mut Env, app: &Rc<App>, code: jint, results: &[jint]) -> R
 }
 
 /// Numbers for `adb shell dumpsys activity`.
-pub fn report() -> [(&'static str, u64); 1] {
-    [("call", is_held().into())]
+pub fn report() -> [(&'static str, u64); 2] {
+    #[cfg(all(feature = "calls", target_os = "android"))]
+    let turn = crate::camera::turn();
+    #[cfg(not(all(feature = "calls", target_os = "android")))]
+    let turn = 0_u8;
+    [("call", is_held().into()), ("camera_turn", turn.into())]
 }
 
 #[cfg(test)]
@@ -530,6 +573,7 @@ mod tests {
             stage: vec![],
             is_muted: true,
             is_deafened: false,
+            camera: None,
             is_interrupted: false,
             wants_microphone: false,
             transcript: None,

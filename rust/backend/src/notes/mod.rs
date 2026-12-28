@@ -28,6 +28,16 @@ pub fn module() -> Module {
             "notes",
             include_str!("../../migrations/1000_notes.sql"),
         )
+        .migration(
+            1001,
+            "folder revisions",
+            include_str!("../../migrations/1001_folder_revisions.sql"),
+        )
+        .migration(
+            1002,
+            "tag revisions",
+            include_str!("../../migrations/1002_tag_revisions.sql"),
+        )
         .sealed("note_folders", "name", scope::NOTE_FOLDER, "id")
         .sealed("note_tags", "name", scope::NOTE_TAG, "id")
         .sealed("notes", "title", scope::NOTE_PAGE, "id")

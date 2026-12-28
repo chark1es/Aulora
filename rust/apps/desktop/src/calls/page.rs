@@ -499,6 +499,10 @@ impl CallsView {
                 .child(div().flex().gap_2().children(choice).children(again));
             all.push(notice.into_any_element());
         }
+        if self.live(view, cx).is_some_and(|call| call.unrung) {
+            let words = kit::status(colors, self.id("unrung"), words::UNRUNG, true);
+            all.push(words.into_any_element());
+        }
         if view.alone_seconds.is_some() {
             let stay = self.tells("alone.stay", "Stay", Kind::Other, Command::Stay, cx);
             let notice = div()
@@ -1090,19 +1094,21 @@ impl CallsView {
         own.is_none_or(|own| own.0 == channel.as_str())
     }
 
+    /// What the server says about the call of this view.
+    fn live<'a>(&self, view: &CallView, cx: &'a gpui::App) -> Option<&'a Call> {
+        let id = Id::new(view.call.as_ref()?.id.0.as_str())?;
+        let number = self.account(cx)?.number;
+        self.people.read(cx).calls().of(number)?.find(&id)
+    }
+
     /// Before a frame: where everyone stands, what is loaded for it, and whether the notice
     /// about the transcript can be read.
     fn prepare(&mut self, view: Option<&CallView>, w: &mut Window, cx: &mut Context<Self>) {
         let live = view.filter(|view| self.shows(view));
         let mut drawn = HashSet::new();
         if let Some(view) = live {
-            let id = view
-                .call
-                .as_ref()
-                .and_then(|call| Id::new(call.id.0.as_str()));
             let account = self.account(cx);
-            let calls = account.and_then(|it| self.people.read(cx).calls().of(it.number));
-            let call = calls.zip(id).and_then(|(calls, id)| calls.find(&id));
+            let call = self.live(view, cx);
             if let (Some(call), Some(me)) = (call.cloned(), account.map(|it| it.kept.user.clone()))
             {
                 self.stage.look(&call, &me);

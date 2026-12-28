@@ -310,6 +310,28 @@ jni::bind_java_type! {
 }
 
 jni::bind_java_type! {
+    pub WindowListener => "dev.spwnd.aulora.WindowListener",
+    type_map = {
+        SurfaceHolder => "android.view.SurfaceHolder",
+        SurfaceHolderCallback => "android.view.SurfaceHolder$Callback",
+    },
+    is_instance_of = { SurfaceHolderCallback },
+    constructors { fn new(session: jlong, screen: jint) },
+    native_methods {
+        static extern fn surface_created {
+            sig = (session: jlong, screen: jint, holder: SurfaceHolder),
+            name = "nativeSurfaceCreated",
+            fn = callbacks::windows::surface_created,
+        },
+        static extern fn surface_destroyed {
+            sig = (session: jlong, screen: jint),
+            name = "nativeSurfaceDestroyed",
+            fn = callbacks::windows::surface_destroyed,
+        },
+    },
+}
+
+jni::bind_java_type! {
     pub PushService => "dev.spwnd.aulora.PushService",
     type_map = {
         RemoteMessage => "com.google.firebase.messaging.RemoteMessage",

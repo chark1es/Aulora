@@ -6,6 +6,7 @@ use crate::{
     bots::{
         Actor, hosting,
         manage::{self, New, denied, rights},
+        reach::{Beyond, discreet},
         source::{self, Change},
         store,
     },
@@ -240,12 +241,14 @@ fn sees(session: &Session, bot: &Id) -> bool {
     session.bots.as_ref().is_none_or(|bots| bots.contains(bot))
 }
 
-async fn visible(db: &mut PgConnection, session: &Session, bot: &str) -> Result<Bot> {
+async fn visible(db: &mut PgConnection, session: &Session, bot: &str, now: i64) -> Result<Bot> {
     let id = Id::new(bot).filter(|id| sees(session, id));
-    match store::find(db, &id.ok_or_else(no_bot)?).await {
-        Err(e) if e.code() == Code::NotFound => Err(no_bot()),
-        other => other,
-    }
+    let mut bot = match store::find(db, &id.ok_or_else(no_bot)?).await {
+        Err(e) if e.code() == Code::NotFound => return Err(no_bot()),
+        other => other?,
+    };
+    discreet(db, &session.user, std::slice::from_mut(&mut bot), now).await?;
+    Ok(bot)
 }
 
 fn summary(bot: &Bot, files: usize) -> Value {
@@ -298,11 +301,12 @@ async fn look(
     name: &str,
     given: Value,
 ) -> Result<Value> {
+    let now = state.now();
     match name {
         "list_bots" => {
             let Nothing {} = args(given)?;
             let mut bots = Vec::new();
-            for bot in store::list(db).await? {
+            for bot in store::list(db, &session.user, now).await? {
                 if sees(session, &bot.id) {
                     bots.push(summarize(db, &bot).await?);
                 }
@@ -311,7 +315,7 @@ async fn look(
         }
         "get_bot" => {
             let One { bot_id } = args(given)?;
-            let bot = visible(db, session, &bot_id).await?;
+            let bot = visible(db, session, &bot_id, now).await?;
             let sizes = source::sizes(db, &bot.id).await?;
             let (_, env) = source::load(state, db, &bot.id, bot.revision).await?;
             let mut shown = summary(&bot, sizes.len());
@@ -325,7 +329,7 @@ async fn look(
         }
         "read_file" => {
             let ReadFile { bot_id, path } = args(given)?;
-            let bot = visible(db, session, &bot_id).await?;
+            let bot = visible(db, session, &bot_id, now).await?;
             let files = source::files(state, db, &bot.id, bot.revision).await?;
             let file = files.into_iter().find(|file| file.path == path);
             let file = file.ok_or_else(|| Error::new(Code::NotFound, "File not found"))?;
@@ -337,7 +341,8 @@ async fn look(
         }
         "read_logs" => {
             let ReadLogs { bot_id, limit } = args(given)?;
-            let bot = visible(db, session, &bot_id).await?;
+            let bot = visible(db, session, &bot_id, now).await?;
+            Beyond::of(db, &bot, &session.user, now).await?.check()?;
             let limit = Some(limit.unwrap_or(100));
             let lines = hosting::read_logs(state, db, &bot.id, limit).await?;
             Ok(json!({"lines": lines}))
@@ -449,7 +454,7 @@ async fn write(state: &State, hash: &[u8], name: &str, given: Value) -> Result<V
                 manage::switch(&mut ctx, &actor, &bot.id, false).await?;
                 revoked = true;
             }
-            let bot = store::find(ctx.db(), &bot.id).await?;
+            let bot = visible(ctx.db(), &session, &wanted.bot_id, now).await?;
             summarize(ctx.db(), &bot).await?
         }
         "write_files" => {
@@ -502,7 +507,8 @@ async fn write(state: &State, hash: &[u8], name: &str, given: Value) -> Result<V
 
 /// A bot that the token is for, and whose rights its creator could give out.
 async fn controlled(ctx: &mut Ctx, actor: &Actor, session: &Session, bot: &str) -> Result<Bot> {
-    let bot = visible(ctx.db(), session, bot).await?;
+    let now = ctx.now;
+    let bot = visible(ctx.db(), session, bot, now).await?;
     let member = actor.manages(ctx).await?;
     source::control(&member, &bot)?;
     Ok(bot)

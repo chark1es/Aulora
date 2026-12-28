@@ -4,7 +4,7 @@ use aulora_account::Account;
 use aulora_api::{
     Id,
     documents::{Content, Edits},
-    files::{Decision, Side},
+    files::{Decision, File, Side},
 };
 use aulora_client_edit::{
     look::{text_change, with_steps},
@@ -34,6 +34,7 @@ use self::{frame::Frame, link::Supplying, marks::Sheets};
 use crate::{
     adding::{Adding, LEFT},
     browser::save_as,
+    managing::{Manages, Managing, readers},
     model::{Files, Heard, MOST_SHOWN, Picture},
     paper::{Held, Paper, Shows, Works},
     route_to,
@@ -58,6 +59,9 @@ const APPROXIMATE: &str =
 const CHARTS: &str = "Charts in this file show the old numbers until Excel opens it.";
 const TOO_LARGE: &str = "This picture is too large to be shown. You can still save it.";
 pub const RESCUED: &str = "What you typed couldn’t be saved. It is in your clipboard.";
+/// Nothing is sent that a restart wouldn't know of.
+pub const UNKEPT: &str = "This computer can’t keep your changes right now, so they aren’t sent either. Is its disk full? \
+                          Aulora tries again by itself.";
 const BROKEN: &str = "This can’t be shown. You can still save the file.";
 
 /// What is beside the content.
@@ -99,6 +103,10 @@ pub struct FileView {
     asking: Option<Adding>,
     /// The bytes of a version that Google Drive has lost.
     supplying: Option<Supplying>,
+    /// Another name, place or reader.
+    managing: Managing,
+    /// What can be done with the file as a whole is shown.
+    options: bool,
     /// A new version was chosen here, so what is told next is about that.
     replacing: bool,
     /// Where the question is.
@@ -125,6 +133,7 @@ impl FileView {
             cx.subscribe(&files, |this, _, heard: &Heard, cx| this.hear(&heard.0, cx)),
             cx.on_release(|this, cx| {
                 this.forget_frame(cx);
+                this.give_up(cx);
                 let (id, picture) = (this.id.clone(), this.picture);
                 this.files.update(cx, |files, cx| {
                     if let Some((_, view)) = picture {
@@ -154,6 +163,8 @@ impl FileView {
             pdf: None,
             asking: None,
             supplying: None,
+            managing: Managing::new(cx),
+            options: false,
             replacing: false,
             asks: cx.focus_handle(),
             next: None,
@@ -198,6 +209,9 @@ impl FileView {
     }
 
     fn hear(&mut self, say: &Say, cx: &mut Context<Self>) {
+        if self.managed(say, cx) {
+            return;
+        }
         match say {
             Say::Acted { act, result } if self.acts.contains(act) => {
                 self.acts.retain(|own| own != act);
@@ -392,6 +406,11 @@ impl FileView {
     // What someone does beside that.
 
     fn replace(&mut self, cx: &mut Context<Self>) {
+        // The one that they have before them now. Others can save while they choose.
+        let seen = self
+            .sheet(cx)
+            .and_then(|sheet| Some(sheet.file()?.revision));
+        let Some(seen) = seen else { return };
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -409,7 +428,7 @@ impl FileView {
                 (this.replacing, this.said) = (true, None);
                 let id = this.id.clone();
                 this.files
-                    .update(cx, |files, cx| files.replace(id, path, cx))
+                    .update(cx, |files, cx| files.replace((id, seen), path, cx))
             });
             let Ok(begun) = begun else { return };
             let asks = begun.await;
@@ -481,7 +500,9 @@ impl FileView {
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let plain = stroke.modifiers == Modifiers::default() && !event.is_held;
-        if plain && stroke.key == "escape" && self.asks.contains_focused(w, cx) {
+        if self.manage_key(event, w, cx) {
+            // It was for a form.
+        } else if plain && stroke.key == "escape" && self.asks.contains_focused(w, cx) {
             self.answer(None, w, cx);
         } else if plain && self.marks_key(event, w, cx) {
             // It was for a mark.
@@ -597,6 +618,10 @@ impl FileView {
                 .is_some_and(|it| it.approximate)
                 .then(|| APPROXIMATE.into()),
             sheet.has_stale_charts().then(|| CHARTS.into()),
+            files
+                .drive(cx)
+                .is_some_and(Drive::is_unkept)
+                .then(|| UNKEPT.into()),
             sheet
                 .is_behind()
                 .then(|| "There is a newer version. It is being loaded.".into()),
@@ -679,8 +704,26 @@ impl FileView {
                     )
                     .children(turns)
                     .children(comments)
-                    .children(conflicts),
+                    .children(conflicts)
+                    .children(file.map(|_| {
+                        self.button("options", "Options", true, cx, |this, cx| {
+                            this.options = !this.options;
+                            this.managing.close();
+                            cx.notify();
+                        })
+                        .aria_expanded(self.options)
+                    })),
             )
+            .children(file.filter(|_| self.options).map(|file| {
+                let readers = kit::paragraph(self.id("readers"), readers(file, account));
+                let tools = self.tools(file, account, cx);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(readers)
+                    .child(div().flex().flex_wrap().gap_2().children(tools))
+            }))
             .children(self.links(sheet, account, cx))
     }
 
@@ -1102,11 +1145,50 @@ impl Shows for FileView {
     }
 }
 
+impl Manages for FileView {
+    fn colors_of(&self, cx: &App) -> &'static aulora_tokens::Palette {
+        self.host.colors(cx)
+    }
+
+    fn control(&self, name: &str) -> SharedString {
+        self.id(name)
+    }
+
+    fn model(&self) -> &Entity<Files> {
+        &self.files
+    }
+
+    fn managing(&self) -> &Managing {
+        &self.managing
+    }
+
+    fn managing_mut(&mut self) -> &mut Managing {
+        &mut self.managing
+    }
+
+    fn one<'a>(&'a self, id: &Id, cx: &'a App) -> Option<&'a File> {
+        let file = self.sheet(cx)?.file()?;
+        (file.id == *id).then_some(file)
+    }
+
+    fn tell(&mut self, words: Option<(SharedString, bool)>) {
+        self.said = words;
+    }
+
+    fn focus_next(&mut self, to: FocusHandle) {
+        self.next = Some(to);
+    }
+
+    fn home(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Works for FileView {
     fn revision(&self, cx: &App) -> u64 {
         // A new version that waits for an answer is nowhere else either.
         let waits = self.asking.is_some() || self.frame.as_ref().is_some_and(Frame::is_changed);
-        self.paper.revision(cx) + u64::from(waits) + self.marks_revision(cx)
+        self.paper.revision(cx) + u64::from(waits) + self.marks_revision(cx) + self.waiting(cx)
     }
 
     fn find(&self, w: &mut Window, cx: &mut App) -> bool {
@@ -1149,7 +1231,14 @@ impl Render for FileView {
         };
         let said = self.said.clone().map(|(words, problem)| {
             let status = kit::status(colors, self.id("said"), words, problem);
-            div().px_6().py_2().child(status)
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_6()
+                .py_2()
+                .child(status.flex_1())
+                .children(self.drawn_undo(cx))
         });
         if let Fresh::Gone(why) = sheet.fresh() {
             let status = kit::status(colors, self.id("gone"), why.clone(), true);
@@ -1161,6 +1250,8 @@ impl Render for FileView {
             .children(self.asking.as_ref().and_then(|asking| {
                 asking.draw(colors, |name| self.id(name), &self.asks, cx, Self::answer)
             }))
+            .children(self.drawn_question(cx))
+            .children(self.drawn_form(account, w, cx))
             .children(stop)
             .child(
                 div()

@@ -225,7 +225,7 @@ impl Act for api::Import {
                 .await?;
         }
         let engine = sync(state).await?;
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         let fetched = engine.fetch(self.connection.as_str(), &self.drive_file);
         let (meta, bytes) = fetched.await.map_err(from_sync)?;
         let command = aulora_files::Create {
@@ -249,6 +249,7 @@ pub(super) async fn done(
     file: &Id,
     save: &str,
 ) -> Result<Option<Saved>> {
+    // Given back before the log takes one of its own.
     let mut db = state.pool().acquire().await?;
     let row: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
         "SELECT revision_id, head_id, conflict_id FROM file_receipts
@@ -262,6 +263,7 @@ pub(super) async fn done(
         return Ok(None);
     };
     rights::reads(&mut db, &caller.user, file.as_str(), Hold::No, state.now()).await?;
+    drop(db);
     // Also says that the session is still good.
     let (log, actor) = (log(state).await?, actor(caller, 0));
     let known = log.revision(&actor, file.as_str(), revision).await;

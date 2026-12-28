@@ -76,6 +76,7 @@ impl Notices {
                 | Told::Left { .. }
                 | Told::Fetched { .. }
                 | Told::Returned { .. }
+                | Told::Version { .. }
                 | Told::Unsaved
                 | Told::Untold => {}
             }
@@ -112,7 +113,7 @@ impl Notices {
     pub fn back(&mut self, accounts: &mut dyn Host, back: Back, now: Now) -> Step {
         let mut step = Step::default();
         self.with(accounts, back.account, &mut step, now, |one, cx| {
-            one.opened(back.book, cx);
+            one.opened(back.book, *back.list, cx);
         });
         self.finish(accounts, step, now)
     }
@@ -271,7 +272,15 @@ impl Notices {
         self.finish(accounts, step, now)
     }
 
-    /// Marks one entry as seen. For a message that is the channel up to there.
+    /// Loads the next older threads, if [`Inbox::more_threads`] says that there are some. They
+    /// stay until [`Notices::list`] closes the list.
+    pub fn older(&mut self, accounts: &mut dyn Host, number: u64, now: Now) -> Step {
+        let mut step = Step::default();
+        self.with(accounts, number, &mut step, now, One::older);
+        self.finish(accounts, step, now)
+    }
+
+    /// Marks one entry as seen, on every device. For a message that is the channel up to there.
     pub fn see(&mut self, accounts: &mut dyn Host, number: u64, id: &str, now: Now) -> Step {
         let mut step = Step::default();
         let Some(one) = self.ones.get_mut(&number) else {
@@ -306,17 +315,15 @@ impl Notices {
     /// Marks everything as seen that is in the list now. What came since isn't among it.
     pub fn see_all(&mut self, accounts: &mut dyn Host, number: u64, now: Now) -> Step {
         let mut step = Step::default();
-        let server = server(accounts, number, now);
-        let (Some(one), Some(account)) = (self.ones.get_mut(&number), accounts.account(number))
-        else {
+        let Some(one) = self.ones.get_mut(&number) else {
             return self.finish(accounts, step, now);
         };
-        let others = one.new_others(account, server);
         let words = one.words.iter();
         let read: Vec<(Id, i64)> = words
             .filter_map(|(channel, (_, all))| Some((channel.clone(), all.last()?.seq)))
             .collect();
-        let threads = one.threads.iter().filter(|one| one.mentioned);
+        let threads = one.threads.iter().chain(one.older.iter().flatten());
+        let threads = threads.filter(|one| one.mentioned);
         let threads = threads.filter_map(|one| Some(one.root.replies.as_ref()?.last_at));
         let until = threads.max();
         for (channel, seq) in read {
@@ -325,9 +332,7 @@ impl Notices {
         if let Some(until) = until {
             mark(accounts, one, &SeeThreads { until }, now, &mut step);
         }
-        self.with(accounts, number, &mut step, now, |one, cx| {
-            one.see(&others, cx);
-        });
+        self.with(accounts, number, &mut step, now, One::see_rest);
         self.finish(accounts, step, now)
     }
 

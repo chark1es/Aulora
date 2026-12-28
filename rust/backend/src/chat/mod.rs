@@ -30,13 +30,14 @@ pub(crate) use {
 
 use crate::{
     Ctx, Error, Module, Result,
-    access::{Permission, Scope, allowed},
+    access::{self, Permission, Permissions, Scope, allowed},
     stored_id,
 };
 use aulora_api::{Code, Id, chat as api};
 use aulora_crypto::scope;
 use serde_json::json;
 use sqlx::PgConnection;
+use std::collections::HashMap;
 
 pub fn module() -> Module {
     Module::new()
@@ -72,10 +73,12 @@ pub fn module() -> Module {
         .query::<api::Locate>()
         .query::<api::MessagesById>()
         .query::<api::Archive>()
+        .query::<api::Heads>()
         .query::<api::Pins>()
         .query::<api::Reactors>()
         .query::<api::UnreadCounts>()
         .query::<api::Threads>()
+        .query::<api::GetLooseReplies>()
         .import::<import::Messages>()
         .import::<import::Participants>()
         .import::<import::Reactions>()
@@ -143,6 +146,27 @@ async fn channel_of(db: &mut PgConnection, message: &Id) -> Result<Id> {
         .await?
         .ok_or_else(Error::not_found)?;
     stored_id(channel)
+}
+
+/// Which of these channels someone may read, and hears of in the way that `enough` asks for.
+/// It agrees with [`reads`], and with `unread::counts`. For more than a few channels this
+/// asks once for all that they see, instead of four times for each.
+async fn may_follow(
+    db: &mut PgConnection,
+    user: &Id,
+    keys: &[String],
+    now: i64,
+    enough: fn(Permissions) -> bool,
+) -> Result<Vec<bool>> {
+    let seen: HashMap<Id, Permissions> = access::visible_channels(db, user, now)
+        .await?
+        .into_iter()
+        .collect();
+    let may = |key: &String| {
+        let permissions = Id::new(key.as_str()).and_then(|id| seen.get(&id).copied());
+        permissions.is_some_and(|own| own.has(Permission::ReadHistory) && enough(own))
+    };
+    Ok(keys.iter().map(may).collect())
 }
 
 /// Refuses a query or stream of someone who can't read the channel now.

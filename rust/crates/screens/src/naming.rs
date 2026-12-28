@@ -29,6 +29,17 @@ pub struct Offer {
     text: String,
 }
 
+impl Offer {
+    /// A person or a role, behind this mark.
+    pub(crate) fn named(mark: char, one: mentions::Offer) -> Self {
+        Self {
+            name: format!("{mark}{}", one.name),
+            kind: one.kind,
+            text: one.name,
+        }
+    }
+}
+
 /// Where a colon stands that is all that is new, in bytes.
 fn typed_colon(before: &str, text: &str) -> Option<usize> {
     if text.len() != before.len() + 1 {
@@ -72,12 +83,7 @@ impl Client {
         let readers = Some(talk.readers().unwrap_or_default());
         let names = nameable(lists, readers, self.may_call_everyone(room, now));
         let offers = mentions::offers(&names, &token).into_iter();
-        let offers = offers.map(|one| Offer {
-            name: format!("{}{}", token.mark, one.name),
-            kind: one.kind,
-            text: one.name,
-        });
-        offers.collect()
+        offers.map(|one| Offer::named(token.mark, one)).collect()
     }
 
     fn codes(&self, room: &Room, token: &codes::Token) -> Vec<Offer> {

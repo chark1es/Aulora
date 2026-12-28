@@ -17,6 +17,25 @@ Google. Nothing is converted and nobody else gets access by it.
 | [`slides.rs`](slides.rs) | Slides: reading, an edit from the request to its answer, and its place in a newer version |
 | [`deck.rs`](deck.rs) | Slides: what Google sends, and as the model of a PowerPoint file |
 | [`shapes.rs`](shapes.rs) | Slides: steps of an edit as Google's requests |
+| [`whole.rs`](whole.rs) | Whether a slide, a paragraph or a tab is still the same, also in what isn't shown here |
+
+## What is removed was seen
+
+**Whatever an edit removes has to be what the person saw, all of it.** If that can't be shown, nothing is done and
+the answer is `Moved` with the reason.
+
+| Removed | What has to be the same |
+| --- | --- |
+| Paragraph, row or column of a table, tab in a Doc | Everything that Google says of it: text, looks, pictures. Google would put a deletion together with what others write at the same time, so it goes only to the very revision that it was planned on |
+| Rows or columns of a sheet | Each cell's value, look, note, rule and link. If the person hasn't had all of them on their screen, nobody may have changed the spreadsheet since |
+| A sheet | What the person saw of it, and nobody may have changed the spreadsheet since: charts and rules go too, and aren't shown here |
+| A slide | Everything that Google says of it, with the speaker's notes, tables and pictures |
+
+**A sheet is known by Google's number, not by its name.** If somebody has given the name to another one, that one
+isn't touched.
+
+**What still can't be known:** Google's API says nothing of animations and transitions on a slide. Comments are kept
+by Drive and stay. For a spreadsheet, the second between the last look and the edit stays, as described below.
 
 ## One editor for Word files and Google Docs
 
@@ -32,7 +51,8 @@ tab don't add up to what Google says, it can be read and not edited.
 
 1. The server plans it on the revision that the person saw. It remembers those for half an hour.
 2. It is written to `google_edits`, and then sent with `targetRevisionId`. Google puts it together with what
-   others wrote since.
+   others wrote since. An edit that removes something has `requiredRevisionId` instead, and Google refuses it if
+   there is a newer one.
 3. The document is read again and compared. `merged` says that others have written too. `review` lists each
    paragraph of the edit that reads differently than it should, so that the person can look.
 4. If the revision is too old for Google, the server finds the places in the newer document and sends the edit

@@ -312,6 +312,11 @@ async fn set_key(
         .keys()
         .seal_string(&key_context(), key)
         .map_err(anyhow::Error::from)?;
+    // One owner after the other. Otherwise the second statement below could put this key
+    // beside the answer about another one.
+    sqlx::query("SELECT 1 FROM license FOR UPDATE")
+        .execute(ctx.db())
+        .await?;
     // The same key again keeps its answer, so a repeated request does no harm.
     let changed = sqlx::query(
         "UPDATE license SET key_sealed = $1, key_hash = $2, verdict = NULL, attempted_at = NULL,
@@ -403,6 +408,11 @@ pub fn module() -> Module {
             1510,
             "licensing",
             include_str!("../../migrations/1510_licensing.sql"),
+        )
+        .migration(
+            1511,
+            "turns of the monthly reports",
+            include_str!("../../migrations/1511_report_turns.sql"),
         )
         .sealed("license", "key_sealed", KEY, "''")
         .sealed(

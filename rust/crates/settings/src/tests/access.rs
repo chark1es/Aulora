@@ -1,7 +1,11 @@
 //! The workspace: rights, roles, channels and members.
 
-use aulora_api::access::{
-    BanUser, GetOverrides, GetSettings, Invites, Kick, Me, MemberView, Role, Scope, UpdateSettings,
+use aulora_api::{
+    access::{
+        Addon, Audit, BanUser, GetOverrides, GetSettings, Invites, Kick, Me, MemberView, Role,
+        Scope, UpdateSettings,
+    },
+    connections::{Service, Setup, SetupLevel},
 };
 
 use super::*;
@@ -500,6 +504,72 @@ fn a_change_without_an_answer_says_that_it_may_have_worked() {
     let problem = app.settings.problem(&Page::Workspace).unwrap();
     assert!(problem.contains("may have worked"));
     assert_eq!(app.count("access.settings"), asked + 1);
+}
+
+#[test]
+fn a_feature_says_why_it_cannot_work_here() {
+    let page = Page::Workspace;
+    let setup = Setup {
+        service: Service::Github,
+        level: SetupLevel::Off,
+        detail: "No app is registered.".into(),
+        source: None,
+        missing: vec![],
+        callback: String::new(),
+        webhook: None,
+        manage_url: None,
+    };
+    let config = json!({
+        "apiVersion": 2, "version": "2.0.0", "minClientVersion": "2.0.0",
+        "recommendedClientVersion": null, "capabilities": [],
+    });
+    let mut app = App::owner();
+    app.server.insert("access.settings", settings(&[]));
+    app.open(&page);
+    // Nobody reads a reason that isn't certain.
+    assert_eq!(app.settings.equipment().lacks(Addon::Github), None);
+    assert_eq!(app.settings.equipment().no_calls(), None);
+    let setups = serde_json::to_value([setup]).unwrap();
+    app.reply("connections.setup", 200, &setups);
+    app.reply("/v2/config", 200, &config);
+    let github = app.settings.equipment().lacks(Addon::Github).unwrap();
+    assert!(github.contains("No app is registered."), "{github}");
+    let calls = app.settings.equipment().lacks(Addon::ScheduledCalls);
+    assert!(calls.is_some());
+    assert_eq!(app.settings.equipment().lacks(Addon::Notes), None);
+
+    // Only owners may ask what is set up.
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    app.server.insert("access.settings", settings(&[]));
+    app.open(&page);
+    assert_eq!(app.count("connections.setup"), 0);
+    assert_eq!(app.count("transcripts.settings"), 0);
+}
+
+#[test]
+fn a_call_has_as_many_people_as_a_server_takes() {
+    let mut app = App::owner();
+    app.server.insert("access.settings", settings(&[]));
+    let page = Page::Workspace;
+    app.open(&page);
+    app.write(&page, Field::CallLimit, "51");
+    app.save(&page);
+    assert_eq!(app.count("access.update_settings"), 0);
+    assert!(app.settings.problem(&page).unwrap().contains("2 to 50"));
+    app.write(&page, Field::CallLimit, " 50 ");
+    app.save(&page);
+    let (_, args) = app.last("access.update_settings");
+    assert_eq!(args["maxCallParticipants"], 50);
+}
+
+#[test]
+fn everybody_whom_the_log_names_is_asked_for() {
+    let entry = json!({
+        "id": "e1", "actor": "mira", "action": "channel.member", "target": "general",
+        "metadata": {"user": "theo", "count": 1}, "at": 1,
+    });
+    let entry = serde_json::from_value(entry).unwrap();
+    assert_eq!(Audit::people(&entry), [id("mira"), id("theo")]);
 }
 
 #[test]

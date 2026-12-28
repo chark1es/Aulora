@@ -75,6 +75,10 @@ impl Usage {
         Some(usage)
     }
 
+    pub fn limit(&self) -> Option<u64> {
+        self.limit
+    }
+
     /// Of this container. `None` outside of one, or with an old kernel.
     pub fn here() -> Option<Self> {
         let read = |path| std::fs::read_to_string(path).ok();

@@ -2,6 +2,7 @@
 //! wrong and what to do.
 use super::{
     backup,
+    jobs::Queue,
     relay::{self, Address, LiveKit, Told},
     store::Store,
 };
@@ -267,24 +268,25 @@ fn limits() -> Option<Finding> {
 }
 
 async fn queue(state: &State) -> Finding {
-    let now = state.now();
-    let counts = sqlx::query_as::<_, (i64, i64, Option<i64>)>(
-        "SELECT count(*) FILTER (WHERE state <> 'dead'), count(*) FILTER (WHERE state = 'dead'),
-            min(run_at) FILTER (WHERE state = 'queued') FROM jobs",
-    )
-    .fetch_one(state.pool())
-    .await;
-    let Ok((waiting, dead, oldest)) = counts else {
+    let read = async {
+        let mut db = state.pool().acquire().await?;
+        Queue::read(state, &mut db).await
+    };
+    let Ok(queue) = read.await else {
         return finding("jobs", Level::Broken, "the queue can't be read");
     };
-    let late = oldest.map_or(0, |at| (now - at).max(0) / 60_000);
-    if late >= 10 {
-        return finding(
-            "jobs",
-            Level::Broken,
-            format!("the oldest job has waited for {late} minutes. Check that the server runs"),
-        );
+    let late = queue.about_late(state.now());
+    if !late.is_empty() {
+        let is_broken = late.iter().any(|(is_broken, _)| *is_broken);
+        let level = if is_broken {
+            Level::Broken
+        } else {
+            Level::Warning
+        };
+        let lines: Vec<String> = late.into_iter().map(|(_, text)| text).collect();
+        return finding("jobs", level, lines.join(" "));
     }
+    let (waiting, dead) = (queue.queued + queue.running, queue.dead);
     if dead > 0 {
         return finding(
             "jobs",
@@ -944,8 +946,17 @@ async fn bots(state: &State) -> Option<Finding> {
 }
 
 async fn backups(state: &State) -> Finding {
-    let last = sqlx::query_as::<_, (i64, bool, Option<i64>, Option<bool>)>(
-        "SELECT finished_at, one_disk, checked_at, check_passed FROM backup_runs
+    type Last = (
+        i64,
+        bool,
+        Option<bool>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    );
+    let last = sqlx::query_as::<_, Last>(
+        "SELECT finished_at, one_disk, check_passed, kept_bytes, free_bytes, growing_bytes
+         FROM backup_runs
          WHERE state IN ('succeeded', 'incomplete') ORDER BY finished_at DESC LIMIT 1",
     )
     .fetch_optional(state.pool())
@@ -958,7 +969,7 @@ async fn backups(state: &State) -> Finding {
     let Ok(last) = last else {
         return finding("backups", Level::Broken, "their history can't be read");
     };
-    let Some((at, one_disk, _, passed)) = last else {
+    let Some((at, one_disk, passed, kept, free, growing)) = last else {
         return finding(
             "backups",
             Level::Warning,
@@ -980,12 +991,20 @@ async fn backups(state: &State) -> Finding {
             "the last one failed its trial restore. Run it again to see what is wrong",
         );
     }
+    // Unknown for one that a version before this made.
+    let space = kept.map(|kept| backup::space(kept, free, growing.unwrap_or(0)));
+    let (tight, room) = space.unwrap_or_default();
+    if tight {
+        return finding("backups", Level::Warning, room);
+    }
     if one_disk {
         return finding(
             "backups",
             Level::Warning,
-            "every copy is on the disk that also holds the data. Set BACKUP_S3_ENDPOINT_URL to \
-             keep one somewhere else",
+            format!(
+                "every copy is on the disk that also holds the data. Set BACKUP_S3_ENDPOINT_URL to \
+                 keep one somewhere else. {room}"
+            ),
         );
     }
     match checked.ok().flatten() {
@@ -999,7 +1018,7 @@ async fn backups(state: &State) -> Finding {
             finding(
                 "backups",
                 Level::Ok,
-                format!("recent, and the last good trial restore was {days} days ago"),
+                format!("recent, and the last good trial restore was {days} days ago. {room}"),
             )
         }
     }

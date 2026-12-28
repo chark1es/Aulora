@@ -69,11 +69,24 @@ impl<'a> List<'a> {
 
     /// One row of a longer text.
     pub fn line(&mut self, key: &str, line: Line) -> &mut Row {
-        let row = self.row(key, "", line.words);
-        row.is_heading = line.prose.is_heading();
-        row.depth = line.depth;
-        row.check = line.tick.map(|tick| tick.done);
-        row.prose = Some(line.prose);
+        let row = self.row(key, "", "");
+        *row = Row {
+            id: row.id,
+            ..line.into()
+        };
         row
+    }
+}
+
+impl From<Line> for Row {
+    fn from(line: Line) -> Self {
+        Self {
+            detail: line.words,
+            is_heading: line.prose.is_heading(),
+            depth: line.depth,
+            check: line.tick.map(|tick| tick.done),
+            prose: Some(line.prose),
+            ..Self::default()
+        }
     }
 }

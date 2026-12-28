@@ -15,7 +15,7 @@ there gets the owner's account at once. Without one, the installer prints a toke
 in the app. It makes up every other password and key. It ends with a test mail, and until a relay has accepted one nobody but the owner
 can join (exit code 3). A restored copy and a rehearsal send nothing on purpose: there it skips the
 letter and says what comes next. Run it again to repair an installation or finish the setup: it keeps the
-settings that are there. [SETTINGS.md](SETTINGS.md) lists every setting.
+settings and the version that are there, and takes `compose.yaml` from that version's image. [SETTINGS.md](SETTINGS.md) lists every setting.
 
 Every value arrives as it was given, also with `$`, `#`, quotes and spaces. In a file for `--answers`, put
 one with spaces or `#` into single quotes. A variable that your shell has exported is no answer: only
@@ -180,7 +180,7 @@ own.
 
 ```sh
 auloractl update            # or an owner in the app, if `auloractl service install` was run
-auloractl resume            # after a power cut in the middle
+auloractl resume            # after a power cut in the middle, also of a rollback or a restore
 auloractl rollback
 ```
 
@@ -195,7 +195,14 @@ auloractl rollback
 
 **Migrations only go forward.** `rollback` after an accepted update costs nothing if the version didn't
 change the database. If it did, the only way back is the backup from step 2, and what people wrote
-since is lost. It says so and needs `--restore-backup`.
+since is lost. It says so and needs `--restore-backup`. That backup stays for as long as this way back
+is open, whatever `BACKUP_RETENTION` says.
+
+If the storage has lost files since the backup before, the update stops before it changes anything, and
+says so. Look for them, or start it again to go on without them.
+
+**After a power cut nothing else begins until `auloractl resume` has finished or undone** what was
+interrupted. `auloractl watch` does that by itself when the machine is back, and `check` says it.
 
 `auloractl watch` carries out what owners ask for. It listens on nothing and takes only `check`,
 `download` and `install`. `auloractl service install` keeps it running with launchd or systemd.
@@ -217,12 +224,25 @@ auloractl go-live
 
 - The trial compares every file that the database names with its recorded digest, and checks that each
   key version in use can be opened. Owners see its result. Run one now and then.
+- **`BACKUP_RETENTION` never deletes the last whole backup.** It counts only backups without lost files, and
+  keeps the last one of each day for itself, so that many on one day don't push out the days before. A
+  file that the storage lost is taken over from an earlier backup into each new one. Owners get mail then,
+  and restoring the newest backup puts it back. **A file that no backup has** makes every later backup
+  incomplete, and owners read that in the overview, until somebody gives it up: `auloractl restore
+  <the last backup> --replace --force` and then `auloractl go-live`. Backups after that are whole again.
+- **The backup service lists every stored file in memory.** Its 512 MB are enough for about 480,000 files.
+  With more, a backup says how much it needs before it begins, and `BACKUP_MEMORY_LIMIT` gives it that.
 - By default all copies are on the disk that also holds the data, and `check` and `doctor` say so. Set
-  `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else.
+  `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else. Each backup compares the sizes there and reads
+  a thirtieth of the files back, so that damage is found within a month and repaired. Some providers
+  charge for that.
 - A restored server sends **no mail, push, webhook or licence report** until `go-live`. The same is true
   of any copy of the database at another address. Jobs that were waiting stay put (`aulora jobs dead`),
   and everyone signs in again. It shows files, and stores and deletes none. Its backups stay on its own machine, so that it can't push the real
   server's backups out of the second store.
+- **A restore brings back what was taken away since:** members who were removed or banned, roles, and the
+  tokens of bots and webhooks, also those that were replaced because somebody else knew them. The report
+  and `go-live` name them. The tokens of AI clients (MCP) are deleted.
 - **The replaced database is kept** as the way back. `auloractl restore --undo` exchanges the two again,
   and `auloractl restore --forget` gives it up. Both databases use the same storage, so **until then no
   file is deleted from it, also not after the usual 30 days**. `doctor` and the owners' overview say so
@@ -234,7 +254,27 @@ auloractl go-live
 - **A storage limit counts right after a restore.** Files from after the backup take up space without
   belonging to anyone, so they count as deleted ones. If those are more than the limit, nobody can upload
   until `--forget`, or until an owner raises the limit.
-- **On a new machine:** install with the old `.env`, then `auloractl backup fetch <name>` and restore.
+- **On a new machine:** install with the old `.env`. `auloractl backup list` shows what is in the second
+  store. Then `auloractl backup fetch <name>`, `auloractl restore <name> --replace` and `auloractl go-live`.
+  Don't claim the empty server: while it has no owner, it makes no nightly backups and touches nothing in
+  the second store. Every server removes only backups of its own there.
+- **If the database is gone and one from before a restore is still there,** the server doesn't start with an
+  empty one. `auloractl restore --undo` brings it back.
+
+## One server process, or several
+
+The Compose files run one `server`, and one is enough for what has been measured. Whoever runs several on one database,
+with a load balancer of their own in front, has to know what is counted where:
+
+| What | Where it is counted | With several |
+| --- | --- | --- |
+| Tries to sign in, guesses of codes, how fast somebody sends messages, uploads or rings | In the database | The same as with one |
+| What one account may use at once: 6 database connections, 64 open connections, 5,000 subscriptions, and 1,000 changes with 10 more each second | In each process | As many times as there are processes. With three, one account can use 18 database connections |
+| Workers for background jobs: 19 | In each process | As many times. No job runs twice |
+| Database connections: 32, of which two always listen for news, and one more at times for the health check | In each process | As many times. Postgres has to allow the sum, and some more for backups and `auloractl`. The bundled one allows 100, which is enough for two |
+
+So a limit gets looser with each process and never stricter. If one account must not use more than now, give the load
+balancer a rule that always sends the same person to the same process.
 
 ## When something is wrong
 

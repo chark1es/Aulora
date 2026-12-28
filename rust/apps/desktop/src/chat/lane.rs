@@ -15,7 +15,7 @@ use aulora_api::{
     access::ChannelKind,
     chat::{Message, Reaction, Reactors},
 };
-use aulora_client_chat::{Names, Unsent, authors, rights::Rights, text::Unsendable, typing};
+use aulora_client_chat::{Names, Unsent, authors, lines, rights::Rights, text::Unsendable, typing};
 use aulora_client_emoji::spoken;
 use aulora_conversation::{
     Change, Conversation, Key, Line, Place, Pressed, Row, Say, Slot, codes, nameable, named,
@@ -1557,10 +1557,10 @@ impl Lane {
             return muted("This message was deleted.");
         }
         if let Some(system) = &message.system {
-            return match system.kind.as_str() {
-                "pin" => muted(&format!("{name} pinned a message.")),
+            return match lines::happened(system) {
+                Some(what) => muted(&format!("{name} {what}.")),
                 // Another feature's, which this version doesn't know.
-                _ => muted("Something happened here that this version can’t show."),
+                None => muted("Something happened here that this version can’t show."),
             };
         }
         let Some(body) = &message.body else {
@@ -1756,6 +1756,12 @@ impl Render for Lane {
         if self.ended.take().is_some_and(|field| field.is_focused(w)) {
             w.focus(&self.composer.focus_handle(cx), cx);
         }
+        // This one stays for as long as it is so, whatever someone types.
+        let trouble = self.people.read(cx).trouble(self.number);
+        let trouble = trouble.map(|why| ("trouble", SharedString::from(why)));
+        let problem = self.problem.clone().map(|problem| ("problem", problem));
+        let mut problems: Vec<_> = trouble.into_iter().chain(problem).collect();
+        problems.dedup_by(|one, other| one.1 == other.1);
         let line = self.line(cx);
         let loaded = line.is_some_and(Line::is_loaded);
         let empty = loaded && self.rows.is_empty();
@@ -1864,11 +1870,11 @@ impl Render for Lane {
             .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.drop_files(files, cx)))
             .child(messages)
             .children(self.waiting(cx))
-            .children(self.problem.clone().map(|problem| {
+            .children(problems.into_iter().map(|(name, problem)| {
                 div()
                     .px_6()
                     .py_1()
-                    .child(kit::status(colors, self.id("problem"), problem, true))
+                    .child(kit::status(colors, self.id(name), problem, true))
             }))
             .children(self.edit_panel(w, cx))
             .child(

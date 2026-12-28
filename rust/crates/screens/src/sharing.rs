@@ -67,30 +67,42 @@ impl Client {
             channel: channel.clone(),
             thread: None,
         };
-        // It can be open already, with something else on top.
-        let mut open = self.panes.open(&account).iter();
-        if let Some(at) = open.position(|pane| pane.room() == Some(&room)) {
-            self.panes.settle(&account, at + 2);
-            self.panes.go(Some(account));
-        } else {
-            self.panes.push(account, Pane::Room(room.clone()));
-        }
-        self.settled(&mut out, now);
-        if self.editing.contains_key(&room) {
-            // It belongs to a new message.
-            out.extend(self.cancel(&room, now));
-        }
+        out.extend(self.open_room(&room, now));
         if let Some(text) = text {
-            // Behind it.
-            self.carets.remove(&room);
-            let slot = room.slot();
-            out.extend(self.with(&room, now, |talk, now| talk.add_text(slot, text, now)));
+            out.extend(self.add_below(&room, text, now));
         }
         if files > 0 {
             self.hints.push(Hint::Shared(room.clone()));
         }
         self.hints.push(Hint::Write(room));
         out
+    }
+
+    /// Goes to a conversation, for a new message there. It can be open already, with something
+    /// else on top.
+    pub(crate) fn open_room(&mut self, room: &Room, now: Now) -> Vec<Do> {
+        let account = room.account;
+        let mut open = self.panes.open(&account).iter();
+        if let Some(at) = open.position(|pane| pane.room() == Some(room)) {
+            self.panes.settle(&account, at + 2);
+            self.panes.go(Some(account));
+        } else {
+            self.panes.push(account, Pane::Room(room.clone()));
+        }
+        let mut out = vec![];
+        self.settled(&mut out, now);
+        if self.editing.contains_key(room) {
+            out.extend(self.cancel(room, now));
+        }
+        out
+    }
+
+    /// Puts text below whatever is written in the field of an open conversation.
+    pub(crate) fn add_below(&mut self, room: &Room, text: String, now: Now) -> Vec<Do> {
+        // The caret goes behind it.
+        self.carets.remove(room);
+        let slot = room.slot();
+        self.with(room, now, |talk, now| talk.add_text(slot, text, now))
     }
 
     /// Where this person can write now, with their account and the group in its list.

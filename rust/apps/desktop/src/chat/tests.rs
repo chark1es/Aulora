@@ -7,9 +7,10 @@ use super::{
 use crate::{
     desktop::{
         Desktop,
-        tests::{BUSY, start, type_in, windows},
+        tests::{BUSY, settle, start, type_in, windows},
     },
     people::id_of,
+    update::tests as update,
 };
 use aulora_account::{Bytes, Do, Event, Kept, Saved, fixtures};
 use aulora_api::{
@@ -20,6 +21,7 @@ use aulora_api::{
 };
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_client_chat::{text::Unsendable, unread::Total};
+use aulora_client_update::Phase;
 use aulora_ui_gpui::Shell;
 use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
 use jiff::civil::date;
@@ -73,7 +75,8 @@ pub(crate) struct Stage {
 }
 
 impl Stage {
-    pub(crate) fn new(cx: &mut TestAppContext) -> Self {
+    /// The app has started again, and no server has answered yet.
+    pub(crate) fn offline(cx: &mut TestAppContext) -> Self {
         let (desktop, events) = start(cx);
         // The store has a thread of its own.
         cx.executor().allow_parking();
@@ -101,6 +104,7 @@ impl Stage {
             user: id("mira"),
             session: id("s1"),
             token: Secret::new("t0ken"),
+            deleting: false,
         };
         let saved = Saved {
             accounts: vec![mira],
@@ -108,6 +112,11 @@ impl Stage {
         };
         this.happens(Event::Recalled(Ok(saved)), cx);
         this.wait("a connection", cx, |this, _| this.socket != 0);
+        this
+    }
+
+    pub(crate) fn new(cx: &mut TestAppContext) -> Self {
+        let mut this = Self::offline(cx);
         this.hear(
             Server::Welcome {
                 epoch: 1_800_000_000_000,
@@ -974,6 +983,61 @@ fn the_app_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_restart_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
+    let phase = |cx: &mut TestAppContext| updating.read_with(cx, |it, _| it.phase());
+    let restart = |cx: &mut TestAppContext| {
+        cx.update(|cx| stage.desktop.request_restart(cx));
+        settle(&stage.people, cx);
+    };
+    let answer = |button: &str, cx: &mut TestAppContext| {
+        cx.simulate_prompt_answer(button);
+        settle(&stage.people, cx);
+        assert!(!cx.has_pending_prompt());
+    };
+    BUSY.set(Some("A card is still being moved."));
+    restart(cx);
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Restart Aulora before everything has arrived?");
+    assert_eq!(detail, "A card is still being moved.");
+    answer("Cancel", cx);
+    assert_eq!(phase(cx), Phase::Ready);
+
+    restart(cx);
+    answer("Restart anyway", cx);
+    assert_eq!(phase(cx), Phase::Installing);
+    let mut restarts = cx.expect_restart();
+    assert_eq!(restarts.try_recv(), Ok(None), "it isn't in its place yet");
+    // It says how far it is, and somebody has agreed to that already.
+    BUSY.set(Some("The card is almost there."));
+    cx.update(|cx| update::exchange(&updating, cx));
+    settle(&stage.people, cx);
+    assert!(restarts.try_recv().unwrap().is_some());
+}
+
+#[gpui::test]
+fn what_begins_during_an_update_keeps_the_app_open(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
+    // Nothing to ask about.
+    cx.update(|cx| stage.desktop.request_restart(cx));
+    settle(&stage.people, cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(
+        updating.read_with(cx, |it, _| it.phase()),
+        Phase::Installing
+    );
+    // The system can ask for a password meanwhile, and that can take long.
+    BUSY.set(Some("A card is still being moved."));
+    let mut restarts = cx.expect_restart();
+    cx.update(|cx| update::exchange(&updating, cx));
+    settle(&stage.people, cx);
+    assert_eq!(restarts.try_recv(), Ok(None));
+    assert!(!crate::session::has_agreed());
+}
+
+#[gpui::test]
 fn whoever_knows_more_says_what_waits(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let total = Total {
@@ -1633,6 +1697,45 @@ fn a_pdf_is_read_with_the_keyboard_and_leads_back(cx: &mut TestAppContext) {
     assert!(!stage.focused(cx).contains("The plan"));
     stage.press("escape", cx);
     assert!(stage.focused(cx).contains("The plan"));
+}
+
+#[gpui::test]
+fn a_film_and_its_copy_go_with_the_account(cx: &mut TestAppContext) {
+    use aulora_player::fixtures;
+    assert!(fixtures::played().is_empty());
+    let film = fixtures::samples::film(b"avc1", 1, false);
+    let mut stage = Stage::new(cx);
+    let theirs = Message {
+        attachments: vec![id("f1")],
+        ..message(1, "theo", "The lake")
+    };
+    stage.has(vec![theirs], 1, cx);
+    let about = json!([{"id": "f1", "uploader": "theo", "size": film.len(), "name": "lake.mp4",
+        "mime": "video/mp4", "dimensions": null, "blurhash": null, "createdAt": 0,
+        "url": "/v2/attachments/content/f1", "thumbnailUrl": null}]);
+    stage.answer("attachments.get", &about, cx);
+    stage.page(cx);
+    stage.tab_to("Message", cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("Play lake.mp4", cx);
+    stage.press("enter", cx);
+    stage.wait("the download", cx, |this, _| !this.fetches.is_empty());
+    let event = Event::Fetched {
+        ticket: stage.fetches.remove(0),
+        status: 206,
+        bytes: Some(Bytes(film)),
+    };
+    stage.happens(event, cx);
+    stage.wait("the player", cx, |_, _| !fixtures::played().is_empty());
+    let player = fixtures::played().remove(0);
+    let copy = player.path();
+    assert!(player.is_open() && copy.exists());
+    stage.people.update(cx, |people, cx| {
+        let number = people.accounts().all()[0].number;
+        people.sign_out(number, cx);
+    });
+    cx.run_until_parked();
+    assert!(!player.is_open() && !copy.exists());
 }
 
 #[gpui::test]

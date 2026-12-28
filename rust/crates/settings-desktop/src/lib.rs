@@ -9,14 +9,17 @@ mod when;
 
 use std::rc::Rc;
 
-use aulora_api::Id;
+use aulora_api::{Id, identity::DeleteAccount};
 use aulora_feature::account;
 use aulora_settings::{Area, Page};
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
 use aulora_workspace::{Restore, Route};
 use gpui::{App, AppContext as _, SharedString};
 
-use crate::view::{SettingsScreen, View};
+use crate::{
+    model::Model,
+    view::{SettingsScreen, View},
+};
 
 const ACCOUNT: &str = "account";
 const ADMINISTRATION: &str = "administration";
@@ -32,6 +35,42 @@ pub fn register() {
         id: ADMINISTRATION,
         name: "Administration",
         glyph: "side",
+    });
+}
+
+/// Where this account changes a channel, if it may.
+pub fn channel(server: &str, channel: &Id, cx: &App) -> Option<Route> {
+    allowed(server, &Page::Channel(channel.clone()), cx)
+}
+
+/// The same for a category.
+pub fn category(server: &str, category: &Id, cx: &App) -> Option<Route> {
+    allowed(server, &Page::Category(category.clone()), cx)
+}
+
+/// Where it makes new channels and categories.
+pub fn channels(server: &str, cx: &App) -> Option<Route> {
+    allowed(server, &Page::Channels, cx)
+}
+
+fn allowed(server: &str, page: &Page, cx: &App) -> Option<Route> {
+    let access = account(server, cx)?;
+    let now = access.server_time(cx);
+    page.seen_by(access.workspace(cx)?, now).ok()?;
+    route_to(page)
+}
+
+/// Deletes the account at this server of the shell. The app asks before, since only it knows
+/// what isn't saved in all windows. The page with the button says what came of it, and asks for
+/// a password if the server wants one.
+pub fn delete_account(server: &str, cx: &mut App) {
+    let Some(access) = account(server, cx) else {
+        return;
+    };
+    Model::of(&access, cx).update(cx, |model, cx| {
+        model.drive(cx, |settings, accounts, now| {
+            settings.change(accounts, &Page::Security, DeleteAccount {}, now)
+        });
     });
 }
 
@@ -72,9 +111,12 @@ fn name(page: &Page) -> Option<&'static str> {
         Page::Backups => "backups",
         Page::Updates => "updates",
         Page::License => "license",
-        Page::Channel(_) | Page::Category(_) | Page::Role(_) | Page::Person(_) | Page::Bot(_) => {
-            return None;
-        }
+        Page::Channel(_)
+        | Page::Category(_)
+        | Page::Role(_)
+        | Page::Person(_)
+        | Page::Bot(_)
+        | Page::Revision(..) => return None,
     })
 }
 
@@ -91,6 +133,10 @@ pub(crate) fn route_to(page: &Page) -> Option<Route> {
         Page::Role(id) => ("role", id.as_str()),
         Page::Person(id) => ("member", id.as_str()),
         Page::Bot(id) => ("bot", id.as_str()),
+        Page::Revision(bot, revision) => {
+            let id = format!("{bot}.{revision}");
+            return Route::object(feature, "revision", &id).ok();
+        }
         other => ("page", name(other)?),
     };
     Route::object(feature, kind, id).ok()
@@ -105,6 +151,10 @@ pub(crate) fn page_at(route: &Route) -> Option<Page> {
     }
     if route.feature() != ADMINISTRATION {
         return None;
+    }
+    if route.kind() == Some("revision") {
+        let (bot, revision) = id.split_once('.')?;
+        return Some(Page::Revision(Id::new(bot)?, revision.parse().ok()?));
     }
     let id = Id::new(id)?;
     match route.kind()? {
@@ -172,6 +222,7 @@ mod tests {
             Page::Role(id()),
             Page::Person(id()),
             Page::Bot(id()),
+            Page::Revision(id(), 12),
         ]);
         let mut routes = vec![];
         for page in all {
@@ -186,6 +237,8 @@ mod tests {
             "account/role/x7",
             "administration/page/nothing",
             "administration/planet/x7",
+            "administration/revision/x7",
+            "administration/revision/x7.new",
         ] {
             assert_eq!(page_at(&bad.parse().unwrap()), None, "{bad}");
         }

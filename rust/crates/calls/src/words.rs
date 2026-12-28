@@ -108,6 +108,8 @@ pub fn notice(view: &CallView) -> Option<&'static str> {
 /// with a way to stay.
 pub const ALONE: &str = "You’re alone here, so the call ends soon.";
 
+pub use aulora_client_calls::UNRUNG;
+
 /// Before someone leaves a call to join another one.
 pub const SWITCH: &str = "You’re in another call. Joining this one leaves it.";
 
@@ -153,6 +155,9 @@ pub fn problem(problem: &Problem) -> &'static str {
         },
         Problem::BackgroundUnavailable => {
             "This version can’t hide your background yet, so everyone would see your room. The camera is off."
+        }
+        Problem::BackgroundTooSlow => {
+            "This computer isn’t fast enough to cover your background. The camera is off, so nobody sees your room."
         }
         Problem::Share(why) => share(why),
         Problem::ShareSound(_) => "Your screen is shared without its sound.",

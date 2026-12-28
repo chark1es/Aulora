@@ -13,6 +13,7 @@ mod notices;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod waits;
 mod words;
 
 use aulora_account::Do;

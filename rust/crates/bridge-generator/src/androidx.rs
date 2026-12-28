@@ -16,6 +16,10 @@ pub const ON_SCROLL: Type = Type(
     "androidx.recyclerview.widget.RecyclerView$OnScrollListener",
     "OnScrollListener",
 );
+pub const ON_TOUCH: Type = Type(
+    "androidx.recyclerview.widget.RecyclerView$OnItemTouchListener",
+    "OnItemTouchListener",
+);
 const LAYOUT: Type = Type(
     "androidx.recyclerview.widget.RecyclerView$LayoutManager",
     "LayoutManager",
@@ -43,6 +47,7 @@ pub const LIBRARIES: &[Library] = &[
             event("addItemDecoration", &[pass(DECORATION, "decoration")]),
             event("addOnScrollListener", &[pass(ON_SCROLL, "listener")]),
             event("clearOnScrollListeners", &[]),
+            event("addOnItemTouchListener", &[pass(ON_TOUCH, "listener")]),
             event("stopScroll", &[]),
             question(VIEW, "findContainingItemView", &[pass(VIEW, "view")]),
             question(INT, "getChildAdapterPosition", &[pass(VIEW, "row")]),
@@ -120,6 +125,10 @@ pub const LIBRARIES: &[Library] = &[
     },
     Library {
         ty: ON_SCROLL,
+        ..NAMED
+    },
+    Library {
+        ty: ON_TOUCH,
         ..NAMED
     },
 ];

@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use aulora_account::{
     Kept, Saved, Unopened,
     fixtures::{access, channel, direct, person, user, workspace},
@@ -24,11 +26,17 @@ fn later(ticks: u64) -> Now {
     Now { ticks, ..NOW }
 }
 
+/// The same in every run, and never the same twice: two messages with one ID would be one.
 fn chance() -> Chance {
-    Chance {
-        unit: || 1.,
-        bytes: || Some(std::array::from_fn(|at| at as u8)),
+    fn bytes() -> Option<[u8; 64]> {
+        thread_local! {
+            static COUNT: Cell<u64> = const { Cell::new(0) };
+        }
+        let mut bytes = std::array::from_fn(|at| at as u8);
+        bytes[..8].copy_from_slice(&COUNT.replace(COUNT.get() + 1).to_be_bytes());
+        Some(bytes)
     }
+    Chance { unit: || 1., bytes }
 }
 
 fn started(saved: Result<Saved, Unopened>) -> (Client, Vec<Do>) {
@@ -50,6 +58,7 @@ fn kept(user: &str) -> Kept {
         user: Id::new(user).unwrap(),
         session: Id::new("s1").unwrap(),
         token: Secret::new("t0ken"),
+        deleting: false,
     }
 }
 
@@ -160,10 +169,12 @@ fn rows(client: &mut Client) -> Vec<Row> {
         let leads = matches!(
             &row.tap,
             Some((
-                Action::People(
-                    _,
-                    people::Act::Open(people::Pane::Members | people::Pane::New)
-                ) | Action::Channels(_, channels::Act::Open(channels::Pane::Manage)),
+                Action::OpenThreads(_)
+                    | Action::People(
+                        _,
+                        people::Act::Open(people::Pane::Members | people::Pane::New)
+                    )
+                    | Action::Channels(_, channels::Act::Open(channels::Pane::Manage)),
                 _
             ))
         );
@@ -223,6 +234,9 @@ fn at_the_ways() -> Client {
     let out = go(&mut client, &[(Kind::Address, "chat.example.org")]);
     let gate = open_gate(&out);
     let out = client.handle(gate, NOW);
+    let (ticket, _) = only(&out, "/v2/setup");
+    let setup = json!({"claimed": true, "complete": true});
+    let out = client.handle(reply(ticket, 200, setup), NOW);
     let (ticket, _) = only(&out, "/v2/auth/methods");
     let methods = json!({"local": true, "register": false, "minPasswordLength": 12,
         "providers": [{"id": "google", "name": "Google"}]});
@@ -779,13 +793,13 @@ fn the_screens_below_are_there_for_a_swipe() {
         ["chat.example.org", "Account", "Devices"]
     );
     // One that was let go halfway, and one that wasn't.
-    client.settle(number, 3);
+    client.settle(number, 3, NOW);
     assert_eq!(stack(&mut client).len(), 3);
-    client.settle(number, 2);
+    client.settle(number, 2, NOW);
     assert_eq!(view(&mut client).shape.title, "Account");
     // What was closed isn't what the next tap means.
     assert!(go(&mut client, &[]).is_empty());
-    client.settle(number, 1);
+    client.settle(number, 1, NOW);
     assert_eq!(stack(&mut client), ["chat.example.org"]);
 
     // Adding a workspace covers it, and leaves it as it was.

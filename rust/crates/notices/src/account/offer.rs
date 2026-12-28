@@ -197,7 +197,7 @@ impl One {
             }
             What::Missed => {
                 let place = place.map(|place| format!("In {place}"));
-                Said::open(words::deed(who, Deed::Called), place.unwrap_or_default())
+                Said::open(words::deed(who, Deed::Missed), place.unwrap_or_default())
             }
             What::Planned(meeting) => {
                 when = Some(meeting.starts_at);
@@ -233,7 +233,8 @@ impl One {
                     Place::Card { card, .. } => self.cards.get(card),
                     _ => None,
                 };
-                let title = title.as_ref().or(known).map(|title| words::cut(title));
+                let title = title.as_ref().or(known.map(|card| &card.title));
+                let title = title.map(|title| words::cut(title));
                 let title = title.unwrap_or_default();
                 hidden(words::deed(who, *deed), title, String::new())
             }

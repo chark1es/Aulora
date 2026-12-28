@@ -15,7 +15,7 @@ use aulora_api::Id;
 use aulora_client_notices::{Badge, Cue, Notice, Place, Settings, View};
 use aulora_ui_gpui::features::{self, Seen};
 use aulora_workspace::{Link, Route};
-use gpui::{App, Entity};
+use gpui::{App, Entity, Global, WeakEntity};
 
 pub use self::model::{Model, Opened};
 
@@ -45,9 +45,18 @@ pub trait System: 'static {
 /// Call it once, after `aulora_feature::install` and before the first window opens.
 pub fn start(settings: Settings, system: impl System, cx: &mut App) -> Entity<Model> {
     let model = Model::start(settings, Rc::new(system), cx);
+    cx.set_global(Started(model.downgrade()));
     features::register(page::ForYou(model.clone()));
     features::register(settings::Notifications(model.clone()));
     model
+}
+
+struct Started(WeakEntity<Model>);
+impl Global for Started {}
+
+/// The one from [`start`], for the parts of the app that show what is muted.
+pub fn model(cx: &App) -> Option<Entity<Model>> {
+    cx.try_global::<Started>()?.0.upgrade()
 }
 
 /// The page of a server that has everything.

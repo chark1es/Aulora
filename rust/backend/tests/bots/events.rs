@@ -268,3 +268,44 @@ async fn a_bot_can_listen_like_everyone_else() {
     ));
     server.close().await;
 }
+
+/// Two people write at once. The one who began first can be done last, and then the older
+/// event has the higher place.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_survives_an_older_one_with_a_higher_place() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bot = talking(&server, "Helper").await;
+    let session = sign_in(&server, &bot.id).await;
+    let start = events(&server, &session, None).await.cursor;
+    for body in ["young", "old"] {
+        run(&server, "mira", text("general", body)).await.unwrap();
+    }
+    let both = events(&server, &session, Some(start)).await;
+    assert_eq!((both.events.len(), both.missed), (2, false));
+    let half = EVENTS_MS / 2;
+    let older = format!(
+        "UPDATE bot_events SET at = at - {half} WHERE seq = {}",
+        both.events[1].seq
+    );
+    sql(&server, &older).await;
+    server.advance(half + 1);
+    drain(&server).await;
+    let session = sign_in(&server, &bot.id).await;
+    let heard = events(&server, &session, Some(start)).await;
+    assert!(heard.missed);
+    let bodies: Vec<_> = heard
+        .events
+        .iter()
+        .map(|event| match &event.what {
+            Happened::Posted { message } => message.body.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bodies, [Some("young")]);
+    // It isn't told again.
+    let next = events(&server, &session, Some(heard.cursor)).await;
+    assert!(next.events.is_empty() && !next.missed);
+    server.close().await;
+}

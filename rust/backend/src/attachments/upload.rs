@@ -153,7 +153,8 @@ fn open_upload(row: &Row, user: &Id) -> Result<()> {
 }
 
 /// `PUT` of one part. Sending it again replaces it, so a client that lost the answer
-/// simply repeats it.
+/// simply repeats it. The bytes from before stay in the bucket for some days, so that has the
+/// limits of a new upload.
 pub(super) async fn receive(
     Shared(state): Shared<State>,
     caller: Caller,
@@ -181,9 +182,16 @@ pub(super) async fn receive(
     }
     let user = &caller.user;
     places::check(&mut db, user, user, &row.place, Want::Add, now).await?;
+    let record = format!("{id}:{}:{index}", variant.as_str());
+    if !is_first(&mut db, &record, now).await? {
+        throttle(&state, &mut db, &format!("upload.again:{user}"), 1, now).await?;
+        // Its own bytes are promised since the start. Only what is deleted grows.
+        if let Some(why) = room::refusal(&mut db, 0, now).await? {
+            return Err(Error::conflict(why));
+        }
+    }
     // The row comes first, so that no object is ever stored that nobody knows of.
     let key = format!("a/{}{:020x}", new_id(now), rand::random::<u64>());
-    let record = format!("{id}:{}:{index}", variant.as_str());
     sqlx::query(
         "INSERT INTO attachment_objects (key, record, size, state, changed_at)
          VALUES ($1, $2, $3, 'staged', $4)",
@@ -226,6 +234,26 @@ pub(super) async fn receive(
     };
     record_part(&state, &caller, stored).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether nobody has sent this part yet, also not in a request that still runs. It is one
+/// statement, so of several that come together only one is the first.
+async fn is_first(db: &mut PgConnection, record: &str, now: i64) -> Result<bool> {
+    let key = format!("upload.part:{record}");
+    match limit::take_hourly(db, now, &key, 1, 1).await {
+        Ok(()) => {}
+        Err(e) if e.code() == Code::RateLimited => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    // It forgets after an hour, and an upload can take longer.
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM attachment_parts p JOIN attachment_objects o USING (key)
+            WHERE p.attachment_id = split_part($1, ':', 1) AND o.record = $1)",
+    )
+    .bind(record)
+    .fetch_one(db)
+    .await?;
+    Ok(!known)
 }
 
 struct Stored {

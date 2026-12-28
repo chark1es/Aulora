@@ -58,6 +58,16 @@ impl Error {
         })
     }
 
+    /// Everything is in use at this moment. Nothing was done, so trying again is safe, and
+    /// every client does that by itself.
+    pub(crate) fn busy() -> Self {
+        Self::Failure(Failure {
+            code: Code::Unavailable,
+            message: "The server is busy. Try again in a moment.".into(),
+            retry_after_ms: Some(2_000),
+        })
+    }
+
     pub fn code(&self) -> Code {
         match self {
             Self::Failure(failure) => failure.code,
@@ -75,6 +85,10 @@ impl Error {
     pub fn into_failure(self) -> Failure {
         match self {
             Self::Failure(failure) => failure,
+            Self::Database(sqlx::Error::PoolTimedOut) => {
+                eprintln!("busy: no database connection was free in time");
+                Self::busy().into_failure()
+            }
             internal => {
                 eprintln!("internal error: {}", internal.detail());
                 Failure {
@@ -139,5 +153,22 @@ impl IntoResponse for Error {
             Code::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         };
         (status, Json(failure)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Clients send a command again under the same ID for this code, and ask again for a
+    /// query, both after the pause that is named.
+    #[test]
+    fn without_a_free_connection_everybody_is_told_to_come_back() {
+        let failure = Error::from(sqlx::Error::PoolTimedOut).into_failure();
+        assert_eq!(failure.code, Code::Unavailable);
+        assert_eq!(failure.retry_after_ms, Some(2_000));
+        assert!(failure.message.contains("busy"));
+        let status = Error::from(sqlx::Error::PoolTimedOut).into_response();
+        assert_eq!(status.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }

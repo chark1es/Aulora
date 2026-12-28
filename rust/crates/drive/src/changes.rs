@@ -10,7 +10,10 @@ use aulora_api::{
     Failure, Id,
     files::{Delete, File, FilePlace, Move, Person, Rename, Share, Undelete},
 };
-use aulora_client_files::rights::{Allowed, Rights};
+use aulora_client_files::{
+    rights::{Allowed, Rights},
+    sharing::{is_looked_at, opens},
+};
 
 use crate::{
     Act, Say,
@@ -43,6 +46,20 @@ impl Change {
         }
     }
 
+    /// Whether somebody could read a picture after it who can't now. Also if nobody knows.
+    pub(crate) fn opens(&self, file: Option<&File>) -> bool {
+        let (place, people) = match self {
+            Self::Move(place) => (Some(place), None),
+            Self::Share(people) => (None, Some(people)),
+            Self::Rename(_) | Self::Delete | Self::Undelete => return false,
+        };
+        let Some(file) = file else {
+            return place != Some(&FilePlace::Private);
+        };
+        let people = people.unwrap_or(&file.people);
+        is_looked_at(file.format) && opens(file, place.unwrap_or(&file.place), people)
+    }
+
     fn act(self, file: Id) -> Act {
         match self {
             Self::Rename(name) => Rename { file, name }.into(),
@@ -71,32 +88,42 @@ impl Changes {
         self.going.is_empty()
     }
 
-    pub fn start(&mut self, hub: &mut Hub, file: &Id, known: Option<&File>, change: Change) -> u64 {
-        let change = match change {
-            Change::Rename(name) => Change::Rename(name.trim().to_owned()),
-            other => other,
-        };
-        let refused = if change == Change::Rename(String::new()) {
+    /// Why it isn't even tried.
+    pub fn refusal(hub: &Hub, known: Option<&File>, change: &Change) -> Option<String> {
+        if matches!(change, Change::Rename(name) if name.trim().is_empty()) {
             Some(NO_NAME.to_owned())
         } else if !hub.is_online() {
             Some(OFFLINE.to_owned())
         } else {
             let allowed = known.map_or(Ok(()), |file| change.allowed(file, &hub.me));
             allowed.err().map(|why| why.message().to_owned())
-        };
-        if let Some(why) = refused {
-            let act = hub.number();
-            let result = Err(why);
-            hub.say(Say::Acted { act, result });
-            return act;
         }
+    }
+
+    /// `act` is the number that whoever asked for it knows.
+    pub fn start(
+        &mut self,
+        hub: &mut Hub,
+        act: u64,
+        file: &Id,
+        known: Option<&File>,
+        change: Change,
+    ) {
+        if let Some(why) = Self::refusal(hub, known, &change) {
+            let result = Err(why);
+            return hub.say(Say::Acted { act, result });
+        }
+        let change = match change {
+            Change::Rename(name) => Change::Rename(name.trim().to_owned()),
+            other => other,
+        };
         let acted = Acted::Change {
+            own: act,
             file: file.clone(),
             change: change.clone(),
         };
-        let act = hub.change(change.clone().act(file.clone()), acted);
+        hub.change(change.clone().act(file.clone()), acted);
         self.going.insert(act, (file.clone(), change));
-        act
     }
 
     pub fn done(&mut self, hub: &mut Hub, act: u64, result: Result<(), &Failure>) {

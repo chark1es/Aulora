@@ -4,7 +4,7 @@ use super::super::edit::Refusal;
 use super::grid::{Area, Book, Info, PLACE, USUAL, area, cell, span};
 use aulora_api::documents::{CellContent, CellFormat, Horizontal, SheetEdit};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 /// Google keeps no more letters in a cell.
 const LETTERS: usize = 50_000;
@@ -43,11 +43,16 @@ fn before(shifts: &[Shift], mut line: u32) -> Option<u32> {
 
 struct Sheet {
     info: Info,
+    /// What it was called before this edit.
+    was: String,
     /// It was there when this began.
     old: bool,
     rows: Vec<Shift>,
     columns: Vec<Shift>,
 }
+
+/// The names of sheets by their numbers, which stay when somebody renames one.
+pub(super) type Tabs = HashMap<i64, String>;
 
 /// A cell that is set, where it was before this edit and where it is after it.
 pub(super) struct Written {
@@ -67,10 +72,18 @@ pub(super) struct Needs {
     pub columns: Vec<(i64, u32)>,
     /// Only the first cell of each may hold something: Google drops the rest.
     pub merged: Vec<(i64, Area)>,
+    /// Rows and columns that go, with everything in them.
+    pub gone_rows: Vec<(i64, u32)>,
+    pub gone_columns: Vec<(i64, u32)>,
+    /// Whole sheets that go.
+    pub gone_sheets: Vec<i64>,
 }
 
 pub(super) struct Plan {
     sheets: Vec<Sheet>,
+    /// What each sheet was called where the person looked, by its number. None if the server
+    /// doesn't know any more.
+    known: Option<Arc<Tabs>>,
     /// What this edit has put into cells already, by their place before it.
     set: HashMap<(i64, u32, u32), CellContent>,
     /// For the IDs of new sheets.
@@ -232,8 +245,8 @@ fn name(text: &str) -> Result<&str, Refusal> {
 
 impl Plan {
     /// `mark` is this edit's own number and value. Google refuses the whole request if
-    /// there is something with the same number already.
-    pub fn new(book: &Book, mark: (i64, &str), stale: &[i64]) -> Self {
+    /// there is something with the same number already. `known` is what the person saw.
+    pub fn new(book: &Book, mark: (i64, &str), stale: &[i64], known: Option<Arc<Tabs>>) -> Self {
         let mut requests: Vec<Value> = stale
             .iter()
             .map(|id| {
@@ -252,12 +265,14 @@ impl Plan {
         requests.push(json!({"createDeveloperMetadata": {"developerMetadata": made}}));
         let sheets = book.sheets.iter().map(|info| Sheet {
             info: info.clone(),
+            was: info.title.clone(),
             old: true,
             rows: Vec::new(),
             columns: Vec::new(),
         });
         Self {
             sheets: sheets.collect(),
+            known,
             set: HashMap::new(),
             seed: u32::try_from(mark.0).unwrap_or(1),
             requests,
@@ -270,8 +285,17 @@ impl Plan {
         self.requests.push(json!({ name: request }));
     }
 
+    fn called(&self, title: &str) -> Option<usize> {
+        self.sheets.iter().position(|it| it.info.title == title)
+    }
+
+    /// The sheet that the person saw by this name. Another one can have it by now.
     fn at(&self, title: &str) -> Result<usize, Refusal> {
-        let found = self.sheets.iter().position(|it| it.info.title == title);
+        let same = |sheet: &Sheet| match &self.known {
+            Some(known) if sheet.old => known.get(&sheet.info.id) == Some(&sheet.was),
+            _ => true,
+        };
+        let found = self.called(title).filter(|at| same(&self.sheets[*at]));
         // It was there when the person saw it.
         found.ok_or(Refusal::Moved(
             "somebody renamed or removed that sheet".into(),
@@ -379,7 +403,7 @@ impl Plan {
             SheetEdit::RenameSheet { sheet, name: new } => {
                 let new = name(new)?;
                 let at = self.at(sheet)?;
-                if sheet != new && self.at(new).is_ok() {
+                if sheet != new && self.called(new).is_some() {
                     return no("another sheet has that name");
                 }
                 self.sheets[at].info.title = new.to_owned();
@@ -412,6 +436,9 @@ impl Plan {
                     return no("one sheet has to stay");
                 }
                 let gone = self.sheets.remove(at);
+                if gone.old {
+                    self.needs.gone_sheets.push(gone.info.id);
+                }
                 self.written.retain(|cell| cell.sheet != gone.info.id);
                 self.ask("deleteSheet", json!({"sheetId": gone.info.id}));
                 Ok(())
@@ -565,6 +592,14 @@ impl Plan {
             }
             let gone = self.strip(at, line, (from, to));
             self.need(at, &gone);
+            let sheet = &self.sheets[at];
+            let (shifts, list) = match line {
+                Line::Rows => (&sheet.rows, &mut self.needs.gone_rows),
+                Line::Columns => (&sheet.columns, &mut self.needs.gone_columns),
+            };
+            // Nobody has seen anything in those that this edit has added.
+            let old = (from..to).filter_map(|line| before(shifts, line));
+            list.extend(old.filter(|_| sheet.old).map(|line| (sheet.info.id, line)));
             let range = self.range(at, line, (from, to));
             self.ask("deleteDimension", json!({"range": range}));
         }
@@ -641,7 +676,7 @@ impl Plan {
 
     fn add(&mut self, title: &str, to: usize) -> Result<(), Refusal> {
         let title = name(title)?;
-        if self.at(title).is_ok() {
+        if self.called(title).is_some() {
             return no("another sheet has that name");
         }
         if to > self.sheets.len() {
@@ -668,6 +703,7 @@ impl Plan {
         self.sheets.insert(
             to,
             Sheet {
+                was: info.title.clone(),
                 info,
                 old: false,
                 rows: Vec::new(),

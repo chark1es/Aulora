@@ -31,6 +31,8 @@ const FINISH: &str = "Finish the line that you are changing first.";
 pub struct Held {
     /// Which version it is.
     pub version: String,
+    /// The tab of a Google document that it is.
+    pub tab: Option<String>,
     pub lines: Vec<Line>,
     pub tables: Vec<Table>,
     pub content: Content,
@@ -40,6 +42,7 @@ impl Held {
     pub fn new(version: String, content: &Content) -> Self {
         Self {
             version,
+            tab: None,
             lines: lines(content),
             tables: tables(content),
             content: content.clone(),

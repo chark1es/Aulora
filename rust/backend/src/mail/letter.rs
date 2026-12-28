@@ -11,6 +11,9 @@ pub(crate) struct Letter {
     pub to: String,
     pub subject: String,
     pub text: String,
+    /// When its code or link stops working. After that it would only confuse people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<i64>,
 }
 
 /// An address in the one form that Aulora stores and compares.
@@ -43,7 +46,14 @@ impl Letter {
             to: to.into(),
             subject: line(subject).chars().take(MAX_SUBJECT).collect(),
             text: text.into(),
+            ends_at: None,
         }
+    }
+
+    /// Isn't sent from this moment on.
+    pub(crate) fn until(mut self, at: impl Into<Option<i64>>) -> Self {
+        self.ends_at = at.into();
+        self
     }
 
     pub(super) fn html(&self) -> String {

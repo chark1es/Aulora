@@ -126,7 +126,7 @@ impl Act for api::GetTells {
         if !is_picture(format(state, &self.file).await?) {
             return Ok(told);
         }
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         // The current one for itself: the list begins with the oldest, and can be cut.
         if head.retained && !head.lost {
             let bytes = version(state, &actor, &self.file, head.id).await?;
@@ -181,7 +181,7 @@ impl Act for api::CopyClean {
         if actor.epoch != self.once.epoch {
             return Err(from_log(aulora_files::Error::Expired));
         }
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         // Whoever can't read the original gets no further than this.
         let bytes = version(state, &actor, &self.file, self.revision).await?;
         let format = format(state, &self.file).await?;

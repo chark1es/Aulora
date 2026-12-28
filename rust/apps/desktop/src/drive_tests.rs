@@ -213,10 +213,16 @@ fn a_file_of_google_drive_is_linked_with_the_keyboard_alone(cx: &mut TestAppCont
 
 /// The server says how this version of the picture is, and sends its bytes.
 fn load_picture(stage: &mut Stage, revision: i64, cx: &mut TestAppContext) {
+    let general = json!({"kind": "channel", "id": "general"});
+    load_picture_of(stage, revision, &general, cx);
+}
+
+fn load_picture_of(stage: &mut Stage, revision: i64, place: &Value, cx: &mut TestAppContext) {
     let bytes = plain_picture();
     let mut file = file(revision);
     (file["name"], file["format"]) = (json!("lake.png"), json!("png"));
     file["size"] = json!(bytes.len());
+    file["place"] = place.clone();
     let opened = json!({"file": file, "way": "edit_original", "reason": null,
         "url": "/v2/files/content/a", "links": []});
     stage.answer("files.open", &opened, cx);
@@ -281,6 +287,48 @@ fn a_picture_is_turned_and_nothing_is_lost_if_somebody_was_faster(cx: &mut TestA
         let mut asked = this.asked.iter();
         asked.any(|(_, path)| path.ends_with("/files/edit"))
     });
+}
+
+#[gpui::test]
+fn a_picture_that_is_here_goes_to_others_only_after_an_answer(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    load_picture_of(&mut stage, 1, &json!({"kind": "private"}), cx);
+    stage.tab_to("Options", cx);
+    stage.press("enter", cx);
+    // Who has it already is said before somebody gives it to others.
+    says(&mut stage, "These can use it now: ", cx);
+    stage.tab_to("Move", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Move to");
+    stage.tab_to("general", cx);
+    stage.press("enter", cx);
+    says(&mut stage, "Looking at the picture first", cx);
+    let told = json!({"revision": 1, "current": {}, "older": {"place": true}});
+    stage.answer("files/tells", &told, cx);
+    says(
+        &mut stage,
+        "An older version of this picture says where",
+        cx,
+    );
+    // The question has the keyboard, and neither answer is chosen.
+    assert_eq!(stage.focused(cx), "Question about the files");
+    stage.press("enter", cx);
+    assert!(stage.left("files.move").is_empty());
+    // Escape means no.
+    stage.press("escape", cx);
+    says(&mut stage, "Nothing was shared.", cx);
+
+    stage.tab_to("Move", cx);
+    stage.press("enter", cx);
+    stage.tab_to("general", cx);
+    stage.press("enter", cx);
+    stage.answer("files/tells", &told, cx);
+    press_on(&stage, "Share a copy without the place", cx);
+    let saved = json!({"revision": 1, "head": 1, "conflict": null, "fork": null});
+    stage.answer("files/copy-clean", &saved, cx);
+    says(&mut stage, "Your own file stays as it is", cx);
+    assert!(stage.left("files.move").is_empty());
 }
 
 #[gpui::test]

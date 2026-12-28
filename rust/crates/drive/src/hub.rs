@@ -1,14 +1,15 @@
 //! What every part needs: the connection, who asked what, and what has to be done.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use aulora_account::Chance;
 use aulora_api::{Code, Failure, Id, files::Shelf};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    Act, Change, Now, Order, Out, Question, Say, Want,
+    Act, Change, Now, Order, Out, Question, Rescued, Say, Want,
     keeper::{Job, Slot, Work},
+    ledger::Ledger,
 };
 
 /// A question that failed is asked again after this time, unless the server says when.
@@ -86,12 +87,18 @@ pub(crate) enum Asked {
         round: u32,
     },
     EditDoc(Id),
+    /// Something else leads to this file, and shows what it is called.
+    Referred(Id),
+    /// What a picture says, before others can read it.
+    Tells(u64),
 }
 
 /// What a command was for.
 #[derive(Clone, Debug)]
 pub(crate) enum Acted {
     Change {
+        /// The number that somebody knows it by.
+        own: u64,
         file: Id,
         change: Change,
     },
@@ -120,6 +127,10 @@ pub(crate) struct Hub {
     last: u64,
     /// The soonest of all that waits for a time, in ticks. Counted anew after each call.
     due: Option<u64>,
+    ledger: Ledger,
+    was_failing: bool,
+    /// What nobody received any more, until somebody has taken it.
+    pub rescued: Vec<Rescued>,
 }
 
 impl Hub {
@@ -133,6 +144,9 @@ impl Hub {
             acts: BTreeMap::new(),
             last: 0,
             due: None,
+            ledger: Ledger::default(),
+            was_failing: false,
+            rescued: vec![],
         }
     }
 
@@ -213,22 +227,54 @@ impl Hub {
     }
 
     pub fn load(&mut self, slot: Slot) {
+        if let Some(job) = self.ledger.hurry(&slot) {
+            self.want(Want::Store(job));
+        }
         self.want(Want::Store(Job(Work::Load(slot))));
     }
 
-    /// Writes something down. If it has no JSON form, what was there before stays.
-    pub fn keep(&mut self, slot: Slot, what: &impl Serialize) {
-        if let Ok(text) = serde_json::to_string(what) {
-            self.want(Want::Store(Job(Work::Save(slot, text))));
-        }
+    /// Writes something down in place of what was there. [`is_down`](Self::is_down) takes the
+    /// number that this gives.
+    pub fn keep(&mut self, slot: Slot, what: &impl Serialize) -> u64 {
+        // These are plain data, and all of them have a JSON form.
+        let text = serde_json::to_string(what).unwrap_or_default();
+        self.ledger.put(slot, text.into())
     }
 
-    pub fn forget(&mut self, slot: Slot) {
-        self.want(Want::Store(Job(Work::Save(slot, String::new()))));
+    pub fn forget(&mut self, slot: Slot) -> u64 {
+        self.ledger.put(slot, Arc::from(""))
+    }
+
+    /// Whether that is on the disk. Before it is, nothing that it speaks of may leave.
+    pub fn is_down(&self, slot: &Slot, version: u64) -> bool {
+        self.ledger.is_down(slot, version)
+    }
+
+    pub fn wrote(&mut self, write: u64, done: bool, now: Now) {
+        self.ledger.wrote(write, done, now.ticks);
+    }
+
+    /// The device refuses to write something.
+    pub fn is_failing(&self) -> bool {
+        self.ledger.is_failing()
+    }
+
+    /// Something is nowhere but in memory.
+    pub fn is_behind(&self) -> bool {
+        self.ledger.is_behind()
     }
 
     pub fn purge(&mut self, streams: Vec<String>) {
+        self.ledger.purge(&streams);
         self.want(Want::Store(Job(Work::Purge(streams))));
+    }
+
+    /// Words that can't be saved any more. They stay here until somebody has taken them, since
+    /// nobody may have the file open.
+    pub fn rescue(&mut self, words: Rescued) {
+        self.rescued.retain(|own| own.file != words.file);
+        self.rescued.push(words.clone());
+        self.say(Say::Rescue(vec![words]));
     }
 
     /// Something has to be looked at again at this time.
@@ -238,6 +284,17 @@ impl Hub {
 
     /// The answer to a call.
     pub fn finish(&mut self, now: Now) -> Out {
+        let (jobs, due) = self.ledger.pump(now.ticks);
+        for job in jobs {
+            self.want(Want::Store(job));
+        }
+        if let Some(at) = due {
+            self.wake(at);
+        }
+        let failing = self.ledger.is_failing();
+        if std::mem::replace(&mut self.was_failing, failing) != failing {
+            self.say(Say::Unkept);
+        }
         let due = self.due.take();
         let mut out = std::mem::take(&mut self.out);
         out.wake = due.map(|at| at.saturating_sub(now.ticks));

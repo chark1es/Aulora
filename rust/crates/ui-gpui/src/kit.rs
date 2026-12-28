@@ -63,6 +63,22 @@ pub fn face(colors: Colors, name: &str, units: u16) -> Div {
         .child(bold(first.unwrap_or_default()))
 }
 
+/// One of the app's own small pictures, `units` wide and high. Say in words what it means.
+pub fn sign(colors: Colors, name: &str, units: u16) -> Svg {
+    icon(colors, name).flex_none().size(s(units))
+}
+
+/// Someone's picture with a mark that says whether they are there. It has another shape for
+/// each state, so that nobody has to tell colours apart.
+pub fn presence(
+    colors: Colors,
+    face: impl IntoElement,
+    units: u16,
+    state: profile::Presence,
+) -> Div {
+    navigation::presence_of(colors, face.into_any_element(), units, state).flex_none()
+}
+
 /// How much a button stands out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -389,6 +405,31 @@ pub fn row(
     spoken: impl Into<SharedString>,
     look: Row,
 ) -> Stateful<Div> {
+    line(colors, id, None, words.into(), spoken, look)
+}
+
+/// The same with something before its words, such as a [`sign`] or a picture. Screen readers
+/// pass over that.
+pub fn led(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    lead: impl IntoElement,
+    words: impl Into<SharedString>,
+    spoken: impl Into<SharedString>,
+    look: Row,
+) -> Stateful<Div> {
+    let lead = Some(lead.into_any_element());
+    line(colors, id, lead, words.into(), spoken, look)
+}
+
+fn line(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    lead: Option<AnyElement>,
+    words: SharedString,
+    spoken: impl Into<SharedString>,
+    look: Row,
+) -> Stateful<Div> {
     control(colors, id, spoken)
         .aria_selected(look.chosen)
         .w_full()
@@ -405,6 +446,7 @@ pub fn row(
         .when(look.chosen, |x| {
             x.bg(c(colors.surface_3)).text_color(c(colors.text))
         })
+        .children(lead)
         .child(label(words).flex_1().min_w_0().truncate())
         .when(look.count > 0, |x| {
             x.child(navigation::badge(colors, look.count))

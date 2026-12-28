@@ -13,7 +13,7 @@ use crate::Act;
 
 /// For new labels, one after the other. All can be told apart, also by most who see fewer
 /// colors.
-const COLORS: [&str; 8] = [
+pub const COLORS: [&str; 8] = [
     "#c2410c", "#1d4ed8", "#15803d", "#a16207", "#7e22ce", "#be185d", "#0e7490", "#4b5563",
 ];
 

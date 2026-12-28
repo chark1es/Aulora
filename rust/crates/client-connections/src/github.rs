@@ -387,6 +387,7 @@ mod tests {
         let waiting = |reason, number| Waiting {
             reason,
             item: item(number),
+            entry: None,
         };
         let items = [
             waiting(Reason::Assigned, 1),

@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:allowBackup="false"
@@ -39,6 +40,18 @@
                 <data
                     android:host="auth"
                     android:path="/callback"
+                    android:scheme="aulora" />
+            </intent-filter>
+            <!-- An invite, or the address of a server. A link only fills in a field. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="connect"
+                    android:scheme="aulora" />
+                <data
+                    android:host="invite"
                     android:scheme="aulora" />
             </intent-filter>
             <!-- Text and files that someone shares from another app. They choose where it goes,

@@ -29,7 +29,7 @@ use jiff::tz::TimeZone;
 use crate::{
     browser::places,
     model::{Files, Heard},
-    open::{RESCUED, state_words},
+    open::{RESCUED, UNKEPT, state_words},
     paper::{Held, Paper, Part, Shows, Works},
     route_to,
     section::{age, moment},
@@ -177,6 +177,7 @@ impl DocView {
             && let Some(content) = doc.content()
         {
             let mut held = Held::new(doc.revision().unwrap_or_default().to_owned(), content);
+            held.tab = doc.tab().map(str::to_owned);
             let part = doc.cells().map(|(cells, size)| {
                 let tab = doc.tab().unwrap_or_default();
                 held.tables.retain(|table| table.name == tab);
@@ -278,6 +279,10 @@ impl DocView {
             age(doc.fresh(), now, &self.zone),
             doc.problem().map(str::to_owned),
             no_copy.then(|| NO_COPY.to_owned()),
+            files
+                .drive(cx)
+                .is_some_and(Drive::is_unkept)
+                .then(|| UNKEPT.to_owned()),
             opened.map(|it| {
                 let changed = moment(it.file.modified_at, now, &self.zone);
                 format!("In Google Drive, changed {changed}")
@@ -578,8 +583,12 @@ impl Shows for DocView {
         let id = self.id.clone();
         let held = self.paper.held.as_ref();
         let seen = held.map(|held| held.version.clone()).unwrap_or_default();
+        // Another view can have gone on to another tab.
+        let tab = held.and_then(|held| held.tab.clone());
         let result = self.files.update(cx, |files, cx| {
-            files.with(cx, |drive, now| drive.edit_doc(&id, &seen, edits, now))
+            files.with(cx, |drive, now| {
+                drive.edit_doc(&id, &seen, tab.as_deref(), edits, now)
+            })
         });
         result.unwrap_or_else(|| Err("You aren’t signed in here any more.".into()))
     }

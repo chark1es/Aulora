@@ -5,11 +5,11 @@ use std::collections::BTreeSet;
 use aulora_api::{
     Id,
     notes::{
-        CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteTag, MoveFolder, RenameFolder,
-        UpdateTag,
+        CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteTag, Folder, MoveFolder,
+        RenameFolder, Tag,
     },
 };
-use aulora_client_notes::Which;
+use aulora_client_notes::{Retag, Which};
 use aulora_notebook::{Act, Age, Doing, Notebook, Page, Say, State, words};
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{
@@ -28,27 +28,16 @@ use crate::{
     moment, named, route_to,
 };
 
-/// The colors on offer for tags, with names for those who can't see them.
-const COLORS: [(&str, &str); 8] = [
-    ("Orange", "#c2410c"),
-    ("Red", "#be123c"),
-    ("Pink", "#a21caf"),
-    ("Violet", "#6d28d9"),
-    ("Blue", "#1d4ed8"),
-    ("Teal", "#0f766e"),
-    ("Green", "#15803d"),
-    ("Brown", "#854d0e"),
-];
-
 /// What the bar above the list asks for.
 #[derive(Clone, PartialEq)]
 enum Form {
     Note,
     Folder(Option<Id>),
-    Rename(Id),
-    Move(Id),
+    /// As the folder or the tag was when someone began.
+    Rename(Folder),
+    Move(Folder),
     Tag,
-    EditTag(Id),
+    EditTag(Tag),
 }
 
 pub(crate) struct Library {
@@ -95,7 +84,7 @@ impl Library {
             known: SharedString::default(),
             form: None,
             name,
-            color: COLORS[0].1.into(),
+            color: words::COLORS[0].1.into(),
             act: None,
             problem: None,
             made: None,
@@ -205,17 +194,11 @@ impl Library {
     }
 
     fn open_form(&mut self, form: Form, cx: &mut Context<Self>) {
-        let book = self.book(cx);
-        let shelves = book.and_then(Notebook::shelves);
         let text = match &form {
-            Form::Rename(id) => shelves.and_then(|it| Some(it.folder(id)?.name.clone())),
-            Form::EditTag(id) => {
-                let tags = shelves.map(|it| it.tags()).unwrap_or_default();
-                let tag = tags.into_iter().find(|tag| tag.id == *id).cloned();
-                if let Some(tag) = &tag {
-                    self.color = tag.color.clone();
-                }
-                tag.map(|tag| tag.name)
+            Form::Rename(folder) => Some(folder.name.clone()),
+            Form::EditTag(tag) => {
+                self.color = tag.color.clone();
+                Some(tag.name.clone())
             }
             _ => None,
         };
@@ -281,14 +264,59 @@ impl Library {
                 );
             }
             Form::Folder(parent) => self.act(CreateFolder { name, parent }, cx),
-            Form::Rename(folder) => self.act(RenameFolder { folder, name }, cx),
+            Form::Rename(seen) => {
+                let shelves = self.book(cx).and_then(Notebook::shelves);
+                let since = shelves.map(|it| it.folder_since(&seen));
+                // The question about it stands under the field.
+                if since.is_some_and(|since| since.renamed.is_some_and(|other| *other != *name)) {
+                    return;
+                }
+                let revision = since.map_or(seen.revision, |since| since.revision);
+                let folder = seen.id;
+                self.act(
+                    RenameFolder {
+                        folder,
+                        revision,
+                        name,
+                    },
+                    cx,
+                );
+            }
             Form::Tag => self.act(CreateTag { name, color }, cx),
-            Form::EditTag(tag) => {
-                let (name, color) = (Some(name), Some(color));
-                self.act(UpdateTag { tag, name, color }, cx);
+            Form::EditTag(seen) => {
+                let shelves = self.book(cx).and_then(Notebook::shelves);
+                let what = shelves.map(|it| it.retag(&seen, &name, &color));
+                match what {
+                    Some(Retag::Send(change)) => self.act(change, cx),
+                    Some(Retag::Nothing) => {
+                        self.close_form();
+                        cx.notify();
+                    }
+                    // The question about it stands under the field.
+                    Some(Retag::Contested(..)) | None => {}
+                }
             }
             // Its buttons do that.
             Form::Move(_) => {}
+        }
+    }
+
+    /// Somebody else changed the same thing, and this takes the place of theirs.
+    fn keep_mine(&mut self, cx: &mut Context<Self>) {
+        let shelves = self.book(cx).and_then(Notebook::shelves);
+        if let (Some(Form::EditTag(seen)), Some(it)) = (&self.form, shelves) {
+            if let Retag::Contested(_, mine) = it.retag(seen, &self.name.value(cx), &self.color) {
+                self.act(mine, cx);
+            }
+            return;
+        }
+        let now = match &self.form {
+            Some(Form::Rename(seen)) => shelves.and_then(|it| it.folder(&seen.id)).cloned(),
+            _ => None,
+        };
+        if let Some(now) = now {
+            self.form = Some(Form::Rename(now));
+            self.submit(cx);
         }
     }
 
@@ -458,21 +486,7 @@ impl Library {
         if !book.search().text().is_empty() {
             return "Search".into();
         }
-        let shelves = book.shelves();
-        match &self.which {
-            Which::All => "All notes".into(),
-            Which::Unfiled => "Without a folder".into(),
-            Which::Archived => "Archive".into(),
-            Which::Folder(id) => {
-                let folder = shelves.and_then(|it| it.folder(id));
-                named(folder.map_or("", |folder| &folder.name), "folder")
-            }
-            Which::Tag(id) => {
-                let tags = shelves.map(|it| it.tags()).unwrap_or_default();
-                let tag = tags.into_iter().find(|tag| tag.id == *id);
-                named(tag.map_or("", |tag| &tag.name), "tag")
-            }
-        }
+        words::place(book, &self.which)
     }
 
     /// What can be done with the folder or the tag that is shown.
@@ -506,9 +520,10 @@ impl Library {
                         Form::Folder(Some(id.clone())),
                     );
                 }
-                if edits {
-                    add("folder.rename", "Rename", Form::Rename(id.clone()));
-                    add("folder.move", "Move", Form::Move(id.clone()));
+                let folder = book.shelves().and_then(|it| it.folder(id));
+                if let Some(folder) = folder.filter(|_| edits) {
+                    add("folder.rename", "Rename", Form::Rename(folder.clone()));
+                    add("folder.move", "Move", Form::Move(folder.clone()));
                 }
                 let empty = book.shelves().is_some_and(|it| it.is_empty(id));
                 if deletes && empty {
@@ -523,8 +538,10 @@ impl Library {
                 }
             }
             Which::Tag(id) => {
-                if edits {
-                    add("tag.edit", "Edit tag", Form::EditTag(id.clone()));
+                let tags = book.shelves().map(|it| it.tags()).unwrap_or_default();
+                let tag = tags.into_iter().find(|tag| tag.id == *id);
+                if let Some(tag) = tag.filter(|_| edits) {
+                    add("tag.edit", "Edit tag", Form::EditTag(tag.clone()));
                 }
                 if deletes {
                     let tag = id.clone();
@@ -570,12 +587,14 @@ impl Library {
                 .gap_2()
                 .child(self.name.show(colors, w, cx))
                 .children(with_color.then(|| self.colors(cx)))
-                .child(
-                    kit::button(colors, self.id("form.submit"), does, Kind::Main, !busy)
+                .child(match self.others(form, book, cx) {
+                    Some(words) => self.which(words, cx),
+                    None => kit::button(colors, self.id("form.submit"), does, Kind::Main, !busy)
                         .when(!busy, |x| {
                             x.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
-                        }),
-                )
+                        })
+                        .into_any_element(),
+                })
                 .into_any_element()
         };
         div()
@@ -592,12 +611,69 @@ impl Library {
             .into_any_element()
     }
 
+    /// What somebody else changed since someone began with the same, if one of the two has to
+    /// go.
+    fn others(&self, form: &Form, book: &Notebook, cx: &App) -> Option<String> {
+        // One's own change can be here before its answer.
+        if self.act.is_some() {
+            return None;
+        }
+        let (shelves, mine) = (book.shelves()?, self.name.value(cx));
+        match form {
+            Form::Rename(seen) => {
+                let other = shelves.folder_since(seen).renamed?;
+                (*other != *mine.trim()).then(|| words::renamed(other))
+            }
+            Form::EditTag(seen) => {
+                let Retag::Contested(now, _) = shelves.retag(seen, &mine, &self.color) else {
+                    return None;
+                };
+                Some(words::retagged(&now))
+            }
+            _ => None,
+        }
+    }
+
+    fn which(&self, words: String, cx: &Context<Self>) -> AnyElement {
+        let colors = self.host.colors(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(kit::status(colors, self.id("form.other"), words, true))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    // None of them stands out: either way, somebody's change goes.
+                    .child(
+                        self.button("form.mine", "Replace it with mine", Kind::Other, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
+                    )
+                    .child(
+                        self.button("form.theirs", "Take theirs", Kind::Other, cx)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_form();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// Everywhere that a folder can go.
-    fn targets(&self, folder: &Id, book: &Notebook, cx: &Context<Self>) -> AnyElement {
+    fn targets(&self, seen: &Folder, book: &Notebook, cx: &Context<Self>) -> AnyElement {
         let colors = self.host.colors(cx);
         let Some(shelves) = book.shelves() else {
             return div().into_any_element();
         };
+        let folder = &seen.id;
+        // Whoever chooses now does it with this in view.
+        let since = shelves.folder_since(seen);
+        let moved = (since.moved && self.act.is_none())
+            .then(|| kit::status(colors, self.id("form.other"), words::MOVED, true));
+        let revision = since.revision;
         let own = shelves.folder(folder).and_then(|own| own.parent.clone());
         let top = (None, "The top level".to_owned(), 0);
         let others = book.places().folders.iter();
@@ -627,24 +703,41 @@ impl Library {
                 kit::row(colors, id, name, spoken, look)
                     .pl(kit::space(2 + depth * 3))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        // The second of two quick clicks would only be a conflict.
+                        if this.act.is_some() {
+                            return;
+                        }
                         let (folder, parent) = (folder.clone(), parent.clone());
-                        this.act(MoveFolder { folder, parent }, cx);
+                        this.act(
+                            MoveFolder {
+                                folder,
+                                revision,
+                                parent,
+                            },
+                            cx,
+                        );
                     }))
             });
-        div()
+        let rows = div()
             .id(self.id("targets"))
             .max_h(kit::space(60))
             .overflow_y_scroll()
-            .children(rows.collect::<Vec<_>>())
+            .children(rows.collect::<Vec<_>>());
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(moved)
+            .child(rows)
             .into_any_element()
     }
 
     fn colors(&self, cx: &Context<Self>) -> AnyElement {
         let colors = self.host.colors(cx);
         // One from another client can be any color.
-        let own = COLORS.iter().all(|(_, code)| *code != self.color);
+        let own = words::COLORS.iter().all(|(_, code)| *code != self.color);
         let own = own.then_some(("As it is", self.color.as_str()));
-        let all = own.into_iter().chain(COLORS);
+        let all = own.into_iter().chain(words::COLORS);
         let all = all.map(|(name, code)| {
             let chosen = code == self.color;
             let id = self.id(&format!("color.{}", code.trim_start_matches('#')));

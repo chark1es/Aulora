@@ -73,7 +73,12 @@ pub(super) fn badge(colors: Colors, count: u32) -> Div {
 pub(super) fn presence(colors: Colors, name: &str, units: u16, state: profile::Presence) -> Div {
     presence_of(colors, avatar(name, units).into_any_element(), units, state)
 }
-fn presence_of(colors: Colors, face: AnyElement, units: u16, state: profile::Presence) -> Div {
+pub(super) fn presence_of(
+    colors: Colors,
+    face: AnyElement,
+    units: u16,
+    state: profile::Presence,
+) -> Div {
     use profile::Presence::{Away, DoNotDisturb, Offline, Online};
     let dot = div()
         .absolute()

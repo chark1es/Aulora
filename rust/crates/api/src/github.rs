@@ -353,6 +353,9 @@ pub enum Reason {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
+    /// The entry itself, as `subject` of a wake and of "For you" has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Id>,
     pub reason: Reason,
     pub item: Item,
 }

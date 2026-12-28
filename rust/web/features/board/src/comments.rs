@@ -8,6 +8,7 @@ use aulora_api::{
     board::{Activity, AddComment, Comment, DeleteComment, EditComment, MAX_COMMENT},
     people::{Directory, Section},
 };
+use aulora_client_board::Detail;
 use aulora_client_chat::{Names, Token, text::trimmed};
 use aulora_web_identity::{act, moment, run};
 use aulora_web_shell::{Draft, Route, Shell};
@@ -263,8 +264,23 @@ pub fn EditDialog(
     let text = RwSignal::new(String::new());
     let problem = RwSignal::new(None::<String>);
     let before = move || editing.with(|own| own.as_ref().and_then(|own| own.body.clone()));
+    // What the text goes over: the comment as someone saw it last.
+    let seen = RwSignal::new(None::<Comment>);
+    let now = move || {
+        let id = editing.with(|own| own.as_ref().map(|own| own.id.clone()))?;
+        let find = |detail: &Detail| detail.comments().iter().find(|own| own.id == id).cloned();
+        whole.read(find).flatten()
+    };
+    // The same person can have changed it on another device, or a manager.
+    let theirs = Memo::new(move |_| {
+        let (now, seen) = (now()?, seen.get()?);
+        let newer = now.revision > seen.revision && now.body != seen.body;
+        let body = now.body.filter(|_| newer)?;
+        text.with(|text| trimmed(text) != body).then_some(body)
+    });
     Effect::new(move |_| {
         if editing.with(Option::is_some) {
+            seen.set(editing.get());
             text.set(before().unwrap_or_default());
             problem.set(None);
         }
@@ -277,20 +293,35 @@ pub fn EditDialog(
     shell.protect(Signal::derive(move || {
         open.get() && text.with(|text| before().as_ref() != Some(text))
     }));
-    let save = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
+    let send = move || {
         let body = text.with_untracked(|text| trimmed(text).to_owned());
         if let Some(long) = too_long(&body) {
             problem.set(Some(long));
             return;
         }
-        let Some(own) = editing.get_untracked() else {
+        let Some(seen) = seen.get_untracked() else {
             return;
         };
-        let comment = own.id;
-        run(shell, EditComment { comment, body }, move |()| {
+        // Its text is as they saw it, or else there is a question.
+        let now = untrack(now).map_or(0, |now| now.revision);
+        let command = EditComment {
+            comment: seen.id,
+            revision: now.max(seen.revision),
+            body,
+        };
+        run(shell, command, move |_| {
             open.try_set(false);
         });
+    };
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if theirs.with_untracked(Option::is_none) {
+            send();
+        }
+    };
+    let replace = move |_| {
+        seen.set(untrack(now));
+        send();
     };
     view! {
         <Dialog open title="Edit the comment">
@@ -299,9 +330,29 @@ pub fn EditDialog(
                 <p class="problem" role="alert">
                     {move || problem.get()}
                 </p>
-                <button class="button primary" type="submit">
-                    "Save"
-                </button>
+                <Show
+                    when=move || theirs.with(Option::is_some)
+                    fallback=|| {
+                        view! {
+                            <button class="button primary" type="submit">
+                                "Save"
+                            </button>
+                        }
+                    }
+                >
+                    <div class="theirs" role="status">
+                        <p>"This comment was changed somewhere else meanwhile. It says now:"</p>
+                        <p class="text">{move || theirs.get()}</p>
+                        <div class="actions">
+                            <button class="button" type="button" on:click=replace>
+                                "Replace it with mine"
+                            </button>
+                            <button class="button" type="button" on:click=move |_| open.set(false)>
+                                "Leave it"
+                            </button>
+                        </div>
+                    </div>
+                </Show>
             </form>
         </Dialog>
     }

@@ -401,12 +401,14 @@ fn lost_access_takes_everything_and_hands_over_the_words() {
     let waiting = Unsent {
         id: id("o1"),
         message: serde_json::from_value(json!({"channel": "c", "body": "on its way"})).unwrap(),
+        copy: None,
         stream: "chat:c".into(),
         failed: None,
     };
     let other = Unsent {
         id: id("o2"),
         message: serde_json::from_value(json!({"channel": "d", "body": "elsewhere"})).unwrap(),
+        copy: None,
         stream: "chat:d".into(),
         failed: None,
     };
@@ -584,11 +586,12 @@ fn a_reply_can_go_to_the_channel_too() {
         .wants
         .iter()
         .filter_map(|want| match want {
-            Want::Send { message, slot, .. } => Some((message.thread.clone(), slot.clone())),
+            Want::Send { message, copy, .. } => Some((message.thread.clone(), copy.clone())),
             _ => None,
         })
         .collect();
-    assert_eq!(sent, [(Some(id("m1")), Some(slot)), (None, None)]);
+    // One message with two IDs, so that the second one can wait for the first.
+    assert_eq!(sent, [(Some(id("m1")), Some(id("o2")))]);
 }
 
 #[test]

@@ -21,6 +21,7 @@ const MIRA: &str = "owner@example.test";
 const NOTE: &str = "Private note";
 const FIND: &str = "Find by name";
 const HIDDEN: &str = "Hidden and archived";
+const SWITCH: &str = "android.widget.Switch";
 
 /// Scrolls a screen with fields until this is in view, down first and then up.
 fn reach(phone: &Phone, label: &str) -> Outcome {
@@ -139,6 +140,8 @@ pub fn makes_a_channel(phone: &Phone) -> Outcome {
     audit(phone, "new channel", &[("Create channel", BUTTON)])?;
     phone.picture("new-channel")?;
     reach(phone, PRIVATE)?;
+    // Those that the keyboard covered before.
+    audit(phone, "the rest of a new channel", &[(PRIVATE, SWITCH)])?;
     phone.do_to(PRIVATE, ACTION_CLICK)?;
     reach(phone, "Create channel")?;
     press_button(phone, "Create channel")?;

@@ -7,7 +7,8 @@ use aulora_api::{
     access::{Permission, Permissions},
 };
 use aulora_api_client::Reply;
-use gpui::TestAppContext;
+use aulora_ui_gpui::{AccountRequest, Shell};
+use gpui::{Context, TestAppContext, Window};
 use serde_json::{Value, json};
 
 /// Mira's workspace, with these rights in it.
@@ -83,6 +84,8 @@ fn a_workspace_gets_another_name_with_the_keyboard_alone(cx: &mut TestAppContext
     assert!(stage.reads(note, cx), "{page}");
     let note = "Those whose address is on the list can join without one.";
     assert!(page.contains(note), "{page}");
+    let note = "Shared texts with folders, tags and all earlier versions.";
+    assert!(page.contains(note), "{page}");
     stage.tab_to("Name", cx);
     type_in(stage.window, " Ltd", cx);
     let page = stage.page(cx);
@@ -154,6 +157,239 @@ fn whoever_loses_a_right_keeps_only_their_own_words(cx: &mut TestAppContext) {
     assert!(page.contains("Ridgeline Ltd"), "{page}");
     assert!(page.contains("Your roles don’t allow this."), "{page}");
     assert!(!page.contains("Email domains"), "{page}");
+}
+
+/// Revision 1 of this bot runs, and an AI client has written the second one.
+fn bot() -> Value {
+    json!({
+        "id": "b1", "user": "bot-user", "name": "Weather", "description": null,
+        "language": "python", "enabled": true, "grants": "0", "channels": null,
+        "tokenHint": null, "createdBy": "mira", "createdAt": 1, "revision": 2, "deployed": 1,
+        "status": "running", "statusMessage": null, "statusAt": 1,
+    })
+}
+
+fn revision(number: i64) -> Value {
+    json!({"revision": number, "language": "python", "by": "mira", "mcp": number == 2, "at": 1})
+}
+
+#[gpui::test]
+fn whoever_deploys_a_bot_reads_first_what_is_different(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let manager = [Permission::ManageBots];
+    stage.snapshot("workspace", 2, workspace(false, &manager), cx);
+    stage.go("administration/bot/b1", cx);
+    let source = |number: i64| {
+        let code = format!("import aulora\nprint({number})");
+        json!({
+            "revision": revision(number), "env": [],
+            "files": [{"path": "main.py", "content": code}],
+        })
+    };
+    stage.answer("bots.list", &json!([bot()]), cx);
+    let runner = json!({"hosting": true, "online": true, "seenAt": 1});
+    stage.answer("bots.runner", &runner, cx);
+    stage.answer("bots.revisions", &json!([revision(2), revision(1)]), cx);
+    stage.answer("bots.source", &source(2), cx);
+    stage.page(cx);
+    stage.tab_to("Look at it: Revision 2", cx);
+    stage.press("enter", cx);
+    let ours = |(_, to): &(u64, String)| to.ends_with("/bots.source");
+    stage.wait("both revisions", cx, |this, _| {
+        this.asked.iter().filter(|one| ours(one)).count() == 2
+    });
+    let page = stage.page(cx);
+    assert!(!page.contains("Deploy this revision"), "{page}");
+    let asked: Vec<u64> = stage
+        .asked
+        .iter()
+        .filter(|one| ours(one))
+        .map(|one| one.0)
+        .collect();
+    stage.asked.retain(|one| !ours(one));
+    // They are asked in this order.
+    for (ticket, number) in asked.into_iter().zip([1, 2]) {
+        let reply = Reply {
+            status: 200,
+            body: source(number).to_string(),
+        };
+        let replied = Event::Replied {
+            ticket,
+            reply: Some(reply),
+            refused: None,
+        };
+        stage.happens(replied, cx);
+    }
+    let page = stage.page(cx);
+    for words in [
+        "Compared with revision 1, which runs now.",
+        "main.py, changed",
+        "Removed: print(1)",
+        "Added: print(2)",
+        "This bot has no rights yet.",
+    ] {
+        assert!(page.contains(words), "{words}: {page}");
+    }
+    stage.tab_to("Deploy this revision", cx);
+    stage.press("enter", cx);
+    stage.wait("the command", cx, |this, _| {
+        !this.left("bots.deploy").is_empty()
+    });
+    let command = stage.left("bots.deploy")[0];
+    assert_eq!(command["args"], json!({"bot": "b1", "revision": 2}));
+}
+
+/// Mira wants to delete her account, and has said yes. The operation.
+fn deletes(stage: &mut Stage, cx: &mut TestAppContext) -> aulora_api::Id {
+    // The one channel is open, and its field has the keyboard.
+    stage.has(vec![], 0, cx);
+    type_in(stage.window, "Half a thought", cx);
+    stage.go("account/page/security", cx);
+    stage.answer("identity.me", &me(), cx);
+    stage.page(cx);
+    stage.tab_to("Delete account…", cx);
+    stage.press("enter", cx);
+    // The conversation isn't open any more, so the store is asked first.
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert!(
+        question.starts_with("Delete your account in "),
+        "{question}"
+    );
+    // Asked now, because nobody asks once it is gone.
+    let lost = "Unsent messages will be lost.";
+    assert!(detail.starts_with(lost), "{detail}");
+    cx.simulate_prompt_answer("Delete account");
+    let name = "identity.delete_account";
+    stage.wait("the wish", cx, |this, _| !this.left(name).is_empty());
+    fixtures::id(stage.left(name)[0]["op"].as_str().unwrap())
+}
+
+/// What the question before signing out says.
+fn before_signing_out(stage: &mut Stage, cx: &mut TestAppContext) -> String {
+    stage.go("account/page/profile", cx);
+    stage.answer("identity.me", &me(), cx);
+    stage.page(cx);
+    stage.tab_to("Sign out", cx);
+    stage.press("enter", cx);
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert!(question.starts_with("Sign out of "), "{question}");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(is_signed_in(stage, cx));
+    detail
+}
+
+#[gpui::test]
+fn signing_out_names_a_message_that_is_half_written(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    type_in(stage.window, "Half a thought", cx);
+    let detail = before_signing_out(&mut stage, cx);
+    let lost = "Unsent messages will be lost.";
+    assert!(detail.starts_with(lost), "{detail}");
+}
+
+#[gpui::test]
+fn signing_out_warns_of_nothing_that_is_not_there(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    let detail = before_signing_out(&mut stage, cx);
+    assert!(detail.starts_with("What Aulora has kept of "), "{detail}");
+}
+
+/// The rest of a long list of channels is still on its way.
+fn has_half_a_list(stage: &Stage, cx: &mut TestAppContext) {
+    let general = fixtures::channel("general", "text", 0);
+    let mut half = fixtures::workspace(&[], &[general]);
+    half["access"]["more"] = true.into();
+    stage.snapshot("workspace", 2, half, cx);
+}
+
+#[gpui::test]
+fn half_a_list_of_channels_is_not_proof_that_nothing_is_written(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    has_half_a_list(&stage, cx);
+    let detail = before_signing_out(&mut stage, cx);
+    let lost = "Whatever you haven’t sent or saved yet will be lost.";
+    assert!(detail.starts_with(lost), "{detail}");
+}
+
+#[gpui::test]
+fn what_is_found_in_half_a_list_is_said_clearly(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    type_in(stage.window, "Half a thought", cx);
+    has_half_a_list(&stage, cx);
+    let detail = before_signing_out(&mut stage, cx);
+    let lost = "Unsent messages will be lost.";
+    assert!(detail.starts_with(lost), "{detail}");
+}
+
+#[gpui::test]
+fn signing_out_without_a_connection_says_what_nobody_can_know(cx: &mut TestAppContext) {
+    let mut stage = Stage::offline(cx);
+    // From the menu, since the page waits for the server.
+    let asks = |_: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+        cx.emit(AccountRequest::SignOut);
+    };
+    stage.window.update(cx, asks).unwrap();
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert!(question.starts_with("Sign out of "), "{question}");
+    let lost = "Whatever you haven’t sent or saved yet will be lost.";
+    assert!(detail.starts_with(lost), "{detail}");
+}
+
+fn is_signed_in(stage: &Stage, cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| !stage.people.read(cx).accounts().all().is_empty())
+}
+
+#[gpui::test]
+fn a_deleted_account_is_gone_from_the_window_too(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let op = deletes(&mut stage, cx);
+    let output = Value::Null;
+    stage.hear(Server::Done { op, output }, cx);
+    assert!(!is_signed_in(&stage, cx) && !cx.has_pending_prompt());
+    let page = stage.page(cx);
+    assert!(page.contains("Your account in "), "{page}");
+    assert!(page.contains(" is deleted."), "{page}");
+    assert!(!page.contains("Half a thought"), "{page}");
+}
+
+#[gpui::test]
+fn a_session_that_ends_during_the_deletion_is_not_an_ordinary_sign_out(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    deletes(&mut stage, cx);
+    stage.hear(Server::SignInRequired, cx);
+    assert!(!is_signed_in(&stage, cx) && !cx.has_pending_prompt());
+    let page = stage.page(cx);
+    let words = "while your account there was being deleted";
+    assert!(page.contains(words), "{page}");
+    assert!(!page.contains("Half a thought"), "{page}");
+}
+
+#[gpui::test]
+fn a_refused_deletion_costs_nothing(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let op = deletes(&mut stage, cx);
+    let error = Failure {
+        code: Code::Conflict,
+        message: "Make somebody else an owner first.".into(),
+        retry_after_ms: None,
+    };
+    stage.hear(Server::Failed { op, error }, cx);
+    assert!(is_signed_in(&stage, cx));
+    let page = stage.page(cx);
+    assert!(
+        page.contains("Make somebody else an owner first."),
+        "{page}"
+    );
+    stage.go("chat/channel/general", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Half a thought"), "{page}");
 }
 
 /// A made-up photo whose camera has written down where it was.

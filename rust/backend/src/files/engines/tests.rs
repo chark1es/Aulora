@@ -557,6 +557,78 @@ fn an_old_edit_follows_its_slide() {
     assert_eq!(titles(&removed), ["New", "Second"]);
 }
 
+/// Somebody else has only given it another look. That goes with it, so the person has to see
+/// it first.
+#[test]
+fn an_old_edit_removes_nothing_that_was_changed_since() {
+    let moved = |answer: Result<Vec<u8>, Refusal>| matches!(answer, Err(Refusal::Moved(_)));
+    let bold = |paragraph: usize, seen: &str| WordEdit::FormatText {
+        paragraph,
+        seen: seen.into(),
+        start: 0,
+        end: seen.chars().count(),
+        format: look(),
+        clear: false,
+    };
+    let base = document(&["one", "two", "three"]);
+    let table = WordEdit::InsertTable {
+        paragraph: 2,
+        seen: "three".into(),
+        rows: 2,
+        columns: 2,
+    };
+    let base = made(
+        Format::Docx,
+        &base,
+        None,
+        Edits::Word(vec![table, typing(3, "", 0, "cell")]),
+    );
+    let base = base.unwrap();
+    let head = Edits::Word(vec![bold(1, "two"), bold(3, "cell")]);
+    let head = made(Format::Docx, &base, None, head).unwrap();
+    let edit = |step| made(Format::Docx, &base, Some(&head), Edits::Word(vec![step]));
+    let paragraph = |paragraph: usize, seen: &str| {
+        let seen = seen.into();
+        edit(WordEdit::RemoveParagraph { paragraph, seen })
+    };
+    assert!(moved(paragraph(1, "two")));
+    assert_eq!(paragraphs(&paragraph(0, "one").unwrap())[0], "two");
+    let (table, seen) = (0, 2);
+    let row = |row| edit(WordEdit::RemoveRow { table, seen, row });
+    let column = |column| {
+        edit(WordEdit::RemoveColumn {
+            table,
+            seen,
+            column,
+        })
+    };
+    assert!(moved(row(0)) && moved(column(0)));
+    assert!(row(1).is_ok() && column(1).is_ok());
+
+    let blank = blank(Format::Xlsx).unwrap();
+    let start = vec![
+        set("A1", CellContent::Empty, number(1.0)),
+        set("A2", CellContent::Empty, number(2.0)),
+    ];
+    let base = made(Format::Xlsx, &blank, None, Edits::Workbook(start)).unwrap();
+    let sheet = || String::from("Sheet1");
+    let red = SheetEdit::FormatCells {
+        sheet: sheet(),
+        range: "A2".into(),
+        format: CellFormat {
+            fill: Some("C00000".into()),
+            ..CellFormat::default()
+        },
+    };
+    let head = made(Format::Xlsx, &base, None, Edits::Workbook(vec![red])).unwrap();
+    let rows = |rows: &str| {
+        let (sheet, rows) = (sheet(), rows.into());
+        let edits = Edits::Workbook(vec![SheetEdit::RemoveRows { sheet, rows }]);
+        made(Format::Xlsx, &base, Some(&head), edits)
+    };
+    assert!(moved(rows("2")) && rows("1").is_ok());
+}
+
 #[test]
 fn text_and_tables_keep_what_others_wrote() {
     let (base, head) = (b"one\r\ntwo\r\nthree\r\n", b"zero\r\none\r\ntwo\r\n3\r\n");

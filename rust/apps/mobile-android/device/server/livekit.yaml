@@ -1,0 +1,33 @@
+# The LiveKit of the checks of calls, set up as a deployment has it. The key is public test
+# material. start.sh fills in ADDRESS, which is the machine's own.
+port: 7880
+bind_addresses: ["127.0.0.1"]
+keys:
+  fixture: fixture-for-tests-only-0123456789
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+  # Otherwise it can take Docker's, and then nothing that it sends arrives.
+  ips:
+    includes: [ADDRESS/32]
+  # Nobody answers there. Without any, LiveKit names those of other companies.
+  stun_servers: ["127.0.0.1:9"]
+token_revocation:
+  enabled: true
+  ttl: 11m10s
+room:
+  auto_create: true
+  empty_timeout: 60
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: audio/red
+    - mime: video/vp8
+    - mime: video/vp9
+    - mime: video/av1
+    - mime: video/rtx
+webhook:
+  api_key: fixture
+  urls: ["http://127.0.0.1:38200/v2/calls/livekit"]
+logging:
+  level: info

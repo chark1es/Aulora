@@ -109,7 +109,8 @@ impl thread::Vault for Vault {
         }
         // What the file has is better than nothing, unless it would bring back an account
         // that left this phone.
-        if self.holds.iter().any(|held| !saved.accounts.contains(held)) {
+        let left = |held: &Kept| !saved.accounts.iter().any(|kept| kept.is_same(held));
+        if self.holds.iter().any(left) {
             let _ = fs::remove_file(file);
             self.holds.clear();
         }
@@ -143,7 +144,7 @@ pub(super) fn is_final(thrown: &[String]) -> bool {
 }
 
 /// Never leaves half a file, even if the phone goes off.
-fn replace(file: &Path, data: &[u8]) -> std::io::Result<()> {
+pub fn replace(file: &Path, data: &[u8]) -> std::io::Result<()> {
     let part = file.with_extension("part");
     let mut out = fs::File::create(&part)?;
     out.write_all(data)?;
@@ -310,6 +311,7 @@ mod tests {
             user: aulora_api::Id::new(user).unwrap(),
             session: aulora_api::Id::new("s1").unwrap(),
             token: Secret::new("t0ken"),
+            deleting: false,
         };
         let saved = |users: &[&str]| Saved {
             accounts: users.iter().map(|user| kept(user)).collect(),

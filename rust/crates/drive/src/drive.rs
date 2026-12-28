@@ -1,7 +1,7 @@
 //! All files of one account. It passes on what happened to the parts that it is about, and lets
 //! each of them know what another has learned.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Bytes, Chance};
 use aulora_api::{
@@ -24,20 +24,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Batch, Change, Doc, Going, Google, Leaving, List, Now, Out, Read, Say, Search, Sheet, Source,
-    To, Want,
+    Batch, Change, Doc, Going, Google, Leaving, List, Now, Out, Read, Rescued, Say, Search, Sheet,
+    Source, To, Want,
     changes::Changes,
     docs::Docs,
     file::{News as Learned, Sheets},
     google,
     hub::{Acted, Asked, Hub, NO_CHANCE, OFFLINE, parsed},
-    keeper::{Back, Slot},
+    keeper::{Back, Came as Kept, Job, Slot, WORK, Work as Stored},
     keeps::{self, Keeps},
     lists::Lists,
     loads::{self, Loads},
-    saves::{Came, Save, Saves},
+    passing::{Passing, Passings},
+    refers::{Referred, Refers},
+    saves::{Came, Save, Saves, work},
     search::Searches,
-    telling::others_read_file,
+    telling::{Ask, Take, others_read_file},
     uploads::{self, Uploads},
     words::refusal,
 };
@@ -52,13 +54,55 @@ const LEFT: &str = "You aren’t in this workspace any more.";
 const NOT_KNOWN: &str = "This file isn’t here yet. Try again in a moment.";
 const GONE: &str = "This file is gone, or you can’t use it any more.";
 
-/// What has to go on after a restart.
+const DAMAGED: &str = "Something that was on its way before can’t be read on this device any more. Look whether \
+                       everything has arrived.";
+
+/// The record of one operation. Each has everything that a restart needs to go on with it.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Record<'a> {
+    Up {
+        upload: &'a uploads::Kept,
+        /// What makes a file of it. The two are never apart, or a restart would make it twice.
+        save: Option<&'a Save>,
+    },
+    Down(&'a loads::Kept),
+    Save(&'a Save),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Found {
+    Up {
+        upload: Box<uploads::Kept>,
+        save: Option<Box<Save>>,
+    },
+    Down(Box<loads::Kept>),
+    Save(Box<Save>),
+}
+
+impl Found {
+    fn numbers(&mut self) -> Vec<&mut u64> {
+        match self {
+            Self::Up { upload, save } => {
+                let mut all = vec![&mut upload.number, &mut upload.batch];
+                if let Some(save) = save {
+                    all.push(&mut save.number);
+                    all.extend(save.upload.as_mut());
+                }
+                all
+            }
+            Self::Down(load) => vec![&mut load.number, &mut load.batch],
+            Self::Save(save) => vec![&mut save.number],
+        }
+    }
+}
+
+/// What this device has of files, and which of them have something that isn't saved. Everything
+/// that is on its way has a [`Record`] of its own.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Waiting {
-    uploads: Vec<uploads::Kept>,
-    loads: Vec<loads::Kept>,
-    saves: Vec<Save>,
     kept: Vec<keeps::Entry>,
     /// Files and Google documents with something that isn't saved.
     edited: Vec<Id>,
@@ -75,6 +119,9 @@ pub struct Drive {
     docs: Docs,
     searches: Searches,
     changes: Changes,
+    /// Changes that wait for a look at the picture, or for an answer.
+    passings: Passings,
+    refers: Refers,
     saves: Saves,
     uploads: Uploads,
     loads: Loads,
@@ -82,12 +129,13 @@ pub struct Drive {
     keeps: Keeps,
     /// Channels whose lists this device has.
     channels: BTreeSet<Id>,
-    /// What was unfinished before a restart is here.
-    ready: bool,
-    /// When all that waits has to be written down.
+    /// So many answers of the store are missing until what was unfinished before a restart is
+    /// here.
+    missing: u8,
+    /// When [`Waiting`] has to be written down.
     write_at: Option<u64>,
-    /// Saves whose requests may only leave once they are written down.
-    fresh_saves: bool,
+    /// The files and Google documents in it with something that isn't saved.
+    edited: (Vec<Id>, Vec<Id>),
 }
 
 impl Drive {
@@ -96,6 +144,7 @@ impl Drive {
         let mut hub = Hub::new(me, chance);
         let own = format!("user:{}", hub.me);
         hub.load(Slot::new(own.clone(), SLOT));
+        hub.want(Want::Store(Job(Stored::Scan)));
         hub.want(Want::Follow(own));
         let out = std::mem::take(&mut hub.out);
         let this = Self {
@@ -105,15 +154,17 @@ impl Drive {
             docs: Docs::default(),
             searches: Searches::default(),
             changes: Changes::default(),
+            passings: Passings::default(),
+            refers: Refers::default(),
             saves: Saves::default(),
             uploads: Uploads::default(),
             loads: Loads::default(),
             google: Google::default(),
             keeps: Keeps::default(),
             channels: BTreeSet::new(),
-            ready: false,
+            missing: 2,
             write_at: None,
-            fresh_saves: false,
+            edited: (vec![], vec![]),
         };
         (this, out)
     }
@@ -156,13 +207,36 @@ impl Drive {
 
     /// What is on its way for a file, such as another name. Say so beside it.
     pub fn changing<'a>(&'a self, file: &'a Id) -> impl Iterator<Item = &'a Change> + 'a {
-        self.changes.of(file)
+        self.changes.of(file).chain(self.passings.of(file))
     }
 
-    /// Whether a new name, place or the like is on its way. It is lost if the app ends now.
+    /// Whether something is lost if the app ends now: a new name, place or the like that is on
+    /// its way, what the device hasn't written down yet, and [`rescued`](Self::rescued) words.
     /// Everything else goes on after a restart.
     pub fn has_changes(&self) -> bool {
-        !self.changes.is_empty()
+        !(self.changes.is_empty() && self.passings.is_empty())
+            || self.hub.is_behind()
+            || !self.hub.rescued.is_empty()
+    }
+
+    /// The device can't write something down, for example because its disk is full. **Say so:**
+    /// until it can, that isn't sent to the server either. It is tried again by itself.
+    pub fn is_unkept(&self) -> bool {
+        self.hub.is_failing()
+    }
+
+    /// Words that somebody typed and that can't be saved any more, because access has ended. They
+    /// are nowhere else, also if the file wasn't open. Offer them until somebody has
+    /// [taken](Self::take_rescued) them.
+    pub fn rescued(&self) -> &[Rescued] {
+        &self.hub.rescued
+    }
+
+    /// Nobody needs the words from this file any more.
+    pub fn take_rescued(&mut self, file: &Id, now: Now) -> Out {
+        self.hub.rescued.retain(|own| own.file != *file);
+        self.hub.say(Say::Moving);
+        self.finish(now)
     }
 
     /// New content for this file is on its way.
@@ -195,7 +269,7 @@ impl Drive {
 
     /// What wasn't finished before a restart is here again.
     pub fn is_ready(&self) -> bool {
-        self.ready
+        self.missing == 0
     }
 
     /// Whether a file can be read here without a connection, and whether somebody chose that.
@@ -275,12 +349,82 @@ impl Drive {
 
     /// Changes what a file is called, where it is, or who may use it. [`Say::Acted`] says what
     /// came of it, under this number.
+    ///
+    /// Before anybody new can read a picture, the server looks at it. If it says something,
+    /// there is [`Say::Asks`] with the same number, and nothing changes before
+    /// [`answer`](Self::answer).
     pub fn change(&mut self, file: &Id, change: Change, now: Now) -> (u64, Out) {
         let known = self.known(file).cloned();
-        let act = self
-            .changes
-            .start(&mut self.hub, file, known.as_ref(), change);
+        let (act, known) = (self.hub.number(), known.as_ref());
+        let refused = Changes::refusal(&self.hub, known, &change).is_some();
+        if change.opens(known) && !refused {
+            self.passings.look(&mut self.hub, act, file, change);
+        } else {
+            self.changes.start(&mut self.hub, act, file, known, change);
+        }
         (act, self.finish(now))
+    }
+
+    /// The question after [`Say::Asks`], for as long as it waits.
+    pub fn asks(&self, act: u64) -> Option<Ask> {
+        self.passings.asks(act)
+    }
+
+    /// The file whose change waits under this number.
+    pub fn changed_file(&self, act: u64) -> Option<&Id> {
+        self.passings.file(act)
+    }
+
+    /// Whether the server still looks at the picture of this change.
+    pub fn is_looking(&self, act: u64) -> bool {
+        self.passings.is_looking(act)
+    }
+
+    /// The answer to [`asks`](Self::asks). [`Take::Leave`] gives the change up, also while it is
+    /// still looked at, and then nothing more is said about it. With [`Take::Clean`] the file
+    /// stays where it is, and [`Say::Saved`] names the copy that others can read.
+    pub fn answer(&mut self, act: u64, take: Take, now: Now) -> Out {
+        let file = self.passings.file(act).cloned();
+        let newest = file.and_then(|file| self.known(&file).map(|file| file.revision));
+        if let Some(passing) = self.passings.answer(&mut self.hub, act, take, newest) {
+            self.pass(act, passing, take);
+        }
+        self.finish(now)
+    }
+
+    /// Nothing is left to ask.
+    fn pass(&mut self, act: u64, passing: Passing, take: Take) {
+        let known = self.known(&passing.file).cloned();
+        if take != Take::Clean {
+            let (file, change) = (&passing.file, passing.change);
+            return self
+                .changes
+                .start(&mut self.hub, act, file, known.as_ref(), change);
+        }
+        let work = known.as_ref().ok_or(NOT_KNOWN.to_owned());
+        match work.and_then(|file| passing.copy(&self.hub, file)) {
+            Ok(work) => {
+                self.saves.start_as(act, None, work);
+            }
+            Err(why) => Saves::refused(&mut self.hub, act, why),
+        }
+    }
+
+    /// Something shows a link to these files, such as a card, and says what they are called.
+    /// Call it again after [`Say::Referred`], as long as they are shown.
+    pub fn need(&mut self, files: &[Id], now: Now) -> Out {
+        for file in files {
+            self.refers.need(&mut self.hub, file);
+            if let Some(known) = self.known(file).cloned() {
+                self.refers.learn(&mut self.hub, &known);
+            }
+        }
+        self.finish(now)
+    }
+
+    /// What there is to say about a file of [`need`](Self::need).
+    pub fn referred(&self, file: &Id) -> Option<&Referred> {
+        self.refers.get(file)
     }
 
     // What someone does with an open file.
@@ -474,11 +618,24 @@ impl Drive {
         file.is_none_or(|file| others_read_file(file, &self.hub.me))
     }
 
-    /// Uploads a new version of a file, over the one that is shown.
-    pub fn replace(&mut self, file: &Id, source: Source, now: Now) -> (Result<u64, String>, Out) {
+    /// Uploads a new version of a file. `seen` is the version that somebody had before them when
+    /// they wanted that, and not the one that is there once they have chosen: if others were
+    /// faster, both wait for a decision.
+    pub fn replace(
+        &mut self,
+        file: &Id,
+        seen: i64,
+        source: Source,
+        now: Now,
+    ) -> (Result<u64, String>, Out) {
         let known = self.known(file).cloned();
         let result = match known {
-            Some(file) => self.uploads.replace(&mut self.hub, &file, source),
+            Some(file) => {
+                // Their own changes since then are in what they saw.
+                let sheet = self.sheets.get(&file.id);
+                let seen = sheet.map_or(seen, |sheet| sheet.became(seen));
+                self.uploads.replace(&mut self.hub, &file, seen, source)
+            }
             None => Err(NOT_KNOWN.into()),
         };
         (result, self.finish(now))
@@ -669,15 +826,18 @@ impl Drive {
         self.finish(now)
     }
 
-    /// As [`Drive::edit_seen`]. `seen` is [`Doc::revision`] of what is on screen.
+    /// As [`Drive::edit_seen`]. `seen` is [`Doc::revision`] of what is on screen, and `tab` its
+    /// [`Doc::tab`].
     pub fn edit_doc(
         &mut self,
         google: &Id,
         seen: &str,
+        tab: Option<&str>,
         edits: Edits,
         now: Now,
     ) -> (Result<(), String>, Out) {
-        let result = self.docs.edit(&mut self.hub, google, seen, edits, now);
+        let docs = &mut self.docs;
+        let result = docs.edit(&mut self.hub, google, seen, tab, edits, now);
         self.soon(now);
         (result, self.finish(now))
     }
@@ -715,6 +875,11 @@ impl Drive {
                     self.sheets.event(&mut self.hub, &file, now);
                 } else if *stream == self.own() {
                     self.google.event(&mut self.hub, kind);
+                    // A link can stand differently now, and the file itself has no event for it.
+                    let file = data.as_ref().and_then(|data| data["file"].as_str());
+                    if let Some(file) = file.and_then(Id::new).filter(|_| kind == "file_notice") {
+                        self.sheets.event(&mut self.hub, &file, now);
+                    }
                 }
             }
             News::Ready { stream } => self.lists.ready(&mut self.hub, stream),
@@ -747,10 +912,10 @@ impl Drive {
             return self.finish(now);
         };
         match acted {
-            Acted::Change { file, change } => {
+            Acted::Change { own, file, change } => {
                 let failed = result.as_ref().err();
                 self.changes
-                    .done(&mut self.hub, act, failed.map_or(Ok(()), Err));
+                    .done(&mut self.hub, own, failed.map_or(Ok(()), Err));
                 if result.is_ok() {
                     if change == Change::Undelete {
                         self.sheets.back(&mut self.hub, &file, now);
@@ -779,12 +944,16 @@ impl Drive {
 
     /// What came of a [`Job`](crate::Job).
     pub fn back(&mut self, back: Back, now: Now) -> Out {
-        let Back { slot, text } = back;
-        if slot.name == SLOT {
-            self.resume(&text, now);
-        } else if !self.lists.loaded(&mut self.hub, &slot, &text) {
-            self.sheets.loaded(&mut self.hub, &slot, &text, now);
-            self.docs.loaded(&slot, &text, now);
+        match back.0 {
+            Kept::Wrote { write, done } => self.hub.wrote(write, done, now),
+            Kept::Scanned { texts, damaged } => self.scanned(&texts, damaged, now),
+            Kept::Loaded { slot, text } if slot.name == SLOT => self.resume(&text, now),
+            Kept::Loaded { slot, text } => {
+                if !self.lists.loaded(&mut self.hub, &slot, &text) {
+                    self.sheets.loaded(&mut self.hub, &slot, &text, now);
+                    self.docs.loaded(&mut self.hub, &slot, &text, now);
+                }
+            }
         }
         self.finish(now)
     }
@@ -798,6 +967,12 @@ impl Drive {
     /// What came of [`Want::Write`].
     pub fn wrote(&mut self, load: u64, result: Result<(), String>, now: Now) -> Out {
         self.loads.wrote(&mut self.hub, load, result);
+        self.finish(now)
+    }
+
+    /// What came of [`Want::Reserve`]: the place of the unfinished file, or why there is none.
+    pub fn reserved(&mut self, load: u64, place: Result<String, String>, now: Now) -> Out {
+        self.loads.reserved(&mut self.hub, load, place);
         self.finish(now)
     }
 
@@ -829,6 +1004,7 @@ impl Drive {
         self.docs.online(&mut self.hub, now);
         self.searches.online(&mut self.hub);
         self.google.online(&mut self.hub);
+        self.refers.online(&mut self.hub);
         self.keeps.online(&mut self.hub, now);
         self.hub.say(Say::Moving);
     }
@@ -871,8 +1047,10 @@ impl Drive {
         self.loads.all_gone(&mut self.hub);
         self.google.all_gone(&mut self.hub);
         self.saves.all.clear();
+        self.passings.all_gone();
+        self.refers.all_gone();
         let me = &self.hub.me;
-        let mut streams = vec![format!("files:user:{me}")];
+        let mut streams = vec![format!("files:user:{me}"), WORK.to_owned()];
         let channels = std::mem::take(&mut self.channels);
         streams.extend(channels.iter().map(|id| format!("files:channel:{id}")));
         let kept = std::mem::take(&mut self.keeps.all);
@@ -885,13 +1063,7 @@ impl Drive {
     /// What was unfinished before a restart goes on.
     fn resume(&mut self, text: &str, now: Now) {
         let waiting: Waiting = serde_json::from_str(text).unwrap_or_default();
-        self.ready = true;
-        self.uploads.restore(&mut self.hub, waiting.uploads);
-        self.loads.restore(&mut self.hub, waiting.loads);
-        for save in waiting.saves {
-            self.hub.after(save.number);
-            self.saves.all.push(save);
-        }
+        self.missing = self.missing.saturating_sub(1);
         for file in &waiting.edited {
             self.sheets.resume(&mut self.hub, file);
         }
@@ -907,9 +1079,104 @@ impl Drive {
         if self.is_online() {
             self.keeps.online(&mut self.hub, now);
         }
-        self.hub.say(Say::Moving);
         self.hub.say(Say::Kept);
         self.soon(now);
+    }
+
+    /// The records of all that was on its way before a restart.
+    fn scanned(&mut self, texts: &[String], damaged: bool, now: Now) {
+        self.missing = self.missing.saturating_sub(1);
+        let read = |text: &String| serde_json::from_str::<Found>(text).ok();
+        let mut all: Vec<Found> = texts.iter().filter_map(read).collect();
+        if damaged || all.len() < texts.len() {
+            self.hub.tell(DAMAGED);
+        }
+        // Somebody can have begun something new meanwhile, under a number from before.
+        let taken: BTreeSet<u64> = self
+            .uploads
+            .numbers()
+            .chain(self.loads.numbers())
+            .chain(self.saves.all.iter().map(|save| save.number))
+            .collect();
+        let last = all.iter_mut().flat_map(|one| one.numbers()).map(|it| *it);
+        self.hub.after(last.max().unwrap_or_default());
+        let mut others: BTreeMap<u64, u64> = BTreeMap::new();
+        let begun = (
+            std::mem::take(&mut self.uploads.dirty),
+            std::mem::take(&mut self.loads.dirty),
+            std::mem::take(&mut self.saves.dirty),
+        );
+        for mut one in all {
+            let mut is_there = true;
+            for number in one.numbers() {
+                if taken.contains(number) {
+                    let hub = &mut self.hub;
+                    *number = *others.entry(*number).or_insert_with(|| hub.number());
+                    is_there = false;
+                }
+            }
+            match one {
+                Found::Up { mut upload, save } => {
+                    upload.save = save.as_ref().map(|save| save.number);
+                    self.uploads.restore(*upload, is_there);
+                    if let Some(save) = save {
+                        self.saves.restore(*save, is_there);
+                    }
+                }
+                Found::Down(load) => self.loads.restore(&mut self.hub, *load, is_there),
+                Found::Save(save) => self.saves.restore(*save, is_there),
+            }
+        }
+        // Those with another number are written down before a new one takes their old place.
+        self.flush();
+        self.uploads.dirty.extend(begun.0);
+        self.loads.dirty.extend(begun.1);
+        self.saves.dirty.extend(begun.2);
+        self.hub.say(Say::Moving);
+        self.soon(now);
+    }
+
+    /// Writes down whatever has changed about an operation. Nothing of it leaves before that is
+    /// on the disk.
+    fn flush(&mut self) {
+        for number in std::mem::take(&mut self.saves.dirty) {
+            match self.saves.get(number) {
+                Some(save) => match save.upload {
+                    Some(upload) => {
+                        self.uploads.dirty.insert(upload);
+                    }
+                    None => {
+                        let version = self.hub.keep(work(number), &Record::Save(save));
+                        self.saves.written(number, version);
+                    }
+                },
+                None => {
+                    self.hub.forget(work(number));
+                }
+            }
+        }
+        for number in std::mem::take(&mut self.uploads.dirty) {
+            let kept = self.uploads.kept(number);
+            let own = kept.and_then(|upload| upload.save);
+            let version = match kept {
+                Some(upload) => {
+                    let save = own.and_then(|save| self.saves.get(save));
+                    self.hub.keep(work(number), &Record::Up { upload, save })
+                }
+                None => self.hub.forget(work(number)),
+            };
+            self.uploads.written(number, version);
+            if let Some(save) = own {
+                self.saves.written(save, version);
+            }
+        }
+        for number in std::mem::take(&mut self.loads.dirty) {
+            let version = match self.loads.kept(number) {
+                Some(load) => self.hub.keep(work(number), &Record::Down(load)),
+                None => self.hub.forget(work(number)),
+            };
+            self.loads.written(number, version);
+        }
     }
 
     /// Writes down what waits, a moment later, with all that comes meanwhile.
@@ -920,13 +1187,10 @@ impl Drive {
     fn write_down(&mut self) {
         self.write_at = None;
         // What was there before a restart would be lost.
-        if !self.ready {
+        if !self.is_ready() {
             return;
         }
         let waiting = Waiting {
-            uploads: self.uploads.kept(),
-            loads: self.loads.kept(),
-            saves: self.saves.all.clone(),
             kept: self.keeps.all.clone(),
             edited: self.sheets.edited(),
             docs: self.docs.edited(),
@@ -970,6 +1234,7 @@ impl Drive {
         self.lists.learn(&mut self.hub, file, now);
         self.sheets.learn(&mut self.hub, file, now);
         self.searches.learn(&mut self.hub, &file.id, Some(file));
+        self.refers.learn(&mut self.hub, file);
     }
 
     /// Nobody here may see this file any more, or it is deleted.
@@ -977,6 +1242,8 @@ impl Drive {
         self.lists.lose(&mut self.hub, file, now);
         self.searches.learn(&mut self.hub, file, None);
         self.loads.lose(&mut self.hub, file);
+        self.passings.lose(&mut self.hub, file, GONE);
+        self.refers.lose(&mut self.hub, file);
         if self.keeps.forget(&mut self.hub, file) {
             self.hub.purge(vec![keeps::stream(file)]);
             self.hub.say(Say::Kept);
@@ -1016,13 +1283,11 @@ impl Drive {
 
     fn save(&mut self, work: Result<Work, String>, now: Now) -> (u64, Out) {
         let result = work.map(|work| self.saves.start(&mut self.hub, work));
-        self.fresh_saves |= result.is_ok();
         let act = self.act(result);
         (act, self.finish(now))
     }
 
     fn came(&mut self, came: Came, now: Now) {
-        self.fresh_saves = true;
         let (save, saved) = match came {
             Came::Later => return,
             Came::Unchanged(save) => {
@@ -1138,6 +1403,17 @@ impl Drive {
             Asked::Cells { doc, round } => {
                 self.docs.cells(hub, &doc, round, parsed(answer), now);
             }
+            Asked::Referred(file) => {
+                let _ = self.seen(&file, parsed(answer), now);
+            }
+            Asked::Tells(act) => {
+                let file = self.passings.file(act).cloned();
+                let newest = file.and_then(|file| self.known(&file).map(|file| file.revision));
+                let hub = &mut self.hub;
+                if let Some(passing) = self.passings.told(hub, act, parsed(answer), newest) {
+                    self.pass(act, passing, Take::AsItIs);
+                }
+            }
             Asked::EditDoc(doc) => {
                 self.docs.edited_answer(hub, &doc, parsed(answer), now);
                 self.soon(now);
@@ -1172,24 +1448,21 @@ impl Drive {
         self.sheets.pump(hub, now);
         self.docs.pump(hub, now);
         for (upload, work) in self.uploads.pump(hub, now) {
-            let save = self.saves.start(hub, work);
+            let save = hub.number();
+            self.saves.start_as(save, Some(upload), work);
             self.uploads.saving(upload, save);
-            self.fresh_saves = true;
         }
         self.loads.pump(hub, now);
-        // What makes a file is written down first. Otherwise a restart would make it twice.
-        let leaving = if self.ready {
-            self.saves.leave(&mut self.hub, now)
-        } else {
-            vec![]
-        };
-        if std::mem::take(&mut self.fresh_saves) || !leaving.is_empty() {
-            self.write_down();
+        self.saves.begin(hub, now);
+        if self.is_ready() {
+            self.flush();
         }
-        self.hub.out.wants.extend(leaving);
-        let moved = std::mem::take(&mut self.uploads.changed);
-        if moved | std::mem::take(&mut self.loads.changed) {
-            self.soon(now);
+        self.saves.leave(&mut self.hub, now);
+        // A restart has to know at once which files to look into.
+        let edited = (self.sheets.edited(), self.docs.edited());
+        if self.is_ready() && edited != self.edited {
+            self.edited = edited;
+            self.write_down();
         }
         if let Some(at) = self.write_at {
             self.hub.wake(at);

@@ -275,7 +275,11 @@ impl Hub {
             // Another sign-in to an account takes the place of the earlier one, which nobody
             // names. So look who is still there.
             Told::Left { .. } | Told::SignedIn { .. } => self.forget_those_gone(cx),
-            Told::Ready { .. } | Told::Returned { .. } | Told::Unsaved | Told::Untold => {}
+            Told::Ready { .. }
+            | Told::Returned { .. }
+            | Told::Version { .. }
+            | Told::Unsaved
+            | Told::Untold => {}
         }
     }
 
@@ -297,7 +301,8 @@ fn number_of(told: &Told) -> Option<u64> {
         | Told::Left { number, .. }
         | Told::News { number, .. }
         | Told::Answer { number, .. }
-        | Told::Fetched { number, .. } => Some(*number),
+        | Told::Fetched { number, .. }
+        | Told::Version { number, .. } => Some(*number),
         Told::Ready { .. } | Told::Returned { .. } | Told::Unsaved | Told::Untold => None,
     }
 }

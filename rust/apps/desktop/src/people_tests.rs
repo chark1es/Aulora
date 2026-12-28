@@ -130,10 +130,10 @@ fn everybody_is_listed_and_has_a_page_with_a_note(cx: &mut TestAppContext) {
         !this.left("people.write_note").is_empty()
     });
     let left = stage.left("people.write_note")[0].clone();
-    let note = json!({"about": "theo", "body": "Knows the boat house"});
+    let note = json!({"about": "theo", "body": "Knows the boat house", "seen": null});
     assert_eq!(left["args"], note);
     let op = id(left["op"].as_str().unwrap());
-    let output = Value::Null;
+    let output = json!(1_800_000_000_000_i64);
     stage.hear(Server::Done { op, output }, cx);
     assert!(!stage.page(cx).contains("Not saved yet."));
 

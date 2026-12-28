@@ -84,8 +84,10 @@ impl<'a, 'b> Form<'a, 'b> {
         self.add(kit::title(self.id("title"), words));
     }
 
-    pub fn section(&mut self, words: &'static str) {
-        self.add(kit::section(self.id(&format!("section.{words}")), words).mt_4());
+    pub fn section(&mut self, words: impl Into<SharedString>) {
+        let words = words.into();
+        let id = self.id(&format!("section.{words}"));
+        self.add(kit::section(id, words).mt_4());
     }
 
     /// For a paragraph, which has to have an ID that is on screen only once.
@@ -125,6 +127,16 @@ impl<'a, 'b> Form<'a, 'b> {
         let (value, note) = (seen.value.cloned(), Note::of(&seen));
         self.note(Q::NAME, note);
         value
+    }
+
+    /// The same without the answer itself, for one that is too large to copy each time.
+    pub fn state<Q: Query>(&mut self, view: &View, id: &str, question: &Q)
+    where
+        Q::Output: 'static,
+    {
+        let Some(model) = &view.model else { return };
+        let note = Note::of(&model.read(self.cx).settings.answer(question));
+        self.note(id, note);
     }
 
     /// The rows of a list, with a button for more of them at its end: see [`Self::more`].
@@ -444,17 +456,31 @@ impl<'a, 'b> Form<'a, 'b> {
         may: May,
         act: impl Fn(&mut View, bool, &mut Context<View>) + 'static,
     ) {
-        let words = words.into();
-        let switch = button(
-            id,
-            "",
-            may,
-            move |view: &mut View, _: &mut Window, cx: &mut Context<View>| act(view, !on, cx),
-        );
         let reason = may.err().map(|why| why.message());
-        let note = reason.unwrap_or_else(|| note.to_owned());
-        let switch = self
-            .press(switch, Some(words.to_string()), Kind::Other)
+        let note = if reason.is_some() { "" } else { note };
+        self.switch_unless(id, words, note, on, reason, act);
+    }
+
+    /// The same, with another reason why nobody can use it now. It stands below the note.
+    pub fn switch_unless(
+        &mut self,
+        id: &str,
+        words: impl Into<SharedString>,
+        note: &'static str,
+        on: bool,
+        reason: Option<String>,
+        act: impl Fn(&mut View, bool, &mut Context<View>) + 'static,
+    ) {
+        let words = words.into();
+        let enabled = reason.is_none();
+        let notes = [Some(note.to_owned()), reason];
+        let notes: Vec<String> = notes.into_iter().flatten().collect();
+        let note = notes.join(" ").trim().to_owned();
+        let switch = kit::button(self.colors, self.id(id), "", Kind::Other, enabled)
+            .aria_label(words.clone())
+            .when(enabled, |x| {
+                x.on_click(self.cx.listener(move |view, _, _, cx| act(view, !on, cx)))
+            })
             .role(Role::Switch)
             .aria_toggled(on.into())
             .when(!note.is_empty(), |x| x.aria_description(note.clone()))

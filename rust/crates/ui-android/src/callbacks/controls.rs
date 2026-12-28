@@ -24,6 +24,7 @@ pub fn on_click<'local>(
         return Ok(());
     };
     match button.get_id(env)? {
+        over if host::OVER_BUTTONS.contains(&over) => host.press_over(env, over),
         BACK_BUTTON => shown.back(env, &host),
         LINE_BUTTON => shown.line_pressed(env, &host),
         control => shown.click(env, &host, control, &button),

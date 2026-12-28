@@ -349,9 +349,22 @@ withBoard("comments call people, and are changed and deleted", async ({ owner, m
   await press(dialog, "Save");
   await expect(other.getByText("Which green?")).toBeVisible();
   await expect(other.getByText("edited", { exact: true })).toBeVisible();
+  // Another device changes the same comment while this one is being written.
+  await own.getByRole("button", { name: /^Edit the comment/ }).click();
+  const again = dialog.getByRole("textbox", { name: "Comment" });
+  await again.fill("Which red?");
+  const [{ id: comment, revision }] = (await owner.ask("board.comments", { card: id })).comments;
+  const elsewhere = { comment, revision, body: "Which blue?" };
+  await owner.run("board.edit_comment", elsewhere);
+  await expect(dialog.getByText("Which blue?")).toBeVisible();
+  await expect(again).toHaveValue("Which red?");
+  await expect(owner.run("board.edit_comment", elsewhere)).rejects.toThrow();
+  await press(dialog, "Replace it with mine");
+  await expect(dialog).toHaveCount(0);
+  await expect(other.getByText("Which red?")).toBeVisible();
   await own.getByRole("button", { name: /^Delete the comment/ }).click();
   await press(dialog, "Delete");
-  await expect(other.getByText("Which green?")).toHaveCount(0);
+  await expect(other.getByText("Which red?")).toHaveCount(0);
   await expect(other.getByText("No comments yet.")).toBeVisible();
 
   // Whoever chooses one of them for the card sees which is which.

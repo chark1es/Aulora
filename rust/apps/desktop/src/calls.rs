@@ -13,6 +13,7 @@ use aulora_media::{
     session::TranscriptNotice,
     settings::Settings,
     share::ShareHost,
+    video::covers::Own,
 };
 use aulora_ui_gpui::{
     CallRequest, CallState, Shell,
@@ -36,6 +37,7 @@ use std::{
 
 mod above;
 mod before;
+mod cover;
 mod float;
 mod page;
 mod pictures;
@@ -64,13 +66,17 @@ pub type Screens = Arc<dyn ShareHost>;
 /// What the ringtone plays on.
 pub type Speakers = Arc<dyn AudioHost>;
 
-/// The engine of a build that has one: LiveKit with this computer's devices.
+/// The engine of a build that has one: LiveKit with this computer's devices. `own` is the
+/// picture that the person has put behind themselves.
 #[cfg(feature = "calls")]
-pub fn engine() -> Option<aulora_calls::MakeHosts> {
-    Some(Box::new(aulora_media::desktop::hosts))
+pub fn engine(own: Own) -> Option<aulora_calls::MakeHosts> {
+    Some(Box::new(move |control| aulora_media::engine::Hosts {
+        effects: Arc::new(aulora_media::video::covers::Covers(own.clone())),
+        ..aulora_media::desktop::hosts(control)
+    }))
 }
 #[cfg(not(feature = "calls"))]
-pub fn engine() -> Option<aulora_calls::MakeHosts> {
+pub fn engine(_: Own) -> Option<aulora_calls::MakeHosts> {
     None
 }
 
@@ -145,6 +151,9 @@ pub struct Calling {
     above: Option<WindowHandle<Above>>,
     /// Where the settings are kept.
     file: Option<PathBuf>,
+    /// The person's own picture behind them, and why the last one couldn't be taken.
+    cover: Own,
+    cover_problem: Option<&'static str>,
     /// Someone has changed the settings here, now or in an earlier run.
     is_chosen: bool,
     /// Waits until it is known what 1.x has left.
@@ -169,6 +178,7 @@ impl Calling {
         let pictures = Pictures::new(people.clone(), cx);
         let folder = people.read(cx).folder();
         let file = folder.map(|folder| folder.join("calls.json"));
+        let cover = people.read(cx).cover();
         cx.new(|cx: &mut Context<Self>| {
             let mut this = Self {
                 _follows: cx.subscribe(&people, |this, _, _: &CallsMoved, cx| this.moved(cx)),
@@ -192,10 +202,13 @@ impl Calling {
                 asks: None,
                 above: None,
                 file,
+                cover,
+                cover_problem: None,
                 is_chosen: false,
                 _hears: None,
             };
             this.load(cx);
+            this.load_cover(cx);
             this
         })
     }

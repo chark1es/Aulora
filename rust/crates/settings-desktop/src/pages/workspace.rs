@@ -9,7 +9,11 @@ use aulora_api::{
         Target, UpdateSettings, UpdateWorkspace,
     },
 };
-use aulora_settings::{Field, Grants, May, Page, UNCHANGED, words};
+use aulora_settings::{
+    Field, Grants, May, Page, UNCHANGED,
+    features::{self, Equipment},
+    words,
+};
 use aulora_ui_gpui::kit::Kind;
 use std::rc::Rc;
 
@@ -31,7 +35,7 @@ type Switch = (
 );
 
 /// Everything about joining and calls that is on or off.
-const SWITCHES: [Switch; 5] = [
+const SWITCHES: [Switch; 7] = [
     (
         "People can create an account",
         "Only on this server, and only with the domains below.",
@@ -74,6 +78,24 @@ const SWITCHES: [Switch; 5] = [
         |now| now.screen_share_enabled,
         |on| UpdateSettings {
             screen_share_enabled: Some(on),
+            ..UNCHANGED
+        },
+    ),
+    (
+        "Pictures in the small call window",
+        "Turn this off only if that window has a fault. It then shows names instead.",
+        |now| now.pip_video_enabled,
+        |on| UpdateSettings {
+            pip_video_enabled: Some(on),
+            ..UNCHANGED
+        },
+    ),
+    (
+        "Lower video on a poor connection",
+        "Turn this off only if cameras get worse or go off for no reason.",
+        |now| now.video_reduction_enabled,
+        |on| UpdateSettings {
+            video_reduction_enabled: Some(on),
             ..UNCHANGED
         },
     ),
@@ -129,6 +151,13 @@ pub fn workspace(view: &mut View, form: &mut Form) {
 
     let Some(settings) = settings else { return };
     form.section("Joining and calls");
+    let model = view.model.clone();
+    let equipment = |form: &Form, ask: &dyn Fn(&Equipment) -> Option<String>| {
+        ask(&model.as_ref()?.read(form.cx).settings.equipment())
+    };
+    if let Some(reason) = equipment(form, &|server| server.no_calls()) {
+        form.status("no-calls", reason, false);
+    }
     for (words, note, read, write) in SWITCHES {
         form.switch(
             words,
@@ -143,9 +172,14 @@ pub fn workspace(view: &mut View, form: &mut Form) {
     }
     form.section("Parts of Aulora");
     form.muted("Whoever sees one of these also needs the rights for it.");
+    form.muted("Nothing is deleted when you switch one off. It is there again later.");
     for addon in words::ADDONS {
         let (name, on) = (words::addon(addon), settings.addons.contains(&addon));
-        form.switch(name, name, "", on, can, move |view, enabled, cx| {
+        // One that is on can always be switched off.
+        let lacks = equipment(form, &|server| server.lacks(addon)).filter(|_| !on);
+        let reason = can.err().map(|why| why.message()).or(lacks);
+        let note = features::about(addon);
+        form.switch_unless(name, name, note, on, reason, move |view, enabled, cx| {
             change(view, SetAddon { addon, enabled }, cx);
         });
     }

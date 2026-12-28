@@ -10,10 +10,14 @@ pub(super) async fn poll(pool: &PgPool, now: i64) -> anyhow::Result<Option<Strin
     let request: Option<String> = sqlx::query_scalar("SELECT request FROM host_updates FOR UPDATE")
         .fetch_one(&mut *tx)
         .await?;
-    sqlx::query("UPDATE host_updates SET request = NULL, seen_at = $1")
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
+    // The host's first report comes a moment later.
+    sqlx::query(
+        "UPDATE host_updates SET request = NULL, seen_at = $1, phase = coalesce($2, phase)",
+    )
+    .bind(now)
+    .bind(request.as_deref().map(super::working))
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(request)
 }

@@ -42,7 +42,7 @@ pub trait EffectProvider: Send + Sync + 'static {
     fn image(&self, id: &str) -> Option<I420Frame>;
 }
 
-/// No approved segmentation model yet. See [`crate::video::blur`].
+/// For phones, which have no effects yet. Computers have [`crate::video::covers::Covers`].
 pub struct NoEffects;
 
 impl EffectProvider for NoEffects {
@@ -120,8 +120,10 @@ impl CameraPath {
     }
 
     /// Returns false if an effect was asked for and can't run, unless the person has said
-    /// that their background may be seen.
-    pub fn apply(&self, settings: &Settings, effects: &dyn EffectProvider) -> bool {
+    /// that their background may be seen. `anew` is for a camera that isn't on yet: the
+    /// last mask of an earlier one says nothing about where the person is now, and a
+    /// computer that was too slow then gets another try.
+    pub fn apply(&self, settings: &Settings, effects: &dyn EffectProvider, anew: bool) -> bool {
         let backdrop = match settings.background_effect {
             Wanted::None => None,
             Wanted::Blur => Some(Backdrop::Blur(settings.background_blur)),
@@ -133,6 +135,9 @@ impl CameraPath {
         };
         let mut path = self.path();
         path.mirror = settings.mirror_camera;
+        if anew {
+            path.effect = None;
+        }
         match (backdrop, &mut path.effect) {
             (None, effect) => {
                 *effect = None;
@@ -151,11 +156,15 @@ impl CameraPath {
         }
     }
 
-    /// Carries one picture out, then hands it to `view` with the mirror flag.
-    pub fn picture(&self, frame: &mut I420Frame, view: impl FnOnce(&SelfView<'_>)) {
+    /// Carries one picture out, then hands it to `view` with the mirror flag. Returns
+    /// whether this computer is too slow for the effect, so that the camera has to go off.
+    /// Until it is, every picture still has its cover.
+    pub fn picture(&self, frame: &mut I420Frame, view: impl FnOnce(&SelfView<'_>)) -> bool {
         let mut path = self.path();
+        let mut too_slow = false;
         if let Some(effect) = &mut path.effect {
             effect.apply(frame);
+            too_slow = effect.is_too_slow();
         }
         let sink = path.sink.clone();
         let mirror = path.mirror;
@@ -164,5 +173,6 @@ impl CameraPath {
             sink.push(Picture::I420(frame));
         }
         view(&SelfView { frame, mirror });
+        too_slow
     }
 }

@@ -64,6 +64,13 @@ fn version(text: &str) -> Option<[u32; 3]> {
     numbers?.try_into().ok()
 }
 
+/// Whether a release comes after another one. False if either isn't a version.
+pub fn is_newer(release: &str, than: &str) -> bool {
+    version(release)
+        .zip(version(than))
+        .is_some_and(|(one, other)| one > other)
+}
+
 fn split(text: &str, mark: char) -> (&str, Option<&str>) {
     match text.split_once(mark) {
         Some((front, rest)) => (front, Some(rest)),
@@ -255,6 +262,15 @@ mod tests {
             assert_eq!(run(&server, "2.0.0"), Gate::Unknown);
             assert!(!server.asked.borrow().iter().any(|p| p == CONFIG));
         }
+    }
+
+    #[test]
+    fn a_newer_release_is_told_from_an_older_one() {
+        assert!(is_newer("2.10.0", "2.9.3") && is_newer("3.0.0", "2.9.3-rc.1"));
+        for (release, than) in [("2.9.3", "2.9.3"), ("2.9.2", "2.9.3"), ("soon", "2.9.3")] {
+            assert!(!is_newer(release, than), "{release}");
+        }
+        assert!(!is_newer("2.9.3", ""));
     }
 
     #[test]

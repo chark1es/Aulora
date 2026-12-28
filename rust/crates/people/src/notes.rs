@@ -50,6 +50,8 @@ pub(crate) struct Note {
     views: usize,
     /// What the server has. Empty if there is no note, and nothing if that isn't known.
     here: Option<String>,
+    /// Which version that is. Nothing if there is no note.
+    revision: Option<i64>,
     damaged: bool,
     draft: Option<Draft>,
     ticket: Option<u64>,
@@ -63,6 +65,7 @@ impl Default for Note {
         Self {
             views: 0,
             here: None,
+            revision: None,
             damaged: false,
             draft: None,
             ticket: None,
@@ -122,7 +125,9 @@ impl Note {
                 Some(_) if self.dirty => {}
                 Some(found) => {
                     self.damaged = found.as_ref().is_some_and(|note| note.body.is_none());
-                    self.has(found.and_then(|note| note.body).unwrap_or_default());
+                    let revision = found.as_ref().map(|note| note.updated_at);
+                    let text = found.and_then(|note| note.body);
+                    self.has(text.unwrap_or_default(), revision);
                     self.problem = None;
                 }
                 None => self.problem = Some(NEWER.to_owned()),
@@ -138,7 +143,7 @@ impl Note {
         true
     }
 
-    fn has(&mut self, text: String) {
+    fn has(&mut self, text: String, revision: Option<i64>) {
         // The server removes a note of mere spaces.
         let is_same =
             |draft: &Draft| draft.text == text || (text.is_empty() && draft.text.trim().is_empty());
@@ -146,16 +151,17 @@ impl Note {
             self.draft = None;
         }
         self.here = Some(text);
+        self.revision = revision;
     }
 
-    pub fn saved(&mut self, text: String) {
+    pub fn saved(&mut self, text: String, revision: Option<i64>) {
         self.damaged = false;
         self.problem = None;
         if let Some(draft) = &mut self.draft {
             // Someone may have gone on typing.
             draft.base = Some(text.clone());
         }
-        self.has(text);
+        self.has(text, revision);
     }
 
     /// Nothing in it may be seen any more. Its views stay open.
@@ -277,6 +283,8 @@ impl People {
         let command = WriteNote {
             about: about.clone(),
             body: body.clone(),
+            // If the server has another one by now, it refuses this, and `meanwhile` has it.
+            seen: note.revision,
         };
         let doing = Doing::Note(about.clone(), body);
         self.send(accounts, &command, doing, now, &mut step);

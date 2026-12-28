@@ -10,12 +10,11 @@ server for its owners. It is the same for every native client, and has no thread
 | --- | --- |
 | [`Settings`](src/settings.rs) | One for each account. All open pages, what they asked, and what is on its way |
 | [`Page`, `Filter`](src/page.rs) | The pages: what each needs, which events make it old, and who may see it |
-| [`Rights`, `Why`](src/may.rs) | Who may do what, and why not, in words |
-| [`Field`, `Grants`](src/form.rs), [`save.rs`](src/save.rs) | Texts that aren't saved, what the server has instead, and how each is saved |
+| [`Field`](src/form.rs), [`save.rs`](src/save.rs) | Texts that aren't saved, what the server has instead, and how each is saved |
 | [`acts.rs`](src/acts.rs) | A change from the click to the answer, and the password or code that the server may want first |
 | [`making.rs`](src/making.rs) | What takes several steps or makes a secret: second factor, providers, invites, tokens, pictures |
 | [`picture.rs`](src/picture.rs) | A picture for a profile or the logo. It can only be made without the place and the camera, by `aulora-client-clean` |
-| [`words`](src/words.rs) | Rights, states and limits in words that every app shares |
+| [`words`](src/words.rs) | Rights, states and limits in words, from [`aulora-client-settings`](../client-settings/README.md) as everything else that the web decides in the same way |
 
 ## Use it
 

@@ -110,6 +110,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn stop(&self, claim: &Claim, reason: &str) -> Result<(), Error> {
         let (mut db, link) = self.fenced(claim).await?;
         store::halt(&mut db, &link.id, LinkState::Stopped, reason, self.now()).await?;
+        if reason == AUDIENCE {
+            self.tell_of_audience(&mut db, &link).await?;
+        }
         self.commit(db, "stop the link").await
     }
 }
