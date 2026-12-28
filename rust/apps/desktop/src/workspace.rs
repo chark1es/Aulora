@@ -1,0 +1,509 @@
+//! The workspace of a server: its categories, channels and conversations with what is unread
+//! in them, and the way in for someone who isn't a member yet. A tab shows the list beside
+//! one conversation.
+use crate::{
+    chat::ChatView,
+    people::{People, trouble},
+};
+use aulora_account::{Account, Entry, Group, GroupKind, Standing};
+use aulora_api::{Id, chat::Unread};
+use aulora_ui_gpui::{
+    Field,
+    features::{Feature, Host, Manifest, Place, Screen},
+    kit::{self, Kind},
+};
+use aulora_workspace::Route;
+use gpui::{
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
+    KeyDownEvent, Modifiers, SharedString, Stateful, Subscription, Window, div, prelude::*,
+};
+use std::{collections::HashSet, rc::Rc};
+
+const GONE: &str = "This conversation isn’t here. It may be gone, or you may not see it any more.";
+const EMPTY: &str = "There is nothing here yet that you can see.";
+
+pub struct WorkspaceFeature(pub Entity<People>);
+
+impl Feature for WorkspaceFeature {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "chat",
+            name: "Chat",
+            glyph: "chat",
+        }
+    }
+    fn title(&self, route: &Route) -> Option<SharedString> {
+        match route.kind() {
+            None => Some("Chat".into()),
+            Some("channel") => Some("Conversation".into()),
+            Some(_) => None,
+        }
+    }
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+        let channel = route.id().and_then(Id::new);
+        let people = self.0.clone();
+        let view = cx.new(|cx| WorkspaceView::new(people, host, channel, cx));
+        Rc::new(WorkspaceScreen(view))
+    }
+}
+
+/// The destination of a channel or conversation.
+pub fn route_to(channel: &Id) -> Option<Route> {
+    Route::object("chat", "channel", channel.as_str()).ok()
+}
+
+struct WorkspaceScreen(Entity<WorkspaceView>);
+impl Screen for WorkspaceScreen {
+    fn view(&self) -> AnyView {
+        self.0.clone().into()
+    }
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        let view = self.0.read(cx);
+        let chat = view.chat.as_ref().map(|chat| chat.focus_handle(cx));
+        chat.unwrap_or_else(|| view.focus.clone())
+    }
+    fn revision(&self, _: &App) -> u64 {
+        0
+    }
+}
+
+struct WorkspaceView {
+    people: Entity<People>,
+    host: Host,
+    /// Nothing on the feature's home.
+    channel: Option<Id>,
+    /// Its messages, as long as this person may see it.
+    chat: Option<Entity<ChatView>>,
+    /// The title that the tab has.
+    named: SharedString,
+    focus: FocusHandle,
+    filter: Field,
+    invite: Field,
+    /// Groups that someone closed, by their key.
+    closed: HashSet<String>,
+    _follows: [Subscription; 2],
+}
+
+/// How a row is read out, with what waits there.
+fn spoken(entry: &Entry, unread: Option<&Unread>) -> SharedString {
+    let title = &entry.title;
+    let detail = match entry.detail.as_str() {
+        "" => String::new(),
+        detail => format!(", {detail}"),
+    };
+    let waits = match unread.map(for_you) {
+        Some(0) if unread.is_some_and(|unread| unread.unread > 0) => ", unread".to_owned(),
+        None | Some(0) => String::new(),
+        Some(1) => ", 1 mention".to_owned(),
+        Some(many) => format!(", {many} mentions"),
+    };
+    format!("{title}{waits}{detail}").into()
+}
+
+/// Mentions, and threads with one, as in the server's own badge.
+fn for_you(unread: &Unread) -> u32 {
+    unread.mentions + unread.threads
+}
+
+/// Names a group for as long as it is there, also after it got another name.
+fn key_of(group: &Group) -> String {
+    match &group.kind {
+        GroupKind::Channels => "channels".into(),
+        GroupKind::Category(id) => format!("category.{id}"),
+        GroupKind::Conversations => "conversations".into(),
+        GroupKind::Hidden => "hidden".into(),
+    }
+}
+
+/// The groups with only what has the phrase in its name.
+fn matching(groups: Vec<Group>, phrase: &str) -> Vec<Group> {
+    let phrase = phrase.trim().to_lowercase();
+    if phrase.is_empty() {
+        return groups;
+    }
+    let groups = groups.into_iter().map(|mut group| {
+        let has = |entry: &Entry| entry.title.to_lowercase().contains(&phrase);
+        group.channels.retain(has);
+        group
+    });
+    groups.filter(|group| !group.channels.is_empty()).collect()
+}
+
+/// What someone outside reads about getting in.
+fn way_in(account: &Account) -> String {
+    let found = account.joining.as_ref();
+    if found.is_some_and(|found| found.banned) {
+        return "This account can’t join. Ask an owner of the workspace.".into();
+    }
+    let mut text = "You’re signed in, but not in this workspace yet. Paste the invite that you \
+                    got, as a link or a code."
+        .to_owned();
+    if let Some(found) = found.filter(|found| found.allowlisted && !found.email_verified) {
+        let address = found.email_hint.as_deref().unwrap_or("your address");
+        text += &format!(
+            " Without an invite, {address} may join once it is confirmed. You can do that in a \
+             browser."
+        );
+    }
+    text
+}
+
+/// Whether the workspace takes this account without an invite.
+fn is_open(account: &Account) -> bool {
+    let found = account.joining.as_ref().filter(|found| !found.banned);
+    found.is_some_and(|found| !found.invite_only || found.allowlisted && found.email_verified)
+}
+
+impl WorkspaceView {
+    fn new(
+        people: Entity<People>,
+        host: Host,
+        channel: Option<Id>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let filter = Field::line(
+            host.control_id("workspace.filter"),
+            "Filter conversations",
+            cx,
+        )
+        .placeholder("Filter conversations", cx);
+        let invite = Field::line(host.control_id("workspace.invite"), "Invite", cx);
+        // The shell opens the screen, and can't be asked until it is done.
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = this.update(cx, |this, cx| this.settle(cx));
+        });
+        Self {
+            _follows: [
+                cx.observe(&people, |this, _, cx| {
+                    this.settle(cx);
+                    cx.notify();
+                }),
+                filter.observe(cx, |_, cx| cx.notify()),
+            ],
+            people,
+            host,
+            channel,
+            chat: None,
+            named: SharedString::default(),
+            focus: cx.focus_handle().tab_stop(true),
+            filter,
+            invite,
+            // Someone put these away.
+            closed: HashSet::from(["hidden".to_owned()]),
+        }
+    }
+
+    fn account<'a>(&self, cx: &'a App) -> Option<&'a Account> {
+        let id = self.host.server(cx)?;
+        self.people.read(cx).account(&id)
+    }
+
+    fn entry(&self, cx: &App) -> Option<Entry> {
+        let channel = self.channel.as_ref()?;
+        let groups = self.account(cx)?.lists.groups();
+        let mut entries = groups.into_iter().flat_map(|group| group.channels);
+        entries.find(|entry| entry.id == *channel)
+    }
+
+    /// Follows what the account has now.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        self.name_tab(cx);
+        let there = self.channel.clone().filter(|channel| {
+            let account = self.account(cx);
+            account.is_some_and(|account| account.lists.channel(channel).is_some())
+        });
+        let number = self.account(cx).map(|account| account.number);
+        let wanted = there.zip(number);
+        // Someone who signed in again has another account number.
+        let shown = self.chat.as_ref().map(|chat| {
+            let chat = chat.read(cx);
+            (chat.channel.clone(), chat.number)
+        });
+        if shown == wanted {
+            return;
+        }
+        self.chat = wanted.map(|(channel, number)| {
+            let (people, host) = (self.people.clone(), self.host.clone());
+            cx.new(|cx| ChatView::new(people, host, number, channel, cx))
+        });
+    }
+
+    /// The tab has the name of what it shows, also after that changed.
+    fn name_tab(&mut self, cx: &mut Context<Self>) {
+        let title = match (&self.channel, self.entry(cx)) {
+            (Some(_), Some(entry)) => entry.title.into(),
+            // Its name is no longer this person's to see.
+            (Some(_), None) => "Conversation".into(),
+            (None, _) => "Chat".into(),
+        };
+        if title != self.named {
+            self.named = title;
+            let (host, title) = (self.host.clone(), self.named.clone());
+            // The shell can be what is changing.
+            cx.defer(move |cx| host.set_title(title, cx));
+        }
+    }
+
+    fn go(&self, channel: &Id, event: &ClickEvent, w: &mut Window, cx: &mut App) {
+        let modifiers = event.modifiers();
+        let place = if modifiers.secondary(cx) {
+            Place::NewTab
+        } else if modifiers.shift {
+            Place::OtherPane
+        } else {
+            Place::Here
+        };
+        if let Some(route) = route_to(channel) {
+            self.host.open(&route, place, w, cx);
+        }
+    }
+
+    fn join(&mut self, with_invite: bool, cx: &mut Context<Self>) {
+        let Some(number) = self.account(cx).map(|account| account.number) else {
+            return;
+        };
+        let invite = self.invite.value(cx);
+        self.people.update(cx, |people, cx| {
+            people.join(number, with_invite.then_some(&*invite), cx);
+        });
+    }
+
+    fn row(
+        &self,
+        entry: Entry,
+        unread: Option<&Unread>,
+        colors: &'static aulora_tokens::Palette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = self.host.control_id(&format!("workspace.{}", entry.id));
+        let shown = self.channel.as_ref() == Some(&entry.id);
+        let look = kit::Row {
+            chosen: shown,
+            strong: unread.is_some_and(|unread| unread.unread > 0),
+            count: unread.map_or(0, for_you),
+        };
+        let spoken = spoken(&entry, unread);
+        let channel = entry.id;
+        kit::row(colors, id, entry.title, spoken, look).on_click(
+            cx.listener(move |this, event: &ClickEvent, w, cx| this.go(&channel, event, w, cx)),
+        )
+    }
+
+    fn list(&self, account: &Account, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let colors = self.host.colors(cx);
+        let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));
+        let phrase = self.filter.value(cx);
+        let groups = matching(account.lists.groups(), &phrase);
+        let nothing = groups.is_empty().then(|| {
+            let words = if phrase.trim().is_empty() {
+                EMPTY
+            } else {
+                "Nothing here has that in its name."
+            };
+            kit::muted(colors, words)
+        });
+        // Whoever looks for something finds it in closed groups, too.
+        let searches = !phrase.trim().is_empty();
+        let groups = groups.into_iter().map(|group| {
+            let key = key_of(&group);
+            let open = searches || !self.closed.contains(&key);
+            let rows = group.channels.into_iter().filter(|_| open);
+            let rows = rows.map(|entry| {
+                let unread = account.unread(&entry.id);
+                self.row(entry, unread, colors, cx)
+            });
+            let rows: Vec<_> = rows.collect();
+            let head = kit::fold(colors, id(&key), group.title, open).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if !this.closed.remove(&key) {
+                        this.closed.insert(key.clone());
+                    }
+                    cx.notify();
+                },
+            ));
+            div().flex().flex_col().child(head).children(rows)
+        });
+        let groups: Vec<_> = groups.collect();
+        kit::side_list(colors, id("list"), "Conversations")
+            .child(self.filter.show_bare(colors, w, cx))
+            .children(nothing)
+            .children(groups)
+    }
+
+    /// For someone who is signed in, and not in the workspace.
+    fn outside(&self, account: &Account, w: &Window, cx: &Context<Self>) -> AnyElement {
+        let colors = self.host.colors(cx);
+        let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));
+        let found = account.joining.as_ref();
+        let banned = found.is_some_and(|found| found.banned);
+        let title = found.map_or("Join the workspace".to_owned(), |found| {
+            format!("Join {}", found.workspace)
+        });
+        let busy = account.is_joining();
+        let status = if busy {
+            Some(kit::status(colors, id("status"), "Joining…", false))
+        } else {
+            let problem = account.problem.clone();
+            problem.map(|words| kit::status(colors, id("status"), words, true))
+        };
+        let button = |name: &str, words: &'static str, kind: Kind, with_invite: bool| {
+            kit::button(colors, id(name), words, kind, !busy).when(!busy, |x| {
+                x.on_click(cx.listener(move |this, _, _, cx| this.join(with_invite, cx)))
+            })
+        };
+        let column = kit::column()
+            .child(kit::title(id("title"), title))
+            .child(kit::text(way_in(account)))
+            .children(status)
+            .when(!banned, |x| {
+                x.child(self.invite.show(colors, w, cx)).child(button(
+                    "join",
+                    "Join with an invite",
+                    Kind::Main,
+                    true,
+                ))
+            })
+            .when(is_open(account), |x| {
+                x.child(button("enter", "Join without one", Kind::Other, false))
+            });
+        kit::page(id("outside"), "Join the workspace")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .child(column)
+            .into_any_element()
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let plain = stroke.modifiers == Modifiers::default() && !event.is_held;
+        let busy = self.account(cx).is_some_and(Account::is_joining);
+        if plain && !busy && stroke.key == "enter" && self.invite.focus_handle(cx).is_focused(w) {
+            self.join(true, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Beside the list.
+    fn conversation(&self, account: &Account, cx: &Context<Self>) -> AnyElement {
+        if let Some(chat) = &self.chat {
+            return chat.clone().into_any_element();
+        }
+        let colors = self.host.colors(cx);
+        let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));
+        let page = kit::page(id("conversation"), self.named.clone()).track_focus(&self.focus);
+        let trouble = trouble(account);
+        let trouble = trouble.map(|words| kit::status(colors, id("link"), words, false));
+        let column = if self.channel.is_some() {
+            kit::column().child(kit::text(GONE))
+        } else {
+            kit::column()
+                .child(kit::title(id("title"), account.name().to_owned()))
+                .child(kit::text("Choose a conversation from the list."))
+        };
+        page.child(column.children(trouble)).into_any_element()
+    }
+}
+
+impl Render for WorkspaceView {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = self.host.colors(cx);
+        let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));
+        let waits = |words: SharedString| {
+            kit::page(id("waits"), "Workspace")
+                .track_focus(&self.focus)
+                .child(kit::column().child(kit::status(colors, id("status"), words, false)))
+                .into_any_element()
+        };
+        let Some(account) = self.account(cx) else {
+            return waits("Nobody is signed in here.".into());
+        };
+        match account.lists.standing() {
+            Standing::Unknown => {
+                let status = account.status().map(|status| status.message());
+                waits(status.unwrap_or("Loading…").into())
+            }
+            Standing::Outside => self.outside(account, w, cx),
+            Standing::Member => div()
+                .flex()
+                .size_full()
+                .child(self.list(account, w, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.conversation(account, cx)),
+                )
+                .into_any_element(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(title: &str, detail: &str) -> Entry {
+        Entry {
+            id: Id::new(title).unwrap(),
+            title: title.into(),
+            detail: detail.into(),
+        }
+    }
+    fn unread(unread: u32, mentions: u32, threads: u32) -> Unread {
+        Unread {
+            channel: Id::new("c").unwrap(),
+            read: 0,
+            unread,
+            mentions,
+            mass_mentions: 0,
+            threads,
+            last_at: None,
+            last_author: None,
+            cursor: 0,
+        }
+    }
+
+    #[test]
+    fn a_row_says_what_waits_there() {
+        let general = entry("general", "");
+        for (counts, words) in [
+            (None, "general"),
+            (Some(unread(0, 0, 0)), "general"),
+            (Some(unread(3, 0, 0)), "general, unread"),
+            (Some(unread(3, 1, 0)), "general, 1 mention"),
+            (Some(unread(3, 1, 2)), "general, 3 mentions"),
+        ] {
+            assert_eq!(spoken(&general, counts.as_ref()), words);
+        }
+        let leads = entry("leads", "Private");
+        assert_eq!(
+            spoken(&leads, Some(&unread(1, 0, 0))),
+            "leads, unread, Private"
+        );
+    }
+
+    #[test]
+    fn the_filter_leaves_no_empty_group() {
+        let group = |kind, names: &[&str]| Group {
+            kind,
+            title: "Group".into(),
+            channels: names.iter().map(|name| entry(name, "")).collect(),
+        };
+        let groups = vec![
+            group(GroupKind::Channels, &["general", "maps"]),
+            group(GroupKind::Conversations, &["Theo"]),
+        ];
+        assert_eq!(matching(groups.clone(), " "), groups);
+        let found = matching(groups, " MAP");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].channels, [entry("maps", "")]);
+    }
+
+    #[test]
+    fn a_channel_has_a_link_of_its_own() {
+        let route = route_to(&Id::new("0198-a_b").unwrap()).unwrap();
+        assert_eq!(route.to_string(), "chat/channel/0198-a_b");
+    }
+}

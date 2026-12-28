@@ -703,18 +703,28 @@ name = "aulora-desktop"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-conversation",
  "aulora-preferences",
+ "aulora-storage",
+ "aulora-tokens",
  "aulora-ui-gpui",
  "aulora-workspace",
  "gpui",
  "gpui_platform",
+ "jiff 0.2.46",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "rustls",
  "rustls-platform-verifier",
+ "serde_json",
  "tray-icon",
  "windows 0.62.2",
  "zbus 5.19.0",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,9 +1,16 @@
+mod account;
+mod body;
+mod chat;
 mod desktop;
 mod instance;
 mod motion;
+mod people;
 mod session;
+mod sign_in;
 mod tray;
+mod trust;
 mod window;
+mod workspace;
 
 use async_channel::Sender;
 use aulora_preferences::{
@@ -44,6 +51,9 @@ pub enum Event {
     ReducedMotion(bool),
     /// The system wants the app to end, and something would be lost.
     Quit,
+    /// Someone logs out, and the desktop waits for an answer.
+    #[cfg(target_os = "linux")]
+    SessionEnds,
 }
 
 /// Errors go to the terminal and to the Diagnostics screen.
@@ -145,6 +155,8 @@ fn open(
             remember_theme(theme, &shell, group.windows.clone(), cx);
             let peer = source.or_else(|| group.peer());
             shell.update(cx, |s, cx| s.join_desktop(peer.as_ref(), cx));
+            // Before its layout, which names servers.
+            group.dress(&shell, peer.is_none(), cx);
         }
         let mut refused = vec![];
         // Now, since the last window can have closed while this one opened.
