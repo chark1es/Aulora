@@ -6,12 +6,30 @@ export const measure = (name, value) =>
 export const phone = () => base.info().project.name.endsWith("-phone");
 
 /**
+ * WebKit writes this line when a page is left while one of its requests is on
+ * its way. Playwright takes every such line for an error that nobody caught.
+ * This one is caught: `Http` turns it into "no answer", and the loader of the
+ * parts into a part that isn't here yet, which 5-parts.spec.mjs tests. A
+ * promise that really has nobody begins with "Unhandled Promise Rejection"
+ * instead.
+ */
+const CUT_OFF =
+  /^Fetch API cannot load https:\/\/localhost:38443\/(v2\/[\w./-]+|assets\/[\w.-]+\.(wasm|js)) due to access control checks\.$/;
+// The message by itself is cut at its first colon. The stack begins with all of it.
+const isCutOff = (error, context) =>
+  context.browser()?.browserType().name() === "webkit" &&
+  CUT_OFF.test(String(error?.stack).split("\n")[0]);
+
+/**
  * Collects crashes of the client in this browser: errors that nobody caught,
  * promises that nobody waited for, and what the client itself says when its code
  * has stopped. The page still looks alive after one, so other checks can pass.
  */
 export function watch(context, crashes) {
-  context.on("weberror", (error) => crashes.push(String(error.error()?.stack ?? error.error())));
+  context.on("weberror", (error) => {
+    const own = error.error();
+    if (!isCutOff(own, context)) crashes.push(String(own?.stack ?? own));
+  });
   context.on("console", (line) => {
     if (line.text().startsWith("Aulora stopped at")) crashes.push(line.text());
   });

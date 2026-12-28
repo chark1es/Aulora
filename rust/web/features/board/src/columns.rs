@@ -1,5 +1,6 @@
 //! One board: its columns side by side.
 use crate::{
+    adding::NewCard,
     drag::Drag,
     filter::FilterBar,
     model::Open,
@@ -7,14 +8,10 @@ use crate::{
     settings::SettingsButton,
     tile::{Tile, focus_card, focus_move},
 };
-use aulora_api::{
-    Id,
-    board::{Column, CreateCard},
-};
+use aulora_api::{Id, board::Column};
 use aulora_client_board::{Filter, Slot, Step};
-use aulora_web_identity::run;
 use aulora_web_shell::{Part, Place, Route, Shell, piece};
-use aulora_web_ui::{Dialog, For, Show, TextField};
+use aulora_web_ui::{Dialog, For, Show};
 use leptos::prelude::*;
 
 pub fn board(shell: Shell, place: Place, id: Id, part: Part) -> AnyView {
@@ -188,71 +185,6 @@ fn OneColumn(
             </ol>
             <NewCard open board=board.get_value() column=id.get_value() />
         </section>
-    }
-}
-
-#[component]
-fn NewCard(open: Open, board: Id, column: String) -> impl IntoView {
-    let writing = RwSignal::new(false);
-    let title = RwSignal::new(String::new());
-    let place = StoredValue::new((board, column));
-    let node = NodeRef::<leptos::html::Input>::new();
-    let create = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
-        let text = title.get_untracked();
-        if text.trim().is_empty() {
-            return;
-        }
-        let (board, column) = place.get_value();
-        let command = CreateCard {
-            board,
-            column,
-            title: text.clone(),
-            github_link: None,
-        };
-        run(open.shell, command, move |_| {
-            // Another title can be written by now.
-            if title.try_with_untracked(|now| *now == text) == Some(true) {
-                title.set(String::new());
-            }
-        });
-    };
-    view! {
-        <Show when=move || open.may(|rights| rights.arrange().is_ok())>
-            <Show
-                when=move || writing.get()
-                fallback=move || {
-                    view! {
-                        <button
-                            class="button"
-                            type="button"
-                            on:click=move |_| {
-                                writing.set(true);
-                                request_animation_frame(move || {
-                                    if let Some(node) = node.try_get_untracked().flatten() {
-                                        let _ = node.focus();
-                                    }
-                                });
-                            }
-                        >
-                            "Add a card"
-                        </button>
-                    }
-                }
-            >
-                <form on:submit=create>
-                    <TextField label="Title of the new card" value=title node />
-                    <div class="actions">
-                        <button class="button primary" type="submit">
-                            "Add"
-                        </button>
-                        <button class="button" type="button" on:click=move |_| writing.set(false)>
-                            "Close"
-                        </button>
-                    </div>
-                </form>
-            </Show>
-        </Show>
     }
 }
 

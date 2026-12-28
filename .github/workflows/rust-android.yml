@@ -14,6 +14,7 @@ on:
       - "rust/crates/bridge-generator/**"
       - "rust/crates/chat/**"
       - "rust/crates/client-chat/**"
+      - "rust/crates/client-files/**"
       - "rust/crates/conversation/**"
       - "rust/crates/screens/**"
       - "rust/crates/storage/**"
@@ -36,6 +37,7 @@ on:
       - "rust/crates/bridge-generator/**"
       - "rust/crates/chat/**"
       - "rust/crates/client-chat/**"
+      - "rust/crates/client-files/**"
       - "rust/crates/conversation/**"
       - "rust/crates/screens/**"
       - "rust/crates/storage/**"
@@ -233,6 +235,11 @@ jobs:
     if: ${{ !cancelled() && needs.build.outputs.packages == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 70
+    # On this image Android's own graphics code ends the whole system when something reads the
+    # screen, before the app has started: it doesn't expect ANDROID_EMU_read_color_buffer_dma,
+    # which the emulator announces. So it runs for what it shows and decides nothing. 36 is the
+    # newest that has to pass, and 37 needs a real phone.
+    continue-on-error: ${{ matrix.api == '37.0' }}
     strategy:
       fail-fast: false
       matrix:
@@ -302,17 +309,9 @@ jobs:
           sed -i '/^disk.dataPartition.size/d' "$config"
           echo 'disk.dataPartition.size=12G' >>"$config"
           mkdir -p target/device
-          options=()
-          # From 36.1 on, Android's graphics code ends the whole system when something reads
-          # the screen, such as the navigation bar for its color, if the emulator announces
-          # ANDROID_EMU_read_color_buffer_dma. The emulator does that only with this feature.
-          case $IMAGE in
-          *"android-29;"* | *"android-36;"*) ;;
-          *) options+=(-feature -HasSharedSlotsHostMemoryAllocator) ;;
-          esac
           nohup "$ANDROID_HOME/emulator/emulator" -avd spike -no-window -no-snapshot -no-boot-anim \
             -gpu swiftshader -camera-back none -camera-front none \
-            -memory 4096 -cores 4 -allow-host-audio "${options[@]}" >target/device/emulator.txt 2>&1 &
+            -memory 4096 -cores 4 -allow-host-audio >target/device/emulator.txt 2>&1 &
           # Until adb answers. The next step waits for Android itself.
           timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device || {
             echo "adb found no emulator within five minutes. It said:"

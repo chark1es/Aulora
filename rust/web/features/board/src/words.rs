@@ -4,7 +4,7 @@ use crate::card::{NOTES, Unsaved, Whole, draft_place};
 use aulora_client_board::{Change, Writing};
 use aulora_client_chat::document::{Tick, ticked};
 use aulora_web_shell::Draft;
-use aulora_web_ui::{Show, TextField};
+use aulora_web_ui::{Show, TextField, focus_when_drawn};
 use aulora_web_workspace::document;
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
 
@@ -96,13 +96,10 @@ pub fn Description(whole: Whole) -> impl IntoView {
     let may = Memo::new(move |_| whole.may_edit());
     let is_writing = Memo::new(move |_| writing.with(Option::is_some));
     let node = NodeRef::<Textarea>::new();
+    let focused = focus_when_drawn(node);
     let begin = move |_| {
+        focused.set_value(true);
         writing.set(Some(Writing::new(&notes.get_untracked())));
-        request_animation_frame(move || {
-            if let Some(area) = node.try_get_untracked().flatten() {
-                let _ = area.focus();
-            }
-        });
     };
     let tick = Callback::new(move |tick: Tick| {
         let base = notes.get_untracked();

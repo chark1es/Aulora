@@ -2,6 +2,7 @@
 //! it. What a move or a change means is decided in `aulora-client-board`, for
 //! every client.
 #![cfg(target_family = "wasm")]
+mod adding;
 mod boards;
 mod card;
 mod checklist;
