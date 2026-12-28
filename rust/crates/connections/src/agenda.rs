@@ -6,7 +6,7 @@ use aulora_api::{
     meetings::Meeting,
 };
 use aulora_client_connections::{
-    calendar::{Entry, REMIND, Span, entries, remind},
+    calendar::{Entry, REMIND, Span, ahead, entries, remind},
     day::{DAY, HOUR, Offset, start_of},
 };
 use serde::{Deserialize, Serialize};
@@ -291,6 +291,23 @@ impl Agenda {
             self.reminded.push(entry.clone());
             ctx.step.says.push(Say::Remind(Box::new(entry.clone())));
         }
+    }
+
+    /// The reminders that are still to come, each with its moment, the next one first. Only as
+    /// far ahead as the device knows the calendar, which is about two days, and nothing that
+    /// [`Say::Remind`] has said already. [`Entry::key`] tells them apart.
+    ///
+    /// Give them to a system that shows notices while the app is stopped, and look again
+    /// after each [`Part::Calendar`].
+    pub fn ahead(&self, now: i64) -> Vec<(i64, Entry)> {
+        let Some(minutes) = self.minutes.filter(|_| self.chosen) else {
+            return vec![];
+        };
+        let entries = self.near_entries();
+        let all = ahead(&entries, minutes, now.max(self.checked));
+        all.into_iter()
+            .map(|(at, entry)| (at, entry.clone()))
+            .collect()
     }
 
     /// Only times matter for these, so any zone does.

@@ -98,6 +98,16 @@ impl Shelf {
     }
 }
 
+/// Whether what a transcript is called has all of these words, whatever their case. The
+/// title or the channel is enough, because people remember one of them.
+#[must_use]
+pub fn is_called(title: &str, channel: Option<&str>, wanted: &str) -> bool {
+    let names = [title, channel.unwrap_or_default()].map(str::to_lowercase);
+    let wanted = wanted.to_lowercase();
+    let has = |word: &str| names.iter().any(|name| name.contains(word));
+    wanted.split_whitespace().all(has)
+}
+
 /// What one speaker says without a long pause.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Turn<'a> {
@@ -570,6 +580,16 @@ mod tests {
         for text in ["", "-1", "3651", "soon"] {
             assert!(retention(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn it_is_found_by_its_title_or_its_channel() {
+        let found = |wanted| is_called("Trail review", Some("Porch"), wanted);
+        for wanted in ["", "  ", "trail", "REVIEW tr", "porch", "review porch"] {
+            assert!(found(wanted), "{wanted}");
+        }
+        assert!(!found("trail shed"));
+        assert!(!is_called("Trail review", None, "porch"));
     }
 
     #[test]

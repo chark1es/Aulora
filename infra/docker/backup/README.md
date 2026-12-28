@@ -22,7 +22,7 @@ The runner waits for setup, generates its result-recording token if absent, and 
 
 `backups:poll` also says whether nightly backups are on. The runner asks again before each nightly backup and makes it unless the answer is a clear no.
 
-`backup.sh` locks the backup directory, so a one-off container and the loop never run a backup at the same time.
+`backup.sh` locks the backup directory, so a one-off container and the loop never run a backup at the same time. `bridge export` takes the same lock.
 
 ## Privileges
 

@@ -36,15 +36,20 @@ Tell it what happens:
 - **It never says that something is done which isn't.** `letters` has every comment and every change of an event,
   until GitHub or Google has it. `Standing` tells how far it is, and why it was refused. If GitHub's answer got
   lost, nobody knows whether a comment arrived: it says so, and the person looks and sends it again or not.
-- **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON.
+- **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON. `has_drafts` says whether
+  anything is written anywhere, for the question before someone signs out.
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 
 A meeting is planned and changed with `plan` and `replan`. They return an ID: keep the form and its draft until
 `ended` says what came of it.
 
 **Links to GitHub in messages.** Call `see_messages` for every message that is drawn. `linked` says what to show under it:
-what its author showed to everyone, or what this person's own account sees. Before `share_link`, show what `open_preview`
-found, in the words of `card::question`.
+what its author showed to everyone, or what this person's own account sees. For a link in their own message, call
+`offer_link`. `Say::Offer` brings the question that they read first, and `answer_offer` takes their answer. `hide_link`
+takes it back. `Say::NotOffered` says why one of these didn't work.
+
+**A card from an issue.** `open_making` begins it, and `making` has the boards, the columns and what others will see.
+Show that before `make_card`. `ended` has the card's ID. Call `close_making` when the form is gone.
 
 **Guests.** `guests` has who waits at each call that this person answers for. Meetings that they host are asked about
 by themselves, and `open_lobby` is for the call of a channel. A new link is in `made` once and only on this device:

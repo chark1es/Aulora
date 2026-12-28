@@ -2,7 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use aulora_api::github::{Detail, File, Kind as Sort, ReviewComment};
+use aulora_api::{
+    access::{Addon, Permission},
+    github::{Detail, File, Kind as Sort, ReviewComment},
+};
 use aulora_client_connections::{
     day::{Offset, read_moment},
     github::{Said, change, mergeable, no_lines, size, state, talk, threads, verdict},
@@ -22,6 +25,7 @@ use gpui::{
 
 use crate::{
     github::{Page, clock, is_connected, page, to, unconnected},
+    make::{Closed, MakeCard},
     model::{Model, press},
     parts::{Age, Look, OfAccount, find_account, line, stack},
     written::Written,
@@ -41,6 +45,8 @@ pub struct ThreadView {
     open: BTreeSet<String>,
     whole: BTreeSet<String>,
     focus: FocusHandle,
+    /// Someone makes a card from this.
+    makes: Option<(Entity<MakeCard>, Subscription)>,
     _types: Subscription,
     _follows: Option<Subscription>,
 }
@@ -63,6 +69,7 @@ impl ThreadView {
             open: BTreeSet::new(),
             whole: BTreeSet::new(),
             focus: cx.focus_handle().tab_stop(true),
+            makes: None,
             _types: types,
             _follows: None,
         }
@@ -122,6 +129,29 @@ impl ThreadView {
         cx.notify();
     }
 
+    fn make_card(&mut self, url: String, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = self.model.clone() else {
+            return;
+        };
+        let form = MakeCard::open(&self.host, model, url, w, cx);
+        let focus = self.focus.clone();
+        let window = w.window_handle();
+        let closes = cx.subscribe(&form, move |this, _, closed: &Closed, cx| {
+            this.makes = None;
+            cx.notify();
+            if matches!(closed, Closed::Made) {
+                return;
+            }
+            let focus = focus.clone();
+            // What had the keyboard is gone.
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, w, cx| w.focus(&focus, cx));
+            });
+        });
+        self.makes = Some((form, closes));
+        cx.notify();
+    }
+
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let writes = self.comment.field.focus_handle(cx).is_focused(w);
@@ -132,7 +162,15 @@ impl ThreadView {
     }
 
     /// What it is, and how it stands.
-    fn top(&self, look: &Look, detail: &Detail, now: i64, offset: Offset) -> Div {
+    fn top(
+        &self,
+        look: &Look,
+        detail: &Detail,
+        makes_cards: bool,
+        now: i64,
+        offset: Offset,
+        cx: &Context<Self>,
+    ) -> Div {
         let one = &detail.item;
         let when = |text: &str| read_moment(text).map(|at| ago(at, now, offset));
         let mut about = vec![state(one.state, one.draft).to_owned()];
@@ -158,6 +196,13 @@ impl ThreadView {
         let host = self.host.clone();
         let url = one.url.clone();
         let repository = Page::Repository(self.subject.repository.clone());
+        let card = (makes_cards && self.makes.is_none()).then(|| {
+            let url = one.url.clone();
+            let make = cx.listener(move |this: &mut Self, _, w, cx| {
+                this.make_card(url.clone(), w, cx);
+            });
+            look.button("card", "Make a card", Kind::Quiet, make)
+        });
         stack()
             .child(kit::title(
                 look.id("title"),
@@ -179,7 +224,8 @@ impl ThreadView {
                         look.button("open", "Open on GitHub", Kind::Quiet, move |_, _, cx| {
                             host.open_external(&url, cx);
                         }),
-                    ),
+                    )
+                    .children(card),
             )
     }
 
@@ -500,6 +546,16 @@ impl ThreadView {
     }
 }
 
+/// Whether this person may add cards to boards here.
+fn makes_cards(model: &Entity<Model>, cx: &App) -> bool {
+    let account = model.read(cx).access().workspace(cx);
+    let lists = account.map(|account| &account.lists);
+    let on = lists.and_then(|lists| lists.workspace());
+    let on = on.is_some_and(|about| about.addons.contains(&Addon::Kanban));
+    let me = lists.and_then(|lists| lists.me());
+    on && me.is_some_and(|me| me.owner || me.permissions.has(Permission::EditKanban))
+}
+
 impl OfAccount for ThreadView {
     fn host(&self) -> &Host {
         &self.host
@@ -516,6 +572,8 @@ impl OfAccount for ThreadView {
         self.comment.open(&model, cx);
         self.comment.follow(&model, cx);
         self.model = Some(model);
+        // One of an earlier sign-in belongs to its account.
+        self.makes = None;
         self.look(cx);
     }
 }
@@ -564,28 +622,34 @@ impl Render for ThreadView {
                 .child(look.choice("changes", "Changes", self.changes, show(true)))
         });
         let detail = thread.detail.get();
-        let head = look
-            .head()
-            .children(detail.map(|detail| self.top(&look, detail, now, &offset)))
-            .children(
-                detail
-                    .is_none()
-                    .then(|| kit::title(look.id("title"), name.clone())),
-            )
-            .child(
-                line()
-                    .child(look.status("age", age).flex_1())
-                    .child(look.button("again", "Refresh", Kind::Quiet, again)),
-            )
-            .children(tabs)
-            .children(look.notice(model, cx));
-        let body = if self.changes {
+        let head =
+            look.head()
+                .children(detail.map(|detail| {
+                    self.top(&look, detail, makes_cards(model, cx), now, &offset, cx)
+                }))
+                .children(
+                    detail
+                        .is_none()
+                        .then(|| kit::title(look.id("title"), name.clone())),
+                )
+                .child(
+                    line()
+                        .child(look.status("age", age).flex_1())
+                        .child(look.button("again", "Refresh", Kind::Quiet, again)),
+                )
+                .children(tabs)
+                .children(look.notice(model, cx));
+        let body = if let Some((form, _)) = &self.makes {
+            look.body("make").child(form.clone())
+        } else if self.changes {
             self.files(&look, model, thread, cx)
         } else {
             self.conversation(&look, model, services, thread, cx)
         };
         // Without the page nobody knows what a comment would be about.
-        let foot = detail.map(|_| self.foot(&look, model, w, cx));
+        let foot = detail
+            .filter(|_| self.makes.is_none())
+            .map(|_| self.foot(&look, model, w, cx));
         page(&look, head, body)
             .id(look.id("page"))
             .track_focus(&self.focus)

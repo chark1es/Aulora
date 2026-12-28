@@ -19,8 +19,8 @@ use aulora_ui_gpui::{
     kit::{self, Kind},
 };
 use gpui::{
-    AnyElement, App, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable, KeyDownEvent,
-    ScrollHandle, SharedString, Stateful, Subscription, Window, div, prelude::*,
+    AnyElement, AnyView, App, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable,
+    KeyDownEvent, ScrollHandle, SharedString, Stateful, Subscription, Window, div, prelude::*,
 };
 
 use crate::{
@@ -63,6 +63,8 @@ pub(crate) struct CardView {
     link: Field,
     /// Why the address isn't one that can be here.
     link_problem: Option<&'static str>,
+    /// What someone chooses from at GitHub.
+    chooser: Option<AnyView>,
     pub(crate) history: bool,
     /// A field is gone that had the keyboard, which goes back to the page.
     comes_back: bool,
@@ -107,6 +109,7 @@ impl CardView {
             picker,
             link,
             link_problem: None,
+            chooser: None,
             history: false,
             comes_back: false,
             scroll: ScrollHandle::new(),

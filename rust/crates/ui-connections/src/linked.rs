@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use aulora_api::{Id, chat::Message, connections::Service, github::Shared};
-use aulora_client_connections::card::{Own, about, links, name, question};
+use aulora_client_connections::card::{Own, about, links, name};
 use aulora_connections::{Part, Say, Services, Subject};
 use aulora_ui_gpui::{features::Host, kit};
 use aulora_workspace::Route;
@@ -29,21 +29,14 @@ type Drawn = (Vec<(Shared, bool)>, Vec<Own>);
 /// These messages look different now, and their rows can have another height.
 struct Changed(Vec<Id>);
 
-/// Somebody wants to show others what a link leads to, and reads first what they will see.
-struct Asks {
-    message: Id,
-    url: String,
-    window: AnyWindowHandle,
-}
-
 struct Deck {
     account: u64,
     model: Option<Entity<Model>>,
     /// The messages with a link, and what was under each of them last.
     seen: BTreeMap<Id, Drawn>,
-    asks: Option<Asks>,
-    /// What is on its way to the server, and the window to say in why it was refused.
-    sent: Vec<(Id, AnyWindowHandle)>,
+    /// The message where someone has shown or hidden something last, and the window for what
+    /// there is to ask or to say about it.
+    pressed: Option<(Id, AnyWindowHandle)>,
     follows: Option<Subscription>,
 }
 
@@ -60,8 +53,7 @@ impl Linked {
             account,
             model: None,
             seen: BTreeMap::new(),
-            asks: None,
-            sent: vec![],
+            pressed: None,
             follows: None,
         });
         cx.subscribe(&deck, move |view, _, Changed(messages), cx| {
@@ -115,6 +107,7 @@ impl Linked {
                     format!("Show others the title of {place}"),
                 )
             };
+            let id = format!("{}.own.{at}", message.id);
             let (deck, message) = (self.0.clone(), message.id.clone());
             let press = move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
                 let window = w.window_handle();
@@ -122,18 +115,13 @@ impl Linked {
                     if own.shared {
                         deck.hide(message.clone(), own.url.clone(), window, cx);
                     } else {
-                        deck.ask(message.clone(), own.url.clone(), window, cx);
+                        deck.offer(message.clone(), own.url.clone(), window, cx);
                     }
                 });
             };
-            look.button(
-                &format!("{}.own.{at}", message.id),
-                text,
-                kit::Kind::Quiet,
-                press,
-            )
-            .aria_label(spoken)
-            .tab_stop(here)
+            look.button(&id, text, kit::Kind::Quiet, press)
+                .aria_label(spoken)
+                .tab_stop(here)
         });
         let choices: Vec<_> = choices.collect();
         Some(
@@ -211,11 +199,15 @@ impl Deck {
         if self.model.is_none() {
             let access = aulora_feature::numbered(self.account, cx)?;
             let model = Model::open(&access, cx);
-            self.follows = Some(cx.subscribe(&model, |this, _, say: &Say, cx| {
-                if *say == Say::Changed(Part::Cards) {
-                    this.compare(cx);
-                    this.go_on(cx);
+            self.follows = Some(cx.subscribe(&model, |this, _, say: &Say, cx| match say {
+                Say::Changed(Part::Cards) => this.compare(cx),
+                Say::Offer { message, question } => this.ask(message, question, cx),
+                Say::NotOffered { message, why } => {
+                    if let Some(window) = this.window_of(message) {
+                        tell(why, window, cx);
+                    }
                 }
+                _ => {}
             }));
             self.model = Some(model);
         }
@@ -267,113 +259,56 @@ impl Deck {
         }
     }
 
-    fn ask(&mut self, message: Id, url: String, window: AnyWindowHandle, cx: &mut Context<Self>) {
+    /// Several views hear the same. Only the one where someone has pressed answers.
+    fn window_of(&self, message: &Id) -> Option<AnyWindowHandle> {
+        let pressed = self.pressed.as_ref().filter(|(own, _)| own == message);
+        pressed.map(|(_, window)| *window)
+    }
+
+    fn offer(&mut self, message: Id, url: String, window: AnyWindowHandle, cx: &mut Context<Self>) {
         let Some(model) = self.model.clone() else {
             return;
         };
-        self.asks = Some(Asks {
-            message,
-            url: url.clone(),
-            window,
-        });
+        self.pressed = Some((message.clone(), window));
         model.update(cx, |model, cx| {
             model.drive(cx, |services, accounts, now| {
-                services.open_preview(accounts, &url, now)
+                services.offer_link(accounts, message, &url, now)
             });
         });
     }
 
-    /// Goes on with what waited for the server.
-    fn go_on(&mut self, cx: &mut Context<Self>) {
-        let Some(model) = self.model.clone() else {
+    /// They read first what others will see.
+    fn ask(&mut self, message: &Id, question: &str, cx: &mut Context<Self>) {
+        let (Some(window), Some(model)) = (self.window_of(message), self.model.clone()) else {
             return;
         };
-        let mut refused = vec![];
-        self.sent.retain(|(op, window)| {
-            let ended = model.update(cx, |model, _| model.ended(op));
-            if let Some(Err(failure)) = &ended {
-                refused.push((failure.message.clone(), *window));
-            }
-            ended.is_none()
-        });
-        for (words, window) in refused {
-            tell(&words, window, cx);
-        }
-        let Some(asks) = &self.asks else { return };
-        let services = model.read(cx).services(cx);
-        let preview = services.and_then(|services| services.linked().preview(&asks.url));
-        // Another view has asked about something else meanwhile.
-        let Some(preview) = preview else {
-            self.asks = None;
-            return;
-        };
-        if preview.is_loading() {
-            return;
-        }
-        let (found, problem) = (preview.get().cloned(), preview.problem().cloned());
-        let Some(asks) = self.asks.take() else { return };
-        let Some(found) = found else {
-            let words = problem.map(|problem| problem.message);
-            let offline = "You’re offline. Try again once you’re connected.".to_owned();
-            tell(&words.unwrap_or(offline), asks.window, cx);
-            return;
-        };
-        let words = question(&found, "Everyone who can read this message");
         let answers = [PromptButton::cancel("Cancel"), PromptButton::new("Show it")];
-        let answer = asks.window.update(cx, |_, w, cx| {
+        let answer = window.update(cx, |_, w, cx| {
             let title = "Show others the title?";
-            w.prompt(PromptLevel::Info, title, Some(&words), &answers, cx)
+            w.prompt(PromptLevel::Info, title, Some(question), &answers, cx)
         });
         let Ok(answer) = answer else { return };
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             let yes = matches!(answer.await, Ok(1));
-            let _ = this.update(cx, |this, cx| {
-                if yes {
-                    this.show(asks.message, found.id, asks.window, cx);
-                }
-                model.update(cx, |model, cx| {
-                    model.drive(cx, |services, accounts, now| {
-                        services.close_preview(accounts, now)
-                    });
+            model.update(cx, |model, cx| {
+                model.drive(cx, |services, accounts, now| {
+                    services.answer_offer(accounts, yes, now)
                 });
             });
         })
         .detach();
     }
 
-    fn show(&mut self, message: Id, preview: Id, window: AnyWindowHandle, cx: &mut Context<Self>) {
-        let Some(model) = self.model.clone() else {
-            return;
-        };
-        let op = model.update(cx, |model, cx| {
-            model.fill_in(cx, |services, accounts, now| {
-                services.share_link(accounts, message, preview, now)
-            })
-        });
-        self.wait(op, window, cx);
-    }
-
     fn hide(&mut self, message: Id, url: String, window: AnyWindowHandle, cx: &mut Context<Self>) {
         let Some(model) = self.model.clone() else {
             return;
         };
-        let op = model.update(cx, |model, cx| {
-            model.fill_in(cx, |services, accounts, now| {
-                services.unshare_link(accounts, message, url, now)
-            })
+        self.pressed = Some((message.clone(), window));
+        model.update(cx, |model, cx| {
+            model.drive(cx, |services, accounts, now| {
+                services.hide_link(accounts, message, url, now)
+            });
         });
-        self.wait(op, window, cx);
-    }
-
-    fn wait(&mut self, op: Option<Id>, window: AnyWindowHandle, cx: &mut Context<Self>) {
-        match op {
-            Some(op) => self.sent.push((op, window)),
-            None => tell(
-                "This device can’t do that right now. Try again.",
-                window,
-                cx,
-            ),
-        }
     }
 }
 

@@ -14,6 +14,7 @@ mod guests;
 mod letters;
 mod links;
 mod loaded;
+mod making;
 mod meetings;
 mod services;
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub use self::{
     letters::{Letter, Standing, Wish},
     links::{Goal, Links, Stage},
     loaded::{List, Loaded},
+    making::Making,
     meetings::Meetings,
     services::{Services, comment_draft},
     transcripts::{Search, Sheet, Transcripts},
@@ -81,6 +83,11 @@ pub enum Say {
     Remind(Box<Entry>),
     /// All of a transcript as Markdown, for a file.
     Exported { transcript: Id, text: String },
+    /// Someone wants to show others what a link in their message leads to. Ask this first, and
+    /// give the answer to [`Services::answer_offer`].
+    Offer { message: Id, question: String },
+    /// A link in this message couldn't be shown to others or hidden from them, as this says.
+    NotOffered { message: Id, why: String },
     /// Take the reminder of this event away again. It is gone, or no longer theirs to see.
     Forget(Box<Entry>),
 }
