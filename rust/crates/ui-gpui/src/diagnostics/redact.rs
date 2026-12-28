@@ -75,12 +75,11 @@ fn up_to_quote<'a>(before: &str, words: &[&'a str]) -> Option<(usize, &'a str)> 
     }
     for (i, piece) in words.iter().enumerate() {
         let word = piece.trim_end_matches(char::is_whitespace);
+        let start = if i == 0 { before.len() } else { 0 };
+        let end = word[start..].rfind(open).map(|at| &word[start + at..]);
         // An apostrophe inside a name isn't the end.
-        if let Some(at) = word.rfind(open)
-            && at >= if i == 0 { before.len() } else { 0 }
-            && !word[at..].contains(char::is_alphanumeric)
-        {
-            return Some((i, &word[at..]));
+        if let Some(rest) = end.filter(|rest| !rest.contains(char::is_alphanumeric)) {
+            return Some((i, rest));
         }
         if piece.ends_with('\n') {
             return None;

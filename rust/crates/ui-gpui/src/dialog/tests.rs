@@ -87,4 +87,10 @@ fn the_question_keeps_the_keyboard_when_the_shell_moves_focus() {
     v.run_until_parked();
     v.update(|w, cx| w.draw(cx).clear(cx));
     assert_eq!(focused(&mut v), "answer.0");
+    // The menu bar isn't behind the question, but its commands wait as well.
+    let tabs = |cx: &App| s.read(cx).open_tabs();
+    let before = v.update(|_, cx| tabs(cx));
+    v.update(|w, cx| s.update(cx, |s, cx| s.run_command("close-tab", w, cx)));
+    v.run_until_parked();
+    v.update(|_, cx| assert_eq!(tabs(cx), before));
 }

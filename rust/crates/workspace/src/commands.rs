@@ -235,12 +235,12 @@ impl Chord {
         let symbol = shifted.iter().find(|(plain, _)| *plain == self.key);
         match symbol {
             Some((_, symbol)) if self.shift => Self {
-                // Linux keeps it with a keysym's name.
-                shift: symbol.chars().count() > 1,
+                shift: false,
                 key: symbol.clone(),
                 ..self.clone()
             },
-            // Some tables write the symbol together with Shift.
+            // Some tables write the symbol together with Shift, and Linux keeps
+            // Shift with a symbol that it calls by its keysym's name.
             _ if self.shift && shifted.iter().any(|(_, symbol)| *symbol == self.key) => Self {
                 shift: false,
                 ..self.clone()

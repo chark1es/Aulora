@@ -492,7 +492,7 @@ mod tests {
         let (handing, handed) = unbounded::<Handed>();
         let _lock = scratch.claim(handing);
         let first = thread::spawn(move || {
-            let mut next = || {
+            let next = || {
                 let handed = handed.recv_blocking().unwrap();
                 (handed.activation.clone(), handed.take().unwrap())
             };

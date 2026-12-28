@@ -74,31 +74,40 @@ fn unreachable(page: &serde_json::Value, reached: &[String]) -> Vec<String> {
     missed
 }
 
-/// What the arrow keys come to from one place, and Tab from there.
-fn with_arrows(v: &mut VisualTestContext, from: &FocusHandle) -> Vec<String> {
-    let mut all = vec![];
+/// Adds what the arrow keys come to from one place, and Tab from there, until
+/// nothing on the page is missed any more.
+fn walk(
+    v: &mut VisualTestContext,
+    from: &FocusHandle,
+    page: &serde_json::Value,
+    walked: &mut Vec<String>,
+    reached: &mut Vec<String>,
+) {
     for arrow in ["right", "down", "left", "up"] {
         v.update(|w, cx| w.focus(from, cx));
         v.run_until_parked();
-        let mut before = focused(v);
-        for _ in 0..60 {
+        loop {
             press(v, arrow);
             let next = focused(v);
-            if next == before || all.contains(&next) {
+            // It stayed where it was, or came to a place that has been tried.
+            if walked.contains(&next) {
                 break;
             }
-            all.push(next.clone());
+            walked.push(next.clone());
+            reached.push(next);
             let here = v.update(|w, cx| w.focused(cx)).unwrap();
-            for _ in 0..6 {
+            // A row in a list can have three buttons.
+            for _ in 0..3 {
                 press(v, "tab");
-                all.push(focused(v));
+                reached.push(focused(v));
+            }
+            if unreachable(page, reached).is_empty() {
+                return;
             }
             v.update(|w, cx| w.focus(&here, cx));
             v.run_until_parked();
-            before = next;
         }
     }
-    all
 }
 
 #[test]
@@ -126,22 +135,24 @@ fn tab_goes_once_round_every_screen_and_shift_tab_comes_back() {
             assert_eq!(&focused(&mut v), id, "{screen}");
         }
         // Whatever Tab leaves out has to be next to a stop, by arrow key.
-        let missed = unreachable(&page, &order);
-        if !missed.is_empty() {
-            let controls = controls(&page);
-            for (id, handle) in order.clone().iter().zip(&handles) {
-                // The arrows mean something else in these.
-                let node = controls.get(id.as_str());
-                let role = node.and_then(|it| it["role"].as_str()).unwrap_or_default();
-                if !matches!(role, "TextInput" | "EditableComboBox" | "Splitter" | "Grid") {
-                    order.extend(with_arrows(&mut v, handle));
-                    // A menu can have opened.
-                    press(&mut v, "escape");
-                }
+        let mut reached = order.clone();
+        let mut walked = order.clone();
+        let nodes = controls(&page);
+        for (id, handle) in order.iter().zip(&handles) {
+            if unreachable(&page, &reached).is_empty() {
+                break;
             }
-            let missed = unreachable(&page, &order);
-            assert!(missed.is_empty(), "{screen}: no key comes to {missed:?}");
+            // The arrows mean something else in these, or open a menu.
+            let node = nodes.get(id.as_str());
+            let is = |name: &str, value: &str| node.is_some_and(|it| it[name] == value);
+            let other = ["TextInput", "EditableComboBox", "Splitter", "Grid"];
+            let opener = node.is_some_and(|it| !it["expanded"].is_null());
+            if !opener && !other.into_iter().any(|role| is("role", role)) {
+                walk(&mut v, handle, &page, &mut walked, &mut reached);
+            }
         }
+        let missed = unreachable(&page, &reached);
+        assert!(missed.is_empty(), "{screen}: no key comes to {missed:?}");
     }
 }
 

@@ -27,6 +27,9 @@ unsafe extern "C" {
     fn CGEventCreate(source: *const c_void) -> *const c_void;
     fn CGEventGetLocation(event: *const c_void) -> Place;
     fn CGGetDisplaysWithPoint(at: Place, room: u32, displays: *mut u32, count: *mut u32) -> i32;
+}
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
     fn CFRelease(object: *const c_void);
 }
 

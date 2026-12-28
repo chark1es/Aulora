@@ -164,8 +164,12 @@ impl Shell {
 
     /// A menu item or the tray, which can be chosen at any time. While the
     /// palette is open it takes only what its own keys could do (I-6), and an
-    /// open menu closes first (I-4).
+    /// open menu closes first (I-4). A question holds everything but Quit,
+    /// which brings that question to the front.
     pub fn run_command(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if w.has_active_prompt() && id != "quit" {
+            return;
+        }
         if matches!(id, "mute" | "deafen") {
             if self.call_state(cx).active {
                 self.call_key(id == "mute", cx);
