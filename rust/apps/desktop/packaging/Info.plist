@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macos.sh fills in what stands between the at signs. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>dev.spwnd.aulora</string>
+  <key>CFBundleName</key>
+  <string>Aulora</string>
+  <key>CFBundleDisplayName</key>
+  <string>Aulora</string>
+  <!-- 1.x starts whatever stands here after an update. -->
+  <key>CFBundleExecutable</key>
+  <string>aulora-desktop</string>
+  <key>CFBundleIconFile</key>
+  <string>icon.icns</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>English</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>@MINIMUM@</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.social-networking</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSHumanReadableCopyright</key>
+  <string>Copyright 2026 Aulora</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Aulora uses the microphone so you can talk in voice and video calls.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Aulora uses the camera so you can turn on your video in calls.</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>dev.spwnd.aulora</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>aulora</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>

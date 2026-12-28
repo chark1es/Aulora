@@ -56,7 +56,7 @@ themes. The dark values are 01g's, and dark stays the default.
 - **Match system theme** follows the operating system while the window is open.
   On Linux that needs a desktop portal that reports a color scheme.
 - **Storage.** The desktop preview stores `theme` and `window` in
-  `dev.spwnd.aulora.rust-preview` under the system config directory.
+  `dev.spwnd.aulora/2` under the system config directory.
   The [window layout](README.md#native-client-previews) uses sample route
   and message IDs. Drafts, search terms and message text stay in memory.
   `settings` has the text size, reduced motion, closing behaviour and changed
