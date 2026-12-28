@@ -54,6 +54,12 @@ pub struct Setup {
     pub argument: Option<&'static str>,
     /// PDFium's library, by its whole path.
     pub library: PathBuf,
+    /// A TrueType font, by its whole path, for text in Chinese, Japanese and Korean whose own
+    /// font isn't in the file. Without one there are holes in the page.
+    pub fallback: Option<PathBuf>,
+    /// Another one, by its whole path, for single letters that a font lacks and whose own font
+    /// isn't in the file, such as Greek, Cyrillic and Hebrew ones.
+    pub letters: Option<PathBuf>,
     pub limits: Limits,
 }
 
@@ -179,8 +185,12 @@ impl Process {
             most: AtomicU64::new(0),
             over: false,
         };
-        let library = setup.library.clone();
-        let ask = Ask::Start { library, memory };
+        let ask = Ask::Start {
+            library: setup.library.clone(),
+            fallback: setup.fallback.clone(),
+            letters: setup.letters.clone(),
+            memory,
+        };
         match process.ask(&ask, &[], setup.limits.open)? {
             (Answer::Ready(guard), _) => process.guard = guard,
             (Answer::Broken(why), _) => return Err(Fault::Broken(why)),
@@ -344,6 +354,7 @@ mod tests {
             text: text.into(),
             boxes,
             complete: true,
+            missing: false,
         };
         assert!(sound(&text("aé", vec![[0.0; 4]; 2])));
         assert!(!sound(&text("aé", vec![[0.0; 4]; 3])));

@@ -13,14 +13,21 @@ import { RecoveryButton } from "./RecoveryButton";
  *
  * A server that moves to the next major version asks for its app before it has
  * moved. Until then there is nothing to update to, and the operator may go back.
+ *
+ * A phone that is too old for that app keeps this one. `needs` names the system
+ * that it asks for, and `address` is the workspace’s, for a browser.
  */
 export function ClientVersionRequired({
   policy,
   serverVersion,
+  address,
+  needs,
   onSwitchServer,
 }: {
   readonly policy: ClientVersionPolicy;
   readonly serverVersion: string | undefined;
+  readonly address: string;
+  readonly needs: string | null;
   readonly onSwitchServer: () => void;
 }) {
   const minimum = policy.minClientVersion ?? "a newer release";
@@ -39,6 +46,26 @@ export function ClientVersionRequired({
             It moves to Aulora v{minimum} and can’t be used until that is done. You can get the new
             version here afterwards.
           </Text>
+          {switchServer}
+          <RecoveryButton />
+        </View>
+      </ScreenContainer>
+    );
+  }
+  if (move === "ready" && needs !== null) {
+    return (
+      <ScreenContainer scrollable className="flex-1 bg-bg min-w-0">
+        <View className="grow items-center justify-center gap-4 px-8 min-w-0">
+          <Heading level={2}>This phone is too old for Aulora 2</Heading>
+          <Text tone="muted" size="base" className="text-center">
+            This workspace has moved to Aulora 2. The app for it needs {needs} or newer, so this one
+            stays as it is. Open the workspace in an up-to-date browser instead.
+          </Text>
+          <Text tone="muted" size="sm" className="text-center">
+            Workspaces that haven’t moved still open here. Drafts and unsent messages stay on this
+            device. You can export them.
+          </Text>
+          <Button onPress={() => void Linking.openURL(address)}>Open in browser</Button>
           {switchServer}
           <RecoveryButton />
         </View>

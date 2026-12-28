@@ -403,6 +403,15 @@ impl Face {
         }
     }
 
+    /// Beside something that they wrote. Whether they are there now says nothing about that, and
+    /// would stand between their name and the words for whoever listens.
+    pub(crate) fn of_author(self) -> Self {
+        Self {
+            status: None,
+            ..self
+        }
+    }
+
     /// The generated picture, on `surface-3`. Draw it as long as there is no uploaded one.
     pub fn drawing(&self) -> Drawing {
         if self.is_square {

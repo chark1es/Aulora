@@ -113,3 +113,26 @@ fn threads_say_why_they_are_missing_and_forget_a_channel_that_is_gone() {
     assert!(list.rows.is_empty());
     assert!(list.status.unwrap().starts_with("No threads yet."));
 }
+
+/// Someone listens to what was written, and not to whether its author is there now.
+#[test]
+fn a_message_says_nothing_of_where_its_author_is_now() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    phone.pass(100);
+    let theo = json!([person("theo", "Theo Park", None)]);
+    assert!(phone.answer("/v2/query/people.by_id", theo));
+    let face = phone.client.face(phone.account, &id("theo")).unwrap();
+    assert!(face.status.is_some());
+
+    phone.act(&Action::OpenPins(phone.account, id("general")));
+    phone.answer(PINS, json!({"items": [pinned(1, "theo")], "next": null}));
+    let pins = view(&mut phone.client).rows;
+    phone.act(&Action::OpenThreads(phone.account));
+    phone.answer(THREADS, json!({"items": [thread(1, false)], "next": null}));
+    let threads = view(&mut phone.client).rows;
+    for row in [&pins[0], &threads[0]] {
+        assert_eq!(row.spoken(), format!("{}, {}", row.title, row.detail));
+        // The picture stays.
+        assert!(row.face.is_some());
+    }
+}

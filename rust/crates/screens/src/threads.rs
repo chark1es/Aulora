@@ -16,7 +16,7 @@ use crate::{
     pins::brief,
     rows::List,
     sections::{Outcome, Part},
-    view::{Action, Badge, Row, Shape, Spot, View},
+    view::{Action, Badge, Face, Row, Shape, Spot, View},
 };
 
 const UNREADABLE: &str = "The server gave an answer that this app can’t read. Update the app.";
@@ -195,7 +195,7 @@ impl Client {
             let open = Action::OpenThread(account, root.channel.clone(), root.id.clone());
             let row = list.tap(root.id.as_str(), title, detail, open, "Open");
             row.at = Some(replies.map_or(root.at, |replies| replies.last_at));
-            row.face = face;
+            row.face = face.map(Face::of_author);
             row.badge = one.mentioned.then(|| Badge {
                 count: None,
                 spoken: "new for you".into(),
