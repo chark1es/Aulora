@@ -80,6 +80,9 @@ register(Board { /* … */ });
   5. A screen that says `unsaved` without a `draft` can't move. The shell refuses,
      and closing its window asks, even if the app goes on in the tray. After
      "Discard" the work is gone, and nobody asks again.
+- **Work on its way.** A change that waits for the server's answer belongs to the feature and not to a tab, so closing
+  the tab loses nothing. `Feature::busy` says so in one sentence, and the app asks before it ends and before someone
+  signs out.
 - **Late answers.** A `Host` belongs to one screen. `set_title`, `open` and `close`
   do nothing once the tab shows another one, also on the same route.
 - **Two tabs on one object** call `Feature::open` twice. Keep the object in one

@@ -5,7 +5,7 @@ use crate::{
     account::AccountFeature,
     instance::Handed,
     motion, open,
-    people::{Heard, People},
+    people::{Heard, People, id_of},
     session,
     sign_in::SignIn,
     tray,
@@ -13,6 +13,7 @@ use crate::{
     workspace::WorkspaceFeature,
 };
 use async_channel::Sender;
+use aulora_account::Accounts;
 use aulora_conversation::Say;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
@@ -87,6 +88,8 @@ struct Loss {
     /// Unsent messages, which all windows share. `crates/account` will store
     /// them, and then this goes away.
     drafts: bool,
+    /// Something of a feature is on its way to a server.
+    busy: bool,
 }
 
 /// What the reader agrees to lose. Windows close and people go on writing while
@@ -98,14 +101,26 @@ struct Stake {
     work: Vec<(EntityId, Work)>,
     /// Stands for the unsent messages, and for what a new screen has refused.
     texts: BTreeSet<u64>,
+    /// What features have on its way, in their words.
+    busy: Vec<SharedString>,
 }
 
 impl Stake {
+    /// What else to say in the question.
+    fn detail(&self) -> Option<String> {
+        let own = self.loss.detail().into_iter();
+        let all: Vec<&str> = own.chain(self.busy.iter().map(|words| &**words)).collect();
+        (!all.is_empty()).then(|| all.join(" "))
+    }
+
     /// Whether whoever agreed to this has agreed to `now` as well. It can have
     /// become less.
     fn covers(&self, now: &Self) -> bool {
         let call = self.loss.call || !now.loss.call;
-        call && now.work.iter().all(|work| self.work.contains(work))
+        // The words can say how far it is, so only whether there is something counts.
+        let busy = self.loss.busy || !now.loss.busy;
+        call && busy
+            && now.work.iter().all(|work| self.work.contains(work))
             && now.texts.is_subset(&self.texts)
     }
 }
@@ -150,6 +165,7 @@ impl Loss {
             work: has.work,
             stuck: has.stuck,
             drafts: has.drafts && last,
+            busy: has.busy && last,
         }
     }
 
@@ -162,17 +178,20 @@ impl Loss {
         }
     }
 
-    /// The question, what else to say, and the answer that goes ahead.
-    /// `None` if nothing is lost.
-    fn question(
-        self,
-        ending: Ending,
-    ) -> Option<(&'static str, Option<&'static str>, &'static str)> {
-        let detail = self.detail();
-        let (question, answer) = match (self.call, ending) {
+    /// The question, and the answer that goes ahead. `None` if nothing is lost.
+    fn question(self, ending: Ending) -> Option<(&'static str, &'static str)> {
+        let only_busy = self.busy && !self.work && !self.drafts;
+        Some(match (self.call, ending) {
             _ if self == Self::default() => return None,
             (true, Ending::App) => ("Leave the call and quit Aulora?", "Leave and quit"),
             (true, _) => ("Leave the call and close Aulora?", "Leave and close"),
+            (false, Ending::App) if only_busy => {
+                ("Quit Aulora before everything has arrived?", "Quit anyway")
+            }
+            (false, _) if only_busy => (
+                "Close Aulora before everything has arrived?",
+                "Close anyway",
+            ),
             (false, Ending::App) => (
                 "Quit Aulora without saving your changes?",
                 "Discard and quit",
@@ -185,8 +204,7 @@ impl Loss {
                 "Close this window without saving your changes?",
                 "Discard and close",
             ),
-        };
-        Some((question, detail, answer))
+        })
     }
 }
 
@@ -573,6 +591,8 @@ impl Desktop {
         }
         stake.loss.work = !stake.work.is_empty();
         stake.loss.drafts = !stake.texts.is_empty();
+        stake.busy = features::busy(server, cx);
+        stake.loss.busy = !stake.busy.is_empty();
         stake
     }
 
@@ -592,7 +612,7 @@ impl Desktop {
             return;
         }
         let asked = self.lost_with(&server, cx);
-        let detail = match asked.loss.detail() {
+        let detail = match asked.detail() {
             Some(lost) => format!("{lost} What Aulora has kept of {name} here is deleted."),
             None => format!("What Aulora has kept of {name} on this computer is deleted."),
         };
@@ -687,7 +707,11 @@ impl Desktop {
             work.into_iter().map(move |work| (id, work))
         };
         let work: Vec<_> = shells.iter().flat_map(work).collect();
+        // It belongs to no window, and only goes with the app.
+        let ends = closing.is_none() || last && quits;
+        let busy = if ends { self.busy(cx) } else { vec![] };
         let mut loss = Loss {
+            busy: !busy.is_empty(),
             call: self.call(cx).active,
             work: !work.is_empty(),
             stuck: any(Shell::stuck, false),
@@ -699,6 +723,7 @@ impl Desktop {
         let mut stake = Stake {
             loss,
             work: if loss.work { work } else { vec![] },
+            busy,
             ..Stake::default()
         };
         for shell in &shells {
@@ -709,7 +734,7 @@ impl Desktop {
             }
         }
         // These belong to no window. They only go with the app.
-        if closing.is_none() || last && quits {
+        if ends {
             for text in &*self.refused.borrow() {
                 let mut mark = DefaultHasher::new();
                 text.hash(&mut mark);
@@ -718,6 +743,14 @@ impl Desktop {
             }
         }
         (ending, stake)
+    }
+
+    /// What features still have on its way, for everyone who is signed in.
+    fn busy(&self, cx: &App) -> Vec<SharedString> {
+        let accounts = self.people.get().map(|people| people.read(cx).accounts());
+        let accounts = accounts.into_iter().flat_map(Accounts::all);
+        let servers = accounts.filter_map(id_of);
+        servers.flat_map(|id| features::busy(&id, cx)).collect()
     }
 
     /// The reader knows what goes with the app.
@@ -763,7 +796,7 @@ impl Desktop {
         cx: &mut App,
     ) -> bool {
         let (ending, asked) = self.losing(closing, cx);
-        let Some((question, detail, leave)) = asked.loss.question(ending) else {
+        let Some((question, leave)) = asked.loss.question(ending) else {
             return false;
         };
         let handle = window.window_handle();
@@ -792,6 +825,8 @@ impl Desktop {
         self.asking.set(Some(handle));
         // Cancel comes first, so it is the default as well as Escape.
         let answers = [PromptButton::cancel("Cancel"), PromptButton::new(leave)];
+        let detail = asked.detail();
+        let detail = detail.as_deref();
         let answer = window.prompt(PromptLevel::Warning, question, detail, &answers, cx);
         let (desktop, closing) = (self.clone(), closing.map(|shell| shell.downgrade()));
         cx.spawn(async move |cx| {
@@ -1319,13 +1354,23 @@ pub(crate) mod tests {
             // The other windows and the next one have them too.
             assert_eq!(Loss::closing(last, quits, drafts), Loss::default());
         }
-        let (_, detail, _) = drafts.question(Ending::App).unwrap();
-        assert_eq!(detail, Some("Unsent messages will be lost."));
+        assert!(drafts.question(Ending::App).is_some());
+        assert_eq!(drafts.detail(), Some("Unsent messages will be lost."));
+        let busy = Loss {
+            busy: true,
+            ..Loss::default()
+        };
+        assert_eq!(Loss::closing(true, true, busy), busy);
+        for (last, quits) in [(true, false), (false, true), (false, false)] {
+            assert_eq!(Loss::closing(last, quits, busy), Loss::default());
+        }
+        let (question, _) = busy.question(Ending::App).unwrap();
+        assert_eq!(question, "Quit Aulora before everything has arrived?");
         for ending in [Ending::Window, Ending::LastWindow, Ending::App] {
             assert_eq!(loss(false, false).question(ending), None);
-            let (question, detail, _) = loss(true, true).question(ending).unwrap();
+            let (question, _) = loss(true, true).question(ending).unwrap();
             assert!(question.starts_with("Leave the call"));
-            assert!(detail.is_some());
+            assert!(loss(true, true).detail().is_some());
         }
     }
 
@@ -1380,6 +1425,10 @@ pub(crate) mod tests {
     }
 
     /// A feature whose screen always has something to lose.
+    thread_local! {
+        /// What the editor has on its way.
+        pub(crate) static BUSY: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
     struct Editor;
     impl Feature for Editor {
         fn manifest(&self) -> Manifest {
@@ -1391,6 +1440,9 @@ pub(crate) mod tests {
         }
         fn title(&self, _: &Route) -> Option<SharedString> {
             Some("Editor".into())
+        }
+        fn busy(&self, _: &str, _: &App) -> Option<SharedString> {
+            BUSY.get().map(Into::into)
         }
         fn open(&self, _: &Route, _: Host, cx: &mut App) -> Rc<dyn Screen> {
             let takes = MANNER.get().takes;
@@ -1517,6 +1569,7 @@ pub(crate) mod tests {
     pub(crate) fn start(cx: &mut TestAppContext) -> (Rc<Desktop>, async_channel::Receiver<Event>) {
         session::reset();
         MANNER.set(Manner::default());
+        BUSY.set(None);
         cx.update(aulora_ui_gpui::init);
         features::register(Editor);
         cx.update(|cx| {

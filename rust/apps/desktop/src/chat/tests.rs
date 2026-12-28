@@ -7,7 +7,7 @@ use super::{
 use crate::{
     desktop::{
         Desktop,
-        tests::{start, type_in, windows},
+        tests::{BUSY, start, type_in, windows},
     },
     people::id_of,
 };
@@ -701,6 +701,27 @@ fn a_link_to_a_reply_opens_its_thread(cx: &mut TestAppContext) {
     let there = stage.focused(cx);
     assert!(there.contains("At the boat house"), "{there}");
     assert_eq!(stage.within(cx), Some(vec!["m1".to_owned()]));
+}
+
+#[gpui::test]
+fn the_app_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let quit = |cx: &mut TestAppContext| {
+        cx.update(|cx| stage.desktop.request_quit(cx));
+        cx.run_until_parked();
+    };
+    BUSY.set(Some("A card is still being moved."));
+    quit(cx);
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Quit Aulora before everything has arrived?");
+    assert_eq!(detail, "A card is still being moved.");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    // It has arrived, so there is nothing to ask any more.
+    BUSY.set(None);
+    quit(cx);
+    assert!(!cx.has_pending_prompt() && crate::session::has_agreed());
 }
 
 #[gpui::test]
