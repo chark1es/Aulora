@@ -805,13 +805,13 @@ impl Client {
             return vec![];
         };
         let new = &desk.making;
-        let known = own.lists.categories().iter().map(|one| &one.id);
+        let mut known = own.lists.categories().iter().map(|one| &one.id);
         let topic = new.topic.trim();
         let command = CreateChannel {
             kind: new.kind,
             name: new.name.trim().to_owned(),
             topic: (!topic.is_empty()).then(|| topic.to_owned()),
-            category: known.cloned().find(|id| Some(id) == new.category.as_ref()),
+            category: known.find(|&id| Some(id) == new.category.as_ref()).cloned(),
             private: new.private,
             members: vec![],
             roles: vec![],
@@ -836,7 +836,7 @@ impl Client {
                 continue;
             };
             let settings = &own.settings;
-            let over = |name: &mut &'static str| !settings.is_doing(&Page::Channels, *name);
+            let over = |name: &mut &'static str| !settings.is_doing(&Page::Channels, name);
             let Some(made) = desk.creating.take_if(over) else {
                 continue;
             };
