@@ -138,7 +138,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browsers: [chromium, firefox, chromium+firefox, chromium-picker, firefox-silent, firefox-relay]
+        browsers: [chromium, firefox, chromium+firefox, chromium-picker, firefox-silent, firefox-relay, chromium-relay]
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     steps:
@@ -195,6 +195,12 @@ jobs:
           if [[ $BROWSERS == firefox-relay ]]; then
             # What Firefox itself says about each candidate goes to its errors.
             export DEBUG=pw:browser MOZ_LOG=mtransport:5 R_LOG_LEVEL=7 R_LOG_DESTINATION=stderr
+          fi
+          if [[ $BROWSERS == *-relay ]]; then
+            # From whom to whom, and how large. LiveKit's checks reach the relay and
+            # don't come out of it, so an address may not be the one that is allowed.
+            sudo apt-get install -y tcpdump
+            sudo tcpdump -i any -nn -v -l 'udp and not port 53' > results/call/packets.txt 2> /dev/null &
           fi
           xvfb-run -a node tests/call/trial.mjs dist/call "$RUNNER_TEMP/livekit-server" results/call "$BROWSERS" \
             2> results/call/errors.log || { tail -c 20000 results/call/errors.log; exit 1; }

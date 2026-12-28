@@ -845,7 +845,7 @@ try {
     ? Object.entries(extras)
     : names.includes("firefox-silent")
     ? Object.entries(silent)
-    : names.includes("firefox-relay")
+    : names[0].endsWith("-relay")
     ? Object.entries(relays)
     : [...Object.entries(scenarios), ...(names.length === 1 && !names.includes("safari") ? Object.entries(extras) : [])];
   const began = Date.now();

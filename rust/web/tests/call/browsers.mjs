@@ -115,16 +115,18 @@ const firefox = () =>
     },
   });
 
+const chromium = () =>
+  playwright("chromium", {
+    channel: "chromium",
+    args: [
+      "--use-fake-ui-for-media-stream",
+      "--use-fake-device-for-media-stream=device-count=2",
+      "--autoplay-policy=no-user-gesture-required",
+    ],
+  });
+
 export const open = {
-  chromium: () =>
-    playwright("chromium", {
-      channel: "chromium",
-      args: [
-        "--use-fake-ui-for-media-stream",
-        "--use-fake-device-for-media-stream=device-count=2",
-        "--autoplay-policy=no-user-gesture-required",
-      ],
-    }),
+  chromium,
   /**
    * With its own picker, which takes the whole screen, and no other devices. In
    * CI that is the screen of xvfb.
@@ -143,5 +145,7 @@ export const open = {
   "firefox-silent": firefox,
   /** With everything that it says about its connections. */
   "firefox-relay": firefox,
+  /** To compare with. There it works. */
+  "chromium-relay": chromium,
   safari,
 };
