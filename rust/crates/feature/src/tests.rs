@@ -242,6 +242,30 @@ fn a_posted_command_is_stored_first_and_can_be_tried_again(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_shared_crate_can_bring_its_own_command(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let posting = Posting {
+        id: id("own-1"),
+        stream: "github:r1".into(),
+        name: "github.merge".into(),
+        args: json!({"number": 7}),
+        draft: None,
+    };
+    let task = cx.update(|cx| stage.access.order(posting, cx));
+    stage.wait(task, cx);
+    assert_eq!(stage.got(cx), ["Ok(())"]);
+    assert_eq!(stage.sent("github.merge", cx), 1);
+    let own = cx.update(|cx| stage.access.posted(cx)[0].id.clone());
+    assert_eq!(own, id("own-1"));
+    stage.play(cx, |server, cx| {
+        let sent = server.left("github.merge")[0]["op"].clone();
+        assert_eq!(sent, "own-1");
+        server.done("github.merge", Value::Null, cx)
+    });
+    assert!(stage.posted(cx).is_empty());
+}
+
+#[gpui::test]
 fn nothing_goes_on_without_the_account(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let board = cx.update(|cx| {
@@ -264,6 +288,19 @@ fn nothing_goes_on_without_the_account(cx: &mut TestAppContext) {
     let got = stage.got(cx);
     assert!(got.len() == 2 && got.iter().all(|got| got.contains(GONE)));
     cx.update(|_| drop(board));
+}
+
+#[gpui::test]
+fn whoever_begins_late_finds_the_connection_at_the_account(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let epoch = |cx: &mut TestAppContext| {
+        cx.update(|cx| stage.access.workspace(cx).and_then(Account::epoch))
+    };
+    let first = epoch(cx).expect("it has been there since the start");
+    stage.play(cx, Played::cut);
+    assert_eq!(epoch(cx), None);
+    stage.play(cx, Played::reconnect);
+    assert_eq!(epoch(cx), Some(first + 1));
 }
 
 /// A file of six bytes, for a server that takes four at a time.
@@ -318,6 +355,39 @@ fn a_file_goes_in_parts_and_can_be_stopped(cx: &mut TestAppContext) {
     let sending = upload(&stage, cx);
     cx.update(|_| drop(sending));
     assert_eq!(stage.sent("attachments.discard", cx), 1);
+}
+
+/// Where the app hears what features have to say.
+struct Shade {
+    said: Vec<Notice>,
+    _hears: Option<Subscription>,
+}
+
+#[gpui::test]
+fn a_notice_reaches_the_app_until_someone_signs_out(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let shade = cx.new(|cx| Shade {
+        said: vec![],
+        _hears: hear_notices(cx, |this: &mut Shade, notice, _| {
+            this.said.push(notice.clone());
+        }),
+    });
+    let route = Route::object("mail", "letter", "l1").unwrap();
+    let say = |cx: &mut TestAppContext| {
+        let route = route.clone();
+        cx.update(|cx| stage.access.notify("Theo", "The tiles are here", route, cx));
+        cx.run_until_parked();
+        shade.read_with(cx, |shade, _| shade.said.clone())
+    };
+    let notice = Notice {
+        number: stage.access.number(),
+        title: "Theo".into(),
+        words: "The tiles are here".into(),
+        route: route.clone(),
+    };
+    assert_eq!(say(cx), [notice.clone()]);
+    stage.play(cx, Played::sign_out);
+    assert_eq!(say(cx), [notice]);
 }
 
 impl Access {
