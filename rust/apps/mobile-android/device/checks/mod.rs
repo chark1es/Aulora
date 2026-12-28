@@ -51,6 +51,10 @@ const SERVER: &[(&str, Check)] = &[
         server::writes_a_note,
     ),
     (
+        "server: a letter takes no longer in a long note",
+        server::types_in_a_long_note,
+    ),
+    (
         "server: a server without calls says so",
         server::explains_calls,
     ),

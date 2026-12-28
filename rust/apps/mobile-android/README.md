@@ -379,6 +379,8 @@ workspace. The [checks](device/checks/server.rs) then do what a person does:
   channel of others. They are back after a restart, from what Android's key store sealed.
 - Without a network the app says so, and it goes on by itself once there is one again.
 - A message goes to the server, someone replies to it, and both are there after a restart, with a draft.
+- In a note, "Undo" takes back a mark for Markdown and leaves the words before it. A letter takes at most one
+  frame longer in 500 paragraphs than in a few words.
 - After signing out nothing is left, also after a restart.
 - Someone outside the workspace pastes an invite, and the channels appear.
 

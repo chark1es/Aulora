@@ -876,6 +876,17 @@ impl Typist {
         before.ok_or_else(|| "nobody answers the keyboard".into())
     }
 
+    /// Waits until the app has done all of the above.
+    pub fn waits(&self) -> Outcome {
+        let answers = android(|env| {
+            let before = self.0.get_text_before_cursor(env, 1, 0)?;
+            Ok(!before.is_null())
+        })?;
+        answers
+            .then_some(())
+            .ok_or_else(|| "nobody answers the keyboard".into())
+    }
+
     /// Nothing if nobody answered, which isn't the same as a cursor at the start.
     fn asks_before(&self) -> Outcome<Option<String>> {
         android(|env| {

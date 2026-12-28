@@ -499,39 +499,53 @@ fn signed_in(phone: &Phone) -> Outcome {
     lists(phone)
 }
 
-/// Someone makes a note and writes in it: the first screen with fields that others can change
-/// too. What they typed stays through a rotation, and gets a mark for Markdown where the cursor
-/// is.
-pub fn writes_a_note(phone: &Phone) -> Outcome {
-    const NAME: &str = "Name of the note";
-    const TITLE: &str = "Title";
-    const TEXT: &str = "Text, with Markdown";
+const TITLE: &str = "Title";
+const TEXT: &str = "Text, with Markdown";
+
+/// Theo makes a note, which opens in its text with the keyboard.
+fn makes_a_note(phone: &Phone, name: &str) -> Outcome {
     signed_in(phone)?;
     let row = phone.find_start("Notes")?;
     phone.press(row.label())?;
     press_button(phone, "New note")?;
     field(phone, TITLE)?;
-    phone.set_text(TITLE, NAME)?;
+    phone.set_text(TITLE, name)?;
     press_button(phone, "Create")?;
-
-    // It opens in the text, which is empty, with the keyboard.
     let text = phone.until("the text of the note", 20, || {
         Ok(phone.app()?.into_iter().find(|node| node.hint == TEXT))
     })?;
     ensure!(text.text.is_empty(), "a new note has “{}” in it", text.text);
     let title = field(phone, TITLE)?;
-    ensure!(title == NAME, "the note is called “{title}”");
+    ensure!(title == name, "the note is called “{title}”");
     phone.until("the cursor in the text", 10, || {
         let mut nodes = phone.app()?.into_iter();
         Ok(nodes
             .find(|node| node.hint == TEXT && node.focused)
             .map(drop))
-    })?;
-    audit(phone, "a page", &[("Back", BUTTON), ("Bold", BUTTON)])?;
+    })
+}
+
+/// Someone makes a note and writes in it: the first screen with fields that others can change
+/// too. What they typed stays through a rotation, and gets a mark for Markdown where the cursor
+/// is.
+pub fn writes_a_note(phone: &Phone) -> Outcome {
+    makes_a_note(phone, "Name of the note")?;
+    let buttons = [("Back", BUTTON), ("Undo", BUTTON), ("Bold", BUTTON)];
+    audit(phone, "a page", &buttons)?;
     phone.picture("note-written")?;
 
     let keyboard = phone.connect()?;
     keyboard.commit("Bring ")?;
+    // The marks are one step, and the words before them another.
+    press_button(phone, "Bold")?;
+    holds(phone, TEXT, "Bring ****")?;
+    press_button(phone, "Undo")?;
+    holds(phone, TEXT, "Bring ")?;
+    press_button(phone, "Redo")?;
+    holds(phone, TEXT, "Bring ****")?;
+    press_button(phone, "Undo")?;
+    holds(phone, TEXT, "Bring ")?;
+    // Between the marks.
     press_button(phone, "Bold")?;
     keyboard.commit("maps")?;
     holds(phone, TEXT, "Bring **maps**")?;
@@ -545,6 +559,49 @@ pub fn writes_a_note(phone: &Phone) -> Outcome {
     press_button(phone, "Done")?;
     phone.find("Bring maps")?;
     phone.picture("note-read")
+}
+
+/// How much longer a letter may take in a long note than in a short one: one frame at 60 pictures
+/// a second.
+const FRAME: f64 = 1000. / 60.;
+
+/// Fails if letters take a frame longer in a note of 500 paragraphs than in an empty one. The time
+/// between this and the app is in both.
+pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
+    makes_a_note(phone, "The whole tour")?;
+    let keyboard = phone.connect()?;
+    let per_letter = || -> Outcome<f64> {
+        let words = "along the ridge and down ".repeat(4);
+        let begun = Instant::now();
+        for letter in words.chars() {
+            keyboard.commit(letter.encode_utf8(&mut [0; 4]))?;
+            keyboard.waits()?;
+        }
+        Ok(begun.elapsed().as_secs_f64() * 1000. / words.len() as f64)
+    };
+    // The first letters load what the next ones need.
+    per_letter()?;
+    let short = per_letter()?;
+    let paragraph = "\n\nFrom the hut along the ridge, and down to the lake before noon.";
+    keyboard.commit(&paragraph.repeat(500))?;
+    keyboard.waits()?;
+    phone.until("the long text in the field", 20, || {
+        Ok((field(phone, TEXT)?.len() > paragraph.len() * 500).then_some(()))
+    })?;
+    // It is saved after a pause, which would be in the time otherwise. What stands there now can
+    // still be about the letters before.
+    sleep(Duration::from_secs(3));
+    phone.find("Saved")?;
+    let long = per_letter()?;
+    phone.note(&format!(
+        "a letter takes {long:.1} ms in 500 paragraphs, and {short:.1} ms in a few words"
+    ))?;
+    let more = long - short;
+    ensure!(
+        more < FRAME,
+        "a letter takes {more:.1} ms more in a long note"
+    );
+    Ok(())
 }
 
 fn holds(phone: &Phone, hint: &str, wanted: &str) -> Outcome {

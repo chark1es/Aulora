@@ -25,6 +25,9 @@ use super::{
 };
 use crate::{android::*, app::App};
 
+/// In front of the buttons for Markdown, because an Android keyboard has no key for them.
+const UNDO: jint = 148;
+const REDO: jint = 149;
 /// The first of the buttons for Markdown.
 const FIRST_FORMAT: jint = 150;
 /// The names that are offered for the first field. Those for the next ones follow.
@@ -32,6 +35,10 @@ const FIRST_NAME: jint = 200;
 /// The rows, and the buttons at their ends.
 const FIRST_ROW: jint = 1_000;
 const FIRST_MORE: jint = 1_000_000;
+
+// What Android's own menu for a field calls the same: values of `android.R.id`.
+const MENU_UNDO: jint = 0x0102_0032;
+const MENU_REDO: jint = 0x0102_0033;
 
 // Values of `InputType`.
 const LINE: jint = 0x1 | 0x4000;
@@ -120,6 +127,8 @@ impl Field {
         })
     }
 
+    /// With another text Android forgets what can be undone, so nobody can take away the words of
+    /// somebody else with that.
     fn put(&self, env: &mut Env, fill: &Fill) -> Result<Typing> {
         set_text(env, self.edit.as_ref(), &fill.text)?;
         set_text(env, &self.locked, &fill.text)?;
@@ -131,6 +140,15 @@ impl Field {
         });
         self.edit.select(env, from, to)?;
         self.typing(env)
+    }
+
+    /// Takes back the last step, or makes it again. False if there was nothing to do.
+    fn undo(&self, env: &mut Env, item: jint) -> Result<bool> {
+        let view: &TextView = self.edit.as_ref();
+        let before = text_of(env, view)?;
+        // Android says yes to it either way.
+        view.on_text_context_menu_item(env, item)?;
+        Ok(text_of(env, view)? != before)
     }
 
     /// Changes a part of the text as if someone had typed it, so that Android can undo it.
@@ -172,7 +190,7 @@ impl Field {
     }
 }
 
-/// The buttons for Markdown, in one line that scrolls sideways.
+/// "Undo", "Redo" and the buttons for Markdown, in one line that scrolls sideways.
 fn new_formats<'local>(
     env: &mut Env<'local>,
     host: &Host,
@@ -181,7 +199,9 @@ fn new_formats<'local>(
     let context: &Context = host.activity.as_ref();
     let scroll = HorizontalScrollView::new(env, context)?;
     let line = LinearLayout::new(env, context)?;
-    for (id, (_, label)) in (FIRST_FORMAT..).zip(&FORMATS) {
+    let formats = FORMATS.iter().map(|(_, label)| *label);
+    let formats = (FIRST_FORMAT..).zip(formats);
+    for (id, label) in [(UNDO, "Undo"), (REDO, "Redo")].into_iter().chain(formats) {
         let button = host.style.button(env, context, id, label, None, click)?;
         add(env, &line, &button, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
     }
@@ -384,6 +404,24 @@ impl PaperScreen {
         Ok(())
     }
 
+    /// In the last field, like the buttons beside it.
+    fn undo(&self, env: &mut Env, again: bool) -> Result<()> {
+        let Some(field) = self.fields.last() else {
+            return Ok(());
+        };
+        // Whoever keeps the text hears of what was typed before that.
+        self.tell(env)?;
+        let (item, nothing) = if again {
+            (MENU_REDO, "There is nothing to do again")
+        } else {
+            (MENU_UNDO, "There is nothing to undo")
+        };
+        if field.undo(env, item)? {
+            return self.tell(env);
+        }
+        say(env, field.edit.as_ref(), nothing)
+    }
+
     fn mark(&self, env: &mut Env, at: jint) -> Result<()> {
         let found = usize::try_from(at).ok().and_then(|at| FORMATS.get(at));
         let last = self.fields.len().checked_sub(1);
@@ -488,6 +526,7 @@ impl Screen for PaperScreen {
                 self.tell(env)?;
                 return self.app.take_offer(env, &self.at, at, &name);
             }
+            UNDO | REDO => return self.undo(env, id == REDO),
             FIRST_FORMAT..FIRST_NAME => return self.mark(env, id - FIRST_FORMAT),
             _ => self.buttons.action(id),
         };
