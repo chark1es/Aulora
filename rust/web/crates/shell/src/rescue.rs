@@ -91,7 +91,7 @@ pub(crate) fn unsent(store: &Store, streams: &[&str]) -> (Vec<Rescued>, Vec<(Str
     let mut drafts = vec![];
     for stream in streams {
         if stream.starts_with("chat:") {
-            let texts = store.drafts(stream).unwrap_or_default().into_iter();
+            let texts = store.drafts(stream).unwrap_or_default().texts.into_iter();
             drafts.extend(texts.filter(|text| has_words(text)).map(unnamed));
         } else {
             drafts.extend(named(store, stream, &places(store, stream)));

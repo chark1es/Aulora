@@ -199,7 +199,7 @@ impl Job {
                 return Some(Back {
                     account: self.account,
                     book: read(store, &stream, SLOT).map(Box::new),
-                    list: read(store, &stream, LIST).unwrap_or_default(),
+                    list: read(store, &stream, LIST).map(Box::new).unwrap_or_default(),
                 });
             }
             Work::Keep(book) => keep(store, &stream, SLOT, &*book),
