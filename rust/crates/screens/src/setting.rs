@@ -554,7 +554,8 @@ fn written(paper: &Paper) -> Option<(&Page, &[Field])> {
         | Paper::Note(_)
         | Paper::NoteName(_)
         | Paper::People(_)
-        | Paper::Drive(_) => None,
+        | Paper::Drive(_)
+        | Paper::Services(_) => None,
     }
 }
 
@@ -709,7 +710,7 @@ impl Client {
         if self.accounts.enter().is_some() {
             return self.act(&Action::Back, &Typed::default(), now);
         }
-        let mut out = vec![];
+        let mut out = self.leave_visits(false, now);
         for account in self.sections.setting.accounts() {
             out.extend(self.with_settings(account, now, |settings, accounts, now| {
                 settings.forget_visit(false);

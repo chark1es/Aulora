@@ -67,7 +67,7 @@ bind! { RingtoneManager => "android.media.RingtoneManager",
 bind! { TimeZone => "java.util.TimeZone",
     methods {
         static fn get_default() -> TimeZone,
-        fn get_offset(at: jlong) -> jint,
+        fn get_id { sig = () -> JString, name = "getID" },
     },
 }
 

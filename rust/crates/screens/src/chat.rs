@@ -600,6 +600,7 @@ impl Client {
         }
         out.extend(self.follow_settings(now));
         out.extend(self.follow_threads());
+        out.extend(self.follow_services(now));
         out.extend(self.follow_people(now));
         out.extend(self.follow_drive(now));
         self.follow_making(now);
@@ -704,11 +705,15 @@ impl Client {
             Say::Rested => self.rested(account),
             // The phones ask about a file before they hand it over.
             Say::Send { .. } => {}
+            // Whoever posted it knows it. The others have none with this ID.
             Say::Written { id, result } => {
-                let now = self.now;
-                return self
-                    .with_boards(account, now, |boards, now| boards.written(&id, result, now));
+                let (now, own) = (self.now, result.clone());
+                let mut out =
+                    self.with_boards(account, now, |boards, now| boards.written(&id, own, now));
+                out.extend(self.posted(account, &id, result));
+                return out;
             }
+            // The services look at it with everything else, in `follow_services`.
             Say::Posted => return self.tell_posted(account),
             // The menu of a message asks for them, and the picker keeps its own.
             Say::Recent => {}

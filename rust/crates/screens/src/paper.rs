@@ -35,6 +35,8 @@ pub enum Paper {
     People(crate::people::Text),
     /// Something about a file.
     Drive(crate::drive::Text),
+    /// Something that is planned, or that goes to another service.
+    Services(crate::services::Text),
 }
 
 /// The buttons for Markdown, with their names.

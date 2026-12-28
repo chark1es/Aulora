@@ -579,6 +579,7 @@ mod tests {
             transcript: None,
             question: None,
             ended: None,
+            goes_on: true,
             outputs: vec![],
             output: None,
         }

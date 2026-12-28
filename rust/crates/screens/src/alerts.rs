@@ -20,11 +20,12 @@ pub use crate::reach::Allowed;
 use crate::{
     Client, Pane, board,
     calling::Act,
-    chat::{Hint, Room},
+    chat::Room,
     lasting,
     reach::{Known, Reach},
     rooms::Errand,
     sections::is_there,
+    services,
     view::{Action, Row},
 };
 
@@ -732,6 +733,9 @@ impl Client {
         let place = match self.panes.top() {
             Some(Pane::ForYou) => Place::ForYou,
             Some(Pane::Room(room)) => place_of(room),
+            Some(Pane::Services(services::Pane::Meeting(meeting))) => Place::Meeting {
+                meeting: meeting.clone(),
+            },
             Some(Pane::Board(board::Pane::Card(card))) => Place::Card {
                 board: None,
                 card: card.clone(),
@@ -839,6 +843,10 @@ impl Client {
                 let room = room(channel, Some(thread));
                 self.panes.push(account, Pane::Room(room));
             }
+            Place::Meeting { meeting } => {
+                let pane = services::Pane::Meeting(meeting.clone());
+                self.panes.push(account, Pane::Services(pane));
+            }
             Place::Card { board, card } if self.has_boards(account) => {
                 // The way back leads to its board.
                 let board = board.clone().map(board::Pane::Board);
@@ -847,9 +855,11 @@ impl Client {
                 }
             }
             Place::Review { repository, number } => {
-                // GitHub leads from here to an issue too.
-                let page = format!("https://github.com/{repository}/pull/{number}");
-                self.hints.push(Hint::Open(page));
+                self.open_review(account, repository, *number);
+            }
+            Place::Connections => {
+                self.panes
+                    .push(account, Pane::Services(services::Pane::Connections));
             }
             _ => {
                 self.panes.push(account, Pane::ForYou);

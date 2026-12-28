@@ -16,7 +16,7 @@ use aulora_client_notices::Cue as Bell;
 /// A short sound in a call, which the app computes and plays.
 pub use aulora_media::audio::Cue;
 use aulora_media::{
-    control::{CallKind, JoinTarget},
+    control::{CallKind, JoinTarget, Refusal},
     engine::{CallView, Command, Engine, ParticipantView, Phase, TileKey},
     session::TranscriptNotice,
     transport::Source,
@@ -52,6 +52,8 @@ pub enum Act {
     Deafen(bool),
     /// Yes to moving the call here from another device.
     TakeOver,
+    /// Yes to putting everyone out who isn’t invited to the meeting.
+    PutOut,
     /// Closes a question, or what became of the last call.
     Dismiss,
     /// Puts a picture in front, or back.
@@ -149,6 +151,16 @@ pub struct Transcript {
     pub unheard: Option<&'static str>,
 }
 
+/// Something to answer before someone comes into a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub text: String,
+    /// What a yes does, and the words on its button.
+    pub yes: (Act, &'static str),
+    /// The words on the button for [`Act::Dismiss`].
+    pub no: &'static str,
+}
+
 /// Everything that a phone shows of the call that someone is in, on its screen, in a notice of
 /// the system, and in the line above other screens.
 #[derive(Clone, Debug, PartialEq)]
@@ -173,10 +185,13 @@ pub struct Call {
     /// Stands there as long as the call is being transcribed. Tell the client when it is drawn,
     /// with [`Client::notice_shown`]: nobody hears them before it has stood for a while.
     pub transcript: Option<Transcript>,
-    /// Asks whether to move it here from another device.
-    pub question: Option<&'static str>,
+    /// Whether to move it here from another device, or to put others out of it.
+    pub question: Option<Question>,
     /// Why the last one ended, or why nobody could join.
     pub ended: Option<String>,
+    /// Someone is in a call. That stays so if they couldn't come into another one, whatever
+    /// there is to say about that.
+    pub goes_on: bool,
     pub outputs: Vec<Output>,
     pub output: Option<i32>,
 }
@@ -184,7 +199,7 @@ pub struct Call {
 impl Call {
     /// Whether someone is in it, or comes into it.
     pub fn is_on(&self) -> bool {
-        self.question.is_none() && self.ended.is_none()
+        self.goes_on || (self.question.is_none() && self.ended.is_none())
     }
 
     /// For the line above the other screens.
@@ -200,11 +215,8 @@ impl Call {
 
     /// The buttons, the most important first. The app may draw them as signs with these names.
     pub fn buttons(&self) -> Vec<(Act, &'static str)> {
-        if self.question.is_some() {
-            return vec![
-                (Act::TakeOver, "Move it here"),
-                (Act::Dismiss, "Leave it there"),
-            ];
+        if let Some(question) = &self.question {
+            return vec![question.yes.clone(), (Act::Dismiss, question.no)];
         }
         if self.ended.is_some() {
             return vec![(Act::Dismiss, "Close")];
@@ -246,6 +258,8 @@ pub(crate) struct Calling {
     notice_drawn: bool,
     /// Why the last thing that they did went nowhere.
     unsent: Option<&'static str>,
+    /// The meeting that they joined last, by its account. Any other call takes its place.
+    pub meeting: Option<(u64, Id)>,
     outputs: Vec<Output>,
     output: Option<i32>,
     /// The account whose call comes after the one that is being left.
@@ -417,18 +431,38 @@ impl Client {
         let account = self.accounts.account(number)?;
         let snapshot = view.call.as_ref();
         let live = self.live(number, &view);
-        let ended = view.refusal.as_ref().map(words::refusal);
+        let elsewhere = view.elsewhere.is_some().then(|| Question {
+            text: words::ELSEWHERE.to_owned(),
+            yes: (Act::TakeOver, "Move it here"),
+            no: "Leave it there",
+        });
+        let in_use = match &view.refusal {
+            Some(Refusal::InUse { count, .. }) => Some(Question {
+                text: words::in_use(*count),
+                yes: (Act::PutOut, "Start the meeting"),
+                no: "Not now",
+            }),
+            _ => None,
+        };
+        // It is a question, and nothing has ended.
+        let refusal = view.refusal.as_ref().filter(|_| in_use.is_none());
+        let ended = refusal.map(words::refusal);
         let ended = ended.or_else(|| words::notice(&view));
         let ended = ended.or(calling.unsent).map(str::to_owned);
-        let question = view.elsewhere.is_some().then_some(words::ELSEWHERE);
+        let question = elsewhere.or(in_use);
+        let goes_on = snapshot.is_some() && view.phase != Phase::Idle;
         if snapshot.is_none() && ended.is_none() && question.is_none() && view.phase == Phase::Idle
         {
             return None;
         }
-        let channel = live.and_then(|live| live.channel.as_ref());
+        // The engine knows it from the answer already. The stream can say it later.
+        let channel = snapshot.and_then(|call| Id::new(call.channel.as_ref()?.0.as_str()));
         Some(Call {
             account: number,
-            title: title(account, channel),
+            title: match self.meeting_in(number, &view) {
+                Some(meeting) => meeting.title.clone(),
+                None => title(account, channel.as_ref()),
+            },
             state: match view.phase {
                 // What is wrong now comes first, because it passes.
                 Phase::Connected => trouble(&view).or_else(|| {
@@ -452,6 +486,7 @@ impl Client {
             }),
             question,
             ended,
+            goes_on,
             outputs: calling.outputs.clone(),
             output: calling.output,
         })
@@ -582,11 +617,17 @@ impl Client {
             Act::TakeOver => {
                 self.order(account, Command::TakeOver);
             }
+            Act::PutOut => self.put_out(account),
             Act::Dismiss => {
                 if self.calling.unsent.take().is_none() {
                     self.order(account, Command::Dismiss);
                 }
-                self.close_call(account);
+                if self.call().is_some_and(|call| call.goes_on) {
+                    // They stay in the one that they were in.
+                    self.calling.meeting = None;
+                } else {
+                    self.close_call(account);
+                }
             }
             Act::Pin(tile) => self.calling.stage.pin(tile),
         }
@@ -612,7 +653,20 @@ impl Client {
         self.enter_call(account, target);
     }
 
-    fn enter_call(&mut self, account: u64, target: JoinTarget) {
+    /// Says yes for the people whom the question named, and for nobody who came later.
+    fn put_out(&mut self, account: u64) {
+        let view = self.calling.calls.as_ref().and_then(Calls::view);
+        let view = view.filter(|(number, _)| *number == account);
+        if let Some(Refusal::InUse { again, .. }) = view.and_then(|(_, view)| view.refusal) {
+            self.enter_call(account, again);
+        }
+    }
+
+    pub(crate) fn enter_call(&mut self, account: u64, target: JoinTarget) {
+        let meeting = match &target {
+            JoinTarget::Meeting { meeting, .. } => Id::new(meeting.0.as_str()),
+            JoinTarget::Channel { .. } | JoinTarget::Call(_) => None,
+        };
         self.calling.camera.forget();
         let joins_muted = self.calling.tuning.settings.join_muted;
         let settings = self.engine_settings();
@@ -627,6 +681,7 @@ impl Client {
         self.calling.unsent = sent.err().map(words::unsent);
         if sent.is_ok() {
             self.calling.next = is_switch.then_some(account);
+            self.calling.meeting = meeting.map(|meeting| (account, meeting));
             // The way in is behind them.
             self.panes
                 .cut_in(&account, |pane| matches!(pane, Pane::Before(_)));

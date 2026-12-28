@@ -19,7 +19,7 @@ use crate::{
     pictures::{Key, What},
     prose::Prose,
     reacting::in_words,
-    setting,
+    services, setting,
     text::Mark,
 };
 
@@ -176,6 +176,8 @@ pub enum Action {
     Channels(u64, channels::Act),
     /// Something about files.
     Drive(u64, drive::Act),
+    /// Something about meetings, GitHub, or the accounts at other services.
+    Services(u64, services::Act),
     /// Everything that waits for someone in a workspace.
     OpenForYou(u64),
     /// Where an entry of that leads, with its own ID. It is seen then.
@@ -254,6 +256,11 @@ pub enum Spot {
     Drive(u64),
     Files(u64),
     File(u64),
+    Meetings(u64),
+    /// The meetings that are over.
+    Past(u64),
+    GitHub(u64),
+    Repositories(u64),
     /// Where something from another app goes.
     Sharing,
     /// Unsent messages of 1.x: this account's, or everybody's.
@@ -277,6 +284,10 @@ impl Spot {
             | Self::Drive(number)
             | Self::Files(number)
             | Self::File(number) => Some(number),
+            Self::Meetings(number)
+            | Self::Past(number)
+            | Self::GitHub(number)
+            | Self::Repositories(number) => Some(number),
             Self::Earlier(number) => number,
         }
     }

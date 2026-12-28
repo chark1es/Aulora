@@ -561,6 +561,10 @@ impl Client {
             return;
         }
         for row in &mut view.rows {
+            let tap = row.tap.as_ref().map(|(tap, _)| tap);
+            if let Some(badge) = tap.and_then(|tap| self.waits_behind(number, tap)) {
+                row.badge = Some(badge);
+            }
             let Some((Action::OpenChannel(_, channel), _)) = &row.tap else {
                 continue;
             };
@@ -629,6 +633,7 @@ impl Client {
             crate::Pane::People(pane) => pane.list(),
             crate::Pane::Channels(pane) => pane.list(),
             crate::Pane::Drive(pane) => pane.list(),
+            crate::Pane::Services(pane) => pane.list(),
             _ => None,
         };
         Some((*self.panes.here()?, of?))
@@ -742,6 +747,9 @@ impl Client {
                         let file = desk.zip(file).and_then(|(desk, file)| desk.known(file));
                         let people = file.into_iter().flat_map(|file| &file.people);
                         wanted.people.extend(people.map(|own| own.user.clone()));
+                    }
+                    crate::Pane::Services(pane) => {
+                        self.wanted_by_services(account, pane, &mut wanted);
                     }
                     crate::Pane::Room(room) => {
                         wanted.people.extend(beside::authors(&self.rooms, room));

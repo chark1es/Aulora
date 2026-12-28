@@ -78,9 +78,15 @@ impl Phone {
 
     /// The body of the request that waits there.
     pub(super) fn body(&self, path: &str) -> Value {
+        let found = self.body_of(path);
+        found.unwrap_or_else(|| panic!("nothing went to {path}"))
+    }
+
+    /// The same, or nothing if there is none.
+    pub(super) fn body_of(&self, path: &str) -> Option<Value> {
         let requests = sent(&self.out);
         let found = requests.into_iter().find(|(_, to, _)| *to == path);
-        found.unwrap_or_else(|| panic!("nothing went to {path}")).2
+        found.map(|(_, _, body)| body)
     }
 
     /// Presses the button or the row with these words.

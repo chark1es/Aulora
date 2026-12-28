@@ -35,6 +35,7 @@ desktop has its own screens.
 | [`tuning`](src/tuning.rs) | What someone chose for calls on this phone, and what the app keeps of it |
 | [`review`](src/review.rs) | A workspace without a server, for whoever reviews the app for a store |
 | [`licences`](src/licences.rs) | What others made that is in the app |
+| [`services`](src/services/mod.rs) | Planned meetings, GitHub, and the accounts at other services |
 | [`account`](src/account/mod.rs), [`setting`](src/setting.rs) | One's own account, and the state of all settings |
 | [`log`](src/log.rs) | What went wrong on this phone |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
@@ -355,6 +356,34 @@ nothing in them, so every file says that the desktop app does that.
 - **Pictures, pages and whole files** are loaded like those of messages: `Client::load` takes a `pictures::What`, and
   brings `Chore::Part`. Give it the longest side of the picture on the screen, which decides how large the server draws
   a page. If the address of a page has ended, a new one is asked for by itself.
+
+## Meetings
+
+[`services`](src/services/mod.rs) runs one `Services` of [`aulora-connections`](../connections/README.md) for each account,
+also while no screen shows it. Its work goes to the store with everything else, and its orders to the account's outbox.
+
+- **Tell it the time zone** with `use_zone`, at the start and whenever the app comes to the front: its name, and a function
+  that says how far the clocks are ahead of UTC at any moment, also one that is months away.
+- **The form** has fields for its title and description. Everything else is chosen from lists, so nobody writes a day or
+  a time. It is a draft in the account's sealed store until the server has the meeting.
+- **Whoever waits at a door** goes in by themselves when it opens, but only while they look at the phone and have a
+  connection. In another call they are told instead.
+- **Nothing reminds of a meeting on the phone itself.** The server sends a notice when it opens, and that leads here.
+
+A `Call::question` can also be about a meeting whose channel is in use. `Call::goes_on` says that someone is still in a call,
+whatever there is to say about another one: don't give the sound back then.
+
+## GitHub and connected accounts
+
+The same module has the page for accounts at GitHub and Google. A question with what Aulora may do comes before the
+browser, and another one with the name of the account after it. Nothing is connected without that yes.
+
+- **The browser** opens with `Do::Browse` and comes back as after a sign-in, through `Client::returned`. The app may end
+  meanwhile. Say `visit_closed` or `no_browser` as for a sign-in.
+- **An issue or a pull request** is a list of rows: Markdown is [`prose`](src/prose.rs), and so are the lines of a change.
+  A row with a link opens it.
+- **A comment** is a draft in the sealed store. After that it stands below the others as not sent, until GitHub has it.
+- **Names of repositories** are never in `Client::place`, because that goes into a plain file.
 
 ## Notices
 
