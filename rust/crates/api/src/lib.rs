@@ -6,12 +6,16 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub mod access;
+pub mod calls;
 pub mod chat;
 mod frame;
+pub mod guests;
 mod id;
 pub mod identity;
+pub mod meetings;
 pub mod notifications;
 pub mod people;
+pub mod transcripts;
 pub use frame::{Client, Server};
 pub use id::Id;
 

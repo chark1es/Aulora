@@ -57,6 +57,98 @@ These were checked because they may look like changes.
 - A bot holds exactly its grants and never the rights of everyone.
 - All 200 decisions of the M0c answer key.
 
+## Calls
+
+### Can break something that works today
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Two people were connected directly, and LiveKit was optional. | Every call goes through LiveKit. Without it calls are off. | Servers without LiveKit | Install with `--calls`, or run a LiveKit and set `LIVEKIT_*` |
+| Everyone in a call could speak. `Speak` was in the role editor and did nothing. | Without `Speak` one can only listen. | People to whom a role or an override denies it. New workspaces give it to everyone | Nothing, if nobody was denied it. The server can list everyone it affects, by role and override |
+| A timeout, a kick or a lost channel didn't end a running call. | The person is out at once, and their token is refused. | People who lose access during a call | Nothing |
+| Calls went on after a channel was archived or calls were turned off. | They end. Without video, cameras go off. | People in such a call | Nothing |
+
+### Different
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| The app sent a heartbeat every few seconds, and lost its seat after 45 without one. | LiveKit says who is there. A lost app keeps its seat for 75 seconds, because apps try to come back for a minute. | Others see someone who crashed for up to two minutes | Nothing |
+| Signing out left the call running. | It ends the seat, also when the session is ended from another device. | People who sign out during a call | Nothing |
+| Whoever started a ringing call and opened it again had answered it. | It goes on ringing. | People whose app restarts while it rings | Nothing |
+| A conversation rang everyone in it. | It rings only those who could answer, so nobody in a timeout. | People in a timeout | Nothing |
+| Calls and camera had one token for 4 hours and screens another for an hour. | One token for ten minutes, for one device and one room. | Nobody. The app gets a new one for each connection | Nothing |
+| Tokens let an old connection of the same person in. | Each entry has an identity of its own, and the earlier one is refused. | Nobody | Nothing |
+| A call could last without its media server. | It ends after five minutes, if neither the server nor any app in it reaches LiveKit. | People in a call during a long outage | Nothing |
+
+### New
+
+| What | Who may |
+| --- | --- |
+| Taking someone's microphone away for the rest of the call, and giving it back | `ModerateAudio`, over people with a lower role |
+| Putting someone out for the rest of the call, and letting them back in | Whoever may end the call, over people with a lower role |
+
+Both are in the audit log, and so is a moderator's end of a call that they aren't in. Conversations have
+no moderators.
+
+### The same as 1.x
+
+- One call for each voice channel or conversation, one seat for each person, and one share at a time.
+- Ringing for 60 seconds. The first answer stops it for everyone in a group.
+- Taking a call over from another of your devices has to be confirmed first.
+- Five minutes alone, Stay, and `AULORA_CALL_ALONE_TIMEOUT_SECONDS`.
+- Participants, the person who started it, and holders of `MuteMembers` or `MoveMembers` can end a call.
+- Relay sign-ins, with the same variables and limits.
+- No history of calls. An import brings none.
+
+## Meetings
+
+### Can surprise someone
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| An invitation of everyone's role let nobody in. | It invites every member. | People who chose it for a planned call | Look at planned calls that name this role |
+| A planned call in a private channel was in everyone's list. | Only people in the channel see it. | Members who aren't in the channel | Nothing |
+| Whoever was in the channel's call stayed when an invite-only meeting began there. | The first invited person who joins is asked. If they agree, the room is the meeting's, and people who aren't invited are put out and told why. Until then everything stays as it is. | People in the channel at that moment | Plan the meeting without a channel |
+| A setting in the app was enough to send summaries to a model in the own network, or over http. | The host must also be in `SUMMARY_ALLOWED_HOSTS`. Everything else has to be a public https address, also after its name was looked up. | Servers with a model at home. The import and the settings say so | Set `SUMMARY_ALLOWED_HOSTS=ollama:11434`, with the host and port of the service |
+| The key for summaries went to any address that was entered. | A new address needs the key again. | Whoever changes the settings | Enter the key once more |
+
+### Different
+
+| 1.x | 2.0 | Who notices |
+| --- | --- | --- |
+| Invited people needed `ViewScheduledCalls` to see their meeting. | An invitation is enough. | Invited people without that permission |
+| Someone who was turned away could ask again at once by leaving first. | They wait a minute either way. | People who knock |
+| Hidden meetings used up places in the list of past ones. | The list is always full. | People with many meetings |
+| Keeping your voice out of a transcript was only in the app. | The server refuses it too, also from an old app. | Nobody |
+| A lost answer to the transcriber ended that person's transcript. | The same lines again get the same answer. | People with a bad connection to the transcriber |
+| Someone in a timeout could ask for a summary. | They can only read. | People in a timeout |
+| A new summary that was stopped halfway hid the old one. | The old one stays. | Whoever asks for another summary |
+| Turning guests off left them in the call. | They are out at once. | Guests in a call |
+| The names of guests lost look-alike characters. | Only characters that change the text around them go. | Nobody |
+
+### New
+
+| What | Who may |
+| --- | --- |
+| Closing the door of a meeting, so that nobody new gets in without asking | Its hosts |
+| Silencing and removing people in the meeting's call while it runs, except administrators and people with a higher role. It is in the audit log | Its hosts |
+| Seeing why one was put out of a call, and whom to ask to be let in again | Whoever was put out |
+| Searching what was said in all transcripts | `ViewTranscripts` |
+| Exporting a transcript with its summary as Markdown | `ViewTranscripts` |
+| A notice when a meeting opens, when it is planned, changed or cancelled, and when someone knocks | Everyone it concerns, once notifications use it |
+| A copy of a meeting in one's own calendar | Everyone who sees the meeting, once a calendar is connected |
+
+### The same as 1.x
+
+- No repeating meetings. 1.x had none either.
+- Titles, descriptions, names of guests, what was said and summaries are sealed.
+- The limits for meetings, links, guests and transcripts, and all their permissions.
+- Whoever may read transcripts reads all of them.
+- The requests of the transcriber, the prompts for summaries, and their provider and addresses.
+- Transcripts are kept for 30 days unless the settings say otherwise.
+- An import brings meetings, guest links, transcripts and the settings. Links that people have sent go on
+  working. Waiting rooms and guests' visits stay behind, because every call has ended.
+
 ## Identity
 
 | 1.x | 2.0 | Who notices | What an operator can do |
