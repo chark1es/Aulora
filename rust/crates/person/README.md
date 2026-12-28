@@ -22,6 +22,14 @@ if pace.is_too_slow() { /* the camera goes off, with a word on why */ }
 - **SIMD** comes from the compiler, because all sums are over arrays of eight. On 64-bit Intel, AMD and ARM it is
   always there. A Wasm file needs `-C target-feature=+simd128`, and a program of its own with `opt-level = 3`:
   a program that is built to be small stays without SIMD, also if only this package has another level.
+- **The time for a picture,** on GitHub's Linux machine on 28 December 2026, over 60 pictures. The engine's trial
+  measures it again in each run:
+
+  | | With SIMD | Without |
+  | --- | --- | --- |
+  | Chromium | 5.1 ms, at most 5.9 | 14.1 ms, at most 15.1 |
+  | Firefox | 5.4 ms, at most 7.0 | 14.5 ms, at most 16.0 |
+
 - **A slow computer** gets a mask for every other picture, by the limits of 1.x. If even that is too much,
   [`Pace`](src/pace.rs) says so, and then the camera has to go off. Never show the room instead.
 - **Blend each mask into the last one,** or the edge of a person flickers. 1.x takes 60 % of the new one.

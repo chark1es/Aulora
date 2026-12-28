@@ -26,8 +26,9 @@ const limits = [
   ["Fonts", /\.ttf$/, 120_000],
   // Its weights alone are 87 kB, which nothing makes smaller.
   ["When chosen: the noise network", /^quiet\..*\.wasm$/, 160_000],
-  // Its weights alone are 191 kB. Not measured yet.
-  ["When chosen: what finds a person", /^cover\..*\.wasm$/, 220_000],
+  // Its weights alone are 191 kB. About 3 % above what it measures.
+  ["When chosen: what finds a person", /^cover\..*\.wasm$/, 211_000],
+  // Not measured yet.
   ["When chosen: what covers a room", /^part-cover\./, 12_000],
   ["Later: sign-in", /^part-sign_in\./, 30_000],
   // A person's page also says why they have each right, bans for a chosen time with a

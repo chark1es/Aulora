@@ -273,7 +273,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Guest page, later: the call | 90 kB (now 85 kB, with the way of a voice to transcripts) |
 | Fonts | 120 kB (now 118 kB) |
 | When chosen: the noise network | 160 kB (not measured yet) |
-| When chosen: what finds a person | 220 kB (not measured yet) |
+| When chosen: what finds a person | 211 kB (now 205 kB) |
 | When chosen: what covers a room | 12 kB (not measured yet) |
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 37 kB (now 35 kB) |
