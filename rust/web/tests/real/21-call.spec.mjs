@@ -153,8 +153,9 @@ test("two people hear and see each other, share a screen, and one comes back", a
   await button(bar(other), "Share screen").click();
   await expect(button(bar(other), "Share screen")).toHaveAttribute("aria-pressed", "false");
 
-  // Theo drops out: every line is gone, and for a while no new one gets through.
-  await stage(owner.context, "drop", { user: theo.user });
+  // Theo, who came last, drops out: every line is gone, and for a while no new one gets
+  // through.
+  await stage(owner.context, "drop", { on: true });
   await other.evaluate(() => window.call.end());
   await expect(bar(other)).toContainText("Reconnecting…", { timeout: 30_000 });
   await expect(bar(mira)).not.toContainText("Reconnecting…");
