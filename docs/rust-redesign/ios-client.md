@@ -100,7 +100,9 @@ because it takes long. [`server.sh`](../../rust/apps/mobile-ios/device/server.sh
 the workspace of Android's checks. The job signs in, starts the app again, and answers a message. Before that it runs
 each check once where it has to fail: before the simulator knows the server's authority, or before anyone is signed in.
 A new check goes into [`server.rs`](../../rust/apps/mobile-ios/device/server.rs) and into `check_server` in `prove.sh`.
-Files have no storage there yet, so those checks are only on Android.
+[`sections.mjs`](../../rust/apps/mobile-ios/device/sections.mjs) adds a library of notes and a board, and
+[`act.mjs`](../../rust/apps/mobile-ios/device/act.mjs) does something there as somebody else, such as changing a note or
+taking a right away. Files have no storage there yet, so those checks are only on Android.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends

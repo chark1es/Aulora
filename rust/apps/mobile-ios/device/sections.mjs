@@ -1,0 +1,68 @@
+// Fills the sections of the checks' workspace, after people.mjs has made it: a library of
+// notes and a board. Mira may do everything there. Theo may only read notes, and that through
+// a role of his own, so that a check can take it away.
+//
+// usage: sections.mjs <file for the IDs>, which act.mjs reads
+// Needs NODE_EXTRA_CA_CERTS with the authority of the server.
+import { writeFileSync } from "node:fs";
+
+import { person } from "./act.mjs";
+
+/** Bits of `Permission` in `aulora-api`. */
+const VIEW_NOTES = 34n;
+/** What everyone may do in a new workspace, but for notes. */
+const USUAL = [0n, 12n, 13n, 14n, 15n, 17n, 21n, 10n, 23n, 24n, 25n, 26n, 30n, 32n, 49n];
+const bits = (all) => String(all.reduce((sum, bit) => sum | (1n << bit), 0n));
+
+const { user: mira, run } = await person("mira");
+const { user: theo } = await person("theo");
+const ids = { mira, theo };
+
+for (const addon of ["notes", "kanban"]) {
+  await run("access.set_addon", { addon, enabled: true });
+}
+// Whoever is in the workspace could read and write notes otherwise.
+await run("access.set_role_permissions", { role: "everyone", permissions: bits(USUAL) });
+const role = { name: "Readers", permissions: bits([VIEW_NOTES]) };
+ids.notes = await run("access.create_role", role);
+await run("access.assign_role", { user: theo, role: ids.notes });
+
+ids.trips = await run("notes.create_folder", { name: "Trips" });
+ids.autumn = await run("notes.create_folder", { name: "Autumn", parent: ids.trips });
+ids.hut = await run("notes.create_tag", { name: "Hut", color: "#15803d" });
+ids.later = await run("notes.create_tag", { name: "Later", color: "#1d4ed8" });
+
+const SHORT = `# What to bring
+
+- [x] Rope
+- [ ] Maps
+- [ ] Two pans
+
+The [weather](https://example.test/weather) decides on Thursday.
+
+\`\`\`
+hut 2140 m
+\`\`\`
+`;
+ids.short = await run("notes.create", {
+  title: "Packing list",
+  body: SHORT,
+  folder: ids.autumn,
+  tags: [ids.hut],
+});
+// For how fast typing is in a long one.
+const paragraph = (at) =>
+  `Paragraph ${at + 1}. From the hut the path goes along the ridge, down to the lake and back.`;
+ids.long = await run("notes.create", {
+  title: "The whole tour",
+  body: Array.from({ length: 500 }, (_, at) => paragraph(at)).join("\n\n"),
+  folder: ids.trips,
+});
+ids.old = await run("notes.create", { title: "Last year", body: "It rained.", tags: [ids.later] });
+await run("notes.archive", { note: ids.old, archived: true });
+
+// The four usual columns come with it.
+ids.board = await run("board.create", { name: "Tour planning" });
+
+writeFileSync(process.argv[2], `${JSON.stringify(ids, null, 2)}\n`);
+console.log("the library and the board are ready for the checks");

@@ -3,7 +3,8 @@
 # checks. A simulator uses the Mac's own network, so it is there too. Only for CI machines,
 # which are thrown away. Files have no storage here.
 # Usage: apps/mobile-ios/device/server.sh <server binary> <output directory>
-# Afterwards the output directory has ca.pem, the authority that no simulator knows yet.
+# Afterwards the output directory has ca.pem, the authority that no simulator knows yet, and
+# ids.json, with which act.mjs does something there as one of its people.
 set -euo pipefail
 
 if [[ "$(uname -s)" != Darwin ]]; then
@@ -44,5 +45,7 @@ for _ in {1..90}; do
   sleep 1
 done
 [[ $ready = 200 ]] || { echo "server.sh: the server isn't ready. It said:" >&2; cat "$out/server.txt" >&2; exit 1; }
-NODE_EXTRA_CA_CERTS=$work/ca.pem node "$people"
 cp "$work/ca.pem" "$out/ca.pem"
+export NODE_EXTRA_CA_CERTS=$out/ca.pem
+node "$people"
+node "$here/sections.mjs" "$out/ids.json"
