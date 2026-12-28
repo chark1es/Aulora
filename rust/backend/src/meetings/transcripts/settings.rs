@@ -4,6 +4,7 @@ use super::{endpoint, runtime::Runtime, service_changed};
 use crate::{
     Answer, Caller, Ctx, Error, Result, State, View,
     access::{self, Permission, Scope},
+    http::Body,
     limit,
 };
 use aulora_api::{
@@ -216,7 +217,7 @@ fn check_key(before: &Config, base_url: &str, new_key: Option<&str>) -> Result<(
 async fn change(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<ChangeTranscription>,
+    Body(wire): Body<ChangeTranscription>,
 ) -> Result<Json<()>> {
     let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
     let now = ctx.now;
@@ -290,7 +291,7 @@ async fn save(ctx: &mut Ctx, wire: ChangeTranscription) -> Result<()> {
 async fn test(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<TestSummaries>,
+    Body(wire): Body<TestSummaries>,
 ) -> Result<Json<()>> {
     let now = state.now();
     let writer = {

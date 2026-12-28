@@ -7,7 +7,7 @@ use crate::{
     common::*,
     history::{self, faults, pick, text},
 };
-use aulora_sync::{LinkState, Planted};
+use aulora_drive_sync::{LinkState, Planted};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use scheduler::{Order, Park, Slot, quiesce};

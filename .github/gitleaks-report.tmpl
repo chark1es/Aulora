@@ -1,0 +1,3 @@
+{{- /* These logs are public, so this prints where a finding is and nothing of the line. */ -}}
+{{ range . }}Finding: rule {{ .RuleID }}, file {{ .File | quote }}, line {{ .StartLine }}, commit {{ .Commit }}
+{{ end -}}

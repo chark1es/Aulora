@@ -1,8 +1,8 @@
 //! A database and a bucket of one's own.
 
 use super::{Clock, Fake, Seeded, Shape};
+use aulora_drive_sync::{Delivery, Engine, Inbox, Notice, Setup, Unreached};
 use aulora_files::{Actor, Files, KeyProvider, Policy, S3};
-use aulora_sync::{Delivery, Engine, Inbox, Notice, Setup, Unreached};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, postgres::PgConnectOptions, postgres::PgPoolOptions};
@@ -63,6 +63,10 @@ impl KeyProvider for Keys {
 
     fn key(&self, version: u32) -> Option<Zeroizing<[u8; 32]>> {
         (version == 1).then(|| Zeroizing::new(self.0))
+    }
+
+    fn digest_key(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new([7; 32])
     }
 }
 
@@ -149,7 +153,7 @@ async fn create_database(how: &str) -> String {
 async fn template() -> String {
     let database = create_database("").await;
     let made = pool(&database, "setup").await;
-    aulora_sync::migrate(&made).await.unwrap();
+    aulora_drive_sync::migrate(&made).await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO workspaces VALUES ('w');
          INSERT INTO members(name,workspace) VALUES ('mira','w'), ('theo','w'), ('vera','w');",

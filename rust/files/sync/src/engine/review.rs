@@ -2,7 +2,7 @@
 //! that the lost bytes are here after all, or that they are gone. The gap stays as
 //! it is, and the decision is added beside it.
 
-use super::{Engine, link::md5_hex};
+use super::Engine;
 use crate::{
     Drive, Error,
     rules::session::{Event, State},
@@ -164,8 +164,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let lost = store::lost_revision(&mut db, &found.id, &revision).await?;
         drop(db);
         let lost = lost.ok_or(Error::Invalid("this version is not missing"))?;
-        let same =
-            lost.md5.as_deref() == Some(&md5_hex(bytes)) && lost.size == Some(bytes.len() as u64);
+        let same = lost.md5.as_deref() == Some(&self.drive.of(bytes))
+            && lost.size == Some(bytes.len() as u64);
         if !same {
             return Err(Error::Invalid("these are not that version's bytes"));
         }

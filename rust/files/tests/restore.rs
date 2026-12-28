@@ -1,6 +1,6 @@
 mod common;
 
-use aulora_files::{Clock, Command, Error, Files, ObjectStore, Restored};
+use aulora_files::{Choice, Clock, Command, Error, Files, ObjectStore, Resolve, Restored};
 use common::*;
 use std::sync::{Arc, atomic::AtomicI64};
 
@@ -129,6 +129,7 @@ async fn every_referenced_key_and_digest_restores() {
         verified: 4,
         surplus: 1,
         foreign: vec!["o/not-ours".into()],
+        lost: 0,
     };
     assert_eq!(restored, expected);
     let mira = actor(&pool, "mira").await;
@@ -169,11 +170,11 @@ async fn a_restore_ends_every_stage_for_good() {
         files.upload(&mira, stage, &content).await,
         Err(Error::StageLost)
     );
-    let states = "SELECT DISTINCT state FROM objects WHERE save_id='unfinished'";
+    let states = "SELECT DISTINCT state FROM file_objects WHERE save_id='unfinished'";
     let state: String = sqlx::query_scalar(states).fetch_one(&pool).await.unwrap();
     assert_eq!(state, "void");
     for back in ["staged", "verified", "live"] {
-        let change = format!("UPDATE objects SET state='{back}' WHERE state='void'");
+        let change = format!("UPDATE file_objects SET state='{back}' WHERE state='void'");
         assert!(sqlx::query(&change).execute(&pool).await.is_err(), "{back}");
     }
     backup.drop_all(pool).await;
@@ -184,7 +185,7 @@ async fn a_live_system_is_not_mistaken_for_a_restored_one() {
     let env = Env::new().await;
     let backup = env.files.begin_backup().await.unwrap();
     assert_is!(env.files.verify_restore().await, Err(Error::Invalid(_)));
-    let open = "SELECT count(*) FROM backups WHERE finished_at IS NULL";
+    let open = "SELECT count(*) FROM file_backups WHERE finished_at IS NULL";
     assert_eq!(env.count(open).await, 1);
     env.files.finish_backup(backup).await.unwrap();
     env.drop_database().await;
@@ -192,12 +193,11 @@ async fn a_live_system_is_not_mistaken_for_a_restored_one() {
 
 /// Refused, and everything that changes state stays off.
 async fn refused(files: &Files<Faults>, pool: &sqlx::PgPool, altered: bool) {
-    let result = files.verify_restore().await;
-    if altered {
-        assert_is!(result, Err(Error::Altered));
-    } else {
-        assert_is!(result, Err(Error::Missing));
-    }
+    let Err(Error::Losses(losses)) = files.verify_restore().await else {
+        panic!("it went through");
+    };
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].altered, altered);
     let mira = actor(pool, "mira").await;
     let write = files
         .create(&mira, new_file(&mira, FREE), &pdf("new"))
@@ -221,7 +221,7 @@ async fn a_missing_key_or_altered_object_is_refused() {
     files.mark_restored().await.unwrap();
     let store = s3(&backup.bucket);
     let keys: Vec<String> =
-        sqlx::query_scalar("SELECT object_key FROM object_refs ORDER BY object_key")
+        sqlx::query_scalar("SELECT object_key FROM file_object_refs ORDER BY object_key")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -234,6 +234,12 @@ async fn a_missing_key_or_altered_object_is_refused() {
     replace(&store, &keys[0], flipped).await;
     refused(&files, &pool, true).await;
 
+    // Damaged where the version of its key is written.
+    let mut unknown = original.clone();
+    unknown[5] ^= 1;
+    replace(&store, &keys[0], unknown).await;
+    refused(&files, &pool, true).await;
+
     // A whole, authentic object under the wrong key.
     let other = store.get(&keys[1], 1 << 20).await.unwrap().unwrap();
     replace(&store, &keys[0], other).await;
@@ -241,6 +247,76 @@ async fn a_missing_key_or_altered_object_is_refused() {
 
     replace(&store, &keys[0], original).await;
     assert_eq!(files.verify_restore().await.unwrap().verified, 4);
+    backup.drop_all(pool).await;
+}
+
+#[tokio::test]
+async fn losses_are_all_named_and_only_an_acceptance_of_all_opens_the_gate() {
+    let backup = Backup::take().await;
+    let (pool, files) = backup.restored().await;
+    files.mark_restored().await.unwrap();
+    let store = s3(&backup.bucket);
+    let object = async |revision: i64| -> String {
+        sqlx::query_scalar("SELECT object_key FROM file_object_refs WHERE revision_id=$1")
+            .bind(revision)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let [first, second, head, stale] = [0, 1, 2, 3].map(|i| backup.expected[i].0);
+    let (old, current) = (object(first).await, object(head).await);
+    store.delete(&old).await.unwrap();
+    replace(&store, &current, b"something else".to_vec()).await;
+    let mut losses = vec![(old.clone(), first, false), (current.clone(), head, true)];
+    losses.sort();
+    // Naming one of them, or a file that is fine, changes nothing.
+    for accepted in [vec![], vec![old.clone()], vec![object(second).await]] {
+        let Err(Error::Losses(found)) = files.accept_losses(&accepted).await else {
+            panic!("it went through");
+        };
+        let named = found
+            .iter()
+            .map(|l| (l.key.clone(), l.revisions[0], l.altered));
+        assert_eq!(named.collect::<Vec<_>>(), losses);
+        assert!(found.iter().all(|l| l.file == F && l.current == l.altered));
+    }
+    // One that is fine isn't given up, whatever was accepted.
+    let accepted = [old, current, object(second).await];
+    let restored = files.accept_losses(&accepted).await.unwrap();
+    assert_eq!((restored.verified, restored.lost), (2, 2));
+
+    let mira = actor(&pool, "mira").await;
+    let history = files.history(&mira, F, 0).await.unwrap();
+    let lost: Vec<i64> = history.iter().filter(|r| r.lost).map(|r| r.id).collect();
+    assert_eq!(lost, [first, head]);
+    assert!(history.iter().all(|r| r.lost != r.retained));
+    assert_is!(files.bytes(&mira, F, head).await, Err(Error::Lost));
+    for (revision, expected) in &backup.expected {
+        if ![first, head].contains(revision) {
+            assert_eq!(&bytes(&files, &mira, F, *revision).await, expected);
+        }
+    }
+    // A conflict can't be settled with what is lost, and can with the other side.
+    let open = files.conflicts(&mira, F).await.unwrap();
+    assert_eq!(open[0].tip, stale);
+    let resolve = |save: &str, choice| Resolve {
+        file: F.into(),
+        save: save.into(),
+        epoch: mira.epoch,
+        conflict: open[0].id,
+        head,
+        tip: stale,
+        choice,
+    };
+    let kept = files.resolve(&mira, resolve("r1", Choice::Head), None);
+    assert_is!(kept.await, Err(Error::Lost));
+    let other = files.resolve(&mira, resolve("r2", Choice::Branch), None);
+    let settled = other.await.unwrap().revision;
+    // And everybody can save again.
+    save(&files, &mira, F, settled, "after").await;
+    // What was left under the altered key goes in its time.
+    files.collect().await.unwrap();
+    assert!(store.get(&accepted[1], 64).await.unwrap().is_some());
     backup.drop_all(pool).await;
 }
 
@@ -269,7 +345,7 @@ async fn a_restore_another_run_finished_changes_nothing() {
     let stage = staged(&env.files, &mira, &command, &pdf("live")).await;
     pause.release();
     assert_is!(within(late).await.unwrap(), Err(Error::Invalid(_)));
-    let open = "SELECT count(*) FROM backups WHERE finished_at IS NULL";
+    let open = "SELECT count(*) FROM file_backups WHERE finished_at IS NULL";
     assert_eq!(env.count(open).await, 1, "the new backup was ended");
     let published = env.files.publish(&mira, &command, Some(&stage)).await;
     assert!(published.is_ok(), "the new stage was voided: {published:?}");
@@ -283,7 +359,7 @@ async fn a_restore_marked_anew_refuses_the_older_run() {
     env.files.mark_restored().await.unwrap();
     pause.release();
     assert_is!(within(late).await.unwrap(), Err(Error::Invalid(_)));
-    let marked = "SELECT count(*) FROM gate WHERE restored AND NOT writes_open";
+    let marked = "SELECT count(*) FROM file_gate WHERE restored AND NOT writes_open";
     assert_eq!(env.count(marked).await, 1, "the older run reopened");
     env.files.verify_restore().await.unwrap();
     env.drop_database().await;

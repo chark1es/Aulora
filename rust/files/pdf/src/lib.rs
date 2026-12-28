@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod annot;
+mod blank;
 mod checks;
 mod edit;
 mod filter;
@@ -29,6 +30,7 @@ mod value;
 mod verify;
 mod xref;
 
+pub use blank::blank;
 pub use flatten::{Flatten, Flattened};
 pub use highlight::{Date, Highlight, Point, Quad};
 pub use limits::Limits;

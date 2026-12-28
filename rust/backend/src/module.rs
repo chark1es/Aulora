@@ -23,6 +23,9 @@ pub trait Handle: aulora_api::Command {
     /// For a command that takes access away. Its answer waits until nothing
     /// that was allowed before the change can still be written to a socket.
     const REVOKES: bool = false;
+    /// For a command that carries a whole document. Its frame may have
+    /// `MAX_LARGE_FRAME` bytes instead of `MAX_CLIENT_FRAME`.
+    const LARGE: bool = false;
 
     fn run(self, ctx: &mut Ctx) -> impl Future<Output = Result<Self::Output>> + Send;
 }
@@ -129,9 +132,7 @@ type EndAccount = for<'a> fn(&'a mut Ctx, &'a Id) -> Boxed<'a, ()>;
 type EndAccess = for<'a> fn(&'a mut Ctx, Option<&'a Id>) -> Boxed<'a, ()>;
 
 fn args<T: DeserializeOwned>(value: Value) -> Result<T> {
-    // Serde's message can quote the input, which may be private.
-    serde_json::from_value(value)
-        .map_err(|_| Error::invalid("The request has missing or malformed fields."))
+    serde_json::from_value(value).map_err(|_| Error::malformed())
 }
 
 fn command<C: Handle>(ctx: &mut Ctx, value: Value) -> Boxed<'_, Value> {
@@ -189,6 +190,7 @@ fn end_access<'a, C: Cleanup>(ctx: &'a mut Ctx, user: Option<&'a Id>) -> Boxed<'
 pub(crate) struct CommandEntry {
     pub run: CommandFn,
     pub revokes: bool,
+    pub large: bool,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct StreamEntry {
@@ -230,6 +232,7 @@ pub struct Module {
     pub(crate) cleanups: Vec<CleanupEntry>,
     pub(crate) message_hooks: Vec<HookEntry>,
     pub(crate) append_only: Vec<&'static str>,
+    pub(crate) kept: Vec<&'static str>,
     pub(crate) capabilities: Vec<Capability>,
     pub(crate) call_watches: Vec<WatchEntry>,
     pub(crate) meeting_watches: Vec<meetings::WatchEntry>,
@@ -254,10 +257,16 @@ impl Module {
         self.append_only.push(table);
         self
     }
+    /// The server may change rows of this table, and never delete one.
+    pub fn kept(mut self, table: &'static str) -> Self {
+        self.kept.push(table);
+        self
+    }
     pub fn command<C: Handle>(mut self) -> Self {
         let entry = CommandEntry {
             run: command::<C>,
             revokes: C::REVOKES,
+            large: C::LARGE,
         };
         self.commands.push((C::NAME, entry));
         self

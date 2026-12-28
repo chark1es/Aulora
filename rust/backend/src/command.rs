@@ -1,6 +1,6 @@
 //! Commands: at most once for each operation ID, with their events.
 use crate::{Caller, Error, Job, Result, SETTLE, State, hub, jobs, new_id};
-use aulora_api::{Call, Code, EPOCH_MS, Id};
+use aulora_api::{Call, Code, EPOCH_MS, Id, MAX_CLIENT_FRAME};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::{collections::BTreeMap, time::Duration};
@@ -123,26 +123,7 @@ impl Ctx {
         self.access_ended().await?;
         // A BTreeMap: every transaction locks its streams in the same order.
         for (stream, events) in std::mem::take(&mut self.events) {
-            let count = events.len() as i64;
-            let head = sqlx::query_scalar::<_, i64>(
-                "INSERT INTO stream_heads AS h (stream, head) VALUES ($1, $2)
-                 ON CONFLICT (stream) DO UPDATE SET head = h.head + $2 RETURNING head",
-            )
-            .bind(&stream)
-            .bind(count)
-            .fetch_one(&mut *self.tx)
-            .await?;
-            for (i, (kind, data)) in events.into_iter().enumerate() {
-                sqlx::query("INSERT INTO stream_events VALUES ($1, $2, $3, $4, $5)")
-                    .bind(&stream)
-                    .bind(head - count + 1 + i as i64)
-                    .bind(kind)
-                    .bind(data)
-                    .bind(self.now)
-                    .execute(&mut *self.tx)
-                    .await?;
-            }
-            hub::notify(&mut self.tx, &hub::Wake::Stream(stream)).await?;
+            publish(&mut self.tx, &stream, events, self.now).await?;
         }
         for wake in std::mem::take(&mut self.wakes) {
             hub::notify(&mut self.tx, &wake).await?;
@@ -150,6 +131,37 @@ impl Ctx {
         self.tx.commit().await?;
         Ok(())
     }
+}
+
+/// Appends events to one stream and wakes its readers on commit. [`Ctx::commit`] does
+/// this. It is here for a feature whose changes commit in transactions of their own.
+/// Call it last, and for several streams in the order of their names.
+pub(crate) async fn publish(
+    db: &mut PgConnection,
+    stream: &str,
+    events: Vec<(&'static str, Value)>,
+    now: i64,
+) -> Result<()> {
+    let count = events.len() as i64;
+    let head = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO stream_heads AS h (stream, head) VALUES ($1, $2)
+         ON CONFLICT (stream) DO UPDATE SET head = h.head + $2 RETURNING head",
+    )
+    .bind(stream)
+    .bind(count)
+    .fetch_one(&mut *db)
+    .await?;
+    for (i, (kind, data)) in events.into_iter().enumerate() {
+        sqlx::query("INSERT INTO stream_events VALUES ($1, $2, $3, $4, $5)")
+            .bind(stream)
+            .bind(head - count + 1 + i as i64)
+            .bind(kind)
+            .bind(data)
+            .bind(now)
+            .execute(&mut *db)
+            .await?;
+    }
+    hub::notify(db, &hub::Wake::Stream(stream.into())).await
 }
 
 /// Object keys in a fixed order, whatever order the client or a library used.
@@ -224,10 +236,15 @@ fn reused() -> Error {
 }
 
 fn check_epoch(call: &Call, now: i64) -> Result<()> {
-    if call.epoch > now + CLOCK_SKEW_MS {
+    in_epoch(call.epoch, now)
+}
+
+/// Whether a client may still start something new under this epoch.
+pub(crate) fn in_epoch(epoch: i64, now: i64) -> Result<()> {
+    if epoch > now + CLOCK_SKEW_MS {
         return Err(Error::invalid("The epoch is in the future."));
     }
-    if call.epoch <= now - EPOCH_MS {
+    if epoch <= now - EPOCH_MS {
         return Err(expired());
     }
     Ok(())
@@ -266,6 +283,28 @@ pub async fn execute(state: &State, caller: &Caller, call: &Call) -> Result<Valu
         tokio::time::sleep(SETTLE).await;
     }
     Ok(output)
+}
+
+/// What a frame says before its arguments. Only its start is looked at, so a
+/// large frame that nobody asked for is never parsed.
+pub(crate) fn head(frame: &[u8]) -> Option<Value> {
+    const ARGS: &[u8] = b"\"args\"";
+    let start = &frame[..frame.len().min(512)];
+    let at = start.windows(ARGS.len()).position(|part| part == ARGS)?;
+    let mut text = start[..at].to_vec();
+    text.extend_from_slice(b"\"args\":null}");
+    serde_json::from_slice(&text).ok()
+}
+
+/// Whether a frame is small enough for the command that it names. Ask before
+/// parsing it.
+pub(crate) fn fits(state: &State, frame: &[u8]) -> bool {
+    frame.len() <= MAX_CLIENT_FRAME
+        || head(frame).is_some_and(|head| {
+            let name = head["name"].as_str().unwrap_or_default();
+            let entry = state.registry().commands.get(name);
+            entry.is_some_and(|entry| entry.large)
+        })
 }
 
 type Run = for<'a> fn(
@@ -384,6 +423,26 @@ mod tests {
         again = first;
         again.name = "y".into();
         assert_ne!(one, content("mira", &again));
+    }
+
+    #[test]
+    fn a_head_is_read_without_the_arguments() {
+        let name = |text: &str| Some(head(text.as_bytes())?["name"].as_str()?.to_owned());
+        let sent = serde_json::to_string(&aulora_api::Client::Command(call(r#"{"b":1}"#)));
+        assert_eq!(name(&sent.unwrap()).as_deref(), Some("x"));
+        // The arguments may be anything, even broken.
+        assert_eq!(name(r#"{ "name" : "x", "args": [[["#).as_deref(), Some("x"));
+        let late = format!(r#"{{"op":"{}","name":"x","args":1}}"#, "a".repeat(600));
+        for bad in [
+            r#"{"args":{"name":"x"}}"#,
+            r#"{"kind":"x","args":{}}"#,
+            r#"{"name":"x","data":{"args":1}}"#,
+            r#"{"name":"x"}"#,
+            &late,
+            "",
+        ] {
+            assert_eq!(name(bad), None, "{bad}");
+        }
     }
 
     #[test]

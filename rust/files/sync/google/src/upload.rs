@@ -9,7 +9,7 @@ use crate::{
     trace::Event,
     wire,
 };
-use aulora_sync::{Call, Chunk, DriveError, Reply, SessionUri, UploadReply};
+use aulora_drive_sync::{Call, Chunk, DriveError, Reply, SessionUri, UploadReply};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -150,7 +150,7 @@ impl GoogleDrive {
 
 /// What a 2xx says of the file. The upload is complete whatever the body holds, and
 /// a body that lacks a field says nothing at all (K2, K4).
-async fn completed(answer: Answer) -> Option<aulora_sync::CompletedFile> {
+async fn completed(answer: Answer) -> Option<aulora_drive_sync::CompletedFile> {
     let body = read_up_to(answer.response, MOST_BODY).await.ok()?;
     serde_json::from_slice::<wire::File>(&body)
         .ok()?

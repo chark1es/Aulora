@@ -1,6 +1,7 @@
 //! What people are told, whom it was meant for, and what came of it.
 
 use crate::Error;
+use aulora_files::Host;
 use sqlx::PgConnection;
 
 /// Something recovered or lost that no notice has mentioned yet.
@@ -124,19 +125,16 @@ pub(crate) async fn say(db: &mut PgConnection, notice: i64, lines: &[String]) ->
 
 /// Whether a member may still read the file and so be told about it.
 pub(crate) async fn may_read(
+    host: &dyn Host,
     db: &mut PgConnection,
     link: &str,
     member: &str,
 ) -> Result<bool, Error> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM drive_links l JOIN file_grants g ON g.file_id=l.file_id
-           JOIN members m ON m.name=g.member
-         WHERE l.id=$1 AND g.member=$2 AND g.revoked_at IS NULL AND m.revoked_at IS NULL)",
-    )
-    .bind(link)
-    .bind(member)
-    .fetch_one(db)
-    .await?)
+    let file: String = sqlx::query_scalar("SELECT file_id FROM drive_links WHERE id=$1")
+        .bind(link)
+        .fetch_one(&mut *db)
+        .await?;
+    Ok(host.reads(db, &file, member).await?)
 }
 
 /// Whoever connected this Drive account.
@@ -158,7 +156,7 @@ pub(crate) async fn editor_of(
     operation: &str,
 ) -> Result<Option<String>, Error> {
     Ok(sqlx::query_scalar(
-        "SELECT v.author FROM drive_pushes p JOIN revisions v ON v.id=p.queued_revision
+        "SELECT v.author FROM drive_pushes p JOIN file_revisions v ON v.id=p.queued_revision
          WHERE p.operation=$1",
     )
     .bind(operation)
@@ -333,7 +331,7 @@ pub(crate) async fn has_failed(
 /// Who saved the file's head.
 pub(crate) async fn head_author(db: &mut PgConnection, file: &str) -> Result<String, Error> {
     Ok(sqlx::query_scalar(
-        "SELECT v.author FROM file_heads h JOIN revisions v ON v.id=h.revision_id
+        "SELECT v.author FROM file_heads h JOIN file_revisions v ON v.id=h.revision_id
          WHERE h.file_id=$1",
     )
     .bind(file)
@@ -388,7 +386,7 @@ pub(crate) async fn unreachable(db: &mut PgConnection, link: &str) -> Result<i64
 pub(crate) async fn to_remind(db: &mut PgConnection) -> Result<Vec<(i64, String, i64)>, Error> {
     Ok(sqlx::query_as(
         "SELECT d.id, d.link_id, d.remind_at FROM drive_divergences d
-           JOIN conflicts c ON c.id=d.conflict_id JOIN drive_links l ON l.id=d.link_id
+           JOIN file_conflicts c ON c.id=d.conflict_id JOIN drive_links l ON l.id=d.link_id
          WHERE d.closed_at IS NULL AND c.resolved_by IS NULL ORDER BY d.id",
     )
     .fetch_all(db)

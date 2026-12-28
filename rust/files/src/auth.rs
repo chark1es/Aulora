@@ -1,16 +1,32 @@
-//! Who is asking. The server's `Session` only answers for its one channel and
-//! hides its token hash, so this reads the same tables itself. See README.
+//! Who is asking. The [`Host`](crate::Host) proves it.
 
-use crate::{Error, Format};
-use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, PgPool};
+use crate::{Error, Files, Format, ObjectStore};
+use sqlx::PgConnection;
 
 #[derive(Clone)]
 pub struct Actor {
     pub member: String,
-    token_hash: Vec<u8>,
-    /// The session's retry epoch, as the server issues it.
+    /// What the host knows the session by. Empty for a background job.
+    credential: Vec<u8>,
+    /// The session's retry epoch, as the server issues it. A new command has to
+    /// carry the same one.
     pub epoch: i64,
+}
+
+impl Actor {
+    /// The host checks the credential in every transaction. An empty one names no
+    /// session, so give a request's actor one that is not empty.
+    pub fn new(member: impl Into<String>, credential: Vec<u8>, epoch: i64) -> Self {
+        Self {
+            member: member.into(),
+            credential,
+            epoch,
+        }
+    }
+
+    pub fn credential(&self) -> &[u8] {
+        &self.credential
+    }
 }
 
 /// A background job's authority for a grant holder, such as a sync worker's.
@@ -37,142 +53,64 @@ pub struct Holder(pub(crate) Actor);
 
 impl Holder {
     pub fn new(member: &str) -> Self {
-        Self(Actor {
-            member: member.to_owned(),
-            token_hash: Vec::new(),
-            epoch: 0,
-        })
+        Self(Actor::new(member, Vec::new(), 0))
+    }
+
+    /// The same for the host's own checks.
+    pub fn actor(&self) -> &Actor {
+        &self.0
     }
 }
 
-pub(crate) struct Access {
+/// What the host allows, and what the file is.
+pub(crate) struct Allowed {
     pub workspace: String,
     pub format: Format,
-    pub editor: bool,
 }
 
-const EPOCH: &str = "floor(extract(epoch FROM expires))::bigint";
-
-impl Actor {
-    pub async fn authenticate(pool: &PgPool, token: &str) -> Result<Self, Error> {
-        let token_hash = Sha256::digest(token).to_vec();
-        let row = sqlx::query_as::<_, (String, i64)>(&format!(
-            "SELECT s.member, {EPOCH} FROM sessions s JOIN members m ON m.name=s.member
-             WHERE token_hash=$1 AND s.revoked_at IS NULL AND m.revoked_at IS NULL
-             AND expires>clock_timestamp()"
-        ))
-        .bind(&token_hash)
-        .fetch_optional(pool)
-        .await?;
-        let (member, epoch) = row.ok_or(Error::Denied)?;
-        Ok(Self {
-            member,
-            token_hash,
-            epoch,
-        })
-    }
-
+impl<S: ObjectStore> Files<S> {
     /// Fails unless the session and its member are live, before anything is
     /// done on their behalf that reads no file.
-    pub async fn verify(&self, pool: &PgPool) -> Result<(), Error> {
-        let mut db = pool.acquire().await?;
-        self.live(&mut db, false).await.map(drop)
+    pub async fn verify(&self, actor: &Actor) -> Result<(), Error> {
+        let mut db = self.pool.acquire().await?;
+        self.host.live(&mut db, actor, false).await.map(drop)
     }
 
-    /// The workspace of a live session and member. Locks sessions, then
-    /// members, when `lock` is set.
-    pub(crate) async fn live(&self, db: &mut PgConnection, lock: bool) -> Result<String, Error> {
-        let share = if lock { " FOR SHARE" } else { "" };
-        if !self.token_hash.is_empty() {
-            self.session(db, share).await?;
-        }
-        sqlx::query_scalar(&format!(
-            "SELECT workspace FROM members WHERE name=$1 AND revoked_at IS NULL{share}"
-        ))
-        .bind(&self.member)
-        .fetch_optional(db)
-        .await?
-        .ok_or(Error::Denied)
-    }
-
-    async fn session(&self, db: &mut PgConnection, share: &str) -> Result<(), Error> {
-        sqlx::query(&format!(
-            "SELECT 1 FROM sessions WHERE token_hash=$1 AND member=$2 AND revoked_at IS NULL
-             AND expires>clock_timestamp() AND {EPOCH}=$3{share}"
-        ))
-        .bind(&self.token_hash)
-        .bind(&self.member)
-        .bind(self.epoch)
-        .fetch_optional(db)
-        .await?
-        .map(drop)
-        .ok_or(Error::Denied)
-    }
-
-    /// Any grant reads. A missing file and a missing grant look the same.
-    pub(crate) async fn access(
+    /// Any access reads. A missing file and a refused one look the same.
+    pub(crate) async fn reader(
         &self,
         db: &mut PgConnection,
+        actor: &Actor,
         file: &str,
         lock: bool,
-    ) -> Result<Access, Error> {
-        let workspace = self.live(db, lock).await?;
-        let (key_share, share) = if lock {
-            (" FOR KEY SHARE", " FOR SHARE")
-        } else {
-            ("", "")
-        };
+    ) -> Result<(Allowed, bool), Error> {
+        let access = self.host.access(db, actor, file, lock).await?;
+        let share = if lock { " FOR KEY SHARE" } else { "" };
         let format = sqlx::query_scalar::<_, String>(&format!(
-            "SELECT format FROM files WHERE id=$1 AND workspace=$2{key_share}"
+            "SELECT format FROM files WHERE id=$1 AND workspace=$2{share}"
         ))
         .bind(file)
-        .bind(&workspace)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or(Error::Denied)?;
-        let editor = sqlx::query_scalar::<_, bool>(&format!(
-            "SELECT editor FROM file_grants WHERE file_id=$1 AND member=$2
-             AND revoked_at IS NULL{share}"
-        ))
-        .bind(file)
-        .bind(&self.member)
+        .bind(&access.workspace)
         .fetch_optional(db)
         .await?
         .ok_or(Error::Denied)?;
-        Ok(Access {
-            workspace,
+        let allowed = Allowed {
+            workspace: access.workspace,
             format: Format::parse(&format).ok_or(Error::Denied)?,
-            editor,
-        })
+        };
+        Ok((allowed, access.editor))
     }
 
     pub(crate) async fn editor(
         &self,
         db: &mut PgConnection,
+        actor: &Actor,
         file: &str,
         lock: bool,
-    ) -> Result<Access, Error> {
-        let access = self.access(db, file, lock).await?;
-        if access.editor {
-            Ok(access)
-        } else {
-            Err(Error::Denied)
+    ) -> Result<Allowed, Error> {
+        match self.reader(db, actor, file, lock).await? {
+            (allowed, true) => Ok(allowed),
+            (_, false) => Err(Error::Denied),
         }
     }
-}
-
-/// An administrator's primitive, like the server's `revoke_access`.
-pub async fn revoke_grant(pool: &PgPool, file: &str, member: &str) -> Result<(), Error> {
-    let revoked = sqlx::query(
-        "UPDATE file_grants SET revoked_at=clock_timestamp() WHERE file_id=$1 AND member=$2",
-    )
-    .bind(file)
-    .bind(member)
-    .execute(pool)
-    .await?;
-    // A typo must not read as a successful revocation.
-    if revoked.rows_affected() == 0 {
-        return Err(Error::Denied);
-    }
-    Ok(())
 }

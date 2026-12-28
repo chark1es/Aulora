@@ -91,7 +91,6 @@ pub(crate) async fn set_avatar(ctx: &mut Ctx, file: Option<&Id>) -> Result<()> {
 }
 
 /// Whether a file is somebody's picture. Every member may then download it.
-#[allow(dead_code)] // For files.
 pub(crate) async fn is_avatar(db: &mut PgConnection, file: &Id) -> Result<bool> {
     Ok(
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profiles WHERE avatar = $1)")

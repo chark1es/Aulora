@@ -1,0 +1,712 @@
+//! Updates and the way back.
+//!
+//! Nothing that runs changes until the new images are here and checked. Then
+//! the proxy turns visitors away, the server stops, and a backup is made, so
+//! nobody can write between the backup and the moment the new version has
+//! proven itself. Until then going back loses nothing. The journal says how far
+//! an update came, so that one that was interrupted can be finished or undone.
+use crate::{
+    env_file::{EnvFile, write_private},
+    files::{self, Files},
+    host::{Folder, Machine},
+    import,
+    release::{self, MANIFEST_URL, Release},
+};
+use anyhow::{Context, bail, ensure};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// How long a new version may take from its start to its first good answer,
+/// not counting the migrations.
+const PATIENCE_MS: i64 = 180_000;
+/// What [`Release::variables`] sets.
+const VERSION_SETTINGS: [&str; 4] = [
+    "AULORA_VERSION",
+    "AULORA_PROXY_IMAGE",
+    "AULORA_SERVER_IMAGE",
+    "AULORA_TOOLS_IMAGE",
+];
+const MAINTENANCE: &str = "/tmp/aulora/maintenance";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Stage {
+    /// The images are here.
+    Ready,
+    /// The server is stopped. The old files are still in place.
+    Stopped,
+    /// The new files are in place, and the backup is made.
+    Switched,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Journal {
+    pub stage: Stage,
+    pub release: Release,
+    pub files: Files,
+    pub from: String,
+    pub backup: Option<String>,
+    /// The database's migrations before the update.
+    pub schema: Option<String>,
+}
+
+/// The last update that succeeded, for `auloractl rollback`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Last {
+    pub from: String,
+    pub to: String,
+    pub backup: String,
+    pub schema_changed: bool,
+    pub at: i64,
+}
+
+pub struct Updater<'a> {
+    pub machine: &'a dyn Machine,
+    pub folder: &'a Folder,
+    /// Hears about each step, for the owner's page.
+    pub progress: &'a dyn Fn(&str),
+}
+
+fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {
+    match std::fs::read(path) {
+        Ok(text) => serde_json::from_slice(&text)
+            .map(Some)
+            .with_context(|| format!("{} is damaged", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+impl Updater<'_> {
+    fn journal_path(&self) -> PathBuf {
+        self.folder.state().join("update.json")
+    }
+    fn last_path(&self) -> PathBuf {
+        self.folder.state().join("last.json")
+    }
+    fn previous(&self) -> PathBuf {
+        self.folder.state().join("previous")
+    }
+
+    pub fn journal(&self) -> anyhow::Result<Option<Journal>> {
+        read(&self.journal_path())
+    }
+    pub fn last(&self) -> anyhow::Result<Option<Last>> {
+        read(&self.last_path())
+    }
+
+    /// Whether an update stopped halfway and has to be resumed.
+    pub fn interrupted(&self) -> anyhow::Result<bool> {
+        Ok(self.journal()?.is_some_and(|j| j.stage != Stage::Ready))
+    }
+
+    fn write(&self, journal: &Journal) -> anyhow::Result<()> {
+        write_private(&self.journal_path(), &serde_json::to_vec_pretty(journal)?)
+    }
+    fn step(&self, text: &str) {
+        self.machine.say(text);
+        (self.progress)(text);
+    }
+    fn compose(&self, args: &[&str]) -> anyhow::Result<String> {
+        self.machine
+            .docker(&[&["compose"][..], args].concat(), None)
+    }
+    fn operator(&self, args: &[&str]) -> anyhow::Result<String> {
+        self.compose(&[&["run", "--rm", "-T", "operator"][..], args].concat())
+    }
+
+    /// The newest release, if its signature is good.
+    pub fn check(&self) -> anyhow::Result<Release> {
+        let env = self.folder.load()?;
+        let url = env.get("AULORA_UPDATE_MANIFEST_URL");
+        fetch(
+            self.machine,
+            url.unwrap_or(MANIFEST_URL),
+            env.get("AULORA_RELEASE_PUBLIC_KEY"),
+        )
+    }
+
+    pub fn current(&self) -> anyhow::Result<String> {
+        let env = self.folder.load()?;
+        Ok(env.get("AULORA_VERSION").unwrap_or("unknown").to_owned())
+    }
+
+    /// Fetches the images of a newer release and checks their digests, which
+    /// Docker does because they are part of the names.
+    pub fn download(&self, release: Release) -> anyhow::Result<()> {
+        let from = self.current()?;
+        ensure!(
+            release.is_newer_than(&from),
+            "version {} isn't newer than {from}, which runs here",
+            release.version
+        );
+        if let Some(journal) = self.journal()? {
+            ensure!(
+                journal.stage == Stage::Ready,
+                "an earlier update was interrupted. Run auloractl resume first"
+            );
+        }
+        self.step(&format!("Downloading version {}", release.version));
+        for image in release.images.values() {
+            self.machine.show(&["pull", "--quiet", image])?;
+        }
+        let tools = &release.images["tools"];
+        // Nothing of ours reaches this container, and it reaches nothing.
+        let run = ["run", "--rm", "--network", "none", "--read-only"];
+        let files = self
+            .machine
+            .docker(&[&run[..], &[tools.as_str(), "files"]].concat(), None)?;
+        let files = files::parse(&files)?;
+        self.write(&Journal {
+            stage: Stage::Ready,
+            release,
+            files,
+            from,
+            backup: None,
+            schema: None,
+        })
+    }
+
+    /// Installs what was downloaded. If the new version doesn't get well, the
+    /// old one and its data come back, and this fails.
+    pub fn install(&self) -> anyhow::Result<()> {
+        let mut journal = self
+            .journal()?
+            .context("download an update first, with auloractl update")?;
+        ensure!(
+            journal.stage == Stage::Ready,
+            "an earlier update was interrupted. Run auloractl resume first"
+        );
+        if let Some(why) = import::refusal(self.machine) {
+            bail!("{why}");
+        }
+        journal.stage = Stage::Stopped;
+        self.write(&journal)?;
+        if let Err(e) = self.prepare(&mut journal) {
+            self.step("Nothing was changed. Starting the server again");
+            self.undo_stop()?;
+            return Err(e.context("the update was called off before it changed anything"));
+        }
+        self.finish(journal)
+    }
+
+    /// Stops the server, makes the backup and puts the new files in place.
+    fn prepare(&self, journal: &mut Journal) -> anyhow::Result<()> {
+        self.step("Stopping the server");
+        self.maintenance(true);
+        self.compose(&["stop", "server", "backup"])?;
+        self.step("Making a backup");
+        journal.schema = Some(self.operator(&["schema"])?);
+        let printed = self.operator(&["backup", "run", "--update"])?;
+        let name = printed.lines().last().unwrap_or_default().trim();
+        ensure!(!name.is_empty(), "the backup has no name");
+        journal.backup = Some(name.to_owned());
+        let previous = self.previous();
+        std::fs::create_dir_all(&previous)?;
+        for (from, to) in [
+            (self.folder.env(), ".env"),
+            (self.folder.compose(), "compose.yaml"),
+        ] {
+            write_private(&previous.join(to), &std::fs::read(from)?)?;
+        }
+        // From here on the old files are safe, and both files change together
+        // as far as a resumed update is concerned.
+        journal.stage = Stage::Switched;
+        self.write(journal)
+    }
+
+    /// From the switch to a server that answers. Running it again is safe.
+    fn finish(&self, journal: Journal) -> anyhow::Result<()> {
+        let result = self.switch(&journal).and_then(|()| self.gate());
+        if let Err(e) = result {
+            self.step("The new version doesn't work. Going back");
+            self.rewind(&journal)
+                .context("going back failed too. Run auloractl resume to try it again")?;
+            return Err(e.context(format!(
+                "version {} didn't start, so {} runs again with all its data",
+                journal.release.version, journal.from
+            )));
+        }
+        let schema = self.operator(&["schema"]);
+        let schema = schema.context("run auloractl resume to finish the update")?;
+        let schema_changed = Some(schema) != journal.schema;
+        self.step("Starting everything else");
+        self.compose(&["up", "-d", "--remove-orphans"])?;
+        let last = Last {
+            from: journal.from,
+            to: journal.release.version.clone(),
+            backup: journal.backup.unwrap_or_default(),
+            schema_changed,
+            at: self.machine.now(),
+        };
+        write_private(&self.last_path(), &serde_json::to_vec_pretty(&last)?)?;
+        std::fs::remove_file(self.journal_path())?;
+        // A proxy whose image stayed the same is still the old container.
+        self.maintenance(false);
+        self.step(&format!("Version {} runs", journal.release.version));
+        Ok(())
+    }
+
+    fn switch(&self, journal: &Journal) -> anyhow::Result<()> {
+        let mut env = self.folder.load()?;
+        for (name, value) in journal.release.variables() {
+            env.set(&name, &value);
+        }
+        files::write(&journal.files, self.folder.path())?;
+        env.save(&self.folder.env())?;
+        self.step("Migrating the database and starting the new server");
+        self.compose(&["up", "-d", "server"]).map(drop)
+    }
+
+    /// Waits until the server says that it is ready.
+    pub fn gate(&self) -> anyhow::Result<()> {
+        let until = self.machine.now() + PATIENCE_MS;
+        loop {
+            let answer = self.compose(&["exec", "-T", "server", "/aulora", "health"]);
+            match answer {
+                Ok(_) => return Ok(()),
+                Err(_) if self.machine.now() < until => {
+                    self.machine.pause(Duration::from_secs(2));
+                }
+                Err(_) => {
+                    let log = self.compose(&["logs", "--no-color", "--tail=15", "server"]);
+                    bail!(
+                        "the server isn't ready after three minutes. Its last words:\n{}",
+                        log.unwrap_or_default()
+                    );
+                }
+            }
+        }
+    }
+
+    /// Visitors learn that the server is away and will be back. Without a
+    /// proxy there are no visitors, so a failure doesn't matter.
+    fn maintenance(&self, on: bool) {
+        let command = if on { "touch" } else { "rm" };
+        let args: &[&str] = if on {
+            &["exec", "-T", "proxy", command, MAINTENANCE]
+        } else {
+            &["exec", "-T", "proxy", command, "-f", MAINTENANCE]
+        };
+        let _ = self.compose(args);
+    }
+
+    fn undo_stop(&self) -> anyhow::Result<()> {
+        self.compose(&["up", "-d"])?;
+        self.maintenance(false);
+        std::fs::remove_file(self.journal_path())?;
+        Ok(())
+    }
+
+    /// Puts the old files back, and the old data too if the new version
+    /// changed the shape of the database. The proxy still turns visitors away,
+    /// so nothing was written since the backup.
+    fn rewind(&self, journal: &Journal) -> anyhow::Result<()> {
+        // It may not exist, or not stop in time.
+        let _ = self.compose(&["rm", "--stop", "--force", "server"]);
+        self.old_files()?;
+        let backup = journal.backup.as_deref();
+        let backup = backup.context("the journal names no backup")?;
+        // The old tools read the schema that the new version left.
+        if self.operator(&["schema"]).ok() != journal.schema {
+            self.step("Restoring the database");
+            self.operator(&["restore", backup, "--rewind"])?;
+        }
+        self.compose(&["up", "-d", "--remove-orphans"])?;
+        self.gate()?;
+        self.maintenance(false);
+        std::fs::remove_file(self.journal_path())?;
+        Ok(())
+    }
+
+    fn old_files(&self) -> anyhow::Result<()> {
+        let previous = self.previous();
+        let compose = std::fs::read(previous.join("compose.yaml"))
+            .context("the files of the old version are gone")?;
+        write_private(&self.folder.compose(), &compose)?;
+        // Only the version goes back. Other settings may have changed since.
+        let old = EnvFile::load(&previous.join(".env"))?;
+        let mut env = self.folder.load()?;
+        for name in VERSION_SETTINGS {
+            env.set(name, old.get(name).unwrap_or_default());
+        }
+        env.save(&self.folder.env())
+    }
+
+    /// Finishes or undoes an update that was interrupted. Returns whether
+    /// there was one.
+    pub fn resume(&self) -> anyhow::Result<bool> {
+        let Some(journal) = self.journal()? else {
+            return Ok(false);
+        };
+        match journal.stage {
+            Stage::Ready => return Ok(false),
+            Stage::Stopped => {
+                self.step("The update was interrupted before it changed anything. Undoing it");
+                self.undo_stop()?;
+            }
+            Stage::Switched => {
+                self.step("The update was interrupted halfway. Finishing it");
+                self.maintenance(true);
+                self.finish(journal)?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Goes back after an update that was accepted. People have used the new
+    /// version since, so this is only free of loss if the database kept its
+    /// shape.
+    pub fn rollback(&self, lose_writes: bool) -> anyhow::Result<()> {
+        ensure!(
+            self.journal()?.is_none_or(|j| j.stage == Stage::Ready),
+            "an update was interrupted. Run auloractl resume first"
+        );
+        let last = self
+            .last()?
+            .context("no update was made with auloractl here")?;
+        ensure!(
+            self.current()? == last.to,
+            "version {} runs now, and only {} can go back to {}",
+            self.current()?,
+            last.to,
+            last.from
+        );
+        if last.schema_changed && !lose_writes {
+            bail!(
+                "version {} changed the database, and {} can't read it. Going back means the \
+                 backup {} from before the update. Everything that people wrote since then is \
+                 lost to them. If you want that, add --restore-backup",
+                last.to,
+                last.from,
+                last.backup
+            );
+        }
+        self.maintenance(true);
+        self.compose(&["rm", "--stop", "--force", "server", "backup"])?;
+        self.old_files()?;
+        if last.schema_changed {
+            self.step(&format!("Restoring the backup {}", last.backup));
+            self.operator(&["restore", &last.backup, "--replace"])?;
+        }
+        self.compose(&["up", "-d", "--remove-orphans"])?;
+        self.gate()?;
+        self.maintenance(false);
+        std::fs::remove_file(self.last_path())?;
+        self.step(&format!("Version {} runs again", last.from));
+        if last.schema_changed {
+            self.step(
+                "It sends no mail or notifications yet, because it could repeat what was already \
+                 sent. Look at it, then run auloractl go-live",
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Updater<'_> {
+    /// Puts a backup in place of the live data. The server stays away while
+    /// that happens, and sends nothing afterwards until `go_live`.
+    pub fn restore(&self, name: &str, force: bool) -> anyhow::Result<()> {
+        ensure!(
+            self.journal()?.is_none_or(|j| j.stage == Stage::Ready),
+            "an update was interrupted. Run auloractl resume first"
+        );
+        self.maintenance(true);
+        self.compose(&["stop", "server", "backup"])?;
+        self.step(&format!("Restoring the backup {name}"));
+        let mut args = vec!["compose", "run", "--rm", "-T", "operator", "restore", name];
+        args.push("--replace");
+        if force {
+            args.push("--force");
+        }
+        // Its report says what was wrong. The old data is untouched if it fails.
+        let restored = self.machine.show(&args);
+        self.compose(&["up", "-d"])?;
+        self.gate()?;
+        self.maintenance(false);
+        restored.context("the server runs with the data that it had before")?;
+        self.step(
+            "The backup is in place. The server sends no mail or notifications yet, and everyone \
+             has to sign in again. Look at it, then run auloractl go-live",
+        );
+        Ok(())
+    }
+
+    pub fn go_live(&self) -> anyhow::Result<()> {
+        self.machine
+            .show(&["compose", "exec", "-T", "server", "/aulora", "go-live"])?;
+        self.compose(&["restart", "server"])?;
+        self.gate()
+    }
+}
+
+/// Fetches a manifest with its signature and checks them.
+pub fn fetch(machine: &dyn Machine, url: &str, key: Option<&str>) -> anyhow::Result<Release> {
+    let manifest = machine
+        .fetch(url)
+        .context("the release page can't be reached")?;
+    let signature = machine
+        .fetch(&format!("{url}.sig"))
+        .context("the release has no signature")?;
+    Ok(release::verify(&manifest, &signature, &release::keys(key))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::fake::{Fake, Temporary};
+    use std::{cell::RefCell, rc::Rc};
+
+    /// What the pretended containers do.
+    #[derive(Default)]
+    struct World {
+        /// Versions that never become ready.
+        broken: Vec<&'static str>,
+        /// The version whose files are in place when `up` runs.
+        schema: String,
+        migrates: bool,
+        backup_fails: bool,
+    }
+
+    fn stage(world: Rc<RefCell<World>>) -> (Temporary, Fake) {
+        let place = Temporary::create();
+        let mut env = EnvFile::default();
+        env.set("AULORA_VERSION", "2.0.0");
+        env.set("S3_SECRET_KEY", "kept");
+        env.save(&place.0.env()).unwrap();
+        std::fs::write(place.0.compose(), "old").unwrap();
+        world.borrow_mut().schema = "1601:9".into();
+        let folder = place.0.clone();
+        let running = move || {
+            let env = EnvFile::load(&folder.env()).unwrap();
+            env.get("AULORA_VERSION").unwrap().to_owned()
+        };
+        let fake = Fake::new(move |call| {
+            let mut world = world.borrow_mut();
+            if call.ends_with(" files") {
+                return Ok(r#"{"compose.yaml":"new"}"#.into());
+            }
+            if call.ends_with("operator schema") {
+                return Ok(world.schema.clone());
+            }
+            if call.contains("backup run") {
+                ensure!(!world.backup_fails, "the disk is full");
+                return Ok("noise\n20261228T030000Z".into());
+            }
+            if call.contains("restore ") {
+                world.schema = "1601:9".into();
+            }
+            if call.contains("up -d server") && running() == "2.1.0" && world.migrates {
+                world.schema = "1700:10".into();
+            }
+            if call.ends_with("/aulora health") {
+                let version = running();
+                ensure!(!world.broken.contains(&version.as_str()), "not ready");
+            }
+            Ok(String::new())
+        });
+        (place, fake)
+    }
+
+    fn updater<'a>(place: &'a Temporary, fake: &'a Fake) -> Updater<'a> {
+        Updater {
+            machine: fake,
+            folder: &place.0,
+            progress: &|_| {},
+        }
+    }
+
+    fn compose(place: &Temporary) -> String {
+        std::fs::read_to_string(place.0.compose()).unwrap()
+    }
+
+    #[test]
+    fn a_good_update_stops_backs_up_and_only_then_switches() {
+        let (place, fake) = stage(Rc::default());
+        let updater = updater(&place, &fake);
+        updater.download(release::example("2.1.0")).unwrap();
+        assert_eq!(fake.count("compose"), 0, "a download touches nothing");
+        assert_eq!(fake.count("pull --quiet"), 3);
+        updater.install().unwrap();
+        let order = [
+            "touch /tmp/aulora/maintenance",
+            "stop server backup",
+            "backup run --update",
+            "up -d server",
+            "/aulora health",
+            "up -d --remove-orphans",
+            "rm -f /tmp/aulora/maintenance",
+        ]
+        .map(|part| fake.position(part));
+        assert!(order.is_sorted(), "{order:?}");
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("AULORA_VERSION"), Some("2.1.0"));
+        assert!(env.get("AULORA_SERVER_IMAGE").unwrap().contains("@sha256:"));
+        assert_eq!(env.get("S3_SECRET_KEY"), Some("kept"));
+        assert_eq!(compose(&place), "new");
+        assert!(updater.journal().unwrap().is_none());
+        assert!(!updater.last().unwrap().unwrap().schema_changed);
+        assert!(updater.download(release::example("2.1.0")).is_err());
+        assert!(updater.download(release::example("2.0.0")).is_err());
+    }
+
+    #[test]
+    fn a_failed_backup_calls_the_update_off() {
+        let world = Rc::new(RefCell::new(World {
+            backup_fails: true,
+            ..World::default()
+        }));
+        let (place, fake) = stage(world);
+        let updater = updater(&place, &fake);
+        updater.download(release::example("2.1.0")).unwrap();
+        let error = updater.install().unwrap_err();
+        assert!(format!("{error:#}").contains("the disk is full"));
+        assert_eq!(updater.current().unwrap(), "2.0.0");
+        assert_eq!(compose(&place), "old");
+        assert_eq!(fake.count("up -d server"), 0);
+        assert!(fake.position("up -d") > fake.position("backup run"));
+        assert!(updater.journal().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_version_that_never_answers_is_undone_with_its_migrations() {
+        for migrates in [true, false] {
+            let world = Rc::new(RefCell::new(World {
+                broken: vec!["2.1.0"],
+                migrates,
+                ..World::default()
+            }));
+            let (place, fake) = stage(world.clone());
+            let updater = updater(&place, &fake);
+            updater.download(release::example("2.1.0")).unwrap();
+            let error = updater.install().unwrap_err();
+            assert!(
+                format!("{error:#}").contains("2.0.0 runs again"),
+                "{error:#}"
+            );
+            assert_eq!(updater.current().unwrap(), "2.0.0");
+            assert_eq!(compose(&place), "old");
+            assert_eq!(world.borrow().schema, "1601:9");
+            let restored = fake.count("restore 20261228T030000Z --rewind");
+            assert_eq!(restored, usize::from(migrates));
+            assert!(updater.journal().unwrap().is_none());
+            assert!(updater.last().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn an_interrupted_update_is_undone_or_finished() {
+        let (place, fake) = stage(Rc::default());
+        let updater = updater(&place, &fake);
+        assert!(!updater.resume().unwrap());
+        updater.download(release::example("2.1.0")).unwrap();
+        // A download that waits for its owner isn't an interruption.
+        assert!(!updater.resume().unwrap());
+        let mut journal = updater.journal().unwrap().unwrap();
+        journal.stage = Stage::Stopped;
+        updater.write(&journal).unwrap();
+        assert!(updater.install().is_err());
+        assert!(updater.resume().unwrap());
+        assert_eq!(updater.current().unwrap(), "2.0.0");
+        assert!(updater.journal().unwrap().is_none());
+
+        // The power went after the switch began.
+        updater.download(release::example("2.1.0")).unwrap();
+        let mut journal = updater.journal().unwrap().unwrap();
+        updater.prepare(&mut journal).unwrap();
+        std::fs::write(place.0.compose(), "new").unwrap();
+        assert!(updater.download(release::example("2.2.0")).is_err());
+        assert!(updater.rollback(false).is_err());
+        assert!(updater.resume().unwrap());
+        assert_eq!(updater.current().unwrap(), "2.1.0");
+        assert!(updater.journal().unwrap().is_none());
+    }
+
+    #[test]
+    fn going_back_later_says_what_it_costs() {
+        for migrates in [false, true] {
+            let world = Rc::new(RefCell::new(World {
+                migrates,
+                ..World::default()
+            }));
+            let (place, fake) = stage(world);
+            let updater = updater(&place, &fake);
+            assert!(updater.rollback(false).is_err());
+            updater.download(release::example("2.1.0")).unwrap();
+            updater.install().unwrap();
+            let mut env = place.0.load().unwrap();
+            env.set("SMTP_HOST", "changed.since");
+            env.save(&place.0.env()).unwrap();
+            if migrates {
+                let error = updater.rollback(false).unwrap_err().to_string();
+                assert!(error.contains("is lost") && error.contains("--restore-backup"));
+                assert_eq!(updater.current().unwrap(), "2.1.0");
+            }
+            updater.rollback(migrates).unwrap();
+            assert_eq!(updater.current().unwrap(), "2.0.0");
+            assert_eq!(fake.count("--replace"), usize::from(migrates));
+            let env = place.0.load().unwrap();
+            assert_eq!(env.get("SMTP_HOST"), Some("changed.since"));
+            let names: Vec<_> = release::example("1.0.0").variables();
+            assert!(
+                names
+                    .iter()
+                    .all(|(name, _)| VERSION_SETTINGS.contains(&name.as_str()))
+            );
+            assert!(updater.rollback(true).is_err());
+        }
+    }
+
+    #[test]
+    fn a_restore_that_fails_leaves_the_server_running() {
+        let place = Temporary::create();
+        std::fs::write(place.0.compose(), "").unwrap();
+        EnvFile::default().save(&place.0.env()).unwrap();
+        let fake = Fake::new(|call| {
+            ensure!(!call.contains(" restore "), "the backup isn't whole");
+            Ok(String::new())
+        });
+        let updater = updater(&place, &fake);
+        let error = updater.restore("20261228T030000Z", false).unwrap_err();
+        assert!(format!("{error:#}").contains("the data that it had before"));
+        assert!(fake.position("stop server backup") < fake.position(" restore "));
+        assert!(fake.position(" restore ") < fake.position("up -d"));
+        assert_eq!(fake.count("--force"), 0);
+    }
+
+    #[test]
+    fn a_release_must_be_signed() {
+        let (place, fake) = stage(Rc::default());
+        let (private, public) = release::new_key().unwrap();
+        let bytes = serde_json::to_vec(&release::example("2.1.0")).unwrap();
+        let signature = release::sign(&bytes, &private).unwrap();
+        let mut env = place.0.load().unwrap();
+        env.set(
+            "AULORA_UPDATE_MANIFEST_URL",
+            "https://releases.example/a.json",
+        );
+        env.set("AULORA_RELEASE_PUBLIC_KEY", &public);
+        env.save(&place.0.env()).unwrap();
+        let page = |name: &str, bytes: Vec<u8>| {
+            let url = format!("https://releases.example/{name}");
+            fake.pages.borrow_mut().insert(url, bytes);
+        };
+        let updater = updater(&place, &fake);
+        page("a.json", bytes.clone());
+        assert!(updater.check().is_err(), "no signature");
+        page("a.json.sig", signature.into_bytes());
+        assert_eq!(updater.check().unwrap().version, "2.1.0");
+        let mut changed = bytes;
+        let at = changed.windows(5).position(|w| w == b"2.1.0").unwrap();
+        changed[at] = b'3';
+        page("a.json", changed);
+        assert!(updater.check().is_err(), "changed bytes");
+        assert_eq!(fake.calls.borrow().len(), 0);
+    }
+}
