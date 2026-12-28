@@ -61,6 +61,7 @@ macro_rules! bind {
                 SecretKey => "javax.crypto.SecretKey",
                 TrustManager => "javax.net.ssl.TrustManager",
                 TrustManagerFactory => "javax.net.ssl.TrustManagerFactory",
+                VibrationEffect => "android.os.VibrationEffect",
                 View => "android.view.View",
                 X509Certificate => "java.security.cert.X509Certificate",
                 X509TrustManager => "javax.net.ssl.X509TrustManager",

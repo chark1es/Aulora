@@ -3,7 +3,7 @@
 //! that can't play it stays quiet.
 //!
 //! Android decides how loud they are. The ringtone counts as one, so that it is silent when the
-//! phone is, or when nobody may disturb.
+//! phone is, or when nobody may disturb. The phone vibrates once when it begins.
 
 use std::{
     cell::RefCell,
@@ -22,7 +22,7 @@ use jni::{
     errors::{Error, Result},
     objects::JShortArray,
     refs::Global,
-    sys::{jint, jshort},
+    sys::{jint, jlong, jshort},
 };
 
 use crate::{
@@ -44,6 +44,8 @@ const CONTENT_TYPE_SONIFICATION: jint = 4;
 const CHANNEL_OUT_MONO: jint = 4;
 const ENCODING_PCM_16BIT: jint = 2;
 const WRITE_NON_BLOCKING: jint = 1;
+const VIBRATOR_SERVICE: &str = "vibrator";
+const DEFAULT_AMPLITUDE: jint = -1;
 
 thread_local! {
     static RINGS: RefCell<Option<Rings>> = const { RefCell::new(None) };
@@ -61,6 +63,10 @@ pub fn ring(env: &mut Env, context: Option<&Context>, wanted: bool) -> Result<()
     let rings = RINGS.with_borrow(Option::is_some);
     match (context, wanted) {
         (Some(context), true) if !rings => {
+            // Once, for whoever has the sound off.
+            if vibrate(env, context).is_err() {
+                env.exception_clear();
+            }
             if start(env, context).is_err() {
                 // The card is there all the same.
                 env.exception_clear();
@@ -70,6 +76,17 @@ pub fn ring(env: &mut Env, context: Option<&Context>, wanted: bool) -> Result<()
         (_, false) => stop(env),
     }
     Ok(())
+}
+
+/// As a ringtone does it, so that Android leaves it out if the person's settings say so.
+fn vibrate(env: &mut Env, context: &Context) -> Result<()> {
+    const MILLISECONDS: jlong = 400;
+    let name = env.new_string(VIBRATOR_SERVICE)?;
+    let vibrator = context.get_system_service(env, &name)?;
+    let vibrator = env.cast_local::<Vibrator>(vibrator)?;
+    let effect = VibrationEffect::create_one_shot(env, MILLISECONDS, DEFAULT_AMPLITUDE)?;
+    let attributes = attributes(env, USAGE_NOTIFICATION_RINGTONE)?;
+    vibrator.vibrate(env, &effect, &attributes)
 }
 
 fn start(env: &mut Env, context: &Context) -> Result<()> {
