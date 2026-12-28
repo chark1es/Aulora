@@ -485,6 +485,7 @@ impl Client {
         }
         out.extend(self.follow_settings(now));
         out.extend(self.follow_people(now));
+        out.extend(self.follow_drive(now));
         self.follow_making(now);
         out.extend(self.name_readers());
         self.check_picker();

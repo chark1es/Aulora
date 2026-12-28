@@ -14,6 +14,7 @@ pub mod channels;
 pub mod chat;
 pub mod chores;
 pub mod copies;
+pub mod drive;
 mod enter;
 pub mod files;
 mod finding;
@@ -107,6 +108,7 @@ enum Pane {
     /// Something about people, or about channels beside what is said in them.
     People(people::Pane),
     Channels(channels::Pane),
+    Drive(drive::Pane),
     /// Words that couldn't be sent any more.
     Rescued,
     /// The search for messages.
@@ -136,6 +138,7 @@ impl Pane {
             Self::Own(pane) => pane.lasts(),
             Self::People(pane) => pane.lasts(),
             Self::Channels(pane) => pane.lasts(),
+            Self::Drive(_) => true,
             Self::Message(..)
             | Self::Delete(..)
             | Self::Emoji(..)
@@ -452,7 +455,12 @@ impl Client {
                     let outcome = desks.back(&mut self.accounts, account, *back, now);
                     self.take(outcome)
                 }
-                Backs::Settings(None) | Backs::Words(None) => vec![],
+                Backs::Drive(Some(back)) => {
+                    let desks = &mut self.sections.drive;
+                    let outcome = desks.back(&mut self.accounts, account, back, now);
+                    self.take(outcome)
+                }
+                Backs::Settings(None) | Backs::Drive(None) | Backs::Words(None) => vec![],
                 Backs::Words(Some(back)) => {
                     // There is only one part yet that keeps words like this.
                     debug_assert_eq!(back.slot, people::SLOT);
@@ -731,6 +739,7 @@ impl Client {
             Action::Setting(number, act) => return self.setting_act(*number, act, now),
             Action::People(number, act) => return self.people_act(*number, act, now),
             Action::Channels(number, act) => return self.channels_act(*number, act, now),
+            Action::Drive(number, act) => return self.drive_act(*number, act, now),
             Action::OpenChannel(account, channel) => {
                 self.notice = None;
                 let room = Room {
@@ -966,12 +975,15 @@ impl Client {
         match pane {
             Pane::People(pane) => return self.people_view(account, pane, notice),
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
+            Pane::Drive(pane) => return self.drive_view(account, pane, notice),
             _ => {}
         }
         let account = self.accounts.account(account)?;
         Some(match pane {
             // Their screens are above.
-            Pane::Account | Pane::Own(_) | Pane::People(_) | Pane::Channels(_) => return None,
+            Pane::Account | Pane::Own(_) | Pane::People(_) | Pane::Channels(_) | Pane::Drive(_) => {
+                return None;
+            }
             Pane::Room(room) => {
                 let status = account.status();
                 let status = status.map(|status| state(status, self.authority).to_owned());

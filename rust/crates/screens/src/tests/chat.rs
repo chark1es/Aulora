@@ -3,6 +3,7 @@
 mod alerts;
 mod calling;
 mod channels;
+mod drive;
 mod files;
 mod own;
 mod people;

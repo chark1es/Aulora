@@ -16,7 +16,7 @@ use aulora_account::shelf::{Place, Shelf};
 use aulora_conversation::{Back, Drawer, Job};
 use aulora_storage::{Account as Owner, KeyProvider, Store};
 
-use crate::{Errand, keeping, setting};
+use crate::{Errand, drive, keeping, setting};
 
 /// Something came from a store. Hand it to [`Client::stored`](crate::Client::stored).
 #[derive(Debug, PartialEq)]
@@ -39,6 +39,7 @@ pub enum Stored {
 pub enum Work {
     Chat(Job),
     Settings(Box<setting::Job>),
+    Drive(drive::Job),
     /// For any part that keeps only words.
     Words(keeping::Job),
 }
@@ -48,6 +49,7 @@ pub enum Work {
 pub enum Backs {
     Chat(Vec<Back>),
     Settings(Option<Box<setting::Back>>),
+    Drive(Option<drive::Back>),
     Words(Option<keeping::Back>),
 }
 
@@ -57,6 +59,7 @@ impl Backs {
         match self {
             Self::Chat(backs) => backs.is_empty(),
             Self::Settings(back) => back.is_none(),
+            Self::Drive(back) => back.is_none(),
             Self::Words(back) => back.is_none(),
         }
     }
@@ -66,6 +69,7 @@ impl Backs {
 #[derive(Default)]
 pub struct Hands {
     drawer: Drawer,
+    files: aulora_drive::Keeper,
 }
 
 impl Hands {
@@ -73,6 +77,7 @@ impl Hands {
         match work {
             Work::Chat(job) => Backs::Chat(self.drawer.run(store, job)),
             Work::Settings(job) => Backs::Settings(job.run(store).map(Box::new)),
+            Work::Drive(job) => Backs::Drive(job.run(&mut self.files, store)),
             Work::Words(job) => Backs::Words(job.run(store)),
         }
     }

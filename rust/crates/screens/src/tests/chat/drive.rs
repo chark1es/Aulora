@@ -1,0 +1,398 @@
+//! Files on the phone, from a tap to the server and back. The server says what the test wants.
+
+use aulora_account::Bytes;
+use aulora_api::documents::{Content, Grid, Text, TextKind};
+
+use super::*;
+use crate::{
+    drive::{Act, Pane as Of, Place},
+    files::{Chore, Part},
+    pictures::What,
+};
+
+const MINE: &str = "files:user:mira";
+const OPEN: &str = "/v2/query/files.open";
+const VIEW: &str = "/v2/files/view";
+const PAGES: &str = "/v2/files/pages";
+const FIND: &str = "/v2/query/files.search";
+
+fn file(name: &str, format: &str, owner: &str) -> Value {
+    json!({
+        "id": name.split('.').next(), "name": name, "format": format,
+        "place": {"kind": "private"}, "owner": owner, "people": [], "revision": 4, "size": 3,
+        "savedBy": owner, "savedAt": 104, "createdAt": 1, "canEdit": true, "canManage": true,
+        "conflicts": 0, "lost": false, "deletedAt": null,
+    })
+}
+
+fn page(files: &[Value]) -> Value {
+    json!({"files": files, "next": null})
+}
+
+fn opened(file: &Value) -> Value {
+    json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []})
+}
+
+impl Phone {
+    /// Mira may use the files, or not any more.
+    fn files(&mut self, state: &str) {
+        let mut access = access(&[channel("general", "text", 0)], false);
+        access["me"]["sections"] = json!([["drive", state]]);
+        self.tell("workspace", "access", access);
+    }
+
+    fn drive(&mut self, act: Act) {
+        self.act(&Action::Drive(self.account, act));
+    }
+
+    /// Opens a file, and the server says what it is.
+    fn open_file(&mut self, file: &Value) {
+        let id = id(file["id"].as_str().unwrap());
+        self.drive(Act::Open(Of::File(id)));
+        assert!(self.answer(OPEN, opened(file)));
+    }
+
+    /// The next part of the open file, which has so many.
+    fn holds(&mut self, content: &Content, parts: usize) {
+        let part = json!({"revision": 4, "parts": parts, "content": content});
+        let asked = sent(&self.out).into_iter().find(|(_, to, _)| *to == VIEW);
+        let ticket = asked.expect("a part is asked for").0;
+        self.out
+            .retain(|one| !matches!(one, Do::Send { ticket: own, .. } if *own == ticket));
+        self.call(|client, now| client.handle(reply(ticket, 200, part), now));
+    }
+
+    /// The only bytes that are fetched now, by their path.
+    fn fetched(&mut self) -> (u64, String) {
+        let is_one = |one: &Do| matches!(one, Do::Fetch { .. });
+        let at = self.out.iter().position(is_one).expect("bytes are fetched");
+        let Do::Fetch { ticket, path, .. } = self.out.remove(at) else {
+            panic!("not a fetch")
+        };
+        assert!(!self.out.iter().any(is_one));
+        (ticket, path)
+    }
+
+    fn bring(&mut self, ticket: u64, status: u16, bytes: &[u8]) {
+        let bytes = Some(Bytes(bytes.to_vec()));
+        let event = Event::Fetched {
+            ticket,
+            status,
+            bytes,
+        };
+        self.call(|client, now| client.handle(event, now));
+    }
+
+    fn load(&mut self, what: &What, side: u32) -> u64 {
+        let (account, now) = (self.account, self.now());
+        let (load, out) = self.client.load(account, what, side, now);
+        self.settle(out);
+        load.unwrap()
+    }
+
+    fn parts(&mut self) -> Vec<Part> {
+        let chores = self.client.chores().into_iter();
+        let parts = chores.filter_map(|chore| match chore {
+            Chore::Part { part, .. } => Some(part),
+            _ => None,
+        });
+        parts.collect()
+    }
+
+    fn spoken(&mut self) -> Vec<String> {
+        let rows = view(&mut self.client).rows;
+        rows.iter().map(Row::spoken).collect()
+    }
+}
+
+fn text(words: &str) -> Content {
+    Content::Text(Text {
+        kind: TextKind::Text,
+        text: vec![words.into()],
+    })
+}
+
+#[test]
+fn files_are_found_in_their_lists_and_stay_current() {
+    let mut phone = Phone::new();
+    assert!(!titles(&mut phone.client).contains(&"Drive".to_owned()));
+    phone.files("available");
+    phone.press("Drive");
+    let wanted = [
+        "Recent",
+        "My files",
+        "Shared with me",
+        "Deleted files",
+        "Channels",
+        "general",
+    ];
+    assert_eq!(titles(&mut phone.client), wanted);
+
+    phone.press("My files");
+    assert_eq!(status(&mut phone.client), "Loading…");
+    let mut plan = file("plan.txt", "text", "mira");
+    let theirs = file("huts.pdf", "pdf", "theo");
+    phone.hear(snapshot(MINE, page(&[plan.clone(), theirs])));
+    assert_eq!(titles(&mut phone.client), ["plan.txt"]);
+    assert_eq!(status(&mut phone.client), "");
+    assert_eq!(phone.row("plan.txt").detail, "You, 3 bytes");
+
+    // Someone else gave it another name, and wants a decision.
+    plan["name"] = "route.txt".into();
+    plan["conflicts"] = 1.into();
+    phone.tell(MINE, "file", json!({"file": "plan"}));
+    phone.answer(OPEN, opened(&plan));
+    let row = phone.row("route.txt");
+    let words = "route.txt, Another version waits for a decision, You, 3 bytes";
+    assert_eq!(row.spoken(), words);
+
+    // The same list has what others shared.
+    phone.act(&Action::Back);
+    phone.press("Shared with me");
+    phone.hear(snapshot(
+        MINE,
+        page(&[plan, file("huts.pdf", "pdf", "theo")]),
+    ));
+    assert_eq!(titles(&mut phone.client), ["huts.pdf"]);
+}
+
+#[test]
+fn a_file_is_found_by_its_name() {
+    let mut phone = Phone::new();
+    phone.files("available");
+    phone.press("Drive");
+    let type_in = |phone: &mut Phone, words: &str| {
+        phone.call(|client, now| client.search(words, now));
+    };
+    type_in(&mut phone, "h");
+    type_in(&mut phone, "hu");
+    assert_eq!(status(&mut phone.client), "Searching…");
+    assert_eq!(phone.client.searched(), "hu");
+    assert!(sent(&phone.out).iter().all(|(_, path, _)| *path != FIND));
+    phone.pass(PAUSE);
+    // Only once, after someone has paused.
+    assert_eq!(phone.body(FIND)["text"], "hu");
+    phone.answer(FIND, page(&[file("huts.pdf", "pdf", "theo")]));
+    assert_eq!(titles(&mut phone.client), ["huts.pdf"]);
+    type_in(&mut phone, "hux");
+    phone.pass(PAUSE);
+    phone.answer(FIND, page(&[]));
+    assert_eq!(status(&mut phone.client), "No file has a name like this.");
+    // Without words the lists are back.
+    type_in(&mut phone, "");
+    assert_eq!(titles(&mut phone.client)[0], "Recent");
+}
+
+#[test]
+fn a_text_is_read_part_by_part_and_goes_with_the_access() {
+    let mut phone = Phone::new();
+    phone.files("available");
+    let plan = file("plan.txt", "text", "mira");
+    phone.open_file(&plan);
+    assert_eq!(status(&mut phone.client), "Loading…");
+    phone.holds(&text("one\ntw"), 2);
+    assert_eq!(status(&mut phone.client), "Loading, part 2 of 2");
+    phone.holds(&text("o\n\nthree"), 2);
+    assert_eq!(status(&mut phone.client), "");
+    let details = |phone: &mut Phone| -> Vec<String> {
+        let rows = view(&mut phone.client).rows;
+        rows.into_iter().map(|row| row.detail).collect()
+    };
+    let wanted = [
+        "Text, 3 bytes, You",
+        "You can change this file in the desktop app.",
+        "one",
+        "two",
+        "three",
+    ];
+    assert_eq!(details(&mut phone), wanted);
+
+    phone.client.hints();
+    phone.press("Save");
+    let save = Hint::Save {
+        account: phone.account,
+        file: What::Drive(id("plan"), 4),
+        name: "plan.txt".into(),
+        mime: None,
+        size: 3,
+    };
+    assert_eq!(phone.client.hints(), [save]);
+
+    phone.hear(Server::Closed {
+        stream: "file:plan".into(),
+        error: own::failure(Code::Denied),
+    });
+    assert!(view(&mut phone.client).rows.is_empty());
+    assert!(!status(&mut phone.client).is_empty());
+    assert!(!format!("{:?}", view(&mut phone.client)).contains("three"));
+}
+
+#[test]
+fn the_files_close_when_someone_may_not_use_them_any_more() {
+    let mut phone = Phone::new();
+    phone.files("available");
+    phone.press("Drive");
+    phone.open_file(&file("plan.txt", "text", "mira"));
+    phone.files("noAccess");
+    assert_eq!(phone.title(), "Ridgeline");
+    assert!(!titles(&mut phone.client).contains(&"Drive".to_owned()));
+}
+
+#[test]
+fn a_table_shows_a_few_columns_and_a_whole_row() {
+    let mut phone = Phone::new();
+    phone.files("available");
+    phone.open_file(&file("huts.csv", "text", "mira"));
+    let row = |cells: [&str; 4]| cells.map(str::to_owned).to_vec();
+    let rows = vec![
+        row(["Hut", "Beds", "Open", "Price"]),
+        row(["Mera", "12", "May", "40"]),
+    ];
+    phone.holds(&Content::Grid(Grid { rows }), 1);
+    let spoken = phone.spoken();
+    let last = "Row 2, Column A: Mera, Column B: 12, Column C: May";
+    assert_eq!(spoken.last().unwrap(), last);
+    // One out of several groups of columns.
+    phone.press("Columns");
+    assert_eq!(titles(&mut phone.client), ["A to C", "D"]);
+    phone.press("D");
+    assert_eq!(phone.title(), "huts.csv");
+    assert_eq!(phone.spoken().last().unwrap(), "Row 2, Column D: 40");
+    // What a tap on the row does.
+    phone.drive(Act::Open(Of::Row(id("huts"), 0, 1)));
+    assert_eq!(phone.title(), "Row 2");
+    assert_eq!(titles(&mut phone.client), ["Mera", "12", "May", "40"]);
+    assert_eq!(phone.row("40").detail, "Column D");
+}
+
+#[test]
+fn a_picture_comes_in_its_own_bytes() {
+    let mut phone = Phone::new();
+    phone.files("available");
+    phone.open_file(&file("lake.png", "png", "mira"));
+    let what = What::Drive(id("lake"), 4);
+    let shown = view(&mut phone.client).shape;
+    assert_eq!(shown.picture, Some((phone.account, what.clone())));
+    let load = phone.load(&what, 0);
+    phone.answer("/v2/query/files.content", json!("/v2/files/content/x"));
+    let (ticket, path) = phone.fetched();
+    assert_eq!(path, "/v2/files/content/x");
+    assert!(phone.client.is_busy());
+    phone.bring(ticket, 206, b"png");
+    let whole = Part {
+        load,
+        from: 0,
+        bytes: Ok(Bytes(b"png".to_vec())),
+        is_last: true,
+    };
+    assert_eq!(phone.parts(), [whole]);
+    assert!(!phone.client.is_busy());
+}
+
+#[test]
+fn nobody_waits_for_a_picture_that_was_closed() {
+    let mut phone = Phone::new();
+    phone.files("available");
+    phone.open_file(&file("lake.png", "png", "mira"));
+    let load = phone.load(&What::Drive(id("lake"), 4), 0);
+    phone.answer("/v2/query/files.content", json!("/v2/files/content/x"));
+    let (ticket, _) = phone.fetched();
+    let account = phone.account;
+    phone.call(|client, now| client.stop(account, load, now));
+    assert!(!phone.client.is_busy());
+    phone.bring(ticket, 206, b"png");
+    assert!(phone.parts().is_empty());
+}
+
+#[test]
+fn pages_of_a_pdf_are_pictures_that_can_be_heard() {
+    let mut phone = Phone::new();
+    phone.files("available");
+    phone.open_file(&file("huts.pdf", "pdf", "mira"));
+    let sizes = json!([[600., 800.], [0., 0.], [800., 600.]]);
+    let pages = |url: &str| json!({"sizes": sizes, "url": url});
+    phone.answer(PAGES, pages("/v2/files/page/one"));
+    let rows = view(&mut phone.client).rows;
+    let wide: Vec<Option<(u32, u32)>> = rows
+        .iter()
+        .filter(|row| row.title.starts_with("Page"))
+        .map(|row| row.wide.as_ref().map(|wide| wide.shape))
+        .collect();
+    assert_eq!(wide, [Some((1000, 1333)), None, Some((1000, 750))]);
+    assert_eq!(phone.row("Page 2 of 3").detail, "This page can’t be shown.");
+
+    // On a screen that is 1080 pixels wide.
+    let page = phone.row("Page 1 of 3").wide.unwrap();
+    let key = page.key(1080);
+    assert_eq!((key.what.clone(), key.side), (page.what, 1439));
+    let load = phone.load(&key.what, key.side.unsigned_abs());
+    let (ticket, path) = phone.fetched();
+    assert_eq!(path, "/v2/files/page/one/0/1280");
+    // Its address has ended, so there is another one.
+    phone.bring(ticket, 404, b"");
+    assert!(phone.parts().is_empty());
+    phone.answer(PAGES, pages("/v2/files/page/two"));
+    let (ticket, path) = phone.fetched();
+    assert_eq!(path, "/v2/files/page/two/0/1280");
+    phone.bring(ticket, 200, b"webp");
+    let parts = phone.parts();
+    assert_eq!((parts.len(), parts[0].load), (1, load));
+    assert!(parts[0].is_last && parts[0].bytes.is_ok());
+
+    let words = json!({"text": " Two huts are open. ", "boxes": [], "complete": true});
+    phone.answer("/v2/files/page-text", words);
+    let spoken = "Page 1 of 3, Two huts are open.";
+    assert_eq!(phone.row("Page 1 of 3").spoken(), spoken);
+}
+
+#[test]
+fn a_page_that_never_comes_is_given_up() {
+    let mut phone = Phone::new();
+    phone.files("available");
+    phone.open_file(&file("huts.pdf", "pdf", "mira"));
+    let pages = json!({"sizes": [[600., 800.]], "url": "/v2/files/page/one"});
+    phone.answer(PAGES, pages.clone());
+    let page = phone.row("Page 1 of 1").wide.unwrap();
+    phone.load(&page.what, 800);
+    for status in [404, 500] {
+        let (ticket, _) = phone.fetched();
+        phone.bring(ticket, status, b"");
+        let mut next = pages.clone();
+        next["url"] = "/v2/files/page/two".into();
+        phone.answer(PAGES, next);
+    }
+    let parts = phone.parts();
+    assert!(parts.len() == 1 && parts[0].bytes.is_err());
+    assert!(!phone.client.is_busy());
+}
+
+#[test]
+fn a_file_that_was_read_opens_without_a_connection() {
+    let mut phone = Phone::new();
+    phone.files("available");
+    phone.drive(Act::Open(Of::List(Place::Mine)));
+    let plan = file("plan.txt", "text", "mira");
+    phone.hear(snapshot(MINE, page(std::slice::from_ref(&plan))));
+    phone.press("plan.txt");
+    phone.answer(OPEN, opened(&plan));
+    phone.holds(&text("one"), 1);
+    phone.pass(5_000);
+
+    // The next run finds no server.
+    let (client, out) = one_account();
+    let stores = phone.stores.into_iter();
+    let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
+    let mut phone = Phone::before(client, &out, stores.collect());
+    phone.settle(out);
+    phone.drive(Act::Open(Of::List(Place::Mine)));
+    assert_eq!(titles(&mut phone.client), ["plan.txt"]);
+    let old = "You’re offline, so this can be old.";
+    assert_eq!(status(&mut phone.client), old);
+    phone.press("plan.txt");
+    let last = phone.spoken().pop().unwrap();
+    assert_eq!(
+        (last.as_str(), status(&mut phone.client).as_str()),
+        ("one", old)
+    );
+}

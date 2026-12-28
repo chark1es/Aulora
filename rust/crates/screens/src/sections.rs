@@ -13,6 +13,7 @@ use aulora_api::access::{Section, SectionState};
 use crate::{
     Errand, Numbers, Pane,
     chat::Hint,
+    drive,
     files::Chore,
     input::Held,
     paper::{At, Page, Paper, Typing},
@@ -28,7 +29,7 @@ type Opens = fn(u64) -> Action;
 pub(crate) type Fits = fn(&Pane) -> bool;
 
 /// Those that this version has, in the order of their rows, with their names.
-const READY: [(Section, &str, Opens); 0] = [];
+const READY: [(Section, &str, Opens); 1] = [(Section::Drive, "Drive", drive::first)];
 
 /// What a section wants after a call.
 #[derive(Debug, Default)]
@@ -120,15 +121,16 @@ pub(crate) trait Part {
 pub(crate) struct Sections {
     pub setting: Desks,
     pub people: people::Desks,
+    pub drive: drive::Desks,
 }
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 2] {
-        [&self.setting, &self.people]
+    fn all(&self) -> [&dyn Part; 3] {
+        [&self.setting, &self.people, &self.drive]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 2] {
-        [&mut self.setting, &mut self.people]
+    fn all_mut(&mut self) -> [&mut dyn Part; 3] {
+        [&mut self.setting, &mut self.people, &mut self.drive]
     }
 
     /// The section that this text belongs to.

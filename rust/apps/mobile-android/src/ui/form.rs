@@ -35,7 +35,7 @@ fn input(kind: Kind) -> (jint, &'static str) {
     match kind {
         Kind::Address | Kind::Invite => (TEXT | 0x10, ""),
         // It stands above a list instead.
-        Kind::Search | Kind::Find => (TEXT, ""),
+        Kind::Search | Kind::Find | Kind::FindFile => (TEXT, ""),
         Kind::Email => (TEXT | 0x20, "username"),
         Kind::Password | Kind::CurrentPassword => (TEXT | 0x80, "password"),
         Kind::NewPassword | Kind::ChangedPassword => (TEXT | 0x80, "newPassword"),
