@@ -6,6 +6,8 @@ mod browser;
 mod canvas;
 mod doc;
 mod find;
+#[cfg(feature = "fixtures")]
+pub mod fixtures;
 mod grid;
 mod half;
 mod managing;

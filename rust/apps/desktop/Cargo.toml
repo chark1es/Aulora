@@ -78,6 +78,7 @@ tray-icon = { version = "0.27", default-features = false }
 aulora-client-edit = { path = "../../crates/client-edit" }
 aulora-account = { path = "../../crates/account", features = ["fixtures"] }
 aulora-calls = { path = "../../crates/calls", features = ["fixtures"] }
+aulora-drive-gpui = { path = "../../crates/drive-gpui", features = ["fixtures"] }
 aulora-player = { path = "../../crates/player", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }
 gpui_renderer_wgpu = { version = "=0.3.0", features = ["test-support"] }

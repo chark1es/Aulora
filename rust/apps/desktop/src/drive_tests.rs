@@ -5,7 +5,9 @@ use aulora_account::{Bytes, Event, fixtures::id};
 use aulora_api::{
     Code, Server,
     documents::{Block, CellContent, Content, Paragraph, Text, TextKind, Word},
+    files::File,
 };
+use aulora_storage::DraftSave;
 use gpui::{
     Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, point, px,
@@ -1833,7 +1835,8 @@ fn files_of_whoever_was_removed_go_without_anybody_opening_drive(cx: &mut TestAp
         let tell = tell.clone();
         let look = move |store: &mut aulora_storage::Store| {
             if writes {
-                store.save_draft(LIST.0, LIST.1, 0, "{}").unwrap();
+                let saved = store.save_draft(LIST.0, LIST.1, 0, "{}").unwrap();
+                assert!(matches!(saved, DraftSave::Saved(_)), "{saved:?}");
             }
             let kept = store.draft(LIST.0, LIST.1);
             tell.send(kept.is_ok_and(|kept| !kept.text.is_empty()))
@@ -1892,6 +1895,8 @@ fn times(what: &str, count: usize, mut act: impl FnMut(usize)) {
 fn open_as(name: &str, format: &str, content: &Value, cx: &mut TestAppContext) -> Stage {
     let mut file = file(1);
     (file["name"], file["format"]) = (json!(name), json!(format));
+    // The app would take no notice of an answer that it can't read, and ask for nothing more.
+    let file: File = serde_json::from_value(file).unwrap();
     let opened = json!({"file": file, "way": "edit_original", "reason": null,
         "url": "/v2/files/content/a", "links": []});
     let mut stage = Stage::new(cx);
@@ -1903,11 +1908,13 @@ fn open_as(name: &str, format: &str, content: &Value, cx: &mut TestAppContext) -
 }
 
 /// Goes down and to the right through a table, and back.
-fn scrolls(what: &str, stage: &Stage, cx: &mut TestAppContext) {
+fn scrolls(what: &str, stage: &mut Stage, cx: &mut TestAppContext) {
     const FRAMES: usize = 600;
-    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
-    let position = view.debug_bounds("grid").unwrap().center();
+    stage.wait("the cells", cx, |this, cx| !cells(this, cx).is_empty());
     let first = cells(stage, cx);
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    // GPUI's own `debug_bounds` knows nothing in a release build.
+    let position = aulora_drive_gpui::fixtures::room().unwrap().center();
     let step = |back: bool| {
         let way = if back { 1. } else { -1. };
         ScrollDelta::Pixels(point(px(35. * way), px(900. * way)))
@@ -1959,11 +1966,11 @@ fn how_long_a_frame_takes_in_a_workbook() {
     holds["formats"] = json!([{"bold": true}, {}]);
     holds["cells"][0]["cells"] = filled.map(cell).collect();
     let mut cx = with_letters();
-    let stage = open_as("tides.xlsx", "xlsx", &book, &mut cx);
+    let mut stage = open_as("tides.xlsx", "xlsx", &book, &mut cx);
     drop(book);
     scrolls(
         "Workbook, 10,000 × 100 cells, frozen lines",
-        &stage,
+        &mut stage,
         &mut cx,
     );
 }
@@ -1975,8 +1982,20 @@ fn how_long_a_frame_takes_in_a_csv_file() {
     let rows: Vec<Vec<String>> = (0..ROWS).map(row).collect();
     let grid = json!({"kind": "grid", "holds": {"rows": rows}});
     let mut cx = with_letters();
-    let stage = open_as("tides.csv", "csv", &grid, &mut cx);
-    scrolls("CSV, 10,000 × 100 cells", &stage, &mut cx);
+    // To the server that is a text, and the name says which.
+    let mut stage = open_as("tides.csv", "text", &grid, &mut cx);
+    scrolls("CSV, 10,000 × 100 cells", &mut stage, &mut cx);
+}
+
+/// Where the shape in the middle of the slide is, in the words of the list of shapes.
+fn middle_shape(stage: &Stage, cx: &mut TestAppContext) -> String {
+    let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+    let mut nodes = page["nodes"].as_object().unwrap().values();
+    let own = nodes.find_map(|node| {
+        let name = node["aria"]["label"].as_str()?;
+        (node["aria"]["role"] == "Button" && name.contains("Tide 55. ")).then_some(name)
+    });
+    own.unwrap().to_owned()
 }
 
 /// 20 slides with 100 shapes each.
@@ -2011,21 +2030,31 @@ fn how_long_a_frame_takes_in_a_presentation() {
     let mut stage = open_as("tides.pptx", "pptx", &deck, &mut cx);
     says(&mut stage, "Slide 1 with 100 shapes", &mut cx);
     let mut view = VisualTestContext::from_window(stage.window.into(), &cx);
-    let middle = view.debug_bounds("slide-canvas").unwrap().center();
+    // The corner of that shape is almost in the middle of the slide.
+    let middle = aulora_drive_gpui::fixtures::room().unwrap().center() + point(px(6.), px(6.));
     let (left, plain) = (MouseButton::Left, Modifiers::default());
+    let was = middle_shape(&stage, &mut cx);
     view.simulate_mouse_down(middle, left, plain);
     let what = "Presentation, a shape is moved among 100";
     times(what, 300, |at| {
         let to = middle + point(px((at % 60) as f32 + 1.), px((at % 40) as f32));
         view.simulate_mouse_move(to, left, plain);
     });
+    // Or nothing was moved in all of that.
+    assert_ne!(middle_shape(&stage, &mut cx), was);
     view.simulate_event(gpui::KeyDownEvent {
         keystroke: gpui::Keystroke::parse("escape").unwrap(),
         is_held: false,
         prefer_character_input: false,
     });
     view.simulate_mouse_up(middle, left, plain);
-    tab_until(&stage, "Slide 1: ", &mut cx);
+    assert_eq!(middle_shape(&stage, &mut cx), was);
+    // The list of slides is before the slide, and behind it are all shapes and lines.
+    for _ in 0..20 {
+        stage.press("shift-tab", &mut cx);
+    }
+    let here = stage.focused(&mut cx);
+    assert!(here.starts_with("Slide 1: "), "{here}");
     // Both the key and letting go of it, which is more than one frame.
     let what = "Presentation, another of 20 slides";
     let mut taken = vec![];
