@@ -196,7 +196,7 @@ fn numbers(all: &[u32]) -> Vec<u8> {
 pub fn track(kind: &[u8; 4], at: u32, size: u32, wide: bool, notes: &[u8]) -> Vec<u8> {
     let name = joined(&[SECRET, &[0]]);
     let handler = boxed(b"hdlr", &[&[0; 8], kind, &[0; 12], &name]);
-    let mut entry = vec![0; 78];
+    let mut entry = [0; 78];
     if kind == b"vide" {
         // Some cameras write here what they are.
         entry[42..42 + SECRET.len()].copy_from_slice(SECRET);
@@ -459,6 +459,142 @@ pub fn webm(open: bool) -> Vec<u8> {
     ])
 }
 
+/// The value of a field in the notes of a piece of music.
+pub fn value(text: &[u8]) -> Vec<u8> {
+    boxed(b"data", &[&[0, 0, 0, 1, 0, 0, 0, 0], text])
+}
+
+/// Only sound, in the container of a film. A recorder has named it after the street, and
+/// `more` is what a shop has written.
+pub fn sound(brand: &[u8; 4], more: &[u8]) -> Vec<u8> {
+    let start = ftyp(brand);
+    let sound = b"every sound of it";
+    let build = |at: u32| {
+        let names = [
+            boxed(b"\xa9nam", &[&value(b"Domplein 4")]),
+            boxed(b"\xa9too", &[&value(SECRET)]),
+            boxed(b"apID", &[&value(SECRET)]),
+        ];
+        let meta = boxed(
+            b"meta",
+            &[
+                &[0; 4],
+                &boxed(b"hdlr", &[&[0; 8], b"mdirappl", &[0; 9]]),
+                &boxed(b"ilst", &[&names.concat(), more]),
+            ],
+        );
+        let place = boxed(b"\xa9xyz", &[&[0, 25, 0x15, 0xc7], SECRET]);
+        boxed(
+            b"moov",
+            &[
+                &boxed(b"mvhd", &[&[0; 100]]),
+                &track(b"soun", at, sound.len() as u32, false, b""),
+                &boxed(b"udta", &[&place, &meta]),
+            ],
+        )
+    };
+    let at = start.len() + build(0).len() + 8;
+    joined(&[&start, &build(at as u32), &boxed(b"mdat", &[sound])])
+}
+
+/// Notes as an MP3 has them, once in each kind of letters.
+pub fn id3(place: &[u8]) -> Vec<u8> {
+    let field = |name: &[u8; 4], body: &[u8]| {
+        let length = (body.len() as u32).to_be_bytes();
+        joined(&[name, &length, &[0, 0], body])
+    };
+    let wide = |text: &[u8]| -> Vec<u8> { text.iter().flat_map(|byte| [*byte, 0]).collect() };
+    let fields = joined(&[
+        &field(b"TIT2", b"\0A song"),
+        &field(b"TXXX", &joined(&[b"\0LOCATION\0", place])),
+        &field(
+            b"TXXX",
+            &joined(&[b"\x01\xff\xfe", &wide(b"GPS\0"), &wide(place)]),
+        ),
+        &[0; 16],
+    ]);
+    let length = [0, 0, (fields.len() >> 7) as u8, (fields.len() & 0x7f) as u8];
+    joined(&[b"ID3\x03\0\0", &length, &fields])
+}
+
+pub fn mp3(place: &[u8]) -> Vec<u8> {
+    joined(&[&id3(place), b"\xff\xfb every sound"])
+}
+
+pub fn wav(place: &[u8]) -> Vec<u8> {
+    let xml = joined(&[
+        b"<BWFXML><PROJECT>A film</PROJECT><LOCATION><LOCATION_GPS>",
+        place,
+        b"</LOCATION_GPS></LOCATION></BWFXML>",
+    ]);
+    let inside = joined(&[
+        b"WAVE",
+        &riff(b"fmt ", &[1; 16]),
+        &riff(b"data", b"every sound"),
+        &riff(b"iXML", &xml),
+        &riff(b"id3 ", &id3(place)),
+    ]);
+    joined(&[b"RIFF", &(inside.len() as u32).to_le_bytes(), &inside])
+}
+
+/// The notes that FLAC and Ogg share.
+pub fn comments(place: &[u8]) -> Vec<u8> {
+    let text = |text: &[u8]| joined(&[&(text.len() as u32).to_le_bytes(), text]);
+    joined(&[
+        &text(b"a program"),
+        &3_u32.to_le_bytes(),
+        &text(b"TITLE=A song"),
+        &text(&joined(&[b"Location=", place])),
+        &text(b"ARTIST=A band"),
+    ])
+}
+
+pub fn flac(place: &[u8]) -> Vec<u8> {
+    let notes = comments(place);
+    let length = (notes.len() as u32).to_be_bytes();
+    joined(&[
+        b"fLaC\0\0\0\x22",
+        &[2; 34],
+        &[0x84],
+        &length[1..],
+        &notes,
+        b"every sound",
+    ])
+}
+
+/// So long that it lies on two pages of an Ogg file.
+pub fn far() -> Vec<u8> {
+    joined(&[&[b'.'; 300], SECRET])
+}
+
+/// `place` has to be as long as [`far`].
+pub fn ogg(place: &[u8]) -> Vec<u8> {
+    let page = |number: u8, sizes: &[u8], body: &[u8]| {
+        let start = joined(&[b"OggS\0\0", &[0; 8], b"one ", &[number, 0, 0, 0]]);
+        let rest = joined(&[&[sizes.len() as u8], sizes, body]);
+        let mut sum = 0_u32;
+        for byte in joined(&[&start, &[0; 4], &rest]) {
+            sum ^= u32::from(byte) << 24;
+            for _ in 0..8 {
+                sum = if sum >> 31 == 1 {
+                    (sum << 1) ^ 0x04c1_1db7
+                } else {
+                    sum << 1
+                };
+            }
+        }
+        joined(&[&start, &sum.to_le_bytes(), &rest])
+    };
+    let notes = joined(&[b"OpusTags", &comments(place)]);
+    let rest = (notes.len() - 255) as u8;
+    joined(&[
+        &page(0, &[8], b"OpusHead"),
+        &page(1, &[255], &notes[..255]),
+        &page(2, &[rest], &notes[255..]),
+        &page(3, &[11], b"every sound"),
+    ])
+}
+
 /// One of each, all with something to take out.
 pub fn all() -> Vec<Vec<u8>> {
     let comment = joined(&[&[0x21, 0xfe, SECRET.len() as u8], SECRET, &[0]]);
@@ -515,5 +651,11 @@ pub fn all() -> Vec<Vec<u8>> {
         webm(true),
         heic(b"heic", b"hvc1"),
         heic(b"avif", b"av01"),
+        sound(b"3gp4", b""),
+        sound(b"M4A ", &boxed(b"\xa9ART", &[&value(b"A band")])),
+        mp3(SECRET),
+        wav(SECRET),
+        flac(SECRET),
+        ogg(&far()),
     ]
 }

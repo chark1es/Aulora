@@ -14,8 +14,14 @@ const FOR_PEOPLE: [&[u8; 4]; 11] = [
     b"vide", b"soun", b"auxv", b"pict", b"hint", b"text", b"sbtl", b"subt", b"clcp", b"tmcd",
     b"subp",
 ];
-/// Notes that a player needs: how loud a track is, and how to stream it.
-const NEEDED_NOTES: [&[u8; 4]; 3] = [b"ludt", b"hnti", b"hinf"];
+/// Notes that a player needs: how loud a track is, how to stream it, and its chapters.
+const NEEDED_NOTES: [&[u8; 4]; 4] = [b"ludt", b"hnti", b"hinf", b"chpl"];
+/// What is known about a piece of music. The account that bought it isn't on the list.
+const MUSIC: [&[u8; 4]; 23] = [
+    b"\xa9nam", b"\xa9ART", b"aART", b"\xa9alb", b"\xa9gen", b"gnre", b"\xa9day", b"\xa9wrt",
+    b"\xa9lyr", b"\xa9grp", b"trkn", b"disk", b"tmpo", b"cpil", b"pgap", b"covr", b"sonm", b"soar",
+    b"soal", b"soaa", b"soco", b"stik", b"rtng",
+];
 /// How much of a track with words is looked at.
 const WORDS: u64 = 4096;
 
@@ -38,39 +44,119 @@ async fn undate(source: &mut Source, part: &Part, edits: &mut Edits) -> Result<(
     edits.zeros(from..to)
 }
 
-async fn notes(source: &mut Source, part: &Part, edits: &mut Edits) -> Result<(), Why> {
+async fn notes(
+    source: &mut Source,
+    part: &Part,
+    sound: bool,
+    edits: &mut Edits,
+) -> Result<(), Why> {
     let mut own = Edits::default();
     let inside = match list(source, part.body..part.end, &mut own).await {
         Ok(inside) => inside,
         Err(Why::Unread) => return Err(Why::Unread),
         Err(_) => Vec::new(),
     };
-    let needed = |note: &Part| NEEDED_NOTES.contains(&&note.kind);
-    if !inside.iter().any(needed) {
-        return blank(part, edits);
-    }
-    let mut at = part.body;
+    let mut kept = false;
     for note in &inside {
-        at = note.end;
-        if !needed(note) {
-            blank(note, edits)?;
+        let named = sound && &note.kind == b"meta";
+        if NEEDED_NOTES.contains(&&note.kind) || named && names(source, note, &mut own).await? {
+            kept = true;
+        } else {
+            blank(note, &mut own)?;
         }
     }
-    edits.zeros(at..part.end)
+    if kept {
+        edits.append(own)
+    } else {
+        blank(part, edits)
+    }
+}
+
+/// What a piece of music is called and who plays it stays. A voice has neither album nor
+/// artist, and its name can be that of the street, so there it goes.
+async fn names(source: &mut Source, part: &Part, edits: &mut Edits) -> Result<bool, Why> {
+    let mut own = Edits::default();
+    match fields(source, part, &mut own).await {
+        Ok(true) => edits.append(own).map(|()| true),
+        Ok(false) => Ok(false),
+        Err(Why::Unread) => Err(Why::Unread),
+        Err(_) => Ok(false),
+    }
+}
+
+async fn fields(source: &mut Source, part: &Part, edits: &mut Edits) -> Result<bool, Why> {
+    let mut music = false;
+    for part in list(source, part.body + 4..part.end, edits).await? {
+        match &part.kind {
+            b"hdlr" => unname(&part, edits)?,
+            b"ilst" => {
+                for field in list(source, part.body..part.end, edits).await? {
+                    music |= matches!(&field.kind, b"\xa9alb" | b"\xa9ART" | b"aART");
+                    if &field.kind == b"----" && is_gapless(source, &field).await? {
+                        continue;
+                    }
+                    if !MUSIC.contains(&&field.kind) {
+                        blank(&field, edits)?;
+                    }
+                }
+            }
+            _ => blank(&part, edits)?,
+        }
+    }
+    Ok(music)
+}
+
+/// How much silence a player has to leave out, and how loud a piece is.
+async fn is_gapless(source: &mut Source, field: &Part) -> Result<bool, Why> {
+    let length = (field.end - field.body).min(256);
+    let text = source.read(field.body, length).await?;
+    let has = |word: &[u8]| text.windows(word.len()).any(|part| part == word);
+    Ok(has(b"iTunSMPB") || has(b"iTunNORM"))
+}
+
+/// What there is to know about the file around the tables.
+pub struct About<'a> {
+    pub data: &'a [Range<u64>],
+    pub fragments: bool,
+    pub sound: bool,
+}
+
+/// The kind of a track, as its handler says.
+async fn kind_of(source: &mut Source, track: &Part) -> Result<[u8; 4], Why> {
+    let mut unused = Edits::default();
+    let parts = list(source, track.body..track.end, &mut unused).await?;
+    let media = find(&parts, b"mdia").ok_or(Why::Damaged)?;
+    let media = list(source, media.body..media.end, &mut unused).await?;
+    let handler = find(&media, b"hdlr").ok_or(Why::Damaged)?;
+    source.array(handler.body + 8).await
+}
+
+/// Whether there is something to hear and nothing to see.
+pub async fn is_sound(source: &mut Source, movie: &Part) -> Result<bool, Why> {
+    let mut sound = false;
+    for part in list(source, movie.body..movie.end, &mut Edits::default()).await? {
+        if &part.kind == b"trak" {
+            match &kind_of(source, &part).await? {
+                b"vide" | b"auxv" | b"pict" => return Ok(false),
+                b"soun" => sound = true,
+                _ => {}
+            }
+        }
+    }
+    Ok(sound)
 }
 
 pub async fn movie(
     source: &mut Source,
     movie: &Part,
-    data: &[Range<u64>],
-    fragments: bool,
+    about: &About<'_>,
     edits: &mut Edits,
 ) -> Result<(), Why> {
     for part in list(source, movie.body..movie.end, edits).await? {
         match &part.kind {
             b"mvhd" => undate(source, &part, edits).await?,
-            b"trak" => track(source, &part, data, fragments, edits).await?,
-            b"udta" => notes(source, &part, edits).await?,
+            b"trak" => track(source, &part, about, edits).await?,
+            b"udta" => notes(source, &part, about.sound, edits).await?,
             b"mvex" | b"iods" | b"pssh" | b"ctab" | b"clip" => {}
             // Packed, or a film that is somewhere else.
             b"cmov" | b"rmra" => return Err(Why::Unsupported),
@@ -100,10 +186,12 @@ pub async fn fragment(source: &mut Source, part: &Part, edits: &mut Edits) -> Re
 async fn track(
     source: &mut Source,
     track: &Part,
-    data: &[Range<u64>],
-    fragments: bool,
+    about: &About<'_>,
     edits: &mut Edits,
 ) -> Result<(), Why> {
+    let About {
+        data, fragments, ..
+    } = *about;
     // If the track goes as a whole, so does what is changed inside of it.
     let mut own = Edits::default();
     let parts = list(source, track.body..track.end, &mut own).await?;
@@ -138,7 +226,7 @@ async fn track(
     for part in &parts {
         match &part.kind {
             b"tkhd" => undate(source, part, &mut own).await?,
-            b"udta" => notes(source, part, &mut own).await?,
+            b"udta" => notes(source, part, false, &mut own).await?,
             b"mdia" | b"tref" | b"trgr" | b"edts" | b"tapt" | b"load" | b"matt" | b"clip"
             | b"txas" | b"imap" => {}
             _ => blank(part, &mut own)?,
