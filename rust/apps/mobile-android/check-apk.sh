@@ -103,7 +103,7 @@ if [[ $ships ]]; then
     grep -qE "^application: .* icon='[^']+'" "$work/badging" || fail "it has no icon"
     grep -qF '="aulora"' "$work/manifest" || fail "it doesn't take links with aulora:"
     unwanted=(SpikeActivity)
-    [[ $calls ]] || unwanted+=(VoiceService permission.RECORD_AUDIO permission.MODIFY_AUDIO_SETTINGS
+    [[ $calls ]] || unwanted+=(VoiceService permission.CAMERA permission.RECORD_AUDIO permission.MODIFY_AUDIO_SETTINGS
         permission.FOREGROUND_SERVICE)
     for part in "${unwanted[@]}"; do
         ! grep -F "$part" "$work/manifest" || fail "the manifest still names $part"
@@ -141,12 +141,31 @@ for abi in "$@"; do
     [[ -z $ships ]] || grep -qaF "$RELEASE_VERSION" "$work/apk/lib/$abi/libaulora_mobile_android.so" ||
         fail "for $abi it doesn't tell servers that it is $RELEASE_VERSION"
 done
+# libwebrtc's Java and C++ find each other by name, in both directions.
+if [[ $calls ]]; then
+    # shellcheck source-path=SCRIPTDIR
+    source "$(dirname "${BASH_SOURCE[0]}")/ndk.sh"
+    for abi in "$@"; do
+        "$ndk/llvm-readelf" --wide --dyn-syms "$work/apk/lib/$abi/libaulora_mobile_android.so" |
+            awk '$7 != "UND" { print $8 }' | sed 's/@.*//' >"$work/exports"
+        for name in PeerConnectionFactory_nativeInitializeAndroidGlobals audio_WebRtcAudioRecord; do
+            grep -q "^Java_livekit_org_webrtc_$name" "$work/exports" ||
+                fail "for $abi, Java wouldn't find libwebrtc's $name"
+        done
+        echo "$abi exports $(grep -c '^Java_livekit_org_' "$work/exports") functions of libwebrtc"
+    done
+fi
 has=$(cd "$work/apk/lib" && printf '%s\n' * | sort)
 [[ $has = "$(printf '%s\n' "$@" | sort)" ]] || fail "it has libraries for ${has//$'\n'/, }"
 "$tools/dexdump" "$work"/apk/classes*.dex >"$work/dex"
 sed -n "s/^  Class descriptor  : 'L\(.*\);'/\1/p" "$work/dex" | tr / . | sort >"$work/classes"
 count=$(wc -l <"$work/classes")
 [[ $count -gt 0 ]] || fail "dexdump listed no classes, so its output has another form now"
+if [[ $calls ]]; then
+    for class in ContextUtils WebRtcClassLoader audio.WebRtcAudioRecord audio.WebRtcAudioTrack; do
+        grep -qx "livekit.org.webrtc.$class" "$work/classes" || fail "libwebrtc's $class is gone"
+    done
+fi
 
 # Every class, method, constructor and field that Rust looks up by name.
 python3 - "$rules" "$work/dex" <<'PYTHON' || fail "Rust names something that isn't in the APK"
