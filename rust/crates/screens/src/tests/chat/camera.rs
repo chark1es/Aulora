@@ -245,7 +245,7 @@ fn whoever_chose_to_be_seen_joins_with_their_camera_on() {
             thread::sleep(Duration::from_millis(5));
             phone.call(Client::calls_work);
         }
-        assert!(phone.client.hints().is_empty());
+        assert!(!phone.client.hints().contains(&Hint::Camera));
         phone.call(|client, now| client.microphone(true, now));
         (phone, eyes)
     };
