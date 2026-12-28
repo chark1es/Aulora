@@ -23,11 +23,20 @@ pub fn run() -> io::Result<()> {
 
 fn serve(from: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
     let first = receive::<Ask>(from, MOST)?;
-    let Some((Ask::Start { library, memory }, _)) = first else {
+    let Some((
+        Ask::Start {
+            library,
+            fallback,
+            letters,
+            memory,
+        },
+        _,
+    )) = first
+    else {
         return Err(ErrorKind::InvalidInput.into());
     };
     // Before the sandbox, which could load nothing.
-    let pdfium = match Pdfium::load(&library) {
+    let pdfium = match Pdfium::load(&library, fallback.as_deref(), letters.as_deref()) {
         Ok(pdfium) => pdfium,
         Err(why) => return answer(out, &Answer::Broken(why), &[]),
     };

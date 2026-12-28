@@ -4,7 +4,7 @@ use super::{
     database::Connection,
     store::{Digested, Store, digest_file},
 };
-use crate::{Clock, Env, new_id};
+use crate::{Clock, Env, import, new_id};
 use anyhow::{Context, bail, ensure};
 use sqlx::{Connection as _, PgConnection, PgPool};
 use std::{
@@ -361,16 +361,18 @@ impl Runner {
         })
     }
 
-    /// Whether this is a copy of another server. It has the same settings, and
-    /// would push the real server's backups out of the store off site.
-    async fn held(&self) -> anyhow::Result<bool> {
-        Ok(sqlx::query_scalar(
+    /// Whether this is a copy of another server, or a rehearsal of the move from 1.x.
+    /// It has the same settings, and would push the real server's backups out of the
+    /// store off site.
+    pub(super) async fn held(&self) -> anyhow::Result<bool> {
+        let copy: bool = sqlx::query_scalar(
             "SELECT held_since IS NOT NULL OR (origin IS NOT NULL AND origin <> $1)
              FROM installation",
         )
         .bind(&self.site)
         .fetch_one(&self.pool)
-        .await?)
+        .await?;
+        Ok(copy || import::is_rehearsal(&self.pool).await?)
     }
 
     /// Dumps Postgres, and reads what it says about files and keys in the same

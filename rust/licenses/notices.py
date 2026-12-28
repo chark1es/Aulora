@@ -50,6 +50,8 @@ EVERYWHERE = PHONES | DESKTOP
 COMPONENTS = {
     "DM Sans": ("crates/ui-gpui/assets/fonts/dmsans-OFL.txt", EVERYWHERE),
     "Space Grotesk": ("crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt", EVERYWHERE),
+    "Unicode emoji data": ("crates/client-emoji/licenses/UNICODE.txt", EVERYWHERE),
+    "gemoji": ("crates/client-emoji/licenses/GEMOJI.txt", EVERYWHERE),
     "GPUI input example": ("crates/ui-gpui/GPUI-LICENSE-APACHE", DESKTOP),
 }
 BROUGHT_BY = {
@@ -63,6 +65,8 @@ ELSEWHERE = {
     "Ember Loam", "libFuzzer", "alloca shim", "Visual Studio discovery", "rav1e SIMD",
     "av-scenechange SIMD", "Windows import libraries", "winapi GNU import libraries",
     "AndroidX RecyclerView", "Firebase Cloud Messaging", "Google Play services",
+    # Only in the server's image, which draws the pages of a PDF for all apps.
+    "PDFium", "Droid Sans Fallback", "Liberation Sans Regular",
 }
 
 # Files with a licence, and folders whose code isn't compiled.

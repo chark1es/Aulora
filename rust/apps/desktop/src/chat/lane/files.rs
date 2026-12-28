@@ -1,6 +1,9 @@
 //! Files in a list of messages: those that someone adds, and those that are there.
-use super::{Lane, OpenPicture};
-use crate::people::{NO_DIALOG, Picture, Saving};
+use super::{Lane, OpenPdf, OpenPicture};
+use crate::{
+    chat::paper::is_pdf,
+    people::{NO_DIALOG, Picture, Saving},
+};
 use aulora_api::{Id, attachments::Attachment, chat::Message};
 use aulora_client_files::words::{clean, fit, shape, size};
 use aulora_conversation::{About, Added, Going};
@@ -344,7 +347,7 @@ impl Lane {
             About::Here(about) => {
                 let open = pictures.iter().position(|picture| picture == id);
                 let open = open.map(|at| (message.id.clone(), pictures.clone(), at));
-                self.file(about, open, here, cx)
+                self.file(about, &message.id, open, here, cx)
             }
         });
         files.collect()
@@ -368,6 +371,7 @@ impl Lane {
     fn file(
         &self,
         about: &Attachment,
+        message: &Id,
         open: Option<(Id, Vec<Id>, usize)>,
         here: bool,
         cx: &Context<Self>,
@@ -375,6 +379,7 @@ impl Lane {
         let colors = self.host.colors(cx);
         let people = self.people.read(cx);
         let name = clean(about.name.as_deref().unwrap_or_default());
+        let player = self.player(about, &name, message, here, cx);
         let status = people.saving(self.number, &about.id).map(saving);
         let busy = matches!(
             people.saving(self.number, &about.id),
@@ -392,6 +397,20 @@ impl Lane {
                         .update(cx, |people, cx| people.save_as(number, &file, cx));
                 }))
             });
+        let pdf = is_pdf(about.mime.as_deref()).then(|| {
+            let (message, file, name) = (message.clone(), about.id.clone(), name.clone());
+            let id = self.id(&format!("pdf.{file}"));
+            kit::button(colors, id, "Open", Kind::Quiet, true)
+                .aria_label(format!("Open {name}"))
+                .tab_stop(here)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(OpenPdf {
+                        message: message.clone(),
+                        file: file.clone(),
+                        name: name.clone(),
+                    });
+                }))
+        });
         div()
             .flex()
             .flex_col()
@@ -407,12 +426,14 @@ impl Lane {
                     .max_w_full()
                     .child(kit::text(name).min_w_0().truncate())
                     .child(kit::muted(colors, size(about.size)).flex_none())
+                    .children(pdf)
                     .child(save)
                     .children(status.map(|(words, problem)| {
                         let id = self.id(&format!("saving.{}", about.id));
                         kit::status(colors, id, words, problem)
                     })),
             )
+            .children(player)
     }
 
     /// A picture, or the room for it, so that the row is as high before it is there.

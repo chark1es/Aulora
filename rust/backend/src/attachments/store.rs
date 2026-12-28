@@ -1,6 +1,10 @@
 //! The rows, and what other features do with them inside their own transactions.
 use super::places::{self, Want};
-use crate::{Ctx, Error, Result, State, new_id, stored_id};
+use crate::{
+    Ctx, Error, Result, State,
+    hub::{self, Wake},
+    new_id, stored_id,
+};
 use aulora_api::{
     Id,
     attachments::{Place, Variant},
@@ -205,14 +209,26 @@ pub(crate) async fn release(
     .bind(&only)
     .fetch_all(&mut *db)
     .await?;
-    sqlx::query(
+    let unheld: Vec<String> = sqlx::query_scalar(
         "UPDATE attachments a SET idle_since = $2 WHERE id = ANY($1)
-            AND NOT EXISTS (SELECT FROM attachment_uses u WHERE u.attachment_id = a.id)",
+            AND NOT EXISTS (SELECT FROM attachment_uses u WHERE u.attachment_id = a.id)
+         RETURNING id",
     )
     .bind(&gone)
     .bind(now)
-    .execute(db)
+    .fetch_all(&mut *db)
     .await?;
+    released(db, &unheld).await
+}
+
+/// Tells every server, once this commits, that nobody reads these any more who could before.
+/// What was made of them, such as drawn pages, goes then.
+pub(super) async fn released(db: &mut PgConnection, ids: &[String]) -> Result<()> {
+    // As many as fit into one message with IDs of the longest kind.
+    for ids in ids.chunks(100) {
+        let ids = ids.iter().cloned().map(stored_id).collect::<Result<_>>()?;
+        hub::notify(db, &Wake::Released(ids)).await?;
+    }
     Ok(())
 }
 
