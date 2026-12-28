@@ -340,7 +340,7 @@ impl FileView {
                         },
                     ))
                     .child(
-                        self.press("frame-save", "Save", changed, cx, |this, _, cx| {
+                        self.press("frame-save", "Save picture", changed, cx, |this, _, cx| {
                             this.save_frame(cx);
                         }),
                     )

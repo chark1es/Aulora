@@ -243,7 +243,11 @@ fn a_picture_is_turned_and_nothing_is_lost_if_somebody_was_faster(cx: &mut TestA
     stage.answer("files/view", &about, cx);
     says(&mut stage, "All of the picture, 3 by 2 pixels", cx);
     // Before anything is saved, it says who can still see what is cut away.
-    assert!(stage.page(cx).contains("Earlier versions stay in the history."));
+    assert!(
+        stage
+            .page(cx)
+            .contains("Earlier versions stay in the history.")
+    );
     press_on(&stage, "Turn right", cx);
     says(&mut stage, "All of the picture, 2 by 3 pixels", cx);
     // The frame gets smaller with Shift and an arrow key.
@@ -251,20 +255,25 @@ fn a_picture_is_turned_and_nothing_is_lost_if_somebody_was_faster(cx: &mut TestA
     stage.press("shift-up", cx);
     says(&mut stage, "Keeps 2 by 2 pixels", cx);
     press_on(&stage, "Keep all of it", cx);
-    press_on(&stage, "Save", cx);
+    press_on(&stage, "Save picture", cx);
 
     std::thread::sleep(Duration::from_millis(900));
     cx.executor().advance_clock(Duration::from_millis(900));
     let moved = json!({"is": "moved", "head": 2,
-        "why": "That doesn\u2019t fit any more: somebody changed the picture."});
+        "why": "That doesn’t fit any more: somebody changed the picture."});
     stage.answer("files/edit", &moved, cx);
     load_picture(&mut stage, 2, cx);
     let page = stage.page(cx);
-    assert!(page.contains("You turned the picture to the right"), "{page}");
+    assert!(
+        page.contains("You turned the picture to the right"),
+        "{page}"
+    );
     assert!(page.contains("Save mine beside it") && page.contains("Drop mine"));
     let edits = |stage: &Stage| {
         let edits = stage.asked.iter();
-        edits.filter(|(_, path)| path.ends_with("/files/edit")).count()
+        edits
+            .filter(|(_, path)| path.ends_with("/files/edit"))
+            .count()
     };
     assert_eq!(edits(&stage), 0, "nothing leaves before somebody decides");
     press_on(&stage, "Do it on this version", cx);
