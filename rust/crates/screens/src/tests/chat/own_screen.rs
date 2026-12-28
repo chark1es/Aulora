@@ -79,7 +79,7 @@ impl Recorder {
 }
 
 impl Phone {
-    fn share(&mut self, on: bool) {
+    fn share_screen(&mut self, on: bool) {
         self.act(&Action::Call(self.account, Act::Share(on)));
     }
 
@@ -130,7 +130,7 @@ fn call_with(version: i64, change: impl FnOnce(&mut Value)) -> Value {
 /// The same while Mira shares, and the server knows it.
 fn sharing() -> (Phone, Recorder) {
     let (mut phone, recorder) = connected();
-    phone.share(true);
+    phone.share_screen(true);
     assert_eq!(phone.client.hints(), [Hint::Screen]);
     assert!(!recorder.is_running(), "nobody has allowed it yet");
     assert!(phone.answer_screen(true));
@@ -146,7 +146,7 @@ fn sharing() -> (Phone, Recorder) {
 fn the_recording_ends_on_every_way_out() {
     type Way = (&'static str, fn(&mut Phone, &Recorder));
     let ways: [Way; 10] = [
-        ("they stop it", |phone, _| phone.share(false)),
+        ("they stop it", |phone, _| phone.share_screen(false)),
         ("they leave", |phone, _| {
             phone.act(&Action::Call(phone.account, Act::Leave));
         }),
@@ -193,7 +193,7 @@ fn the_recording_ends_on_every_way_out() {
 #[test]
 fn it_goes_on_behind_other_apps_and_every_screen_says_so() {
     let (mut phone, recorder) = connected();
-    phone.share(true);
+    phone.share_screen(true);
     // They have gone to the app that they want to show when the answer comes.
     phone.call(|client, now| client.shown(false, now));
     assert!(phone.answer_screen(true));
@@ -222,26 +222,26 @@ fn an_answer_that_nobody_waits_for_records_nothing() {
     type Meanwhile = (&'static str, fn(&mut Phone));
     let cases: [Meanwhile; 6] = [
         ("nobody asked", |phone| {
-            phone.share(true);
-            phone.share(false);
+            phone.share_screen(true);
+            phone.share_screen(false);
         }),
         ("they left", |phone| {
-            phone.share(true);
+            phone.share_screen(true);
             phone.act(&Action::Call(phone.account, Act::Leave));
         }),
         ("the call ended", |phone| {
-            phone.share(true);
+            phone.share_screen(true);
             phone.changed(Value::Null);
         }),
         ("they may not any more", |phone| {
-            phone.share(true);
+            phone.share_screen(true);
             phone.changed(call_with(3, |call| {
                 call["participants"][1]["rights"]["share"] = false.into();
             }));
             phone.until("the end of the button", |phone| phone.shares().is_none());
         }),
         ("somebody else began", |phone| {
-            phone.share(true);
+            phone.share_screen(true);
             phone.changed(call_with(3, |call| call["sharer"] = "theo".into()));
             phone.until("Theo's screen", |phone| {
                 let call = phone.client.call().unwrap();
@@ -251,7 +251,7 @@ fn an_answer_that_nobody_waits_for_records_nothing() {
             });
         }),
         ("it was answered before", |phone| {
-            phone.share(true);
+            phone.share_screen(true);
             assert!(!phone.answer_screen(false));
         }),
     ];
@@ -270,7 +270,7 @@ fn someone_can_share_in_place_of_another() {
     let (mut phone, recorder) = connected();
     phone.changed(call_with(3, |call| call["sharer"] = "theo".into()));
     phone.settles();
-    phone.share(true);
+    phone.share_screen(true);
     assert!(phone.answer_screen(true));
     phone.until("the recording", |_| recorder.is_running());
 }
@@ -278,7 +278,7 @@ fn someone_can_share_in_place_of_another() {
 #[test]
 fn a_no_says_nothing_and_a_phone_that_can_not_says_why() {
     let (mut phone, recorder) = connected();
-    phone.share(true);
+    phone.share_screen(true);
     let before = view(&mut phone.client).status;
     assert!(!phone.answer_screen(false));
     assert_eq!(view(&mut phone.client).status, before);
@@ -287,7 +287,7 @@ fn a_no_says_nothing_and_a_phone_that_can_not_says_why() {
     const WHY: &str = "Sharing your screen needs a newer phone.";
     phone.client.with_share(Some(WHY));
     phone.client.hints();
-    phone.share(true);
+    phone.share_screen(true);
     assert_eq!(status(&mut phone.client), WHY);
     assert!(!phone.client.hints().contains(&Hint::Screen));
     assert!(!phone.answer_screen(true));

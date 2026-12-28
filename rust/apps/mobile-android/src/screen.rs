@@ -488,12 +488,8 @@ mod native {
         };
         let pause = Duration::from_secs(1) / profile.frame_rate.max(1);
         let (mut sent, mut looked) = (Instant::now(), Instant::now());
-        loop {
-            match orders.recv_timeout(pause) {
-                Err(RecvTimeoutError::Timeout) => {}
-                // Nobody wants it any more.
-                _ => break,
-            }
+        // Until nobody wants it any more.
+        while let Err(RecvTimeoutError::Timeout) = orders.recv_timeout(pause) {
             if ENDED.load(Ordering::Acquire) >= number {
                 sink(ShareEvent::Ended(ShareError::Gone));
                 break;

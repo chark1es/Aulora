@@ -2,10 +2,9 @@
 
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
-use aulora_conversation::{Picked, Read};
 
 use super::*;
-use crate::files::{Chore, Fetched, Kind as Of, Lost, WARNING};
+use crate::files::{Chore, Fetched, Kind as Of, Lost, Picked, Read, WARNING};
 
 /// Smaller than one part.
 const CONTENT: &[u8] = b"sound";

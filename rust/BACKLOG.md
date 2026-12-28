@@ -23,16 +23,22 @@ The measurements above still decide whether it is enough.
 - **A film or a recording plays once all of it is here**, and its row shows how far that is. To play it while it loads,
   each system's player would need a source of its own that waits for the missing parts.
 
-- **Typing in a very long note with a screen reader on, before 2.0.** Every frame describes the whole text to the
-  screen reader again: up to 100,000 characters, each with its place. **Not measured yet.** This prints the time of
-  a key with a screen reader and without one:
+- **Typing in a very long note on the phones, before 2.0.** In the part that both share, a letter takes 1.1 ms and a
+  pause 3.0 ms on GitHub's machine. On the iPhone's simulator, a letter took 257 ms more in 500 paragraphs than in one,
+  because the whole text was laid out again. A long text scrolls by itself now, and the check with a server fails if a
+  letter takes a frame more. Not measured again yet. Android lays out only the paragraph that changed, but copies the
+  whole text several times for each letter, which isn't measured. If a pause is too slow on a phone, read the text again
+  only when someone leaves its fields (`Desk::read` in `screens`).
+- **Typing in a very long note with a screen reader, on a slow computer.** Every frame describes the whole text to the
+  screen reader again. That takes half a frame on a fast machine, so a slow laptop could leave out frames. Nothing to
+  do now. If anybody says that typing is slow, look at this first: keep the description of the lines that didn't
+  change, as `input/shape.rs` does for shaping. The numbers are in [the notes' README](crates/notebook/README.md).
 
-  ```sh
-  cargo test --release --locked -p aulora-ui-gpui --lib how_long_a_key_takes -- --ignored --nocapture
-  ```
+## Phones (M6 and M8)
 
-  If a key takes more than about 50 ms with one, keep the description of the lines that didn't change, as
-  `input/shape.rs` does for shaping.
+- **Cards can't be dragged on Android.** A long press or the button on a card opens a menu with the same moves, as
+  in 1.x. Dragging needs `ItemTouchHelper`, and with it more Java of our own. On an iPhone a card can be dragged
+  inside its column.
 
 ## Desktop shell (M1)
 

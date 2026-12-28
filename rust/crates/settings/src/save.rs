@@ -16,13 +16,9 @@ use aulora_api::{
     people::{GetProfile, GetStatus, Profile, SetBio, SetName, SetStatusText},
 };
 use aulora_api_client::{Secret, sign_in::Request};
+use aulora_client_settings::features::{PEOPLE_IN_A_CALL, people_in_a_call};
 
-use crate::{
-    Field, Grants, Page, Settings, Step, Why,
-    acts::Act,
-    form::{merge, parse_rights},
-    words,
-};
+use crate::{Field, Grants, Page, Settings, Step, UNCHANGED, Why, acts::Act, parse_rights, words};
 
 const MEANWHILE: &str = "Somebody else has changed this since you began. Choose which one to keep, \
     then save again.";
@@ -288,7 +284,8 @@ impl Settings {
                 };
                 let saves = some(&[Field::Name, Field::About]);
                 add(Act::command(page, command), saves);
-                let limit = text(&Field::CallLimit).map(|text| whole_number(&text, NUMBER));
+                let limit = text(&Field::CallLimit);
+                let limit = limit.map(|text| people_in_a_call(&text).ok_or(PEOPLE_IN_A_CALL));
                 let days = text(&Field::AuditDays).map(|text| whole_number(&text, DAYS));
                 let command = UpdateSettings {
                     allowed_email_domains: text(&Field::Domains).map(|text| list(&text)),
@@ -415,19 +412,14 @@ impl Settings {
     /// The rights on this page with what this person changed, also if somebody else has just
     /// changed other ones.
     fn merged_rights(&self, account: &Account, page: &Page) -> Option<Permissions> {
-        let allow = |text: &str| {
-            Some(Grants {
-                allow: parse_rights(text)?,
-                deny: Permissions::NONE,
-            })
-        };
+        let allow = |text: &str| parse_rights(text).map(Grants::only);
         let now = self.current(account, page, &Field::Rights)?;
         let now = allow(&now)?;
         let Some(draft) = self.drafts.get(page, &Field::Rights) else {
             return Some(now.allow);
         };
         let before = draft.base.as_deref().map_or(Some(now), allow)?;
-        Some(merge(before, allow(&draft.text)?, now).allow)
+        Some(allow(&draft.text)?.onto(before, now).allow)
     }
 
     fn merged_overrides(&self, page: &Page, saves: &[Change]) -> Option<Vec<Override>> {
@@ -437,7 +429,7 @@ impl Settings {
             let draft = self.drafts.get(page, field)?;
             let before = Grants::parse(draft.base.as_deref().unwrap_or_default())?;
             let now = Grants::of(&all, &target);
-            let Grants { allow, deny } = merge(before, Grants::parse(text)?, now);
+            let Grants { allow, deny } = Grants::parse(text)?.onto(before, now);
             all.retain(|one| one.target != target);
             if !(allow.is_empty() && deny.is_empty()) {
                 all.push(Override {
@@ -515,18 +507,6 @@ fn scope(page: &Page) -> Option<Scope> {
         _ => None,
     }
 }
-
-/// Changes nothing. For [`Settings::change`] with a single switch in it.
-pub const UNCHANGED: UpdateSettings = UpdateSettings {
-    signup_enabled: None,
-    invite_only: None,
-    allowed_email_domains: None,
-    voice_enabled: None,
-    video_enabled: None,
-    screen_share_enabled: None,
-    max_call_participants: None,
-    audit_days: None,
-};
 
 fn number<T: ToString>(number: Option<T>) -> String {
     number.map(|number| number.to_string()).unwrap_or_default()

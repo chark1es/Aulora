@@ -55,7 +55,10 @@ pub fn on_new_intent<'local>(
 
 /// Any app can send any address here. The client believes only the one that it waits for.
 fn arrive(env: &mut Env, app: &Rc<App>, intent: &Intent) -> Result<()> {
-    if intent.is_null() {
+    // Android gives the same intent again to someone who comes back from the list of apps, and
+    // nobody has shared or opened anything then.
+    const FROM_HISTORY: jint = 0x10_0000;
+    if intent.is_null() || intent.get_flags(env)? & FROM_HISTORY != 0 {
         return Ok(());
     }
     let action = intent.get_action(env)?;
@@ -68,12 +71,6 @@ fn arrive(env: &mut Env, app: &Rc<App>, intent: &Intent) -> Result<()> {
         return app.open_call(env);
     }
     if matches!(action.as_str(), SEND | SEND_MULTIPLE) {
-        // Android gives the same intent again to someone who comes back from the list of apps,
-        // and nobody has shared anything then.
-        const FROM_HISTORY: jint = 0x10_0000;
-        if intent.get_flags(env)? & FROM_HISTORY != 0 {
-            return Ok(());
-        }
         return app.share(env, intent);
     }
     if let Some(touch) = notices::touched(env, intent)? {
