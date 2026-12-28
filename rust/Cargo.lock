@@ -800,6 +800,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-clean",
+ "aulora-client-edit",
  "aulora-client-files",
  "aulora-conversation",
  "aulora-storage",

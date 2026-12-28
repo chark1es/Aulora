@@ -6,8 +6,8 @@ use aulora_api::{
     Code, Failure, Id,
     attachments::PART,
     documents::{
-        Block, CellContent, Content, Edits, Paragraph, SheetEdit, Text, TextEdit, TextKind, Word,
-        WordEdit, Workbook,
+        Block, CellContent, Content, Edits, Grid, GridEdit, Paragraph, SheetEdit, Text, TextEdit,
+        TextKind, Word, WordEdit, Workbook,
     },
     files::{FilePlace, Format, Shelf},
 };
@@ -584,6 +584,56 @@ fn an_edit_counts_from_the_version_that_was_on_screen() {
     assert_eq!(app.sheet("a").file().unwrap().revision, 4);
     edit(&mut app, 3);
     assert_eq!(base(&mut app), 3);
+}
+
+#[test]
+fn a_new_row_goes_alone_and_nobody_types_into_the_wrong_one() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    let mut table = file("a", 1);
+    table["name"] = json!("a.csv");
+    app.answer("Open", Ok(opened(table)));
+    app.answer("Conflicts", Ok(json!([])));
+    let rows = Content::Grid(Grid {
+        rows: vec![vec!["one".into()], vec!["two".into()]],
+    });
+    app.answer(
+        "View",
+        Ok(json!({"revision": 1, "parts": 1, "content": rows})),
+    );
+    let edit = |app: &mut App, edit| {
+        let edits = Edits::Grid(vec![edit]);
+        app.with(|drive, now| drive.edit_seen(&id("a"), 1, edits, now))
+    };
+    let first = GridEdit::InsertRow {
+        row: 0,
+        values: vec![String::new()],
+    };
+    let second = || GridEdit::Set {
+        row: 1,
+        column: 0,
+        seen: "two".into(),
+        value: "three".into(),
+    };
+    edit(&mut app, first).unwrap();
+    // The second row is the third one by now, and this screen doesn't show it yet.
+    assert!(edit(&mut app, second()).is_err());
+    app.passes(1_000);
+    let saved = json!({"revision": 2, "head": 2, "conflict": null, "fork": null});
+    let saved = json!({"is": "saved", "saved": saved, "merged": false, "staleCharts": false});
+    app.answer("Edit", Ok(saved));
+    // Another window still has the first version. Its places are named as those of that one,
+    // so that the server can find them.
+    edit(&mut app, second()).unwrap();
+    app.passes(1_000);
+    let base = app.wants.iter().find_map(|want| match want {
+        Want::Send { order, .. } => match &**order {
+            Order::Edit(edit) => Some(edit.base),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert_eq!(base, Some(1));
 }
 
 #[test]

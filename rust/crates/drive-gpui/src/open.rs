@@ -1176,6 +1176,16 @@ impl Shows for FileView {
         self.looking.is_none() && shown.is_some_and(|shown| shown.edit)
     }
 
+    fn may_restructure(&self, cx: &App) -> bool {
+        let online = self.files.read(cx).drive(cx).is_some_and(Drive::is_online);
+        let held = self.paper.held.as_ref().map(|held| held.version.as_str());
+        let newest = self.sheet(cx).is_some_and(|sheet| {
+            let now = sheet.file().map(|file| file.revision.to_string());
+            sheet.saving() == State::Saved && now.as_deref() == held
+        });
+        online && newest && self.may_change(cx)
+    }
+
     fn send(&mut self, edits: Edits, cx: &mut Context<Self>) -> Result<(), String> {
         // The places in it are those of the version on screen, which others can have replaced.
         let held = self.paper.held.as_ref();

@@ -11,6 +11,7 @@ use aulora_api::{
         Pages, Side, Version, Viewed,
     },
 };
+use aulora_client_edit::structure::{is_structure, waits};
 use aulora_client_files::{
     conflict::Compared,
     history::Versions,
@@ -696,6 +697,9 @@ impl Sheets {
         let (true, Some(base)) = (may, base) else {
             return Err(CANT_EDIT.into());
         };
+        if let Some(why) = waits(sheet.unsaved().as_ref(), &edits) {
+            return Err(why.into());
+        }
         let file = id.clone();
         let target = Target::File { file, base };
         let session = sheet
@@ -730,13 +734,17 @@ impl Sheets {
             return News::default();
         };
         let old = base_of(session);
+        // Whoever has the version before it on screen has other places than this one.
+        let moves = session.unsaved().as_ref().is_some_and(is_structure);
         let effect = match &answer {
             Ok(edited) => session.answered(Ok(edited.clone()), now.ticks),
             Err(why) => session.answered(Err(Some(why)), now.ticks),
         };
         if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, base_of(session)) {
             // Nothing but this person's own changes lies between the two.
-            sheet.own.insert(old, new);
+            if !moves {
+                sheet.own.insert(old, new);
+            }
         }
         let stop = session.stop().cloned();
         sheet.write_down(hub);

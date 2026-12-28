@@ -4,4 +4,5 @@
 
 pub mod look;
 pub mod picture;
+pub mod structure;
 pub mod told;

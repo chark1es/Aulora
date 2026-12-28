@@ -11,7 +11,10 @@ use aulora_client_edit::{
     look::{MOST_COLUMNS, MOST_ROWS, Table},
     told::did,
 };
-use aulora_client_files::{session::Stop, words::clean};
+use aulora_client_files::{
+    session::{State, Stop},
+    words::clean,
+};
 use aulora_drive::{Doc, Drive, Fresh, Say, typed};
 use aulora_ui_gpui::{
     features::{Host, Place},
@@ -560,6 +563,15 @@ impl Shows for DocView {
     fn may_change(&self, cx: &App) -> bool {
         let doc = self.doc(cx);
         doc.is_some_and(|doc| doc.can_edit() && !doc.fresh().is_gone())
+    }
+
+    fn may_restructure(&self, cx: &App) -> bool {
+        let online = self.files.read(cx).drive(cx).is_some_and(Drive::is_online);
+        let held = self.paper.held.as_ref().map(|held| held.version.as_str());
+        let newest = self
+            .doc(cx)
+            .is_some_and(|doc| doc.saving() == State::Saved && doc.revision() == held);
+        online && newest && self.may_change(cx)
     }
 
     fn send(&mut self, edits: Edits, cx: &mut Context<Self>) -> Result<(), String> {

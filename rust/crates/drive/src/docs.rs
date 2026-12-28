@@ -11,6 +11,7 @@ use aulora_api::{
         EditedGoogle, GoogleContent, GoogleKind, GoogleTab, OpenGoogle, OpenedGoogle, ReadGoogle,
     },
 };
+use aulora_client_edit::structure::{is_structure, waits};
 use aulora_client_files::{
     session::{Draft, Effect, Request, Session, State, Stop, Target},
     view::{self, Step},
@@ -429,6 +430,9 @@ impl Docs {
         if !doc.can_edit() {
             return Err(CANT_EDIT.into());
         }
+        if let Some(why) = waits(doc.unsaved().as_ref(), &edits) {
+            return Err(why.into());
+        }
         let revision = doc.became(seen);
         let of_doc = doc.opened.as_ref().map(|it| it.file.kind) == Some(GoogleKind::Document);
         let target = Target::Google {
@@ -476,13 +480,17 @@ impl Docs {
             return;
         };
         let old = revision_of(session);
+        // Whoever has the revision before it on screen has other places than this one.
+        let moves = session.unsaved().as_ref().is_some_and(is_structure);
         let effect = match &answer {
             Ok(edited) => session.answered_google(Ok(edited.clone()), now.ticks),
             Err(why) => session.answered_google(Err(Some(why)), now.ticks),
         };
         if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, revision_of(session)) {
             // Nothing but this person's own changes lies between the two.
-            doc.own.insert(old, new);
+            if !moves {
+                doc.own.insert(old, new);
+            }
         }
         let gone = session.stop() == Some(&Stop::Gone);
         doc.write_down(hub);

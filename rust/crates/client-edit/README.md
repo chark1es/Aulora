@@ -10,6 +10,7 @@ What isn't saved yet, and when others were faster, is in [`aulora-client-files`]
 | --- | --- |
 | [`look`](src/look.rs) | What a file holds as lines and tables, and which step a change of a line, a cell or a text is |
 | [`picture`](src/picture.rs) | Turning a picture and keeping a part of it, and what to say before that is saved |
+| [`structure`](src/structure.rs) | Paragraphs, rows, columns, slides and sheets: what can be added, moved and deleted where somebody is |
 | [`told`](src/told.rs) | What somebody did, in words, and whether it can be done to a newer version |
 
 ## Nothing is lost silently
@@ -20,7 +21,8 @@ What isn't saved yet, and when others were faster, is in [`aulora-client-files`]
    words, such as a turned picture or a deleted row.
 3. Offer to do it again only if `told::fits_anywhere`, to save it beside the newer version, and to drop it. Nothing is
    chosen beforehand.
-4. A step that moves the places of others, such as a new row, waits until everything before it is saved.
+4. A step that moves the places of others, such as a new row, goes alone: `structure::waits` says when it can't go yet.
+   Offer it only on the newest version, and show the version that it made before anything else is changed.
 
 **A turned or cut picture** makes one version, however often somebody turned it. Say `picture::EARLIER` before they save:
 what they cut away can still be seen in the history by whoever can open the file.

@@ -282,3 +282,57 @@ fn a_picture_is_turned_and_nothing_is_lost_if_somebody_was_faster(cx: &mut TestA
         asked.any(|(_, path)| path.ends_with("/files/edit"))
     });
 }
+
+#[gpui::test]
+fn slides_and_paragraphs_are_added_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let slide = |text: &str| {
+        json!({"hidden": false, "layout": 0, "notes": false, "shapes": [{
+            "id": 2, "name": "Title", "kind": "shape", "placeholder": "title",
+            "geometry": null, "inherited": true, "grouped": false, "fill": null,
+            "line": {"paint": null, "width": null}, "text": 0,
+            "paragraphs": [{"text": text, "locked": [], "runs": [], "align": null, "level": 0,
+                "list": null}],
+        }]})
+    };
+    let deck = |revision: i64, slides: Vec<Value>| {
+        json!({"revision": revision, "parts": 1, "content": {"kind": "deck", "holds": {
+            "width": 9_144_000, "height": 6_858_000, "layouts": [{"name": "Title"}],
+            "slides": slides}}})
+    };
+    let opened = |revision: i64| {
+        let mut file = file(revision);
+        (file["name"], file["format"]) = (json!("walk.pptx"), json!("pptx"));
+        json!({"file": file, "way": "edit_original", "reason": null,
+            "url": "/v2/files/content/a", "links": []})
+    };
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &opened(1), cx);
+    stage.answer("files/view", &deck(1, vec![slide("The lake")]), cx);
+    press_on(&stage, "Options for Slide 1", cx);
+    // The only slide can't be deleted, so nobody is offered that.
+    assert!(!stage.page(cx).contains("Delete this slide"));
+    press_on(&stage, "Add a slide after this one", cx);
+    std::thread::sleep(Duration::from_millis(900));
+    cx.executor().advance_clock(Duration::from_millis(900));
+    let saved = json!({"is": "saved", "merged": false, "staleCharts": false,
+        "saved": {"revision": 2, "head": 2, "conflict": null, "fork": null}});
+    stage.answer("files/edit", &saved, cx);
+    let both = deck(2, vec![slide("The lake"), slide("")]);
+    stage.answer("files/view", &both, cx);
+    says(&mut stage, "Options for Slide 2", cx);
+    press_on(&stage, "Options for Slide 2", cx);
+    assert!(stage.page(cx).contains("Delete this slide"));
+    // A paragraph has its own ones as soon as somebody changes it.
+    press_on(&stage, "Change: The lake", cx);
+    assert_eq!(stage.focused(cx), "Text of this line");
+    assert!(stage.page(cx).contains("Add a paragraph below"));
+    // Whoever has typed something finishes that first, so that it isn't lost.
+    type_in(stage.window, "x", cx);
+    press_on(&stage, "Add a paragraph below", cx);
+    says(
+        &mut stage,
+        "Finish the line that you are changing first.",
+        cx,
+    );
+}
