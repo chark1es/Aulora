@@ -56,9 +56,11 @@ WORKDIR /app
 # reinstall them. The runner only drives the Convex CLI. The install runs as the
 # runner's user so node_modules is created with the right owner.
 COPY --from=manifests --chown=aulora:aulora /src ./
-RUN --mount=type=cache,target=/bun-cache \
-  chmod 777 /bun-cache \
-  && runuser -u aulora -- env BUN_INSTALL_CACHE_DIR=/bun-cache bun install --frozen-lockfile --filter '@aulora/convex'
+# The ids give this user a cache of its own, shared only with the setup image.
+# Without them it is the one that the web and bot-runner builds fill as root, and
+# the install fails on their files when the images are built together.
+RUN --mount=type=cache,target=/bun-cache,uid=10001,gid=10001 \
+  runuser -u aulora -- env BUN_INSTALL_CACHE_DIR=/bun-cache bun install --frozen-lockfile --filter '@aulora/convex'
 
 COPY --chown=aulora:aulora turbo.json ./
 COPY --chown=aulora:aulora packages ./packages
