@@ -1,0 +1,95 @@
+name: Rust PDF pages in depth
+
+# What takes too long or says too little for every push: real files beside another program's
+# pages, and a long run with damaged files. Weekly, or by hand.
+on:
+  schedule:
+    - cron: "41 2 * * 6"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds of damaged files
+        default: "7200"
+  # Only until it has run once. Before it is on `main` it can't be started by hand.
+  pull_request:
+    paths:
+      - ".github/workflows/rust-pdf-deep.yml"
+
+concurrency:
+  group: rust-pdf-deep-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  AULORA_PDFIUM: ${{ github.workspace }}/rust/pdf-pages/pdfium/lib/libpdfium.so
+
+defaults:
+  run:
+    working-directory: rust/pdf-pages
+
+jobs:
+  real:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/pdf-pages
+          key: pdf-deep-v1
+      - run: ./fetch.sh linux-x64 pdfium
+      - run: cargo build --release --locked --bin aulora-pdf-worker --example real_files
+      # Only for Poppler. Our process can open none of them.
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends poppler-utils poppler-data fonts-liberation fonts-urw-base35 fonts-noto-core fonts-noto-cjk
+      - run: ./real.sh real
+      - run: target/release/examples/real_files target/release/aulora-pdf-worker "$AULORA_PDFIUM" real | tee real.md
+      - run: cat real.md >> "$GITHUB_STEP_SUMMARY"
+        if: always()
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: real-pages
+          path: |
+            rust/pdf-pages/real/both
+            rust/pdf-pages/real.md
+
+  damaged:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/pdf-pages
+          key: pdf-deep-v1
+      - run: ./fetch.sh linux-x64 pdfium
+      - run: cargo build --release --locked --bin aulora-pdf-worker --example long_fuzz
+      # The good files to damage. Without Poppler here, only they are fetched.
+      - run: ./real.sh real
+      - name: Damage them
+        env:
+          HOW_LONG: ${{ github.event_name == 'pull_request' && '1200' || inputs.seconds || '7200' }}
+        run: |
+          set -o pipefail
+          target/release/examples/long_fuzz target/release/aulora-pdf-worker "$AULORA_PDFIUM" "$HOW_LONG" found real/files/*.pdf | tee damaged.md
+      - run: cat damaged.md >> "$GITHUB_STEP_SUMMARY"
+        if: always()
+      # Made of public files. What ends PDFium's process is worth a report to its authors.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: damaged-files
+          path: |
+            rust/pdf-pages/found
+            rust/pdf-pages/damaged.md
+          if-no-files-found: ignore

@@ -1,0 +1,37 @@
+# Real files for the check in .github/workflows/rust-pdf-deep.yml. They are fetched for it and never
+# kept here. Checksum, licence, address. The public-domain ones are works of the US government.
+fc6265298caafffeee9dd2d7f3ae2e53ab9f61ec0561369429d442f731d339da  CC-BY-SA-4.0  https://raw.githubusercontent.com/py-pdf/sample-files/ef81aaf7595f8662f063375a9cd5cb6671ffb295/010-pdflatex-forms/pdflatex-forms.pdf
+69f6b7f493b1bc55d518942976cbeadc4ec0a36f6d8a6dc24feffc516d35b2c9  CC-BY-SA-4.0  https://raw.githubusercontent.com/py-pdf/sample-files/ef81aaf7595f8662f063375a9cd5cb6671ffb295/011-google-doc-document/google-doc-document.pdf
+9105eeef8c8cafdb141b7edd768a5e08adffe320d1d4f89e1a7112a2b37d1c57  CC-BY-SA-4.0  https://raw.githubusercontent.com/py-pdf/sample-files/ef81aaf7595f8662f063375a9cd5cb6671ffb295/012-libreoffice-form/libreoffice-form.pdf
+1017c4559eb7d0ccf7d151a3f051c8c1da27a7c1dc8050b2b687e3d3228e1b6f  CC-BY-SA-4.0  https://raw.githubusercontent.com/py-pdf/sample-files/ef81aaf7595f8662f063375a9cd5cb6671ffb295/015-arabic/habibi.pdf
+8820ba44cd62264fd561e921aacc214cee7ba76723f525d591cdb2104a87f0dd  CC-BY-SA-4.0  https://raw.githubusercontent.com/py-pdf/sample-files/ef81aaf7595f8662f063375a9cd5cb6671ffb295/022-pdfkit/pdfkit.pdf
+bdb495e95b3e1afae95013099dc59b0cea047f1fa70f677ee9cb33f10faa1c6c  CC-BY-SA-4.0  https://raw.githubusercontent.com/py-pdf/sample-files/ef81aaf7595f8662f063375a9cd5cb6671ffb295/026-latex-multicolumn/multicolumn.pdf
+08b5ca35f210ebc381e1cb55bed4e26ecd616d5d7a0069ca1c646af7f62efc6a  CC-BY-SA-4.0  https://raw.githubusercontent.com/py-pdf/sample-files/ef81aaf7595f8662f063375a9cd5cb6671ffb295/035-text-field-appearances/text-field-appearances.pdf
+cadd5b9a27e2de9a11a0cf29b20724cb0f63643387be5e690de35ca35922e45c  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/noembed-eucjp.pdf
+b9bdcc78758415331a3f94c0d05a45fd605c462f907da38ec1e79be1fe37517b  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/noembed-identity.pdf
+812493361351a703b3a1c34830115df762024229aac8e41d9a16b8a075761691  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/noembed-jis7.pdf
+13fd4811beaf0390d313847e23839db237d1fb65efc839f6d9f534ea52311c95  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/noembed-sjis.pdf
+347456be3aceb9131bceaec25ef8eef9565c32335bdc1f50f22d53b9aeaa2775  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/perf_text_cjk_nonembedded.pdf
+049a4330710d8470896061acf7ee486735e94cef2769f6cc13fec3cb13bb65aa  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/arial_unicode_ab_cidfont.pdf
+1cad1de912ba29f89a6d8b08bc5b0f84382874ffedab2c8f9e05ef608c265bb1  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/ArabicCIDTrueType.pdf
+22f86721114c600e0756f91b97761ac2ddbb5c5b3ee58bf7dd6a274b57b8cb3b  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/arabic_rtl_logical_order.pdf
+4d48fc12e619a823bf70b3a4d8e9d916a85683ecb176d138af66a57351bd21f9  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/standard_fonts.pdf
+665ee9f8a2f7c235509217afdd302d152af520097dbfc29259c22deb11fafa62  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/bug1671312_ArialNarrow.pdf
+17e0e98998d931ccdce7f07e87439af6067f4a6bac0b75395b6681bd6f46890e  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/pattern_text_non_embedded_font.pdf
+3fabd640596805188db89117c50613e1897502329ac16ac4cab8a1049fb86ad8  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/perf_images_scan_bilevel.pdf
+a2404eebb2dd6f7451009dc8034e0236c03db43d36c5f49f916d0a67257e39e8  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/perf_images_scan_gray.pdf
+514511143db12309893fb69cdf98c76f2361c20da394f79fdff2c119ed7a4393  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/vertical.pdf
+ad031071cdff838c8527eaaf3249c75706b15ca0d6a8a6844e5f9b60eb428523  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/vertical_rotated_fallback_glyphs.pdf
+15e3ac008cc848e593474aa312a9ef1fbecad1f69b4580361ffd2d334575bb91  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/annotation-tx3.pdf
+5b2630a2ccd2ea5d73da8456bf2a06bd940f7521ad42a38069b9578c9a891c29  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/text_layer_arabic_forms.pdf
+04f17b84112d8130d75601f8f9c2027481a19df595aacb753ca3f9f3b08b2350  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/mixedfonts.pdf
+f0d3d15d1dd611a8ca6904389db4fa111ff53c506cb75177743a27fb5c4273fe  Apache-2.0  https://raw.githubusercontent.com/mozilla/pdf.js/94483ba72639bf578df3d76622cb664e035483d8/test/pdfs/ZapfDingbats.pdf
+7bb00943803f5cecc34782145cd75dfd8feaa07a1c4daadeab2689f0980f810b  public-domain  https://www.irs.gov/pub/irs-prior/f1040--1913.pdf
+1c584dadb9e69277b14093dbbfc1541acdf2421dab23ffc85c9d1b34a52f7648  public-domain  https://www.irs.gov/pub/irs-prior/f1040--1955.pdf
+a18e234148c5b963af998cde4d3b71ea034505b00c63a985cb76ddb6ad6fc921  public-domain  https://www.irs.gov/pub/irs-prior/f1040--1998.pdf
+78366390cd4e3db89e06009fce54df272bee0d3b34003f3a786c4835239bfdff  public-domain  https://www.irs.gov/pub/irs-prior/fw9--2018.pdf
+aaeea4a0463d939a0f80a9ff0bf18f0c29056ecd936166631f52843ad2a913c4  public-domain  https://www.irs.gov/pub/irs-prior/fw4zhs--2023.pdf
+8b27cbe1004ac0a76e430160b9a44e2559e56da363026d1682d82828a4efb5ee  public-domain  https://www.irs.gov/pub/irs-prior/fw4ko--2023.pdf
+e0e231ce57314e0fb6b58533e0253aa5d8ec997846e18e7581e42ecb509cfa4c  public-domain  https://www.irs.gov/pub/irs-prior/fw4ru--2023.pdf
+dbc653b34166cdd7c7f804a7ddfdc45d8a0f89dd0c623ca9ced09ee405a098e1  public-domain  https://www.irs.gov/pub/irs-prior/p17zhs--2023.pdf
+38dfee8a9c48967321c07a74632920ddba35de5f9c7ee968094ba8c100f729b2  public-domain  https://www.govinfo.gov/content/pkg/FR-1996-01-02/pdf/FR-1996-01-02.pdf
