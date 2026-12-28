@@ -507,6 +507,7 @@ fault on the other side. LiveKit is behind TLS with the authority made for that 
 - After leaving, the other person is alone, and the app holds neither the sound nor its service.
 - The very color of the other person's camera is on the screen, also after someone has turned the phone, and in the
   small window that stays over other apps.
+- When they take another camera, its pictures keep coming after the one before has gone.
 - The phone's own camera stays off until Android's question is answered. The other person sees it from either side, the
   right way up however the phone is held, and it goes off when someone leaves the app.
 - Android asks before the other person sees the phone's screen. They see it behind other apps too, and Android

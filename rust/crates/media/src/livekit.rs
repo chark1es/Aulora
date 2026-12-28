@@ -298,6 +298,18 @@ fn key(participant: &RemoteParticipant, publication: &RemoteTrackPublication) ->
 }
 
 impl State {
+    /// What there is of this stream, unless another one has taken its place. Someone who changes
+    /// their camera can have the new one here before the old one says goodbye, and that must not
+    /// stop the new one.
+    fn current(
+        &mut self,
+        key: &TrackKey,
+        publication: &RemoteTrackPublication,
+    ) -> Option<&mut Remote> {
+        let remote = self.remote.get_mut(key)?;
+        (remote.publication.sid() == publication.sid()).then_some(remote)
+    }
+
     /// Brings one stream in line with the roster, the tiles and deafen.
     fn apply(&self, key: &TrackKey) {
         let Some(Remote { publication, .. }) = self.remote.get(key) else {
@@ -358,6 +370,10 @@ impl Joined {
             publication.set_subscribed(false);
             return;
         }
+        if state.remote.contains_key(&key) && state.current(&key, &publication).is_none() {
+            // It comes late, and is on its way out.
+            return;
+        }
         let media = Arc::clone(&self.media);
         let track_key = key.clone();
         let pump = match track {
@@ -386,25 +402,24 @@ impl Joined {
     }
 
     fn unsubscribed(&self, participant: &RemoteParticipant, publication: &RemoteTrackPublication) {
-        if let Some(key) = key(participant, publication) {
-            if let Some(remote) = self.state().remote.get_mut(&key)
-                && let Some(pump) = remote.pump.take()
-            {
-                pump.abort();
-            }
-            self.media.ended(&key);
+        let Some(key) = key(participant, publication) else {
+            return;
+        };
+        let mut state = self.state();
+        let Some(remote) = state.current(&key, publication) else {
+            return;
+        };
+        if let Some(pump) = remote.pump.take() {
+            pump.abort();
         }
+        drop(state);
+        self.media.ended(&key);
     }
 
     fn unpublished(&self, participant: &RemoteParticipant, publication: &RemoteTrackPublication) {
         if let Some(key) = key(participant, publication) {
             let mut state = self.state();
-            // A replacement may have been announced already.
-            if state
-                .remote
-                .get(&key)
-                .is_some_and(|remote| remote.publication.sid() == publication.sid())
-            {
+            if state.current(&key, publication).is_some() {
                 state.remote.remove(&key);
                 drop(state);
                 self.media.ended(&key);
