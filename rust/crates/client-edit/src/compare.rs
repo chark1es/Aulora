@@ -1167,14 +1167,15 @@ mod tests {
             result: None,
             format: 0,
         };
-        let filled = |(sheet, (_, cells)): (usize, &(&str, &[(&str, CellContent)]))| Filled {
+        let filled = sheets.iter().enumerate();
+        let filled = filled.map(|(sheet, (_, cells))| Filled {
             sheet,
             cells: cells.iter().map(cell).collect(),
-        };
+        });
         Content::Workbook(Workbook {
             sheets: sheets.iter().map(|(name, _)| sheet(name)).collect(),
             formats: vec![],
-            cells: sheets.iter().enumerate().map(filled).collect(),
+            cells: filled.collect(),
         })
     }
 
