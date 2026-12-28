@@ -39,6 +39,7 @@ impl Options {
 }
 
 pub fn run(options: Options) {
+    aulora_web_client::notice_crashes();
     for mistake in aulora_web_client::mistakes(&options.features[..]) {
         leptos::logging::error!("{mistake}");
     }

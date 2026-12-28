@@ -15,6 +15,8 @@ pub mod push;
 #[cfg(target_family = "wasm")]
 mod session;
 #[cfg(target_family = "wasm")]
+mod shared;
+#[cfg(target_family = "wasm")]
 mod shell;
 #[cfg(target_family = "wasm")]
 mod theme;
@@ -25,6 +27,7 @@ pub use {
     frame::{Options, run},
     part::{Draw, Later, Loading, Part, later, piece},
     session::pause,
+    shared::Shared,
     shell::{Phase, Shell, Storage},
     theme::ThemePicker,
 };
