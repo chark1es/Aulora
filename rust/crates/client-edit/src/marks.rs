@@ -2,7 +2,9 @@
 //! upper left corner of a page as it is shown, as in `PageText::boxes`. The file has its own
 //! space, with its origin at the bottom left and before the page is turned.
 
-use aulora_api::documents::{Mark, Page, Pdf, Point, Quad, Rect};
+use std::collections::HashMap;
+
+use aulora_api::documents::{Annotation, Mark, Page, Pdf, Point, Quad, Rect};
 
 /// A color that is offered, with its name.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -218,37 +220,77 @@ pub fn comment(
     })
 }
 
-/// Something that somebody has written on a page.
+/// Something that somebody has put on a page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Noted {
     pub page: usize,
     /// How far down it is on the page, in points, if the file says.
     pub top: Option<f32>,
     pub author: Option<String>,
+    /// Empty for one without words.
     pub text: String,
+    /// What it is, such as "Highlight".
+    pub what: &'static str,
+    /// What takes it off the page. Nothing if it can't be told from another one there, or isn't
+    /// a mark.
+    pub remove: Option<Mark>,
 }
 
-/// Every comment in the file and every mark with words, in the order of the pages and from the
+/// What a kind of annotation is called, if it is a mark. The server removes no other ones.
+fn called(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "Text" => "Comment",
+        "Highlight" => "Highlight",
+        "Ink" => "Drawing",
+        "Underline" | "StrikeOut" | "Squiggly" | "FreeText" | "Line" | "Square" | "Circle"
+        | "Polygon" | "PolyLine" | "Stamp" | "Caret" => "Mark",
+        _ => return None,
+    })
+}
+
+/// `names` says how often each name is on the page.
+fn removal(page: usize, own: &Annotation, names: &HashMap<&str, usize>) -> Option<Mark> {
+    called(&own.kind)?;
+    let name = own.name.clone()?;
+    (names.get(name.as_str()) == Some(&1)).then(|| Mark::Remove {
+        page,
+        name,
+        text: own.text.clone(),
+    })
+}
+
+/// Every mark in the file, and everything else with words, in the order of the pages and from the
 /// top down. `sizes` are those of the pages as they are shown.
 pub fn noted(pdf: &Pdf, sizes: &[(f32, f32)]) -> Vec<Noted> {
     let mut all = vec![];
     for (number, page) in pdf.pages.iter().enumerate() {
         let space = sizes.get(number).and_then(|size| Space::new(page, *size));
+        let mut names = HashMap::new();
+        for name in page
+            .annotations
+            .iter()
+            .filter_map(|own| own.name.as_deref())
+        {
+            *names.entry(name).or_insert(0) += 1;
+        }
         // The window of a comment repeats what the comment says.
         let shown = page.annotations.iter();
         let shown = shown.filter(|own| !own.hidden && own.kind != "Popup");
         let mut own: Vec<Noted> = shown
             .filter_map(|own| {
-                let text = own.text.as_deref().map(str::trim)?;
+                let text = own.text.as_deref().unwrap_or_default().trim();
+                let what = called(&own.kind);
                 let corners = own.rect.zip(space).map(|(rect, space)| {
                     let at = |x, y| space.to_page(Point { x, y }).1;
                     at(rect.left, rect.top).min(at(rect.right, rect.bottom))
                 });
-                (!text.is_empty()).then(|| Noted {
+                (what.is_some() || !text.is_empty()).then(|| Noted {
                     page: number,
                     top: corners,
                     author: own.author.clone().filter(|name| !name.trim().is_empty()),
                     text: text.to_owned(),
+                    what: what.unwrap_or("Note"),
+                    remove: removal(number, own, &names),
                 })
             })
             .collect();
@@ -262,7 +304,6 @@ pub fn noted(pdf: &Pdf, sizes: &[(f32, f32)]) -> Vec<Noted> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aulora_api::documents::Annotation;
 
     /// 200 wide and 100 high in the file, and not at its origin.
     fn page(rotate: u16) -> Page {
@@ -383,10 +424,50 @@ mod tests {
             pages: vec![page(0), first],
         };
         let all = noted(&pdf, &[(200., 100.); 2]);
-        let words: Vec<_> = all.iter().map(|own| own.text.as_str()).collect();
-        assert_eq!(words, ["above", "below"]);
-        assert_eq!((all[0].page, all[0].top), (1, Some(10.)));
+        let words: Vec<_> = all
+            .iter()
+            .map(|own| (own.what, own.text.as_str()))
+            .collect();
+        // A drawing says nothing, and is there to be removed.
+        let wanted = [
+            ("Drawing", ""),
+            ("Highlight", "above"),
+            ("Comment", "below"),
+        ];
+        assert_eq!(words, wanted);
+        assert_eq!((all[1].page, all[1].top), (1, Some(10.)));
         // Without the size of the page it still says what there is.
         assert_eq!(noted(&pdf, &[])[1].top, None);
+    }
+
+    #[test]
+    fn only_a_mark_that_can_be_found_again_can_be_removed() {
+        let own = |kind: &str, name: Option<&str>| Annotation {
+            kind: kind.into(),
+            rect: None,
+            author: None,
+            text: Some(" Why? ".into()),
+            name: name.map(Into::into),
+            hidden: false,
+        };
+        let mut first = page(0);
+        first.annotations = vec![
+            own("Text", Some("a")),
+            own("Text", None),
+            own("Text", Some("twice")),
+            own("Ink", Some("twice")),
+            own("Link", Some("l")),
+        ];
+        let pdf = Pdf { pages: vec![first] };
+        let all = noted(&pdf, &[]);
+        assert_eq!(all.len(), 5);
+        // It says what it saw just as it stands there.
+        let wanted = Mark::Remove {
+            page: 0,
+            name: "a".into(),
+            text: Some(" Why? ".into()),
+        };
+        assert_eq!(all[0].remove, Some(wanted));
+        assert!(all[1..].iter().all(|own| own.remove.is_none()));
     }
 }

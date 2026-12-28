@@ -72,6 +72,7 @@ pub(super) fn routes() -> Router<State> {
     router = route::<api::Resolve>(router);
     router = route::<api::Link>(router);
     router = route::<api::GetPicked>(router);
+    router = route::<api::GetDriveHistory>(router);
     router = route::<api::Import>(router);
     router = route::<api::AddGoogle>(router);
     router = route::<api::OpenGoogle>(router);

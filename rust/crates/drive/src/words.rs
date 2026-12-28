@@ -46,6 +46,8 @@ pub fn typed(edits: &Edits) -> String {
             .filter_map(|mark| match mark {
                 Mark::Comment { text, .. } => Some(text.clone()),
                 Mark::Highlight { note, .. } | Mark::Ink { note, .. } => note.clone(),
+                // Somebody else can have written that.
+                Mark::Remove { .. } => None,
             })
             .collect(),
         Edits::Picture(_) => vec![],

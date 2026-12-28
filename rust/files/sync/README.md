@@ -395,7 +395,7 @@ failed captures again. Their gaps stay.
 | `drive_revisions` | One row per revision ever seen: first sighting, attribution, import, the interval it is a candidate of, annotation |
 | `drive_imports` | `(link, drive file, remote revision)`, once |
 | `drive_cursors`, `drive_jobs` | Changes tokens; queued work with deadlines and retry counters |
-| `drive_pushes`, `drive_windows`, `drive_traversals` | The journal of a push, its pre-checks and timings, its complete listings |
+| `drive_pushes`, `drive_windows`, `drive_traversals` | The journal of a push, its pre-checks and timings, its complete listings. [`upload-windows.sql`](upload-windows.sql) reports the timings by size |
 | `drive_sessions` | R0 and R7 facts. Never deleted; the URI is encrypted |
 | `drive_gaps`, `drive_owed` | G1 to G8 with evidence, for good; what is still to be looked at, and each revision nothing accounts for |
 | `drive_divergences` | Drive's side while both differ, and the receipt of the resolution |

@@ -45,7 +45,7 @@ fn me() -> Value {
 }
 
 /// The server refuses the last request to this address.
-fn refuse(stage: &mut Stage, path: &str, code: Code, cx: &mut TestAppContext) {
+pub(crate) fn refuse(stage: &mut Stage, path: &str, code: Code, cx: &mut TestAppContext) {
     stage.wait(path, cx, |this, _| {
         this.asked.iter().any(|(_, to)| to.ends_with(path))
     });

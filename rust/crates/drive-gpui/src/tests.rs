@@ -1,6 +1,6 @@
 //! The model behind the screens, with an account whose server is the test.
 
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, time::Duration};
 
 use aulora_api::{
     attachments::PART,
@@ -107,6 +107,32 @@ fn all_tabs_share_the_files_of_an_account(cx: &mut TestAppContext) {
     // Nothing of it is left once nobody is signed in.
     stage.play(cx, Played::sign_out);
     assert!(stage.names(cx).is_empty());
+}
+
+#[gpui::test]
+fn jump_has_the_recent_files_only_while_somebody_uses_it(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let offers = |cx: &mut TestAppContext| {
+        let all = cx.update(|cx| DriveFeature.destinations(SERVER, cx));
+        cx.run_until_parked();
+        let names = all.into_iter().map(|(name, _)| name.to_string());
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(offers(cx), ["Search files"]);
+    let page = json!({"files": [file("a")], "next": null});
+    stage.play(cx, |server, cx| server.answer("files.list", &page, cx));
+    assert_eq!(offers(cx), ["Search files", "a.txt"]);
+    let is_open = |cx: &mut TestAppContext| {
+        stage.files.read_with(cx, |files, cx| {
+            let drive = files.drive(cx).unwrap();
+            drive.list(&Shelf::Recent).is_some()
+        })
+    };
+    assert!(is_open(cx));
+    // While it is open, the server is asked for it once a minute.
+    cx.executor().advance_clock(Duration::from_secs(121));
+    cx.run_until_parked();
+    assert!(!is_open(cx));
 }
 
 #[gpui::test]

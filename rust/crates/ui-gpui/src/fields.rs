@@ -122,6 +122,16 @@ impl Field {
         self.input.read(cx).chosen()
     }
 
+    /// Selects a part, in bytes, and brings it into view, also while something else has the
+    /// keyboard, such as the field of a search. Nothing happens while an input method is composing.
+    pub fn select(&self, part: Range<usize>, w: &Window, cx: &mut App) {
+        self.input.update(cx, |input, cx| {
+            if input.marked_range.is_none() {
+                input.choose(part, w, cx);
+            }
+        });
+    }
+
     /// Like [`Self::replace`], and then selects `select`, which counts bytes in the whole value
     /// after the change. Parts that don't fit the text go to the edge of a character. Nothing
     /// happens while an input method is composing.
