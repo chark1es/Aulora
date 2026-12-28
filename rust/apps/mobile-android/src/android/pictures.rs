@@ -51,6 +51,7 @@ bind! { Curve => "android.graphics.Path",
     constructors { fn new() },
     methods {
         fn close(),
+        #[allow(clippy::too_many_arguments, reason = "Android decides how many there are")]
         fn cubic_to(a: jfloat, b: jfloat, c: jfloat, d: jfloat, x: jfloat, y: jfloat),
         fn line_to(x: jfloat, y: jfloat),
         fn move_to(x: jfloat, y: jfloat),
