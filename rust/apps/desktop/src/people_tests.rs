@@ -316,7 +316,9 @@ fn whoever_can_read_a_private_channel_is_listed_beside_it(cx: &mut TestAppContex
     type_in(stage.window, "park", cx);
     let shown = stage.page(cx);
     assert!(shown.contains("Theo Park, Online") && !shown.contains("Ana Holm"));
-    // Escape leads back to the message.
+    // Mira may only read here. So Escape leads to where the message field would be.
     stage.press("escape", cx);
-    assert_eq!(stage.focused(cx), "Message");
+    assert_eq!(stage.focused(cx), "You can't write here.");
+    stage.press("shift-tab", cx);
+    assert!(!stage.focused(cx).is_empty());
 }

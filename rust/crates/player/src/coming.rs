@@ -80,7 +80,7 @@ impl Coming {
     pub fn put(&self, from: u64, bytes: &[u8]) -> io::Result<()> {
         let Inner { size, part, .. } = *self.0;
         let length = part.min(size.saturating_sub(from));
-        if from % part != 0 || bytes.len() as u64 != length {
+        if !from.is_multiple_of(part) || bytes.len() as u64 != length {
             return Err(bad("not a part"));
         }
         if bytes.is_empty() {

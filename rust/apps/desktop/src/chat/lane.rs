@@ -1850,9 +1850,18 @@ impl Render for Lane {
         let naming = self.naming.as_ref().filter(|_| writes);
         let choice = naming.map(Naming::spoken).unwrap_or_default();
         let writing = match refused {
-            Some(refusal) => kit::paragraph(self.id("refusal"), refusal)
+            // It takes the place of the field, also for the keyboard. Otherwise nothing would
+            // have it in a conversation that somebody may only read.
+            Some(refusal) => div()
+                .id(self.id("refusal"))
+                .role(Role::Group)
+                .aria_label(refusal)
+                .track_focus(&self.composer.focus_handle(cx))
+                .w_full()
                 .px_6()
                 .py_3()
+                .focus_visible(|x| x.bg(kit::color(colors.surface_2)))
+                .child(kit::text(refusal))
                 .into_any_element(),
             None => div()
                 .id(self.id("writing"))

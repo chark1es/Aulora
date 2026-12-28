@@ -790,7 +790,11 @@ impl WorkspaceView {
 impl Render for WorkspaceView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_member = |account: &Account| account.lists.standing() == Standing::Member;
-        if self.enters_filter && self.account(cx).is_some_and(is_member) {
+        // Not before this tab has the keyboard, since the window gives it to the tab after its
+        // first frame, and would take it away from the field again.
+        let chat = self.chat.as_ref().map(|chat| chat.focus_handle(cx));
+        let is_here = self.focus.is_focused(w) || chat.is_some_and(|chat| chat.is_focused(w));
+        if self.enters_filter && is_here && self.account(cx).is_some_and(is_member) {
             self.enters_filter = false;
             w.focus(&self.filter.focus_handle(cx), cx);
         }

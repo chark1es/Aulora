@@ -15,7 +15,7 @@ use crate::{
 use aulora_account::{Bytes, Do, Event, Kept, Saved, fixtures};
 use aulora_api::{
     Code, Failure, Server,
-    access::Permission,
+    access::{Permission, Permissions},
     attachments::{Discard, PART},
     chat::{ChannelSnapshot, Located, Mentions, Reaction, Replies, ThreadView, Window as Messages},
 };
@@ -1962,6 +1962,30 @@ fn a_link_to_github_has_a_card_below_it(cx: &mut TestAppContext) {
     stage.press("shift-tab", cx);
     stage.press("up", cx);
     stage.tab_to(card, cx);
+}
+
+#[gpui::test]
+fn whoever_may_only_read_still_has_the_keyboard_somewhere(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Where do we meet?")], 1, cx);
+    stage.name_everyone(cx);
+    assert_eq!(stage.focused(cx), "Message");
+    let mut general = fixtures::channel("general", "text", 0);
+    let rights = [Permission::ViewChannel, Permission::ReadHistory];
+    general["permissions"] = json!(Permissions::of(&rights));
+    let workspace = fixtures::workspace(&[], &[general]);
+    stage.snapshot("workspace", 2, workspace, cx);
+    // The field goes while it has the keyboard.
+    stage.page(cx);
+    assert_eq!(stage.focused(cx), "You can't write here.");
+    stage.press("shift-tab", cx);
+    assert!(stage.focused(cx).contains("Where do we meet?"));
+    // Nothing that opens at the side leads into the void either.
+    stage.tab_to("Members of this conversation", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Find people by name");
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "You can't write here.");
 }
 
 /// As in 1.x, whose window was only hidden.
