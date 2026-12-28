@@ -466,26 +466,56 @@ pub fn signs_in(phone: &Phone) -> Outcome {
     ))
 }
 
+/// Without Wi-Fi and mobile data Android says that there is no network. The server would still be
+/// in reach, and the app would find it again within a second, so the phone refuses that too.
+fn network(phone: &Phone, is_there: bool) -> Outcome {
+    let (word, what) = if is_there {
+        ("enable", "back")
+    } else {
+        ("disable", "away")
+    };
+    let commands = [
+        format!("su 0 sh /data/local/tmp/reach.sh {what}"),
+        format!("svc wifi {word}"),
+        format!("svc data {word}"),
+    ];
+    // All of them, whatever becomes of the others, so that as much as possible comes back.
+    let [reach, wifi, data] = commands.map(|command| phone.shell(&command));
+    let answer = reach?;
+    ensure!(answer.trim() == "done", "reach.sh {what}: {answer}");
+    wifi.and(data).map(drop)
+}
+
+/// The app says so for as long as it lasts, and not only for a moment.
+fn stays_offline(phone: &Phone) -> Outcome {
+    phone.find_start("Offline. ")?;
+    for _ in 0..10 {
+        sleep(Duration::from_millis(500));
+        // It tries again meanwhile, and says that too.
+        let nodes = phone.app()?;
+        ensure!(
+            nodes.iter().any(is_away),
+            "it says nothing of the network any more, which isn’t there"
+        );
+    }
+    phone.find_start("Offline. ").map(drop)
+}
+
+fn is_away(node: &Node) -> bool {
+    let label = node.label();
+    label.starts_with("Offline") || label.starts_with("Connecting")
+}
+
 /// The person sees that nothing is current, and that it goes on by itself.
 pub fn reconnects(phone: &Phone) -> Outcome {
-    let network = |on: bool| -> Outcome {
-        let word = if on { "enable" } else { "disable" };
-        phone.shell(&format!("svc wifi {word}"))?;
-        phone.shell(&format!("svc data {word}"))?;
-        Ok(())
-    };
     signed_in(phone)?;
-    network(false)?;
-    let offline = phone.find_start("Offline. ").map(drop);
+    let offline = network(phone, false).and_then(|()| stays_offline(phone));
     // Also after a failure, because the next checks need it.
-    network(true)?;
+    let back = network(phone, true);
     offline?;
+    back?;
     phone.until("end of the word Offline", 60, || {
-        let nodes = phone.app()?;
-        let still = nodes.iter().any(|node| {
-            let label = node.label();
-            label.starts_with("Offline") || label.starts_with("Connecting")
-        });
+        let still = phone.app()?.iter().any(is_away);
         Ok((!still).then_some(()))
     })?;
     lists(phone)
