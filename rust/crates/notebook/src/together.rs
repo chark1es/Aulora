@@ -338,10 +338,6 @@ impl App {
         });
     }
 
-    fn is_asked(&self, query: &str) -> bool {
-        self.asked.iter().any(|(_, to)| to.ends_with(query))
-    }
-
     /// The last command with this name, and forgets it.
     fn command(&mut self, name: &str) -> Option<(String, Value)> {
         let at = self

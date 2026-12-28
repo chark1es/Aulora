@@ -643,7 +643,7 @@ impl Library {
         let colors = self.host.colors(cx);
         // One from another client can be any color.
         let own = COLORS.iter().all(|(_, code)| *code != self.color);
-        let own = own.then(|| ("As it is", self.color.as_str()));
+        let own = own.then_some(("As it is", self.color.as_str()));
         let all = own.into_iter().chain(COLORS);
         let all = all.map(|(name, code)| {
             let chosen = code == self.color;

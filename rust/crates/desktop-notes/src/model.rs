@@ -13,9 +13,11 @@ use aulora_feature::Access;
 use aulora_notebook::{Keeper, Notebook, Now, Out, Runner, Say, Step};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Task};
 
+type Offer = dyn Fn(Vec<String>, &mut App);
+
 /// Offers words for copying that have no other place.
 #[derive(Clone)]
-pub(crate) struct Rescue(pub Rc<dyn Fn(Vec<String>, &mut App)>);
+pub(crate) struct Rescue(pub Rc<Offer>);
 impl Global for Rescue {}
 
 /// The notes of every account that anybody has asked about. They stay while the account does,

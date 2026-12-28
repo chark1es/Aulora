@@ -398,8 +398,9 @@ fn a_key_shapes_only_its_own_paragraph() {
         ("backspace", 1),
         ("shift-enter", 2),
         ("backspace", 2),
+        // It takes the break before the caret too, so two become one, and then two again.
         ("ctrl-backspace", 1),
-        ("ctrl-z", 1),
+        ("ctrl-z", 2),
     ] {
         keys(&mut view, key);
         let made = made(&view, &input);

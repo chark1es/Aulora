@@ -302,12 +302,12 @@ impl Notebook {
                 self.trouble = Some(error.message.clone());
                 out.say(Say::Library);
             }
-            News::Closed { stream, .. } if stream == STREAM || stream == WORKSPACE => {
-                if self.state != State::Hidden {
-                    // The rights are gone with the workspace, and come with it again.
-                    self.barred = stream == STREAM;
-                    self.lose(&mut out);
-                }
+            News::Closed { stream, .. }
+                if (stream == STREAM || stream == WORKSPACE) && self.state != State::Hidden =>
+            {
+                // The rights are gone with the workspace, and come with it again.
+                self.barred = stream == STREAM;
+                self.lose(&mut out);
             }
             _ => {}
         }
