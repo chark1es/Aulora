@@ -9,6 +9,7 @@ use aulora_account::{Do, Event, Kept, Saved, fixtures};
 use aulora_api::{Failure, Server, access::Permission};
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_calls::fixtures::{Room, call, hosts};
+use aulora_client_notices::Cue;
 use aulora_media::{
     audio::device::{
         AudioHost, Broken, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
@@ -184,6 +185,45 @@ impl Stage {
             };
             self.happens(event, cx);
         }
+    }
+
+    /// Answers whatever the calls and the notices want to know about this person, until
+    /// `done`. Both ask by themselves.
+    fn knows_wishes(
+        &mut self,
+        what: &str,
+        cx: &mut TestAppContext,
+        done: impl Fn(&Self, &mut TestAppContext) -> bool,
+    ) {
+        let answers = [
+            (
+                "people.status",
+                json!({"choice": "automatic", "presence":
+                    {"user": "mira", "status": "online", "text": null, "version": 1}}),
+            ),
+            (
+                "notifications.preferences",
+                json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
+                    "noConnections": false, "channels": [], "next": null}),
+            ),
+            ("chat.unread", json!([])),
+            ("connections.list", json!([])),
+        ];
+        for _ in 0..1_500 {
+            // This takes what has been asked by now.
+            self.wait("questions", cx, |_, _| true);
+            for (query, answer) in &answers {
+                let path = format!("/{query}");
+                if self.asked.iter().any(|(_, to)| to.ends_with(&path)) {
+                    self.answer(query, answer, cx);
+                }
+            }
+            if done(self, cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{what} never came. Asked: {:?}", self.asked);
     }
 
     /// Waits for a command, and takes it: its ID and what it says.
@@ -471,6 +511,76 @@ fn a_ringing_call_takes_no_focus_and_goes_when_it_is_declined(cx: &mut TestAppCo
     stage.choose("Join the call in voice", cx);
 }
 
+/// Theo calls Mira, in no channel that anybody has to see.
+fn theirs() -> Value {
+    let mut ringing = call(1, &[("theo", 1)]);
+    ringing["id"] = json!("c2");
+    ringing["channel"] = Value::Null;
+    ringing["status"] = json!("ringing");
+    ringing["ringing"] = json!(["mira"]);
+    ringing
+}
+
+/// The app and the notices each have a ringtone.
+#[gpui::test]
+fn only_one_of_the_two_rings(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let give = |stage: &Stage, speakers: Option<Speakers>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            stage.calling.update(cx, |calling, cx| {
+                calling.speakers = speakers;
+                calling.ring(cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    let own = |stage: &Stage, cx: &mut TestAppContext| {
+        let ringing = |cx: &mut App| Some(stage.calling.read(cx).ringing.as_ref()?.0);
+        cx.update(ringing)
+    };
+    let notices = || {
+        let is_ring = |(cue, _): &&(Cue, u8)| *cue == Cue::Ring;
+        crate::notices::PLAYED.with_borrow(|all| all.iter().filter(is_ring).count())
+    };
+    let later = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+    };
+    let alerts = cx.update(|_| stage.desktop.alerts().unwrap());
+    give(&stage, Some(Arc::new(ToneAudio::new(440.))), cx);
+    stage.event(2, &theirs(), cx);
+    stage.knows_wishes("the ringtone", cx, |stage, cx| own(stage, cx).is_some());
+    assert_eq!(own(&stage, cx), Some(70));
+    later(cx);
+    assert_eq!(notices(), 0, "the window rings");
+    // Somebody finds it too loud, while it rings.
+    alerts.update(cx, |alerts, cx| {
+        alerts.set(|all| all.sounds.volume = 40, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(own(&stage, cx), Some(40));
+
+    // Now this computer can't play it any more. The notice goes on at once.
+    give(&stage, None, cx);
+    assert_eq!((own(&stage, cx), notices()), (None, 1));
+    later(cx);
+    assert!(notices() > 1);
+    // And back.
+    give(&stage, Some(Arc::new(ToneAudio::new(440.))), cx);
+    let before = notices();
+    later(cx);
+    assert_eq!((own(&stage, cx), notices()), (Some(40), before));
+
+    // Nobody may hear it at all.
+    alerts.update(cx, |alerts, cx| {
+        alerts.set(|all| all.sounds.ring = false, cx);
+    });
+    cx.run_until_parked();
+    later(cx);
+    assert_eq!((own(&stage, cx), notices()), (None, before));
+    assert!(stage.page(cx).contains("Theo Park is calling."));
+}
+
 #[gpui::test]
 fn the_ringtone_ends_when_another_device_answers(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
@@ -480,30 +590,19 @@ fn the_ringtone_ends_when_another_device_answers(cx: &mut TestAppContext) {
             .calling
             .update(cx, |calling, _| calling.speakers = Some(speakers));
     });
-    let mut ringing = call(1, &[("theo", 1)]);
-    ringing["id"] = json!("c2");
-    ringing["channel"] = json!("both");
-    ringing["status"] = json!("ringing");
-    ringing["ringing"] = json!(["mira"]);
-    stage.event(2, &ringing, cx);
+    stage.event(2, &theirs(), cx);
     let rings = |stage: &Stage, cx: &mut TestAppContext| {
         cx.update(|cx| stage.calling.read(cx).ringing.is_some())
     };
     stage.sees("Theo Park is calling.", cx);
     assert!(!rings(&stage, cx), "nobody knows yet whether it may");
-    let status = json!({"choice": "automatic", "presence":
-        {"user": "mira", "status": "online", "text": null, "version": 1}});
-    stage.answer("people.status", &status, cx);
-    let wishes = json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
-        "noConnections": false, "channels": [], "next": null});
-    stage.answer("notifications.preferences", &wishes, cx);
-    assert!(rings(&stage, cx));
+    stage.knows_wishes("the ringtone", cx, rings);
     assert!(cx.update(|cx| stage.calling.read(cx).rings_itself(cx)));
 
     // She answers on her phone.
     let mut answered = call(2, &[("theo", 1), ("mira", 1)]);
     answered["id"] = json!("c2");
-    answered["channel"] = json!("both");
+    answered["channel"] = Value::Null;
     answered["participants"][1]["client"] = json!("her-phone");
     stage.event(3, &answered, cx);
     assert!(!rings(&stage, cx));
@@ -543,19 +642,8 @@ fn a_notice_has_to_ring_where_the_app_cannot(cx: &mut TestAppContext) {
     // One that finds out only when it tries.
     give(&stage, Some(Arc::new(NoSound)), cx);
     assert!(itself(&stage, cx));
-    let mut ringing = call(1, &[("theo", 1)]);
-    ringing["id"] = json!("c2");
-    ringing["channel"] = json!("both");
-    ringing["status"] = json!("ringing");
-    ringing["ringing"] = json!(["mira"]);
-    stage.event(2, &ringing, cx);
-    let status = json!({"choice": "automatic", "presence":
-        {"user": "mira", "status": "online", "text": null, "version": 1}});
-    stage.answer("people.status", &status, cx);
-    let wishes = json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
-        "noConnections": false, "channels": [], "next": null});
-    stage.answer("notifications.preferences", &wishes, cx);
-    stage.wait("the notice's turn", cx, move |stage, cx| {
+    stage.event(2, &theirs(), cx);
+    stage.knows_wishes("the notice's turn", cx, move |stage, cx| {
         // It looks again every second.
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();

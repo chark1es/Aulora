@@ -349,6 +349,7 @@ impl Desktop {
     /// and otherwise lets it end, unless a window is still opening (`waits`).
     fn park(self: &Rc<Self>, view: Option<Entity<Shell>>, waits: bool, cx: &mut App) -> bool {
         let goes_on = self.keep(view, cx);
+        self.count_windows(cx);
         // Only the call's own window can be left. The app ends once the call has been left.
         let calling = self.calling.get();
         let in_call = calling.is_some_and(|calling| calling.read(cx).is_busy());
@@ -364,6 +365,15 @@ impl Desktop {
             return self.end(cx);
         }
         goes_on
+    }
+
+    /// Whoever calls is shown in a window, or else in a notice of the system. Only one of the
+    /// two rings, and both have to know which before the next call.
+    fn count_windows(&self, cx: &mut App) {
+        if let Some(calling) = self.calling.get().cloned() {
+            // This window is still opening or closing.
+            cx.defer(move |cx| calling.update(cx, |calling, cx| calling.look_at_windows(cx)));
+        }
     }
 
     fn keep(&self, view: Option<Entity<Shell>>, cx: &mut App) -> bool {
@@ -473,6 +483,7 @@ impl Desktop {
             let own = shell.downgrade();
             let float = cx.new(|cx| Float::new(people, calling, own, cx));
             shell.update(cx, |shell, cx| shell.set_float(Some(float.into()), cx));
+            self.count_windows(cx);
         }
         self.cover_saving(shell, window, cx);
         let desktop = self.clone();
@@ -632,6 +643,10 @@ impl Desktop {
         let _ = self.people.set(people.clone());
         let alerts = notices::start(self, self.events.clone(), cx);
         notices::follow_past(self, &people, &alerts, cx);
+        if let Some(calling) = self.calling.get() {
+            let alerts = alerts.clone();
+            calling.update(cx, |calling, cx| calling.follow_alerts(alerts, cx));
+        }
         let looking = alerts.downgrade();
         cx.observe(&people, move |people, cx| {
             // An answer to the accounts themselves is told to nobody.
