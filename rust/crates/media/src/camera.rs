@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::{
-    audio::device::{Device, DeviceError},
+    audio::device::{Broken, Device, DeviceError},
     settings::{BackgroundEffect as Wanted, Settings},
     video::{
         BgraFrame, DecodedPicture, I420Frame, Layer, Picture, VideoSink,
@@ -14,16 +14,23 @@ use crate::{
 /// Called from the capture thread. The picture may be changed in place.
 pub type CameraSink = Box<dyn FnMut(&mut I420Frame) + Send>;
 
+/// A running camera. Dropping `keep` stops it.
+pub struct OpenCamera {
+    /// Set once no more pictures come, for example because it was unplugged.
+    pub broken: Broken,
+    pub keep: Box<dyn Send>,
+}
+
 /// The system's cameras. Every method may block for a while.
 pub trait CameraHost: Send + Sync + 'static {
     fn devices(&self) -> Vec<Device>;
-    /// Opens the mode closest to `size`. Dropping the result stops it.
+    /// Opens the mode closest to `size`.
     fn open(
         &self,
         id: Option<&str>,
         size: Layer,
         sink: CameraSink,
-    ) -> Result<Box<dyn Send>, DeviceError>;
+    ) -> Result<OpenCamera, DeviceError>;
 }
 
 /// Supplies what background effects need, if this build has it.

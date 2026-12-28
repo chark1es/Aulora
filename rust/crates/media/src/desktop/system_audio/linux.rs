@@ -21,8 +21,8 @@ use libpulse_simple_binding::Simple;
 
 use super::{CHANNELS, Framer, RATE};
 use crate::{
-    audio::{AudioSink, FRAME},
-    share::{Capture, ShareError, SystemAudio},
+    audio::{AudioSink, FRAME, device::Broken},
+    share::{ShareError, SystemAudio, SystemSound},
 };
 
 const LOOKUP: Duration = Duration::from_secs(2);
@@ -39,11 +39,11 @@ impl Drop for Running {
     }
 }
 
-pub(in crate::desktop) fn start(
-    sink: Arc<dyn AudioSink>,
-) -> Result<(Capture, SystemAudio), ShareError> {
+pub(in crate::desktop) fn start(sink: Arc<dyn AudioSink>) -> Result<SystemSound, ShareError> {
     let running = Arc::new(AtomicBool::new(true));
     let flag = Arc::clone(&running);
+    let broken = Broken::default();
+    let gone = broken.clone();
     let (tell, told) = mpsc::channel();
     thread::Builder::new()
         .name("aulora-system-audio".into())
@@ -68,11 +68,16 @@ pub(in crate::desktop) fn start(
                         .map(|b| f32::from_le_bytes(*b)),
                 );
             }
+            gone.set();
         })
         .map_err(|error| ShareError::Failed(error.to_string()))?;
     told.recv()
         .map_err(|error| ShareError::Failed(error.to_string()))??;
-    Ok((Box::new(Running(running)), SystemAudio::WithCall))
+    Ok(SystemSound {
+        kind: SystemAudio::WithCall,
+        broken,
+        keep: Box::new(Running(running)),
+    })
 }
 
 fn open() -> Result<Simple, String> {

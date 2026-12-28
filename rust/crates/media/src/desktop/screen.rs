@@ -18,6 +18,7 @@ use crate::{
     audio::AudioSink,
     share::{
         Capture, Permission, ShareError, ShareHost, ShareSink, ShareSource, SourceId, SystemAudio,
+        SystemSound,
     },
     video::ShareProfile,
 };
@@ -50,7 +51,7 @@ impl ShareHost for SystemScreens {
         system_audio::support()
     }
 
-    fn start_audio(&self, sink: Arc<dyn AudioSink>) -> Result<(Capture, SystemAudio), ShareError> {
+    fn start_audio(&self, sink: Arc<dyn AudioSink>) -> Result<SystemSound, ShareError> {
         system_audio::start(sink)
     }
 }

@@ -4,7 +4,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::*;
 use crate::{
-    audio::Unprocessed,
+    audio::{Unprocessed, device::Broken},
     camera::NoEffects,
     control::CallStatus,
     quality::StreamStats,
@@ -22,6 +22,10 @@ struct Server {
     refuse: Mutex<Option<Refusal>>,
     /// A join is never answered.
     silent: Mutex<bool>,
+    /// A join is answered after a second.
+    slow: Mutex<bool>,
+    /// How many reports about our media still fail.
+    deaf: Mutex<u32>,
     log: Mutex<Vec<String>>,
     events: Mutex<Option<UnboundedSender<ServerEvent>>>,
 }
@@ -46,6 +50,8 @@ impl Server {
             guest_name: None,
             joined_at: 0,
             media: MediaFlags::default(),
+            silenced: false,
+            rights: None,
             decodes: Some(DECODES.to_vec()),
         };
         CallSnapshot {
@@ -61,9 +67,11 @@ impl Server {
                 row("me", *self.seat.lock().unwrap(), Some("here")),
                 row("ana", 1, None),
             ],
+            sharer: None,
             alone_deadline: None,
             alone_timeout_seconds: None,
             ended_because: None,
+            report: false,
             server_now: 1_000,
         }
     }
@@ -74,9 +82,8 @@ impl Server {
             generation: *self.seat.lock().unwrap(),
             room_generation: 1,
             expires_at: u64::MAX,
-            may_speak: true,
-            may_use_camera: true,
-            may_share: true,
+            rights: Rights::ALL,
+            relays: vec![],
         }
     }
     fn tell(&self, call: CallSnapshot) {
@@ -108,6 +115,9 @@ impl CallControl for Control {
             if *server.silent.lock().unwrap() {
                 std::future::pending::<()>().await;
             }
+            if *server.slow.lock().unwrap() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
             // Its own statement, or the lock is still held when `call` takes it.
             let generation = {
                 let mut seat = server.seat.lock().unwrap();
@@ -117,7 +127,6 @@ impl CallControl for Control {
             Ok(Joined {
                 call: server.call(1),
                 generation,
-                grant: server.grant(),
             })
         })
     }
@@ -144,13 +153,23 @@ impl CallControl for Control {
     fn stay(&self, _: CallId, _: Generation) -> BoxFuture<'static, Result<(), Refusal>> {
         Box::pin(async { Ok(()) })
     }
-    fn heartbeat(&self, _: CallId, _: Generation) -> BoxFuture<'static, Result<(), Refusal>> {
-        self.0.note("heartbeat".into());
+    fn connected(&self, _: CallId, _: Generation) -> BoxFuture<'static, Result<(), Refusal>> {
+        self.0.note("connected".into());
         Box::pin(async { Ok(()) })
     }
-    fn media(&self, _: CallId, _: Generation, flags: MediaFlags) -> BoxFuture<'static, ()> {
-        self.0.note(format!("media {flags:?}"));
-        Box::pin(async {})
+    fn media(
+        &self,
+        _: CallId,
+        _: Generation,
+        flags: MediaFlags,
+    ) -> BoxFuture<'static, Result<(), Refusal>> {
+        let mut deaf = self.0.deaf.lock().unwrap();
+        if *deaf > 0 {
+            *deaf -= 1;
+            return Box::pin(async { Err(Refusal::Unreachable) });
+        }
+        self.0.note(format!("muted {}", flags.muted));
+        Box::pin(async { Ok(()) })
     }
     fn events(&self) -> mpsc::UnboundedReceiver<ServerEvent> {
         let (tell, events) = mpsc::unbounded_channel();
@@ -168,6 +187,8 @@ struct Room {
     refuse: Mutex<Option<TransportError>>,
     /// Connecting never ends, one way or the other.
     stall: Mutex<bool>,
+    /// How many times it still refuses the microphone.
+    mute: Mutex<u32>,
     admitted: Mutex<HashSet<SeatIdentity>>,
     loss: Mutex<(u64, u64)>,
     pictures: Mutex<usize>,
@@ -252,6 +273,11 @@ impl Connection for Joining {
         &self,
         muted: bool,
     ) -> BoxFuture<'_, Result<Arc<dyn AudioSink>, TransportError>> {
+        let mut refusals = self.0.mute.lock().unwrap();
+        if *refusals > 0 {
+            *refusals -= 1;
+            return Box::pin(async { Err(TransportError::Unreachable("no".into())) });
+        }
         let sink = self.sink(if muted { "mic muted" } else { "mic" });
         Box::pin(async move { Ok(sink as Arc<dyn AudioSink>) })
     }
@@ -315,6 +341,9 @@ struct Rig {
     engine: Engine,
     server: Arc<Server>,
     room: Arc<Room>,
+    /// Set to pull the camera's plug, and to take the sound output away.
+    unplugged: Broken,
+    muted_system: Broken,
     view: watch::Receiver<CallView>,
 }
 
@@ -322,14 +351,18 @@ impl Rig {
     fn new(settings: Settings) -> Self {
         let server = Arc::new(Server::default());
         let room = Arc::new(Room::default());
+        let camera = ColourCamera::new([255, 0, 0]);
+        let unplugged = camera.unplugged.clone();
+        let muted_system = Broken::default();
         let hosts = Hosts {
             control: Arc::new(Control(Arc::clone(&server))),
             transport: Arc::new(FakeTransport(Arc::clone(&room))),
             audio: Arc::new(ToneAudio::new(440.0)),
-            camera: Arc::new(ColourCamera::new([255, 0, 0])),
+            camera: Arc::new(camera),
             share: Arc::new(ColourScreen {
                 bgr: [255, 0, 0],
                 hz: 880.0,
+                muted_system: muted_system.clone(),
             }),
             effects: Arc::new(NoEffects),
             processor: Arc::new(|| Box::new(Unprocessed)),
@@ -340,6 +373,8 @@ impl Rig {
             engine,
             server,
             room,
+            unplugged,
+            muted_system,
             view,
         }
     }
@@ -374,7 +409,7 @@ impl Rig {
     async fn join(&mut self) {
         self.engine
             .send(Command::Join(JoinTarget::Call("c1".into())));
-        self.until("joining", |view| view.phase == Phase::Live)
+        self.until("joining", |view| view.phase == Phase::Connected)
             .await;
     }
 }
@@ -502,11 +537,11 @@ fn a_lost_room_comes_back_with_everything_that_was_on() {
             room.count("mic") == 2 && room.count("camera 1500000") == 2
         })
         .await;
-        rig.until("coming back", |view| view.phase == Phase::Live)
+        rig.until("coming back", |view| view.phase == Phase::Connected)
             .await;
         assert_eq!(
             rig.server.count("grant"),
-            1,
+            2,
             "a new grant, not the old token"
         );
         assert_eq!(room.count("show Some((640, 360))"), 2);
@@ -549,7 +584,7 @@ fn a_poor_link_gives_up_video_and_undo_restores_it() {
             .until("giving up", |view| view.reduction == Stage::AudioOnly)
             .await;
         assert!(!view.media.camera);
-        assert_eq!(view.phase, Phase::Live, "voice goes on");
+        assert_eq!(view.phase, Phase::Connected, "voice goes on");
         rig.engine.send(Command::UndoReduction);
         let view = rig.until("undoing", |view| view.media.camera).await;
         assert_eq!(view.reduction, Stage::Full);
@@ -566,7 +601,7 @@ fn sharing_starts_stops_and_reports_what_went_wrong() {
         let room = Arc::clone(&rig.room);
         rig.engine.send(Command::Share(SourceId::Screen(1)));
         let view = rig
-            .until("sharing", |view| view.sharing_audio.is_some())
+            .until("sharing", |view| view.sharing_sound.is_some())
             .await;
         assert!(view.media.sharing);
         rig.seen("pictures", || *room.pictures.lock().unwrap() > 0)
@@ -596,7 +631,7 @@ fn a_running_share_moves_to_vp8_for_someone_who_needs_it() {
         let room = Arc::clone(&rig.room);
         rig.engine.send(Command::Share(SourceId::Screen(1)));
         let view = rig
-            .until("sharing", |view| view.sharing_audio.is_some())
+            .until("sharing", |view| view.sharing_sound.is_some())
             .await;
         assert_eq!(view.sharing_codec, Some(VideoCodec::Vp9));
 
@@ -684,7 +719,7 @@ fn a_takeover_elsewhere_ends_this_side() {
         let view = rig
             .until("the takeover", |view| view.notice.is_some())
             .await;
-        assert_eq!(view.notice, Some(Notice::TakenOver));
+        assert_eq!(view.notice, Some(Notice::Displaced));
         assert_eq!(view.other_device, Some("c1".into()));
         assert_eq!(rig.server.count("leave c1 1"), 0, "the seat isn't ours");
     });
@@ -727,11 +762,11 @@ fn an_attempt_that_never_ends_is_a_problem_and_is_tried_again() {
         assert_eq!(view.phase, Phase::Connecting, "it goes on trying");
         *room.stall.lock().unwrap() = false;
         let view = rig
-            .within(60, "the retry", |view| view.phase == Phase::Live)
+            .within(60, "the retry", |view| view.phase == Phase::Connected)
             .await;
         assert_eq!(view.problems, []);
         assert!(room.count("connect") >= 2);
-        assert!(rig.server.count("grant") >= 1, "each retry has a new grant");
+        assert!(rig.server.count("grant") >= 2, "each retry has a new grant");
     });
 }
 
@@ -745,7 +780,7 @@ fn attempts_that_never_end_give_up_and_say_so() {
         let view = rig
             .within(150, "giving up", |view| view.notice.is_some())
             .await;
-        assert_eq!(view.notice, Some(Notice::ConnectionLost));
+        assert_eq!(view.notice, Some(Notice::Lost));
         assert_eq!(view.phase, Phase::Idle);
         assert_eq!(view.problems, [], "the notice says it all");
         assert!(rig.room.count("connect") >= 3);
@@ -769,5 +804,154 @@ fn a_join_that_is_never_answered_ends_with_a_reason() {
             .await;
         assert_eq!(view.refusal, Some(Refusal::Unreachable));
         assert_eq!(view.phase, Phase::Idle);
+    });
+}
+
+#[test]
+fn a_moderator_takes_the_microphone_and_gives_it_back() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        let room = Arc::clone(&rig.room);
+        rig.seen("speech", || *room.voice.lock().unwrap() > 0).await;
+        let silenced = |server: &Server, version, silenced| {
+            let mut call = server.call(version);
+            call.participants[0].silenced = silenced;
+            call.participants[0].rights = Some(Rights {
+                speak: !silenced,
+                ..Rights::ALL
+            });
+            call
+        };
+        rig.server.tell(silenced(&rig.server, 2, true));
+        let refused = Problem::NotPermitted(Source::Microphone);
+        let view = rig
+            .until("silence", |view| view.problems.contains(&refused))
+            .await;
+        assert!(view.media.muted && !view.transmitting);
+        rig.seen("it leaving the room", || {
+            room.count("unpublish Microphone") == 1
+        })
+        .await;
+        rig.engine.send(Command::Mute(false));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(rig.view.borrow().media.muted, "nobody can undo it alone");
+
+        rig.server.tell(silenced(&rig.server, 3, false));
+        let view = rig.until("mercy", |view| view.problems.is_empty()).await;
+        assert!(view.media.muted, "only its owner turns it on");
+        rig.seen("sending again", || room.count("mic muted") == 1)
+            .await;
+        rig.engine.send(Command::Mute(false));
+        rig.until("speaking up", |view| view.transmitting).await;
+    });
+}
+
+#[test]
+fn the_newest_share_wins() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        let sharer = |server: &Server, version, who: &str| {
+            let mut call = server.call(version);
+            call.sharer = Some(who.into());
+            call
+        };
+        // Ana shares when we start, which is no reason to stop.
+        rig.server.tell(sharer(&rig.server, 2, "ana"));
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.until("sharing", |view| view.sharing_sound.is_some())
+            .await;
+        rig.server.tell(sharer(&rig.server, 3, "ana"));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(rig.view.borrow().media.sharing);
+        rig.server.tell(sharer(&rig.server, 4, "me"));
+        rig.server.tell(sharer(&rig.server, 5, "ana"));
+        let view = rig.until("losing it", |view| !view.media.sharing).await;
+        assert_eq!(view.problems, [Problem::Share(ShareError::Replaced)]);
+    });
+}
+
+#[test]
+fn an_unplugged_camera_is_off_and_says_why() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        rig.engine.send(Command::Camera(true));
+        let room = Arc::clone(&rig.room);
+        rig.seen("pictures", || *room.pictures.lock().unwrap() > 0)
+            .await;
+        rig.unplugged.set();
+        let view = rig.until("noticing", |view| !view.media.camera).await;
+        assert_eq!(view.problems, [Problem::Camera(DeviceError::Missing)]);
+        rig.seen("the picture leaving", || {
+            room.count("unpublish Camera") == 1
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_share_goes_on_without_the_sound_that_is_gone() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.until("sharing", |view| view.sharing_sound.is_some())
+            .await;
+        rig.muted_system.set();
+        let view = rig
+            .until("noticing", |view| view.sharing_sound.is_none())
+            .await;
+        assert!(view.media.sharing);
+        assert!(matches!(view.problems[..], [Problem::ShareSound(_)]));
+    });
+}
+
+#[test]
+fn a_microphone_that_the_room_refuses_is_sent_again() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(plain());
+        *rig.room.mute.lock().unwrap() = 1;
+        rig.join().await;
+        let not_sent = Problem::NotSent(Source::Microphone);
+        rig.until("the problem", |view| view.problems.contains(&not_sent))
+            .await;
+        // Closing the notice doesn't end the attempts.
+        rig.engine.send(Command::Dismiss);
+        let view = rig.until("the retry", |view| view.problems.is_empty());
+        view.await;
+        assert_eq!(rig.room.count("mic"), 1);
+    });
+}
+
+#[test]
+fn others_learn_the_newest_state_after_an_outage() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(plain());
+        *rig.server.deaf.lock().unwrap() = 2;
+        rig.join().await;
+        rig.engine.send(Command::Mute(true));
+        rig.until("muting", |view| view.media.muted).await;
+        let server = Arc::clone(&rig.server);
+        rig.seen("the report", || server.count("muted true") == 1)
+            .await;
+        assert_eq!(server.count("muted false"), 0, "it is out of date");
+    });
+}
+
+#[test]
+fn quitting_while_joining_gives_the_seat_back() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(plain());
+        *rig.server.slow.lock().unwrap() = true;
+        rig.engine
+            .send(Command::Join(JoinTarget::Call("c1".into())));
+        rig.until("asking", |view| view.phase == Phase::Joining)
+            .await;
+        let Rig { engine, server, .. } = rig;
+        drop(engine);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(server.count("leave c1 1"), 1);
     });
 }

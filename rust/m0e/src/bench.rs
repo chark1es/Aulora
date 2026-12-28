@@ -120,7 +120,7 @@ pub async fn join(seat: Seat) -> Result<(), String> {
     let mut view = engine.view();
     tokio::time::timeout(
         Duration::from_secs(60),
-        view.wait_for(|view| view.phase == Phase::Live),
+        view.wait_for(|view| view.phase == Phase::Connected),
     )
     .await
     .map_err(|_| format!("{} never joined: {:?}", seat.name, engine.view().borrow()))?
@@ -183,7 +183,7 @@ pub async fn join(seat: Seat) -> Result<(), String> {
                 .filter(|layer| layer.height == watched.height)
                 .map(|layer| layer.bytes)
                 .sum(),
-            live: view.borrow().phase == Phase::Live,
+            live: view.borrow().phase == Phase::Connected,
             pictures: pictures.converted,
             dropped: pictures.dropped,
         };

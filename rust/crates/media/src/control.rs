@@ -3,18 +3,16 @@
 //! The server decides everything about who may be in a call. The engine only
 //! asks, and every request names the seat generation it speaks for, so a late
 //! request from a device that lost its seat can't affect the one that has it.
-//! The README proposes the HTTP and stream shapes behind this trait.
+//! The README says which command, query and event of the server is behind each.
 
 use std::fmt;
 
 use futures_util::future::BoxFuture;
-use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 macro_rules! id {
     ($($name:ident),+) => {$(
-        #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-        #[serde(transparent)]
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $name(pub String);
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.0) }
@@ -55,23 +53,20 @@ impl SeatIdentity {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallKind {
     Voice,
     Video,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallStatus {
     Ringing,
     Active,
     Ended,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoCodec {
     Vp8,
     Vp9,
@@ -85,13 +80,49 @@ pub enum JoinTarget {
     Channel {
         channel: ChannelId,
         kind: CallKind,
-        ring: Vec<UserId>,
+        /// Rings only these people. `None` rings everyone in a conversation, and
+        /// nobody in a voice channel.
+        ring: Option<Vec<UserId>>,
     },
     Call(CallId),
 }
 
+/// What a seat may send. Everyone in a call may listen and watch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rights {
+    pub speak: bool,
+    pub camera: bool,
+    /// A screen or window, with its sound.
+    pub share: bool,
+}
+
+impl Rights {
+    pub const ALL: Self = Self {
+        speak: true,
+        camera: true,
+        share: true,
+    };
+}
+
+/// A sign-in for the relay, for networks that block direct media.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Relay {
+    pub urls: Vec<String>,
+    pub username: String,
+    pub credential: String,
+}
+
+/// Leaves the password out.
+impl fmt::Debug for Relay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Relay")
+            .field("urls", &self.urls)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Permission to enter one LiveKit room, checked again by the server each time.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Grant {
     pub url: String,
     pub token: String,
@@ -101,9 +132,9 @@ pub struct Grant {
     pub room_generation: u64,
     /// Server clock, in milliseconds.
     pub expires_at: u64,
-    pub may_speak: bool,
-    pub may_use_camera: bool,
-    pub may_share: bool,
+    pub rights: Rights,
+    /// The server's own relay. Without one, LiveKit's is used if it has any.
+    pub relays: Vec<Relay>,
 }
 
 /// Leaves the token out: grants end up in logs through their errors.
@@ -113,6 +144,7 @@ impl fmt::Debug for Grant {
             .field("generation", &self.generation)
             .field("room_generation", &self.room_generation)
             .field("expires_at", &self.expires_at)
+            .field("rights", &self.rights)
             .finish_non_exhaustive()
     }
 }
@@ -120,11 +152,11 @@ impl fmt::Debug for Grant {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Joined {
     pub call: CallSnapshot,
+    /// Of the new seat.
     pub generation: Generation,
-    pub grant: Grant,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MediaFlags {
     pub muted: bool,
     pub deafened: bool,
@@ -132,7 +164,7 @@ pub struct MediaFlags {
     pub sharing: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Participant {
     pub user: UserId,
     pub generation: Generation,
@@ -143,24 +175,31 @@ pub struct Participant {
     pub guest_name: Option<String>,
     pub joined_at: u64,
     pub media: MediaFlags,
+    /// A moderator took the microphone away. Only a moderator gives it back, and
+    /// then it is still muted.
+    pub silenced: bool,
+    /// Only on the viewer's own row. It can change during a call.
+    pub rights: Option<Rights>,
     /// What this participant's client said it can show when it joined. `None`
     /// from a client that didn't say, which then gets VP8.
-    #[serde(default)]
     pub decodes: Option<Vec<VideoCodec>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndedBecause {
     /// Everyone left, or someone ended it.
     Finished,
     /// The solo timeout.
     Alone,
+    /// Everyone declined, nobody answered in time, or the caller gave up.
+    Unanswered,
+    /// The media server was gone for too long, for the server and for the apps.
+    Lost,
 }
 
 /// A whole call as the viewer may see it. Snapshots replace each other by
 /// `version`, so they may arrive late or twice.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallSnapshot {
     pub id: CallId,
     pub channel: Option<ChannelId>,
@@ -171,10 +210,14 @@ pub struct CallSnapshot {
     pub started_at: u64,
     pub ringing: Vec<UserId>,
     pub participants: Vec<Participant>,
+    /// Who shares a screen. One person at a time.
+    pub sharer: Option<UserId>,
     /// When a call with one person in it ends, on the server's clock.
     pub alone_deadline: Option<u64>,
     pub alone_timeout_seconds: Option<u32>,
     pub ended_because: Option<EndedBecause>,
+    /// The server can't reach LiveKit and asks who still can.
+    pub report: bool,
     /// The server's clock when it made this, to place the deadline on ours.
     pub server_now: u64,
 }
@@ -209,6 +252,8 @@ pub enum Refusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerEvent {
     Call(CallSnapshot),
+    /// It is over and forgotten, or this account may no longer see it.
+    Gone(CallId),
     /// The stream restarted: forget calls that it doesn't mention again.
     Reset,
 }
@@ -224,8 +269,8 @@ pub trait CallControl: Send + Sync + 'static {
         takeover: bool,
         decodes: Vec<VideoCodec>,
     ) -> BoxFuture<'static, Result<Joined, Refusal>>;
-    /// A new grant for a seat that is still held. Every connection attempt after
-    /// the first asks for one, so lost access is noticed there.
+    /// A grant for a seat that is held. Every connection attempt asks for a new
+    /// one, so lost access is noticed there.
     fn grant(&self, call: CallId, seat: Generation) -> BoxFuture<'static, Result<Grant, Refusal>>;
     /// Does nothing if the seat has moved on.
     fn leave(&self, call: CallId, seat: Generation) -> BoxFuture<'static, ()>;
@@ -233,9 +278,17 @@ pub trait CallControl: Send + Sync + 'static {
     fn decline(&self, call: CallId) -> BoxFuture<'static, Result<(), Refusal>>;
     /// Restarts the solo countdown.
     fn stay(&self, call: CallId, seat: Generation) -> BoxFuture<'static, Result<(), Refusal>>;
-    /// Every [`crate::session::HEARTBEAT_MS`]. The server frees seats that stop.
-    fn heartbeat(&self, call: CallId, seat: Generation) -> BoxFuture<'static, Result<(), Refusal>>;
-    fn media(&self, call: CallId, seat: Generation, flags: MediaFlags) -> BoxFuture<'static, ()>;
+    /// Says that the connection to LiveKit works, while
+    /// [`CallSnapshot::report`] is set.
+    fn connected(&self, call: CallId, seat: Generation) -> BoxFuture<'static, Result<(), Refusal>>;
+    /// Tells the others about our own media. One at a time, and only the newest
+    /// state is tried again after [`Refusal::Unreachable`].
+    fn media(
+        &self,
+        call: CallId,
+        seat: Generation,
+        flags: MediaFlags,
+    ) -> BoxFuture<'static, Result<(), Refusal>>;
     /// Every call the member may see, now and as it changes.
     fn events(&self) -> mpsc::UnboundedReceiver<ServerEvent>;
 }
@@ -264,10 +317,13 @@ mod tests {
             generation: 1,
             room_generation: 1,
             expires_at: 0,
-            may_speak: true,
-            may_use_camera: true,
-            may_share: true,
+            rights: Rights::ALL,
+            relays: vec![Relay {
+                urls: vec!["turn:relay.example".into()],
+                username: "1:mira".into(),
+                credential: "secret-password".into(),
+            }],
         };
-        assert!(!format!("{grant:?}").contains("secret"));
+        assert!(!format!("{grant:?} {:?}", grant.relays).contains("secret"));
     }
 }

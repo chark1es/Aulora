@@ -13,12 +13,13 @@ use crate::{
         AudioSink, Unprocessed,
         device::{AudioHost, Device, DeviceError, DeviceList, InputSink, OpenStream, OutputSource},
     },
-    camera::{CameraHost, CameraSink, NoEffects},
+    camera::{CameraHost, CameraSink, NoEffects, OpenCamera},
     control::CallControl,
     engine::Hosts,
     livekit::LiveKitTransport,
     share::{
         Capture, Permission, ShareError, ShareHost, ShareSink, ShareSource, SourceId, SystemAudio,
+        SystemSound,
     },
     video::{Layer, ShareProfile},
 };
@@ -79,7 +80,7 @@ impl CameraHost for Deferred {
     fn devices(&self) -> Vec<Device> {
         vec![]
     }
-    fn open(&self, _: Option<&str>, _: Layer, _: CameraSink) -> Result<Box<dyn Send>, DeviceError> {
+    fn open(&self, _: Option<&str>, _: Layer, _: CameraSink) -> Result<OpenCamera, DeviceError> {
         Err(DeviceError::Missing)
     }
 }
@@ -102,7 +103,7 @@ impl ShareHost for Deferred {
     fn system_audio(&self) -> SystemAudio {
         SystemAudio::Unsupported
     }
-    fn start_audio(&self, _: Arc<dyn AudioSink>) -> Result<(Capture, SystemAudio), ShareError> {
+    fn start_audio(&self, _: Arc<dyn AudioSink>) -> Result<SystemSound, ShareError> {
         Err(ShareError::Gone)
     }
 }

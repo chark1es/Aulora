@@ -283,8 +283,10 @@ define_class!(
     #[ivars = OutputIvars]
     struct Output;
 
+    // SAFETY: the protocol asks for nothing that NSObject doesn't have.
     unsafe impl NSObjectProtocol for Output {}
 
+    // SAFETY: the method has the signature that the protocol declares.
     unsafe impl SCStreamOutput for Output {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn stream_did_output(
@@ -310,6 +312,7 @@ define_class!(
         }
     }
 
+    // SAFETY: the method has the signature that the protocol declares.
     unsafe impl SCStreamDelegate for Output {
         #[unsafe(method(stream:didStopWithError:))]
         fn stream_did_stop(&self, _stream: &SCStream, error: &NSError) {

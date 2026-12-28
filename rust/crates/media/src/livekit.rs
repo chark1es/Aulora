@@ -97,6 +97,8 @@ impl Transport for LiveKitTransport {
             if this.force_relay {
                 options.rtc_config.ice_transport_type = IceTransportsType::Relay;
             }
+            // The SDK takes LiveKit's own relay only if there is no other.
+            options.rtc_config.ice_servers = grant.relays.into_iter().map(ice_server).collect();
             let device = match this.system_audio {
                 true => Some(PlatformAudio::new().map_err(|error| {
                     TransportError::Unreachable(format!("the system's audio: {error}"))
@@ -115,6 +117,14 @@ impl Transport for LiveKitTransport {
             tokio::spawn(follow(Arc::downgrade(&joined), inbox, events));
             Ok(joined as Arc<dyn Connection>)
         })
+    }
+}
+
+fn ice_server(relay: control::Relay) -> IceServer {
+    IceServer {
+        urls: relay.urls,
+        username: relay.username,
+        password: relay.credential,
     }
 }
 
@@ -240,13 +250,13 @@ fn source_of(source: TrackSource) -> Option<Source> {
         TrackSource::Microphone => Some(Source::Microphone),
         TrackSource::Camera => Some(Source::Camera),
         TrackSource::Screenshare => Some(Source::Share),
-        TrackSource::ScreenshareAudio => Some(Source::ShareAudio),
+        TrackSource::ScreenshareAudio => Some(Source::ShareSound),
         TrackSource::Unknown => None,
     }
 }
 
 fn is_sound(source: Source) -> bool {
-    matches!(source, Source::Microphone | Source::ShareAudio)
+    matches!(source, Source::Microphone | Source::ShareSound)
 }
 
 fn key(participant: &RemoteParticipant, publication: &RemoteTrackPublication) -> Option<TrackKey> {
@@ -609,7 +619,7 @@ impl Connection for Joined {
                 red: false,
                 ..TrackPublishOptions::default()
             };
-            self.publish_sound(Source::ShareAudio, "share-audio", 2, options)
+            self.publish_sound(Source::ShareSound, "share-audio", 2, options)
                 .await
         })
     }

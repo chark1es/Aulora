@@ -1,7 +1,7 @@
 # libwebrtc without H.264
 
 LiveKit's desktop archives contain FFmpeg and OpenH264, which
-[block distribution](README.md#licences). This describes a build of the same
+[block distribution](internals.md#licences). This describes a build of the same
 revision without them. **It hasn't been run, and nothing uses it.** The default
 stays LiveKit's archive until the owner decides.
 
@@ -68,9 +68,10 @@ below GitHub's six hours; the jobs stop after three.
 
 ## Use it
 
-1. Attach the archives to the release that `url` in
+1. With the owner's yes, attach the archives to the release that `url` in
    `[libwebrtc-without-h264]` names, and copy the digests that the runs print
-   into `[libwebrtc-without-h264.archives]`.
+   into `[libwebrtc-without-h264.archives]`. **Make it a pre-release and never the
+   latest one.** The updaters of 1.x install whatever GitHub calls the latest.
 2. Start the *Rust call engine* workflow by hand with *without-h264*. It runs the
    desktop tests and the live call with this build.
 3. After the owner's decision, move `url` and the archives into `[libwebrtc]` for
@@ -82,8 +83,8 @@ for a stored setting that asks for it.
 
 **The server has to agree.** Without H.264, Windows and Linux can't decode it, so
 nobody in the room may send it. Leave H.264 and H.265 out of LiveKit's
-`room.enabled_codecs`, as the README's
-[installer settings](README.md#what-the-installer-sets) do. LiveKit then moves a
+`room.enabled_codecs`, as
+[LiveKit's settings](internals.md#livekits-settings) do. LiveKit then moves a
 browser that prefers H.264 to VP8.
 
 ## Do VP8, VP9 and AV1 cover everything?

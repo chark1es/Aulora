@@ -11,7 +11,7 @@ use std::{
 };
 
 use aulora_media::{
-    control::{Grant, Refusal, SeatIdentity, VideoCodec},
+    control::{Grant, Refusal, Rights, SeatIdentity, VideoCodec},
     engine::{Command, Phase, TileKey},
     livekit::{LiveKitTransport, check_relay},
     session::Notice,
@@ -80,9 +80,8 @@ async fn knock(livekit: &LiveKit, token: String) -> Result<(), TransportError> {
         generation: 0,
         room_generation: 0,
         expires_at: now_ms() + 600_000,
-        may_speak: true,
-        may_use_camera: true,
-        may_share: true,
+        rights: Rights::ALL,
+        relays: vec![],
     };
     let (events, _keep) = unbounded_channel();
     let connection = LiveKitTransport::default()
@@ -216,7 +215,7 @@ pub async fn run(relay: bool, container: Option<String>) -> Result<(), String> {
         }
         for party in [&ana, &ben] {
             party
-                .until("recovery", RECOVERY, |view| view.phase == Phase::Live)
+                .until("recovery", RECOVERY, |view| view.phase == Phase::Connected)
                 .await?;
         }
         // The first look can still be the old connection, so media decides.
@@ -241,7 +240,7 @@ pub async fn run(relay: bool, container: Option<String>) -> Result<(), String> {
     let old = ana
         .until("takeover", SOON, |view| view.phase == Phase::Idle)
         .await?;
-    if old.notice != Some(Notice::TakenOver) {
+    if old.notice != Some(Notice::Displaced) {
         return Err(format!("the first device was told {:?}", old.notice));
     }
     ana2.engine.send(Command::Camera(true));

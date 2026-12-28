@@ -19,10 +19,10 @@ use crate::{
             AudioHost, Broken, Device, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
         },
     },
-    camera::{CameraHost, CameraSink},
+    camera::{CameraHost, CameraSink, OpenCamera},
     share::{
         Capture, Permission, ShareError, ShareEvent, ShareHost, ShareSink, ShareSource, SourceId,
-        SourceKind, SystemAudio,
+        SourceKind, SystemAudio, SystemSound,
     },
     video::{I420Frame, Layer, Picture, ShareProfile},
 };
@@ -149,6 +149,8 @@ impl AudioHost for ToneAudio {
 /// has work to do.
 pub struct ColourCamera {
     pub rgb: [u8; 3],
+    /// Setting it is pulling the plug.
+    pub unplugged: Broken,
     frames: Arc<AtomicU64>,
 }
 
@@ -156,6 +158,7 @@ impl ColourCamera {
     pub fn new(rgb: [u8; 3]) -> Self {
         Self {
             rgb,
+            unplugged: Broken::default(),
             frames: Arc::default(),
         }
     }
@@ -178,7 +181,7 @@ impl CameraHost for ColourCamera {
         _: Option<&str>,
         size: Layer,
         mut sink: CameraSink,
-    ) -> Result<Box<dyn Send>, DeviceError> {
+    ) -> Result<OpenCamera, DeviceError> {
         let (width, height) = (size.width, size.height);
         let row: Vec<u8> = self.rgb.repeat(width as usize);
         let mut plain = I420Frame::default();
@@ -186,7 +189,7 @@ impl CameraHost for ColourCamera {
         let mut frame = plain.clone();
         let frames = Arc::clone(&self.frames);
         let period = Duration::from_secs(1) / size.frame_rate.max(1);
-        Ok(Box::new(Ticker::start(period, move || {
+        let ticker = Ticker::start(period, move || {
             let count = frames.fetch_add(1, Ordering::Relaxed) as usize;
             frame.clone_from(&plain);
             // The bar stays in the upper quarter, away from what tests look at.
@@ -199,7 +202,11 @@ impl CameraHost for ColourCamera {
                 line[left..left + width as usize / 8].fill(235);
             }
             sink(&mut frame);
-        })))
+        });
+        Ok(OpenCamera {
+            broken: self.unplugged.clone(),
+            keep: Box::new(ticker),
+        })
     }
 }
 
@@ -326,7 +333,7 @@ impl CameraHost for PersonCamera {
         _: Option<&str>,
         size: Layer,
         mut sink: CameraSink,
-    ) -> Result<Box<dyn Send>, DeviceError> {
+    ) -> Result<OpenCamera, DeviceError> {
         let frames = if self.size == (size.width, size.height) {
             Arc::clone(&self.frames)
         } else {
@@ -335,11 +342,15 @@ impl CameraHost for PersonCamera {
         let period = Duration::from_secs(1) / size.frame_rate.max(1);
         let mut frame = I420Frame::default();
         let mut next = 0;
-        Ok(Box::new(Ticker::start(period, move || {
+        let ticker = Ticker::start(period, move || {
             frame.clone_from(&frames[next]);
             next = (next + 1) % frames.len();
             sink(&mut frame);
-        })))
+        });
+        Ok(OpenCamera {
+            broken: Broken::default(),
+            keep: Box::new(ticker),
+        })
     }
 }
 
@@ -470,6 +481,8 @@ fn draw_person(seed: u64, width: u32, height: u32) -> Vec<I420Frame> {
 pub struct ColourScreen {
     pub bgr: [u8; 3],
     pub hz: f32,
+    /// Setting it takes the sound output away.
+    pub muted_system: Broken,
 }
 
 impl ShareHost for ColourScreen {
@@ -512,7 +525,7 @@ impl ShareHost for ColourScreen {
     fn system_audio(&self) -> SystemAudio {
         SystemAudio::WithoutCall
     }
-    fn start_audio(&self, sink: Arc<dyn AudioSink>) -> Result<(Capture, SystemAudio), ShareError> {
+    fn start_audio(&self, sink: Arc<dyn AudioSink>) -> Result<SystemSound, ShareError> {
         let hz = self.hz;
         let mut at = 0_u64;
         let ticker = Ticker::start(Duration::from_millis(10), move || {
@@ -523,7 +536,11 @@ impl ShareHost for ColourScreen {
             at += FRAME as u64;
             sink.push(&frame);
         });
-        Ok((Box::new(ticker), SystemAudio::WithoutCall))
+        Ok(SystemSound {
+            kind: SystemAudio::WithoutCall,
+            broken: self.muted_system.clone(),
+            keep: Box::new(ticker),
+        })
     }
 }
 

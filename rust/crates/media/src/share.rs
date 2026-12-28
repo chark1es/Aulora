@@ -3,7 +3,7 @@
 use std::{fmt, sync::Arc};
 
 use crate::{
-    audio::AudioSink,
+    audio::{AudioSink, device::Broken},
     video::{BgraFrame, Picture, ShareProfile},
 };
 
@@ -83,6 +83,9 @@ pub enum ShareError {
     /// The person closed the system's picker.
     #[error("nothing was shared")]
     Cancelled,
+    /// One person shares at a time, and the newest share wins.
+    #[error("someone else is sharing now")]
+    Replaced,
     #[error("{0}")]
     Failed(String),
 }
@@ -107,6 +110,14 @@ pub type ShareSink = Box<dyn FnMut(ShareEvent<'_>) + Send>;
 /// Dropping it stops the capture.
 pub type Capture = Box<dyn Send>;
 
+/// The system's sound while it is recorded. Dropping `keep` stops it.
+pub struct SystemSound {
+    pub kind: SystemAudio,
+    /// Set once no more sound comes, for example because the output is gone.
+    pub broken: Broken,
+    pub keep: Capture,
+}
+
 /// Screens, windows and system sound. Every method may block for a while.
 pub trait ShareHost: Send + Sync + 'static {
     /// `ask` lets the system show its own prompt.
@@ -122,7 +133,7 @@ pub trait ShareHost: Send + Sync + 'static {
     ) -> Result<Capture, ShareError>;
     fn system_audio(&self) -> SystemAudio;
     /// Sends 10 ms frames of 48 kHz stereo.
-    fn start_audio(&self, sink: Arc<dyn AudioSink>) -> Result<(Capture, SystemAudio), ShareError>;
+    fn start_audio(&self, sink: Arc<dyn AudioSink>) -> Result<SystemSound, ShareError>;
 }
 
 /// What a system says about a window, before deciding whether to offer it.

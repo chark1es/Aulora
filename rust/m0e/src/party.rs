@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use aulora_media::{
-    audio::Unprocessed,
+    audio::{Unprocessed, device::Broken},
     camera::{CameraHost, NoEffects},
     control::{CallControl, JoinTarget, SeatIdentity},
     engine::{CallView, Command, Engine, Hosts, Phase, TileKey},
@@ -54,6 +54,7 @@ impl Party {
             share: Arc::new(ColourScreen {
                 bgr: [0, 200, 200],
                 hz: 1_320.0,
+                muted_system: Broken::default(),
             }),
             effects: Arc::new(NoEffects),
             processor: Arc::new(|| Box::new(Unprocessed)),
@@ -92,7 +93,7 @@ impl Party {
 
     pub async fn live(&self) -> Result<CallView, String> {
         self.until("live call", Duration::from_secs(60), |view| {
-            view.phase == Phase::Live
+            view.phase == Phase::Connected
         })
         .await
     }

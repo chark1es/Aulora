@@ -19,7 +19,7 @@ pub enum Source {
     Microphone,
     Camera,
     Share,
-    ShareAudio,
+    ShareSound,
 }
 
 /// One stream of one seat.

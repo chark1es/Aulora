@@ -12,8 +12,8 @@ use std::{
 
 use aulora_media::control::{
     CallControl, CallId, CallKind, CallSnapshot, CallStatus, ClientId, Generation, Grant,
-    JoinTarget, Joined, MediaFlags, Participant, Refusal, SeatIdentity, ServerEvent, UserId,
-    VideoCodec,
+    JoinTarget, Joined, MediaFlags, Participant, Refusal, Rights, SeatIdentity, ServerEvent,
+    UserId, VideoCodec,
 };
 use livekit_api::{
     access_token::{AccessToken, VideoGrants},
@@ -159,6 +159,8 @@ impl Server {
                     guest_name: None,
                     joined_at: *generation,
                     media: *media,
+                    silenced: false,
+                    rights: None,
                     decodes: Some(if state.only_vp8.contains(user) {
                         vec![VideoCodec::Vp8]
                     } else {
@@ -166,9 +168,11 @@ impl Server {
                     }),
                 })
                 .collect(),
+            sharer: None,
             alone_deadline: None,
             alone_timeout_seconds: None,
             ended_because: None,
+            report: false,
             server_now: now_ms(),
         }
     }
@@ -193,9 +197,8 @@ impl Server {
             generation: seat.generation,
             room_generation: state.room_generation,
             expires_at: now_ms() + TOKEN_LIFE.as_millis() as u64,
-            may_speak: true,
-            may_use_camera: true,
-            may_share: true,
+            rights: Rights::ALL,
+            relays: vec![],
         }
     }
 
@@ -331,14 +334,9 @@ impl CallControl for Control {
             (generation, self.client.clone(), MediaFlags::default()),
         );
         server.publish(&mut state);
-        let seat = SeatIdentity {
-            user: self.user.clone(),
-            generation,
-        };
         let joined = Joined {
             call: server.snapshot(&state, &self.user),
             generation,
-            grant: server.grant(&mut state, &seat),
         };
         drop(state);
         let room = server.room();
@@ -383,20 +381,21 @@ impl CallControl for Control {
         Box::pin(async { Ok(()) })
     }
 
-    fn heartbeat(&self, _: CallId, seat: Generation) -> Answer<Result<(), Refusal>> {
+    fn connected(&self, _: CallId, seat: Generation) -> Answer<Result<(), Refusal>> {
         let answer = self.holds(&self.server.state(), seat).map(|_| ());
         Box::pin(async { answer })
     }
 
-    fn media(&self, _: CallId, seat: Generation, flags: MediaFlags) -> Answer<()> {
+    fn media(&self, _: CallId, seat: Generation, flags: MediaFlags) -> Answer<Result<(), Refusal>> {
         let mut state = self.server.state();
-        if self.holds(&state, seat).is_ok()
+        let answer = self.holds(&state, seat).map(|_| ());
+        if answer.is_ok()
             && let Some((_, _, media)) = state.seats.get_mut(&self.user)
         {
             *media = flags;
             self.server.publish(&mut state);
         }
-        Box::pin(async {})
+        Box::pin(async { answer })
     }
 
     fn events(&self) -> UnboundedReceiver<ServerEvent> {

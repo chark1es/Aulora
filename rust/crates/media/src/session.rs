@@ -8,14 +8,15 @@ use std::collections::BTreeMap;
 
 use crate::control::{
     CallId, CallSnapshot, CallStatus, ChannelId, ClientId, EndedBecause, Generation, Grant,
-    JoinTarget, Joined, Refusal, SeatIdentity, ServerEvent, UserId,
+    JoinTarget, Joined, Participant, Refusal, SeatIdentity, ServerEvent, UserId,
 };
 
-pub const HEARTBEAT_MS: u64 = 15_000;
+/// How often the server hears that the connection works, while it asks.
+pub const REPORT_MS: u64 = 60_000;
 /// How long before a solo call ends the warning shows.
 pub const ALONE_WARNING_MS: u64 = 60_000;
-/// How long a lost connection is retried. The server frees a silent seat after
-/// 45 seconds, so trying much longer can't succeed.
+/// How long a lost connection is retried. The server frees a seat that LiveKit
+/// doesn't have after 75 seconds, so trying much longer can't succeed.
 pub const GIVE_UP_MS: u64 = 60_000;
 /// A grant this close to its end isn't worth connecting with.
 const GRANT_MARGIN_MS: u64 = 5_000;
@@ -48,9 +49,13 @@ pub enum Effect {
         call: CallId,
         seat: Generation,
     },
-    End(CallId),
+    End {
+        call: CallId,
+        seat: Generation,
+    },
     Decline(CallId),
-    Heartbeat {
+    /// Tell the server that the connection to LiveKit works.
+    Report {
         epoch: Epoch,
         call: CallId,
         seat: Generation,
@@ -82,7 +87,10 @@ pub enum LinkEvent {
 pub enum Link {
     Connecting,
     Connected,
-    Reconnecting,
+    /// Interrupted, and the SDK is repairing it.
+    Resuming,
+    /// Gone. A new connection with a new grant is on its way.
+    Restarting,
 }
 
 /// Why a call ended for this device without the person leaving it.
@@ -91,11 +99,16 @@ pub enum Notice {
     Alone {
         timeout_seconds: Option<u32>,
     },
-    Ended,
+    /// The call itself ended.
+    Closed,
+    /// Nobody answered.
+    Unanswered,
     Removed,
     /// Joined on another device.
-    TakenOver,
-    ConnectionLost,
+    Displaced,
+    /// The media server couldn't be reached for too long.
+    Lost,
+    /// The workspace has no calls any more.
     Unavailable,
 }
 
@@ -118,7 +131,8 @@ struct Active {
     attempts: usize,
     retry_at: Option<u64>,
     refused_token: bool,
-    heartbeat_at: u64,
+    /// When the next report is due, while the server asks for them.
+    report_at: Option<u64>,
     alone_at: Option<u64>,
 }
 
@@ -164,6 +178,13 @@ impl Session {
         self.active
             .as_ref()
             .map(|active| (active.call.id.clone(), active.seat))
+    }
+
+    /// Our own row in the call that we are in, if it is about our seat.
+    pub fn own(&self) -> Option<&Participant> {
+        let active = self.active.as_ref()?;
+        let mine = |row: &&Participant| row.user == self.user && row.generation == active.seat;
+        active.call.participants.iter().find(mine)
     }
 
     pub fn link(&self) -> Option<Link> {
@@ -280,11 +301,11 @@ impl Session {
 
     /// Ends the call for everyone.
     pub fn end(&mut self) -> Vec<Effect> {
-        let Some((call, _)) = self.seat() else {
+        let Some((call, seat)) = self.seat() else {
             return vec![];
         };
         let mut effects = self.close(None);
-        effects.push(Effect::End(call));
+        effects.push(Effect::End { call, seat });
         effects
     }
 
@@ -354,7 +375,7 @@ impl Session {
             epoch,
             alone_at: alone_at(&call, now),
             seat: joined.generation,
-            room_generation: joined.grant.room_generation,
+            room_generation: call.room_generation,
             call,
             link: Link::Connecting,
             was_connected: false,
@@ -362,13 +383,10 @@ impl Session {
             attempts: 0,
             retry_at: None,
             refused_token: false,
-            heartbeat_at: now + HEARTBEAT_MS,
+            report_at: None,
         });
         effects.push(Effect::StartMedia);
-        effects.push(Effect::Connect {
-            epoch,
-            grant: joined.grant,
-        });
+        effects.extend(self.active.as_ref().map(Active::fetch));
         effects.extend(self.check_seat());
         effects
     }
@@ -384,7 +402,7 @@ impl Session {
             return vec![];
         };
         match answer {
-            Ok(grant) if grant.generation != active.seat => self.close(Some(Notice::TakenOver)),
+            Ok(grant) if grant.generation != active.seat => self.close(Some(Notice::Displaced)),
             Ok(grant) if server_now.is_some_and(|at| at + GRANT_MARGIN_MS >= grant.expires_at) => {
                 self.lost(now)
             }
@@ -396,12 +414,8 @@ impl Session {
         }
     }
 
-    pub fn heartbeat_answered(
-        &mut self,
-        epoch: Epoch,
-        answer: Result<(), Refusal>,
-        now: u64,
-    ) -> Vec<Effect> {
+    /// What the server said to a report.
+    pub fn reported(&mut self, epoch: Epoch, answer: Result<(), Refusal>, now: u64) -> Vec<Effect> {
         match answer {
             Err(refusal) if refusal != Refusal::Unreachable && self.current(epoch).is_some() => {
                 self.refused(refusal, now)
@@ -425,7 +439,7 @@ impl Session {
                 vec![]
             }
             LinkEvent::Resuming => {
-                active.link = Link::Reconnecting;
+                active.link = Link::Resuming;
                 vec![]
             }
             LinkEvent::Lost => self.lost(now),
@@ -435,7 +449,7 @@ impl Session {
             }
             // A second fresh token refused too: the server has shut us out.
             LinkEvent::Unauthorized | LinkEvent::Removed => self.close(Some(Notice::Removed)),
-            LinkEvent::Replaced => self.close(Some(Notice::TakenOver)),
+            LinkEvent::Replaced => self.close(Some(Notice::Displaced)),
         }
     }
 
@@ -444,6 +458,16 @@ impl Session {
             ServerEvent::Reset => {
                 self.calls.clear();
                 return vec![];
+            }
+            ServerEvent::Gone(id) => {
+                self.calls.remove(&id);
+                if self.prompt.as_ref().is_some_and(|prompt| prompt.call == id) {
+                    self.prompt = None;
+                }
+                return match self.call().is_some_and(|call| call.id == id) {
+                    true => self.close(Some(Notice::Removed)),
+                    false => vec![],
+                };
             }
             ServerEvent::Call(call) => call,
         };
@@ -480,9 +504,11 @@ impl Session {
             return vec![];
         };
         let mut effects = vec![];
-        if now >= active.heartbeat_at {
-            active.heartbeat_at = now + HEARTBEAT_MS;
-            effects.push(Effect::Heartbeat {
+        if !active.call.report {
+            active.report_at = None;
+        } else if active.link == Link::Connected && active.report_at.is_none_or(|at| now >= at) {
+            active.report_at = Some(now + REPORT_MS);
+            effects.push(Effect::Report {
                 epoch: active.epoch,
                 call: active.call.id.clone(),
                 seat: active.seat,
@@ -531,7 +557,7 @@ impl Session {
             return vec![];
         };
         active.link = if active.was_connected {
-            Link::Reconnecting
+            Link::Restarting
         } else {
             Link::Connecting
         };
@@ -541,7 +567,7 @@ impl Session {
                 call: active.call.id.clone(),
                 seat: active.seat,
             };
-            let mut effects = self.close(Some(Notice::ConnectionLost));
+            let mut effects = self.close(Some(Notice::Lost));
             effects.push(leave);
             return effects;
         }
@@ -557,9 +583,9 @@ impl Session {
     fn refused(&mut self, refusal: Refusal, now: u64) -> Vec<Effect> {
         match refusal {
             Refusal::Unreachable => self.lost(now),
-            Refusal::SeatTaken | Refusal::Elsewhere { .. } => self.close(Some(Notice::TakenOver)),
+            Refusal::SeatTaken | Refusal::Elsewhere { .. } => self.close(Some(Notice::Displaced)),
             Refusal::Forbidden | Refusal::Full => self.close(Some(Notice::Removed)),
-            Refusal::Ended => self.close(Some(Notice::Ended)),
+            Refusal::Ended => self.close(Some(Notice::Closed)),
             Refusal::Unavailable => self.close(Some(Notice::Unavailable)),
         }
     }
@@ -575,14 +601,16 @@ impl Session {
                 Some(EndedBecause::Alone) => Notice::Alone {
                     timeout_seconds: call.alone_timeout_seconds,
                 },
-                _ => Notice::Ended,
+                Some(EndedBecause::Unanswered) => Notice::Unanswered,
+                Some(EndedBecause::Lost) => Notice::Lost,
+                Some(EndedBecause::Finished) | None => Notice::Closed,
             };
             return self.close(Some(notice));
         }
         match call.participants.iter().find(|row| row.user == self.user) {
             None => return self.close(Some(Notice::Removed)),
             Some(row) if row.generation > active.seat => {
-                return self.close(Some(Notice::TakenOver));
+                return self.close(Some(Notice::Displaced));
             }
             Some(_) => {}
         }

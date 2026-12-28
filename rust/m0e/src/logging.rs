@@ -10,36 +10,13 @@ use std::{
     sync::Mutex,
 };
 
+use aulora_media::logging::redact;
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::control::now_ms;
 
 struct Logger {
     file: Option<Mutex<File>>,
-}
-
-/// Cuts out every token, and the password of a TURN server.
-fn redact(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    // Every token is a JWT, and the header of each starts with `{"`.
-    while let Some(at) = rest.find("eyJ") {
-        out.push_str(&rest[..at]);
-        out.push_str("[token]");
-        let token = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-        rest = rest[at..].trim_start_matches(token);
-    }
-    out.push_str(rest);
-    for name in ["credential: \"", "password: \""] {
-        let mut from = 0;
-        while let Some(at) = out[from..].find(name) {
-            let start = from + at + name.len();
-            let end = out[start..].find('"').map_or(out.len(), |end| start + end);
-            out.replace_range(start..end, "[secret]");
-            from = start;
-        }
-    }
-    out
 }
 
 impl Log for Logger {
@@ -90,24 +67,4 @@ pub fn start() -> Result<(), String> {
         None => LevelFilter::Warn,
     });
     log::set_boxed_logger(Box::new(Logger { file })).map_err(|error| error.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::redact;
-
-    #[test]
-    fn tokens_never_reach_a_log() {
-        // Assembled here, so that nothing in the source looks like a token.
-        let token = ["eyJhbGciOiJub25lIn0", "eyJzdWIiOiJhIn0", "c2ln-_"].join(".");
-        assert_eq!(
-            redact(&format!("a ws://x/rtc?access_token={token}&b=1 {token}")),
-            "a ws://x/rtc?access_token=[token]&b=1 [token]"
-        );
-        assert_eq!(
-            redact("IceServer { username: \"u\", credential: \"p\" }, password: \"q\""),
-            "IceServer { username: \"u\", credential: \"[secret]\" }, password: \"[secret]\""
-        );
-        assert_eq!(redact("nothing to hide"), "nothing to hide");
-    }
 }

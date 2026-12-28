@@ -17,8 +17,8 @@ use wasapi::{
 
 use super::{CHANNELS, Framer, RATE};
 use crate::{
-    audio::AudioSink,
-    share::{Capture, ShareError, SystemAudio},
+    audio::{AudioSink, device::Broken},
+    share::{ShareError, SystemAudio, SystemSound},
 };
 
 const WAIT_MS: u32 = 20;
@@ -36,11 +36,11 @@ impl Drop for Running {
     }
 }
 
-pub(in crate::desktop) fn start(
-    sink: Arc<dyn AudioSink>,
-) -> Result<(Capture, SystemAudio), ShareError> {
+pub(in crate::desktop) fn start(sink: Arc<dyn AudioSink>) -> Result<SystemSound, ShareError> {
     let running = Arc::new(AtomicBool::new(true));
     let flag = Arc::clone(&running);
+    let broken = Broken::default();
+    let gone = broken.clone();
     let (tell, told) = mpsc::channel();
     thread::Builder::new()
         .name("aulora-system-audio".into())
@@ -57,12 +57,17 @@ pub(in crate::desktop) fn start(
                 log::warn!("system audio stopped: {error}");
             }
             let _ = client.stop_stream();
+            gone.set();
         })
         .map_err(|error| ShareError::Failed(error.to_string()))?;
     let kind = told
         .recv()
         .map_err(|error| ShareError::Failed(error.to_string()))??;
-    Ok((Box::new(Running(running)), kind))
+    Ok(SystemSound {
+        kind,
+        broken,
+        keep: Box::new(Running(running)),
+    })
 }
 
 fn open() -> Result<(AudioClient, SystemAudio), String> {

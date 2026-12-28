@@ -12,16 +12,16 @@ use objc2::{
 };
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList};
 use objc2_core_media::CMSampleBuffer;
-use objc2_foundation::{NSObject, NSObjectProtocol};
+use objc2_foundation::{NSError, NSObject, NSObjectProtocol};
 use objc2_screen_capture_kit::{
-    SCStream, SCStreamConfiguration, SCStreamOutput, SCStreamOutputType,
+    SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType,
 };
 
 use super::{CHANNELS, Framer, RATE};
 use crate::{
-    audio::AudioSink,
+    audio::{AudioSink, device::Broken},
     desktop::screen::macos::{begin, content, display_filter},
-    share::{Capture, ShareError, SystemAudio},
+    share::{ShareError, SystemAudio, SystemSound},
 };
 
 pub(in crate::desktop) fn support() -> SystemAudio {
@@ -34,6 +34,7 @@ pub(in crate::desktop) fn support() -> SystemAudio {
 
 struct OutputIvars {
     framer: Arc<Mutex<Option<Framer>>>,
+    broken: Broken,
 }
 
 define_class!(
@@ -44,8 +45,10 @@ define_class!(
     #[ivars = OutputIvars]
     struct Output;
 
+    // SAFETY: the protocol asks for nothing that NSObject doesn't have.
     unsafe impl NSObjectProtocol for Output {}
 
+    // SAFETY: the method has the signature that the protocol declares.
     unsafe impl SCStreamOutput for Output {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn stream_did_output(
@@ -60,6 +63,14 @@ define_class!(
             {
                 framer.write(samples.into_iter());
             }
+        }
+    }
+
+    // SAFETY: the method has the signature that the protocol declares.
+    unsafe impl SCStreamDelegate for Output {
+        #[unsafe(method(stream:didStopWithError:))]
+        fn stream_did_stop(&self, _stream: &SCStream, _error: &NSError) {
+            self.ivars().broken.set();
         }
     }
 );
@@ -84,9 +95,7 @@ impl Drop for Running {
     }
 }
 
-pub(in crate::desktop) fn start(
-    sink: Arc<dyn AudioSink>,
-) -> Result<(Capture, SystemAudio), ShareError> {
+pub(in crate::desktop) fn start(sink: Arc<dyn AudioSink>) -> Result<SystemSound, ShareError> {
     if support() == SystemAudio::Unsupported {
         return Err(ShareError::Failed("macOS 13 or later is needed".into()));
     }
@@ -108,8 +117,10 @@ pub(in crate::desktop) fn start(
         configuration.setHeight(2);
         configuration
     };
+    let broken = Broken::default();
     let output = Output::alloc().set_ivars(OutputIvars {
         framer: Arc::new(Mutex::new(Some(Framer::new(sink)))),
+        broken: broken.clone(),
     });
     // SAFETY: NSObject's designated initialiser.
     let output: Retained<Output> = unsafe { msg_send![super(output), init] };
@@ -120,7 +131,7 @@ pub(in crate::desktop) fn start(
             SCStream::alloc(),
             &display_filter(&display),
             &configuration,
-            None,
+            Some(ProtocolObject::from_ref(&*output)),
         )
     };
     let queue = DispatchQueue::new("dev.spwnd.aulora.system-audio", None);
@@ -135,7 +146,11 @@ pub(in crate::desktop) fn start(
     .map_err(|error| ShareError::Failed(error.localizedDescription().to_string()))?;
     let running = Running { stream, output };
     begin(&running.stream)?;
-    Ok((Box::new(running), SystemAudio::WithoutCall))
+    Ok(SystemSound {
+        kind: SystemAudio::WithoutCall,
+        broken,
+        keep: Box::new(running),
+    })
 }
 
 /// Interleaves a buffer of 32-bit float sound, however it is laid out.

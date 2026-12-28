@@ -1,5 +1,5 @@
 use super::*;
-use crate::control::{CallKind, MediaFlags, Participant};
+use crate::control::{CallKind, MediaFlags, Rights};
 
 const SERVER: u64 = 1_000_000;
 
@@ -11,6 +11,8 @@ fn row(user: &str, generation: Generation, client: Option<&str>) -> Participant 
         guest_name: None,
         joined_at: SERVER,
         media: MediaFlags::default(),
+        silenced: false,
+        rights: None,
         decodes: None,
     }
 }
@@ -26,9 +28,11 @@ fn call(version: u64, participants: Vec<Participant>) -> CallSnapshot {
         started_at: SERVER,
         ringing: vec![],
         participants,
+        sharer: None,
         alone_deadline: None,
         alone_timeout_seconds: None,
         ended_because: None,
+        report: false,
         server_now: SERVER,
     }
 }
@@ -40,9 +44,8 @@ fn grant(generation: Generation) -> Grant {
         generation,
         room_generation: 1,
         expires_at: SERVER + 600_000,
-        may_speak: true,
-        may_use_camera: true,
-        may_share: true,
+        rights: Rights::ALL,
+        relays: vec![],
     }
 }
 
@@ -50,7 +53,6 @@ fn joined(seat: Generation) -> Joined {
     Joined {
         call: call(1, vec![row("me", seat, Some("here")), row("ana", 1, None)]),
         generation: seat,
-        grant: grant(seat),
     }
 }
 
@@ -74,15 +76,13 @@ fn live() -> (Session, Epoch) {
     let mut session = session();
     let at = epoch(&session.join(target()));
     let effects = session.claimed(at, Ok(joined(3)), 0);
+    assert_eq!(effects, [Effect::StartMedia, fetch(at)]);
     assert_eq!(
-        effects,
-        [
-            Effect::StartMedia,
-            Effect::Connect {
-                epoch: at,
-                grant: grant(3)
-            }
-        ]
+        session.granted(at, Ok(grant(3)), Some(SERVER), 0),
+        [Effect::Connect {
+            epoch: at,
+            grant: grant(3)
+        }]
     );
     assert_eq!(session.link(), Some(Link::Connecting));
     assert!(session.link_event(at, LinkEvent::Connected, 0).is_empty());
@@ -105,7 +105,7 @@ fn joining_the_call_we_are_in_changes_nothing() {
     let same = JoinTarget::Channel {
         channel: "general".into(),
         kind: CallKind::Voice,
-        ring: vec![],
+        ring: None,
     };
     assert!(session.join(same).is_empty());
 }
@@ -209,7 +209,7 @@ fn losing_the_seat_stops_media_and_says_why() {
         0,
     );
     assert_eq!(effects, [Effect::Disconnect, Effect::StopMedia]);
-    assert_eq!(session.notice(), Some(Notice::TakenOver));
+    assert_eq!(session.notice(), Some(Notice::Displaced));
     assert_eq!(session.on_another_device().unwrap().id, "c1".into());
 }
 
@@ -236,7 +236,7 @@ fn a_snapshot_that_overtakes_the_join_answer_counts() {
         effects[effects.len() - 2..],
         [Effect::Disconnect, Effect::StopMedia]
     );
-    assert_eq!(session.notice(), Some(Notice::TakenOver));
+    assert_eq!(session.notice(), Some(Notice::Displaced));
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn removal_ends_the_call_by_roster_transport_or_refusal() {
 fn a_lost_connection_asks_for_a_new_grant_and_backs_off() {
     let (mut session, at) = live();
     assert_eq!(session.link_event(at, LinkEvent::Lost, 0), [fetch(at)]);
-    assert_eq!(session.link(), Some(Link::Reconnecting));
+    assert_eq!(session.link(), Some(Link::Restarting));
     let mut now = 0;
     for wait in [1_000, 2_000, 4_000, 8_000, 8_000] {
         assert!(
@@ -286,7 +286,7 @@ fn it_gives_up_after_a_minute_and_frees_the_seat() {
         call: "c1".into(),
         seat: 3
     }));
-    assert_eq!(session.notice(), Some(Notice::ConnectionLost));
+    assert_eq!(session.notice(), Some(Notice::Lost));
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn a_grant_for_another_seat_is_a_takeover() {
     let (mut session, at) = live();
     session.link_event(at, LinkEvent::Lost, 0);
     session.granted(at, Ok(grant(4)), Some(SERVER), 0);
-    assert_eq!(session.notice(), Some(Notice::TakenOver));
+    assert_eq!(session.notice(), Some(Notice::Displaced));
 }
 
 #[test]
@@ -332,11 +332,7 @@ fn answers_for_an_earlier_call_are_ignored() {
             .granted(old, Err(Refusal::Forbidden), None, 0)
             .is_empty()
     );
-    assert!(
-        session
-            .heartbeat_answered(old, Err(Refusal::SeatTaken), 0)
-            .is_empty()
-    );
+    assert!(session.reported(old, Err(Refusal::SeatTaken), 0).is_empty());
     assert_eq!(session.seat(), Some(("c1".into(), 4)));
 }
 
@@ -354,22 +350,60 @@ fn a_new_room_generation_moves_the_connection() {
 }
 
 #[test]
-fn heartbeats_keep_time_and_notice_a_lost_seat() {
+fn it_reports_only_while_the_server_asks_and_the_connection_works() {
     let (mut session, at) = live();
-    assert!(session.tick(HEARTBEAT_MS - 1).is_empty());
-    assert_eq!(
-        session.tick(HEARTBEAT_MS),
-        [Effect::Heartbeat {
-            epoch: at,
-            call: "c1".into(),
-            seat: 3
-        }]
-    );
-    assert!(session.tick(HEARTBEAT_MS + 1).is_empty());
-    session.heartbeat_answered(at, Err(Refusal::Unreachable), 0);
-    assert!(session.call().is_some(), "one missed beat is no reason");
-    session.heartbeat_answered(at, Err(Refusal::SeatTaken), 0);
-    assert_eq!(session.notice(), Some(Notice::TakenOver));
+    let report = Effect::Report {
+        epoch: at,
+        call: "c1".into(),
+        seat: 3,
+    };
+    assert!(session.tick(0).is_empty(), "nobody asked");
+    let mut asking = call(2, vec![row("me", 3, Some("here"))]);
+    asking.report = true;
+    session.server(ServerEvent::Call(asking.clone()), 0);
+    assert_eq!(session.tick(100), [report.clone()], "now");
+    assert!(session.tick(REPORT_MS).is_empty());
+    assert_eq!(session.tick(REPORT_MS + 100), [report.clone()]);
+
+    session.link_event(at, LinkEvent::Resuming, REPORT_MS + 200);
+    assert_eq!(session.link(), Some(Link::Resuming));
+    assert!(session.tick(3 * REPORT_MS).is_empty(), "it doesn't work");
+    session.link_event(at, LinkEvent::Resumed, 3 * REPORT_MS);
+    assert_eq!(session.tick(3 * REPORT_MS), [report]);
+
+    session.reported(at, Err(Refusal::Unreachable), 0);
+    assert!(session.call().is_some(), "one lost report is no reason");
+    asking.version = 3;
+    asking.report = false;
+    session.server(ServerEvent::Call(asking), 0);
+    assert!(session.tick(9 * REPORT_MS).is_empty());
+    session.reported(at, Err(Refusal::SeatTaken), 0);
+    assert_eq!(session.notice(), Some(Notice::Displaced));
+}
+
+#[test]
+fn a_call_that_may_no_longer_be_seen_is_over() {
+    let (mut session, _) = live();
+    assert!(session.server(ServerEvent::Gone("c2".into()), 0).is_empty());
+    let effects = session.server(ServerEvent::Gone("c1".into()), 0);
+    assert_eq!(effects, [Effect::Disconnect, Effect::StopMedia]);
+    assert_eq!(session.notice(), Some(Notice::Removed));
+}
+
+#[test]
+fn each_ending_has_its_own_notice() {
+    for (reason, notice) in [
+        (EndedBecause::Finished, Notice::Closed),
+        (EndedBecause::Unanswered, Notice::Unanswered),
+        (EndedBecause::Lost, Notice::Lost),
+    ] {
+        let (mut session, _) = live();
+        let mut over = call(2, vec![]);
+        over.status = CallStatus::Ended;
+        over.ended_because = Some(reason);
+        session.server(ServerEvent::Call(over), 0);
+        assert_eq!(session.notice(), Some(notice));
+    }
 }
 
 #[test]

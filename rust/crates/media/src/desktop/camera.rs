@@ -20,8 +20,8 @@ use zune_jpeg::{
 };
 
 use crate::{
-    audio::device::{Device, DeviceError},
-    camera::{CameraHost, CameraSink},
+    audio::device::{Broken, Device, DeviceError},
+    camera::{CameraHost, CameraSink, OpenCamera},
     video::{I420Frame, Layer},
 };
 
@@ -166,12 +166,14 @@ impl CameraHost for SystemCameras {
         id: Option<&str>,
         size: Layer,
         mut sink: CameraSink,
-    ) -> Result<Box<dyn Send>, DeviceError> {
+    ) -> Result<OpenCamera, DeviceError> {
         if !allowed() {
             return Err(DeviceError::Denied);
         }
         let running = Arc::new(AtomicBool::new(true));
         let flag = Arc::clone(&running);
+        let broken = Broken::default();
+        let gone = broken.clone();
         let id = id.map(str::to_owned);
         let (tell, told) = mpsc::channel();
         // The camera is opened, read and closed on one thread, which COM needs.
@@ -206,10 +208,14 @@ impl CameraHost for SystemCameras {
                     }
                 }
                 let _ = camera.stop_stream();
+                gone.set();
             })
             .map_err(failed)?;
         told.recv().map_err(failed)??;
-        Ok(Box::new(Running(running)))
+        Ok(OpenCamera {
+            broken,
+            keep: Box::new(Running(running)),
+        })
     }
 }
 
