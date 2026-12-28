@@ -109,7 +109,7 @@ see it any more.
 
 ## Locks
 
-Policy, then a meeting, then a guest link, then a call, then guests, transcripts and speakers. What a call
+Policy, then a guest link, then a meeting, then a call, then guests, transcripts and speakers. What a call
 tells the others arrives with the call locked, so [`gate`](gate.rs) only reads meetings, and nothing behind it
 locks a call.
 

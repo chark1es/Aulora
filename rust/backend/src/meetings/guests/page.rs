@@ -1,7 +1,7 @@
 //! The only requests that work without an account. Each proves itself with the
 //! guest's token and reaches one call, and no answer names an account.
 use super::{
-    Guest, GuestStatus, guest, hash, host, links,
+    Guest, GuestStatus, guest, hash, host,
     links::{Link, by_code, unusable},
     open, seal,
 };
