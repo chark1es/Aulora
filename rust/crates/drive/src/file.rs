@@ -31,8 +31,6 @@ use crate::{
 
 /// What someone types leaves after this pause.
 const TYPING_MS: u64 = 800;
-/// An address of a file ends a little later than that.
-const ADDRESS_MS: u64 = 4 * 60 * 1000;
 pub(crate) const EDITS_SLOT: &str = "drive/edits";
 
 const DELETED: &str = "This file was deleted. It can be brought back for 30 days.";
@@ -48,8 +46,6 @@ pub struct Sheet {
     fresh: Fresh,
     shown: Option<Shown>,
     copy_of: Option<CopyOf>,
-    /// Where the bytes of the current version are, and since when.
-    address: Option<(String, i64, u64)>,
     conflicts: Vec<Conflict>,
     /// Versions whose content somebody wants, with what is there of it.
     readings: BTreeMap<i64, Reading>,
@@ -83,7 +79,6 @@ impl Sheet {
             fresh: Fresh::Loading,
             shown: None,
             copy_of: None,
-            address: None,
             conflicts: vec![],
             readings: BTreeMap::new(),
             problems: BTreeMap::new(),
@@ -205,12 +200,6 @@ impl Sheet {
 
     fn slot(&self, name: &'static str) -> Slot {
         Slot::new(stream(&self.id), name)
-    }
-
-    /// The address of the bytes of this version, if it still works.
-    pub(crate) fn address(&self, revision: i64, now: Now) -> Option<&str> {
-        let (address, of, since) = self.address.as_ref()?;
-        (*of == revision && now.ticks < since + ADDRESS_MS).then_some(address.as_str())
     }
 
     fn has_content(&self) -> bool {
@@ -472,9 +461,6 @@ impl Sheets {
         }
         sheet.fresh = Fresh::Now;
         sheet.shown = Some(shown(&opened, &hub.me, can));
-        let revision = opened.file.revision;
-        let since = now.ticks;
-        sheet.address = opened.url.map(|url| (url, revision, since));
         sheet.copy_of = opened.copy_of;
         for link in &opened.links {
             sheet.links.entry(link.clone()).or_default();
@@ -866,7 +852,6 @@ impl Sheets {
         for sheet in self.open.values_mut() {
             sheet.fresh.ages(now.server);
             (sheet.opening, sheet.versions_asked) = (false, false);
-            sheet.address = None;
             hub.say(Say::File(sheet.id.clone()));
         }
     }

@@ -10,7 +10,7 @@ use aulora_api::{
     documents::Edits,
     files::{
         Decision, File, FilePlace, Format, LinkStep, New, Opened, Person, Picked, Resolve, Restore,
-        Saved, Shelf, Side,
+        Shelf, Side,
     },
 };
 use aulora_api_client::{Link as Connected, News};
