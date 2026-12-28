@@ -397,6 +397,12 @@ impl Client {
             out.extend(self.follow_panes(now));
         }
         let panes = &self.panes;
+        if !panes
+            .all()
+            .any(|pane| matches!(pane, Pane::Licences | Pane::Licence(_)))
+        {
+            self.licences = None;
+        }
         self.rescued
             .retain(|(account, _)| panes.open(account).contains(&Pane::Rescued));
         out

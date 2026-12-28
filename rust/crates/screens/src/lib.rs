@@ -7,6 +7,7 @@
 
 pub mod chat;
 mod enter;
+mod licences;
 pub mod panes;
 mod rooms;
 pub mod stores;
@@ -25,6 +26,7 @@ use aulora_api::{
 };
 use aulora_client_chat::unread::{describe, label};
 use aulora_conversation::Slot;
+use aulora_notices::Notices;
 use serde::{Deserialize, Serialize};
 
 pub use self::rooms::Errand;
@@ -64,6 +66,10 @@ enum Pane {
     Delete(Room, Id),
     /// Words that couldn't be sent any more.
     Rescued,
+    /// What others made that is in the app.
+    Licences,
+    /// One of those.
+    Licence(usize),
 }
 
 impl Pane {
@@ -116,6 +122,8 @@ pub struct Client {
     authority: &'static str,
     /// The row at the top of each list that someone left, and how much of it was above.
     spots: BTreeMap<Spot, (i64, f32)>,
+    /// Only while someone reads them.
+    licences: Option<Notices>,
     /// Said once, above the lists.
     notice: Option<String>,
     /// To do with the next answer, such as saving that a visit to the browser is over.
@@ -155,6 +163,7 @@ impl Client {
             before: Place::default(),
             authority,
             spots: BTreeMap::new(),
+            licences: None,
             notice: None,
             owed: vec![],
             numbers: Numbers::default(),
@@ -475,6 +484,16 @@ impl Client {
                 self.panes.push(*account, Pane::Room(room));
                 return vec![];
             }
+            Action::OpenLicences(number) => {
+                self.notice = None;
+                self.spots.remove(&Spot::Licences(*number));
+                self.panes.push(*number, Pane::Licences);
+                return vec![];
+            }
+            Action::OpenLicence(number, at) => {
+                self.panes.push(*number, Pane::Licence(*at));
+                return vec![];
+            }
             Action::Message(room, message, does) => {
                 self.notice = None;
                 return self.does(room, message, does, now);
@@ -635,6 +654,14 @@ impl Client {
                 self.room(room, notice, status)
             }
             Pane::Message(room, message) => self.choices(room, message, self.now),
+            Pane::Licences => {
+                let notices = self.licences.get_or_insert_with(Notices::of_this_app);
+                licences::list(account.number, notices)
+            }
+            Pane::Licence(at) => {
+                let notices = self.licences.get_or_insert_with(Notices::of_this_app);
+                licences::page(notices, *at)
+            }
             Pane::Delete(..) => chat::deleting(),
             Pane::Rescued => {
                 let own = self
@@ -899,6 +926,23 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
             (Action::EndSession(account.number, id), "Sign out")
         }),
     });
+    let mut rows: Vec<Row> = rows.collect();
+    rows.push(Row {
+        id: numbers.of(account, "about".into()),
+        title: "About".into(),
+        detail: String::new(),
+        is_heading: true,
+        badge: None,
+        tap: None,
+    });
+    rows.push(Row {
+        id: numbers.of(account, "licences".into()),
+        title: "Licences".into(),
+        detail: "What others made that is in this app".into(),
+        is_heading: false,
+        badge: None,
+        tap: Some((Action::OpenLicences(account.number), "Open")),
+    });
     let loading = account.sessions.is_none().then(|| "Loading…".to_owned());
     View {
         shape: Shape {
@@ -913,7 +957,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
         },
         status: account.problem.clone().or(loading),
         busy: false,
-        rows: rows.collect(),
+        rows,
     }
 }
 

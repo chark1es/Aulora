@@ -175,6 +175,7 @@ impl Screen for Rows {
         let detail = texts.get_child_at(env, 1)?;
         show_if(env, &detail, !content.detail.is_empty())?;
         let title = texts.get_child_at(env, 0)?;
+        show_if(env, &title, !content.title.is_empty())?;
         let title = env.cast_local::<TextView>(title)?;
         let color = if content.is_heading {
             palette.text_muted

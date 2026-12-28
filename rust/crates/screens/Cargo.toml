@@ -10,6 +10,7 @@ aulora-api = { path = "../api" }
 aulora-api-client = { path = "../api-client" }
 aulora-client-chat = { path = "../client-chat" }
 aulora-conversation = { path = "../conversation" }
+aulora-notices = { path = "../../licenses/notices" }
 aulora-storage = { path = "../storage" }
 serde = { version = "1", features = ["derive"] }
 

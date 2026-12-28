@@ -267,6 +267,16 @@ pub fn signs_out(phone: &Phone) -> Outcome {
         let found = nodes.iter().any(|n| n.label().ends_with(", This phone"));
         Ok(found.then_some(()))
     })?;
+    // What others made is listed there too, with the words of each licence.
+    phone.press("Licences, What others made that is in this app")?;
+    let first = phone.find_start("androidx.activity:activity, ")?;
+    phone.press(first.label())?;
+    phone.find_start("About the text, This package names its licence and brings no text")?;
+    phone.picture("licence")?;
+    for _ in 0..2 {
+        phone.press("Back")?;
+        phone.settled()?;
+    }
     press_button(phone, "Sign out")?;
     field(phone, ADDRESS)?;
     phone.shell(&format!("am force-stop {APP}"))?;

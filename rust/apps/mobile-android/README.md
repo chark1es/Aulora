@@ -15,7 +15,6 @@ M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next 
 
 - An app icon. There is none yet.
 - Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
-- The licences of everything in the app, on a screen under "About".
 - The owner's key and the fingerprint of its certificate. See [Packaging](#packaging).
 
 ## Servers and certificates

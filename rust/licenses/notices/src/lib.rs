@@ -1,24 +1,11 @@
 //! Everything in this app that others made, with the texts of their licences. The data is
 //! collected by `licenses/notices.py`. See the README for its form.
 
+use miniz_oxide::inflate::decompress_to_vec;
 use serde::Deserialize;
 
-/// Only the system that an app is built for is in it.
-#[cfg(target_os = "android")]
-const DATA: &str = include_str!("../data/android.json");
-#[cfg(target_os = "ios")]
-const DATA: &str = include_str!("../data/ios.json");
-#[cfg(target_os = "macos")]
-const DATA: &str = include_str!("../data/macos.json");
-#[cfg(target_os = "windows")]
-const DATA: &str = include_str!("../data/windows.json");
-#[cfg(not(any(
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos",
-    target_os = "windows"
-)))]
-const DATA: &str = include_str!("../data/linux.json");
+/// Those of the system that this is built for, compressed by build.rs.
+const DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/notices"));
 
 /// Something that others made.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -47,14 +34,16 @@ impl Notices {
     /// list, and drop them afterwards.
     pub fn of_this_app() -> Self {
         // The test below reads the same data.
-        Self::read(DATA).unwrap_or(Self {
+        let data = decompress_to_vec(DATA).ok();
+        let read = data.and_then(|data| Self::read(&data).ok());
+        read.unwrap_or(Self {
             parts: vec![],
             texts: vec![],
         })
     }
 
-    fn read(data: &str) -> serde_json::Result<Self> {
-        serde_json::from_str(data)
+    fn read(data: &[u8]) -> serde_json::Result<Self> {
+        serde_json::from_slice(data)
     }
 
     /// The texts of a part, each with its name. There is always one.
@@ -70,13 +59,14 @@ mod tests {
 
     #[test]
     fn every_part_of_every_app_has_a_text() {
-        for (system, data) in [
-            ("android", include_str!("../data/android.json")),
-            ("ios", include_str!("../data/ios.json")),
-            ("linux", include_str!("../data/linux.json")),
-            ("macos", include_str!("../data/macos.json")),
-            ("windows", include_str!("../data/windows.json")),
-        ] {
+        let all: [(&str, &[u8]); 5] = [
+            ("android", include_bytes!("../data/android.json")),
+            ("ios", include_bytes!("../data/ios.json")),
+            ("linux", include_bytes!("../data/linux.json")),
+            ("macos", include_bytes!("../data/macos.json")),
+            ("windows", include_bytes!("../data/windows.json")),
+        ];
+        for (system, data) in all {
             let notices = Notices::read(data).unwrap();
             assert!(notices.parts.len() > 100, "{system}");
             for part in &notices.parts {
