@@ -6,6 +6,7 @@
 //! way, and the next one leaves after its answer. The server can refuse a
 //! message, for example because of its limit, and take one that comes right
 //! after it. Nobody can call that one back.
+use crate::ById;
 use aulora_api::{
     Call, Code, Command, Failure, Id,
     chat::{SendMessage, Sent},
@@ -15,10 +16,7 @@ use aulora_storage::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeSet, time::Duration};
 
 /// How often to look for something to send again.
 const LOOK: Duration = Duration::from_millis(700);
@@ -163,7 +161,7 @@ pub fn send(due: Vec<Next>, mut leave: impl FnMut(Next) -> bool, mut left: impl 
 #[derive(Default)]
 pub struct Outbox {
     /// What the server said to messages that failed.
-    reasons: BTreeMap<Id, String>,
+    reasons: ById<String>,
     /// The server asked for a pause until then.
     rest: u64,
 }
@@ -302,9 +300,12 @@ mod tests {
     use aulora_storage::{
         Account, Clock, KeyError, MemoryBackend, Options, SecretVault, VaultKeys,
     };
-    use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+    use std::{
+        collections::BTreeMap,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicU64, Ordering},
+        },
     };
     use zeroize::Zeroizing;
 

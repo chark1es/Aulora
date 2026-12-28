@@ -12,19 +12,17 @@ use aulora_api::{
     people::{MAX_LOOKUP, PeopleById, Person, Presence},
     webhooks::WebhookNames,
 };
-use aulora_client_chat::authors::{Authors, Kind, kind};
+use aulora_client_chat::{
+    ById,
+    authors::{Authors, Kind, kind},
+};
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::{account, moment};
 use aulora_web_shell::{Shared, Shell, pause};
 use leptos::{prelude::*, task::spawn_local};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::{
-    cell::Cell,
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
-    time::Duration,
-};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
 
 /// Names that are asked for within this time share one question.
 const GATHER: Duration = Duration::from_millis(20);
@@ -54,13 +52,13 @@ pub struct Workspace {
     me: Shared<Option<access::Me>>,
     roles: Shared<Vec<Role>>,
     categories: Shared<Vec<Category>>,
-    channels: Shared<BTreeMap<Id, Channel>>,
-    preferences: Shared<BTreeMap<Id, Preference>>,
+    channels: Shared<ById<Channel>>,
+    preferences: Shared<ById<Preference>>,
     /// `None` for someone who isn't a member any more.
-    members: Shared<BTreeMap<Id, Option<MemberView>>>,
+    members: Shared<ById<Option<MemberView>>>,
     /// Names, pictures and presence. Whoever was asked for in vain is here
     /// with `None`.
-    people: RwSignal<BTreeMap<Id, Option<Person>>>,
+    people: RwSignal<ById<Option<Person>>>,
     wanted: StoredValue<BTreeSet<Id>>,
     asking: StoredValue<bool>,
     /// Bots and webhooks, and a signal that changes with them.
@@ -93,10 +91,10 @@ pub(crate) fn begin(shell: Shell) {
         me: Shared::new(None),
         roles: Shared::new(vec![]),
         categories: Shared::new(vec![]),
-        channels: Shared::new(BTreeMap::new()),
-        preferences: Shared::new(BTreeMap::new()),
-        members: Shared::new(BTreeMap::new()),
-        people: RwSignal::new(BTreeMap::new()),
+        channels: Shared::new(ById::new()),
+        preferences: Shared::new(ById::new()),
+        members: Shared::new(ById::new()),
+        people: RwSignal::new(ById::new()),
         wanted: StoredValue::new(BTreeSet::new()),
         asking: StoredValue::new(false),
         authors: StoredValue::new(Authors::default()),
@@ -164,15 +162,15 @@ impl Workspace {
         self.categories.signal()
     }
 
-    pub fn channels(&self) -> Signal<BTreeMap<Id, Channel>> {
+    pub fn channels(&self) -> Signal<ById<Channel>> {
         self.channels.signal()
     }
 
-    pub fn preferences(&self) -> Signal<BTreeMap<Id, Preference>> {
+    pub fn preferences(&self) -> Signal<ById<Preference>> {
         self.preferences.signal()
     }
 
-    pub fn members(&self) -> Signal<BTreeMap<Id, Option<MemberView>>> {
+    pub fn members(&self) -> Signal<ById<Option<MemberView>>> {
         self.members.signal()
     }
 
@@ -192,22 +190,21 @@ impl Workspace {
 
     /// Channels by category, those without one first. Without conversations.
     pub fn arranged(&self) -> Vec<(Option<Category>, Vec<Channel>)> {
-        let mut groups: BTreeMap<Option<Id>, Vec<Channel>> = BTreeMap::new();
-        self.channels.with(|channels| {
-            for channel in channels.values().filter(|c| !c.kind.is_direct()) {
-                let group = groups.entry(channel.category.clone()).or_default();
-                group.push(channel.clone());
-            }
+        let mut rest: Vec<Channel> = self.channels.with(|channels| {
+            let listed = channels.values().filter(|c| !c.kind.is_direct());
+            listed.cloned().collect()
         });
-        let mut arranged = vec![(None, groups.remove(&None).unwrap_or_default())];
+        let mut arranged: Vec<(Option<Category>, Vec<Channel>)> = vec![];
         for category in self.categories.get() {
-            let own = groups
-                .remove(&Some(category.id.clone()))
-                .unwrap_or_default();
+            let (own, others) = rest
+                .into_iter()
+                .partition(|channel| channel.category.as_ref() == Some(&category.id));
+            rest = others;
             arranged.push((Some(category), own));
         }
-        // Their category is being deleted or is on its way.
-        arranged[0].1.extend(groups.into_values().flatten());
+        // Those without a category, and those whose category is being deleted or is on its
+        // way.
+        arranged.insert(0, (None, rest));
         for (_, channels) in &mut arranged {
             in_order(channels);
         }
@@ -360,10 +357,10 @@ impl Workspace {
         self.me.set(None);
         self.roles.set(vec![]);
         self.categories.set(vec![]);
-        self.channels.set(BTreeMap::new());
-        self.preferences.set(BTreeMap::new());
-        self.members.set(BTreeMap::new());
-        self.people.set(BTreeMap::new());
+        self.channels.set(ById::new());
+        self.preferences.set(ById::new());
+        self.members.set(ById::new());
+        self.people.set(ById::new());
     }
 
     fn start(&self, user: &Id) {
@@ -460,7 +457,7 @@ impl Workspace {
                 self.categories.set(found.categories);
                 self.set_access(found.access);
                 // Who changed meanwhile is unknown.
-                self.members.set(BTreeMap::new());
+                self.members.set(ById::new());
                 self.ask_everyone_again();
             }
             StreamUpdate::Event {
@@ -554,9 +551,7 @@ impl Workspace {
         self.members.update(|members| {
             for person in &found {
                 // An answer can be older than an event about the membership.
-                members
-                    .entry(person.user.clone())
-                    .or_insert_with(|| person.member.clone());
+                members.add(&person.user, || person.member.clone());
             }
         });
         self.people.update(|people| {
@@ -579,8 +574,8 @@ impl Workspace {
         self.standing.set(Standing::Outside);
         self.me.set(None);
         self.about.set(None);
-        self.members.set(BTreeMap::new());
-        self.people.set(BTreeMap::new());
+        self.members.set(ById::new());
+        self.people.set(ById::new());
         self.whole.set_value((true, true));
         let gone: Vec<Id> = self
             .channels
@@ -773,7 +768,7 @@ impl Workspace {
         self.meet(found);
         self.members.update(|members| {
             for user in &missing {
-                members.entry(user.clone()).or_insert(None);
+                members.add(user, || None);
             }
         });
         self.people.update(|people| {
