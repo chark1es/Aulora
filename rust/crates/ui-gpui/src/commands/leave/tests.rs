@@ -80,9 +80,10 @@ fn a_message_edit_counts_also_after_its_tab_has_moved_on() {
             put(&text, "Sent twice", cx);
             // A draft belongs to its conversation, which outlives the tab.
             put(&s.editor(DESIGN).clone(), "Later", cx);
-            s.navigate(THEO, w, cx);
         })
     });
+    v.run_until_parked();
+    v.update(|w, cx| s.update(cx, |s, cx| s.navigate(THEO, w, cx)));
     v.run_until_parked();
     check_close(&mut v, &s, DESIGN);
     // Quitting would lose the draft, though.

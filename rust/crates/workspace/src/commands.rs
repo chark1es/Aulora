@@ -113,7 +113,51 @@ const NAMED: [(&str, &str); 28] = [
     ("f12", "F12"),
     ("menu", "Menu"),
 ];
+/// What Shift makes of the digits and symbols, on a US keyboard.
+const SHIFTED: [(&str, &str); 21] = [
+    ("1", "!"),
+    ("2", "@"),
+    ("3", "#"),
+    ("4", "$"),
+    ("5", "%"),
+    ("6", "^"),
+    ("7", "&"),
+    ("8", "*"),
+    ("9", "("),
+    ("0", ")"),
+    ("-", "_"),
+    ("=", "+"),
+    ("[", "{"),
+    ("]", "}"),
+    ("\\", "|"),
+    (";", ":"),
+    ("'", "\""),
+    ("`", "~"),
+    (",", "<"),
+    (".", ">"),
+    ("/", "?"),
+];
+
 impl Chord {
+    /// The chord as a key press reports it. Every platform reports Shift with a
+    /// digit or symbol as the shifted symbol, and Shift as not held.
+    fn pressed(&self) -> Self {
+        let shifted = SHIFTED.iter().find(|(plain, _)| *plain == self.key);
+        match shifted {
+            Some((_, symbol)) if self.shift => Self {
+                shift: false,
+                key: (*symbol).to_owned(),
+                ..self.clone()
+            },
+            // Some tables write the symbol together with Shift.
+            _ if self.shift && SHIFTED.iter().any(|(_, symbol)| *symbol == self.key) => Self {
+                shift: false,
+                ..self.clone()
+            },
+            _ => self.clone(),
+        }
+    }
+
     /// How the platform's own menus write it, such as `⇧⌘T` or `Ctrl+Shift+T`.
     pub fn label(&self, platform: Platform) -> String {
         let key = NAMED
@@ -301,6 +345,7 @@ pub enum Refused {
 #[derive(Clone, Debug)]
 pub struct Keymap {
     platform: Platform,
+    /// By what a key press reports. See [`Chord::pressed`].
     chords: HashMap<Chord, &'static str>,
     /// Only what differs from the defaults. `None` is no shortcut at all.
     custom: HashMap<&'static str, Option<Chord>>,
@@ -343,7 +388,7 @@ impl Keymap {
         let mut chords = HashMap::new();
         for command in COMMANDS {
             for chord in self.chords_of(command) {
-                chords.insert(chord, command.id);
+                chords.insert(chord.pressed(), command.id);
             }
         }
         self.chords = chords;
@@ -358,7 +403,7 @@ impl Keymap {
 
     /// The command for exactly these keys.
     pub fn command(&self, chord: &Chord) -> Option<&'static str> {
-        self.chords.get(chord).copied()
+        self.chords.get(&chord.pressed()).copied()
     }
 
     /// The first chord of a command, which is the one to show.
@@ -491,10 +536,38 @@ mod tests {
                     let replay = platform == Platform::Mac && chord.key == "f6";
                     assert!(replay || !chord.reserved(platform), "{chord} {platform:?}");
                     assert_eq!(keymap.command(&chord), Some(command.id));
-                    assert_eq!(seen.insert(chord.clone(), command.id), None, "{chord}");
+                    // One key press can be written in two ways.
+                    let other = seen.insert(chord.pressed(), command.id);
+                    assert!(other.is_none_or(|id| id == command.id), "{chord}");
                 }
             }
         }
+    }
+
+    /// The digits and symbols as GPUI reports them on a US keyboard.
+    #[test]
+    fn shifted_digits_and_symbols_arrive_as_their_symbol() {
+        for platform in [Platform::Windows, Platform::Linux] {
+            let keymap = Keymap::new(platform);
+            for (n, symbol) in "!@#$%^&*(".chars().enumerate() {
+                let server = format!("server-{}", n + 1);
+                let pressed = chord(&format!("ctrl-{symbol}"));
+                assert_eq!(keymap.command(&pressed), Some(server.as_str()));
+                let label = format!("Ctrl+Shift+{}", n + 1);
+                assert_eq!(keymap.label(&server), label);
+            }
+        }
+        let mac = Keymap::new(Platform::Mac);
+        assert_eq!(mac.command(&chord("cmd-{")), Some("previous-tab"));
+        assert_eq!(mac.command(&chord("cmd-}")), Some("next-tab"));
+        assert_eq!(mac.command(&chord("cmd-+")), Some("text-larger"));
+        // Both ways to write it are the same key press.
+        let mut linux = Keymap::new(Platform::Linux);
+        let taken = Err(Refused::Taken("server-1"));
+        assert_eq!(linux.rebind("find", Some(chord("ctrl-!"))), taken);
+        // Letters and named keys keep their Shift.
+        assert_eq!(linux.command(&chord("ctrl-t")), Some("new-tab"));
+        assert_eq!(linux.command(&chord("ctrl-shift-t")), Some("reopen-tab"));
     }
 
     #[test]
