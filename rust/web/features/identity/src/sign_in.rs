@@ -268,10 +268,16 @@ fn Ways(shell: Shell) -> impl IntoView {
         flow.note.get().or(own)
     });
     // Each step begins at its heading, for the keyboard and screen readers.
+    // Whoever is in one of its fields already stays there: what they type
+    // would go nowhere.
     Effect::new(move |before: Option<Step>| {
         let now = step.get();
         if before.is_some_and(|before| before != now) {
             request_animation_frame(|| {
+                let focused = document().active_element();
+                if focused.is_some_and(|one| one.matches(".sign-in input") == Ok(true)) {
+                    return;
+                }
                 let title = document().get_element_by_id("sign-in-title");
                 if let Some(title) = title.and_then(|t| t.dyn_into::<HtmlElement>().ok()) {
                     let _ = title.focus();
@@ -311,6 +317,12 @@ fn Ways(shell: Shell) -> impl IntoView {
         <main class="sign-in">
             <div class="panel" aria-busy=move || busy.get().to_string()>
                 {shown}
+                // An earlier request may have to end first, and that takes a while.
+                <Show when=move || busy.get() && step.get() != Step::Asking>
+                    <p class="hint soon" role="status">
+                        "Waiting for the server…"
+                    </p>
+                </Show>
                 <p class="problem" role="alert">
                     {move || problem.get()}
                 </p>
