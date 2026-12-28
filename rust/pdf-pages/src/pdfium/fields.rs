@@ -272,7 +272,7 @@ fn point(letters: &[(char, Place)], [left, top, right, bottom]: Place) -> usize 
 }
 
 /// Behind the word that this letter is in, or behind all words that follow on its line without
-/// a gap as wide as the line is high.
+/// a gap wider than the line is high.
 fn end(letters: &[(char, Place)], index: usize, words: bool) -> usize {
     let mut last = index;
     for (at, (letter, place)) in letters.iter().enumerate().skip(index + 1) {
@@ -286,7 +286,7 @@ fn end(letters: &[(char, Place)], index: usize, words: bool) -> usize {
         let middle = (place[1] + place[3]) / 2.0;
         // Hebrew and Arabic go on to the left.
         let gap = (place[0] - to).max(from - place[2]);
-        if !(high..=low).contains(&middle) || gap >= low - high {
+        if !(high..=low).contains(&middle) || gap > low - high {
             break;
         }
         last = at;
