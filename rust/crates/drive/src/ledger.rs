@@ -38,6 +38,8 @@ pub(crate) struct Ledger {
     /// Which text each write has.
     away: BTreeMap<u64, (Slot, u64)>,
     last: u64,
+    /// The version of the newest text, whatever slot it is for.
+    newest: u64,
 }
 
 impl Ledger {
@@ -53,12 +55,18 @@ impl Ledger {
             tries: 0,
             not_before: 0,
         });
-        page.version += 1;
+        self.newest += 1;
+        page.version = self.newest;
         page.text = text;
         if !page.away && !std::mem::replace(&mut page.queued, true) {
             self.queue.push_back(slot);
         }
         page.version
+    }
+
+    /// Nothing was written there since the start: 0.
+    pub fn version(&self, slot: &Slot) -> u64 {
+        self.all.get(slot).map_or(0, |page| page.version)
     }
 
     /// Whether this version, or a newer one, is on the disk. Also if nothing is known of the

@@ -20,6 +20,7 @@ The rules for a single file are in [`aulora-client-files`](../client-files/READM
 | [`passing`](src/passing.rs) | The same for one that is here already: the server looks at it, and `Drive::change` waits for the answer |
 | [`Referred`](src/refers.rs) | What a file is called that something else leads to, such as a card |
 | [`Google`](src/google.rs), [`Doc`](src/docs.rs) | Picks, links and notices; and open Google Docs, Sheets and Slides |
+| [`unsaved`](src/unsaved.rs) | What the server doesn't have, before somebody signs out or deletes the account. Also without opening Drive |
 | [`keeps`](src/keeps.rs) | What can be read without a connection |
 
 ## Use it

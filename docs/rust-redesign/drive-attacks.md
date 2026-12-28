@@ -1,0 +1,97 @@
+# Google Drive: read as an attacker
+
+Preparation for the security review of 2.0, on 28 December 2026. One person read the server's part of Drive: the commands in
+[`backend/src/files`](../../rust/backend/src/files/drive.rs), [connecting](../../rust/backend/src/connections/visit.rs),
+[the sync engine](../../rust/files/sync/README.md) and [the adapter for Google](../../rust/files/sync/google/README.md).
+
+**Nothing was tried against a real server or against Google.** "Holds" means: the code says so, and the test named beside it
+covers it. "By reading" means that no test shows it. ◦ marks a test that is written and hasn't run yet.
+
+## Who attacks
+
+- **A member without rights** to a file, who knows or guesses IDs.
+- **A reader or an editor** of a linked file, who wants more than that.
+- **Somebody outside** who can write to the linked file in Google Drive.
+- **Google**, or whoever answers in its place, with answers that lie or never end.
+
+## Found and fixed
+
+| What | Who could use it | Now |
+| --- | --- | --- |
+| **One person's limit at Google held everybody up.** While a request waited for the end of the limit, up to 16 seconds, it kept one of the 64 places that all people share. Eight people at their limit took all of them | A member with a busy Drive, also without meaning to | A request takes a shared place only once its own wait is over. `quota`, `whoever_waits_for_their_limit_takes_no_place_from_others` ◦ |
+| **A history without an end.** Before linking, the server read page after page of Drive's list of versions, with no limit | Google's answers | 100 pages of up to 1,000 versions, then it says no. `link`, `a_history_without_an_end_is_not_read_for_ever` ◦ |
+| **Saves that waited in the queue for ten minutes were given up**, and the link stood until somebody pressed "Try again" | A member who links hundreds of files, and a server that is off for ten minutes | The time in the queue doesn't count. The link and the overview say since when it waits. `link`, `a_push_that_waited_for_its_turn_says_so_and_is_sent` ◦ |
+| **One person's files could fill the queue.** The jobs of all links were taken by their time alone | A member who links hundreds of files made the saves of others wait | Jobs are taken in turn by the holder of the Google account. `cases_workers`, `whoever_has_one_save_goes_between_those_of_another` ◦ |
+| **An editor could let a link follow a file that was moved** to a shared drive, where other people may read it. For new readers in Aulora only the holder of the Google account can agree | An editor, together with whoever moved the file | Only the holder can, as decided on 28 December 2026. Nobody can tell whether the readers stayed the same, because Aulora doesn't record them. An editor sees why the link stands and whom to ask. `cases_sharing`, `a_moved_file_is_followed_only_when_asked` ◦ |
+| **An error that said too much.** `Link` answered differently if a file that you can't read was linked to the Drive file that you name. You need both IDs for that | A member without rights | Both answers are the same. `picked`, `only_whoever_picked_a_file_hears_of_it_and_for_a_day` ◦ |
+
+Found shortly before, and fixed too: a decision between two versions counted for one that nobody had seen, and a send that
+failed was recorded as answered.
+
+## Open
+
+| What | Who could use it | What to do |
+| --- | --- | --- |
+| **A send that the server's end cut off at its last bytes**, with the server off for more than ten minutes after that, can still wait for somebody to look at it | Nobody. It needs an accident | [The gate](drive-sync-gate.md) wants it so (R6): nobody can prove any more what arrived |
+| **New readers in Drive itself aren't noticed.** Who moves a file between folders of My Drive, or shares it there, can give it to others, and Aulora goes on sending to it | Whoever may share the file in Drive | Nothing: they can pass it on in any case, and it is their right in Drive. [The terms](../../rust/files/sync/src/disclosure.rs) say so before somebody links a file |
+| **No limit to the links of one person.** Only 30 requests a minute are allowed. That costs storage and requests to Google, and nobody else's time any more | A member | A number for each person. Not needed for a small workspace |
+| **A file whose name in Drive has a line break, or more than 255 bytes, can't be linked.** Copying it works | Nobody. It is a nuisance | Clean the name, as for a copy |
+
+## Links and files of others
+
+| Tried | Result | Shown by |
+| --- | --- | --- |
+| Look at a link by its ID, without reading the file | Holds: the same answer as for a link that doesn't exist | `access`, `an_outsider_learns_nothing_of_a_link` |
+| Try again, go on, review, give up a version or hand one in, as a reader | Holds: only editors | `cases_review`, `a_viewer_reviews_nothing`. The others by reading: all of them ask `editable` |
+| Agree to new readers without being the holder of the Google account | Holds. In a channel it also takes who manages the workspace | `files/tests/drive`, `new_people_in_a_channel_wait_for_whose_account_it_is` |
+| Agree to a list of readers that has changed since | Holds: it compares the list under a lock | `access`, `a_changed_audience_waits_for_review` |
+| Link into a channel without managing the workspace | Holds | `files/tests/drive`, in `linked` |
+| Take the ID of somebody else's file for a new link | Holds: refused like any other | By reading, `new_file` in `host.rs` |
+| Link again what is linked, to get another pair of rights | Holds: it takes reading the file here and the Drive file there, and changes neither the writer nor the rights | `link`, `two_grants_of_one_pair_share_one_authority` |
+| Hand in other bytes for a lost version | Holds: size and checksum have to fit. Two files with one MD5 can be made, and an editor could hand in one of them. They could save it as a new version just as well | `cases_review`, `supplied_bytes_go_where_the_capture_would_have` |
+| Lose access while a pull or a push is on its way | Holds: it is asked again under the lock, before anything is stored or sent | `cases_control`, `a6_a_new_reader_stops_an_import_in_hand`, and `access` |
+| Hear by a notice of a file that one can't read | Holds, when it is written, sent and read | `cases_notices`, `g_an_author_without_access_is_told_nothing` |
+| Open, copy or refresh a Google document in somebody else's list | Holds: every question names the caller as its owner | By reading, `own` in `native.rs` |
+| Learn whose Google document a copy was made of | Holds: other readers get only the times | By reading, `copy_of` in `native.rs` |
+
+## Connections, tokens and picks
+
+| Tried | Result | Shown by |
+| --- | --- | --- |
+| Use somebody else's connection | Holds | `connections/tests`, `the_files_package_knows_whose_connection_to_drive_it_is`, and `link`, `another_members_grant_cannot_be_borrowed` |
+| Send somebody the address of one's own visit to Google, so that their account lands in one's own | Holds: the answer needs the same browser, and then the same session | `connections/grants`, `the_way_back_works_once_and_only_in_the_same_browser` |
+| Come back with another Google account | Holds, and what it brought is given back | `connections/grants`, `another_account_can_not_take_over_a_connection` |
+| Write IDs of files into the address by oneself | Holds as far as Google does: the app may only open what this person has picked. **To be seen with real accounts**, step 2 of [the list](google-account-checks.md) | `visit`, `only_drive_brings_files_and_only_real_ids_count` |
+| Leave the path of a request with an odd ID, such as `../x?y` | Holds: each ID is one part of the path | `http`, `an_id_stays_one_segment` |
+| Use a pick after a day, after a disconnect, or that of somebody else | Holds | `picked`, `only_whoever_picked_a_file_hears_of_it_and_for_a_day` |
+| Find a token, an address of an upload or a name in a log, an error or the trace | Holds | `google/tests/api`, `nothing_secret_is_ever_written_down` |
+| Go on with a file after a disconnect without picking it | Holds | `cases_connect`, `consent_alone_brings_back_no_file` |
+
+## Answers of Google that lie
+
+| Tried | Result | Shown by |
+| --- | --- | --- |
+| Send the token or a file's bytes to another address, by a redirect or by the address of an upload | Holds: no redirect is followed, and an upload goes only to Google's own origin | `google/tests/api`, `a_token_goes_to_no_other_origin` |
+| Say a small size and send more | Holds: it stops at the size that was said, which can't be above the limit of 100 MiB. Other answers end at 16 MiB | By reading, `read_up_to` in `http.rs` |
+| Bytes that don't fit the checksum, or a file that keeps changing | Holds: nothing is stored | `link`, `a_torn_download_is_never_imported`, `a_head_that_never_holds_still_pauses_the_pull` |
+| Leave a field out, or answer with half a body | Holds: such an answer counts as unreadable, and nothing is guessed | `wire`, `google/tests/api`, `a_completion_that_lacks_a_field_names_nothing` |
+| Answer never, or slowly | Holds: each request has a deadline that closes the connection | `google/tests/api`, `a_deadline_closes_the_connection` |
+| Ask for an endless pause | Holds: at most 16 seconds and a bit. A request that would have to wait past its own deadline isn't sent | `quota`, `a_limit_pauses_that_user_alone` |
+| Leave out somebody who can see the original, or name them oddly | Holds: what can't be read shares the copy with nobody | `wire`, `a_permission_that_cannot_be_read_hides_nobody`, and `cases_sharing`, `an_original_that_cannot_be_read_restricts_the_copy` |
+| Lists of changes and of permissions without an end | Holds: both end with the ten minutes of their job | By reading, `drain.rs`, `sharing.rs` |
+
+## Huge, empty and wrong files
+
+| Tried | Result | Shown by |
+| --- | --- | --- |
+| More than 100 MiB in Drive | Holds: refused by the size that Drive says, before a byte is fetched | By reading, `original`, `pull_once` and `fetch` |
+| Fill the server's storage by saving in Drive again and again | Holds: a full server takes no more, and the link waits | `files/tests/drive`, `a_full_server_waits_with_what_comes_from_drive` |
+| Many large files at once | Holds: only so many are in memory for each person, and in all | By reading, `room` |
+| An empty file, or one that isn't what its name says | Holds: the log looks at the bytes of each version, and the link stops and says why | By reading, `check` in `files/src/stage.rs` |
+| Use up the 200 places for old versions in Drive | Aulora stops at 180 and says so. Whoever can write to the file can still use them up in Drive | `cases_pins` |
+
+## What times can tell
+
+A request for a link that doesn't exist takes one question to the database, and one for a link of somebody else takes some
+more. So a member who measures could learn that an ID exists. **There is nothing to try out, though:** a link's ID has 128
+random bits, one that the server makes for a file has 80, and nobody is given the ID of a file that they can't read.
