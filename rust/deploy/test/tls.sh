@@ -28,6 +28,13 @@ AULORA_LEGACY_HOSTS=convex.example.com
 AULORA_LEGACY_ORIGIN=https://convex.example.com:8443
 AULORA_OUTER_PROXIES=203.0.113.7
 SETTINGS
+# 1.x had a key pair for browser notifications, and without it nothing starts.
+if ctl install --yes --no-start --answers "$work/answers" 2> "$work/errors"; then
+  fail 'it ended the notifications of every browser'
+fi
+grep -q "Copy both from the old server's .env" "$work/errors"
+"$ctl" push-keys > "$work/push-keys"
+cat "$work/push-keys" >> "$work/answers"
 # The name leads nowhere real, and no system knows this authority.
 mkdir -p "$site"
 cat > "$site/compose.override.yaml" <<OVERRIDE
@@ -56,6 +63,10 @@ step 'the live socket over TLS'
 # The server answers 401 itself, so the upgrade reached it.
 [ "$(code --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
   -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://team.example.com:8443/v2/sync)" = 401 ]
+
+step 'browsers go on with the key that they know'
+grep -qxF "VAPID_PUBLIC_KEY=$(setting VAPID_PUBLIC_KEY)" "$work/push-keys"
+grep -qxF "VAPID_PRIVATE_KEY=$(setting VAPID_PRIVATE_KEY)" "$work/push-keys"
 
 step "the address that 1.x had for its API serves nothing else"
 [ "$(code https://convex.example.com:8443/)" = 404 ]

@@ -5,6 +5,7 @@ use crate::{
     env_file::EnvFile,
     files,
     host::{Folder, Machine, ask, ask_secret},
+    push,
     release::{self, Release},
     settings,
     update::{self, Updater},
@@ -41,6 +42,9 @@ pub struct Options {
     pub certificate: Option<(PathBuf, PathBuf)>,
     pub calls: bool,
     pub relay: bool,
+    /// Another key pair for browser notifications, although there is one or
+    /// should be one.
+    pub new_push_keys: bool,
 }
 
 /// Letters and digits only, so that it fits into an address unchanged.
@@ -381,6 +385,10 @@ impl Installer<'_> {
             make_calls(&mut env, options.relay)?;
         }
         make_secrets(&mut env)?;
+        push::fill_in(&mut env, options.new_push_keys)?;
+        if let Some(warning) = push::changed(&old, &env) {
+            machine.say(warning);
+        }
         let problems = check::problems(&env);
         if !problems.is_empty() {
             bail!("the settings aren't complete:\n- {}", problems.join("\n- "));
@@ -650,11 +658,13 @@ mod tests {
             "AULORA_DB_BACKUP_PASSWORD",
             "S3_SECRET_KEY",
             "AULORA_ENCRYPTION_KEY",
+            "VAPID_PRIVATE_KEY",
         ]
         .map(|name| env.get(name).unwrap())
         .into();
-        assert_eq!(secrets.len(), 6, "two secrets are the same");
-        assert!(secrets.iter().all(|secret| secret.len() >= 44));
+        assert_eq!(secrets.len(), 7, "two secrets are the same");
+        assert!(secrets.iter().all(|secret| secret.len() >= 43));
+        assert_eq!(env.get("VAPID_SUBJECT"), Some("https://team.example.com"));
         let said = fake.said.borrow().join("\n");
         assert!(said.contains("the-token"));
         assert!(!secrets.iter().any(|secret| said.contains(secret)));

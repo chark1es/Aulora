@@ -50,6 +50,10 @@ if it owns its tables, or if the database has other migrations than its own.
   one that apps used for the API into `AULORA_LEGACY_ORIGIN`. Keep their DNS and certificates. They only
   tell old apps to update. If the old address had a port, such as `:3210`, publish it for the proxy in
   `compose.override.yaml`.
+  Also copy `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` from the old server's `.env`.
+  Browsers know the server by that key, and with another one everyone's browser notifications end
+  without a word. The installer refuses to go on without the pair. If the old server had none, add
+  `--new-push-keys`.
 
 Calls need 7881/tcp and 7882/udp open, and a relay 3478 for both protocols. With a
 certificate of the server's own, the relay also speaks TLS on 5349/tcp, which gets people out of the

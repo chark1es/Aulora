@@ -4,7 +4,7 @@ use aulora_operator::{
     env_file::{EnvFile, is_name},
     host::{Folder, Host, Machine, ask, ask_secret},
     install::{self, Options, Unfinished},
-    release, service, settings,
+    push, release, service, settings,
     update::{self, Updater},
     vault,
     watch::Watcher,
@@ -22,6 +22,7 @@ The installation is in ./aulora unless --dir says otherwise.
       --cert, --key <file> let the bundled proxy use this certificate
       --calls              add LiveKit
       --relay              add LiveKit and a call relay
+      --new-push-keys      end everyone's browser notifications and begin anew
       --yes                ask nothing, and fail if something is missing
       --dry-run            show the plan and change nothing
       --no-start           write the files and stop
@@ -50,6 +51,7 @@ The installation is in ./aulora unless --dir says otherwise.
   vault unseal [--ask]     open it after a restart
   reload-certificate       after a renewal, also with --cert and --key
 
+  push-keys                make a key pair for browser notifications and print it
   settings                 every setting, as Markdown
   release show             check the newest release and print its settings
   release new-key          make a key for releases of your own
@@ -74,12 +76,13 @@ const WITH_VALUE: [&str; 8] = [
     "--local-images",
     "--url",
 ];
-const FLAGS: [&str; 11] = [
+const FLAGS: [&str; 12] = [
     "--calls",
     "--relay",
     "--yes",
     "--dry-run",
     "--no-start",
+    "--new-push-keys",
     "--download",
     "--restore-backup",
     "--replace",
@@ -150,6 +153,7 @@ impl Args {
             certificate: self.certificate()?,
             calls: self.has("--calls") || self.has("--relay"),
             relay: self.has("--relay"),
+            new_push_keys: self.has("--new-push-keys"),
         })
     }
 }
@@ -186,6 +190,11 @@ fn run() -> anyhow::Result<()> {
     };
     match words[..] {
         ["install"] => install::run(&host, &folder, &args.options()?),
+        ["push-keys"] => {
+            let (public, private) = push::new_keys()?;
+            println!("{}={public}\n{}={private}", push::PUBLIC, push::PRIVATE);
+            Ok(())
+        }
         ["check"] => {
             ensure!(
                 check::all(&host, &folder)?,

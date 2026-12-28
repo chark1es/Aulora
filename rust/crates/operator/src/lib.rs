@@ -9,6 +9,7 @@ pub mod env_file;
 pub mod files;
 pub mod host;
 pub mod install;
+pub mod push;
 pub mod release;
 pub mod service;
 pub mod settings;

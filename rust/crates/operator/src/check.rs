@@ -124,6 +124,7 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
             }
         }
     }
+    problems.extend(crate::push::problems(env));
     let profiles = get("COMPOSE_PROFILES").unwrap_or_default();
     let on = |name: &str| profiles.split(',').any(|profile| profile.trim() == name);
     if on("calls") && (get("LIVEKIT_API_SECRET").is_none() || get("LIVEKIT_API_URL").is_none()) {
@@ -325,6 +326,9 @@ mod tests {
         let found = problems(&env);
         assert_eq!(found.len(), 4, "{found:?}");
         assert!(!found.join(" ").contains("hunter2"));
+        let (public, private) = crate::push::new_keys().unwrap();
+        env.set("VAPID_PUBLIC_KEY", &public);
+        env.set("VAPID_PRIVATE_KEY", &private);
         env.set("AULORA_LEGACY_ORIGIN", "https://convex.example.com");
         assert_eq!(problems(&env).len(), 5);
         env.set("AULORA_LEGACY_HOSTS", "old.example.com convex.example.com");

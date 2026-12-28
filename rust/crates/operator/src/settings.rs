@@ -615,6 +615,13 @@ pub const SETTINGS: &[Setting] = &[
         "Its secret.",
     ),
     set(
+        OBJECTS,
+        "FILE_RETENTION_DAYS",
+        "",
+        SERVER,
+        "For how many days replaced versions of a file keep their content, at least 30. Without it they stay.",
+    ),
+    set(
         CALLS,
         "LIVEKIT_URL",
         "the site's `/livekit`",
@@ -683,6 +690,41 @@ pub const SETTINGS: &[Setting] = &[
         "aulora",
         &[To::Turn],
         "The relay's realm.",
+    ),
+    set(
+        PUSH,
+        "VAPID_PUBLIC_KEY",
+        "generated",
+        SERVER,
+        "By this key browsers know the server. Keep the pair from 1.x, and never change it: everyone's browser notifications would end.",
+    ),
+    secret(
+        PUSH,
+        "VAPID_PRIVATE_KEY",
+        "generated",
+        SERVER,
+        "Its private half.",
+    ),
+    set(
+        PUSH,
+        "VAPID_SUBJECT",
+        "the public address",
+        SERVER,
+        "Whom push services can ask about this server, as `https://` or `mailto:`.",
+    ),
+    set(
+        PUSH,
+        "DEVICE_RETENTION_DAYS",
+        "180",
+        SERVER,
+        "After how many days without use a device gets no more notifications. 0 keeps every device.",
+    ),
+    set(
+        PUSH,
+        "UNIFIEDPUSH_ALLOWED_HOSTS",
+        "",
+        SERVER,
+        "UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Give the push relay the same value.",
     ),
     set(
         PUSH,
@@ -990,7 +1032,7 @@ mod tests {
     fn what_sounds_secret_is_secret() {
         for setting in SETTINGS {
             let name = setting.name;
-            let sounds = ["PASSWORD", "SECRET", "TOKEN", "DATABASE_URL"]
+            let sounds = ["PASSWORD", "SECRET", "TOKEN", "DATABASE_URL", "PRIVATE_KEY"]
                 .iter()
                 .any(|word| name.contains(word))
                 && name != "AUTH_MIN_PASSWORD_LENGTH";
@@ -1159,52 +1201,78 @@ mod tests {
     }
 
     /// Reads the server's source, so that nobody adds a setting and forgets it.
+    /// Any text that looks like a variable's name counts, however it is read.
     #[test]
     fn the_server_reads_only_listed_settings() {
+        // Set in the Compose file itself.
+        const FIXED: [&str; 4] = [
+            "AULORA_LISTEN",
+            "AULORA_SEPARATE_ROLES",
+            "AULORA_TRUSTED_PROXIES",
+            "BACKUP_DIR",
+        ];
+        // The ends of names such as `GITHUB_CLIENT_ID`.
+        const ENDS: [&str; 7] = [
+            "CLIENT_ID",
+            "CLIENT_SECRET",
+            "DISCOVERY_URL",
+            "DISPLAY_NAME",
+            "GROUP_CLAIM",
+            "TENANT_ID",
+            "TRUST_EMAIL",
+        ];
+        // Of the build and its rehearsal.
+        const BUILD: [&str; 3] = [
+            "AULORA_REHEARSE_UNWELL",
+            "AULORA_VERSION",
+            "CARGO_PKG_VERSION",
+        ];
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../backend/src");
         let mut folders = vec![std::path::PathBuf::from(root)];
-        let mut found = 0;
+        let mut found = BTreeSet::new();
+        let mut wrong = BTreeSet::new();
         while let Some(folder) = folders.pop() {
+            // These commands also run in the containers of `setup` and `backup`.
+            let operations = folder.ends_with("operations");
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    folders.push(path);
+                    if !path.ends_with("tests") {
+                        folders.push(path);
+                    }
                     continue;
                 }
-                if path.ends_with("tests.rs") {
+                if path.ends_with("tests.rs") || path.ends_with("main.rs") {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
-                let text = text.split("#[cfg(test)]").next().unwrap();
-                for start in [
-                    "env().get(\"",
-                    "env.get(\"",
-                    "env::var(\"",
-                    "maybe(\"",
-                    "set(\"",
-                ] {
-                    for rest in text.split(start).skip(1) {
-                        let name = rest.split('"').next().unwrap();
-                        let shouted = name.contains('_')
-                            && name
-                                .bytes()
-                                .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit());
-                        // Set in the Compose file itself.
-                        let fixed = [
-                            "AULORA_LISTEN",
-                            "AULORA_SEPARATE_ROLES",
-                            "AULORA_TRUSTED_PROXIES",
-                            "BACKUP_DIR",
-                        ];
-                        let fixed = fixed.contains(&name);
-                        if shouted && !fixed {
-                            found += 1;
-                            assert!(find(name).is_some(), "{name} in {}", path.display());
+                let text = text.replace("\r\n", "\n");
+                let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                for name in text.split('"') {
+                    let shouted = name.contains('_')
+                        && name.starts_with(|c: char| c.is_ascii_uppercase())
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit());
+                    let known = FIXED.contains(&name) || ENDS.contains(&name);
+                    if !shouted || known || BUILD.contains(&name) {
+                        continue;
+                    }
+                    found.insert(name.to_owned());
+                    match find(name) {
+                        None => {
+                            wrong.insert(format!("{name} isn't in the list: {}", path.display()));
                         }
+                        Some(setting) if !operations && !setting.to.contains(&To::Server) => {
+                            wrong.insert(format!("{name} doesn't reach the server"));
+                        }
+                        Some(_) => {}
                     }
                 }
             }
         }
-        assert!(found > 30, "the search found only {found} settings");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(found.len() > 60, "only {} settings", found.len());
+        assert!(found.contains("S3_ENDPOINT_URL"));
     }
 }

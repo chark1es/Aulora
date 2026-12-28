@@ -10,6 +10,8 @@
 # Set these in Coolify before the first deployment:
 #   AULORA_SITE_URL, AULORA_EMAIL_FROM, SMTP_HOST and what your relay needs
 #   AULORA_ENCRYPTION_KEY, from `openssl rand -base64 32`. Keep a copy elsewhere
+#   VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY for browser notifications, from
+#   `auloractl push-keys`. A server that comes from 1.x keeps its old pair
 #   AULORA_VERSION and the three AULORA_*_IMAGE lines of the release, which
 #   `auloractl release show` prints after it has checked the signature
 # Then open 7881/tcp and 7882/udp for calls, and 3478 for the relay once
@@ -192,6 +194,12 @@ services:
       OIDC_TRUST_EMAIL: ${OIDC_TRUST_EMAIL:-}
       OIDC_GROUP_CLAIM: ${OIDC_GROUP_CLAIM:-}
       OIDC_GROUP_ROLE_MAP: ${OIDC_GROUP_ROLE_MAP:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+      DEVICE_RETENTION_DAYS: ${DEVICE_RETENTION_DAYS:-}
+      UNIFIEDPUSH_ALLOWED_HOSTS: ${UNIFIEDPUSH_ALLOWED_HOSTS:-}
+      FILE_RETENTION_DAYS: ${FILE_RETENTION_DAYS:-}
       PUSH_RELAY_URL: ${PUSH_RELAY_URL:-}
       PUSH_RELAY_TOKEN: ${PUSH_RELAY_TOKEN:-}
       LIVEKIT_URL: ${LIVEKIT_URL:-}

@@ -119,6 +119,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `S3_REGION` | us-east-1 | The bucket's region. |
 | `S3_ACCESS_KEY` | aulora | The account there. The bundled MinIO takes it as its own. |
 | `S3_SECRET_KEY` 🔒 | generated | Its secret. |
+| `FILE_RETENTION_DAYS` |  | For how many days replaced versions of a file keep their content, at least 30. Without it they stay. |
 
 ## Calls
 
@@ -139,6 +140,11 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| `VAPID_PUBLIC_KEY` | generated | By this key browsers know the server. Keep the pair from 1.x, and never change it: everyone's browser notifications would end. |
+| `VAPID_PRIVATE_KEY` 🔒 | generated | Its private half. |
+| `VAPID_SUBJECT` | the public address | Whom push services can ask about this server, as `https://` or `mailto:`. |
+| `DEVICE_RETENTION_DAYS` | 180 | After how many days without use a device gets no more notifications. 0 keeps every device. |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` |  | UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Give the push relay the same value. |
 | `PUSH_RELAY_URL` |  | The relay that wakes phones. It never sees content. |
 | `PUSH_RELAY_TOKEN` 🔒 |  | The token for it. |
 
