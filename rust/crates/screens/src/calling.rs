@@ -25,6 +25,7 @@ use aulora_media::{
 
 use crate::{
     Client, Pane,
+    before::way_in,
     chat::Hint,
     tuning::Tuning,
     view::{Action, Button, Face, Shape, View},
@@ -37,6 +38,8 @@ const TAKEN: &str = "Another app needed the sound, so you left the call.";
 /// What someone does in a call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
+    /// Shows who is in the call of this channel, with the way into it.
+    Look(Id),
     /// Starts the call of this channel, or joins the one that it has.
     Join(Id),
     /// Takes this call that rings. It leaves the one that someone is in.
@@ -291,8 +294,18 @@ impl Client {
         Some(self.is_shown || self.is_in_call())
     }
 
-    fn is_in_call(&self) -> bool {
+    pub(crate) fn is_in_call(&self) -> bool {
         self.call().is_some_and(|own| own.is_on())
+    }
+
+    /// The same for the call of this channel.
+    pub(crate) fn is_calling_from(&self, account: u64, channel: &Id) -> bool {
+        let view = self.calling.calls.as_ref().and_then(Calls::view);
+        let own = view.filter(|(number, _)| *number == account && self.is_in_call());
+        own.is_some_and(|(number, view)| {
+            let live = self.live(number, &view);
+            live.is_some_and(|live| live.channel.as_ref() == Some(channel))
+        })
     }
 
     /// Whether a call may be heard on this phone at all. Notices follow the same choices.
@@ -485,14 +498,15 @@ impl Client {
         }
         let calls = self.calling.calls.as_ref()?.of(account)?;
         // Whoever presses it on a server without calls is told why.
-        if calls.service(&own.lists) == Service::Unknown {
+        let service = calls.service(&own.lists);
+        if service == Service::Unknown {
             return None;
         }
         let is_live = calls
             .live()
             .any(|call| call.channel.as_ref() == Some(channel));
         let label = if is_live { "Join call" } else { "Call" };
-        let act = Act::Join(channel.clone());
+        let act = way_in(found.kind, service, channel);
         Some(Button::other(Action::Call(account, act), label))
     }
 
@@ -521,6 +535,9 @@ impl Client {
 
     pub(crate) fn do_in_call(&mut self, account: u64, act: &Act) {
         match act {
+            Act::Look(channel) => {
+                self.panes.push(account, Pane::Before(channel.clone()));
+            }
             Act::Join(channel) => self.join_call(account, channel),
             Act::Answer(call) => self.answer_call(account, call),
             Act::Decline(call) => self.decline_call(account, call),
@@ -552,7 +569,7 @@ impl Client {
     }
 
     /// Whether this server has calls. Nothing if this app can't make any.
-    fn call_service(&self, account: u64) -> Option<Service> {
+    pub(crate) fn call_service(&self, account: u64) -> Option<Service> {
         let own = self.accounts.account(account)?;
         let calls = self.calling.calls.as_ref()?.of(account)?;
         Some(calls.service(&own.lists))
@@ -592,6 +609,9 @@ impl Client {
         self.calling.unsent = sent.err().map(words::unsent);
         if sent.is_ok() {
             self.calling.next = is_switch.then_some(account);
+            // The way in is behind them.
+            self.panes
+                .cut_in(&account, |pane| matches!(pane, Pane::Before(_)));
             self.panes.push(account, Pane::Call(account));
             // The other call would hear them, as long as it isn't over.
             if !joins_muted && !is_switch {
@@ -752,18 +772,24 @@ fn name(account: &Account, person: &ParticipantView) -> String {
     }
 }
 
+/// What someone in a call does, in words: whether they share their screen, have their camera on,
+/// are muted by a moderator or by themselves, and hear nobody.
+pub(crate) fn doing([shares, camera, silenced, muted, deafened]: [bool; 5]) -> String {
+    let does = [
+        (shares, "shares a screen"),
+        (camera, "camera on"),
+        (silenced, "muted by a moderator"),
+        (muted && !silenced, "muted"),
+        (deafened, "can’t hear"),
+    ];
+    let does = does.into_iter().filter(|(is_so, _)| *is_so);
+    does.map(|(_, words)| words).collect::<Vec<_>>().join(", ")
+}
+
 fn people(account: &Account, view: &CallView) -> Vec<Person> {
     let sharer = view.call.as_ref().and_then(|call| call.sharer.as_ref());
     let each = view.participants.iter().map(|person| {
         let row = &person.row;
-        let does = [
-            (sharer == Some(&row.user), "shares a screen"),
-            (row.media.camera, "camera on"),
-            (row.silenced, "muted by a moderator"),
-            (row.media.muted && !row.silenced, "muted"),
-            (row.media.deafened, "can’t hear"),
-        ];
-        let does = does.into_iter().filter(|(is_so, _)| *is_so);
         Person {
             seat: row.identity.0.clone(),
             name: name(account, person),
@@ -771,7 +797,13 @@ fn people(account: &Account, view: &CallView) -> Vec<Person> {
             is_self: person.is_self,
             is_speaking: person.speaking,
             is_muted: row.media.muted || row.silenced,
-            detail: does.map(|(_, words)| words).collect::<Vec<_>>().join(", "),
+            detail: doing([
+                sharer == Some(&row.user),
+                row.media.camera,
+                row.silenced,
+                row.media.muted,
+                row.media.deafened,
+            ]),
         }
     });
     each.collect()

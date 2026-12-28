@@ -77,6 +77,26 @@ impl Tuning {
     }
 }
 
+/// How someone comes into a call, here and right before one. `microphone` is what the system said
+/// about it, if it was asked.
+pub(crate) fn joining(
+    account: u64,
+    joins_muted: bool,
+    microphone: Option<bool>,
+    list: &mut List<'_>,
+) {
+    list.heading("Joining");
+    let turn = Action::Call(account, Act::JoinMuted(!joins_muted));
+    let detail = "Start every call with your microphone off";
+    let row = list.tap("join muted", "Join muted", detail, turn, "Change");
+    row.check = Some(joins_muted);
+    row.sign = Sign::Switch;
+    if microphone == Some(false) {
+        let detail = "Nobody can hear you until you allow it in this phone’s settings";
+        list.row("microphone", "The microphone isn’t allowed", detail);
+    }
+}
+
 impl Client {
     /// What the app wrote down at the last [`Hint::KeepCalls`]. Nothing if there is no such
     /// file, and an empty text if there is one that can't be read. Call it before anything
@@ -119,18 +139,9 @@ impl Client {
     pub(crate) fn tuning_view(&mut self, account: u64, notice: Option<String>) -> Option<View> {
         let own = self.accounts.account(account)?;
         let mut list = List::new(own, &mut self.numbers, "tuning".into());
-        list.heading("Joining");
         let joins_muted = self.calling.tuning.settings.join_muted;
-        let turn = Action::Call(account, Act::JoinMuted(!joins_muted));
-        let detail = "Start every call with your microphone off";
-        let row = list.tap("join muted", "Join muted", detail, turn, "Change");
-        row.check = Some(joins_muted);
-        row.sign = Sign::Switch;
+        joining(account, joins_muted, self.calling.microphone, &mut list);
         list.heading("Your voice");
-        if self.calling.microphone == Some(false) {
-            let detail = "Nobody can hear you until you allow it in this phone’s settings";
-            list.row("microphone", "The microphone isn’t allowed", detail);
-        }
         let detail = "This phone reduces noise and echo, and keeps your level steady";
         list.row("sound", "Noise and echo", detail);
         Some(View {

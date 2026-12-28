@@ -18,7 +18,7 @@ use std::{
 use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::{Id, attachments::Variant, identity::Device, notifications::PushTarget};
 use aulora_screens::{
-    Client,
+    Client, TURN,
     calling::{Act, Call, Output, Sound},
     chat::{Board, Hint, Room, Said},
     paper::{Page, Typing},
@@ -141,18 +141,31 @@ struct Timer {
     handler: Global<Handler<'static>>,
     notice: Global<NetNotice<'static>>,
     at: Cell<Option<u64>>,
+    /// Comes for the rest of what a server has sent. It isn't `notice`, because another time for
+    /// that one takes it back, and nobody else wakes the app for the rest.
+    rest: Global<NetNotice<'static>>,
 }
 
 impl Timer {
     fn new(env: &mut Env) -> Result<Self> {
         let looper = Looper::get_main_looper(env)?;
         let handler = Handler::new(env, &looper)?;
-        let notice = NetNotice::new(env, 0, 0)?;
+        let notice = NetNotice::new(env, 0, net::NEWS)?;
+        let rest = NetNotice::new(env, 0, net::NEWS)?;
         Ok(Self {
             handler: env.new_global_ref(&handler)?,
             notice: env.new_global_ref(&notice)?,
             at: Cell::new(None),
+            rest: env.new_global_ref(&rest)?,
         })
+    }
+
+    /// Comes back for the rest after a moment for everything else, such as a tap. Only once,
+    /// however often this is called before.
+    fn come_back(&self, env: &mut Env) -> Result<()> {
+        self.handler.remove_callbacks(env, &self.rest)?;
+        let after = TURN.cast_signed();
+        self.handler.post_delayed(env, &self.rest, after).map(drop)
     }
 
     fn set(&self, env: &mut Env, at: Option<u64>) -> Result<()> {
@@ -1130,11 +1143,12 @@ impl App {
 
     /// The network or a store has something to say, or the timer is over.
     pub fn news(self: &Rc<Self>, env: &mut Env) -> Result<()> {
-        let (events, stored) = (self.net.events(), self.stores.borrow().events());
+        let stored = self.stores.borrow().events();
         let files = self.files.events();
         // Whatever still has to wait sets it again.
         self.timer.at.set(None);
         let heard = notices::take();
+        let mut has_more = false;
         self.run(env, |client, now| {
             let mut todo = Vec::new();
             for heard in heard {
@@ -1153,9 +1167,9 @@ impl App {
                     }
                 }
             }
-            for event in events {
-                todo.extend(client.handle(event, now));
-            }
+            let (own, more) = client.hear_some(|most| self.net.some_events(most), now);
+            todo.extend(own);
+            has_more = more;
             for event in stored {
                 todo.extend(client.stored(event, now));
             }
@@ -1168,7 +1182,11 @@ impl App {
             }
             todo.extend(client.tick(now));
             todo
-        })
+        })?;
+        if has_more {
+            self.timer.come_back(env)?;
+        }
+        Ok(())
     }
 
     pub fn network(self: &Rc<Self>, env: &mut Env, there: bool) -> Result<()> {

@@ -9,6 +9,7 @@ pub mod account;
 pub mod alerts;
 pub mod apart;
 pub mod asking;
+mod before;
 pub mod calling;
 pub mod channels;
 pub mod chat;
@@ -91,6 +92,11 @@ const UNOPENED: &str = "This phone can’t open the messages that it kept for th
 const UNCLEARED: &str = "You’re signed out, but some of the data may still be on this phone. It goes when \
     you remove the app.";
 
+/// How many events of the network the main thread takes at once, as on a desktop.
+const AT_ONCE: usize = 32;
+/// How many milliseconds it has for everything else, if there are more.
+pub const TURN: u64 = 5;
+
 /// What can be open in a workspace, on top of its channels.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Pane {
@@ -123,6 +129,8 @@ enum Pane {
     ForYou,
     /// The call that someone is in, by its account.
     Call(u64),
+    /// Before the call of this channel.
+    Before(Id),
     /// What someone chose for calls on this phone.
     Tuning,
     /// What others made that is in the app.
@@ -154,6 +162,7 @@ impl Pane {
             | Self::Rescued
             | Self::Search
             | Self::Pins(_)
+            | Self::Before(_)
             | Self::ForYou
             | Self::Licences
             | Self::Licence(_)
@@ -632,6 +641,24 @@ impl Client {
         }
     }
 
+    /// Takes a part of what the network has, and says whether there may be more. Then come back
+    /// after [`TURN`], and let the main thread do something else before that. A server that never
+    /// stops sending would otherwise leave no time for a tap, not even for signing out of it.
+    ///
+    /// `take` is [`Net::some_events`](aulora_account::thread::Net::some_events).
+    pub fn hear_some(
+        &mut self,
+        take: impl FnOnce(usize) -> (Vec<Event>, bool),
+        now: Now,
+    ) -> (Vec<Do>, bool) {
+        let (events, more) = take(AT_ONCE);
+        let mut out = vec![];
+        for event in events {
+            out.extend(self.handle(event, now));
+        }
+        (out, more)
+    }
+
     pub fn handle(&mut self, event: Event, now: Now) -> Vec<Do> {
         self.log.heard(&event, now);
         self.run(now, |accounts| accounts.handle(event, now))
@@ -756,6 +783,10 @@ impl Client {
             Action::Channels(number, act) => return self.channels_act(*number, act, now),
             Action::OpenChannel(account, channel) => {
                 self.notice = None;
+                // Someone may have come to the page before its call from there.
+                if self.panes.top() == Some(&Pane::Before(channel.clone())) {
+                    self.panes.back();
+                }
                 let room = Room {
                     account: *account,
                     channel: channel.clone(),
@@ -1028,6 +1059,7 @@ impl Client {
         match pane {
             Pane::People(pane) => return self.people_view(account, pane, notice),
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
+            Pane::Before(channel) => return self.before_view(account, channel, notice),
             Pane::Tuning => return self.tuning_view(account, notice),
             Pane::Pins(room) => return self.pins_view(room, notice),
             Pane::Threads => return self.threads_view(account, notice),
@@ -1041,6 +1073,7 @@ impl Client {
             | Pane::Own(_)
             | Pane::People(_)
             | Pane::Channels(_)
+            | Pane::Before(_)
             | Pane::Tuning
             | Pane::Pins(_)
             | Pane::Threads

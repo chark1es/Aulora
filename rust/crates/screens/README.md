@@ -18,7 +18,7 @@ desktop has its own screens.
 | [`asking`](src/asking.rs) | A question before something happens, and one out of several |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
 | [`reacting`](src/reacting.rs) | All emojis, to react with one |
-| [`calling`](src/calling.rs) | The call that someone is in |
+| [`calling`](src/calling.rs), [`before`](src/before.rs) | The call that someone is in, and the page before one in a voice channel |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
 | [`alerts`](src/alerts.rs), [`reach`](src/reach.rs) | Notices of the system, and whether a server can wake this phone |
@@ -217,6 +217,12 @@ Besides its words, a `Row` can have:
 
 What changes while a screen is open belongs into its rows or its `Page`, and never into its `Shape`: another shape is
 another screen, and takes the keyboard away. Only the buttons may change.
+
+## A server that never stops sending
+
+An app hands everything of the network to `hear_some`, and never all of `Net::events` at once. If that says that there is
+more, the app comes back after `TURN` milliseconds, and its main thread does everything else before that. Otherwise one
+broken or hostile server would freeze the app for all, and nobody could sign out of it.
 
 ## Search
 

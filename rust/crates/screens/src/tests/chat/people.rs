@@ -36,10 +36,12 @@ impl Phone {
 
     /// Something happened, on any stream.
     pub(super) fn tell(&mut self, stream: &str, kind: &str, data: Value) {
-        self.seq += 1;
+        let seq = self.seqs.entry(stream.to_owned()).or_insert(1);
+        *seq += 1;
+        let seq = *seq;
         self.hear(Server::Event {
             stream: stream.into(),
-            seq: self.seq,
+            seq,
             kind: kind.into(),
             data: Some(data),
         });
@@ -337,4 +339,29 @@ fn whoever_wrote_something_gets_a_picture_and_a_color() {
         assert!(aulora_people::colors::is_readable(light, page));
     }
     assert_ne!(phone.client.look_of(account, &user), before);
+}
+
+#[test]
+fn whoever_comes_back_to_a_conversation_sees_its_people_again() {
+    const BY_ID: &str = "/v2/query/people.by_id";
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let (account, user) = (phone.account, id("theo"));
+    let mut theo = theo();
+    theo["avatar"] = "file1".into();
+    let picture = |phone: &Phone| phone.client.face(account, &user).unwrap().picture;
+    phone.pass(100);
+    phone.answer(BY_ID, json!([theo]));
+    assert_eq!(picture(&phone), Some((account, id("file1"))));
+
+    let mut nobody = access(&[], false);
+    nobody["me"] = Value::Null;
+    phone.tell("workspace", "access", nobody);
+    assert_eq!(picture(&phone), None);
+
+    let mut general = channel("general", "text", 0);
+    general["permissions"] = json!(Permissions::ALL);
+    phone.tell("user:mira", "access", access(&[general], false));
+    phone.pass(100);
+    phone.answer(BY_ID, json!([theo]));
+    assert_eq!(picture(&phone), Some((account, id("file1"))));
 }

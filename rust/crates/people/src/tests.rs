@@ -5,7 +5,10 @@ mod list;
 mod notes;
 mod places;
 
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+};
 
 use aulora_account::{
     Account, Accounts, Chance, Do, Event, Kept, Now, Saved, Timer,
@@ -54,7 +57,8 @@ struct App {
     ticks: u64,
     wake: Option<u64>,
     retry: Option<Timer>,
-    seq: i64,
+    /// The last event of each stream since its snapshot. The connection takes a gap for a loss.
+    seqs: BTreeMap<String, i64>,
     says: Vec<Say>,
     /// The questions that wait for an answer: ticket, name and arguments.
     waiting: Vec<(u64, String, Value)>,
@@ -95,7 +99,7 @@ impl App {
             ticks: 0,
             wake: None,
             retry: None,
-            seq: 1,
+            seqs: BTreeMap::new(),
             says: vec![],
             waiting: vec![],
             sent: vec![],
@@ -191,6 +195,7 @@ impl App {
             user: id("mira"),
             session: id("s1"),
         });
+        self.seqs.clear();
         let own = json!({"me": {"choice": "automatic",
             "presence": {"user": "mira", "status": "online", "text": null, "version": 1}}});
         for (stream, data) in [
@@ -212,10 +217,12 @@ impl App {
     }
 
     fn event(&mut self, stream: &str, kind: &str, data: Value) {
-        self.seq += 1;
+        let seq = self.seqs.entry(stream.to_owned()).or_insert(1);
+        *seq += 1;
+        let seq = *seq;
         self.hear(Server::Event {
             stream: stream.into(),
-            seq: self.seq,
+            seq,
             kind: kind.into(),
             data: Some(data),
         });
