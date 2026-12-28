@@ -13,7 +13,7 @@ use aulora_api::Id;
 use aulora_feature::account;
 use aulora_settings::{Area, Page};
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{App, AppContext as _, SharedString};
 
 use crate::view::{SettingsScreen, View};
@@ -131,6 +131,11 @@ impl Feature for Pages {
             return Some(self.name.into());
         }
         page_at(route).map(|page| page.title().into())
+    }
+
+    /// The IDs are the server's, or names of pages. They tell nothing by themselves.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
     }
 
     fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {
