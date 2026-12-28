@@ -1198,6 +1198,53 @@ fn any_emoji_can_be_found_with_the_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_group_that_is_marked_follows_the_wheel(cx: &mut TestAppContext) {
+    use aulora_client_emoji::Group;
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Ready?")], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.tab_to("Add an emoji", cx);
+    stage.press("enter", cx);
+    let names = Group::ALL.map(Group::name);
+    // Where the marked one stands among all groups.
+    let marked = |stage: &Stage, cx: &mut TestAppContext| {
+        let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+        let nodes = page["nodes"].as_object().unwrap().values();
+        let marked = nodes.filter(|node| node["aria"]["selected"] == true);
+        let marked = marked.filter_map(|node| {
+            let label = node["aria"]["label"].as_str()?;
+            names.iter().position(|name| *name == label)
+        });
+        marked.collect::<Vec<_>>()
+    };
+    // Turns the wheel all over the window, so some of it is over the emojis.
+    let wheel = |stage: &Stage, by: f32, cx: &mut TestAppContext| {
+        let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+        for x in (50_u16..1440).step_by(100) {
+            for y in (50_u16..900).step_by(100) {
+                view.simulate_event(ScrollEvent {
+                    position: point(px(x.into()), px(y.into())),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+                    ..ScrollEvent::default()
+                });
+            }
+        }
+        view.run_until_parked();
+    };
+    assert_eq!(marked(&stage, cx), [0]);
+    wheel(&stage, -300., cx);
+    let first = marked(&stage, cx);
+    assert!(first.len() == 1 && first[0] > 0, "{first:?}");
+    wheel(&stage, -300., cx);
+    let second = marked(&stage, cx);
+    assert!(second.len() == 1 && second[0] > first[0], "{second:?}");
+    wheel(&stage, 3_000., cx);
+    assert_eq!(marked(&stage, cx), [0]);
+}
+
+#[gpui::test]
 fn files_are_chosen_sent_shown_and_saved(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("aulora-chat-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
