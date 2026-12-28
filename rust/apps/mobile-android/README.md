@@ -49,7 +49,7 @@ differently for them.
 
 | Criterion | Evidence |
 | --- | --- |
-| Generated JNI for the activity, adapter, service and listeners | One table for each APK in [bridge-generator](../../crates/bridge-generator/src). CI writes the code again and compares it with `generated` |
+| Generated JNI for the activity, adapter, service and listeners | One table for each APK in the [bridge generator](../../crates/bridge-generator/src/lib.rs). CI writes the code again and compares it with `generated` |
 | Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, aligned for 16 KB pages, every class that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
 | RecyclerView timeline | [timeline](device/checks/timeline.rs): 10,000 messages of mixed height in a few recycled rows. Older ones arrive above without moving the page. Keyboard focus comes back to a row that was recycled |
 | Text composition and keyboard | [typing](device/checks/typing.rs): a scripted keyboard composes through Android's input connection. Japanese, emoji and right-to-left text are sent exactly once. The message field stays above the keyboard, even one that claims the whole screen |
