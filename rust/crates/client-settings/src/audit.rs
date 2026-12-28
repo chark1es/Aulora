@@ -2,7 +2,7 @@
 
 use aulora_api::{
     Id,
-    access::{Addon, AuditEntry, Permissions},
+    access::{AuditEntry, Permissions},
 };
 use serde_json::Value;
 

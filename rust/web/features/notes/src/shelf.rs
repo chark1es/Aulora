@@ -4,6 +4,7 @@ use aulora_api::{
     notes::{
         FolderChange, GetNote, Library, ListNotes, NoteChange, NoteSummary, TagChange, UpdateNote,
     },
+    read,
 };
 use aulora_client_notes::{Order, Rights, Shelves};
 use aulora_web_client::{StreamUpdate, Subscription};

@@ -3,6 +3,7 @@ use crate::card::board_stream;
 use aulora_api::{
     Id,
     board::{Board, BoardSnapshot, CardChange, CardSummary, ColumnOrder, UpdateBoard},
+    read,
 };
 use aulora_client_board::{Live, Rights, Slot, Step};
 use aulora_web_client::{StreamUpdate, Subscription};

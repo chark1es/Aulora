@@ -3,6 +3,7 @@ use crate::model::Open;
 use aulora_api::{
     Code, Id,
     board::{Activity, Card, CardSnapshot, CardSummary, CommentChange, Comments, GetCard},
+    read,
 };
 use aulora_client_board::{Change, Detail, Next, Rights};
 use aulora_web_client::{StreamUpdate, Subscription};
