@@ -41,6 +41,7 @@ pub enum Work {
     Boards(Box<aulora_boards::Job>),
     /// Comes back after everything that was given for boards before it.
     BoardsRest,
+    Notes(aulora_notebook::Job),
     Settings(Box<setting::Job>),
     /// For any part that keeps only words.
     Words(keeping::Job),
@@ -52,6 +53,7 @@ pub enum Backs {
     Chat(Vec<Back>),
     Boards(Option<Box<aulora_boards::Back>>),
     BoardsRest,
+    Notes(Vec<aulora_notebook::Back>),
     Settings(Option<Box<setting::Back>>),
     Words(Option<keeping::Back>),
 }
@@ -63,6 +65,7 @@ impl Backs {
             Self::Chat(backs) => backs.is_empty(),
             Self::Boards(back) => back.is_none(),
             Self::BoardsRest => false,
+            Self::Notes(backs) => backs.is_empty(),
             Self::Settings(back) => back.is_none(),
             Self::Words(back) => back.is_none(),
         }
@@ -74,6 +77,7 @@ impl Backs {
 pub struct Hands {
     drawer: Drawer,
     cabinet: aulora_boards::Cabinet,
+    keeper: aulora_notebook::Keeper,
 }
 
 impl Hands {
@@ -82,6 +86,7 @@ impl Hands {
             Work::Chat(job) => Backs::Chat(self.drawer.run(store, job)),
             Work::Boards(job) => Backs::Boards(self.cabinet.run(store, *job).map(Box::new)),
             Work::BoardsRest => Backs::BoardsRest,
+            Work::Notes(job) => Backs::Notes(self.keeper.run(store, job)),
             Work::Settings(job) => Backs::Settings(job.run(store).map(Box::new)),
             Work::Words(job) => Backs::Words(job.run(store)),
         }

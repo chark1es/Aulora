@@ -17,8 +17,10 @@ aulora-client-chat = { path = "../client-chat" }
 aulora-client-clean = { path = "../client-clean" }
 aulora-client-emoji = { path = "../client-emoji" }
 aulora-client-files = { path = "../client-files" }
+aulora-client-notes = { path = "../client-notes" }
 aulora-client-notices = { path = "../notices" }
 aulora-conversation = { path = "../conversation" }
+aulora-notebook = { path = "../notebook" }
 # Without its features it is plain Rust. The apps add LiveKit.
 aulora-media = { path = "../media", default-features = false }
 aulora-notices = { path = "../../licenses/notices" }

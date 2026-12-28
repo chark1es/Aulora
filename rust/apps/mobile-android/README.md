@@ -399,6 +399,8 @@ The [checks](device/checks/server.rs) then do what a person does, also [on board
 - A card is made on a board, moved from its menu, and found in the next column with a swipe.
 - Somebody else changes the title that this person is writing, and both titles are there to choose from.
 - Somebody takes a board away while this person writes on it. The board goes, and the words stay for copying.
+- In a note, "Undo" takes back a mark for Markdown and leaves the words before it. A letter takes at most one
+  frame longer in 500 paragraphs than in a few words, and beside such a long text it still says "Saved".
 - After signing out nothing is left, also after a restart.
 - Someone outside the workspace pastes an invite, and the channels appear.
 - [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is

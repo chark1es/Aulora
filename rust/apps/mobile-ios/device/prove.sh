@@ -346,6 +346,13 @@ check_server() {
   else
     said+=("iOS $version: no photo was sent, because the phone has none")
   fi
+  step "a note doesn't have what nobody typed" "${run[@]}" testNoteWrite 0/1 type || true
+  step "no change of somebody else is made up" \
+    "${run[@]}" testNoteTwoWrite 0/1 notes.update || true
+  step "no draft is made up" "${run[@]}" testNoteStays 0/1 type || true
+  step "a text doesn't grow by itself" "${run[@]}" testNoteGrows 0/1 type || true
+  step "notes that nobody takes away stay" \
+    "${run[@]}" testNoteLost 0/1 access.unassign_role || true
 
   "${all[@]}" "signed in" \
     testBoardLost passed "a lost board goes, and the words for it stay" \
@@ -355,6 +362,12 @@ check_server() {
     testServerNews passed "what somebody else writes comes in" \
     testServerReturns passed "the app opens there again, and the lists are behind it" \
     testServerStays passed "they are still signed in after a restart" \
+    testNoteWrite passed "a note is written, marked and read" \
+    testNoteTwoWrite passed "two write in a note, and the cursor stays" \
+    testNoteStays passed "a draft is there after the app was ended" \
+    testNoteGrows passed "a text grows while someone types, and the cursor stays" \
+    testNoteLost passed "lost notes go, and the words for them stay" \
+    testNoteTyping passed "a letter is as fast in a long note" \
     testTalkAnswer passed "they answer one message" \
     testTalkAudit passed "everyone can use the conversations" \
     testTalkNoCalls passed "a server without calls says so" \
@@ -362,6 +375,8 @@ check_server() {
     testTalkReaction passed "an emoji is found by its name, and said by it" \
     testTalkSearch passed "the search leads to a message, and back" \
     testTalkTitle failed "the usual letters aren't taken for the largest ones" || true
+  # Also if it was too slow.
+  said+=("iOS $version: $(grep -ohm 1 'measured: .*' "$log" || echo 'measured: nothing')")
   xcrun simctl ui "$2" content_size accessibility-extra-extra-extra-large || true
   "${all[@]}" "with the largest letters" \
     testTalkTitle passed "a title keeps its place beside its buttons" || true

@@ -8,6 +8,7 @@ mod channels;
 mod files;
 mod flood;
 mod lists;
+mod notes;
 mod own;
 mod people;
 mod reacting;
@@ -655,7 +656,7 @@ fn words_for_a_conversation_that_is_gone_can_be_copied() {
         },
     });
     let shown = view(&mut phone.client);
-    assert_eq!(shown.shape.title, "Not sent");
+    assert_eq!(shown.shape.title, "What you wrote");
     assert!(shown.shape.text.unwrap().ends_with("a thought"));
     phone.act(&Action::CopyRescued);
     assert_eq!(phone.client.hints(), [Hint::Copy("a thought".into())]);

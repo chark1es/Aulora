@@ -444,6 +444,12 @@ impl Element {
         self.is_there() && unsafe { msg_send![&*self.object, isEnabled] }
     }
 
+    /// Whether a finger could reach it now: it is in view, and nothing lies on it.
+    pub fn is_in_view(&self) -> bool {
+        // SAFETY: a property that every element has.
+        unsafe { msg_send![&*self.object, isHittable] }
+    }
+
     /// What a field holds.
     pub fn text(&self) -> String {
         self.wait();

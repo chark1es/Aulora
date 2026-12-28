@@ -143,6 +143,8 @@ pub(crate) enum Loss {
     Messages,
     /// The same for something on a board.
     Boards,
+    /// The same for the text of a note.
+    Notes,
     /// Something isn't saved, or nobody knows yet whether there is anything.
     Perhaps,
     Nothing,
@@ -156,6 +158,7 @@ impl Loss {
             Self::Boards => {
                 format!("Changes to boards that aren’t saved yet will be lost. {words}")
             }
+            Self::Notes => format!("Changes to notes that aren’t saved yet will be lost. {words}"),
             Self::Perhaps => {
                 format!("Whatever you haven’t sent or saved yet will be lost. {words}")
             }
@@ -507,8 +510,8 @@ impl Client {
     }
 
     /// Looks everywhere for something that the server doesn't have: in the conversations that
-    /// are open, among the files on their way into a message, on every board, and in what the
-    /// store has said.
+    /// are open, among the files on their way into a message, on every board, in every note, and
+    /// in what the store has said.
     fn loss(&self, own: &Account, settings: &Settings) -> Loss {
         let account = own.number;
         let talks = self.rooms.talks(account);
@@ -527,11 +530,18 @@ impl Client {
         let has_none = has_words == Some(false) && own.lists.has_all_channels();
         let has_messages =
             writes || files.any(|(number, _)| *number == account) || has_words == Some(true);
-        let may_have_more = !has_none || !settings.changed_pages().is_empty();
-        match (has_messages, on_boards) {
-            (true, Some(false)) => Loss::Messages,
-            (false, Some(true)) if !may_have_more => Loss::Boards,
-            (false, Some(false)) if !may_have_more => Loss::Nothing,
+        // What somebody wrote where they can't be any more waits for them to copy it, and is
+        // nowhere else.
+        let mut rescued = self.rescued.iter();
+        let may_have_more = !has_none
+            || !settings.changed_pages().is_empty()
+            || rescued.any(|(number, _)| *number == account);
+        let in_notes = self.sections.notes.has_unsaved(account);
+        match (has_messages, on_boards, in_notes) {
+            (true, Some(false), Some(false)) => Loss::Messages,
+            (false, Some(true), Some(false)) if !may_have_more => Loss::Boards,
+            (false, Some(false), Some(true)) if !may_have_more => Loss::Notes,
+            (false, Some(false), Some(false)) if !may_have_more => Loss::Nothing,
             // Both, or nobody knows yet.
             _ => Loss::Perhaps,
         }

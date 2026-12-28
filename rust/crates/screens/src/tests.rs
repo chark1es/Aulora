@@ -30,10 +30,10 @@ fn later(ticks: u64) -> Now {
 fn chance() -> Chance {
     fn bytes() -> Option<[u8; 64]> {
         thread_local! {
-            static COUNT: Cell<u8> = const { Cell::new(0) };
+            static COUNT: Cell<u64> = const { Cell::new(0) };
         }
         let mut bytes = std::array::from_fn(|at| at as u8);
-        bytes[0] = COUNT.replace(COUNT.get().wrapping_add(1));
+        bytes[..8].copy_from_slice(&COUNT.replace(COUNT.get() + 1).to_be_bytes());
         Some(bytes)
     }
     Chance { unit: || 1., bytes }

@@ -123,11 +123,11 @@ pub fn loses_it(phone: &Phone) -> Outcome {
     field(phone, DESCRIPTION)?;
     phone.set_text(DESCRIPTION, WORDS)?;
     phone.find("Not saved yet")?;
-    ensure!(!phone.shows("Not sent")?, "the board is gone already");
+    ensure!(!phone.shows("What you wrote")?, "the board is gone already");
     let args = format!(r#"{{"board": {id}, "revision": 0, "private": true, "members": []}}"#);
     does("mira", "board.share", &args)?;
     // Theo's own words are all that is left.
-    phone.find("Not sent")?;
+    phone.find("What you wrote")?;
     let nodes = phone.app()?;
     ensure!(
         nodes.iter().any(|node| node.label().contains(WORDS)),
@@ -138,6 +138,6 @@ pub fn loses_it(phone: &Phone) -> Outcome {
     phone.until("end of the lost board", 15, || {
         let nodes = phone.app()?;
         let mut left = nodes.iter().map(|node| node.label());
-        Ok((!left.any(|label| label == "Not sent" || label.contains(&title))).then_some(()))
+        Ok((!left.any(|label| label == "What you wrote" || label.contains(&title))).then_some(()))
     })
 }

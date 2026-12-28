@@ -10,6 +10,7 @@ use aulora_client_chat::{
     merge::{carry, follow},
     text::{from_utf16, to_utf16},
 };
+use aulora_client_notes::{Mark, mark};
 
 /// Put this into the field. There is none while it has the right text already, so that a
 /// keyboard which is composing is left alone.
@@ -19,6 +20,15 @@ pub struct Fill {
     /// What is selected then, or an empty part where the caret goes, in UTF-16 units. Nothing
     /// if nobody was in the field yet.
     pub chosen: Option<Range<usize>>,
+}
+
+/// Replace this part of the field, and select that afterwards. All of it is in UTF-16 units.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub place: Range<usize>,
+    pub with: String,
+    /// In the new text.
+    pub chosen: Range<usize>,
 }
 
 /// For a field of one line: a break in what someone pasted becomes a blank. Do it with what
@@ -98,6 +108,20 @@ impl Held {
     /// Whether the keyboard composes a word. Nothing else may change the text then.
     pub fn is_composing(&self) -> bool {
         self.is_composing
+    }
+
+    /// Marks what is selected, or takes the mark away.
+    pub fn mark(&self, sign: Mark) -> Option<Change> {
+        let text = self.has.as_deref().filter(|_| !self.is_composing)?;
+        let chosen = self.chosen();
+        let edit = mark(text, chosen.start, chosen.end, sign);
+        let new = format!("{}{}{}", &text[..edit.start], edit.with, &text[edit.end..]);
+        let (from, to) = edit.select;
+        Some(Change {
+            place: to_utf16(text, edit.start)..to_utf16(text, edit.end),
+            chosen: to_utf16(&new, from)..to_utf16(&new, to),
+            with: edit.with,
+        })
     }
 
     /// What the app has to put into the field so that it shows `known`.
@@ -189,6 +213,28 @@ mod tests {
     }
 
     #[test]
+    fn a_line_break_does_not_stay_in_a_field_of_one_line() {
+        let mut held = filled("Trip", 4);
+        let known = one_line(held.wrote("Trip\r\nto\nAlps".into(), 13..13, false, "Trip"));
+        assert_eq!(known, "Trip to Alps");
+        let fill = held.fill(&known).unwrap();
+        assert_eq!((fill.text, fill.chosen), (known.clone(), Some(12..12)));
+        held.wrote(known.clone(), 12..12, false, &known);
+        assert_eq!(held.fill(&known), None);
+    }
+
+    #[test]
+    fn a_mark_goes_around_what_is_selected() {
+        let mut held = filled("🌲 bring maps", 0);
+        held.chose(3..8);
+        let bold = held.mark(Mark::Bold).unwrap();
+        assert_eq!((bold.place, bold.with.as_str()), (3..8, "**bring**"));
+        assert_eq!(bold.chosen, 5..10);
+        held.wrote("🌲 bring maps".into(), 3..8, true, "🌲 bring maps");
+        assert_eq!(held.mark(Mark::Bold), None);
+    }
+
+    #[test]
     fn a_word_that_is_being_composed_stays_in_the_field() {
         let mut held = filled("maps", 4);
         let composing = held.wrote("maps ち".into(), 6..6, true, "maps");
@@ -205,16 +251,5 @@ mod tests {
         assert_eq!(known, "two maps 地図");
         let fill = held.fill(&known).unwrap();
         assert_eq!((fill.text, fill.chosen), (known, Some(11..11)));
-    }
-
-    #[test]
-    fn a_line_break_does_not_stay_in_a_field_of_one_line() {
-        let mut held = filled("Trip", 4);
-        let known = one_line(held.wrote("Trip\r\nto\nAlps".into(), 13..13, false, "Trip"));
-        assert_eq!(known, "Trip to Alps");
-        let fill = held.fill(&known).unwrap();
-        assert_eq!((fill.text, fill.chosen), (known.clone(), Some(12..12)));
-        held.wrote(known.clone(), 12..12, false, &known);
-        assert_eq!(held.fill(&known), None);
     }
 }

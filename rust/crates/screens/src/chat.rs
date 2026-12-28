@@ -581,7 +581,8 @@ impl Client {
     /// Opens the conversations of whatever is open now, and closes the others. Then passes
     /// on what they said, which can open something else.
     pub(crate) fn sync(&mut self, now: Now) -> Vec<Do> {
-        let mut out = self.follow_panes(now);
+        let mut out = self.follow_notes(now);
+        out.extend(self.follow_panes(now));
         while !self.rooms.says.is_empty() || self.wanted() != self.shown {
             for (account, say) in std::mem::take(&mut self.rooms.says) {
                 out.extend(self.hear(account, say));
@@ -1537,8 +1538,8 @@ pub(crate) fn deleting() -> View {
 /// Words that nobody received. This is the only place where they still are.
 pub(crate) fn rescued(words: &str) -> View {
     form(
-        "Not sent",
-        format!("You can’t see where this belonged any more. This is what you wrote:\n\n{words}"),
+        "What you wrote",
+        format!("You can’t open the place any more where you wrote this:\n\n{words}"),
         vec![
             Button::main(Action::CopyRescued, "Copy"),
             Button::other(Action::Back, "Discard"),

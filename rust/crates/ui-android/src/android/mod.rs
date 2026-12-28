@@ -34,6 +34,7 @@ macro_rules! bind {
                 Cursor => "android.database.Cursor",
                 Display => "android.view.Display",
                 DisplayMetrics => "android.util.DisplayMetrics",
+                Editable => "android.text.Editable",
                 Drawable => "android.graphics.drawable.Drawable",
                 Executor => "java.util.concurrent.Executor",
                 File => "java.io.File",

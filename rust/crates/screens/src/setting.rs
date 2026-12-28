@@ -634,7 +634,7 @@ impl Part for Desks {
 fn written(paper: &Paper) -> Option<(&Page, &[Field])> {
     match paper {
         Paper::Setting(page, fields) => Some((page, fields)),
-        Paper::Board(_) | Paper::People(_) => None,
+        Paper::Board(_) | Paper::Note(_) | Paper::NoteName(_) | Paper::People(_) => None,
     }
 }
 

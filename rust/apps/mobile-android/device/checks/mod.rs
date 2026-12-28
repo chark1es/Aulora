@@ -55,6 +55,14 @@ const SERVER: &[(&str, Check)] = &[
         server::keeps_the_title,
     ),
     (
+        "server: a note is written, marked and read",
+        server::writes_a_note,
+    ),
+    (
+        "server: a letter takes no longer in a long note",
+        server::types_in_a_long_note,
+    ),
+    (
         "server: a server without calls says so",
         server::explains_calls,
     ),
@@ -193,11 +201,14 @@ const TRIAL: &[(&str, Check)] = &[
 
 /// Fails the check, with what was expected.
 macro_rules! ensure {
-    ($condition:expr, $($message:tt)+) => {
-        if !$condition {
+    ($condition:expr, $($message:tt)+) => {{
+        // By itself, because a comparison with something that isn't a number doesn't hold either,
+        // and Clippy doesn't want that to depend on a `!` before it.
+        let holds: bool = $condition;
+        if !holds {
             return Err(format!($($message)+));
         }
-    };
+    }};
 }
 use ensure;
 

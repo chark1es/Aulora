@@ -120,6 +120,9 @@ the largest letters and keeps pictures of four screens, for people to look at.
 **Boards** have theirs in [`boards.rs`](../../rust/apps/mobile-ios/device/boards.rs): it makes and moves a card, writes the
 same title as somebody else, and loses a board in the middle of a sentence. Android's checks do the same.
 
+**Notes** have theirs in [`notes.rs`](../../rust/apps/mobile-ios/device/notes.rs): writing with a button for Markdown and
+"Undo", somebody else who writes at the same time, a draft after the app was ended, a text that grows, and lost access.
+
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends
 those messages.

@@ -12,6 +12,7 @@ desktop has its own screens.
 | [`panes`](src/panes.rs) | What is open in every workspace |
 | [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
 | [`sections`](src/sections.rs) | The parts of a workspace beside its conversations, and what the client needs from each |
+| [`notes`](src/notes/mod.rs) | The library of notes, a note to read and to write in, its history, and what others change meanwhile |
 | [`paper`](src/paper.rs) | A screen on which someone writes a text that stays: its fields and its buttons |
 | [`input`](src/input.rs) | A field for a text that others may change at the same time |
 | [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
@@ -200,6 +201,7 @@ meanwhile.
 | `wrote_page((account, paper, field), typing, now)` | The field has this text now, with this selected, and the keyboard is composing or not |
 | `chose((account, paper, field), chosen)` | Only the caret or the selection moved |
 | `take_offer((account, paper, field), name, now)` | Someone took one of the names on offer |
+| `mark((account, paper, field), format)` | One of `paper::FORMATS`, the buttons for Markdown. Put what comes back into the field as if someone had typed it, so that the system can undo it |
 
 `Field::fill` is only there if the field needs another text, and never while the keyboard composes: what others wrote
 then waits, and both become one text afterwards. After a fill, the app calls `wrote_page` as if someone had typed it.
@@ -231,6 +233,16 @@ Besides its words, a `Row` can have:
 
 What changes while a screen is open belongs into its rows or its `Page`, and never into its `Shape`: another shape is
 another screen, and takes the keyboard away. Only the buttons may change.
+
+### Notes
+
+`aulora-notebook` decides everything about notes, and [`notes`](src/notes/mod.rs) says what each screen shows.
+
+- **Reading comes first.** `Pane::Note` is a list whose rows have `Row::prose`. "Edit" opens `Pane::Write` above it,
+  which is a `Shape::paper`. Leaving that saves.
+- **The rows of a text aren't made anew with every letter,** only with the next pause: nobody sees them then.
+- **After a restart** the library, the note and its fields are open again. What someone wrote is a draft in the store.
+- **When access ends,** every screen of notes closes, on every stack. The person's own lines are offered for copying.
 
 ## A server that never stops sending
 

@@ -13,6 +13,7 @@ use crate::{
     calling::Act,
     channels,
     chat::{Does, Jump, Room},
+    notes,
     paper::Paper,
     people,
     pictures::Key,
@@ -41,6 +42,8 @@ pub enum Kind {
     Search,
     /// The same for cards on every board.
     SearchCards,
+    /// The same for notes.
+    SearchNotes,
     /// The same for people. The keyboard waits for a tap, because the list is there without it.
     Find,
 }
@@ -58,13 +61,17 @@ impl Kind {
             Self::Invite => "Invite link or code",
             Self::Search => "Search messages",
             Self::SearchCards => "Search cards",
+            Self::SearchNotes => "Search notes",
             Self::Find => "Find by name",
         }
     }
 
     /// Whether it stands above a list, which then shows what is found.
     pub fn is_search(self) -> bool {
-        matches!(self, Self::Search | Self::SearchCards | Self::Find)
+        matches!(
+            self,
+            Self::Search | Self::SearchCards | Self::SearchNotes | Self::Find
+        )
     }
 
     /// Whether the keyboard opens with the screen.
@@ -144,11 +151,13 @@ pub enum Action {
     OpenLicence(u64, usize),
     /// Something of a board, by its account.
     Board(u64, board::Act),
+    /// Something of the notes, by its account.
+    Notes(u64, notes::Act),
     /// Something of one's own account, or of this phone.
     Own(u64, account::Act),
     /// A button below the fields of a page of settings.
     Setting(u64, setting::Act),
-    /// What someone wrote for a conversation that is gone.
+    /// What someone wrote for something that they can't see any more.
     CopyRescued,
     /// Something about people, or about channels beside what is said in them.
     People(u64, people::Act),

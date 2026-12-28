@@ -2,8 +2,9 @@
 // notes, a board, and more channels. Mira may do everything there. Theo may only read notes, and change
 // boards. Each comes from a role that nobody else has, so that a check can take it away.
 //
-// usage: sections.mjs <file for the IDs> <photo>. act.mjs reads the first, and photo.mjs has
-// written the second.
+// usage: sections.mjs <file for the IDs> [<photo>]. act.mjs reads the first, and photo.mjs has
+// written the second. The channels for the iPhone's checks are only made with it: on Android they
+// would push others off the screen, and its checks only know what is on it.
 // Needs NODE_EXTRA_CA_CERTS with the authority of the server.
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -29,18 +30,21 @@ const role = { name: "Readers", permissions: bits([VIEW_NOTES]) };
 ids.notes = await run("access.create_role", role);
 await run("access.assign_role", { user: theo, role: ids.notes });
 
-// Where somebody writes while a check looks on.
-ids.lake = await run("access.create_channel", { kind: "text", name: "lake-path" });
-// This server has no calls, so nobody can talk in it.
-ids.fire = await run("access.create_channel", { kind: "voice", name: "fireside" });
-// Where a check writes more than a screen can show.
-ids.marks = await run("access.create_channel", { kind: "text", name: "trail-marks" });
-// With a photo that nobody has to send first. It is held sideways, so it is upright like this.
-ids.views = await run("access.create_channel", { kind: "text", name: "hut-views" });
-const about = { name: "hut.jpg", mime: "image/jpeg", dimensions: "768x1024" };
-const photo = await upload(ids.views, about, readFileSync(process.argv[3]));
-const view = { channel: ids.views, body: "From the lake", attachments: [photo] };
-await run("chat.send", view);
+const [file, picture] = process.argv.slice(2);
+if (picture) {
+  // Where somebody writes while a check looks on.
+  ids.lake = await run("access.create_channel", { kind: "text", name: "lake-path" });
+  // This server has no calls, so nobody can talk in it.
+  ids.fire = await run("access.create_channel", { kind: "voice", name: "fireside" });
+  // Where a check writes more than a screen can show.
+  ids.marks = await run("access.create_channel", { kind: "text", name: "trail-marks" });
+  // With a photo that nobody has to send first. It is held sideways, so it is upright like this.
+  ids.views = await run("access.create_channel", { kind: "text", name: "hut-views" });
+  const about = { name: "hut.jpg", mime: "image/jpeg", dimensions: "768x1024" };
+  const photo = await upload(ids.views, about, readFileSync(picture));
+  const view = { channel: ids.views, body: "From the lake", attachments: [photo] };
+  await run("chat.send", view);
+}
 
 // And everybody could change boards.
 const planners = { name: "Planners", permissions: bits([EDIT_KANBAN]) };
@@ -84,5 +88,5 @@ await run("notes.archive", { note: ids.old, archived: true });
 // The four usual columns come with it.
 ids.board = await run("board.create", { name: "Tour planning" });
 
-writeFileSync(process.argv[2], `${JSON.stringify(ids, null, 2)}\n`);
+writeFileSync(file, `${JSON.stringify(ids, null, 2)}\n`);
 console.log("the library and the board are ready for the checks");

@@ -158,6 +158,7 @@ bind! { TextView => "android.widget.TextView",
         fn get_selection_end() -> jint,
         fn get_selection_start() -> jint,
         fn get_text() -> JCharSequence,
+        fn on_text_context_menu_item(id: jint) -> jboolean,
         fn set_all_caps(caps: jboolean),
         fn set_ellipsize(place: TruncateAt),
         fn set_filters(filters: InputFilter[]),
@@ -200,6 +201,9 @@ bind! { EditText => "android.widget.EditText",
 }
 
 bind! { Spannable => "android.text.Spannable", }
+bind! { Editable => "android.text.Editable",
+    methods { fn replace(start: jint, end: jint, with: JCharSequence) -> Editable },
+}
 bind! { BaseInputConnection => "android.view.inputmethod.BaseInputConnection",
     methods { static fn get_composing_span_start(text: Spannable) -> jint },
 }

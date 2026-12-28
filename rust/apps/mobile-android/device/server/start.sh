@@ -87,8 +87,7 @@ else
     # Notes, a board, and somebody who does something while the app is open. It listens where
     # mira.mjs has LiveKit, so there is only one of them.
     ios=$(cd "$here/../../../mobile-ios/device" && pwd)
-    node "$here/photo.mjs" "$work/photo.jpg"
-    node "$ios/sections.mjs" "$out/ids.json" "$work/photo.jpg"
+    node "$ios/sections.mjs" "$out/ids.json"
     nohup node "$ios/act.mjs" "$out/ids.json" --listen >"$out/act.txt" 2>&1 &
 fi
 

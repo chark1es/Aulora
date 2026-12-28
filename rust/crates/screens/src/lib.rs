@@ -26,17 +26,16 @@ pub mod keeping;
 mod licences;
 mod log;
 pub mod naming;
+pub mod notes;
 pub mod panes;
 pub mod paper;
 pub mod people;
 pub mod pictures;
 mod pins;
-#[allow(dead_code, reason = "the first section uses all of it")]
 pub mod prose;
 mod reach;
 pub mod reacting;
 mod rooms;
-#[allow(dead_code, reason = "the first section uses it")]
 mod rows;
 mod searches;
 mod sections;
@@ -144,6 +143,8 @@ enum Pane {
     Licences,
     /// One of those.
     Licence(usize),
+    /// Something of the notes.
+    Notes(notes::Pane),
     /// Whether something should happen. Neither this nor the next one is ever in a file.
     #[serde(skip)]
     Ask(Box<Ask>),
@@ -159,6 +160,7 @@ impl Pane {
         match self {
             Self::Account | Self::Room(_) | Self::Threads | Self::Tuning => true,
             Self::Board(pane) => pane.lasts(),
+            Self::Notes(pane) => pane.lasts(),
             Self::Own(pane) => pane.lasts(),
             Self::People(pane) => pane.lasts(),
             Self::Channels(pane) => pane.lasts(),
@@ -496,6 +498,11 @@ impl Client {
                 Backs::BoardsRest => {
                     self.sections.board.rested(account);
                     vec![]
+                }
+                Backs::Notes(backs) => {
+                    let accounts = &mut self.accounts;
+                    let outcome = self.sections.notes.back(accounts, account, backs, now);
+                    self.take(outcome)
                 }
                 Backs::Settings(Some(back)) => {
                     let desks = &mut self.sections.setting;
@@ -910,6 +917,7 @@ impl Client {
                 self.hints.extend(hint);
                 return vec![];
             }
+            Action::Notes(account, act) => return self.notes_act(*account, act, now),
             Action::CopyRescued => {
                 let here = self.panes.here();
                 let own = self.rescued.iter().filter(|(own, _)| Some(own) == here);
@@ -984,7 +992,7 @@ impl Client {
             self.notice = None;
         }
         // Whatever was closed ends here, as after a tap. Otherwise the same search would open
-        // with the words from before.
+        // with the words from before, and nobody would save what was written there.
         let mut out = vec![];
         self.settled(&mut out, now);
         out
@@ -1092,6 +1100,7 @@ impl Client {
         }
         match pane {
             Pane::Board(pane) => return self.board_view(account, pane, notice),
+            Pane::Notes(pane) => return self.notes_view(account, pane, notice),
             Pane::People(pane) => return self.people_view(account, pane, notice),
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
             Pane::Reveal => return Some(self.reveal_view(account)),
@@ -1138,6 +1147,7 @@ impl Client {
                 licences::page(notices, *at)
             }
             Pane::Delete(..) => chat::deleting(),
+            Pane::Notes(_) => return None,
             Pane::Ask(ask) => asking::question(ask),
             Pane::Pick(pick) => asking::choices(pick),
             Pane::Emoji(..) => reacting::view(notice),
