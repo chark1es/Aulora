@@ -559,6 +559,13 @@ fn the_engine_hears_whether_the_workspace_lets_it_reduce_video() {
         };
         stage.hear(stage.sockets[0], frame);
     };
+    // Only a member follows the workspace.
+    let member = Server::Snapshot {
+        stream: "user:mira".into(),
+        head: 1,
+        data: fixtures::user(true, &[], false),
+    };
+    stage.hear(stage.sockets[0], member);
     // Before the engine starts, and during a call.
     say(&mut stage, Some(false));
     stage.seated();
