@@ -19,7 +19,9 @@ use aulora_client_files::viewer::{Can, Pdf};
 use aulora_drive::{Disk, Drive, Keeper, Now, Out, Part, Runner, Say, Step, To, others_read};
 use aulora_feature::{Access, Sending};
 use aulora_local_files::{disk, download, picture};
-use gpui::{App, Context, Entity, EventEmitter, RenderImage, Subscription, Task};
+use gpui::{
+    App, Context, Entity, EventEmitter, Global, RenderImage, Subscription, Task, WeakEntity,
+};
 
 use crate::adding::{Adding, Batch, Chosen, Goal, gather};
 
@@ -77,10 +79,27 @@ pub struct Files {
     _follows: [Subscription; 2],
 }
 
+/// The files of each account that has them open, by its number.
+#[derive(Default)]
+struct Known(HashMap<u64, WeakEntity<Files>>);
+impl Global for Known {}
+
 /// Every view of an account's files shares one.
 pub fn files(access: &Access, cx: &mut App) -> Entity<Files> {
     let own = access.clone();
-    access.share("files", cx, move |cx| Files::new(own, cx))
+    let files = access.share("files", cx, move |cx| Files::new(own, cx));
+    let known = &mut cx.default_global::<Known>().0;
+    known.retain(|_, files| files.upgrade().is_some());
+    known.insert(access.number(), files.downgrade());
+    files
+}
+
+/// Whether something of this account is lost if the app ends now.
+pub fn is_changing(number: u64, cx: &App) -> bool {
+    let known = cx.try_global::<Known>();
+    let files = known.and_then(|known| known.0.get(&number)?.upgrade());
+    let files = files.as_ref().map(|files| files.read(cx));
+    files.is_some_and(|files| files.drive(cx).is_some_and(Drive::has_changes))
 }
 
 impl Files {
