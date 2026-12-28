@@ -61,6 +61,11 @@ pub(crate) struct Page {
     /// For screen readers.
     spoken: SharedString,
     focus: FocusHandle,
+    /// Around everything on the page.
+    frame: FocusHandle,
+    /// Whether the keyboard was somewhere on the page when it was last anywhere.
+    holds: bool,
+    _lost: Option<Subscription>,
     _tabs: Option<Subscription>,
 }
 
@@ -91,6 +96,9 @@ impl Page {
             problem: None,
             spoken: SharedString::default(),
             focus: cx.focus_handle().tab_stop(true),
+            frame: cx.focus_handle(),
+            holds: false,
+            _lost: None,
             _tabs: None,
         }
     }
@@ -156,6 +164,21 @@ impl Page {
             _ => return,
         }
         cx.notify();
+    }
+
+    /// Whatever has the keyboard can go at any time, such as with a board that isn't for this
+    /// person any more. Without a new place for it, no key would do anything.
+    fn keep_keyboard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if w.focused(cx).is_some() {
+            self.holds = self.frame.contains_focused(w, cx);
+        }
+        if self._lost.is_none() {
+            self._lost = Some(cx.on_focus_lost(w, |this, w, cx| {
+                if this.holds {
+                    w.focus(&this.focus_handle(cx), cx);
+                }
+            }));
+        }
     }
 
     fn name_tab(&mut self, cx: &mut Context<Self>) {
@@ -279,18 +302,21 @@ impl Focusable for Page {
 
 impl Render for Page {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_keyboard(w, cx);
         // The tab was chosen before there was anything in it.
         if self.focus.is_focused(w) && self.open.is_some() {
             w.focus(&self.focus_handle(cx), cx);
         }
         let colors = self.host.colors(cx);
         let id = |name: &str| self.host.control_id(&format!("board.{name}"));
-        let page = col().size_full().bg(kit::color(colors.chat));
+        let page = col()
+            .size_full()
+            .track_focus(&self.frame)
+            .bg(kit::color(colors.chat));
         let Some(open) = &self.open else {
             let words = kit::status(colors, id("nobody"), "Nobody is signed in here.", false);
-            return page
-                .track_focus(&self.focus)
-                .child(div().p_6().child(words));
+            let nobody = div().size_full().p_6().track_focus(&self.focus);
+            return page.child(nobody.child(words));
         };
         let inner: AnyView = match &open.inner {
             Inner::Home(view) => view.clone().into(),

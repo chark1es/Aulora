@@ -212,6 +212,7 @@ fn a_full_board_draws_only_the_cards_in_view(cx: &mut TestAppContext) {
     assert!(page.contains("To do, 500 cards"));
     let drawn = page.matches("\"Card number ").count();
     assert!((1..120).contains(&drawn), "{drawn} rows");
+    assert!(page.contains("\"Card number 0\""), "it begins at the top");
     // To the last one and back, with the keyboard.
     tab_to(&stage, "Card number 0", cx);
     stage.press("end", cx);
