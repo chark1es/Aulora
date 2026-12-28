@@ -210,7 +210,7 @@ impl Actions {
 #[component]
 pub fn ActionDialogs(actions: Actions) -> impl IntoView {
     let opens = vec![actions.choosing, actions.editing, actions.deleting];
-    let dialogs = late(actions.room.shell, opens, Late::Message(actions));
+    let dialogs = late(actions.room.shell, opens, Late::Message(Box::new(actions)));
     view! {
         {actions.menu.draw()}
         {dialogs}
