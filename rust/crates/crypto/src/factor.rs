@@ -185,13 +185,13 @@ impl Keyring {
 fn open_legacy(auth_secret: &Secret, sealed: &str) -> Result<Secret, FactorError> {
     // `$ba$<version>$` needs Better Auth's `secrets` option, which 1.x never set.
     let raw = hex::decode(sealed).map_err(|_| FactorError::Unsupported)?;
-    let Some((nonce, data)) = raw.split_at_checked(NONCE_BYTES) else {
+    let Some((nonce, data)) = raw.split_first_chunk::<NONCE_BYTES>() else {
         return Err(FactorError::Unsupported);
     };
     // 1.x trimmed the variable before it gave the secret to Better Auth.
     let secret = std::str::from_utf8(auth_secret.expose()).map_err(|_| FactorError::Legacy)?;
     let key = Zeroizing::new(<[u8; 32]>::from(Sha256::digest(encoding::trim(secret))));
-    XChaCha20Poly1305::new(key.as_slice().into())
+    XChaCha20Poly1305::new((&*key).into())
         .decrypt(nonce.into(), data)
         .map(Secret::new)
         .map_err(|_| FactorError::Legacy)

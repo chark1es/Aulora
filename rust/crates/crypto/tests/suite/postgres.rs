@@ -74,11 +74,12 @@ impl Registry for PgRegistry {
                 .await?;
         rows.iter()
             .map(|row| {
+                let status: &str = row.try_get("status")?;
                 Ok(VersionRecord {
                     version: row.try_get("version")?,
                     provider: ProviderKind::parse(row.try_get("provider")?).ok_or("provider")?,
                     kek_id: row.try_get("kek_id")?,
-                    status: match row.try_get("status")? {
+                    status: match status {
                         "pending" => Status::Pending,
                         "active" => Status::Active,
                         _ => Status::Retired,
@@ -156,7 +157,13 @@ async fn the_registry_schema_supports_rotation() {
         return;
     };
     database.owner.execute(REGISTRY_SQL).await.unwrap();
-    let registry = PgRegistry(database.owner.clone());
+    // The rights that the README tells the installer to give.
+    let grant = format!(
+        "GRANT SELECT, INSERT, UPDATE ON encryption_keys, reseal_cursors TO {}",
+        database.name
+    );
+    database.owner.execute(grant.as_str()).await.unwrap();
+    let registry = PgRegistry(database.server.clone());
     let old = ring().await.seal_string(&message("c"), "old").unwrap();
     query(
         "INSERT INTO encryption_keys (version, provider, kek_id, status)

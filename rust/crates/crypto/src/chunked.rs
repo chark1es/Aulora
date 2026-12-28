@@ -9,7 +9,7 @@ use crate::{
     head::ChunkedHead,
     key::{IV_BYTES, TAG_BYTES, VersionKey, random},
 };
-use aes_gcm::{AeadInPlace, Aes256Gcm, KeyInit, Nonce};
+use aes_gcm::{AeadInPlace, Aes256Gcm, KeyInit};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
@@ -35,7 +35,7 @@ impl Chunks {
             aad.extend_from_slice(field);
         }
         Self {
-            cipher: Aes256Gcm::new(file.as_slice().into()),
+            cipher: Aes256Gcm::new((&*file).into()),
             key,
             aad,
             index: 0,
@@ -53,7 +53,7 @@ impl Chunks {
         let nonce = self.nonce(last);
         let tag = self
             .cipher
-            .encrypt_in_place_detached(Nonce::from_slice(&nonce), &self.aad, chunk)
+            .encrypt_in_place_detached((&nonce).into(), &self.aad, chunk)
             .map_err(|_| Error::TooLarge)?;
         out.extend_from_slice(chunk);
         out.extend_from_slice(&tag);
@@ -63,15 +63,12 @@ impl Chunks {
 
     /// Decrypts in place. On failure the chunk still holds its ciphertext.
     fn open(&self, chunk: &mut [u8], last: bool) -> Result<usize, Error> {
-        let length = chunk.len().checked_sub(TAG_BYTES).ok_or(Error::Truncated)?;
-        let (data, tag) = chunk.split_at_mut(length);
+        let (data, tag) = chunk
+            .split_last_chunk_mut::<TAG_BYTES>()
+            .ok_or(Error::Truncated)?;
+        let length = data.len();
         self.cipher
-            .decrypt_in_place_detached(
-                Nonce::from_slice(&self.nonce(last)),
-                &self.aad,
-                data,
-                (&*tag).into(),
-            )
+            .decrypt_in_place_detached((&self.nonce(last)).into(), &self.aad, data, (&*tag).into())
             .map_err(|_| self.key.unauthentic())?;
         self.key.prove();
         Ok(length)

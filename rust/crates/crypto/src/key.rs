@@ -1,5 +1,5 @@
 use crate::{Context, Error, Secret, encoding, envelope};
-use aes_gcm::{AeadInPlace, Aes256Gcm, KeyInit, Nonce};
+use aes_gcm::{AeadInPlace, Aes256Gcm, KeyInit};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use std::{
@@ -146,7 +146,7 @@ impl VersionKey {
             ciphers.clear();
         }
         let key = self.data_key(context);
-        let cipher = Arc::new(Aes256Gcm::new(key.as_slice().into()));
+        let cipher = Arc::new(Aes256Gcm::new((&*key).into()));
         ciphers.insert(id, cipher.clone());
         cipher
     }
@@ -173,7 +173,7 @@ impl VersionKey {
         let mut data = Vec::with_capacity(plaintext.len() + TAG_BYTES);
         data.extend_from_slice(plaintext);
         self.cipher(context)
-            .encrypt_in_place(Nonce::from_slice(iv), &self.aad(context), &mut data)
+            .encrypt_in_place(iv.into(), &self.aad(context), &mut data)
             .map_err(|_| Error::TooLarge)?;
         Ok(data)
     }
@@ -185,7 +185,7 @@ impl VersionKey {
         mut data: Vec<u8>,
     ) -> Result<Vec<u8>, Error> {
         self.cipher(context)
-            .decrypt_in_place(Nonce::from_slice(iv), &self.aad(context), &mut data)
+            .decrypt_in_place(iv.into(), &self.aad(context), &mut data)
             .map_err(|_| self.unauthentic())?;
         self.prove();
         Ok(data)

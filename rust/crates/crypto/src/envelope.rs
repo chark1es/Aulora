@@ -109,7 +109,8 @@ pub(crate) fn with_length(header: &str) -> Result<Vec<u8>, Error> {
 impl Keyring {
     /// Seals text under the active version.
     pub fn seal_string(&self, context: &Context, plaintext: &str) -> Result<String, Error> {
-        seal_text(&self.active_key()?, context, &random()?, plaintext)
+        let key = self.active_key()?;
+        seal_text(&key, context, &random()?, plaintext)
     }
 
     /// Opens text under the version its envelope names.
@@ -122,7 +123,8 @@ impl Keyring {
     /// Seals a small blob, such as a thumbnail, in the 1.x layout. It holds the
     /// whole value in memory. Use [`crate::ChunkSealer`] for attachments.
     pub fn seal_bytes(&self, context: &Context, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
-        seal_blob(&self.active_key()?, context, &random()?, plaintext)
+        let key = self.active_key()?;
+        seal_blob(&key, context, &random()?, plaintext)
     }
 
     /// Opens a blob of either file format that is already in memory.

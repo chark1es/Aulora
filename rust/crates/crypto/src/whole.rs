@@ -44,15 +44,15 @@ impl WholeVerifier {
         let key = ring.key(&head.version)?;
         let data_key = key.data_key(context);
         let mut subkey = Zeroizing::new([0u8; TAG_BYTES]);
-        Aes256::new(data_key.as_slice().into()).encrypt_block(subkey.as_mut_slice().into());
-        let mut hash = GHash::new(subkey.as_slice().into());
+        Aes256::new((&*data_key).into()).encrypt_block((&mut *subkey).into());
+        let mut hash = GHash::new((&*subkey).into());
         let aad = key.aad(context);
         hash.update_padded(&aad);
         // Counter 1 masks the tag. The data starts at counter 2.
         let mut counter = [0u8; 16];
         counter[..head.iv.len()].copy_from_slice(&head.iv);
         counter[15] = 1;
-        let mut keystream = Ctr32BE::<Aes256>::new(data_key.as_slice().into(), &counter.into());
+        let mut keystream = Ctr32BE::<Aes256>::new((&*data_key).into(), &counter.into());
         let mut mask = [0u8; TAG_BYTES];
         keystream.apply_keystream(&mut mask);
         Ok(Self {

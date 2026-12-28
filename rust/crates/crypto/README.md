@@ -156,19 +156,42 @@ SELECT set_config('aulora.factor_removal', $grant_id, true);
 DELETE FROM factors WHERE account = $1;
 ```
 
-A password reset inserts no grant, so it can't remove a factor even by mistake. For the guard to hold,
-the identity package must also
+A password reset inserts no grant, so it can't remove a factor even by mistake. The identity package
+must also
 
-- run migrations as a role that owns these tables, and connect the server as another one. An owner can
-  drop a trigger
-- grant the server `SELECT, INSERT, UPDATE, DELETE` on `factors` and only `SELECT, INSERT` on
-  `factor_removals`
 - add foreign keys from `account` to its accounts table, and from `proof` to its verifications
 - derive "needs a second factor" from this table. A second copy of that flag would not be guarded.
+
+The guard only holds with the [database roles](#database-roles) below.
 
 The guard stops mistakes, partial flows and direct writes. It can't stop a compromised server, which
 could insert a grant. One gap is left on purpose: a new secret under **another** key version looks
 like a re-seal, because Postgres can't see the plaintext.
+
+## Database roles
+
+**The installer must set up two Postgres roles. The server must not connect as the role that owns the
+factor tables,** because an owner can drop or disable the guard's triggers.
+
+| Role | Used by | Rights |
+| --- | --- | --- |
+| Migration role | Setup and upgrades only | Owns the schema and every table and function in it |
+| Server role | The running server | `LOGIN` and the grants below. Not a superuser, not a member of the migration role, and owner of nothing |
+
+Give each its own password and connection string, and don't pass the migration one to the server. After
+the migrations, the migration role grants exactly this:
+
+```sql
+GRANT USAGE ON SCHEMA public TO aulora_server;
+GRANT SELECT, INSERT, UPDATE, DELETE ON factors TO aulora_server;
+GRANT SELECT, INSERT ON factor_removals TO aulora_server;
+GRANT SELECT, INSERT, UPDATE ON encryption_keys, reseal_cursors TO aulora_server;
+```
+
+The names and schema are examples. The server role also needs `CONNECT` on the database, which Postgres
+gives to every role by default. Don't use `GRANT ALL`, `ON ALL TABLES` or default privileges that cover
+these tables: `UPDATE` on `factor_removals` would let the server reuse a grant. The server role needs no
+rights on the guard's functions. Other packages add grants for their own tables.
 
 ## Passwords
 

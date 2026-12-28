@@ -69,9 +69,10 @@ pub fn verify(stored: &str, password: &str) -> Result<bool, PasswordError> {
 
 /// Whether a verified hash should be replaced by a new [`hash`].
 pub fn needs_rehash(stored: &str) -> bool {
-    argon2id(stored).map_or(true, |(_, params)| {
-        (params.m_cost(), params.t_cost(), params.p_cost()) != (MEMORY_KIB, PASSES, LANES)
-    })
+    let Ok((_, params)) = argon2id(stored) else {
+        return true;
+    };
+    (params.m_cost(), params.t_cost(), params.p_cost()) != (MEMORY_KIB, PASSES, LANES)
 }
 
 fn argon2id(stored: &str) -> Result<(PasswordHash<'_>, Params), PasswordError> {

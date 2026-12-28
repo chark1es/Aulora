@@ -1,7 +1,7 @@
 //! Reads key configuration from the variables that 1.x used.
 use crate::{
-    AwsCredentials, AwsKms, Error, GcpKms, HttpClient, HttpProxy, KeyProvider, Local, ProviderKind,
-    Remote, RootKey, Secret, VaultTransit, encoding, key::VersionKey,
+    AwsCredentials, AwsKms, Error, GcpKms, HttpProxy, KeyProvider, Local, ProviderKind, Remote,
+    RootKey, Secret, VaultTransit, encoding, key::VersionKey,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};

@@ -41,9 +41,9 @@ const KEY = base64(pattern(32));
 const OTHER = base64(pattern(33).slice(1));
 const envs: Record<string, Env> = {
   key: { AULORA_ENCRYPTION_KEY: KEY },
-  // The same key as base64url without padding, inside whitespace.
+  // The third key as base64url without padding, inside whitespace.
   urlKey: {
-    AULORA_ENCRYPTION_KEY: ` ${KEY.replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}\n`,
+    AULORA_ENCRYPTION_KEY: ` ${OTHER.replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}\n`,
   },
   version2: { AULORA_ENCRYPTION_KEY: KEY, AULORA_ENCRYPTION_KEY_VERSION: "2" },
   version3: { AULORA_ENCRYPTION_KEY: OTHER, AULORA_ENCRYPTION_KEY_VERSION: "2026-12" },
