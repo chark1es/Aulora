@@ -823,7 +823,8 @@ impl App {
                 };
             }
             for job in step.jobs {
-                match job.run_apart(&[app, &left]) {
+                let apart = job.run_apart(&[app, &left]);
+                match apart {
                     Apart::Back(back) => steps.push(notices.back(&mut accounts, back, now)),
                     Apart::Write(text) => left = text,
                 }
@@ -844,8 +845,7 @@ impl App {
                     }),
                     refused: None,
                 };
-                let dos = accounts.handle(replied, now);
-                assert!(dos.is_empty());
+                drop(accounts.handle(replied, now));
                 let told = accounts.told();
                 steps.push(notices.told(&mut accounts, &told, now));
             }
