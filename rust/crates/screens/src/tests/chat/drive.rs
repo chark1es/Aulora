@@ -708,3 +708,133 @@ fn a_file_has_one_next_version_at_a_time() {
     phone.hand_over(&goes, "new.jpg").unwrap();
     assert_eq!(phone.started(), ["new.jpg"]);
 }
+
+const DIRECTORY: &str = "/v2/query/people.directory";
+
+impl Phone {
+    /// At the people who may use Mira's plan. Mal calls themselves what Theo is called.
+    fn shares(&mut self) -> Value {
+        let plan = file("plan.txt", "text", "mira");
+        self.about(&plan);
+        self.press("Share");
+        let everybody = [
+            person("mal", "Mal Lory", Some("Theo Park")),
+            person("theo", "Theo Park", None),
+            person("tess", "Theo Parker", None),
+        ];
+        assert!(self.answer(DIRECTORY, json!({"items": everybody, "next": null})));
+        plan
+    }
+
+    /// Each with what is said about them.
+    fn sharers(&mut self) -> Vec<(String, String)> {
+        let rows = view(&mut self.client).rows.into_iter();
+        rows.map(|row| (row.title, row.detail)).collect()
+    }
+
+    /// What this person may do from now on. The rows say who is who.
+    fn lets(&mut self, name: &str, detail: &str, may: &str) {
+        let rows = view(&mut self.client).rows;
+        let mut own = rows
+            .into_iter()
+            .filter(|row| row.title == name && row.detail == detail);
+        let tap = own.next().unwrap().tap.unwrap().0;
+        assert!(own.next().is_none(), "two are “{name}, {detail}”");
+        self.act(&tap);
+        assert_eq!(self.title(), name);
+        self.press(may);
+    }
+
+    /// The server has taken the change, and says who has the file now.
+    fn shared(&mut self, plan: &mut Value, people: Value) {
+        self.finish("files.share", Value::Null);
+        plan["people"] = people;
+        assert!(self.answer(OPEN, opened(plan)));
+    }
+}
+
+#[test]
+fn a_file_goes_to_the_right_one_of_two_who_are_called_the_same() {
+    let mut phone = Phone::new();
+    let mut plan = phone.shares();
+    let row = |name: &str, detail: &str| (name.to_owned(), detail.to_owned());
+    let nobody = [
+        row("Theo Park", "Account name: Mal Lory"),
+        row("Theo Park", ""),
+        row("Theo Parker", ""),
+    ];
+    assert_eq!(phone.sharers(), nobody);
+    // Nothing is sent before someone has said what they may do.
+    phone.lets("Theo Park", "", "Can read");
+    let theo = json!({"user": "theo", "edit": false});
+    let args = json!({"file": "plan", "people": [theo]});
+    assert_eq!(phone.args("files.share"), args);
+
+    // A second change would name everybody without the first one.
+    phone.lets("Theo Parker", "", "Can edit");
+    assert_eq!(phone.left("files.share").len(), 1);
+    assert!(status(&mut phone.client).contains("still on its way"));
+
+    // Once the server has taken it, the next change knows of it, also before the file says so.
+    phone.finish("files.share", Value::Null);
+    assert_eq!(phone.sharers()[0], row("Theo Park", "Can read"));
+    phone.lets("Theo Parker", "", "Can edit");
+    let tess = json!({"user": "tess", "edit": true});
+    let args = json!({"file": "plan", "people": [theo, tess]});
+    assert_eq!(phone.args("files.share"), args);
+    phone.shared(&mut plan, json!([theo, tess]));
+    let both = [
+        row("Theo Park", "Can read"),
+        row("Theo Parker", "Can edit"),
+        row("Theo Park", "Account name: Mal Lory"),
+    ];
+    assert_eq!(phone.sharers(), both);
+}
+
+#[test]
+fn a_file_is_taken_back_from_one_and_stays_with_the_other() {
+    let mut phone = Phone::new();
+    let mut plan = file("plan.txt", "text", "mira");
+    let (theo, tess) = (
+        json!({"user": "theo", "edit": true}),
+        json!({"user": "tess", "edit": false}),
+    );
+    plan["people"] = json!([theo, tess]);
+    phone.about(&plan);
+    assert_eq!(phone.row("Share").detail, "With 2 people by name");
+    phone.press("Share");
+    let people = [
+        person("theo", "Theo Park", None),
+        person("tess", "Theo Parker", None),
+    ];
+    assert!(phone.answer(DIRECTORY, json!({"items": people, "next": null})));
+    phone.answer("/v2/query/people.by_id", json!(people));
+    // The same again changes nothing.
+    phone.lets("Theo Park", "Can edit", "Can edit");
+    assert!(phone.left("files.share").is_empty());
+    phone.lets("Theo Park", "Can edit", "No access by name");
+    let args = json!({"file": "plan", "people": [tess]});
+    assert_eq!(phone.args("files.share"), args);
+    phone.shared(&mut plan, json!([tess]));
+    let left: Vec<_> = phone.sharers();
+    assert_eq!(left[0], ("Theo Parker".to_owned(), "Can read".to_owned()));
+    assert_eq!(left[1], ("Theo Park".to_owned(), String::new()));
+}
+
+#[test]
+fn a_refused_share_is_said_and_nobody_seems_to_have_the_file() {
+    let mut phone = Phone::new();
+    phone.shares();
+    let before = phone.sharers();
+    phone.lets("Theo Parker", "", "Can edit");
+    phone.refuse("files.share", Code::Denied);
+    assert_eq!(
+        status(&mut phone.client),
+        own::failure(Code::Denied).message
+    );
+    assert_eq!(phone.sharers(), before);
+    // Another try begins with who really has it.
+    phone.lets("Theo Park", "", "Can read");
+    let args = json!({"file": "plan", "people": [{"user": "theo", "edit": false}]});
+    assert_eq!(phone.args("files.share"), args);
+}

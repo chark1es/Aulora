@@ -6,6 +6,7 @@ use aulora_account::{Account, Do, Now};
 use aulora_api::{
     Id,
     files::{File, FilePlace, Person, Version},
+    people as api,
 };
 use aulora_client_files::{
     history,
@@ -14,7 +15,7 @@ use aulora_client_files::{
     words::{clean, size},
 };
 use aulora_drive::{Change, Take};
-use aulora_people::{Choosing, Of, People};
+use aulora_people::{Choosing, Of, People, words};
 use serde::{Deserialize, Serialize};
 
 use super::{Act, Desk, LOADING, NOT_HERE, Pane, about, action, held, listing, name, open, who};
@@ -168,26 +169,42 @@ pub(super) fn renaming(account: &Account, desk: &Desk, id: &Id) -> View {
     }
 }
 
+/// What tells someone from others of the same name: what their account is called, if they go by
+/// something else here, and their roles.
+fn apart(account: &Account, person: &api::Person, now: i64) -> String {
+    let own = person.name.as_deref().map(str::trim).unwrap_or_default();
+    let is_other = !own.is_empty() && own != aulora_people::name(person).trim();
+    let own = is_other.then(|| format!("Account name: {own}"));
+    let standing = words::standing(person, account.lists.roles(), now);
+    let parts = own.into_iter().chain([standing]);
+    let parts: Vec<String> = parts.filter(|part| !part.is_empty()).collect();
+    parts.join(" · ")
+}
+
 /// Whoever has it by name first, and then others to choose from.
 pub(super) fn sharing(
     account: &Account,
     numbers: &mut Numbers,
     desk: &Desk,
     people: &People,
-    id: &Id,
+    (id, now): (&Id, i64),
 ) -> View {
     let number = account.number;
     let mut list = List::new(account, numbers, format!("sharing {id}"));
     let file = desk.known(id);
     if let Some(file) = file {
+        let shared = desk.people_of(file);
         let mut add = |user: &Id, called: &str, has: Option<bool>| {
+            // Two can have the same name, and anyone can take another one's as a nickname.
+            let who = people.person(user);
+            let who = who.map(|own| apart(account, own, now)).unwrap_or_default();
             let way = |label: &str, edit: Option<bool>| {
                 let then = Act::Share(id.clone(), user.clone(), edit);
                 Choice::new(label, has == edit, action(number, then))
             };
             let pick = Pick {
                 title: called.to_owned(),
-                text: None,
+                text: Some(who.clone()).filter(|who| !who.is_empty()),
                 options: vec![
                     way("No access by name", None),
                     way("Can read", Some(false)),
@@ -199,22 +216,23 @@ pub(super) fn sharing(
                 Some(false) => "Can read",
                 None => "",
             };
+            let detail = [detail, &who].into_iter().filter(|own| !own.is_empty());
+            let detail = detail.collect::<Vec<_>>().join(" · ");
             let pick = Action::Pick(number, Box::new(pick));
             let key = format!("person {user}");
             let row = list.tap(&key, called, detail, pick, "Choose what they may do");
             row.face = Some(people::face(account, people, user, called));
         };
-        for person in &file.people {
-            add(
-                &person.user,
-                account.lists.called(&person.user),
-                Some(person.edit),
-            );
+        for person in shared {
+            let user = &person.user;
+            let known = people.person(user).map(aulora_people::name);
+            let called = known.unwrap_or_else(|| account.lists.called(user));
+            add(user, called, Some(person.edit));
         }
         let found = people.listed(Of::Choice).groups;
         for person in found.iter().flat_map(|group| &group.people) {
             let user = &person.user;
-            let has_it = file.people.iter().any(|own| own.user == *user);
+            let has_it = shared.iter().any(|own| own.user == *user);
             if !has_it && *user != file.owner && Choosing::offers(person, &account.kept.user) {
                 add(user, aulora_people::name(person), None);
             }
@@ -400,19 +418,30 @@ impl Client {
                 self.change_file(account, file, Change::Move(place.clone()), now)
             }
             Act::Share(file, user, edit) => {
-                let Some(known) = self.file_now(account, file) else {
+                let Some(desk) = self.sections.drive.of(account) else {
                     return vec![];
                 };
-                let others = known.people.iter().filter(|own| own.user != *user);
+                let Some(known) = desk.known(file) else {
+                    return vec![];
+                };
+                if desk.is_changing(file) {
+                    // Each change names everybody, so the next one has to know of this one.
+                    self.tell("The last change is still on its way. Try again in a moment.");
+                    return vec![];
+                }
+                let known = desk.people_of(known);
+                let others = known.iter().filter(|own| own.user != *user);
                 let mut people: Vec<Person> = others.cloned().collect();
                 people.extend(edit.map(|edit| Person {
                     user: user.clone(),
                     edit,
                 }));
-                if people == known.people {
+                if people == known {
                     return vec![];
                 }
-                self.change_file(account, file, Change::Share(people), now)
+                self.with_desk(account, |desk, accounts| {
+                    desk.share(accounts, file, people, now)
+                })
             }
             Act::Delete(file) => self.change_file(account, file, Change::Delete, now),
             Act::Undelete(file) => self.change_file(account, file, Change::Undelete, now),

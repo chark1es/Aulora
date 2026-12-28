@@ -142,6 +142,14 @@ impl Pane {
         matches!(self, Self::Sharing(_)).then_some(Of::Choice)
     }
 
+    /// The file whose people stand on this screen.
+    pub(crate) fn shared(&self) -> Option<&Id> {
+        match self {
+            Self::Sharing(id) => Some(id),
+            _ => None,
+        }
+    }
+
     /// The file that it is about.
     fn file(&self) -> Option<&Id> {
         match self {
@@ -728,6 +736,7 @@ impl Client {
         pane: &Pane,
         notice: Option<String>,
     ) -> Option<View> {
+        let now = self.now;
         let own = self.accounts.account(account)?;
         let desk = self.sections.drive.of(account)?;
         let numbers = &mut self.numbers;
@@ -741,7 +750,8 @@ impl Client {
             Pane::Name(file) => changing::renaming(own, desk, file),
             Pane::Sharing(file) => {
                 let people = &self.sections.people.of(account)?.people;
-                changing::sharing(own, numbers, desk, people, file)
+                let time = crate::people::time(own, now);
+                changing::sharing(own, numbers, desk, people, (file, time))
             }
             Pane::Versions(file) => changing::versions(own, numbers, desk, file),
             Pane::Version(file, version) => changing::version(own, numbers, desk, (file, *version)),

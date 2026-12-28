@@ -5,14 +5,16 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use aulora_account::{Accounts, Bytes, Now, Told};
 use aulora_api::{
     Failure, Id,
-    files::{File, Shelf},
+    files::{File, Person, Shelf},
 };
 use aulora_client_files::{
     pages::MOST_BYTES,
     viewer::{Can, Pdf, Viewer},
     words::clean,
 };
-use aulora_drive::{Disk, Drive, Finding, Going, Runner, Say, Stage, Step, Take, To, others_read};
+use aulora_drive::{
+    Change, Disk, Drive, Finding, Going, Runner, Say, Stage, Step, Take, To, others_read,
+};
 use aulora_storage::{Account as Owner, Store};
 
 use super::{
@@ -167,6 +169,13 @@ impl Gone {
     }
 }
 
+/// People who may use a file by name.
+#[derive(Debug)]
+struct Shared {
+    before: Vec<Person>,
+    now: Vec<Person>,
+}
+
 pub(crate) struct Desk {
     number: u64,
     /// Names the folder for the copies of picked files. Nothing if the account can't have one.
@@ -187,6 +196,10 @@ pub(crate) struct Desk {
     channels: Vec<Id>,
     /// What someone changes, until the server has answered.
     acts: BTreeMap<u64, (Id, Doing)>,
+    /// Who has the file by name after such a change, and who had it before.
+    sharing: BTreeMap<u64, Shared>,
+    /// The same once the server has taken it, until the file says so itself.
+    shared: BTreeMap<Id, Shared>,
     /// Changes that wait for an answer of this person.
     asking: Vec<u64>,
     gone: Vec<Gone>,
@@ -230,6 +243,8 @@ impl Desk {
             old: BTreeMap::new(),
             channels: vec![],
             acts: BTreeMap::new(),
+            sharing: BTreeMap::new(),
+            shared: BTreeMap::new(),
             asking: vec![],
             gone: vec![],
             names: BTreeMap::new(),
@@ -295,7 +310,39 @@ impl Desk {
         if take == Some(Take::Leave) {
             // Nothing more comes of it.
             self.acts.remove(&act);
+            self.sharing.remove(&act);
         }
+    }
+
+    /// Who has this file by name. The next change begins with these, because each one names all
+    /// of them.
+    pub fn people_of<'a>(&'a self, file: &'a File) -> &'a [Person] {
+        match self.shared.get(&file.id) {
+            Some(shared) if shared.before == file.people => &shared.now,
+            _ => &file.people,
+        }
+    }
+
+    /// Lets these people have the file by name, and nobody else.
+    pub(super) fn share(
+        &mut self,
+        accounts: &mut Accounts,
+        file: &Id,
+        people: Vec<Person>,
+        now: Now,
+    ) -> Outcome {
+        let before = self.known(file).map(|own| own.people.clone());
+        let shared = Shared {
+            before: before.unwrap_or_default(),
+            now: people.clone(),
+        };
+        let change = Change::Share(people);
+        let (act, step) = self
+            .runner
+            .with(accounts, now, |drive, now| drive.change(file, change, now));
+        self.acts.insert(act, (file.clone(), Doing::Other));
+        self.sharing.insert(act, shared);
+        self.carried(accounts, step, now)
     }
 
     /// Something is on its way, in either direction.
@@ -420,7 +467,11 @@ impl Desk {
             }
             Say::Acted { act, result } => {
                 let own = self.acts.remove(&act);
+                let shared = self.sharing.remove(&act);
                 self.answered(act, None);
+                if let (Ok(()), Some((file, _)), Some(shared)) = (&result, &own, shared) {
+                    self.shared.insert(file.clone(), shared);
+                }
                 match (result, own) {
                     (Err(why), _) => out.tells.push(why),
                     (Ok(()), Some((file, doing))) => {
@@ -435,6 +486,7 @@ impl Desk {
                 }
             }
             Say::Saved { act, .. } => {
+                self.sharing.remove(&act);
                 if let Some((_, doing)) = self.acts.remove(&act) {
                     // Whoever wanted others to see a picture has a copy for them now.
                     let words = doing.words().unwrap_or(CLEANED);
@@ -896,6 +948,10 @@ impl Desk {
         out.join(self.follow_old(accounts, now));
         self.follow_names(now);
         let drive = self.runner.drive();
+        self.shared.retain(|file, shared| {
+            let own = drive.file(file).and_then(|sheet| sheet.file());
+            own.is_some_and(|own| own.people == shared.before)
+        });
         let pdfs = self.wanted.files.iter().filter_map(|file| {
             let sheet = drive.file(file).filter(|sheet| !sheet.fresh().is_gone())?;
             let is_pdf = matches!(sheet.shown()?.viewer, Viewer::Pages(_));

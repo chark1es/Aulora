@@ -735,7 +735,14 @@ impl Client {
                 match pane {
                     crate::Pane::People(pane) => pane.wants(&mut wanted),
                     crate::Pane::Channels(pane) => wanted.lists.extend(pane.list()),
-                    crate::Pane::Drive(pane) => wanted.lists.extend(pane.list()),
+                    crate::Pane::Drive(pane) => {
+                        wanted.lists.extend(pane.list());
+                        let file = pane.shared();
+                        let desk = self.sections.drive.of(account);
+                        let file = desk.zip(file).and_then(|(desk, file)| desk.known(file));
+                        let people = file.into_iter().flat_map(|file| &file.people);
+                        wanted.people.extend(people.map(|own| own.user.clone()));
+                    }
                     crate::Pane::Room(room) => {
                         wanted.people.extend(beside::authors(&self.rooms, room));
                     }
