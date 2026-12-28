@@ -40,7 +40,7 @@ pub use self::{
     naming::{nameable, named},
     post::{Leave, Post},
     search::{Archives, Fill, Find, Found, Index, Next, Search},
-    shelf::{Edge, Keep, Kept, Shelf, Unfinished},
+    shelf::{Edge, Keep, Kept, Shelf, Unfinished, has_unsent_words},
     talks::{Pressed, Say, Step, Talks},
 };
 
@@ -115,8 +115,19 @@ pub enum Want {
 /// Something that a person wrote and nobody received.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rescued {
+    /// Where it was written. A reply that was only in the store counts as the channel's.
     pub slot: Slot,
     pub text: String,
+}
+
+impl From<&SendMessage> for Rescued {
+    fn from(message: &SendMessage) -> Self {
+        let thread = message.thread.clone();
+        Self {
+            slot: thread.map_or(Slot::Channel, Slot::Thread),
+            text: message.body.clone(),
+        }
+    }
 }
 
 /// What came of a call. Do all of it before the next one.

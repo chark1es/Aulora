@@ -256,6 +256,12 @@ impl Conversation {
         self.drafts.get(slot).map_or("", String::as_str)
     }
 
+    /// Everything that someone has written here and not sent.
+    pub(crate) fn written(&self) -> impl Iterator<Item = &str> {
+        let texts = self.drafts.values().map(String::as_str);
+        texts.filter(|text| !text.trim().is_empty())
+    }
+
     /// Whether something is written there, or was. Before the store has answered nobody knows.
     pub(crate) fn has_draft(&self, slot: &Slot) -> bool {
         // Also once the store has answered that there is none.
@@ -578,10 +584,8 @@ impl Conversation {
             .filter(|(_, text)| !text.trim().is_empty())
             .map(|(slot, text)| Rescued { slot, text })
             .collect();
-        rescued.extend(self.unsent.drain(..).map(|unsent| Rescued {
-            slot: unsent.message.thread.map_or(Slot::Channel, Slot::Thread),
-            text: unsent.message.body,
-        }));
+        let unsent = self.unsent.drain(..);
+        rescued.extend(unsent.map(|unsent| Rescued::from(&unsent.message)));
         self.closed = true;
         self.replace(&Place::Channel, nothing(), out);
         for (root, mut thread) in std::mem::take(&mut self.threads) {
@@ -1397,6 +1401,11 @@ impl Conversation {
             }
         }
         self.finish(out, now)
+    }
+
+    /// Whether this still has the words of a message, to put them back.
+    pub(crate) fn is_saving(&self, id: &Id) -> bool {
+        self.saving.contains_key(id)
     }
 
     /// Everything of this account that waits to be sent, from [`Post::unsent`].

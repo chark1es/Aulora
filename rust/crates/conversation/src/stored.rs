@@ -240,10 +240,61 @@ fn lost_access_leaves_nothing_on_the_device() {
     device.keep(&Keep::Purge);
     assert!(device.open().is_none());
     let slot = Slot::Channel;
-    let draft = device.shelf.draft(&device.store, &id("c"), &slot);
+    let draft = device.shelf.draft(&device.store, &id("c"), &slot).unwrap();
     assert_eq!(draft, "");
     assert!(device.post.refresh(&device.store));
     assert!(device.waits().is_empty());
+}
+
+#[test]
+fn whatever_someone_has_written_and_not_sent_is_found() {
+    let has = |device: &Device, channel: &str| {
+        has_unsent_words(&device.store, "user:mira", &[id("other"), id(channel)]).unwrap()
+    };
+    let reply = Slot::Thread(id("m1"));
+    let edits = vec![(id("m2"), "Another text".to_owned())];
+    let quotes = || std::iter::once((Slot::Channel, id("m3")));
+    for (keep, counts) in [
+        (
+            Keep::Draft {
+                slot: Slot::Channel,
+                text: "Half a thought".into(),
+            },
+            true,
+        ),
+        // One in a thread that nobody has open.
+        (
+            Keep::Draft {
+                slot: reply,
+                text: "Me too".into(),
+            },
+            true,
+        ),
+        (
+            Keep::Draft {
+                slot: Slot::Channel,
+                text: " \n".into(),
+            },
+            false,
+        ),
+        (Keep::Unfinished(Unfinished::new(edits, quotes())), true),
+        // Whoever only began to reply has written nothing.
+        (Keep::Unfinished(Unfinished::new(vec![], quotes())), false),
+    ] {
+        let mut device = Device::new();
+        assert!(!has(&device, "c"));
+        device.keep(&keep);
+        assert_eq!(has(&device, "c"), counts, "{keep:?}");
+        // It isn't in a channel of its own.
+        assert!(!has(&device, "d"));
+    }
+    let mut device = Device::new();
+    device.write("Half a thought");
+    device.write("");
+    assert!(!has(&device, "c"), "it was sent or taken away");
+    // After a long time offline nothing can be read, and that isn't the same.
+    device.time.0.fetch_add(15 * 24 * 60 * 60 * 1000, Relaxed);
+    assert!(has_unsent_words(&device.store, "user:mira", &[id("c")]).is_err());
 }
 
 #[test]
@@ -264,7 +315,12 @@ fn a_message_and_the_draft_it_came_from_change_together() {
             Some(&slot),
         )
         .unwrap();
-    let draft = |device: &mut Device| device.shelf.draft(&device.store, &id("c"), &Slot::Channel);
+    let draft = |device: &mut Device| {
+        device
+            .shelf
+            .draft(&device.store, &id("c"), &Slot::Channel)
+            .unwrap()
+    };
     assert_eq!(draft(&mut device), "");
     assert_eq!(device.waits(), [("o1", None)]);
     // And the next one is kept as ever.
@@ -345,18 +401,18 @@ fn unfinished_work_survives_a_restart_and_not_the_loss_of_access() {
     device.keep(&Keep::Unfinished(unfinished.clone()));
     // Another start of the app knows nothing but the store.
     let mut shelf = Shelf::default();
-    let found = shelf.unfinished(&device.store, &id("c"));
+    let found = shelf.unfinished(&device.store, &id("c")).unwrap();
     assert_eq!(found, unfinished);
     assert!(found.quotes().eq(quotes));
     device.shelf = shelf;
     device.keep(&Keep::Unfinished(Unfinished::default()));
     let mut shelf = Shelf::default();
-    let found = shelf.unfinished(&device.store, &id("c"));
+    let found = shelf.unfinished(&device.store, &id("c")).unwrap();
     assert_eq!(found, Unfinished::default());
 
     device.keep(&Keep::Unfinished(unfinished));
     device.keep(&Keep::Purge);
-    let found = shelf.unfinished(&device.store, &id("c"));
+    let found = shelf.unfinished(&device.store, &id("c")).unwrap();
     assert_eq!(found, Unfinished::default());
 }
 
