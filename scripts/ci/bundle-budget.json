@@ -79,8 +79,8 @@
       "gzip": 1770304
     },
     "assets/desktop-handoff.js": {
-      "raw": 896,
-      "gzip": 512
+      "raw": 2880,
+      "gzip": 1344
     },
     "assets/DesktopContextMenuPolicy.js": {
       "raw": 5632,
@@ -270,6 +270,10 @@
       "raw": 640,
       "gzip": 320
     },
+    "assets/settings.js": {
+      "raw": 4096,
+      "gzip": 1536
+    },
     "assets/SetupScreen.js": {
       "raw": 6144,
       "gzip": 2752
@@ -277,6 +281,10 @@
     "assets/SignInScreen.js": {
       "raw": 16832,
       "gzip": 7104
+    },
+    "assets/sounds.js": {
+      "raw": 1344,
+      "gzip": 576
     },
     "assets/startup.js": {
       "raw": 10816,
@@ -386,42 +394,58 @@
   "lazyOnly": [
     {
       "match": "livekit-client",
-      "contentMarkers": ["livekit"],
+      "contentMarkers": [
+        "livekit"
+      ],
       "reason": "LiveKit is imported by the call screen only; it must stay a lazy chunk."
     },
     {
       "match": "vision_bundle",
-      "contentMarkers": ["mediapipe"],
+      "contentMarkers": [
+        "mediapipe"
+      ],
       "reason": "MediaPipe tasks-vision is imported only when a call enables background blur."
     },
     {
       "match": "vision_wasm_internal",
-      "contentMarkers": ["vision_wasm_internal"],
+      "contentMarkers": [
+        "vision_wasm_internal"
+      ],
       "reason": "MediaPipe WebAssembly loader is fetched on demand by the vision runtime."
     },
     {
       "match": "selfie_segmenter",
-      "contentMarkers": ["selfie_segmenter"],
+      "contentMarkers": [
+        "selfie_segmenter"
+      ],
       "reason": "The selfie segmentation model is fetched when background blur starts."
     },
     {
       "match": "rnnoise",
-      "contentMarkers": ["rnnoise"],
+      "contentMarkers": [
+        "rnnoise"
+      ],
       "reason": "RNNoise noise suppression is loaded by the audio pipeline on demand."
     },
     {
       "match": "deepfilter",
-      "contentMarkers": ["deepfilter"],
+      "contentMarkers": [
+        "deepfilter"
+      ],
       "reason": "The Voice isolation runtime is fetched only once the user has downloaded its model."
     },
     {
       "match": "recovery",
-      "contentMarkers": ["aulora-recovery-snapshot"],
+      "contentMarkers": [
+        "aulora-recovery-snapshot"
+      ],
       "reason": "The export of unsent messages loads when a person opens it, or on desktop."
     },
     {
       "match": "hush-worklet",
-      "contentMarkers": ["aulora-hush"],
+      "contentMarkers": [
+        "aulora-hush"
+      ],
       "reason": "The Voice isolation worklet is loaded by the audio pipeline on demand."
     }
   ]
