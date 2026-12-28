@@ -58,8 +58,9 @@ adb shell df -h /data | tee -a "$out/device.txt"
 
 adb logcat -G 16M
 # The tests' package goes first. It is small and has nothing of Firebase or AndroidX in it, so
-# it shows whether Android installs anything yet. Just after its start the package service can go away, and
-# only then is it tried again, once. Any other reason would only be hidden by that.
+# it shows whether Android installs anything yet. Just after its start the package service can
+# go away, and only then is it tried again, once. Any other reason would only be hidden by
+# that.
 gone="Broken pipe|DeadObjectException|DeadSystemException|Can't find service: package"
 if ! put "$tests"; then
     explain tests
