@@ -156,3 +156,50 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 - When the people who may use a linked file change, sync stops until somebody approves them.
 - A deleted file can be brought back for 30 days, by whoever may manage it.
 - If a restored backup is damaged, the versions it lost stay in the history and say so. The rest works.
+
+## People and notifications
+
+### Can break something that works today
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| A UnifiedPush address could use HTTP or lead into the local network. | It must be a public https address. | People with a push server at home or without a certificate | Give the push server a public name and a certificate |
+| Wakes for phones carried the IDs of the channel and the message. | They carry a random ID, and `-` instead of the channel. | Operators of a relay of their own, if it reads these fields | Nothing for the bundled relay |
+| `VAPID_*`, `PUSH_RELAY_*` and `DEVICE_RETENTION_DAYS` could be changed in the app. | They are read from the environment. | Owners who had changed them in the app | Copy the values to the environment |
+
+### Who is woken
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| An open app held back every push, also in a hidden tab. | Only a device that someone is using does. | People who left a tab open. Their phone is woken now. | Nothing |
+| Invisible people were woken while they used the app. | They aren't, like everyone else. | People who are invisible | Nothing |
+| A `#channel` mention also woke people who couldn't read the message. | They have to be able to read it when it is delivered. | Members of a mentioned channel without access to the other one | Nothing |
+| Someone who was named in a public channel that they hadn't joined wasn't woken. | They are, if they can read it. | People who are mentioned there | Nothing |
+| `@everyone` asked for `ViewChannel`. | It asks for `ReadHistory`, like all messages. | People who see a channel and can't read it | Nothing |
+| A push to a browser about a call waited for up to four weeks. | It ends with the ringing, after 60 seconds. | People whose browser was closed | Nothing |
+| Do Not Disturb silenced only `@everyone` and `@here`. | The same, and people can choose more. | Nobody, until they choose | Nothing |
+| A failed push was tried again even if it may have arrived. | It is tried again only if it surely didn't. | Nobody is woken twice. In rare cases a wake is lost. | Nothing |
+| Pushes for ordinary messages weren't tried again, and dead addresses stayed. | They are tried for up to a day, and dead ones are removed. | People with a bad connection to their push service | Nothing |
+
+### Preferences
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Muting a channel forgot its level. | The mute is separate, so the level comes back. After an import, the level from before an old mute is unknown and follows the workspace. | People who mute | Nothing |
+| A channel with any setting copied the level of the workspace and kept it. | It follows the workspace until it has a level of its own. Imported levels stay. | People who change the workspace's level later | Nothing |
+| A mute for the workspace didn't silence channels with a setting. | It silences everything. | People who mute the workspace | Nothing |
+
+### People and devices
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Clients reported every 30 seconds, and a silent one was idle after one minute and offline after two and a half. | The connection counts. Offline comes 20 seconds after the last one closed, and up to two minutes after a crash. | Bots and scripts that sent heartbeats. They connect to the socket now. | Nothing |
+| The last tab to report decided between online and idle. | Someone is online while anyone uses one of their devices. | People with several devices | Nothing |
+| A custom status stayed until it was removed, without a limit. | It can have an end, and at most 140 characters. | People who write a longer one. Imported ones stay, and so do chosen statuses. | Nothing |
+| The search looked only at the first 500 members. | It looks at all of them. | Larger workspaces | Nothing |
+| Someone in a timeout could change their bio, avatar and status text. | They can't. The choice between online, idle, Do Not Disturb and invisible still works. | People in a timeout | Nothing |
+| The apps couldn't change the account's name. | They can. It needs `ChangeOwnNickname`, like the nickname. | People who want another name | Nothing |
+| A private note had no limit on the server. | New ones have at most 10,000 characters. Imported ones stay. | Nobody. The apps stopped at 1,000. | Nothing |
+| One person had one device for each push address. | Each session has one. Signing out, or someone else signing in on that device, ends its wakes. | People who share a browser | Nothing |
+
+Message alignment (D03) is still kept on the device and needs nothing from the server.

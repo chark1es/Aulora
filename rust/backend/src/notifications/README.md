@@ -1,0 +1,110 @@
+# Notifications
+
+What wakes people's devices: their preferences, their devices and the delivery. The wire types and the
+rules for preferences are in [`notifications.rs`](../../../crates/api/src/notifications.rs).
+
+## Send a notice
+
+Call this in the transaction of what happened. If the transaction fails, nobody is woken.
+
+```rust,ignore
+notifications::notify(ctx, &Notice {
+    kind: NoticeKind::Message,
+    subject: message.clone(),          // the message, call, meeting or card
+    channel: Some(channel.clone()),
+    from: Some(author.clone()),        // never woken by it
+    to: Audience {
+        members: true,                 // everyone who has joined the channel
+        people: mentioned,             // named by hand or through a role
+        channels, categories,          // `#channel` and category mentions
+        everyone, here,
+    },
+}).await?;
+```
+
+It adds one row and one job, takes no lock on other rows, and works out nobody yet. Without push settings
+it does nothing. **Name generously:** each person is checked again just before their device is woken.
+
+`withdraw(ctx, &subjects, None)` takes a notice back for everyone, and with `Some(&people)` for some.
+
+| Feature | When | Call |
+| --- | --- | --- |
+| Chat | A message or a reply was posted | `Message`, from the fields of `Posted`. `members` is always true, `from` is the author. Nothing for a system message |
+| Chat | Messages were deleted | `withdraw(ctx, messages, None)` |
+| Calls | `Ringing(people)` | `Ring`, subject is the call, only `people` |
+| Calls | `RingStopped(people)` | `withdraw(ctx, &[call], Some(people))` |
+| Calls | `Ended { missed, .. }` | First `withdraw(ctx, &[call], None)`, then `MissedCall` for `missed` |
+| Meetings | A meeting starts or changes | `Meeting`, with `people` and without a channel |
+| Board | Someone is assigned or named | `Card`, with `people` and without a channel |
+| Bots | They post messages | Nothing of their own: chat sends the notice |
+
+`Posted` belongs to chat and `CallMoment` to calls. Neither was merged when this was written, so the two
+adapters are still missing. Each is one `impl` of `MessageHook` or `CallWatch` in this module.
+
+**Who may see it** depends on the kind: `Message` needs `ReadHistory` in the channel, `Card` needs
+`ViewKanban`, and the others need to see the channel, or without one to be a member. A meeting with a
+narrower circle must name only the people in it.
+
+## Who is woken
+
+1. The people of the audience who have a device, without the author.
+2. Not whoever is at one of their devices, because they see it there. A call rings everywhere. `@here` is
+   only for those who are connected, not hiding it, and away from the device.
+3. The level, mute and broadcast setting of the channel, then of the workspace. Someone who is only in a
+   mentioned channel hears of it by the settings of that channel.
+4. Do Not Disturb silences broadcasts, and more if the person wants that.
+5. Whoever may see it at that moment.
+
+## Delivery
+
+One leased job for each notice writes down 100 people's devices, wakes those that are due, and goes to the
+back of the queue. The row in `wakes` keeps a device from being woken twice.
+
+- **At most once.** A wake is marked as sent just before its request. If the server stops there, or the
+  connection breaks after the request has left, it isn't repeated. A crash can lose up to 25 wakes.
+- **Again** only after a certain failure: no connection, or 429, 500, 502 or 503 from the push service. The
+  pause doubles from two seconds up to an hour, for at most 12 tries.
+- **Gone** (404 or 410) removes the device. Other refusals drop the wake and are logged as a number.
+- **The end:** a ring lasts 60 seconds and everything else a day.
+- **The sweep** revives a job that gave up, and removes notices after 29 days and devices that weren't used
+  for `DEVICE_RETENTION_DAYS` (180, and 0 keeps them).
+
+## What leaves the server
+
+A browser gets an empty push with a VAPID signature. The [relay](../../../../infra/push-relay/README.md)
+gets its usual fields, with a random ID for this wake as `messageId` and `-` as `channelId`.
+
+**From a notification to the right place.** A client asks its own server with `GetWake`:
+
+- A phone names the wake. Any session of the same person may ask, so it also works after signing in again.
+  The server knows it for 29 days, which is longer than push services keep a wake.
+- A browser asks for the newest wake of its device. If that one is over, it gets the one before, because
+  one notification may have replaced several. It keeps `Woken::wake` in the notification.
+- `None` means that there is nothing to show any more. Then open the app where it was.
+
+Push addresses come from people. They must be public https addresses, and a name that leads into the
+server's network is never connected. They are sealed.
+
+| Variable | For |
+| --- | --- |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers, as in 1.x |
+| `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Phones, as in 1.x. The relay may be inside of the network |
+
+`push::environment` is the only place that reads them. It gives way to `administration::environment`, which
+adds the values that an owner changed in the app.
+
+## For clients
+
+- `POST /v2/push/device` at every start. A session has one device. An address belongs to the last session
+  that registered it. Signing out removes the device.
+- Decide about sounds, alerts and badges with `Effective` and `Dnd`, like the server.
+- Unread counts are chat's. For a badge, add up its counts and leave out what `Effective` doesn't want.
+- `user:<id>` has the event `notifications` with the channel's ID, or `null` for the workspace.
+
+## Importing from 1.x
+
+| 1.x | 2.0 |
+| --- | --- |
+| `notificationPrefs` | `notification_preferences`. A `muteUntil` decades away is forever. `hidden` and `pinned` belong to access |
+| `devices` | `devices` without a session. It is woken once the device has signed in and registered again |
+| `notificationDeliveryClaims` | Isn't imported, so nobody is notified twice |

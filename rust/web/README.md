@@ -132,7 +132,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | --- | --- |
 | [`apps/web`](apps/web/src/lib.rs) | The signed-in client: the shell and the list of features |
 | [`apps/guest`](apps/guest/src/lib.rs) | The guest page. A separate program: no member cookie, no stored data, none of the client |
-| [`crates/client`](crates/client/src/lib.rs) | The version gate, the socket's rules, every [route](crates/client/src/route.rs) and the [feature interface](crates/client/src/feature.rs). No views |
+| [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), every [route](crates/client/src/route.rs) and the [feature interface](crates/client/src/feature.rs). No views |
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
 | [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens` |

@@ -49,14 +49,14 @@ ends with it.
   author at that moment, or isn't sent. When it is deleted, they are gone for everybody but their
   uploader at once, also for an address that was already given out. A client describes the files with
   `attachments.get`.
-- **The board and profiles** keep a table of their own of what they show. So they don't use `attach`,
-  and [`places.rs`](places.rs) has a function for each question of the uploads, which now has the
-  answer for "nobody": `finished`, `shown`, `deleted` and `released`. Each names the function of
-  theirs to call. The branch for `Place::Board` in `check` needs `may_upload` and `may_download`.
-  Until then no upload for a board starts. What a card or a profile shows is asked about once a day, and
-  whenever somebody discards a file.
-- **Pictures of people** also need a command here, like `attachments.setLogo`: the caller's own image
-  for `Place::Profile`, up to 4 MB, and then `people::set_avatar`.
+- **Pictures of people:** upload for `Place::Profile`, then `attachments.setAvatar`. People keeps which
+  picture a profile shows, and the sweep asks it. A replaced picture goes with the next sweep, and a
+  removed one within a day.
+- **The board** keeps a table of its own of what its cards show. So it doesn't use `attach`, and
+  [`places.rs`](places.rs) has a function for each question of the uploads: `finished`, `shown`,
+  `deleted` and `released`. For the board they still say "nobody", and name the function to call. The
+  branch for `Place::Board` in `check` needs `may_upload` and `may_download`. Until then no upload for a
+  board starts.
 - **The logo** is finished: `attachments.setLogo`, and `GET /v2/workspace/logo` for anybody.
 
 **Backups.** A feature that puts objects into the bucket has a view `stored_objects_<feature>` with
