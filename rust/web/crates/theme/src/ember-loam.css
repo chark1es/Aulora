@@ -26,6 +26,10 @@ a { color: var(--accent-text); }
 a, summary { min-width: 1.5rem; min-height: 1.5rem; }
 ::selection { background: var(--field-selection); }
 :focus-visible { outline: 0.125rem solid var(--focus); outline-offset: 0.125rem; }
+/* In WebKit the focus is on the day, the month or the year in it, and not on the field. */
+input[type="date"]:focus, input[type="date"]:focus-within {
+  outline: 0.125rem solid var(--focus); outline-offset: 0.125rem;
+}
 
 .quiet {
   position: absolute; width: 1px; height: 1px; margin: -1px;

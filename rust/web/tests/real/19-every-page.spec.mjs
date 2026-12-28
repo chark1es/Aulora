@@ -175,15 +175,21 @@ test("the keyboard gets through every page, and always sees where it is", async 
     await page.evaluate(() => {
       document.getElementById("view").focus();
       window.stops = new Set();
+      window.last = undefined;
     });
     const problems = [];
     let reached = false;
     for (let step = 0; step < 25; step++) {
       await page.keyboard.press(key);
-      const stop = await page.evaluate(() => {
+      const stop = await page.evaluate(async () => {
         const one = document.activeElement;
         if (!one || one === document.body) return { out: true };
+        // A field for a date has several stops of its own.
+        if (window.last === one) return { same: true };
         if (window.stops.has(one)) return { again: true };
+        window.last = one;
+        // The browser scrolls to it with one of the next frames.
+        for (let frame = 0; frame < 2; frame++) await new Promise((done) => requestAnimationFrame(done));
         window.stops.add(one);
         const box = one.getBoundingClientRect();
         const style = getComputedStyle(one);
@@ -197,6 +203,7 @@ test("the keyboard gets through every page, and always sees where it is", async 
       });
       // Round once, or out of the page into the browser's own controls.
       if (stop.out || stop.again) break;
+      if (stop.same) continue;
       if (!stop.onScreen) problems.push(`${stop.about} isn't on screen`);
       if (!stop.marked) problems.push(`${stop.about} has no mark`);
       reached ||= stop.inside;
