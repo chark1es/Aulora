@@ -258,7 +258,8 @@ impl Conversation {
 
     /// Whether something is written there, or was. Before the store has answered nobody knows.
     pub(crate) fn has_draft(&self, slot: &Slot) -> bool {
-        self.drafts.contains_key(slot)
+        // Also once the store has answered that there is none.
+        self.drafts.contains_key(slot) || self.answered.contains(slot)
     }
 
     /// The messages that are being changed. After a restart too, so open their editors again.
