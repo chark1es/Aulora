@@ -9,17 +9,19 @@ use std::cell::RefCell;
 use std::ptr::{NonNull, null_mut};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use aulora_media::audio;
 use aulora_screens::calling::Sound;
 use aulora_ui_uikit::turn;
 use block2::RcBlock;
-use objc2::rc::Retained;
+use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, class, msg_send};
-use objc2_foundation::{NSError, NSNotification, NSNotificationCenter, NSNumber, NSString};
+use objc2_foundation::{NSData, NSError, NSNotification, NSNotificationCenter, NSNumber, NSString};
 use objc2_ui_kit::UIView;
 
 #[link(name = "AVFAudio", kind = "framework")]
 unsafe extern "C" {
+    static AVAudioSessionCategoryAmbient: &'static NSString;
     static AVAudioSessionCategoryPlayAndRecord: &'static NSString;
     static AVAudioSessionModeVoiceChat: &'static NSString;
     static AVAudioSessionInterruptionNotification: &'static NSString;
@@ -28,6 +30,18 @@ unsafe extern "C" {
 
 #[link(name = "AVKit", kind = "framework")]
 unsafe extern "C" {}
+
+#[link(name = "AudioToolbox", kind = "framework")]
+unsafe extern "C" {
+    safe fn AudioServicesPlaySystemSound(sound: u32);
+}
+
+/// kSystemSoundID_Vibrate.
+const VIBRATION: u32 = 0xfff;
+/// How many samples of the ringtone there are in a second. Its highest part is at 2,350 Hz.
+const RATE: u32 = 16_000;
+/// After how many tenths of a second the ringtone begins again.
+const TENTHS: u32 = 36;
 
 /// AVAudioSessionCategoryOptionAllowBluetoothHFP, AllowBluetoothA2DP and DefaultToSpeaker: a
 /// headset if there is one, and otherwise the speaker, because a call often has several people.
@@ -65,6 +79,77 @@ pub fn prepare() {
         let () = msg_send![&*setup, setCategoryOptions: OPTIONS];
         let () = msg_send![class, setWebRTCConfiguration: &*setup];
     }
+}
+
+/// The sound of a call that rings, until it is dropped. The switch on the side of the phone
+/// silences it, and music goes on under it.
+pub struct Bell(Option<Retained<AnyObject>>);
+
+impl Bell {
+    pub fn ring() -> Self {
+        // iOS leaves it out where someone has turned vibrations off.
+        AudioServicesPlaySystemSound(VIBRATION);
+        let data = NSData::with_bytes(&ringtone());
+        // SAFETY: the classes' own methods, with the types that they expect, on the main thread.
+        // Without a player, iOS returns nil, and the card is there without a sound.
+        let player = unsafe {
+            let session: Retained<AnyObject> = msg_send![class!(AVAudioSession), sharedInstance];
+            let _: Bool = msg_send![
+                &*session,
+                setCategory: AVAudioSessionCategoryAmbient,
+                error: null_mut::<*mut NSError>(),
+            ];
+            let empty: Allocated<AnyObject> = msg_send![class!(AVAudioPlayer), alloc];
+            let player: Option<Retained<AnyObject>> = msg_send![
+                empty,
+                initWithData: &*data,
+                error: null_mut::<*mut NSError>(),
+            ];
+            if let Some(player) = &player {
+                // Again and again.
+                let () = msg_send![&**player, setNumberOfLoops: -1_isize];
+                let _: Bool = msg_send![&**player, play];
+            }
+            player
+        };
+        Self(player)
+    }
+}
+
+impl Drop for Bell {
+    fn drop(&mut self) {
+        if let Some(player) = &self.0 {
+            // SAFETY: a method without anything to it.
+            let () = unsafe { msg_send![&**player, stop] };
+        }
+        // Whoever answers needs the microphone next.
+        prepare();
+    }
+}
+
+/// The ringtone once, as a WAV file with one channel of 16 bits.
+fn ringtone() -> Vec<u8> {
+    let count = RATE * TENTHS / 10;
+    let size = count * 2;
+    let mut wav = Vec::with_capacity(44 + size as usize);
+    wav.extend(b"RIFF");
+    wav.extend((36 + size).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    // Plain numbers, in one channel.
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(RATE.to_le_bytes());
+    wav.extend((RATE * 2).to_le_bytes());
+    wav.extend(2_u16.to_le_bytes());
+    wav.extend(16_u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(size.to_le_bytes());
+    for at in 0..count {
+        let sample = audio::ringtone(at.into(), RATE) * f32::from(i16::MAX);
+        wav.extend((sample as i16).to_le_bytes());
+    }
+    wav
 }
 
 thread_local! {

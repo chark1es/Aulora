@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Client, Pane,
+    calling::Cue,
     files::{self, File, Going},
     naming::Offer,
     people::Ink,
@@ -146,6 +147,11 @@ pub enum Hint {
     /// in front: until then, [`Call::wants_microphone`](crate::calling::Call::wants_microphone)
     /// stays true.
     Microphone,
+    /// A short sound in a call, and how loud, up to 100.
+    Cue(Cue, u8),
+    /// A short vibration, because someone chose something. Never the only sign of it, and never
+    /// for a long press, where the system does that.
+    Tick,
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
 }
@@ -1162,6 +1168,7 @@ impl Client {
             }
             Does::React(emoji, on) => {
                 let (sign, on) = (emoji.clone(), *on);
+                self.hints.push(Hint::Tick);
                 let mut out = self.with(room, now, |talk, now| talk.react(id, sign, on, now));
                 if on {
                     out.extend(self.used_emoji(room.account, emoji, now));

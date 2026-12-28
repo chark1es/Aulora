@@ -38,6 +38,8 @@ mod paper;
 #[cfg(target_os = "ios")]
 mod pick;
 #[cfg(target_os = "ios")]
+mod ring;
+#[cfg(target_os = "ios")]
 mod scene;
 #[cfg(target_os = "ios")]
 mod screen;

@@ -246,6 +246,14 @@ define_class!(
     }
 
     unsafe impl UITableViewDelegate for Talk {
+        /// UIKit makes a cell before it is in view, and what it waited for can have come since.
+        #[unsafe(method(tableView:willDisplayCell:forRowAtIndexPath:))]
+        fn appears(&self, _: &UITableView, cell: &UITableViewCell, _: &NSIndexPath) {
+            if let Some(message) = cell.downcast_ref::<Message>() {
+                message.paint();
+            }
+        }
+
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn selected(&self, table: &UITableView, path: &NSIndexPath) {
             table.deselectRowAtIndexPath_animated(path, false);
@@ -925,6 +933,8 @@ impl Talk {
                 | Hint::Save { .. }
                 | Hint::Shared(_)
                 | Hint::Microphone
+                | Hint::Cue(..)
+                | Hint::Tick
                 | Hint::Rested => {}
             }
         }

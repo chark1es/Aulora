@@ -139,3 +139,84 @@ fn who_speaks_is_not_read_out_all_the_time() {
     theo.is_speaking = true;
     assert_eq!(theo.spoken(), quiet);
 }
+
+/// Theo calls Mira, `ago` milliseconds before now.
+fn rings(phone: &mut Phone, id: &str, ago: i64) {
+    let call = json!({
+        "id": id, "channel": "general", "kind": "voice", "status": "ringing",
+        "initiator": "theo", "version": 1, "room": 1, "startedAt": 0, "ringing": ["mira"],
+        "sharer": null, "participants": [], "aloneDeadline": null,
+        "aloneTimeoutSeconds": null, "endedBecause": null, "transcript": null,
+        "putOut": null, "codecs": ["vp8"], "report": false, "serverNow": ago,
+    });
+    phone.hear(snapshot(
+        "calls",
+        json!({"available": true, "calls": [call]}),
+    ));
+}
+
+fn mira(phone: &Phone) -> String {
+    lasting(phone.client.accounts.account(phone.account).unwrap())
+}
+
+#[test]
+fn a_call_that_rings_says_who_calls_until_someone_declines() {
+    let mut phone = phone(true, &[]);
+    assert_eq!(phone.client.ringing(), None);
+    rings(&mut phone, "c2", 1_000);
+    let ringing = phone.client.ringing().unwrap();
+    assert_eq!(
+        (ringing.name.clone(), ringing.call.clone()),
+        (mira(&phone), id("c2"))
+    );
+    assert_eq!(ringing.text, "general");
+    // Somebody has to look again, because nobody says when the time is over.
+    let wake = phone.client.wake().unwrap();
+    assert!(wake <= phone.ticks + 1_000, "{wake}");
+    let labels: Vec<_> = ringing
+        .buttons
+        .iter()
+        .map(|one| one.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Answer", "Decline"]);
+    assert!(ringing.buttons[1].is_danger);
+    phone.act(&ringing.buttons[1].action);
+    assert_eq!(phone.client.ringing(), None);
+    assert_eq!(
+        phone.left("calls.decline")[0]["args"],
+        json!({"call": "c2"})
+    );
+}
+
+#[test]
+fn nothing_rings_behind_another_app_and_the_time_ends() {
+    let mut phone = phone(true, &[]);
+    rings(&mut phone, "c2", 1_000);
+    phone.call(|client, now| client.shown(false, now));
+    assert!(!phone.client.ringing().unwrap().makes_sound);
+    phone.pass(60_000);
+    assert_eq!(phone.client.ringing(), None);
+}
+
+#[test]
+fn a_choice_from_a_notice_waits_for_the_calls() {
+    let mut phone = Phone::new();
+    phone.client.with_calls(id("phone-1"), None, || {});
+    phone.call(Client::calls_work);
+    let name = mira(&phone);
+    phone.call(|client, now| client.decline(&name, &id("c2"), now));
+    assert!(phone.left("calls.decline").is_empty());
+    rings(&mut phone, "c2", 1_000);
+    assert_eq!(phone.left("calls.decline").len(), 1);
+    // Once is enough.
+    rings(&mut phone, "c2", 1_000);
+    assert_eq!(phone.left("calls.decline").len(), 1);
+}
+
+#[test]
+fn whoever_answers_too_late_is_told() {
+    let mut phone = phone(true, &[]);
+    let name = mira(&phone);
+    phone.call(|client, now| client.answer(&name, &id("gone"), now));
+    assert_eq!(status(&mut phone.client), "That call is over.");
+}

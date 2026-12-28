@@ -353,6 +353,7 @@ impl Client {
                 self.follow(told);
             }
         }
+        self.follow_choice();
         self.check_rest();
         self.check_call();
         out.append(&mut self.owed);
@@ -413,6 +414,7 @@ impl Client {
             self.sections.wake(),
             self.finding_wake(),
             self.emojis.wake(),
+            self.ringing_wake(),
         ];
         wakes.into_iter().flatten().min()
     }
@@ -709,6 +711,7 @@ impl Client {
                     return vec![];
                 };
                 self.panes.back();
+                self.hints.push(Hint::Tick);
                 return self.decide(&choice.then, typed, now);
             }
             Action::Own(number, act) => return self.own_act(*number, act, now),

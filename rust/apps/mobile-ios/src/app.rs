@@ -36,7 +36,7 @@ use objc2_foundation::{
 use objc2_ui_kit::{
     UIActivityType, UIActivityViewController, UIApplication, UIBackgroundTaskIdentifier,
     UIBackgroundTaskInvalid, UIDevice, UIImage, UIPasteboard, UIPasteboardOptionLocalOnly,
-    UIWindowScene,
+    UISelectionFeedbackGenerator, UIWindowScene,
 };
 
 use crate::scene::{self, Window};
@@ -1271,7 +1271,7 @@ impl App {
                     after.push(hint);
                 }
                 Hint::Rested => self.rest.end(),
-                Hint::Microphone => after.push(hint),
+                Hint::Microphone | Hint::Cue(..) | Hint::Tick => after.push(hint),
                 to => self.moves.borrow_mut().push(to),
             }
         }
@@ -1281,6 +1281,8 @@ impl App {
         let call = self.client.borrow().call();
         let line = call.map(|call| (call.account, call.line()));
         window.show_line(line.filter(|_| !window.shows_call()));
+        let ringing = self.client.borrow().ringing();
+        window.show_ringing(ringing.as_ref());
         for hint in after {
             let text = match hint {
                 Hint::Copy(text) => {
@@ -1310,6 +1312,11 @@ impl App {
                 }
                 Hint::Microphone => {
                     sound::ask(microphone);
+                    continue;
+                }
+                Hint::Tick => {
+                    let mtm = window.window().mtm();
+                    UISelectionFeedbackGenerator::new(mtm).selectionChanged();
                     continue;
                 }
                 Hint::Save {
