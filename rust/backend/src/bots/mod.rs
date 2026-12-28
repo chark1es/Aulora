@@ -3,12 +3,14 @@
 mod bridge;
 mod events;
 mod hosting;
+mod import;
 mod manage;
 mod mcp;
 mod source;
 mod store;
 mod token;
 
+pub(crate) use import::token as imported_token;
 pub(crate) use manage::name;
 
 use crate::{
@@ -84,6 +86,10 @@ pub fn module() -> Module {
         .query::<api::GetRunner>()
         .query::<api::McpTokens>()
         .query::<api::BotNames>()
+        .import::<import::Bots>()
+        .import::<import::Files>()
+        .import::<import::Logs>()
+        .import::<import::Tokens>()
         .routes(routes)
         .routes(large)
 }

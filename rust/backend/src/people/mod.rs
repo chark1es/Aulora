@@ -8,8 +8,7 @@ mod stream;
 mod tests;
 
 pub(crate) use presence::{Connection, Connections, Standing, standings};
-#[allow(unused_imports)] // For bots.
-pub(crate) use profiles::{is_avatar, set_avatar, set_bot_name};
+pub(crate) use profiles::{is_avatar, set_avatar, set_bot_name, store_bot_name};
 
 use crate::{Cleanup, Ctx, Module, Result, State};
 use aulora_api::{Id, people as api};

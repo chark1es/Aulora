@@ -72,11 +72,6 @@ stubs! {
     Pages = "notes", "notePages";
     Revisions = "notes", "noteRevisions";
     Tags = "notes", "noteTags";
-    Bots = "bots", "bots";
-    BotFiles = "bots", "botFiles";
-    BotLogs = "bots", "botLogs";
-    BotTokens = "bots", "botMcpTokens";
-    Webhooks = "bots", "webhooks";
 }
 
 /// Every feature of the server, with a stand-in for each importer that is
@@ -242,6 +237,8 @@ impl World {
                 "channels" => "- 'name'",
                 "invites" => "- 'code_mac'",
                 "invite_secret" => "- 'sealed'",
+                // A sequence goes on after a batch that was thrown away.
+                "bot_logs" => "- 'n'",
                 _ => "",
             };
             let rows: Value = sqlx::query_scalar(&format!(

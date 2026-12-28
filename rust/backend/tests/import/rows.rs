@@ -74,7 +74,7 @@ async fn a_whole_workspace_moves_and_every_row_is_accounted_for() {
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
     assert_eq!(report.of_kind("changed").count(), 0, "{report}");
-    assert_eq!(report.compared.len(), 5);
+    assert_eq!(report.compared.len(), 4);
 
     // Nobody is signed in, and nothing waits to be sent.
     for table in [
@@ -324,11 +324,11 @@ async fn a_bot_that_ran_in_the_old_server_is_named() {
         json!({"botId": "b1", "path": "main.py", "contentCiphertext": sealed}),
     );
     let digest = export.write(&world.directory);
-    world.import(&rehearsal(&digest)).await.unwrap();
-    let report = world.verify(0).await.unwrap();
+    let report = world.import(&rehearsal(&digest)).await.unwrap();
+    has(&report, "noted", "bots", "b1", "stands still");
     // It is news and no fault.
+    let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
-    has(&report, "noted", "all", "b1", "stands still");
     world.close().await;
 }
 
