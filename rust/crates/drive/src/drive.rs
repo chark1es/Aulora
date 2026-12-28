@@ -1089,10 +1089,10 @@ impl Drive {
                 self.channels.remove(&channel);
             }
             self.soon(now);
-        } else if let Some(file) = file_of(stream) {
-            if self.sheets.get(&file).is_some() {
-                self.ended(&file, why, now);
-            }
+        } else if let Some(file) = file_of(stream)
+            && self.sheets.get(&file).is_some()
+        {
+            self.ended(&file, why, now);
         }
     }
 

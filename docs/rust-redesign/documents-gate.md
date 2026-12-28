@@ -19,7 +19,10 @@ Where the tests are:
 | `rules` | `rust/crates/client-edit`, `client-files` and `drive`: what the apps decide without a window |
 | `window` | `rust/apps/desktop/src/drive_tests.rs`: the desktop app in a whole window, where the test plays the server |
 
-**State.** Tests marked ◦ aren't on `main` yet and haven't passed anywhere so far.
+**State.** The tests named here passed on 28 December 2026 at `a9d7eaae2` (#377): those of `rust/files` in the run
+[52350940560](https://github.com/chark1es/Aulora/actions/runs/52350940560), and those of the server, the shared crates and
+the desktop app in `quick` of [52350940477](https://github.com/chark1es/Aulora/actions/runs/52350940477). Those of
+`rust/pdf-pages` have a workflow of their own. Tests marked ◦ aren't in #377 and haven't passed anywhere so far.
 
 ## What every document has
 
@@ -30,8 +33,8 @@ Where the tests are:
 | A save whose answer was lost counts once | Proved: the same, and `a_save_counts_once_however_often_it_comes` |
 | Two people at once lose nothing: what can be joined is joined | Proved: `server`, `two_people_at_once_keep_what_both_typed`; `engines` of the server, `an_old_edit_follows_its_paragraph_or_is_moved`, `an_old_edit_of_a_cell_stays_out_of_a_sheet_that_shifted`, `an_old_edit_follows_its_slide`, `text_and_tables_keep_what_others_wrote` |
 | A stale save that can't be joined becomes a version beside the other, and waits for a decision | Proved: `server`, `a_stale_save_waits_beside_the_file_for_a_decision`, `a_save_during_an_edit_leaves_both`; `rules`, `a_conflict_is_decided_for_what_was_seen` |
-| Nothing is removed that the person hasn't seen | Proved: `server`, `an_old_edit_removes_nothing_that_was_changed_since` ◦ |
-| What is typed survives the end of the app and a full disk, and leaves once | Proved: `rules`, `what_is_typed_is_saved_after_a_pause_and_once_only`, `nothing_leaves_before_the_device_has_it` ◦, `a_disk_that_is_full_is_seen_and_nothing_is_lost` ◦ |
+| Nothing is removed that the person hasn't seen | Proved: `server`, `an_old_edit_removes_nothing_that_was_changed_since` |
+| What is typed survives the end of the app and a full disk, and leaves once | Proved: `rules`, `what_is_typed_is_saved_after_a_pause_and_once_only`, `nothing_leaves_before_the_device_has_it`, `a_disk_that_is_full_is_seen_and_nothing_is_lost` |
 | Lost access ends the view, the edit and every address | Proved: `server`, `access_lost_in_the_middle_ends_the_edit_and_the_view`, `lost_access_ends_the_stream_the_address_and_the_save` |
 | A word that an input method composes isn't taken before it is finished | By code: a line takes Enter only if nothing is being composed. The field itself is proved in `ui-gpui` |
 | Never an outside editor, a viewer link of Drive or a silent conversion | By code: nothing in Drive's screens opens an address outside. A copy in another format is always a button that says so |
@@ -42,17 +45,17 @@ Where the tests are:
 
 | What the plan asks | State |
 | --- | --- |
-| **Docs:** paragraphs, headings, lists, tables and styles, in the right tab | Proved: `server`, `a_google_doc_reads_like_a_word_file`, `every_step_lands_where_it_was_meant`; `rules`, `an_edit_goes_into_the_tab_that_somebody_had_on_screen` ◦ |
+| **Docs:** paragraphs, headings, lists, tables and styles, in the right tab | Proved: `server`, `a_google_doc_reads_like_a_word_file`, `every_step_lands_where_it_was_meant`; `rules`, `an_edit_goes_into_the_tab_that_somebody_had_on_screen` |
 | Places counted as Google counts them (UTF-16), over emojis and tables | Proved by hundreds of random steps on a document that is kept in another way: `every_step_lands_where_it_was_meant`, `every_step_on_a_slide_lands_where_it_was_meant` |
 | Tabs are added, renamed and removed | Proved on the server: `tabs_are_added_renamed_and_removed`. **Missing in the app** ([backlog](../../rust/BACKLOG.md#files-section-of-the-native-apps)) |
 | Others who write at the same time lose nothing, and an old base is read again | Proved: `others_who_write_at_the_same_time_lose_nothing` |
-| What somebody has just written isn't removed unseen | Proved: `nothing_that_somebody_has_just_written_is_removed_unseen` ◦ |
+| What somebody has just written isn't removed unseen | Proved: `nothing_that_somebody_has_just_written_is_removed_unseen` |
 | **Sheets:** values, formulas, formats, rows, columns and sheets, in one step | Proved: `cells_formats_and_sheets_are_changed_in_one_step`, `every_step_names_places_as_the_one_before_left_them` |
 | What looks like a formula or a date and is text stays text | Proved: the same test writes `=1+1` as a text |
-| Only the cells in view are read and drawn, to the real end in both directions | Proved: `window`, `a_large_sheet_is_changed_at_its_far_end` ◦, `cells_of_a_google_sheet_come_once_somebody_is_there` ◦ |
+| Only the cells in view are read and drawn, to the real end in both directions | Proved: `window`, `a_large_sheet_is_changed_at_its_far_end`, `cells_of_a_google_sheet_come_once_somebody_is_there` |
 | A cell that others changed isn't overwritten unseen | Proved: `what_others_wrote_in_a_sheet_is_never_overwritten_unseen`. Within the same second one of two is lost, and the screen says so |
-| Nothing is written over by itself after a time without a connection | Proved: `rules`, `what_google_never_answered_and_what_others_wrote_waits_over_a_restart` ◦ |
-| **Slides:** add, order, text, move, resize and style by the shape's own name | Proved on the server: `slides_are_added_copied_moved_and_removed`, `every_step_on_a_slide_lands_where_it_was_meant`. In the app: `window`, `a_shape_is_moved_resized_and_painted_with_the_keyboard_alone` ◦, `a_shape_is_pulled_with_the_pointer` ◦, with a PowerPoint file. For a Google one by code, since both use the same screen |
+| Nothing is written over by itself after a time without a connection | Proved: `rules`, `what_google_never_answered_and_what_others_wrote_waits_over_a_restart` |
+| **Slides:** add, order, text, move, resize and style by the shape's own name | Proved on the server: `slides_are_added_copied_moved_and_removed`, `every_step_on_a_slide_lands_where_it_was_meant`. In the app: `window`, `a_shape_is_moved_resized_and_painted_with_the_keyboard_alone`, `a_shape_is_pulled_with_the_pointer`, with a PowerPoint file. For a Google one by code, since both use the same screen |
 | Masters and animations stay as they were | By code: no request names them |
 | A lost answer never writes twice | Proved for all three: `an_edit_is_made_once_also_when_google_s_answer_is_lost`, `rows_are_added_once_…`, `a_slide_is_edited_once_…` |
 | A copy as an Office file or a PDF, and why there is none above 10 MB | The copy is proved: `a_copy_is_a_file_that_google_can_write_again`. The words for 10 MB by code |
@@ -63,7 +66,7 @@ Where the tests are:
 | What the plan asks | State |
 | --- | --- |
 | **Word:** paragraphs, styles and tables | Proved: `engines`, `tests/word.rs` and `tests/structure.rs`; in the app `window`, `slides_and_paragraphs_are_added_with_the_keyboard_alone` for slides, and `rules`, `a_paragraph_knows_the_row_and_the_column_that_it_stands_in` for Word |
-| **Excel:** sheets, cells, formulas and formats | Proved: `engines`, `tests/cells.rs`, `tests/form.rs` and `tests/formulas.rs`; `window`, `a_large_sheet_is_changed_at_its_far_end` ◦ |
+| **Excel:** sheets, cells, formulas and formats | Proved: `engines`, `tests/cells.rs`, `tests/form.rs` and `tests/formulas.rs`; `window`, `a_large_sheet_is_changed_at_its_far_end` |
 | **PowerPoint:** order, text and geometry | Proved: `engines`, `tests/deck.rs`; `window` as for Slides |
 | Everything that isn't touched stays byte for byte, and only the parts change that have to | Proved: `engines`, `untouched_entries_keep_every_byte_and_attribute`; `oracle`, `compare.py` on every edit |
 | A result that no longer holds is dropped, and none is kept that is stale | Proved: `random_cell_edits_drop_exactly_the_dependents_and_reverse`; `oracle`, LibreOffice works every edit out again |
@@ -95,7 +98,7 @@ Where the tests are:
 | Pages in tiles, with PDFium of a pinned version | Proved: `rust/pdf-pages`, `a_page_and_its_tiles_show_the_same`. It uses a small binding of its own [instead of `pdfium-render`](../../rust/pdf-pages/README.md) |
 | Selecting and finding text | Proved: `rust/crates/pdf-view`, `a_selection_goes_over_pages_in_both_directions`, `words_are_found_over_lines_and_in_any_case` |
 | Highlight, drawing and comment, with the keyboard | Proved: `window`, `a_pdf_is_marked_with_the_keyboard_alone`. Drawing needs a pointer |
-| A saved mark is taken off again | Proved: `engines`, `a_mark_in_the_file_is_taken_off_and_the_rest_stays` ◦ |
+| A saved mark is taken off again | Proved: `engines`, `a_mark_in_the_file_is_taken_off_and_the_rest_stays` |
 | Export with the marks | Saving the file keeps them as real annotations, which PDFium and qpdf read. A copy can have the highlights and drawings drawn into its pages: `engines`, `flattening_draws_what_shows_and_leaves_the_rest`; `server`, `marks_are_drawn_into_the_pages_of_a_copy_and_comments_stay` ◦; `window`, in `a_pdf_is_marked_with_the_keyboard_alone`, whose last part is new and hasn't run yet |
 | No change of a signed file | Proved: `a_signature_is_found_wherever_it_stands`, `a_permissions_entry_is_a_signature` |
 | **Printing**, and the marks in Acrobat, Preview and browsers | **Nothing.** Owner evidence |
@@ -107,15 +110,15 @@ Where the tests are:
 | --- | --- |
 | PNG, JPEG and WebP at a bounded size | Proved: `a_picture_too_large_is_refused_before_it_is_decoded`, `damaged_pictures_do_not_panic` |
 | Turn, cut, and save as a version | Proved: `a_turned_and_cropped_picture_is_saved_in_its_own_format`; `window`, `a_picture_is_turned_and_nothing_is_lost_if_somebody_was_faster` |
-| **Zoom** | Proved: `window`, `a_picture_is_made_larger_and_scrolled_with_the_keyboard_alone` ◦ |
+| **Zoom** | Proved: `window`, `a_picture_is_made_larger_and_scrolled_with_the_keyboard_alone` |
 
 ## Text, Markdown, CSV and code
 
 | What the plan asks | State |
 | --- | --- |
-| UTF-8 with its line ends | Proved: `engines`, `an_opened_file_is_saved_as_it_was`, `a_new_line_takes_the_form_of_those_around_it`. In the app: `a_text_from_windows_is_typed_into_and_keeps_its_line_ends` ◦. Until 28 December letters behind a new line got into the wrong place there |
+| UTF-8 with its line ends | Proved: `engines`, `an_opened_file_is_saved_as_it_was`, `a_new_line_takes_the_form_of_those_around_it`. In the app: `a_text_from_windows_is_typed_into_and_keeps_its_line_ends`. Until 28 December letters behind a new line got into the wrong place there |
 | Undo | By code for text: the field has it. For the cells of a CSV file as for Office files |
-| Search | Proved: `window`, `words_are_found_in_a_text_and_can_be_typed_over` ◦, `words_are_found_in_the_cells_of_a_table` ◦ |
+| Search | Proved: `window`, `words_are_found_in_a_text_and_can_be_typed_over`, `words_are_found_in_the_cells_of_a_table` |
 | A grid for CSV | Proved: `engines`, `tests/csv.rs`; `rules`, `a_table_of_text_stays_text` |
 | Nothing in a file is ever run | By code: no engine has anything that could |
 
@@ -123,7 +126,7 @@ Where the tests are:
 
 | What the plan asks | State |
 | --- | --- |
-| 10,000 × 100 cells with frozen headers, scrolled in both directions | Drawn: `window`, `a_sheet_looks_as_its_file_says` ◦. A **workbook** that is full to the last cell comes to 78 MiB and [is refused above 64](../../rust/BACKLOG.md#files-section-of-the-native-apps). A CSV file and a Google Sheet of that size open |
+| 10,000 × 100 cells with frozen headers, scrolled in both directions | Drawn: `window`, `a_sheet_looks_as_its_file_says`. A **workbook** that is full to the last cell comes to 78 MiB and [is refused above 64](../../rust/BACKLOG.md#files-section-of-the-native-apps). A CSV file and a Google Sheet of that size open |
 | 100 of 100 formulas as the provider says | Google's results are shown as Google gives them. For Excel `oracle` compares ours with LibreOffice's |
 | 100 of 100 shapes within 2 pixels at 100% | Proved: `rust/crates/drive-gpui`, `a_hundred_shapes_are_where_the_file_says` ◦ |
 | A frame within 16.7 ms in the 95th percentile, for five minutes | **Nothing yet.** `rust-frames.yml` ◦ measures 600 frames without the graphics card. The five minutes on a real computer are owner evidence |
@@ -152,8 +155,8 @@ the HTTP API. **Nothing here has ever talked to Google.** What only Google can s
 | The same through the server. Whoever has the file open hears of the new head and the conflict | Proved: `files/tests.rs`, `a_stale_save_waits_beside_the_file_for_a_decision` |
 | A decision counts only for the versions that were compared | Proved: `races`, `resolution_is_guarded_by_both_tips`, and `a_conflict_is_decided_for_what_was_seen` in `crates/drive` |
 | Keeping both makes a new file with its own readers and without a link | Proved: `races`, `keep_both_forks_the_other_version`, and `cases_diverged`, `keeping_both_forks_a_file_with_no_link` |
-| Putting both together by hand | Not in 2.0, and in [the backlog](../../rust/BACKLOG.md#files-section-of-the-native-apps). The server takes such a version: `a_version_made_of_both_ends_the_conflict` ◦ |
-| Looking at the other version and deciding on the desktop | Proved: `window`, `two_versions_are_decided_between_with_the_keyboard_alone` ◦, `nobody_decides_over_a_version_that_they_have_not_seen` ◦, `both_versions_are_kept_as_two_files` ◦ |
+| Putting both together by hand | Not in 2.0, and in [the backlog](../../rust/BACKLOG.md#files-section-of-the-native-apps). The server takes such a version: `a_version_made_of_both_ends_the_conflict` |
+| Looking at the other version and deciding on the desktop | Proved: `window`, `two_versions_are_decided_between_with_the_keyboard_alone` ◦, `nobody_decides_over_a_version_that_they_have_not_seen`, `both_versions_are_kept_as_two_files` |
 | A lost answer, or an end before or after the commit, saves once | Proved: `crash`, `death_before_commit` and `death_after_commit_replays_the_receipt`; `receipts` |
 | Another content under a save ID that was used | Proved: `receipts`, `a_reused_save_id_with_another_payload_is_rejected` |
 | Rights are asked again at the commit | Proved: `authorization`, `access_revoked_between_staging_and_publishing_stops_the_save` and `a_revocation_during_a_commit_waits_or_wins` |
@@ -177,7 +180,7 @@ the HTTP API. **Nothing here has ever talked to Google.** What only Google can s
 | A save and a decision about one file go one after the other | Proved: `races`, `a_save_and_a_resolution_serialize_per_file` |
 | Two workers on one link send a push once | Proved: `crash` (sync), `two_workers_send_one_push`; `interleaved`, with seeded histories |
 | An end at every step of a push or a pull leaves exactly one import, receipt and pair | Proved: `crash` (sync), `death_at_every_point_of_a_push` and `…_of_a_pull` |
-| **Pulls on two links to one Aulora file at once**, together with a save, a receipt and a decision | Proved: `both_links_of_a_file_take_in_an_edit_at_once` ◦ |
+| **Pulls on two links to one Aulora file at once**, together with a save, a receipt and a decision | Proved: `both_links_of_a_file_take_in_an_edit_at_once` |
 | The order of the locks, traced | By code: `files/README.md`, "Lock order" |
 
 ### Sync fixture 1: ordinary sync
@@ -194,15 +197,15 @@ the HTTP API. **Nothing here has ever talked to Google.** What only Google can s
 
 | What | State |
 | --- | --- |
-| **(a)** Ten races, ten exact versions recovered by Aulora alone, on both kinds of drive | Proved: `cases_head`, `a_ten_races_recover_ten_exact_revisions`, with uploads in several chunks, and `a_ten_races_with_a_single_chunk` ◦ |
-| **(b)** F1 to F8 end in the right gap, and sync goes on | Proved: `cases_capture` (F1, F2, F4, F6, F7), `cases_pins` (F3, F5), and the G8 cases in `cases_commit`; through the server `a_person_decides_about_what_is_missing_or_in_doubt` ◦ |
+| **(a)** Ten races, ten exact versions recovered by Aulora alone, on both kinds of drive | Proved: `cases_head`, `a_ten_races_recover_ten_exact_revisions`, with uploads in several chunks, and `a_ten_races_with_a_single_chunk` |
+| **(b)** F1 to F8 end in the right gap, and sync goes on | Proved: `cases_capture` (F1, F2, F4, F6, F7), `cases_pins` (F3, F5), and the G8 cases in `cases_commit`; through the server `a_person_decides_about_what_is_missing_or_in_doubt` |
 | **(d)** A later head is imported off U | Proved: `cases_head`, `ex3_d_a_later_head_is_imported_off_u` |
 | **(e)** Consecutive pushes have a branch each | Proved: `cases_head`, `e_consecutive_pushes_have_a_branch_each` |
 | **(f)** 179, 180 and 200 pins, foreign pins, lost answers. Nothing is unpinned or deleted | Proved: `cases_pins`, `rt1_…` to `rt7_…` |
 | **(f)** The warning at 100 unpinned versions | Proved in the engine: `cases_pins`, `f_the_hundredth_unpinned_revision_warns_of_a_purge`. The desktop shows it by code |
-| **(f)** History depth, unpinned versions, pins and what is left, before linking and during sync | Proved: `window`, `a_file_of_google_drive_is_linked_with_the_keyboard_alone`. Its part about these numbers is new and hasn't run yet. Nobody can link before they are there |
+| **(f)** History depth, unpinned versions, pins and what is left, before linking and during sync | Proved: `window`, `a_file_of_google_drive_is_linked_with_the_keyboard_alone`, and `picked`, `only_whoever_picked_a_file_hears_of_it_and_for_a_day`. Nobody can link before they are there |
 | **(g)** Editor and author are told once, or somebody else in their place, also after a restart | Proved: `cases_notices`, the six `g_…` tests |
-| The time between the last check and the end of the upload, by size | [`upload-windows.sql`](../../rust/files/sync/upload-windows.sql) reports them, with a test ◦. **Real numbers need Google** |
+| The time between the last check and the end of the upload, by size | [`upload-windows.sql`](../../rust/files/sync/upload-windows.sql) reports them, with a test: `cases_commit`, `the_report_of_windows_tells_a_lost_answer_from_a_time`. **Real numbers need Google** |
 | Uncertain uploads are never sent again by themselves | Proved: `cases_commit`, `k0_…` to `k14_…`. `simulation` finds the planted mistake (`catches_resending_after_a_lost_reply`) |
 
 ### Sync fixtures 3 to 5
@@ -221,8 +224,8 @@ the HTTP API. **Nothing here has ever talked to Google.** What only Google can s
 | What | State |
 | --- | --- |
 | Linking a file in a channel needs somebody who manages the workspace, and the terms have to be agreed to | Proved: `files/tests/drive.rs`, in the setup of every test there (`linked`) |
-| New readers stop the link until the holder of the Google account agrees. In an open channel only the channel counts | Proved: `files/tests/drive.rs`, `new_people_in_a_channel_wait_for_whose_account_it_is` ◦ |
-| Looking at a doubtful upload, supplying lost bytes, accepting a loss | Proved in the engine: `cases_review`. **Nothing** through the server (`LinkStep::Review`, `Supply`, `Acknowledge`) |
+| New readers stop the link until the holder of the Google account agrees. In an open channel only the channel counts | Proved: `files/tests/drive.rs`, `new_people_in_a_channel_wait_for_whose_account_it_is` |
+| Looking at a doubtful upload, supplying lost bytes, accepting a loss | Proved in the engine: `cases_review`, and through the server: `files/tests/drive.rs`, `a_person_decides_about_what_is_missing_or_in_doubt` |
 | A copy of the server that was restored leaves Drive alone | Proved: `files/tests/drive.rs`, `a_restored_copy_leaves_drive_to_the_real_server` |
 
 ## Picker, grants and disconnecting (M0f)
@@ -244,9 +247,12 @@ The five cases of the Picker, with a made-up Google and in one browser. **The ot
 | Disconnecting names every file first, and is refused if that list has changed | Proved: `cases_connect`, `the_warning_names_every_file_and_what_it_still_owes`; through the server, `a_connection_ends_after_a_look_and_comes_back_file_by_file` |
 | Consent alone brings back no file, and only a picked one goes on | Proved: `cases_connect`, `consent_alone_brings_back_no_file` and `a_picked_file_goes_on_and_the_others_stay_stopped` |
 | Drive, Calendar and sign-in are connected separately | Proved: `each_service_and_each_right_is_asked_for_alone`. That revoking one spares the others at Google is owner evidence |
+| Whoever moves a file to or from a shared drive: only the holder of the Google account lets the link follow | Proved: `cases_sharing`, `a_moved_file_is_followed_only_when_asked`; `window`, `an_editor_sees_whom_a_moved_file_waits_for` |
 | At most five tries, with growing pauses | Proved: `link`, `a_pull_draws_five_retries`; `rules/budget.rs` |
 | Changes that are interrupted, repeated, merged, or whose token has expired | Proved: `cases_changes`, the `k_…` tests |
-| 1,000 linked files, and 20 quota errors in a row | **Nothing** |
+| 1,000 linked files, and 20 quota errors | Proved with 50 on each kind of drive: `many`, `many_links_end_as_a_list_of_their_own_says`. **1,000 haven't run yet:** that is for the `histories` job, which somebody starts by hand |
+| One person's files don't hold up those of others | Proved: `cases_workers`, `whoever_has_one_save_goes_between_those_of_another`, with 200 against one |
+| A save that waited long, such as while the server was off, still goes, after everything was asked again | Proved: `link`, `a_push_that_waited_for_its_turn_says_so_and_is_sent`, `what_changed_during_the_wait_stops_the_push`, `an_edit_in_drive_during_the_wait_is_a_conflict` and `of_saves_that_waited_only_the_newest_is_sent` |
 
 ## Owner
 
@@ -277,4 +283,4 @@ and the steps in [the checks with real accounts](google-account-checks.md).
 | **Missing in the app** | |
 | **Without a test** | |
 | The large set of public Office files and PDFs, as a run by hand | Small: the program is there, and the list of files isn't in the repository |
-| 1,000 linked files and 20 quota errors | Medium |
+| 1,000 linked files with 20 quota errors: start the `histories` job once | A run by hand. The test is there |
