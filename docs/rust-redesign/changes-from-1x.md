@@ -140,6 +140,7 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 | The type was what the uploader said. | Pictures, sound and video count as that only if their bytes agree. Otherwise the file is offered to save. | People who send a file with the wrong ending. It still downloads. | Nothing. |
 | An unfinished or unused upload could stay in the storage. | It is deleted after a day. | Nobody, unless a script uploads today and posts days later. | Attach the file on the same day. |
 | A download address worked for five minutes, whatever happened to the session. | It also ends when the person signs out or loses access, also in the middle of a file. | People who sign out during a download. | Nothing. |
+| The files of a deleted message could still be downloaded by whoever had their ID. | Only the uploader still can, for a day. Then they are deleted. | Scripts that kept IDs. | Send the file again. |
 | Profile pictures and the logo were stored as they were. | They are sealed like every other file. | Nobody. | Nothing. |
 | A logo could be any file that said it was a picture. | It is a PNG, JPEG, GIF, WebP or AVIF by its bytes, up to 4 MB as before. | Owners with an SVG as the logo, when they upload it again. | Export it as PNG. |
 | Files over the limit were refused after the upload. | They are refused before it. | Nobody. | Nothing. |

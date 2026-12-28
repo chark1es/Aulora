@@ -38,6 +38,8 @@ pub(super) struct Row {
     pub dimensions: Option<String>,
     pub blurhash: Option<String>,
     pub created_at: i64,
+    /// Something uses it, as far as `attachment_uses` says.
+    pub held: bool,
 }
 
 fn row(row: &PgRow) -> Result<Row> {
@@ -64,6 +66,7 @@ fn row(row: &PgRow) -> Result<Row> {
         dimensions: row.try_get("dimensions")?,
         blurhash: row.try_get("blurhash")?,
         created_at: row.try_get("created_at")?,
+        held: row.try_get::<Option<i64>, _>("idle_since")?.is_none(),
     })
 }
 
@@ -102,7 +105,6 @@ pub(crate) struct Holder<'a> {
 /// It checks that `user` may add files there, and that each file is finished
 /// and either theirs and not attached yet, or in that place already. From then on
 /// whoever reads the place reads the files.
-#[allow(dead_code)] // Chat, the board and profiles call this.
 pub(crate) async fn attach(
     db: &mut PgConnection,
     user: &Id,
@@ -163,17 +165,19 @@ fn takes(row: &Row, user: &Id, place: &Place) -> bool {
         // Each profile is a place of its own.
         (Place::Profile, Place::Profile) => theirs,
         (Place::Own, _) => theirs,
-        (from, to) => from == to,
+        (from, to) => from == to && (theirs || row.held),
     }
 }
 
 fn unavailable() -> Error {
-    Error::invalid("One of the files isn't available here. Upload it again.")
+    Error::new(
+        aulora_api::Code::NotFound,
+        "One of the files isn't available here. Upload it again.",
+    )
 }
 
 /// Lets go of files, or of all of them. What nothing holds any more is deleted a
 /// day later. Whoever calls it has checked that the caller may.
-#[allow(dead_code)] // As above.
 pub(crate) async fn release(
     db: &mut PgConnection,
     holder: Holder<'_>,
@@ -213,7 +217,7 @@ pub(crate) async fn release(
 }
 
 /// The files that something holds, in order.
-#[allow(dead_code)] // As above.
+#[allow(dead_code)] // For features that keep no list of their own.
 pub(crate) async fn held(db: &mut PgConnection, holder: Holder<'_>) -> Result<Vec<Id>> {
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT attachment_id FROM attachment_uses WHERE feature = $1 AND holder = $2
@@ -240,7 +244,7 @@ pub(crate) async fn copy(ctx: &mut Ctx, ids: &[Id]) -> Result<Vec<Id>> {
     for row in rows {
         // Locked against the sweep, which could be deleting it.
         let row = lock(ctx.db(), &row.id).await?;
-        places::check(ctx.db(), &user, &row.uploader, &row.place, Want::Read, now).await?;
+        may_read(ctx.db(), &row, &user, now).await?;
         let id = new_id(now);
         sqlx::query(
             "INSERT INTO attachments (id, uploader, place, state, size, thumbnail_size, name, mime,
@@ -275,6 +279,11 @@ pub(super) async fn may_read(
     now: i64,
 ) -> Result<()> {
     if !row.ready {
+        return Err(Error::not_found());
+    }
+    // Before it is sent, and as soon as its last message is deleted, a file of a channel
+    // is only its uploader's.
+    if !row.held && matches!(row.place, Place::Channel(_)) && row.uploader != *reader {
         return Err(Error::not_found());
     }
     places::check(db, reader, &row.uploader, &row.place, Want::Read, now).await

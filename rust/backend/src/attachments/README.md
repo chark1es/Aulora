@@ -42,11 +42,13 @@ Call these after your own checks. Each works in your transaction.
 | `max_bytes`, `set_max_bytes` | The limit an owner sets. Administration checks that an owner asks. |
 
 A `Holder` is your feature's name and the ID of your row. A file stays in the place where it was
-attached first, and whoever reads that place reads the file.
+attached first, and whoever reads that place reads the file. In a channel that starts with the message and
+ends with it.
 
-- **Chat.** Implement its `MessageHook` with `ATTACHMENTS = true` here. On `Posted`, call `attach` with
-  the author, `Place::Channel` and the message as the holder. On `Deleted`, call `release` for each
-  message. A client describes the files with `attachments.get`.
+- **Chat** is connected by [`messages.rs`](messages.rs). A message takes its files with the rights of its
+  author at that moment, or isn't sent. When it is deleted, they are gone for everybody but their
+  uploader at once, also for an address that was already given out. A client describes the files with
+  `attachments.get`.
 - **The board and profiles** keep a table of their own of what they show. So they don't use `attach`,
   and [`places.rs`](places.rs) has a function for each question of the uploads, which now has the
   answer for "nobody": `finished`, `shown`, `deleted` and `released`. Each names the function of

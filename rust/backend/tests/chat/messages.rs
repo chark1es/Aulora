@@ -303,33 +303,6 @@ async fn a_message_has_text_or_attachments_and_an_end() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn nothing_can_be_attached_until_a_feature_checks_it() {
-    let server = crate::support::server(aulora_backend::modules()).await;
-    let Some(server) = server else {
-        return;
-    };
-    let everything = Permissions::of(EVERYONE_MAY).bits();
-    server.sign_in("mira").await;
-    sql(
-        &server,
-        &format!(
-            "INSERT INTO roles (id, name, position, permissions)
-                VALUES ('everyone', 'everyone', 0, {everything});
-             INSERT INTO members (user_id, joined_at) VALUES ('mira', 1);
-             INSERT INTO channels (id, kind, created_at) VALUES ('general', 'text', 1)"
-        ),
-    )
-    .await;
-    let message = SendMessage {
-        attachments: ids(&["anything"]),
-        ..text("general", "look")
-    };
-    assert_eq!(code(run(&server, "mira", message).await), Code::Invalid);
-    say(&server, "mira", "general", "without it").await;
-    server.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_message_is_sent_once_whatever_happens_to_the_answer() {
     let Some(server) = workspace().await else {
         return;
