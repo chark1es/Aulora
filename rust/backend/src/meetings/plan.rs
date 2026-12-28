@@ -16,8 +16,9 @@ use aulora_api::{
     meetings::{
         CancelMeeting, CopyMeeting, CreateMeeting, DEFAULT_LEAD, LockMeeting, MAX_AHEAD_MS,
         MAX_DESCRIPTION, MAX_DURATION, MAX_LEAD, MAX_PEOPLE, MAX_ROLES, MAX_TITLE, MIN_DURATION,
-        MeetingStatus, UpdateMeeting,
+        MeetingStatus, NoteOfMeeting, UpdateMeeting,
     },
+    notes::CreateNote,
 };
 use serde_json::json;
 use sqlx::PgConnection;
@@ -302,6 +303,55 @@ impl Handle for CreateMeeting {
         access::audit(ctx, "scheduledCall.create", Some(&id), about).await?;
         Ok(id)
     }
+}
+
+impl Handle for NoteOfMeeting {
+    async fn run(self, ctx: &mut Ctx) -> Result<Id> {
+        let (state, user, now) = (ctx.state.clone(), ctx.user()?, ctx.now);
+        let (view, scope) = (Permission::ViewNotes, Scope::Workspace);
+        access::require(ctx.db(), &user, view, &scope, now).await?;
+        access::require_addon(ctx.db(), Addon::ScheduledCalls).await?;
+        access::require_addon(ctx.db(), Addon::Notes).await?;
+        // Locked, so that two at once don't make two notes.
+        let meeting = store::lock(ctx.db(), &self.meeting).await?;
+        let meeting = meeting.ok_or_else(Error::not_found)?;
+        let viewer = store::viewer(ctx.db(), &user, now).await?;
+        let seen = store::sees(&state, ctx.db(), &viewer, &meeting, now).await?;
+        if let Some(note) = meeting.note {
+            return Ok(note);
+        }
+        let title = match seen.title.is_empty() {
+            true => "Meeting".into(),
+            false => seen.title,
+        };
+        let note = CreateNote {
+            title,
+            body: String::new(),
+            folder: None,
+            tags: Vec::new(),
+        };
+        let note = note.run(ctx).await?;
+        sqlx::query("UPDATE meetings SET note_id = $2 WHERE id = $1")
+            .bind(meeting.id.as_str())
+            .bind(note.as_str())
+            .execute(ctx.db())
+            .await?;
+        changed(ctx, &meeting.id);
+        Ok(note)
+    }
+}
+
+/// Before a note is deleted: its meeting has none then.
+pub(crate) async fn without_note(ctx: &mut Ctx, note: &Id) -> Result<()> {
+    let meeting: Option<String> =
+        sqlx::query_scalar("UPDATE meetings SET note_id = NULL WHERE note_id = $1 RETURNING id")
+            .bind(note.as_str())
+            .fetch_optional(ctx.db())
+            .await?;
+    if let Some(meeting) = meeting {
+        changed(ctx, &crate::stored_id(meeting)?);
+    }
+    Ok(())
 }
 
 /// Lets everyone who is in the call now come back later, whatever changes about

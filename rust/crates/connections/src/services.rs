@@ -366,7 +366,7 @@ impl Services {
             return;
         }
         if let Some(end) = self.letters.answered(ctx, ticket, answer) {
-            if let End::Done(wish) = end {
+            if let End::Look(wish) = end {
                 match *wish {
                     Wish::Comment {
                         repository, number, ..

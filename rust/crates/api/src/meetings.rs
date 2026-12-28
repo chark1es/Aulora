@@ -68,6 +68,9 @@ pub struct Meeting {
     pub early: bool,
     /// Whether the viewer wants it in their calendar.
     pub copied: bool,
+    /// Its note, if the viewer may see notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<Id>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,6 +291,12 @@ requests! { Command:
     }
     /// Lets in everyone who is only early. Returns how many.
     AdmitEarly("meetings.admit_early") -> i64 {
+        meeting: Id,
+    }
+    /// Returns the note of the meeting, and makes it if there is none. That needs
+    /// `CreateNotes`. It has the meeting's title, and everyone who may see notes can read
+    /// it, also those who can't see the meeting. Say so before the first one is made.
+    NoteOfMeeting("meetings.note") -> Id {
         meeting: Id,
     }
     /// Puts the meeting into the caller's connected calendar and keeps it up to
