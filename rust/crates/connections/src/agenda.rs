@@ -45,7 +45,9 @@ pub struct Agenda {
     around: Range,
     /// How many minutes before an event to remind of it. Nothing never does.
     minutes: Option<u16>,
-    /// Until when the reminders were looked at.
+    /// Whether this device has said what somebody chose. Until then nobody is reminded.
+    chosen: bool,
+    /// Until when the reminders were looked at, once the events were here.
     checked: i64,
     /// What someone was reminded of, as long as a notice of it can be there.
     reminded: Vec<Entry>,
@@ -70,7 +72,8 @@ impl Agenda {
             near: Loaded::default(),
             around: around(now),
             minutes: Some(REMIND),
-            checked: now,
+            chosen: false,
+            checked: i64::MIN,
             reminded: vec![],
         }
     }
@@ -111,7 +114,7 @@ impl Agenda {
             connection: connection.cloned(),
             known: true,
             minutes: self.minutes,
-            checked: self.checked,
+            chosen: self.chosen,
             ..Self::new(ctx.server)
         };
         let job = match connection {
@@ -182,6 +185,7 @@ impl Agenda {
             };
         if mine {
             self.take_back(ctx);
+            self.remind(ctx);
             self.keep(ctx);
             ctx.changed(Part::Calendar);
         }
@@ -233,11 +237,14 @@ impl Agenda {
     pub(crate) fn came(&mut self, ctx: &mut Ctx<'_>, slot: &str, came: &Came) {
         let Came::Found(text) = came else { return };
         match slot {
-            REMINDER => match text.as_str() {
-                "" => {}
-                "never" => self.minutes = None,
-                text => self.minutes = text.parse().ok().or(self.minutes),
-            },
+            REMINDER => {
+                match text.as_str() {
+                    "" => {}
+                    "never" => self.minutes = None,
+                    text => self.minutes = text.parse().ok().or(self.minutes),
+                }
+                self.chosen = true;
+            }
             CACHE => {
                 let Ok(kept) = serde_json::from_str::<Kept>(text) else {
                     return;
@@ -257,6 +264,7 @@ impl Agenda {
             }
             _ => return,
         }
+        self.remind(ctx);
         ctx.changed(Part::Calendar);
     }
 
@@ -266,7 +274,16 @@ impl Agenda {
             self.around = around(now);
             self.ask_near(ctx);
         }
-        let since = self.checked;
+        self.remind(ctx);
+    }
+
+    /// Reminds of what is due since the last time. The first time that is everything that
+    /// hasn't begun yet, because the notices from before a start are gone.
+    fn remind(&mut self, ctx: &mut Ctx<'_>) {
+        if !self.chosen || self.near.get().is_none() {
+            return;
+        }
+        let (since, now) = (self.checked, ctx.server);
         self.checked = now.max(since);
         let Some(minutes) = self.minutes else { return };
         let all = self.near_entries();

@@ -872,6 +872,40 @@ fn a_calendar_without_a_connection_shows_what_it_knows_and_reminds_once() {
 }
 
 #[test]
+fn a_start_reminds_again_of_what_is_still_to_come() {
+    let reminders = |app: &App| -> Vec<String> {
+        let all = app.says.iter().filter_map(|say| match say {
+            Say::Remind(entry) => Some(entry.title.clone()),
+            _ => None,
+        });
+        all.collect()
+    };
+    let mut app = App::connected();
+    let all = [
+        event("Begun", START + 40 * MINUTE),
+        event("Call", START + HOUR),
+        event("Lunch", START + 2 * HOUR),
+    ];
+    app.answer("calendar.list", work());
+    app.answer("calendar.events", events(&all));
+    app.pass(30 * MINUTE + 100);
+    app.pass(25 * MINUTE);
+    assert_eq!(reminders(&app), ["Begun", "Call"]);
+    app.restart();
+    assert_eq!(reminders(&app), ["Call"]);
+    app.pass(MINUTE);
+    app.call(Services::tick);
+    assert_eq!(reminders(&app), ["Call"]);
+
+    // Another setting sends nothing at once, and a start knows it before it reminds.
+    app.call(|services, accounts, now| services.set_reminder(accounts, Some(60), now));
+    assert_eq!(reminders(&app), ["Call"]);
+    app.call(|services, accounts, now| services.set_reminder(accounts, None, now));
+    app.restart();
+    assert!(reminders(&app).is_empty());
+}
+
+#[test]
 fn a_reminder_goes_with_its_event_and_no_other() {
     let reminders = |app: &App| -> (Vec<String>, Vec<String>) {
         let mut all = (vec![], vec![]);
