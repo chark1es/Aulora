@@ -726,7 +726,8 @@ async fn a_link_ends_for_good_after_a_look_at_what_is_open() {
     assert!(open.unsent);
     let early = world.act("theo", &ends(Ending::default())).await;
     assert_eq!(early.unwrap_err().code, Code::Invalid);
-    assert_eq!(world.open("theo", 1).await.unwrap().links, [link.clone()]);
+    let links = world.open("theo", 1).await.unwrap().links;
+    assert_eq!(links, std::slice::from_ref(&link));
     let news = format!(
         "SELECT count(*) FROM stream_events WHERE stream = 'file:{}' AND kind = 'details'",
         file(1)

@@ -275,9 +275,18 @@ fn a_link_to_google_drive_is_ended_with_the_keyboard_alone(cx: &mut TestAppConte
     stage.answer("drive/status", &link(Value::Null), cx);
     says(&mut stage, "Both are kept the same", cx);
     assert!(!stage.page(cx).contains("End the link"));
+    // The app has asked for Mira's own stream once more, before that of the file. Until its answer
+    // is here, the connection takes no event of it.
+    stage.wait("the file's stream", cx, |this, _| {
+        this.frames
+            .iter()
+            .any(|frame| frame["stream"] == "file:lake")
+    });
+    let mira = aulora_account::fixtures::user(true, &[], false);
+    stage.snapshot("user:mira", 2, mira, cx);
     let news = Server::Event {
         stream: "user:mira".into(),
-        seq: 2,
+        seq: 3,
         kind: "file_notice".into(),
         data: Some(json!({"id": "n1", "file": "lake"})),
     };
@@ -315,7 +324,7 @@ fn a_link_to_google_drive_is_ended_with_the_keyboard_alone(cx: &mut TestAppConte
     says(&mut stage, "The link to Google Drive has ended", cx);
     let news = Server::Event {
         stream: "user:mira".into(),
-        seq: 3,
+        seq: 4,
         kind: "file_notice".into(),
         data: Some(json!({"id": "n2", "file": "lake"})),
     };
