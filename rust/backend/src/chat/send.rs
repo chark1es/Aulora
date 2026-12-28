@@ -321,6 +321,16 @@ async fn extend_thread(
     .bind(author.as_str())
     .bind(reply.as_str())
     .bind(count == 1)
+    .execute(&mut *db)
+    .await?;
+    // Whoever began the thread wants to know who answers. It is asked with every reply,
+    // because one from 1.x doesn't have them. If they stopped following, that stays.
+    sqlx::query(
+        "INSERT INTO thread_participants (thread_id, user_id, channel_id)
+         SELECT id, author_id, channel_id FROM messages WHERE id = $1 AND system_kind IS NULL
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(root.as_str())
     .execute(db)
     .await?;
     Ok(())

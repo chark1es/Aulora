@@ -199,7 +199,8 @@ pub enum Anchor {
 pub struct ThreadView {
     pub root: Message,
     pub replies: Window,
-    /// Whether the thread is in the reader's list of threads.
+    /// Whether the thread is in the reader's list of threads. Replies that name nobody are
+    /// announced only then.
     pub following: bool,
 }
 

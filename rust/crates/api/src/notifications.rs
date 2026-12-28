@@ -243,6 +243,79 @@ pub struct Woken {
     pub at: i64,
 }
 
+/// How many entries "For you" has at most. They stay for 90 days.
+pub const MAX_FOR_YOU: usize = 200;
+
+/// What happened last to something that waits for someone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Deed {
+    /// They were put on a card.
+    Assigned,
+    /// They were named on a card.
+    Mentioned,
+    /// Someone commented on a card that they have or made.
+    Commented,
+    /// They are invited to a meeting.
+    Planned,
+    /// The meeting has another time or place.
+    Moved,
+    Cancelled,
+    /// People can join the meeting now.
+    Opened,
+    /// They were called and didn't answer.
+    Missed,
+    /// GitHub waits for their review.
+    Requested,
+    /// A connected account has to be connected again.
+    Lost,
+}
+
+/// An entry of "For you". Its own feature has the content.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Waits {
+    /// Stays the same when something new happens to the same thing.
+    pub id: Id,
+    /// Never [`NoticeKind::Message`] or [`NoticeKind::Ring`].
+    pub kind: NoticeKind,
+    /// As in [`Woken::subject`].
+    pub subject: Id,
+    pub channel: Option<Id>,
+    pub deed: Deed,
+    pub by: Option<Id>,
+    pub at: i64,
+    pub seen: bool,
+}
+
+/// What waits for the caller beside the messages, newest first, and only what they may see
+/// now. It is the snapshot of `for_you:<user>`, whose events are `entry` ([`WaitsChange`]),
+/// `seen` ([`SeenForYou`]) and `list`, which replaces everything, after rights have changed.
+///
+/// A review that is done and an account that is connected again are left out from then on,
+/// without an event here. `user:<id>` tells about both with `github.queue` and `connection`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForYou {
+    pub entries: Vec<Waits>,
+}
+
+/// Without an entry, forget the one with this ID.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitsChange {
+    pub id: Id,
+    pub entry: Option<Waits>,
+}
+
+/// These entries, or all of them, were seen as far as they are not newer than `until`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeenForYou {
+    pub entries: Option<Vec<Id>>,
+    pub until: i64,
+}
+
 macro_rules! requests {
     ($kind:ident: $($(#[$note:meta])* $name:ident($wire:literal) -> $output:ty {
         $($(#[$field_note:meta])* $field:ident: $type:ty,)*
@@ -261,7 +334,7 @@ macro_rules! requests {
 }
 
 // `channel` is a channel or a conversation, and without one it is the whole
-// workspace. After each but the last the caller's other devices get the
+// workspace. After each but the last two the caller's other devices get the
 // event `notifications` on `user:<id>`, with the channel's ID.
 requests! { Command:
     /// Without a level, a channel follows the workspace and the workspace is
@@ -290,6 +363,12 @@ requests! { Command:
     SetConnections("notifications.set_connections") -> () {
         no_connections: bool,
     }
+    /// The caller has seen these entries of "For you", or all of them without a list. Nothing
+    /// that is newer than `until`, so send the newest [`Waits::at`] that was on the screen.
+    SeeForYou("notifications.see_for_you") -> () {
+        entries: Option<Vec<Id>>,
+        until: i64,
+    }
     /// Stops the wakes of one device. It stays signed in.
     RevokeDevice("notifications.revoke_device") -> () {
         device: Id,
@@ -300,6 +379,8 @@ requests! { Query:
     GetPreferences("notifications.preferences") -> Preferences {
         after: Option<Id>,
     }
+    /// The same as the snapshot of `for_you:<user>`.
+    GetForYou("notifications.for_you") -> ForYou {}
     /// The caller's own, last used first.
     Devices("notifications.devices") -> Vec<PushDevice> {}
     GetPushSettings("notifications.push") -> PushSettings {}
