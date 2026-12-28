@@ -56,7 +56,18 @@ impl View for GitHub {
     }
 
     fn pane(&self, shell: Shell) -> Option<AnyView> {
-        Some(piece(shell, self.list, "directory"))
+        // The shell draws every pane at the start. This one waits for the first page of GitHub,
+        // or everybody would load it, also without GitHub. From then on it stays.
+        let (route, list) = (shell.route(), self.list);
+        let used = Memo::new(move |was: Option<&bool>| {
+            let here = |route: &Route| route.feature() == "github";
+            was == Some(&true) || route.with(|route| route.as_ref().is_some_and(here))
+        });
+        let list = move || {
+            used.get()
+                .then(|| untrack(|| piece(shell, list, "directory")))
+        };
+        Some(list.into_any())
     }
 
     fn view(&self, shell: Shell, place: Place) -> AnyView {
