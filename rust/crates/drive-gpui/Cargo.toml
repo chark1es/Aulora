@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 aulora-account = { path = "../account" }
 aulora-api = { path = "../api" }
+aulora-api-client = { path = "../api-client" }
 aulora-client-edit = { path = "../client-edit" }
 aulora-client-files = { path = "../client-files" }
 aulora-conversation = { path = "../conversation" }
@@ -20,8 +21,8 @@ aulora-workspace = { path = "../workspace" }
 gpui.workspace = true
 # Days and times where the reader is.
 jiff = "0.2.46"
+serde_json = "1"
 
 [dev-dependencies]
 aulora-feature = { path = "../feature", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }
-serde_json = "1"

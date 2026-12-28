@@ -75,6 +75,13 @@ fn every_change_of_a_document_reaches_the_engine_whole() {
             format: look(),
             clear: true,
         },
+        WordEdit::Link {
+            paragraph,
+            seen: seen.clone(),
+            start: 1,
+            end: 2,
+            target: "https://example.org".into(),
+        },
         WordEdit::FormatParagraph {
             paragraph,
             seen: seen.clone(),
@@ -557,6 +564,97 @@ fn an_old_edit_follows_its_slide() {
     assert_eq!(titles(&removed), ["New", "Second"]);
 }
 
+/// An empty file with its parts changed, by their names, and another one put in.
+fn rewritten(
+    format: Format,
+    change: impl Fn(&str, String) -> String,
+    more: Option<(&str, &[u8])>,
+) -> Vec<u8> {
+    use std::io::{Cursor, Read as _, Write as _};
+    use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+    let blank = blank(format).unwrap();
+    let mut old = ZipArchive::new(Cursor::new(blank)).unwrap();
+    let mut new = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut put = |name: &str, bytes: &[u8]| {
+        new.start_file(name, SimpleFileOptions::default()).unwrap();
+        new.write_all(bytes).unwrap();
+    };
+    for at in 0..old.len() {
+        let mut entry = old.by_index(at).unwrap();
+        let (name, mut text) = (entry.name().unwrap().into_owned(), String::new());
+        entry.read_to_string(&mut text).unwrap();
+        put(&name, change(&name, text).as_bytes());
+    }
+    if let Some((name, bytes)) = more {
+        put(name, bytes);
+    }
+    new.finish().unwrap().into_inner()
+}
+
+/// A presentation with this picture on its first slide.
+fn with_picture(picture: &[u8]) -> Vec<u8> {
+    let shape = "<p:pic><p:nvPicPr><p:cNvPr id=\"90\" name=\"Harbour\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\
+        <p:blipFill><a:blip r:embed=\"rId90\"/><a:srcRect r=\"25000\"/></p:blipFill><p:spPr><a:xfrm>\
+        <a:off x=\"0\" y=\"0\"/><a:ext cx=\"9\" cy=\"9\"/></a:xfrm></p:spPr></p:pic></p:spTree>";
+    let link = "<Relationship Id=\"rId90\" \
+        Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" \
+        Target=\"../media/harbour.webp\"/></Relationships>";
+    let kind = "<Default Extension=\"webp\" ContentType=\"image/webp\"/></Types>";
+    let change = |name: &str, text: String| match name {
+        "ppt/slides/slide1.xml" => text.replace("</p:spTree>", shape),
+        "ppt/slides/_rels/slide1.xml.rels" => text.replace("</Relationships>", link),
+        "[Content_Types].xml" => text.replace("</Types>", kind),
+        _ => text,
+    };
+    let more = Some(("ppt/media/harbour.webp", picture));
+    rewritten(Format::Pptx, change, more)
+}
+
+#[test]
+fn a_view_of_a_workbook_says_which_texts_have_two_looks() {
+    let rows = "<sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>low</t></is></c>\
+        <c r=\"B1\" t=\"inlineStr\"><is><r><t>high </t></r><r><rPr><b/></rPr><t>at noon</t></r></is></c>\
+        </row></sheetData>";
+    let change = |_: &str, text: String| text.replace("<sheetData/>", rows);
+    let file = rewritten(Format::Xlsx, change, None);
+    let Content::Workbook(book) = seen(Format::Xlsx, TextKind::Text, &file) else {
+        panic!("not a workbook");
+    };
+    assert_eq!(book.cells[0].cells.len(), 2);
+    assert_eq!(book.cells[0].parted, ["B1"]);
+}
+
+#[test]
+fn a_view_of_a_presentation_leads_to_its_pictures() {
+    use image::{ExtendedColorType, ImageEncoder as _, codecs::webp::WebPEncoder};
+    let mut picture = Vec::new();
+    let pixels: Vec<u8> = (0..32 * 32 * 3).map(|at| (at * 7 % 251) as u8).collect();
+    WebPEncoder::new_lossless(&mut picture)
+        .write_image(&pixels, 32, 32, ExtendedColorType::Rgb8)
+        .unwrap();
+    let file = with_picture(&picture);
+    let Content::Deck(deck) = seen(Format::Pptx, TextKind::Text, &file) else {
+        panic!("not a deck");
+    };
+    let slide = &deck.slides[0];
+    let shown = slide.shapes.iter().find_map(|shape| shape.image.as_ref());
+    let shown = shown.unwrap();
+    assert_eq!(shown.crop, Some([0, 0, 25_000, 0]));
+    let image = |file: &[u8], part: &str| view::image(Format::Pptx, part, file);
+    assert_eq!(image(&file, &shown.part).unwrap(), picture);
+    // Not one that ends in the middle, nothing else of the file, and none of other files.
+    let half = with_picture(&picture[..picture.len() / 2]);
+    assert!(matches!(image(&half, &shown.part), Err(Refusal::No(_))));
+    for other in ["ppt/presentation.xml", "ppt/media/other.webp"] {
+        assert!(
+            matches!(image(&file, other), Err(Refusal::No(_))),
+            "{other}"
+        );
+    }
+    let word = document(&["Harbour"]);
+    assert!(view::image(Format::Docx, &shown.part, &word).is_err());
+}
+
 /// Somebody else has only given it another look. That goes with it, so the person has to see
 /// it first.
 #[test]
@@ -735,6 +833,40 @@ fn a_mark_says_who_and_when_and_joins_others() {
             .iter()
             .all(|mark| mark.author.as_deref() == Some("Mira"))
     );
+}
+
+#[test]
+fn marks_are_drawn_into_the_pages_of_a_copy_and_comments_stay() {
+    let base = blank(Format::Pdf).unwrap();
+    let nothing = view::drawn(&base).unwrap_err();
+    assert!(matches!(nothing, Refusal::No(_)), "{nothing:?}");
+    let at = |x: f64, y: f64| Point { x, y };
+    let marks = vec![
+        Mark::Ink {
+            page: 0,
+            strokes: vec![vec![at(10.0, 10.0), at(60.0, 40.0)]],
+            color: [0.0, 0.2, 1.0],
+            width: 2.0,
+            opacity: 1.0,
+            note: None,
+            name: "line".into(),
+        },
+        Mark::Comment {
+            page: 0,
+            at: at(100.0, 100.0),
+            text: "Look".into(),
+            color: [1.0, 0.8, 0.0],
+            name: "a".into(),
+        },
+    ];
+    let marked = made(Format::Pdf, &base, None, Edits::Pdf(marks)).unwrap();
+    let drawn = view::drawn(&marked).unwrap();
+    let Content::Pdf(pdf) = seen(Format::Pdf, TextKind::Text, &drawn) else {
+        panic!("not a PDF");
+    };
+    let left = pdf.pages[0].annotations.iter();
+    let left: Vec<_> = left.map(|own| own.kind.as_str()).collect();
+    assert_eq!(left, ["Text"]);
 }
 
 #[test]

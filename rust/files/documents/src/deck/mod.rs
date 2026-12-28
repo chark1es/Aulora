@@ -2,6 +2,7 @@
 //! client shows and changes, and the edits that change its structure: one at a
 //! time, each checked against what the model says must come of it.
 
+mod design;
 mod edit;
 mod model;
 mod order;
@@ -9,11 +10,13 @@ mod props;
 mod shapes;
 mod text;
 
+pub use design::{Background, Image};
 pub use model::{
     DeckModel, Geometry, LayoutModel, Line, Paint, ShapeKind, ShapeModel, SlideModel,
     SlideParagraph,
 };
 
+pub(crate) use design::bytes as image;
 pub(crate) use edit::plan;
 pub(crate) use model::read;
 

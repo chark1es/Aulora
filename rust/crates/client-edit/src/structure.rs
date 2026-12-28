@@ -434,6 +434,7 @@ pub fn is_structure(edits: &Edits) -> bool {
                 edit,
                 WordEdit::Type { .. }
                     | WordEdit::FormatText { .. }
+                    | WordEdit::Link { .. }
                     | WordEdit::FormatParagraph { .. }
             )
         }),
@@ -465,6 +466,7 @@ pub fn is_structure(edits: &Edits) -> bool {
 mod tests {
     use super::*;
     use crate::look::tables;
+    use crate::region::Region;
     use aulora_api::documents::{Deck, Grid, Layout, Sheet, Slide, TableCell, TableRow};
 
     fn paragraph(index: usize, text: &str) -> Block {
@@ -473,6 +475,7 @@ mod tests {
             text: text.into(),
             locked: vec![],
             runs: vec![],
+            links: vec![],
             style: None,
             align: None,
             list: None,
@@ -547,6 +550,7 @@ mod tests {
             hidden: false,
             layout: Some(1),
             notes: false,
+            background: None,
             shapes: vec![],
         };
         let deck = |count| {
@@ -588,7 +592,7 @@ mod tests {
     #[test]
     fn rows_and_columns_are_named_as_excel_does() {
         let content = book(&["Costs"]);
-        let table = tables(&content).remove(0);
+        let table = tables(&content, Region::default()).remove(0);
         let all = at_cell(&content, &table, (4, 27));
         let wanted = SheetEdit::InsertRows {
             sheet: "Costs".into(),
@@ -607,7 +611,7 @@ mod tests {
         let grid = Content::Grid(Grid {
             rows: vec![vec!["a".into(), "b".into()]],
         });
-        let table = tables(&grid).remove(0);
+        let table = tables(&grid, Region::default()).remove(0);
         let wanted = GridEdit::InsertRow {
             row: 1,
             values: vec![String::new(); 2],
@@ -643,7 +647,7 @@ mod tests {
     #[test]
     fn what_moves_the_places_of_others_is_known() {
         let content = book(&["Costs", "Plan"]);
-        let table = tables(&content).remove(0);
+        let table = tables(&content, Region::default()).remove(0);
         for offer in at_cell(&content, &table, (0, 0)) {
             assert!(is_structure(&offer.edits), "{}", offer.key);
         }

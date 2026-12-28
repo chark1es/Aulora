@@ -110,7 +110,8 @@ of what: a version of a file, or a PDF that a message or a card carries. Notes c
   isn't tried again for two minutes, unless there is a new version.
 - **Memory is bounded, whoever reads.** 32 pictures go out at once, and 6 of them to one person. Each takes its place
   before it is drawn or found. Whoever takes nothing for 30 seconds loses the place and the picture, as with downloads:
-  see [`seats.rs`](../seats.rs).
+  see [`seats.rs`](../seats.rs). Of the pictures out of presentations, which
+  [`images.rs`](images.rs) gives out, 8 go out at once and 2 to one person: each can have 20 MiB.
 - **Nothing is stored.** The latest pictures stay in memory, 32 MiB for five minutes, by version and width.
   All of them go, and the open processes with them, as soon as anybody's access changes on any server or a file
   is deleted. So nothing has to be sealed, limited in the bucket, or deleted with the file. A page costs 30 to 80 ms, and
@@ -200,7 +201,10 @@ here, the server does, so that no client has to fetch it for a question:
 - `CopyClean` makes a new file of one version without that data. The caller has to be able to read the one and to
   add files at the other's place. A picture that can't be cleaned for certain is refused.
 
-[`client-clean`](../../../crates/client-clean/README.md) does both. It is safe Rust without dependencies, reads at most
+`CopyDrawn` makes a file in the same way out of one version of a PDF, with its highlights and drawings as a part of the
+pages. Comments stay comments. It is always the caller's own, and they share it like any other file.
+
+[`client-clean`](../../../crates/client-clean/README.md) looks and cleans. It is safe Rust without dependencies, reads at most
 256 KiB at once, and decodes nothing, so it runs in this process, away from the requests. At most 100 versions and
 200 MB are looked at. What is beyond that, damaged or unknown counts as unsure, and never as clean. Office files and PDFs
 aren't looked at: their authors and the pictures in them stay.

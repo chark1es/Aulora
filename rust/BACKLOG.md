@@ -29,9 +29,10 @@ The measurements above still decide whether it is enough.
 - **Typing in a very long note on the phones, before 2.0.** In the part that both share, a letter takes 1.1 ms and a
   pause 3.0 ms on GitHub's machine. On the iPhone's simulator, a letter took 257 ms more in 500 paragraphs than in one,
   because the whole text was laid out again. A long text scrolls by itself now, and the check with a server fails if a
-  letter takes a frame more. Not measured again yet. Android lays out only the paragraph that changed, but copies the
-  whole text several times for each letter, which isn't measured. If a pause is too slow on a phone, read the text again
-  only when someone leaves its fields (`Desk::read` in `screens`).
+  letter takes a frame more. Not measured again yet. On Android 36 the app itself takes 3.3 ms for a letter in 500
+  paragraphs and 1.7 ms in a few words, so the copies of the text that it makes for each letter can stay. How long the
+  drawing takes only [a real phone](crates/notebook/README.md#how-long-a-letter-takes) can say. If a pause is too slow on
+  a phone, read the text again only when someone leaves its fields (`Desk::read` in `screens`).
 - **Typing in a very long note with a screen reader, on a slow computer.** Every frame describes the whole text to the
   screen reader again. That takes half a frame on a fast machine, so a slow laptop could leave out frames. Nothing to
   do now. If anybody says that typing is slow, look at this first: keep the description of the lines that didn't
@@ -174,21 +175,39 @@ bundle (24,898 of 80,000, and 33,699 of 52,000), because more of it is now in th
 
 ## Files section of the native apps
 
-1.x has neither of these, and the feature audit asks for neither.
+1.x has none of these, and the feature audit asks for none.
 
 - **Tabs of a Google Doc** can be opened and changed, but not added, renamed or removed. The server takes all three
   (`GoogleChange::AddTab` and the two after it).
+- **A full workbook of 10,000 × 100 cells can't be opened.** A million numbers are 78 MiB as the server sends them, and
+  [a view holds at most 64](backend/src/files/engines/view.rs). It says so, and to save the file and open it in another
+  app. Sending the cells of a file in parts, as those of a Google Sheet come, would solve it.
+- **Fonts, styles and rules for colours** can't be chosen or made in Aulora. What a file has of them stays, and rules for
+  colours aren't drawn. The engine can set a font already.
+- **Links in presentations** are neither shown nor made. In Word files and Google Docs both work, but a link that was made
+  as a field in an old Word file reads as something that can't be edited.
+- **Widths and heights** change by a step with a button. Pulling the edge of a column would be quicker, and so would choosing
+  a whole column by its letter.
+- **Formulas are written in one way everywhere:** `=SUM(A1,1.5)`. Excel in Germany wants `=SUMME(A1;1,5)`.
+- **The region is that of the device.** Neither a person nor a workspace can choose another one, and the other pages of the
+  app write days in one way for everybody.
+- **A cell whose text is bold in only a part of it gets one look with any change**, also if somebody changes a few
+  letters, where Excel keeps the rest. The app says so before. Only the look is lost and never the text, and keeping it
+  needs formats for parts of a cell in the engine, the API and the app.
+- **Pictures in a Google presentation** are boxes with their names. Google gives only addresses to them that end soon, so
+  the server would have to fetch each one and pass it on.
+- **Drawings of Windows (EMF, WMF), GIFs and turned pictures** on a slide are boxes with their names too.
 - **Two versions side by side, beyond the desktop.** The desktop compares both and makes one of them. The browser and the
   phones keep one, or both as two files. What to compare and which steps that takes is in `aulora-client-edit`
   (`compare`), so they only need to draw it.
-- **What the comparison doesn't take over:** formats, pictures and widths, which stay as in the version that the new one
-  begins with, and paragraphs more or less in a table, lines more or less on a slide and whole sheets. For those somebody
-  has to begin with the version that has them, or keep one as a whole.
+- **What the comparison doesn't take over:** formats other than that of a number, pictures and widths, which stay as
+  in the version that the new one begins with, and paragraphs more or less in a table, lines more or less on a slide
+  and whole sheets. For those somebody has to begin with the version that has them, or keep one as a whole.
 - **Google documents beyond the desktop.** If somebody else was faster there, the desktop shows what was typed beside how
   it reads now, and takes single changes. The browser and the phones show it without marks. What to compare is in
   `aulora-client-edit` (`meanwhile`).
-- **What that doesn't take over:** formats, and whole paragraphs, rows, slides and tabs that were added, moved or deleted.
-  It says what was done, and somebody does it again.
+- **What that doesn't take over:** formats other than that of a number, and whole paragraphs, rows, slides and tabs
+  that were added, moved or deleted. It says what was done, and somebody does it again.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 

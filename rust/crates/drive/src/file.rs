@@ -16,6 +16,7 @@ use aulora_client_files::{
     conflict::Compared,
     history::Versions,
     session::{Draft, Effect, Request, Session, State, Stop, Target},
+    steps::{Go, Steps, Way},
     view::{Reading, Step},
     viewer::{Can, Shown, Viewer, shown},
 };
@@ -63,6 +64,11 @@ pub struct Sheet {
     session: Option<Session>,
     /// What each version has become by a save from here alone.
     own: BTreeMap<i64, i64>,
+    /// One's own changes since the file was opened.
+    steps: Steps,
+    /// One of them is on its way back or forth: the number of the act, and whether the old
+    /// version goes beside the current one.
+    going: Option<(u64, Go, bool)>,
     leaves: Option<u64>,
     /// The version of the draft that has what leaves next. It has to be on the disk first.
     needs: u64,
@@ -97,6 +103,8 @@ impl Sheet {
             links: BTreeMap::new(),
             session: None,
             own: BTreeMap::new(),
+            steps: Steps::default(),
+            going: None,
             leaves: None,
             needs: 0,
             doubt: false,
@@ -120,6 +128,36 @@ impl Sheet {
     /// device has said what it is.
     pub fn shown(&self) -> Option<&Shown> {
         self.shown.as_ref()
+    }
+
+    /// How to go one of one's own changes back, or forth again. Nothing while something isn't
+    /// saved, or two versions wait for a decision.
+    pub fn way(&self, go: Go) -> Option<Way> {
+        let rests = self.saving() == State::Saved && self.going.is_none();
+        let file = self.file.as_ref().filter(|file| file.can_edit)?;
+        if !rests || !self.conflicts.is_empty() || file.deleted_at.is_some() {
+            return None;
+        }
+        self.steps.way(go, file.revision)
+    }
+
+    pub(crate) fn goes(&mut self, act: u64, go: Go, beside: bool) {
+        self.going = Some((act, go, beside));
+    }
+
+    /// An act came to its end. `saved` is the version that is current by it, unless it went
+    /// beside another one.
+    pub(crate) fn went(&mut self, act: u64, saved: Option<Result<i64, ()>>) {
+        let Some((_, go, beside)) = self.going.filter(|(own, ..)| *own == act) else {
+            return;
+        };
+        self.going = None;
+        match saved {
+            Some(Ok(revision)) if !beside => self.steps.went(go, revision),
+            Some(_) => self.steps.is_beside(),
+            // Nothing was changed, so it can be tried again.
+            None => {}
+        }
     }
 
     pub fn copy_of(&self) -> Option<&CopyOf> {
@@ -243,6 +281,10 @@ impl Sheets {
 
     pub fn get(&self, id: &Id) -> Option<&Sheet> {
         self.open.get(id)
+    }
+
+    pub fn get_mut(&mut self, id: &Id) -> Option<&mut Sheet> {
+        self.open.get_mut(id)
     }
 
     /// Files with something that isn't saved. They go on after a restart.
@@ -678,6 +720,11 @@ impl Sheets {
             Ok(edited) => session.answered(Ok(edited.clone()), now.ticks),
             Err(why) => session.answered(Err(Some(why)), now.ticks),
         };
+        if let (Ok(Edited::Saved { saved, merged, .. }), Some(old)) = (&answer, old)
+            && saved.conflict.is_none()
+        {
+            sheet.steps.saved(old, saved.revision, *merged);
+        }
         // Nothing but this person's own changes lies between the two.
         if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, base_of(session))
             && !moves

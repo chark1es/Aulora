@@ -133,6 +133,19 @@ fn the_memo_reads_as_blocks() {
 }
 
 #[test]
+fn text_from_another_file_is_said_to_be_there() {
+    let chunk = "<w:altChunk r:id=\"rId4\"/>";
+    let (one, two) = (paragraph(&run("one")), paragraph(&run("two")));
+    let before = document(&format!("{one}{chunk}{two}"));
+    assert!(matches!(
+        model(&before).blocks[..],
+        [Block::Paragraph(_), Block::Other, Block::Paragraph(_)]
+    ));
+    let after = done(&before, format("one", 0, 3, bold())).unwrap();
+    assert!(body(&after).contains(chunk));
+}
+
+#[test]
 fn formatting_part_of_a_run_cuts_it() {
     let seen = "one two three";
     let before = document(&paragraph(&format!(
@@ -152,7 +165,7 @@ fn formatting_part_of_a_run_cuts_it() {
     let wanted = format!(
         "<w:p><w:r w:rsidR=\"00AB\">{same}<w:t xml:space=\"preserve\">one </w:t></w:r>\
          <w:r w:rsidR=\"00AB\"><w:rPr><w:rStyle w:val=\"Em\"/><w:rFonts w:ascii=\"Serif &amp; Co\" \
-         w:hAnsi=\"Serif &amp; Co\" w:cs=\"Serif &amp; Co\"/><w:b/><w:color w:val=\"A0B1C2\"/>\
+         w:hAnsi=\"Serif &amp; Co\" w:cs=\"Serif &amp; Co\"/><w:b/><w:bCs/><w:color w:val=\"A0B1C2\"/>\
          <w:sz w:val=\"28\"/><w:szCs w:val=\"28\"/><w:lang w:val=\"en\"/></w:rPr>\
          <w:t xml:space=\"preserve\">two</w:t></w:r>\
          <w:r w:rsidR=\"00AB\">{same}<w:t xml:space=\"preserve\"> three</w:t></w:r></w:p>"
@@ -166,6 +179,32 @@ fn formatting_part_of_a_run_cuts_it() {
         done(&after, self::format(seen, 4, 7, format)).unwrap(),
         after
     );
+}
+
+/// Hebrew and Arabic have a weight, a slant and a size of their own.
+#[test]
+fn text_from_right_to_left_becomes_bold_too() {
+    let seen = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    let own = "<w:b/><w:sz w:val=\"20\"/><w:szCs w:val=\"40\"/><w:rtl/>";
+    let before = document(&paragraph(&format!(
+        "<w:r><w:rPr>{own}</w:rPr><w:t>{seen}</w:t></w:r>"
+    )));
+    let look = |bytes: &[u8]| {
+        let runs = listed(&model(bytes).blocks).remove(0).runs;
+        let format = &runs[0].format;
+        (format.bold, format.italic, format.size)
+    };
+    // The bold there is only for other letters.
+    assert_eq!(look(&before), (None, None, Some(40)));
+    let set = TextFormat {
+        bold: Some(true),
+        italic: Some(true),
+        ..TextFormat::default()
+    };
+    let after = done(&before, format(seen, 0, 4, set)).unwrap();
+    assert_eq!(look(&after), (Some(true), Some(true), Some(40)));
+    let all = "<w:b/><w:bCs/><w:i/><w:iCs/>";
+    assert!(body(&after).contains(all), "{}", body(&after));
 }
 
 #[test]
@@ -239,6 +278,147 @@ fn text_formatting_is_refused_where_it_would_do_harm() {
         found.0,
         "a change to the structure has to be made by itself"
     );
+}
+
+fn link(seen: &str, start: usize, end: usize, target: &str) -> WordEdit {
+    WordEdit::Link {
+        paragraph: 0,
+        seen: seen.into(),
+        start,
+        end,
+        target: target.into(),
+    }
+}
+
+/// The links of the first paragraph.
+fn links(bytes: &[u8]) -> Vec<(usize, usize, String)> {
+    let found = listed(&model(bytes).blocks).remove(0).links.into_iter();
+    found.map(|l| (l.start, l.end, l.target)).collect()
+}
+
+const RELATIONSHIPS: &str = "word/_rels/document.xml.rels";
+
+#[test]
+fn a_link_is_made_changed_and_taken_away() {
+    let text = "one two three";
+    let before = document(&paragraph(&(run("one t") + &run("wo three"))));
+    let address = "https://example.org/?a=1&b=\"2\"";
+    let after = done(&before, link(text, 4, 7, address)).unwrap();
+    assert_eq!(links(&after), [(4, 7, address.to_owned())]);
+    let made = body(&after);
+    // The document explains the name `r` already.
+    let open = "<w:hyperlink r:id=\"rId6\"><w:r>";
+    assert!(made.contains(open), "{made}");
+    let known = part(&after, RELATIONSHIPS);
+    let new = "Target=\"https://example.org/?a=1&amp;b=&quot;2&quot;\" TargetMode=\"External\"";
+    assert!(known.contains(new), "{known}");
+    let look = &listed(&model(&after).blocks)[0].runs[1];
+    assert_eq!((look.start, look.end), (4, 7));
+    assert_eq!(look.format.color.as_deref(), Some("0563C1"));
+
+    // A letter of it is enough to change all of it, and the old address is gone.
+    let other = "mailto:mira@example.org";
+    let changed = done(&after, link(text, 5, 6, other)).unwrap();
+    assert_eq!(links(&changed), [(4, 7, other.to_owned())]);
+    assert!(!part(&changed, RELATIONSHIPS).contains("example.org/?a"));
+    let already = "a part of that text is a link already";
+    assert_eq!(done(&changed, link(text, 0, 5, address)), Err(already));
+
+    let gone = done(&changed, link(text, 0, 13, "")).unwrap();
+    assert!(links(&gone).is_empty());
+    let kept = body(&gone);
+    assert!(
+        !kept.contains("hyperlink") && !kept.contains("0563C1"),
+        "{kept}"
+    );
+    assert!(!part(&gone, RELATIONSHIPS).contains("example.org"));
+    assert_eq!(texts(&gone)[0], text);
+    assert_eq!(done(&gone, link(text, 0, 13, "")), Err("no link is there"));
+}
+
+/// Word explains the name `r` in every document, but another program may not.
+#[test]
+fn a_link_explains_the_name_of_its_address_where_nothing_else_does() {
+    let text = "Colour: blue";
+    let uri = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let explained = format!(" xmlns:r=\"{uri}\"");
+    let mut parts = fixtures::unzip(&document(&paragraph(&run(text))));
+    let (_, main) = parts.iter_mut().find(|own| own.0 == MAIN).unwrap();
+    let source = String::from_utf8(main.clone()).unwrap();
+    assert!(source.contains(&explained));
+    *main = source.replace(&explained, "").into_bytes();
+    let parts: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let before = fixtures::zip(&parts);
+    let after = done(&before, link(text, 0, 7, "https://example.org")).unwrap();
+    let made = body(&after);
+    let open = format!("<w:hyperlink{explained} r:id=\"rId6\"><w:r>");
+    assert!(made.contains(&open), "{made}");
+    // "Colour:" ends like such a name, and is only text.
+    let gone = done(&after, link(text, 0, 7, "")).unwrap();
+    assert!(links(&gone).is_empty());
+    assert!(!body(&gone).contains("hyperlink"));
+    assert_eq!(texts(&gone)[0], text);
+}
+
+#[test]
+fn a_link_leads_only_to_a_page_or_a_person() {
+    let before = document(&paragraph(&run("text")));
+    let wrong = "a link leads to https://, http:// or mailto:";
+    for target in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "https://",
+        "https://a b",
+        "example.org",
+        "https://a\n",
+    ] {
+        assert_eq!(
+            done(&before, link("text", 0, 4, target)),
+            Err(wrong),
+            "{target}"
+        );
+    }
+    let long = format!("https://example.org/{}", "a".repeat(2048));
+    let refused = done(&before, link("text", 0, 4, &long));
+    assert_eq!(refused, Err("the address is too long"));
+    let nowhere = "the range isn't in the paragraph";
+    let address = "https://example.org";
+    assert_eq!(done(&before, link("text", 2, 2, address)), Err(nowhere));
+    let control = format!(
+        "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>{}",
+        run("in"),
+        run("out")
+    );
+    let through = "a link can't begin, end or go through a control or a change";
+    let refused = done(
+        &document(&paragraph(&control)),
+        link("inout", 1, 4, address),
+    );
+    assert_eq!(refused, Err(through));
+}
+
+#[test]
+fn links_go_along_when_a_paragraph_is_split_and_joined() {
+    let inside = format!(
+        "<w:hyperlink w:anchor=\"there\">{}</w:hyperlink>",
+        run("link")
+    );
+    let before = document(&(paragraph(&(run("a ") + &inside)) + &paragraph(&run("b"))));
+    assert_eq!(links(&before), [(2, 6, "#there".to_owned())]);
+    let apart = done(&before, split(0, "a link", 2)).unwrap();
+    assert!(links(&apart).is_empty());
+    let second = listed(&model(&apart).blocks).remove(1);
+    assert_eq!((second.links[0].start, second.links[0].end), (0, 4));
+    let again = done(&apart, join(0, "a ")).unwrap();
+    assert_eq!(links(&again), [(2, 6, "#there".to_owned())]);
+    // A place in the document is no address, and the new one stands in its stead.
+    let address = "https://example.org";
+    let after = done(&again, link("a link", 2, 6, address)).unwrap();
+    assert_eq!(links(&after), [(2, 6, address.to_owned())]);
+    assert!(!body(&after).contains("anchor"));
 }
 
 #[test]

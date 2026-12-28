@@ -16,6 +16,7 @@ The caller passes in the time and new IDs, sends the requests, and gives back ev
 | [`words`](src/words.rs) | The name, the size and the shape of a file, as they are shown. None of them is believed |
 | [`sharing`](src/sharing.rs) | Whether somebody new could read a picture after a change, and what to ask before that |
 | [`history`](src/history.rs) | Versions, and what can be done with each |
+| [`steps`](src/steps.rs) | Going back and forth through one's own changes, without taking away anybody else's |
 | [`conflict`](src/conflict.rs) | Two versions that wait for a decision |
 | [`link`](src/link.rs) | How a link to Google Drive stands, and what somebody can do about it |
 | [`save`](src/save.rs) | One change of content that has to arrive once |
