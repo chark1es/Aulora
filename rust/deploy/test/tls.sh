@@ -92,9 +92,9 @@ trusted=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(compo
 own=$(docker inspect -f '{{(index .NetworkSettings.Networks "aulora_front").IPAddress}}' "$(compose ps -q proxy)")
 [ "$own" = 172.31.238.2 ]
 
-# The certificate that a client of the relay sees.
+# The certificate that a client sees, of the relay or at another address.
 offered() {
-  openssl s_client -connect "$node:5349" -servername team.example.com < /dev/null 2>/dev/null |
+  openssl s_client -connect "${1:-$node:5349}" -servername team.example.com < /dev/null 2>/dev/null |
     openssl x509 -noout -fingerprint -sha256
 }
 # It answers at both of its addresses.
@@ -177,18 +177,38 @@ step 'a renewed certificate, and a broken one'
 issue second
 before=$(compose ps -q coturn)
 started=$(docker inspect -f '{{.State.StartedAt}}' "$before")
-if ctl reload-certificate --cert "$work/second.pem" --key "$work/first.key"; then
-  fail 'it took a key of another certificate'
-fi
+# Only root can read the copies, so `sudo` has to open them and not this shell.
+same() {
+  local found
+  found=$(sudo sha256sum "$1") || fail "$1 can't be read"
+  [ "${found%% *}" = "$(sha256sum < "$2" | cut -d' ' -f1)" ]
+}
+both_offer() {
+  [ "$(offered)" = "$(printed "$1")" ] && [ "$(offered 127.0.0.1:8443)" = "$(printed "$1")" ]
+}
+# Once with a wrong certificate and once with a wrong key.
+for pair in 'second first' 'first second'; do
+  read -r chain key <<<"$pair"
+  if ctl reload-certificate --cert "$work/$chain.pem" --key "$work/$key.key"; then
+    fail "it took the $chain certificate with the $key key"
+  fi
+  for folder in "$site/tls" "$copies/proxy" "$copies/relay"; do
+    same "$folder/tls.crt" "$work/first.pem" || fail "the refused certificate stayed in $folder"
+    same "$folder/tls.key" "$work/first.key" || fail "the refused key stayed in $folder"
+  done
+  both_offer "$work/first.pem" || fail 'the old certificate is no longer served'
+done
+# Also after both have read their files again.
+compose exec -T proxy nginx -s reload
+compose kill --signal SIGUSR2 coturn
+sleep 3
+both_offer "$work/first.pem" || fail 'the old certificate did not outlive a reload'
 ask https://team.example.com:8443/v2/config | has '"apiVersion":2'
-[ "$(offered)" = "$(printed "$work/first.pem")" ]
-[ "$(sudo sha256sum < "$copies/relay/tls.key")" = "$(sha256sum < "$work/first.key")" ] ||
-  fail 'the refused key stayed in the copies'
+relayed_over_tls
 
 ctl reload-certificate --cert "$work/second.pem" --key "$work/second.key"
+wait_for 20 'the new certificate' both_offer "$work/second.pem" || fail 'one of them kept the old certificate'
 ask https://team.example.com:8443/v2/config | has '"apiVersion":2'
-offers() { [ "$(offered)" = "$(printed "$1")" ]; }
-wait_for 20 'the new certificate' offers "$work/second.pem" || fail 'the relay kept the old certificate'
 relayed_over_tls
 [ "$(docker inspect -f '{{.State.StartedAt}}' "$(compose ps -q coturn)")" = "$started" ] ||
   fail 'the relay was restarted, which ends calls'
