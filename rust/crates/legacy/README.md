@@ -35,9 +35,11 @@ put their credentials in this document.
 | 1.9.1 | 1.48.0 | 1.3.0 to 1.9.1. The current release |
 
 The **Rust legacy adapter** workflow installs both releases from their own lockfiles and runs
-their real clients against this router. It also renders the 1.9.1 web client up to its
-**Update required** screen. The traffic must match `fixtures/<version>.json`, which
-`tests/replay.rs` replays without Node. All of it is synthetic.
+their real clients against this router. It also opens the whole 1.9.1 web app on a saved
+workspace, up to its **Update required** screen. The traffic must match
+`fixtures/<version>.json`, which `tests/replay.rs` replays without Node. All of it is
+synthetic. The two recordings are identical because both `convex` versions have the same
+sync and HTTP client. Each run checks which version it has installed.
 
 To refresh, for example for the final 1.x bridge in M10, change the manifest, push, then
 review and commit the workflow's `legacy-recordings` artifact.

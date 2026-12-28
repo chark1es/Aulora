@@ -1,9 +1,10 @@
 // Runs inside the 1.9.1 release's web tests. See `run.sh`.
-import { createServerProfile, fetchWellKnown } from "@aulora/core";
+import { createServerProfile, fetchWellKnown, webLocalStorageStore } from "@aulora/core";
+import { RouterProvider } from "@tanstack/react-router";
 import { render, screen, waitFor } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { ProfileSession } from "../components/ProfileSession";
 import { readSessionToken, writeSessionToken } from "../lib/session-token";
+import { router } from "../router";
 
 const origin = process.env.LEGACY_ORIGIN as string;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -12,7 +13,7 @@ test.each([
   ["a stale saved session", "synthetic-expired-session"],
   ["no session", null],
 ])(
-  "the real client ends on the update screen with %s",
+  "the whole app opens a saved workspace on the update screen with %s",
   async (_case, token) => {
     const requests: string[] = [];
     const realFetch = globalThis.fetch;
@@ -22,10 +23,14 @@ test.each([
     }) as typeof fetch;
     try {
       const profile = createServerProfile(origin, await fetchWellKnown(origin));
+      // As left behind by an earlier visit: the app skips Connect and reuses its URLs.
+      const profiles = webLocalStorageStore();
+      await profiles.add(profile);
+      await profiles.setActive(profile.id);
       if (token !== null) writeSessionToken(profile.siteUrl, token);
-      render(<ProfileSession profile={profile} />);
+      render(<RouterProvider router={router} />);
 
-      const update = await screen.findByTestId("client-update-required", {}, { timeout: 15_000 });
+      const update = await screen.findByTestId("client-update-required", {}, { timeout: 30_000 });
       expect(update.textContent).toContain("Update required");
       expect(update.textContent).toContain("v2.0.0");
       expect(update.textContent).toContain("v1.9.1");
@@ -43,5 +48,5 @@ test.each([
       globalThis.fetch = realFetch;
     }
   },
-  40_000,
+  60_000,
 );
