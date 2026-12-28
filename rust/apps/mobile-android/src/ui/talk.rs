@@ -260,7 +260,8 @@ impl Talk {
     }
 
     fn time(&self, env: &mut Env, host: &Host, at: i64, flags: jint) -> Result<String> {
-        DateUtils::format_date_time(env, host.activity.as_ref(), at, flags)?.try_to_string(env)
+        let context: &Context = host.activity.as_ref();
+        DateUtils::format_date_time(env, context, at, flags)?.try_to_string(env)
     }
 
     /// The day of a message, if the one before is from another.

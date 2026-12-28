@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/*", "crates/*", "licenses", "server", "import", "backend"]
+members = ["apps/*", "crates/*", "licenses", "licenses/notices", "server", "import", "backend"]
 # The file log, its editors and Drive sync: a workspace of its own that the server uses.
 exclude = ["files"]
 
