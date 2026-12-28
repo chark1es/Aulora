@@ -18,8 +18,10 @@ enum Piece {
 /// How to make one file from another that shares most of its entries.
 struct Patch(Vec<Piece>);
 
-/// Each entry's name with all the bytes up to the next one, and the directory.
-fn spans(bytes: &[u8]) -> Option<(Vec<(&[u8], Range<usize>)>, Range<usize>)> {
+/// Entries by name with all the bytes up to the next one, and the directory.
+type Spans<'b> = (Vec<(&'b [u8], Range<usize>)>, Range<usize>);
+
+fn spans(bytes: &[u8]) -> Option<Spans<'_>> {
     let archive = package::archive(bytes).ok()?;
     let mut entries: Vec<_> = archive.entries.iter().collect();
     entries.sort_unstable_by_key(|e| e.local.start);
