@@ -32,7 +32,8 @@ needed() { objdump -p "$1" | awk '$1 == "NEEDED" { print $2 }'; }
 fill() {
   local usr=$1 name library path size
   install -Dm755 "$program" "$usr/bin/aulora-desktop"
-  # shellcheck disable=SC2016 -- the loader fills this in.
+  # The loader fills this in.
+  # shellcheck disable=SC2016
   patchelf --set-rpath '$ORIGIN/../lib/aulora' "$usr/bin/aulora-desktop"
   for name in $OWN; do
     path=$(ldconfig -p | awk -v name="$name" '$1 == name && /x86-64/ && !found++ { print $NF }')

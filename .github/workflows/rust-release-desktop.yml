@@ -97,7 +97,8 @@ jobs:
         env:
           AULORA_VERSION: ${{ env.VERSION }}
         run: |
-          # shellcheck disable=SC2086 -- FEATURES can be several words, or none.
+          # FEATURES can be several words, or none.
+          # shellcheck disable=SC2086
           cargo build --release --locked -p aulora-desktop --bin aulora-desktop $FEATURES
       - run: rust/apps/desktop/packaging/linux.sh "$VERSION" rust/target/release/aulora-desktop "$RUNNER_TEMP/icons" "$RUNNER_TEMP/packages"
       - name: Start both programs far enough to see that all libraries are there
