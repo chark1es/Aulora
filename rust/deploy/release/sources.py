@@ -203,7 +203,9 @@ def write(image, root, given, out):
         for row in packages:
             lines += [f"{row['name']} {row['version']}"]
             lines += [f"  licence: {row['licence']}"] if row["licence"] else []
-            lines += [f"  text:    {text}" for text in row["texts"] or ["not in the package"]]
+            # Alpine's packages have all that they need, or the build has stopped above.
+            none = "none needed" if kind == "Alpine" else "not in the package"
+            lines += [f"  text:    {text}" for text in row["texts"] or [none]]
             lines += [f"  source:  {row['source']} {row['number']}", f"  {row['place']}", ""]
     (out / "packages.txt").write_text("\n".join(lines), encoding="utf-8")
     (out / "packages.json").write_text(json.dumps(rows, indent=1) + "\n", encoding="utf-8")

@@ -139,6 +139,9 @@ class Sources(unittest.TestCase):
                     sources.alpine_texts(self.root, row, self.root)
             else:
                 self.assertIsNone(sources.alpine_texts(self.root, row, self.root)[1])
+        # Nobody may take this for a text that is missing, nor for the name of a file.
+        self.alpine(f"P:zones\nV:1-r0\nL:Public-Domain\no:zones\nc:{'b2' * 20}\n")
+        self.assertIn("zones 1-r0\n  licence: Public-Domain\n  text:    none needed\n", self.write())
 
     def test_what_has_no_known_source_stops_the_build(self):
         self.alpine("P:odd\nV:1-r0\nL:GPL-2.0-only\n")

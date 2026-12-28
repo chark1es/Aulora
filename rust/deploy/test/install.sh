@@ -210,12 +210,14 @@ for service in proxy server; do
   grep "^What aulora-$service contains" "$work/$service-system/packages.txt" > /dev/null || fail "$service has no list"
   [ -s "$work/$service-system/source-offer.txt" ] || fail "$service has no offer of the source"
   [ -s "$work/$service-system/common/GPL-2" ] || fail "$service has no text of the GPL"
-  # The places that begin with / are in the image itself, and the build has looked there.
-  sed -n 's/^  text:    \([a-z].*\)$/\1/p' "$work/$service-system/packages.txt" | sort -u > "$work/texts"
+  # The places that begin with / are in the image itself, and the build has looked there. What
+  # is in the public domain has no place, but words without a / instead.
+  sed -n 's|^  text:    \([a-z][a-z]*/[^ ]*\)$|\1|p' "$work/$service-system/packages.txt" | sort -u > "$work/texts"
   while read -r text; do
     [ -s "$work/$service-system/$text" ] || fail "$service lacks the licence $text"
   done < "$work/texts"
 done
+grep '^  text:    alpine/' "$work/proxy-system/packages.txt" > /dev/null || fail 'no text of a package of Alpine was looked for'
 grep '^busybox ' "$work/proxy-system/packages.txt" > /dev/null || fail 'BusyBox is not on the list'
 grep '^libc6 ' "$work/server-system/packages.txt" > /dev/null || fail "Debian's C library is not on the list"
 
