@@ -130,10 +130,24 @@ struct Title {
     are_below: Cell<bool>,
 }
 
-/// Whether buttons can stand beside a title, with `rest` for both. It has two lines, and keeps
-/// two fifths of that, or as much as it needs in one.
-fn fit_beside(rest: f32, buttons: f32, title: f32) -> bool {
-    rest - buttons >= title.min(rest * 0.4)
+/// How wide a title is, in one line.
+#[derive(Clone, Copy)]
+struct Words {
+    all: f32,
+    /// The longest part of it that a line isn't broken in.
+    longest: f32,
+}
+
+/// Whether buttons can stand beside a title, with `rest` of the window for both. A title in one
+/// line needs nothing more. In two, all of it has to be there without a broken word, and it keeps
+/// two fifths of the window. Otherwise the line that the buttons get costs little: with large
+/// letters, two lines of a title are as high as one with the buttons below it.
+fn fit_beside(window: f32, rest: f32, buttons: f32, title: Words) -> bool {
+    /// How much of two lines is filled, because words don't end where the first line does.
+    const FILLED: f32 = 1.6;
+    let room = rest - buttons;
+    let in_two = title.longest <= room && title.all <= room * FILLED && room >= window * 0.4;
+    title.all <= room || in_two
 }
 
 impl Buttons {
@@ -200,14 +214,25 @@ impl Buttons {
             taken += style.px(TARGET);
         }
         let mut buttons = 0.;
-        for (button, view) in self.shown.borrow().iter().zip(self.views.borrow().iter()) {
-            let width = width_of(env, view.as_ref(), &button.label)?;
-            let across = if button.main { 4 } else { 2 };
-            let width = width + 2. * style.px(space(across)) as f32;
-            buttons += width.max(style.px(TARGET) as f32);
+        for button in self.views.borrow().iter() {
+            // Android has a least width of its own for a button, which is more than a short label
+            // needs. So the button says it itself.
+            const UNSPECIFIED: jint = 0;
+            let view: &View = button.as_ref();
+            view.measure(env, UNSPECIFIED, UNSPECIFIED)?;
+            buttons += view.get_measured_width(env)? as f32;
         }
-        let words = width_of(env, &title.text, &title.words)?;
-        let below = !fit_beside((window - taken) as f32, buttons, words);
+        let mut words = Words {
+            all: width_of(env, &title.text, &title.words)?,
+            longest: 0.,
+        };
+        // Android goes on in the next line after a hyphen too.
+        for part in title.words.split_inclusive([' ', '-']) {
+            let width = width_of(env, &title.text, part.trim_end())?;
+            words.longest = words.longest.max(width);
+        }
+        let below =
+            buttons > 0. && !fit_beside(window as f32, (window - taken) as f32, buttons, words);
         if title.are_below.replace(below) == below {
             return Ok(());
         }
@@ -314,6 +339,9 @@ impl Names {
         let context: &Context = host.activity.as_ref();
         let scroll = HorizontalScrollView::new(env, context)?;
         let line = LinearLayout::new(env, context)?;
+        // Android would line up their letters. A name or an emoji can have some from another
+        // font, and then the others would lose a pixel at the bottom.
+        line.set_baseline_aligned(env, false)?;
         let mut buttons = Vec::new();
         for id in (first..).take(NAMES as usize) {
             let button = host.style.button(env, context, id, "", None, click)?;
@@ -395,13 +423,17 @@ mod tests {
     /// A phone of 360 dp, with 80 of them taken by the way back and the edges. In dp.
     #[test]
     fn buttons_go_below_a_title_that_they_would_push_out() {
-        let rest = 280.;
+        let fits = |buttons, all, longest| fit_beside(360., 280., buttons, Words { all, longest });
         // “Join call” and “More”, in ordinary letters and in letters twice as large.
-        assert!(fit_beside(rest, 132., 400.));
-        assert!(!fit_beside(rest, 232., 400.));
+        assert!(fits(132., 220., 90.));
+        assert!(!fits(232., 440., 180.));
         // A short one needs no more than it has.
-        assert!(fit_beside(rest, 232., 40.));
-        // Without any buttons it has everything.
-        assert!(fit_beside(rest, 0., 400.));
+        assert!(fits(232., 40., 40.));
+        // “Call” and “More” leave a name two lines in letters twice as large. With them below, it
+        // needs only one.
+        assert!(!fits(144., 150., 80.));
+        // In ordinary letters: a word that would be broken, and a title that would be cut off.
+        assert!(!fits(100., 200., 190.));
+        assert!(!fits(100., 330., 90.));
     }
 }

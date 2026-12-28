@@ -734,7 +734,7 @@ impl Client {
     pub(crate) fn follow_services(&mut self, now: Now) -> Vec<Do> {
         let mut out = vec![];
         for (account, order) in std::mem::take(&mut self.orders) {
-            out.extend(self.post(account, order, now));
+            out.extend(self.carry_order(account, order, now));
         }
         for account in self.sections.services.accounts() {
             let Some(own) = self.accounts.account(account) else {
@@ -774,7 +774,7 @@ impl Client {
     }
 
     /// Gives something to the outbox of an account, which keeps it until the server has answered.
-    fn post(&mut self, account: u64, order: Order, now: Now) -> Vec<Do> {
+    fn carry_order(&mut self, account: u64, order: Order, now: Now) -> Vec<Do> {
         match order {
             Order::Post(posting) => {
                 let post = |talks: &mut Talks| talks.post(posting, now);

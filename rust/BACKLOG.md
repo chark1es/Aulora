@@ -23,16 +23,22 @@ The measurements above still decide whether it is enough.
 - **A film or a recording plays once all of it is here**, and its row shows how far that is. To play it while it loads,
   each system's player would need a source of its own that waits for the missing parts.
 
-- **Typing in a very long note with a screen reader on, before 2.0.** Every frame describes the whole text to the
-  screen reader again: up to 100,000 characters, each with its place. **Not measured yet.** This prints the time of
-  a key with a screen reader and without one:
+- **Typing in a very long note on the phones, before 2.0.** In the part that both share, a letter takes 1.1 ms and a
+  pause 3.0 ms on GitHub's machine. On the iPhone's simulator, a letter took 257 ms more in 500 paragraphs than in one,
+  because the whole text was laid out again. A long text scrolls by itself now, and the check with a server fails if a
+  letter takes a frame more. Not measured again yet. Android lays out only the paragraph that changed, but copies the
+  whole text several times for each letter, which isn't measured. If a pause is too slow on a phone, read the text again
+  only when someone leaves its fields (`Desk::read` in `screens`).
+- **Typing in a very long note with a screen reader, on a slow computer.** Every frame describes the whole text to the
+  screen reader again. That takes half a frame on a fast machine, so a slow laptop could leave out frames. Nothing to
+  do now. If anybody says that typing is slow, look at this first: keep the description of the lines that didn't
+  change, as `input/shape.rs` does for shaping. The numbers are in [the notes' README](crates/notebook/README.md).
 
-  ```sh
-  cargo test --release --locked -p aulora-ui-gpui --lib how_long_a_key_takes -- --ignored --nocapture
-  ```
+## Phones (M6 and M8)
 
-  If a key takes more than about 50 ms with one, keep the description of the lines that didn't change, as
-  `input/shape.rs` does for shaping.
+- **Cards can't be dragged on Android.** A long press or the button on a card opens a menu with the same moves, as
+  in 1.x. Dragging needs `ItemTouchHelper`, and with it more Java of our own. On an iPhone a card can be dragged
+  inside its column.
 
 ## Desktop shell (M1)
 
@@ -251,6 +257,24 @@ The owner made this decision on 16 December 2026.
 - (Opus) CI installs only Rust 1.100.0, so `test_cargo_ignores_toolchain_override` never exercises a second toolchain. The absolute path pins the compiler and the Cargo-level `profile-rustflags` test checks that protection.
 - (DeepSeek) `build.json` has no schema version, so older manifests get a generic “differs” error. Verification still rejects them and binds each manifest to its revision.
 - (Astra) (Opus) A writer racing the pre-launch hash check and execution would have to guess a fresh path inside a private `0700` directory. Such interference falls outside the honest-operator model.
+
+## Post-quantum key exchange for all connections
+
+Before 2.0, if it is small. Nobody has sized it up yet.
+
+Someone can record a connection today and read it once there is a large enough quantum computer.
+`rustls` has a key exchange against that, but not with `ring`, the provider of every connection
+in the workspace. Since 0.23.48 it marks `ring`'s default provider as deprecated for that reason,
+and since 0.23.49 also `ClientConfig::builder()` and `ServerConfig::builder()`, which choose a
+provider by themselves. The workspace has 0.23.48. So the next update brings Clippy errors wherever
+these are called, and this is best done together with it.
+
+- The provider that has it is `aws-lc-rs`. It brings C and assembler for every system and phone,
+  licences of its own, and more to download.
+- One provider has to serve all: the server, the apps' connections, and LiveKit's in
+  [trust.rs](crates/media/src/livekit/trust.rs), which takes what the process already has. With two
+  in one build, `rustls` can't choose and ends the app at the first connection.
+- The sound and pictures of calls are encrypted by libwebrtc, which this doesn't change.
 
 ## The bundled push relay serves no UnifiedPush
 

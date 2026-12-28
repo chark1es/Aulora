@@ -205,6 +205,7 @@ impl Desk {
     fn comment_page(&self, account: u64, draft: &str) -> Option<paper::Page> {
         let subject = self.commented(draft)?;
         let words = self.written(draft);
+        let is_known = self.services.draft(draft).is_some();
         let over = super::github::over(words);
         let held = self.held.get(&(Text::Comment(draft.to_owned()), 0));
         let mut buttons = vec![];
@@ -226,6 +227,8 @@ impl Desk {
             fields: vec![field],
             buttons,
             has_marks: true,
+            // Not before the phone has said what was written there.
+            starts_in: is_known.then_some(0),
         })
     }
 
@@ -347,6 +350,7 @@ impl Desk {
             fields,
             buttons,
             has_marks: false,
+            starts_in: (!is_sent && plan.form.title.is_empty()).then_some(0),
         })
     }
 }
@@ -821,7 +825,11 @@ impl Part for Desks {
         match paper {
             Paper::Services(Text::Meeting) => self.of(account)?.page(account),
             Paper::Services(Text::Comment(draft)) => self.of(account)?.comment_page(account, draft),
-            Paper::Setting(..) | Paper::People(_) => None,
+            Paper::Board(_)
+            | Paper::Note(_)
+            | Paper::NoteName(_)
+            | Paper::Setting(..)
+            | Paper::People(_) => None,
         }
     }
 

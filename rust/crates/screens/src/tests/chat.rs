@@ -1,17 +1,22 @@
 //! Conversations, with a store in memory that answers at once.
 
 mod alerts;
+mod arriving;
+mod board;
 mod calling;
+mod camera;
 mod channels;
 mod files;
 mod flood;
 mod github;
 mod lists;
 mod meetings;
+mod notes;
 mod own;
 mod people;
 mod reacting;
 mod reading;
+mod review;
 mod searching;
 mod sharing;
 
@@ -655,7 +660,7 @@ fn words_for_a_conversation_that_is_gone_can_be_copied() {
         },
     });
     let shown = view(&mut phone.client);
-    assert_eq!(shown.shape.title, "Not sent");
+    assert_eq!(shown.shape.title, "What you wrote");
     assert!(shown.shape.text.unwrap().ends_with("a thought"));
     phone.act(&Action::CopyRescued);
     assert_eq!(phone.client.hints(), [Hint::Copy("a thought".into())]);

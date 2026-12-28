@@ -55,11 +55,14 @@ pub(crate) struct Finding {
 }
 
 impl Client {
-    /// What was typed in the field of [`Kind::Search`], in the workspace that is shown.
+    /// What was typed in the field above the list that is shown, such as [`Kind::Search`].
     pub fn searched(&self) -> &str {
         if let Some(account) = self.finds_repositories() {
             let desk = self.sections.services.of(account);
             return desk.map_or("", |desk| &desk.find);
+        }
+        if let Some(words) = self.searched_cards().or_else(|| self.searched_notes()) {
+            return words;
         }
         if let Some((account, of)) = self.found_people() {
             let desk = self.sections.people.of(account);
@@ -70,13 +73,16 @@ impl Client {
         finding.map_or("", |finding| &finding.words)
     }
 
-    /// The field of [`Kind::Search`] has this text now.
+    /// The field above the list that is shown has this text now.
     pub fn search(&mut self, words: &str, now: Now) -> Vec<Do> {
         if let Some(account) = self.finds_repositories() {
             if let Some(desk) = self.sections.services.of_mut(account) {
                 words.clone_into(&mut desk.find);
             }
             return vec![];
+        }
+        if self.searched_cards().is_some() {
+            return self.search_cards(words, now);
         }
         if let Some((account, of)) = self.found_people() {
             let mut out = self.with_people(account, now, |people, accounts, now| {
@@ -88,6 +94,9 @@ impl Client {
         let Some(here) = self.panes.here().copied() else {
             return vec![];
         };
+        if self.searched_notes().is_some() {
+            return self.search_notes(here, words, now);
+        }
         let finding = self.finding.entry(here).or_default();
         if finding.words == words {
             return vec![];

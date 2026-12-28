@@ -26,10 +26,10 @@ const AUDIOFOCUS_GAIN_TRANSIENT: i32 = 2;
 const SWITCH: &str = "Audio output";
 
 /// Answers one of Android's permission questions.
-fn answer(phone: &Phone, question: &str, allow: bool) -> Outcome {
+pub fn answer(phone: &Phone, question: &str, allow: bool) -> Outcome {
     let button = match (question, allow) {
         // Android 11 was the first to offer it for one time only.
-        ("microphone", true) if since(30) => "permission_allow_foreground_only_button",
+        ("microphone" | "camera", true) if since(30) => "permission_allow_foreground_only_button",
         (_, true) => "permission_allow_button",
         (_, false) => "permission_deny_button",
     };
@@ -37,6 +37,7 @@ fn answer(phone: &Phone, question: &str, allow: bool) -> Outcome {
     // change is lost. So this waits for the words, and until they are gone.
     let words = match question {
         "microphone" => "record audio",
+        "camera" => "take pictures",
         _ => "send you notifications",
     };
     let mut asked = false;
@@ -94,7 +95,7 @@ fn switch(phone: &Phone) -> Outcome<(String, String)> {
     Ok((label, output))
 }
 
-fn in_foreground(phone: &Phone) -> Outcome<bool> {
+pub fn in_foreground(phone: &Phone) -> Outcome<bool> {
     let services = phone.shell(&format!("dumpsys activity services {APP}"))?;
     Ok(services.contains("VoiceService") && services.contains("isForeground=true"))
 }

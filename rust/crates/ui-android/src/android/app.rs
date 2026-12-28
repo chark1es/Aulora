@@ -170,6 +170,12 @@ bind! { WindowManager => "android.view.WindowManager",
         fn get_current_window_metrics() -> WindowMetrics,
     },
 }
+bind! { DisplayManager => "android.hardware.display.DisplayManager",
+    methods { fn get_display(id: jint) -> Display },
+}
+bind! { Display => "android.view.Display",
+    methods { fn get_rotation() -> jint },
+}
 
 bind! { #[jni(requires = since(30))] WindowMetrics => "android.view.WindowMetrics",
     methods { fn get_bounds() -> Rect },

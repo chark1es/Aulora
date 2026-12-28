@@ -89,6 +89,8 @@ pub struct Boards {
     /// Every text that someone hasn't finished, as the store keeps it, also on boards and cards
     /// that nobody has open. When access ends, the store is empty before anyone can ask it.
     left: BTreeMap<(Id, Words), String>,
+    /// The store has said what is in there.
+    knows_left: bool,
     asks: BTreeMap<u64, Asked>,
     pub(crate) acts: BTreeMap<u64, (Doing, Box<Act>)>,
     /// Parts of files on their way: which upload, and which part of it.
@@ -124,6 +126,7 @@ impl Boards {
             uploads: vec![],
             mail: vec![],
             left: BTreeMap::new(),
+            knows_left: false,
             asks: BTreeMap::new(),
             acts: BTreeMap::new(),
             puts: BTreeMap::new(),
@@ -219,6 +222,18 @@ impl Boards {
             || self.has_loose_mail()
             || self.boards.values().any(Open::is_busy)
             || self.uploads.iter().any(|own| !own.has_failed())
+    }
+
+    /// Whether the server lacks anything that someone wrote or did here, also on what is closed
+    /// by now. It goes with the account. Nothing while the store hasn't said yet what it has.
+    pub fn has_unsaved(&self) -> Option<bool> {
+        let has = !self.left.is_empty()
+            || !self.mail.is_empty()
+            || !self.uploads.is_empty()
+            || self.boards.values().any(|open| open.forms.has_unsaved())
+            || self.cards.values().any(|sheet| sheet.forms.has_unsaved())
+            || self.is_busy();
+        (has || self.knows_left).then_some(has)
     }
 
     // Views.
@@ -1064,6 +1079,7 @@ impl Boards {
     pub fn back(&mut self, back: Back, now: Now) -> Out {
         match back.0 {
             Came::List { kept, words } => {
+                self.knows_left = true;
                 for (board, of, text) in words {
                     self.left.entry((board, of)).or_insert(text);
                 }

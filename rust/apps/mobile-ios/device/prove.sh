@@ -30,6 +30,8 @@ evidence=${AULORA_EVIDENCE:-$work/evidence}
 mkdir -p "$evidence"
 runs=0
 said=()
+# With a place in it, as a camera writes it. Made up, like everything on the server.
+photo=$work/aulora-photo.jpg
 # How long each start of the runner took.
 starts=()
 # Xcode takes up to a minute after a failure to collect diagnostics of the whole system. Most
@@ -118,6 +120,7 @@ describe_run() {
 			<key>AULORA_APP</key><string>$(plutil -extract CFBundleIdentifier raw -o - "$2/Info.plist")</string>
 			<key>AULORA_LOOK_FOR</key><string>$3</string>
 			<key>AULORA_SERVER</key><string>${AULORA_SERVER:-}</string>
+			<key>AULORA_PHOTO</key><string>$photo</string>
 			<key>AULORA_PICTURES</key><string>$(cd "$evidence" && pwd)/$version-run-$runs</string>
 		</dict>
 		<key>TestingEnvironmentVariables</key>
@@ -137,7 +140,7 @@ PLIST
 # <folder> <simulator> <app> <text to look for> [<class>[/<check>]]... Leaves how many passed and
 # failed, how long it took, and the log. One start of the runner, whatever number of checks.
 run_checks() {
-  local result=$1/result.xcresult summary=$1/summary.json begun=$SECONDS only=() names one
+  local result=$1/result.xcresult summary=$1/summary.json begun=$SECONDS only=() names one again
   if [[ $# -lt 5 ]]; then
     only=(-only-testing:Checks/AuloraChecks)
   else
@@ -149,10 +152,18 @@ run_checks() {
   rm -rf "$result" "$summary"
   passed=0 failed=0
   describe_run "$1" "$3" "$4"
-  xcodebuild test-without-building -xctestrun "$1/checks.xctestrun" \
-    -destination "platform=iOS Simulator,id=$2" -resultBundlePath "$result" \
-    ${diagnostics[@]+"${diagnostics[@]}"} "${only[@]}" > "$log" 2>&1 ||
-    echo "xcodebuild ended with $?"
+  for again in once more; do
+    xcodebuild test-without-building -xctestrun "$1/checks.xctestrun" \
+      -destination "platform=iOS Simulator,id=$2" -resultBundlePath "$result" \
+      ${diagnostics[@]+"${diagnostics[@]}"} "${only[@]}" > "$log" 2>&1 ||
+      echo "xcodebuild ended with $?"
+    # The simulator didn't even start the app within a minute, which says nothing about it.
+    if [[ $again == more ]] || ! grep -q "Timed out attempting to launch app" "$log"; then break; fi
+    echo "The simulator was too slow to start the app. All of it runs once more."
+    names+=" (twice, because the simulator was too slow to start the app)"
+    mv "$log" "${log%.log}-too-slow.log"
+    rm -rf "$result"
+  done
   # Without the frames of a crash of xcodebuild itself, which hide the reason for it.
   grep -vE '^[[:space:]]*[0-9]+[[:space:]]+' "$log" | tail -n 150 || true
   if xcrun xcresulttool get test-results summary --path "$result" > "$summary"; then
@@ -188,10 +199,11 @@ explain() {
 step() {
   local name=$1 works="works"
   shift
+  noticed=
   echo "::group::iOS $version: $name"
   "$@" || { works="DOESN'T WORK"; worked=1; explain; }
   echo "::endgroup::"
-  said+=("iOS $version: $name: $works")
+  said+=("iOS $version: $name: $works${noticed:+, by “${noticed}”}")
   [[ "$works" == works ]]
 }
 
@@ -203,6 +215,23 @@ can_fail() {
   [[ "$passed/$failed" == 0/1 ]] && grep -q "doesn't show" "$1/summary.json"
 }
 
+# What the audit has to find in the probe. The order differs between versions of iOS.
+faults='“Contrast failed” “Hardly to be seen”
+“Dynamic Type font sizes are unsupported” “Hardly to be seen”
+“Dynamic Type font sizes are unsupported” “Ready”
+“Element has no description” “”'
+
+# <folder> <simulator> <app>. The audit finds all that is wrong with the probe, and nothing else.
+finds_faults() {
+  local found
+  run_checks "$1" "$2" "$3" "" AuloraProbeChecks/testAudit
+  found=$(sed -nE 's/.*checks: the audit found (“[^”]*”) .*, about (“[^”]*”), element type .*/\1 \2/p' "$log" |
+    LC_ALL=C sort -u)
+  [[ "$passed/$failed" == 0/1 && "$found" == "$faults" ]] && return 0
+  printf 'It found:\n%s\n' "$found"
+  return 1
+}
+
 # <folder> <simulator> <app> <text>. One that isn't found must not go unnoticed.
 passes() {
   local count
@@ -212,9 +241,17 @@ passes() {
 }
 
 # <folder> <simulator> <app> <check> <passed/failed> [<step>]. One check with the server. It
-# leaves out that step, such as what somebody else does meanwhile, and has to notice.
+# leaves out that step, such as what somebody else does meanwhile, and has to notice. One that
+# failed before it got there has shown nothing. Why it failed stands in the summary, because only
+# a person can tell whether that is what the step is about.
 with_server() {
   run_checks "$1" "$2" "$3" "${6:-}" "AuloraServerChecks/$4"
+  noticed=$(plutil -extract testFailures.0.failureText raw -o - "$1/summary.json" 2>/dev/null |
+    tr '\n' ' ' | cut -c 1-200) || noticed=
+  if [[ -n "${6:-}" ]] && ! grep -qF "checks: this run leaves out $6" "$log"; then
+    echo "$4 never got to the step that it leaves out: $6"
+    return 1
+  fi
   [[ "$passed/$failed" == "$5" ]]
 }
 
@@ -286,12 +323,64 @@ check_server() {
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "nobody comes back to a conversation that they never opened" \
     "${run[@]}" testServerReturns 0/1 conversation || true
+  step "a card that goes elsewhere isn't in the next column" \
+    "${run[@]}" testBoardMove 0/1 move || true
+  step "nobody else's title is made up" \
+    "${run[@]}" testBoardTwoWrite 0/1 board.update_card || true
+  step "a board that nobody takes away stays" "${run[@]}" testBoardLost 0/1 board.share || true
+  step "a message that isn't an answer doesn't look like one" \
+    "${run[@]}" testTalkAnswer 0/1 reply || true
+  step "another emoji isn't taken for the right one" \
+    "${run[@]}" testTalkReaction 0/1 rocket || true
+  step "nobody else's reaction is made up" "${run[@]}" testTalkReaction 0/1 chat.react || true
+  step "the search finds nothing that nobody wrote" \
+    "${run[@]}" testTalkSearch 0/1 chat.send || true
+  step "nobody hears of calls without asking" "${run[@]}" testTalkNoCalls 0/1 call || true
+  # Among the simulator's own photos, it is the only new one.
+  local photos=()
+  if step "the phone has a photo" xcrun simctl addmedia "$2" "$photo"; then
+    step "no photo is sent that nobody picked" "${run[@]}" testTalkPhoto 0/1 photo || true
+    step "a photo that still says its place is noticed" \
+      "${run[@]}" testTalkPhoto 0/1 cleaning || true
+    photos=(testTalkPhoto passed "a photo is sent without its place, and opened")
+  else
+    said+=("iOS $version: no photo was sent, because the phone has none")
+  fi
+  step "a note doesn't have what nobody typed" "${run[@]}" testNoteWrite 0/1 type || true
+  step "no change of somebody else is made up" \
+    "${run[@]}" testNoteTwoWrite 0/1 notes.update || true
+  step "no draft is made up" "${run[@]}" testNoteStays 0/1 type || true
+  step "a text doesn't grow by itself" "${run[@]}" testNoteGrows 0/1 type || true
+  step "notes that nobody takes away stay" \
+    "${run[@]}" testNoteLost 0/1 access.unassign_role || true
 
   "${all[@]}" "signed in" \
+    testBoardLost passed "a lost board goes, and the words for it stay" \
+    testBoardMove passed "a card is made, moved, and found with a swipe" \
+    testBoardTwoWrite passed "someone decides between two titles" \
     testServerMessage passed "they read and answer a message" \
     testServerNews passed "what somebody else writes comes in" \
     testServerReturns passed "the app opens there again, and the lists are behind it" \
-    testServerStays passed "they are still signed in after a restart" || true
+    testServerStays passed "they are still signed in after a restart" \
+    testNoteWrite passed "a note is written, marked and read" \
+    testNoteTwoWrite passed "two write in a note, and the cursor stays" \
+    testNoteStays passed "a draft is there after the app was ended" \
+    testNoteGrows passed "a text grows while someone types, and the cursor stays" \
+    testNoteLost passed "lost notes go, and the words for them stay" \
+    testNoteTyping passed "a letter is as fast in a long note" \
+    testTalkAnswer passed "they answer one message" \
+    testTalkAudit passed "everyone can use the conversations" \
+    testTalkNoCalls passed "a server without calls says so" \
+    ${photos[@]+"${photos[@]}"} \
+    testTalkReaction passed "an emoji is found by its name, and said by it" \
+    testTalkSearch passed "the search leads to a message, and back" \
+    testTalkTitle failed "the usual letters aren't taken for the largest ones" || true
+  # Also if it was too slow.
+  said+=("iOS $version: $(grep -ohm 1 'measured: .*' "$log" || echo 'measured: nothing')")
+  xcrun simctl ui "$2" content_size accessibility-extra-extra-extra-large || true
+  "${all[@]}" "with the largest letters" \
+    testTalkTitle passed "a title keeps its place beside its buttons" || true
+  xcrun simctl ui "$2" content_size large || true
   step "every check has a step that it has to pass" all_proven || true
 }
 
@@ -354,6 +443,9 @@ cargo rustc --locked -p aulora-mobile-ios --target "$triple" --example probe -- 
   -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$entitlements"
 package_probe "$work"
 package_checks "$work/checks" "$built/libchecks.dylib"
+if [[ -n "${AULORA_SERVER:-}" ]]; then
+  node "$here/../../mobile-android/device/server/photo.mjs" "$photo"
+fi
 
 worked=0 took=0
 for version in "$@"; do
@@ -377,6 +469,8 @@ for version in "$@"; do
   if step "the app opens and goes on" opens "$phone" "$app"; then
     step "the runner runs a Rust check, which can fail" \
       can_fail "$work/checks" "$phone" "$work/Probe.app" || true
+    step "an audit finds what nobody can use" \
+      finds_faults "$work/checks" "$phone" "$work/Probe.app" || true
     step "the app passes every check" passes "$work/checks" "$phone" "$app" \
       "Enter the address of your workspace’s server." || true
   fi

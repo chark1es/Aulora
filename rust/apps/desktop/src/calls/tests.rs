@@ -134,6 +134,7 @@ impl Stage {
             user: fixtures::id("mira"),
             session: fixtures::id("s1"),
             token: Secret::new("t0ken"),
+            deleting: false,
         };
         let saved = Saved {
             accounts: vec![mira],
@@ -1021,6 +1022,7 @@ fn a_build_without_an_engine_says_so(cx: &mut TestAppContext) {
         user: fixtures::id("mira"),
         session: fixtures::id("s1"),
         token: Secret::new("t0ken"),
+        deleting: false,
     };
     let saved = Saved {
         accounts: vec![mira],

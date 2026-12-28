@@ -14,7 +14,7 @@ members = ["../../m0e"]
 default = ["livekit", "devices"]
 # The real transport and voice processing. Without it the crate is plain Rust:
 # the state machine, the signal processing and the pixel work.
-livekit = ["dep:livekit", "dep:livekit-signaling", "dep:libwebrtc"]
+livekit = ["dep:livekit", "dep:livekit-net", "dep:livekit-signaling", "dep:libwebrtc", "dep:async-trait", "dep:reqwest", "tokio-tungstenite/connect"]
 # Real microphones, speakers, cameras and screens. Desktop only: on phones the
 # system routes the audio and camera capture is deferred (audit M06).
 devices = ["livekit", "dep:cpal", "dep:nokhwa", "dep:zune-jpeg", "dep:libloading", "dep:libpulse-binding", "dep:libpulse-simple-binding", "dep:wasapi", "dep:windows-core", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-audio-types", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-screen-capture-kit", "dep:block2", "dep:dispatch2"]
@@ -37,6 +37,10 @@ livekit = { version = "=0.15.0", default-features = false, features = ["native",
 libwebrtc = { version = "=0.5.2", optional = true }
 # Only to tell a refused token from an unreachable server.
 livekit-signaling = { version = "=0.4.3", default-features = false, optional = true }
+# Its connections, with the app as the judge of certificates. All three are the SDK's own.
+livekit-net = { version = "=0.2.1", default-features = false, optional = true }
+async-trait = { version = "0.1", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots-no-provider"], optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 cpal = { version = "0.18", optional = true }
@@ -68,6 +72,8 @@ objc2-foundation = { version = "0.3", optional = true }
 objc2-screen-capture-kit = { version = "0.3", optional = true }
 
 [dev-dependencies]
+ring = "0.17"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio = { version = "1", features = ["io-util", "test-util", "rt-multi-thread"] }
 toml = "1"
 

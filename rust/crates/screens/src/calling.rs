@@ -19,14 +19,15 @@ use aulora_media::{
     control::{CallKind, JoinTarget, Refusal},
     engine::{CallView, Command, Engine, ParticipantView, Phase, TileKey},
     session::TranscriptNotice,
-    settings::Settings,
     transport::Source,
 };
 
 use crate::{
     Client, Pane,
     before::way_in,
+    camera::{Camera, Own, trouble},
     chat::Hint,
+    seeing::Seen,
     tuning::Tuning,
     view::{Action, Button, Face, Shape, View},
 };
@@ -59,6 +60,11 @@ pub enum Act {
     Pin(Tile),
     /// Whether someone comes into every call with their microphone off.
     JoinMuted(bool),
+    Camera(bool),
+    /// The front camera instead of the one at the back, or the other way round.
+    TurnAround,
+    /// They want the camera on, although everyone will see what is behind them.
+    Reveal,
 }
 
 /// A call that someone hasn't answered yet. It lies over everything, in every workspace.
@@ -126,8 +132,7 @@ impl Person {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
     pub tile: Tile,
-    /// For the engine: the picture, and [`Command::Show`] with the size that it is drawn in.
-    /// Nothing if there is none.
+    /// For [`Client::see`]. Nothing if there is no picture.
     pub picture: Option<TileKey>,
     pub name: String,
     /// It is large, and the others are small beside it.
@@ -170,6 +175,8 @@ pub struct Call {
     pub stage: Vec<Shown>,
     pub is_muted: bool,
     pub is_deafened: bool,
+    /// Nothing if this app has none.
+    pub camera: Option<Camera>,
     /// Something else has the sound. Nobody hears them, and what they chose stays.
     pub is_interrupted: bool,
     /// They want to be heard, and the system hasn't been asked for the microphone yet. It can
@@ -220,11 +227,17 @@ impl Call {
         } else {
             "Turn sound off"
         };
-        vec![
+        let mut all = vec![
             (Act::Mute(!self.is_muted), mute),
             (Act::Deafen(!self.is_deafened), deafen),
-            (Act::Leave, "Leave call"),
-        ]
+        ];
+        // Not before others could see it.
+        let camera = self
+            .camera
+            .filter(|_| self.state.is_none() || self.since.is_some());
+        all.extend(camera.into_iter().flat_map(Camera::buttons));
+        all.push((Act::Leave, "Leave call"));
+        all
     }
 }
 
@@ -233,6 +246,8 @@ impl Call {
 pub(crate) struct Calling {
     pub calls: Option<Calls>,
     pub tuning: Tuning,
+    pub seen: Seen,
+    pub camera: Own,
     stage: Stage,
     /// The system's answer, once it was asked.
     pub microphone: Option<bool>,
@@ -449,7 +464,7 @@ impl Client {
                 None => title(account, channel.as_ref()),
             },
             state: match view.phase {
-                Phase::Connected => None,
+                Phase::Connected => trouble(&view),
                 phase => words::phase(phase),
             },
             since: live.map(|live| live.started_at),
@@ -457,6 +472,7 @@ impl Client {
             stage: self.stage(account, &view),
             is_muted: view.media.muted,
             is_deafened: view.media.deafened,
+            camera: calling.camera.describe(&view),
             is_interrupted: view.interrupted,
             wants_microphone: calling.wants,
             transcript: view.transcription.as_ref().map(|_| Transcript {
@@ -559,7 +575,7 @@ impl Client {
         each.collect()
     }
 
-    fn order(&mut self, account: u64, command: Command) -> bool {
+    pub(crate) fn order(&mut self, account: u64, command: Command) -> bool {
         let Some(calls) = &mut self.calling.calls else {
             return false;
         };
@@ -577,6 +593,9 @@ impl Client {
             Act::Answer(call) => self.answer_call(account, call),
             Act::Decline(call) => self.decline_call(account, call),
             Act::JoinMuted(on) => self.join_muted(*on),
+            Act::Camera(on) => self.turn_camera(account, *on),
+            Act::TurnAround => self.turn_around(),
+            Act::Reveal => self.reveal(account),
             Act::Mute(true) => {
                 self.calling.wants = false;
                 self.order(account, Command::Mute(true));
@@ -587,6 +606,7 @@ impl Client {
             }
             Act::Leave => {
                 self.calling.wants = false;
+                self.calling.camera.forget();
                 self.order(account, Command::Leave);
                 self.close_call(account);
             }
@@ -643,15 +663,9 @@ impl Client {
             JoinTarget::Meeting { meeting, .. } => Id::new(meeting.0.as_str()),
             JoinTarget::Channel { .. } | JoinTarget::Call(_) => None,
         };
-        // Everybody comes in muted. Whoever wants to be heard has to be asked first.
-        let own = &self.calling.tuning.settings;
-        let joins_muted = own.join_muted;
-        let settings = Settings {
-            join_muted: true,
-            // Nobody's camera turns on by itself on a phone.
-            join_with_camera: false,
-            ..own.clone()
-        };
+        self.calling.camera.forget();
+        let joins_muted = self.calling.tuning.settings.join_muted;
+        let settings = self.engine_settings();
         let Some(calls) = &mut self.calling.calls else {
             return;
         };
@@ -762,14 +776,6 @@ impl Client {
         }
     }
 
-    /// How large a picture is drawn, in pixels, or nothing when it isn't any more. The engine
-    /// loads it in that size.
-    pub fn show_picture(&mut self, picture: &TileKey, size: Option<(u32, u32)>) {
-        if let Some((account, _)) = self.calling.calls.as_ref().and_then(Calls::view) {
-            self.order(account, Command::Show(picture.clone(), size));
-        }
-    }
-
     /// For pictures and levels, which move too often to be described.
     pub fn engine(&self) -> Option<&Engine> {
         self.calling.calls.as_ref()?.engine()
@@ -809,6 +815,8 @@ impl Client {
             .cut(|pane| matches!(pane, Pane::Call(own) if Some(*own) != on && Some(*own) != next));
         if on.is_none() {
             self.calling.wants = false;
+            self.calling.camera.forget();
+            self.panes.cut(|pane| *pane == Pane::Reveal);
         }
     }
 }

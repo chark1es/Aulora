@@ -2,6 +2,7 @@
 
 use aulora_api::{
     administration::{GetEnvironment, Storage, path as administration},
+    bots::{Language, Template},
     identity::path,
 };
 
@@ -172,4 +173,84 @@ fn a_webhook_shows_its_whole_address_once() {
     let shown = app.settings.revealed(&Page::Webhooks).unwrap();
     let address = format!("https://chat.example.org/api/webhooks/w1/{token}");
     assert_eq!(shown.texts, [Secret::new(address)]);
+}
+
+fn bot(deployed: Option<i64>) -> Value {
+    json!({
+        "id": "b1", "user": "bot-user", "name": "Weather", "description": null,
+        "language": "python", "enabled": true, "grants": "0", "channels": null,
+        "tokenHint": null, "createdBy": "mira", "createdAt": START, "revision": 3,
+        "deployed": deployed, "status": "running", "statusMessage": null, "statusAt": START,
+    })
+}
+
+/// The server answers a question about the code of this revision.
+fn has_code(app: &mut App, revision: i64) {
+    let wanted = format!("\"revision\":{revision}");
+    let mut waiting = app.waiting.iter();
+    let own = waiting.position(|(_, name, body)| name == "bots.source" && body.contains(&wanted));
+    let (ticket, ..) = app.waiting.remove(own.unwrap());
+    let source = json!({
+        "revision": {
+            "revision": revision, "language": "python", "by": "mira", "mcp": true, "at": START,
+        },
+        "files": [{"path": "main.py", "content": format!("print({revision})")}],
+        "env": [],
+    });
+    app.replied(ticket, 200, source.to_string());
+    app.settle();
+}
+
+#[test]
+fn nobody_approves_code_beside_something_that_does_not_run() {
+    let mut app = App::member(false, &[Permission::ManageBots]);
+    let runner = json!({"hosting": true, "online": true, "seenAt": START});
+    app.server.insert("bots.runner", runner);
+    app.server.insert("bots.list", json!([bot(Some(1))]));
+    app.open(&Page::Revision(id("b1"), 2));
+    let compared = |app: &App| {
+        let found = app.settings.comparison(&id("b1"), 2)?;
+        let runs = found.runs.map(|runs| runs.revision.revision);
+        Some((found.next.revision.revision, runs))
+    };
+    // Half of it is nothing.
+    has_code(&mut app, 2);
+    assert_eq!(compared(&app), None);
+    has_code(&mut app, 1);
+    assert_eq!(compared(&app), Some((2, Some(1))));
+
+    // Somebody else deploys another one meanwhile.
+    app.server.insert("bots.list", json!([bot(Some(3))]));
+    app.hear(Server::Snapshot {
+        stream: "bots".into(),
+        head: 1,
+        data: json!({"bots": [], "runner": {"hosting": true, "online": true, "seenAt": null}}),
+    });
+    assert_eq!(compared(&app), None);
+    has_code(&mut app, 3);
+    assert_eq!(compared(&app), Some((2, Some(3))));
+
+    app.allowed(&[]);
+    assert_eq!(compared(&app), None);
+}
+
+#[test]
+fn a_new_bot_begins_as_someone_chose() {
+    let mut app = App::owner();
+    app.open(&Page::Bots);
+    let new = NewBot {
+        name: "Weather".into(),
+        about: "  ".into(),
+        language: Language::Python,
+        template: Template::Blank,
+    };
+    app.call(|settings, accounts, now| settings.create_bot(accounts, new, now));
+    let (_, args) = app.last("bots.create");
+    let wanted = json!({
+        "name": "Weather", "description": null, "language": "python", "template": "blank",
+    });
+    assert_eq!(*args, wanted);
+    app.done("bots.create", json!("b1"));
+    let page = Page::Bot(id("b1"));
+    assert_eq!(app.says, [Say::Made { page }]);
 }

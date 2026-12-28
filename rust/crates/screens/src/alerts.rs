@@ -7,7 +7,7 @@
 use std::mem;
 
 use aulora_account::{Accounts, Do, Now, Told};
-use aulora_api::{Id, calls::DeclineCall, notifications::PushTarget};
+use aulora_api::{Id, access::Section, calls::DeclineCall, notifications::PushTarget};
 use aulora_api_client::News;
 use aulora_client_notices::{
     Badge, Choices, Cue, Edit, Inbox, Kind, Notice, Notices, Outcome, Place, Settings, Sounds,
@@ -18,12 +18,13 @@ use serde_json::Value;
 
 pub use crate::reach::Allowed;
 use crate::{
-    Client, Pane,
+    Client, Pane, board,
     calling::Act,
     chat::Room,
     lasting,
     reach::{Known, Reach},
     rooms::Errand,
+    sections::is_there,
     services,
     view::{Action, Row},
 };
@@ -709,7 +710,8 @@ impl Client {
 
     /// What someone sees now. No notice comes for that.
     fn in_front(&self) -> Vec<Front> {
-        let covered = self.accounts.enter().is_some() || self.is_sharing();
+        let covered =
+            self.accounts.enter().is_some() || self.is_sharing() || self.arriving.is_covering();
         let Some(account) = self.panes.here().copied().filter(|_| !covered) else {
             return vec![];
         };
@@ -718,6 +720,10 @@ impl Client {
             Some(Pane::Room(room)) => place_of(room),
             Some(Pane::Services(services::Pane::Meeting(meeting))) => Place::Meeting {
                 meeting: meeting.clone(),
+            },
+            Some(Pane::Board(board::Pane::Card(card))) => Place::Card {
+                board: None,
+                card: card.clone(),
             },
             _ => return vec![],
         };
@@ -749,6 +755,7 @@ impl Client {
                 let numbers = alerts.reach.whose(&self.accounts, &server);
                 // Until the server has said what it is about.
                 if let [only] = numbers[..] {
+                    self.arriving.uncover();
                     self.panes.go(Some(only));
                 }
                 alerts.going.clone_from(&wake);
@@ -781,10 +788,18 @@ impl Client {
         out
     }
 
+    /// Whether boards can be opened there. Right after a start nobody knows, and then the board
+    /// itself says it.
+    fn has_boards(&self, account: u64) -> bool {
+        let account = self.accounts.account(account);
+        account.is_some_and(|own| own.lists.me().is_none() || is_there(own, Section::Board))
+    }
+
     /// Opens a place. What has no screen on a phone yet is at least in For you.
     fn go_to(&mut self, account: u64, place: &Place, now: Now) -> Vec<Do> {
         self.notice = None;
         self.sharing = None;
+        self.arriving.uncover();
         if self.accounts.enter().is_some() {
             // Someone was adding a workspace, which would cover it.
             self.owed.extend(self.accounts.cancel());
@@ -816,6 +831,13 @@ impl Client {
             Place::Meeting { meeting } => {
                 let pane = services::Pane::Meeting(meeting.clone());
                 self.panes.push(account, Pane::Services(pane));
+            }
+            Place::Card { board, card } if self.has_boards(account) => {
+                // The way back leads to its board.
+                let board = board.clone().map(board::Pane::Board);
+                for pane in board.into_iter().chain([board::Pane::Card(card.clone())]) {
+                    self.panes.push(account, Pane::Board(pane));
+                }
             }
             Place::Review { repository, number } => {
                 self.open_review(account, repository, *number);

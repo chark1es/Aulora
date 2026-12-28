@@ -141,6 +141,10 @@ pub(crate) fn is_known(settings: &Settings, account: &Account, page: &Page) -> b
 pub(crate) enum Loss {
     /// Something is written or on its way, and the server doesn't have it.
     Messages,
+    /// The same for something on a board.
+    Boards,
+    /// The same for the text of a note.
+    Notes,
     /// Something isn't saved, or nobody knows yet whether there is anything.
     Perhaps,
     Nothing,
@@ -151,6 +155,10 @@ impl Loss {
     pub fn before(self, words: &str) -> String {
         match self {
             Self::Messages => format!("Unsent messages will be lost. {words}"),
+            Self::Boards => {
+                format!("Changes to boards that aren’t saved yet will be lost. {words}")
+            }
+            Self::Notes => format!("Changes to notes that aren’t saved yet will be lost. {words}"),
             Self::Perhaps => {
                 format!("Whatever you haven’t sent or saved yet will be lost. {words}")
             }
@@ -509,28 +517,52 @@ impl Client {
     }
 
     /// Looks everywhere for something that the server doesn't have: in the conversations that
-    /// are open, among the files on their way into a message, and in what the store has said.
+    /// are open, among the files on their way into a message, on every board, in every note, and
+    /// in what the store has said.
     fn loss(&self, own: &Account, settings: &Settings) -> Loss {
         let account = own.number;
         let talks = self.rooms.talks(account);
-        let writes = talks.is_some_and(|talks| {
-            let waits = !talks.unsent().is_empty() || !talks.posted().is_empty();
-            waits || talks.written().next().is_some()
-        });
+        let writes = talks
+            .is_some_and(|talks| !talks.unsent().is_empty() || talks.written().next().is_some());
+        // Two parts use the outbox of messages for something else: comments on GitHub and
+        // changes of events go through it, and what is for a board.
+        let services = self.sections.services.of(account);
+        let letters = services.map_or(&[][..], |desk| desk.services.letters());
+        let posted = talks.map_or(&[][..], |talks| talks.posted());
+        let comments = posted
+            .iter()
+            .filter(|one| letters.iter().any(|own| own.op == one.id));
+        let comments = comments.count();
+        let posts = posted.len() > comments;
+        let comments = comments > 0;
+        let on_boards = match self.sections.board.has_unsaved(account) {
+            Some(false) if posts => Some(true),
+            other => other,
+        };
         let mut files = self.coming.fetched.keys().chain(self.coming.asking.keys());
         let has_words = self.sections.setting.has_unsent_words(account);
         // A long list comes in pages, and none is kept on the phone. A channel that is missing
         // can have something too.
         let has_none = has_words == Some(false) && own.lists.has_all_channels();
-        if writes || files.any(|(number, _)| *number == account) || has_words == Some(true) {
-            Loss::Messages
-        } else if !has_none
+        let has_messages =
+            writes || files.any(|(number, _)| *number == account) || has_words == Some(true);
+        // What somebody wrote where they can't be any more waits for them to copy it, and is
+        // nowhere else.
+        let mut rescued = self.rescued.iter();
+        let may_have_more = !has_none
             || !settings.changed_pages().is_empty()
+            || self.sections.people.has_words(account)
             || self.sections.services.has_words(account)
-        {
-            Loss::Perhaps
-        } else {
-            Loss::Nothing
+            || comments
+            || rescued.any(|(number, _)| *number == account);
+        let in_notes = self.sections.notes.has_unsaved(account);
+        match (has_messages, on_boards, in_notes) {
+            (true, Some(false), Some(false)) => Loss::Messages,
+            (false, Some(true), Some(false)) if !may_have_more => Loss::Boards,
+            (false, Some(false), Some(true)) if !may_have_more => Loss::Notes,
+            (false, Some(false), Some(false)) if !may_have_more => Loss::Nothing,
+            // Both, or nobody knows yet.
+            _ => Loss::Perhaps,
         }
     }
 
@@ -624,11 +656,10 @@ impl Client {
                     settings.change(accounts, &Page::Devices, RevokeDevice { device }, now)
                 })
             }
-            Act::Delete => {
-                let desks = &mut self.sections.setting;
-                let outcome = desks.delete_account(&mut self.accounts, account, now);
-                self.take(outcome)
-            }
+            // `aulora-account` knows it when it sees it, and the account leaves with everything.
+            Act::Delete => self.with_settings(account, now, |settings, accounts, now| {
+                settings.change(accounts, &security, DeleteAccount {}, now)
+            }),
             Act::Turn(turn) => self.turn_notices(*turn, now),
             Act::Wish(wish) => self.choose_notices(account, &(*wish).into(), now),
             Act::CopyLog => {

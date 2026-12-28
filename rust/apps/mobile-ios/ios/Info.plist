@@ -48,9 +48,10 @@
 			</array>
 		</dict>
 	</dict>
-	<!-- iOS shows this once, when someone first takes a photo, and ends the app without it. -->
+	<!-- iOS shows this once, when someone first takes a photo or turns their camera on in a call,
+	     and ends the app without it. -->
 	<key>NSCameraUsageDescription</key>
-	<string>Aulora uses the camera when you take a photo for a message.</string>
+	<string>Aulora uses the camera when you turn it on in a call, so that the others see you, and when you take a photo for a message.</string>
 	<!-- iOS shows this once, when the server is at home or in an office. -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Aulora connects to a workspace server you run yourself, which can be on your local network.</string>
