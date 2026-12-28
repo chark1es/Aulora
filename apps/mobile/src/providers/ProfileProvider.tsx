@@ -18,6 +18,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { profileHandoffStore, watchRecoverySnapshot } from "../lib/migration-files";
 import { createMobileProfileStore } from "../lib/profiles";
 
 export interface ProfileContextValue {
@@ -41,7 +42,10 @@ export interface ProfileProviderProps {
 }
 
 export function ProfileProvider({ store, children }: ProfileProviderProps) {
-  const profileStore = useMemo(() => store ?? createMobileProfileStore(AsyncStorage), [store]);
+  const { store: profileStore, refresh: refreshHandoff } = useMemo(
+    () => profileHandoffStore(store ?? createMobileProfileStore(AsyncStorage)),
+    [store],
+  );
   const [profiles, setProfiles] = useState<readonly ServerProfile[]>([]);
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
   const [ready, setReady] = useState(false);
@@ -67,6 +71,12 @@ export function ProfileProvider({ store, children }: ProfileProviderProps) {
       controller.abort();
     };
   }, [profileStore]);
+
+  // What a 2.0 build reads after it replaces this app.
+  useEffect(() => {
+    void refreshHandoff();
+  }, [refreshHandoff]);
+  useEffect(watchRecoverySnapshot, []);
 
   const addProfile = useCallback(
     async (baseUrl: string, wellKnown: WellKnown) => {

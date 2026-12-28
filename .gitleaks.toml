@@ -42,6 +42,14 @@ regexTarget = "line"
 regexes = ['const SECRET = "test-secret-0123456789-0123456789-0123456789";']
 
 [[allowlists]]
+description = "Made-up token in the tests that check that logs hide secrets, not an authentication secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['infra/docker/install/test/install\.test\.mjs$', 'infra/docker/update/stage\.test\.mjs$']
+regexTarget = "line"
+regexes = ['const token = "0123456789abcdef"\.repeat\(3\);']
+
+[[allowlists]]
 description = "Synthetic opaque member key in a web test fixture, not an authentication secret"
 targetRules = ["generic-api-key"]
 condition = "AND"

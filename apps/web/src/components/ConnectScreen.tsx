@@ -16,6 +16,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import { SUPPORTED_API_VERSION } from "../lib/api-version";
 import { AuthButton, AuthField, AuthFrame, AuthHeading, AuthLink, AuthStage } from "./AuthFrame";
 import { BlobatarHero } from "./BlobatarHero";
+import { RecoveryButton } from "./RecoveryButton";
 
 export interface ConnectScreenProps {
   readonly store: ProfileStore;
@@ -481,6 +482,7 @@ export function ConnectScreen({ store, onConnected, initialHost }: ConnectScreen
         onRemove={model.remove}
       />
       <SelfHostLink />
+      <RecoveryButton />
     </AuthFrame>
   );
 }

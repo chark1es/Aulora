@@ -1,10 +1,20 @@
+/* eslint-disable security/detect-non-literal-fs-filename -- Paths are the repository checkout, build output or a temp fixture, joined from fixed names or this script's own arguments, never request data. */
 import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { createStagedUpdater } from "./stage.mjs";
+import { createStagedUpdater, run } from "./stage.mjs";
 
 const directories = [];
+const IMAGES = new Map([
+  ["convex-backend", "engine:pinned"],
+  ["web", "web:local"],
+  ["setup", "setup:local"],
+  ["smtp-gateway", "smtp:local"],
+  ["bot-runner", "bot-runner:local"],
+  ["transcriber", "transcriber:local"],
+  ["backup", "backup:local"],
+]);
 afterEach(() => {
   for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true });
 });
@@ -18,6 +28,7 @@ function fixture(options = {}) {
   const calls = [];
   let imageId = "sha256:prepared";
   let failSetup = false;
+  let failedPulls = options.failedPulls ?? 0;
   const plan = {
     currentVersion: "0.1.0",
     sourceVersion: "0.1.0",
@@ -31,8 +42,10 @@ function fixture(options = {}) {
     autoUpdate: false,
     checkedAt: new Date().toISOString(),
   };
-  const execute = async (command, args, cwd, env) => {
-    calls.push([command, args, cwd, env]);
+  const execute = async (command, given, cwd, env) => {
+    calls.push([command, given, cwd, env]);
+    // The answer is the same with a profile.
+    const args = given[1] === "--profile" ? [given[0], ...given.slice(3)] : given;
     if (command === "git") {
       const operation = args[2];
       if (operation === "describe")
@@ -50,40 +63,50 @@ function fixture(options = {}) {
         );
       }
     }
+    // service-image.sh; compose-versions.sh runs it against real Compose.
+    if (command === "bash") return `${IMAGES.get(args[1])}\n`;
     if (command === "docker") {
       if (args[1] === "version") return options.composeVersion ?? "2.24.0";
       if (args[0] === "image") return imageId;
       if (args[0] === "inspect") return options.engineChanged ? "sha256:old-engine" : imageId;
+      if (args[1] === "ps" && args.includes("backup")) return options.backups ? "runner" : "";
+      if (args[1] === "ps" && ["push-relay", "coturn"].includes(args.at(-1)))
+        return options.relays ? "relay" : "";
       if (args[1] === "ps") return options.missingEngine ? "" : "engine-container";
-      if (
-        args.includes("--wait") &&
-        options.failHealth &&
-        (options.failHealth === "engine" || args.includes("web"))
-      ) {
-        throw new Error("Health timeout.");
+      const unhealthy = options.failHealth === "engine" || (options.failHealth && args.at(-1) === "web");
+      if (args.includes("--wait") && unhealthy) throw new Error("Health timeout.");
+      // Like the real thing: the images of the service and of all it depends on.
+      if (args[1] === "config" && args.includes("--images"))
+        return "postgres:pinned\nengine:pinned\nmc:pinned";
+      if (args[1] === "config") {
+        const services = Object.fromEntries([...IMAGES].map(([name, image]) => [name, { image }]));
+        return JSON.stringify({ name: "aulora", services });
       }
-      if (args[1] === "config" && args.includes("--images")) return "engine:pinned";
-      if (args[1] === "config")
-        return JSON.stringify({
-          name: "aulora",
-          services: {
-            "convex-backend": { image: "engine:pinned" },
-            web: { image: "web:local" },
-            setup: { image: "setup:local" },
-            "smtp-gateway": { image: "smtp:local" },
-            "bot-runner": { image: "bot-runner:local" },
-            transcriber: { image: "transcriber:local" },
-          },
-        });
-      if (args[1] === "pull" && args.includes("web") && options.failPull)
-        throw new Error("Pull failed.");
-      if (args[1] === "run" && failSetup) throw new Error("Setup failed.");
+      if (args[1] === "pull" && args.includes("web") && failedPulls > 0) {
+        failedPulls -= 1;
+        throw Object.assign(new Error("Pull failed."), { code: options.pullStatus ?? 1 });
+      }
+      if (args[1] === "run" && failSetup)
+        throw Object.assign(new Error("Setup failed."), { output: options.setupLog });
     }
     return "";
   };
-  const updater = createStagedUpdater({ repoRoot, dockerDir, execute, check: async () => plan });
+  const reported = [];
+  const pauses = [];
+  const updater = createStagedUpdater({
+    repoRoot,
+    dockerDir,
+    execute,
+    check: async () => plan,
+    report: (text) => reported.push(text),
+    pause: async (ms) => {
+      pauses.push(ms);
+    },
+  });
   return {
     updater,
+    reported,
+    pauses,
     dockerDir,
     calls,
     setImage: (id) => {
@@ -273,9 +296,127 @@ describe("published images", () => {
     for (const [, , , env] of compose(f, "up")) expect(env).toEqual({ AULORA_IMAGE_TAG: "local" });
   });
 
-  it("falls back to a local build when the pull fails", async () => {
-    const f = fixture({ releaseTag: true, failPull: true });
+  it("updates the backup runner where one runs, and starts none elsewhere", async () => {
+    const lines = (f) => f.calls.map(([, args]) => args.join(" "));
+    const recreate = "compose --profile backups up -d --no-deps --no-build --force-recreate backup";
+    const f = fixture({ releaseTag: true, backups: true });
     await f.updater.download();
+    expect(lines(f)).toContain(
+      "compose --profile backups pull web setup smtp-gateway bot-runner transcriber backup",
+    );
+    expect(f.updater.ready()?.imageIds.backup.name).toBe("backup:local");
+    expect(lines(f)).not.toContain(recreate);
+    await f.updater.restart();
+    const stop = lines(f).indexOf("compose --profile backups stop backup");
+    const setup = lines(f).indexOf("compose run --rm setup");
+    expect(stop).toBeGreaterThan(-1);
+    expect(setup).toBeGreaterThan(stop);
+    expect(lines(f).indexOf(recreate)).toBeGreaterThan(setup);
+    expect(lines(f)).not.toContain("compose --profile backups start backup");
+    const other = fixture({ releaseTag: true });
+    await other.updater.download();
+    await other.updater.restart();
+    expect(other.updater.ready()).toBeNull();
+    expect(lines(other)).not.toContain(recreate);
+  });
+
+  it("updates the push relay and the call relay where they run", async () => {
+    const relays = [
+      "compose --profile push-relay up -d --no-deps push-relay",
+      "compose --profile turn up -d --no-deps coturn",
+    ];
+    for (const options of [{ releaseTag: true }, {}]) {
+      const f = fixture({ ...options, relays: true });
+      await f.updater.download();
+      await f.updater.restart();
+      const lines = f.calls.map(([, args]) => args.join(" "));
+      for (const line of relays) expect(lines).toContain(line);
+      expect(lines.includes("compose --profile push-relay build push-relay")).toBe(
+        options.releaseTag !== true,
+      );
+    }
+    const without = fixture({ releaseTag: true });
+    await without.updater.download();
+    await without.updater.restart();
+    const lines = without.calls.map(([, args]) => args.join(" "));
+    for (const line of relays) expect(lines).not.toContain(line);
+  });
+
+  it("starts the old backup runner again when setup fails", async () => {
+    const f = fixture({ releaseTag: true, backups: true });
+    await f.updater.download();
+    f.failSetup();
+    await expect(f.updater.restart()).rejects.toThrow("Setup failed.");
+    expect(f.calls.at(-1)[1].join(" ")).toBe("compose --profile backups start backup");
+    expect(f.updater.ready()).not.toBeNull();
+  });
+
+  it("shows why setup failed, without secrets", async () => {
+    const token = "0123456789abcdef".repeat(3);
+    const f = fixture({
+      releaseTag: true,
+      setupLog: `[setup] ERROR: could not deploy the functions\nsetup token: ${token}\n`,
+    });
+    await f.updater.download();
+    f.failSetup();
+    await expect(f.updater.restart()).rejects.toThrow("Setup failed.");
+    const shown = f.reported.join("\n");
+    expect(shown).toContain("ERROR: could not deploy the functions\nsetup token: ***");
+    expect(shown).not.toContain(token);
+  });
+
+  it("keeps a failed command's output out of the printed error", async () => {
+    const failed = run("bash", ["-c", "echo synthetic-output; exit 3"], tmpdir());
+    const error = await failed.catch((cause) => cause);
+    expect(error.code).toBe(3);
+    expect(error.output).toContain("synthetic-output");
+    expect(Object.keys(error)).not.toContain("output");
+  });
+
+  it("updates the backup runner after a download by an older updater", async () => {
+    for (const releaseTag of [true, false]) {
+      const f = fixture({ releaseTag, backups: true });
+      await f.updater.download();
+      // Up to 1.9.1 the marker didn't name the runner's image.
+      const marker = resolve(f.dockerDir, ".update-ready.json");
+      const prepared = JSON.parse(readFileSync(marker, "utf8"));
+      delete prepared.imageIds.backup;
+      writeFileSync(marker, JSON.stringify(prepared));
+      f.calls.length = 0;
+      await f.updater.restart();
+      const lines = f.calls.map(([, args]) => args.join(" "));
+      const fetched = lines.indexOf(
+        `compose --profile backups ${releaseTag ? "pull" : "build"} backup`,
+      );
+      expect(fetched).toBeGreaterThan(lines.indexOf("compose run --rm setup"));
+      expect(lines.findIndex((line) => line.endsWith("--force-recreate backup"))).toBeGreaterThan(
+        fetched,
+      );
+    }
+  });
+
+  it("repeats a pull that fails twice and does not build", async () => {
+    const f = fixture({ releaseTag: true, failedPulls: 2 });
+    await f.updater.download();
+    expect(f.pauses).toEqual([5_000, 15_000]);
+    expect(compose(f, "pull").filter(([, args]) => args.includes("web"))).toHaveLength(3);
+    expect(compose(f, "build")).toHaveLength(0);
+    expect(f.updater.ready()?.imageTag).toBeNull();
+  });
+
+  it("neither repeats nor builds after an interrupted pull", async () => {
+    const f = fixture({ releaseTag: true, failedPulls: 3, pullStatus: 130 });
+    await expect(f.updater.download()).rejects.toThrow("Pull failed.");
+    expect(f.pauses).toEqual([]);
+    expect(compose(f, "build")).toHaveLength(0);
+    expect(f.updater.ready()).toBeNull();
+  });
+
+  it("falls back to a local build and says why when the pull fails three times", async () => {
+    const f = fixture({ releaseTag: true, failedPulls: 3 });
+    await f.updater.download();
+    expect(f.reported.at(-1)).toContain("in three attempts");
+    expect(f.reported.at(-1)).toContain("Building them from source now");
     expect(compose(f, "build")[0][3]).toEqual({ AULORA_IMAGE_TAG: "local" });
     expect(f.updater.ready()?.imageTag).toBe("local");
   });
