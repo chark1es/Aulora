@@ -35,7 +35,7 @@ Where the tests are:
 | Lost access ends the view, the edit and every address | Proved: `server`, `access_lost_in_the_middle_ends_the_edit_and_the_view`, `lost_access_ends_the_stream_the_address_and_the_save` |
 | A word that an input method composes isn't taken before it is finished | By code: a line takes Enter only if nothing is being composed. The field itself is proved in `ui-gpui` |
 | Never an outside editor, a viewer link of Drive or a silent conversion | By code: nothing in Drive's screens opens an address outside. A copy in another format is always a button that says so |
-| Everything can be done with the keyboard alone | Proved for a line, a cell, a slide, a shape, a picture and a mark in a PDF: `window`. Not for deciding between two versions |
+| Everything can be done with the keyboard alone | Proved for a line, a cell, a slide, a shape, a picture, a mark in a PDF and a decision between two versions: `window` |
 | Screen readers with documents | **Nothing.** Owner evidence |
 
 ## Google Docs, Sheets and Slides
@@ -135,19 +135,152 @@ Where the tests are:
 | No scripts, macros or outside resources | Proved for PDFs that try (`whatever_a_file_does_the_app_goes_on`): the build has no JavaScript. Office files with macros aren't taken (`rust/files`, type check). By code: no engine opens an address |
 | Fuzzing with made-up files | Twice a week, an hour for each target: `rust-files-fuzz.yml`. **None has run on `main` by the clock yet**, only with pull requests, a minute for each |
 
-## Files, grants and Drive
+## The log and two-way Drive sync (D12, D15 to D17, M0d)
 
-*The part of the Drive worker: the log and its races, the Picker and its grants, and two-way sync with D15 to D17.*
+**How to read the sync tests.** Each case runs twice, as `<name>::my_drive` and `<name>::shared_drive`, against
+[a deterministic fake](../../rust/files/sync/tests/common/fake/mod.rs) of Drive. The adapter's own tests use a fake of
+the HTTP API. **Nothing here has ever talked to Google.** What only Google can show is under "Owner".
 
-## Still open
+### Saving, and two at once
 
-| What | Who |
+| What | State |
 | --- | --- |
-| Zoom for pictures | Files workers, small |
-| Undo in Office files and tables | A decision first: the engine has it for a session, and the server's worker keeps none. A button that brings back the version before would be the small way |
-| Formats for a part of a line, number formats, colours and sizes | Files workers, or after 2.0 |
-| A PDF with its marks drawn into the pages | Files workers, small: the engine has it |
-| The large set of public files, as a run by hand | Documents worker |
-| Word, Excel and PowerPoint, Acrobat and Preview, printing | Owner, with a Windows computer and a Mac |
-| Everything against real Google | Owner, with a test project and two accounts |
-| Screen readers with a table, a slide and a PDF | Owner |
+| Ten forced races, A first five times and B first five times: one new head, one sibling off the common base, both contents intact, resolved with both parents | Proved: `races`, `ten_forced_races_keep_both_versions` |
+| The same through the server. Whoever has the file open hears of the new head and the conflict | Proved: `files/tests.rs`, `a_stale_save_waits_beside_the_file_for_a_decision` |
+| A decision counts only for the versions that were compared | Proved: `races`, `resolution_is_guarded_by_both_tips`, and `a_conflict_is_decided_for_what_was_seen` in `crates/drive` |
+| Keeping both makes a new file with its own readers and without a link | Proved: `races`, `keep_both_forks_the_other_version`, and `cases_diverged`, `keeping_both_forks_a_file_with_no_link` |
+| Putting both together by hand | Proved in the log (`races`). **Nothing** in the server's interface (`Decision::Merged`), and **no client offers it** |
+| Looking at the other version and deciding on the desktop | Proved: `window`, `two_versions_are_decided_between_with_the_keyboard_alone` ◦ |
+| A lost answer, or an end before or after the commit, saves once | Proved: `crash`, `death_before_commit` and `death_after_commit_replays_the_receipt`; `receipts` |
+| Another content under a save ID that was used | Proved: `receipts`, `a_reused_save_id_with_another_payload_is_rejected` |
+| Rights are asked again at the commit | Proved: `authorization`, `access_revoked_between_staging_and_publishing_stops_the_save` and `a_revocation_during_a_commit_waits_or_wins` |
+| Two readers see each change once, and somebody without access none | Proved: `streams`, `each_reader_sees_every_change_once` |
+
+### Storage, retention and restoring
+
+| What | State |
+| --- | --- |
+| A live commit beats collection, and collection beats an expired stage | Proved: `storage`, `a_locked_live_commit_beats_collection` and `collection_beats_an_expired_stage` |
+| An end before or after the upload, after the claim and during deletion | Proved: `crash`, the four `death_…` tests of that name |
+| A delete that fails, and an upload that comes late | Proved: `storage`, `a_failed_delete_is_retried_from_the_claim` and `a_late_upload_is_swept` |
+| Retention below 30 days is refused, and an open conflict keeps what it needs | Proved: `retention`, `short_retention_is_refused` and `an_unresolved_branch_keeps_all_it_needs` |
+| Nothing is deleted during a backup | Proved: `retention`, `nothing_is_deleted_during_a_backup` |
+| Every key and digest is there after a restore. A missing or changed one is refused | Proved: `restore`, `every_referenced_key_and_digest_restores` and `a_missing_key_or_altered_object_is_refused` |
+
+### Receipts and streams
+
+| What | State |
+| --- | --- |
+| A save and a decision about one file go one after the other | Proved: `races`, `a_save_and_a_resolution_serialize_per_file` |
+| Two workers on one link send a push once | Proved: `crash` (sync), `two_workers_send_one_push`; `interleaved`, with seeded histories |
+| An end at every step of a push or a pull leaves exactly one import, receipt and pair | Proved: `crash` (sync), `death_at_every_point_of_a_push` and `…_of_a_pull` |
+| **Pulls on two links to one Aulora file at once**, together with a save, a receipt and a decision | **Nothing.** `interleaved` has two links, but to two files |
+| The order of the locks, traced | By code: `files/README.md`, "Lock order" |
+
+### Sync fixture 1: ordinary sync
+
+| What | State |
+| --- | --- |
+| Saves go to the same file in Drive and edits come back, once each | Proved: `sync`, both tests; through the server and Google's API in `files/tests/drive.rs`, `a_linked_file_is_the_same_here_and_in_drive`, and `google`, `a_day_of_sync_…` |
+| A head that moves during the download is read again, and torn bytes are never imported | Proved: `link`, `a_head_that_moves_during_download_is_read_again` and `a_torn_download_is_never_imported` |
+| An import never goes back to Drive | Proved: `link`, `an_import_never_goes_back_to_drive` |
+| Two people who pick the same file share one link and one writer | Proved: `link`, `two_grants_of_one_pair_share_one_authority` |
+| No pins from pulling | Proved for one case: `cases_capture`, `a_head_that_is_slow_to_show_is_pulled_and_not_pinned` |
+
+### Sync fixture 2: races with a push
+
+| What | State |
+| --- | --- |
+| **(a)** Ten races, ten exact versions recovered by Aulora alone, on both kinds of drive | Proved: `cases_head`, `a_ten_races_recover_ten_exact_revisions`, with uploads in several chunks. **Not with a single chunk** |
+| **(b)** F1 to F8 end in the right gap, and sync goes on | Proved: `cases_capture` (F1, F2, F4, F6, F7), `cases_pins` (F3, F5), and the G8 cases in `cases_commit` |
+| **(d)** A later head is imported off U | Proved: `cases_head`, `ex3_d_a_later_head_is_imported_off_u` |
+| **(e)** Consecutive pushes have a branch each | Proved: `cases_head`, `e_consecutive_pushes_have_a_branch_each` |
+| **(f)** 179, 180 and 200 pins, foreign pins, lost answers. Nothing is unpinned or deleted | Proved: `cases_pins`, `rt1_…` to `rt7_…` |
+| **(f)** The warning at 100 unpinned versions | Proved in the engine: `cases_pins`, `f_the_hundredth_unpinned_revision_warns_of_a_purge`. The desktop shows it by code |
+| **(f)** History depth, unpinned versions, pins and what is left, before linking and during sync | **Missing.** Before linking there are only the general terms. Afterwards the server sends pins and headroom, and the desktop doesn't show them |
+| **(g)** Editor and author are told once, or somebody else in their place, also after a restart | Proved: `cases_notices`, the six `g_…` tests |
+| The time between the last check and the end of the upload, by size | **Nothing.** The engine stores the times (`drive_windows`), and no run reports them |
+| Uncertain uploads are never sent again by themselves | Proved: `cases_commit`, `k0_…` to `k14_…`. `simulation` finds the planted mistake (`catches_resending_after_a_lost_reply`) |
+
+### Sync fixtures 3 to 5
+
+| What | State |
+| --- | --- |
+| **3.** Changes on both sides: the original stays as it is, one copy, both branches go on, reminders | Proved: `cases_diverged`, the first two tests and `reminders_come_until_somebody_resolves_it` |
+| **3.** The copy is edited before or during its upload | Proved: `cases_diverged`, `an_edit_of_the_copy_stops_it_for_review` and `an_edit_of_the_copy_during_its_upload_is_captured` |
+| **3.** A decision is delivered once, also after an end at any step, and a newer edit needs a new one | Proved: `crash` (sync), `death_at_every_point_of_a_delivery`; `cases_diverged`, `a_newer_edit_before_the_delivery_needs_a_new_review` |
+| **4.** Direct, inherited and group readers, expiry, taking access away, refused repairs | Proved: `cases_sharing` and `cases_window` |
+| **4.** Deleted, in the trash, unshared, moved | Proved: `link`, `a_removed_file_stops_the_link_and_keeps_history`; `cases_sharing`, `a_trashed_file…`, `an_unshared_original…` and `a_moved_file…` |
+| **5.** Other formats are only copied and never written back | Proved: `files/tests/picked.rs`, `a_copy_is_made_once_and_has_nothing_to_do_with_drive`, for CSV. That only Office files and PDFs can be linked: `only_office_files_and_pdfs_can_be_linked`. By code for editing each of the others after such a copy |
+
+### Who agrees, and what people can decide
+
+| What | State |
+| --- | --- |
+| Linking a file in a channel needs somebody who manages the workspace, and the terms have to be agreed to | Proved: `files/tests/drive.rs`, in the setup of every test there (`linked`) |
+| New readers stop the link until the holder of the Google account agrees. In an open channel only the channel counts | Proved: `files/tests/drive.rs`, `new_people_in_a_channel_wait_for_whose_account_it_is` ◦ |
+| Looking at a doubtful upload, supplying lost bytes, accepting a loss | Proved in the engine: `cases_review`. **Nothing** through the server (`LinkStep::Review`, `Supply`, `Acknowledge`) |
+| A copy of the server that was restored leaves Drive alone | Proved: `files/tests/drive.rs`, `a_restored_copy_leaves_drive_to_the_real_server` |
+
+## Picker, grants and disconnecting (M0f)
+
+The five cases of the Picker, with a made-up Google and in one browser. **The other surfaces are owner evidence.**
+
+| Case | State |
+| --- | --- |
+| Single, multiple | In parts: that picked IDs are read and stored, `backend/tests/connections/grants.rs`, `each_service_and_each_right_is_asked_for_alone`, with two files; that each is linked once, `files/tests/picked.rs` |
+| Cancel | Proved: `cancelling_or_waiting_too_long_connects_nothing` |
+| Replay | Proved: `the_way_back_works_once_and_only_in_the_same_browser`, with GitHub. The code is the same for every service |
+| Wrong account | Proved: `another_account_can_not_take_over_a_connection`, with GitHub; `cases_connect`, `only_the_same_account_may_come_back` |
+
+| What | State |
+| --- | --- |
+| Tokens are sealed and never sent to a client | Proved: `grants.rs`, `someone_connects_and_the_grant_never_shows` |
+| No token or mail address in an error or a trace, and none to another address | Proved: `google`, `nothing_secret_is_ever_written_down` and `a_token_goes_to_no_other_origin` |
+| Only `drive.file`, no list of drives, `supportsAllDrives` on each call that has it | Proved against the fake, which refuses anything else: `google/tests/google/routes.rs` |
+| Disconnecting names every file first, and is refused if that list has changed | Proved: `cases_connect`, `the_warning_names_every_file_and_what_it_still_owes`; through the server, `a_connection_ends_after_a_look_and_comes_back_file_by_file` |
+| Consent alone brings back no file, and only a picked one goes on | Proved: `cases_connect`, `consent_alone_brings_back_no_file` and `a_picked_file_goes_on_and_the_others_stay_stopped` |
+| Drive, Calendar and sign-in are connected separately | Proved: `each_service_and_each_right_is_asked_for_alone`. That revoking one spares the others at Google is owner evidence |
+| At most five tries, with growing pauses | Proved: `link`, `a_pull_draws_five_retries`; `rules/budget.rs` |
+| Changes that are interrupted, repeated, merged, or whose token has expired | Proved: `cases_changes`, the `k_…` tests |
+| 1,000 linked files, and 20 quota errors in a row | **Nothing** |
+
+## Owner
+
+Nobody else can close these. The questions for Google are in [the adapter's README](../../rust/files/sync/google/README.md#owed-live),
+and the steps in [the checks with real accounts](google-account-checks.md).
+
+| What | Demanded by |
+| --- | --- |
+| Edited files opened in Word, Excel and PowerPoint without a repair, and 60 read in Excel in ten of ten saves | M0d, the fidelity corpus |
+| Marks in Acrobat, Preview and browsers, and a printed page | The row for PDF |
+| Ten competing edits in a real Google Doc, Sheet and presentation, 30 of 30 | M0f |
+| The Picker on eight surfaces, 40 of 40, without a token on any of them | M0f, checkpoint C |
+| That a file in Drive stays as it is until the last chunk, and how long the last check and the upload lie apart | D16, checkpoint C |
+| Ten races of ten with a real second account, on both kinds of drive, and F1 to F8 | M0f, checkpoint C |
+| That revision calls work on a shared drive without `supportsAllDrives` (A10), and that Changes shows picked and app-made files under `drive.file` | M0f |
+| Revoking, connecting again and picking again with real consent, while Calendar and sign-in go on | M0f |
+| Real access to a copy: groups, inheritance, expiry, and a Workspace that shares new files with its domain | Fixture 4 |
+| **How many pins a busy file may cost.** At 6 on a busy day, 180 last for 16 to 30 such days | [The backlog](../../rust/BACKLOG.md#drive-sync-m0d-slices-3a-3b-and-4), decision |
+| Frames within 16.7 ms over five minutes on a real computer | M0g |
+| Screen readers with a table, a slide and a PDF | D4 with M1's rule for controls |
+
+**Checkpoint C isn't passed.** It asks for the evidence of M0d and of M0f, and the half with real accounts hasn't begun.
+
+## Still open, without the owner
+
+| What | How much |
+| --- | --- |
+| **Missing in the app** | |
+| Zoom for pictures | Small |
+| Undo in Word, Excel, PowerPoint and CSV files | Needs a decision. The engine can take steps back within a session, and the server's worker keeps none. A button that brings back the version before is the small way |
+| Formats for a part of a line, sizes, colours, number formats, widths and merging cells | Medium. The server can do all of them |
+| A PDF with its marks drawn into the pages | Small: the engine has it, and the server doesn't ask it |
+| Pins, headroom and unpinned versions of a linked file, and the numbers before linking | A small change on the server, and a line on the desktop |
+| Merging two versions by hand, or dropping it from 2.0 | Needs a decision: 1.x has no such thing for files |
+| **Without a test** | |
+| Merging, and the three decisions about gaps, through the server | Small |
+| Ten races with a single chunk, and a report of the window by size | Small: the times are stored already |
+| The large set of public Office files and PDFs, as a run by hand | Small: the program is there, and the list of files isn't in the repository |
+| Pulls on two links to one Aulora file at once | Medium |
+| 1,000 linked files and 20 quota errors | Medium |

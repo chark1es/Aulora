@@ -1166,7 +1166,10 @@ mod tests {
             let corners = rules::corners(&place);
             for (corner, wanted) in [corners[0], corners[2]].into_iter().zip(wanted) {
                 let off = view.on_screen(corner) - wanted;
-                assert!(off.x.abs() < px(0.5) && off.y.abs() < px(0.5), "{at}: {off:?}");
+                assert!(
+                    off.x.abs() < px(0.5) && off.y.abs() < px(0.5),
+                    "{at}: {off:?}"
+                );
             }
         }
     }

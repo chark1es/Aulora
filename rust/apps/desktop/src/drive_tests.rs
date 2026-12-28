@@ -780,6 +780,41 @@ fn a_text_from_windows_is_typed_into_and_keeps_its_line_ends(cx: &mut TestAppCon
     assert_eq!(text, "one\r\nxy\r\ntwo\r\n", "{edits}");
 }
 
+#[gpui::test]
+fn two_versions_are_decided_between_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let opened = json!({"file": file(3), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &opened, cx);
+    let waits = json!([{"id": 7, "base": 1, "tip": 2, "fromDrive": false}]);
+    stage.answer("files.conflicts", &waits, cx);
+    let part = |revision: i64, words: &str| {
+        let content = json!({"kind": "text", "holds": {"kind": "text", "text": [words]}});
+        json!({"revision": revision, "parts": 1, "content": content})
+    };
+    stage.answer("files/view", &part(3, "blue tiles"), cx);
+    says(&mut stage, "Decide between versions (1)", cx);
+    press_on(&stage, "Decide between versions (1)", cx);
+    says(&mut stage, "Version 2 waits beside the current one.", cx);
+    // Somebody can read the other one first.
+    press_on(&stage, "Look at it", cx);
+    stage.answer("files/view", &part(2, "green tiles"), cx);
+    says(&mut stage, "green tiles", cx);
+    press_on(&stage, "Keep the other one", cx);
+    stage.wait("the decision", cx, |this, _| {
+        this.question("files/resolve").is_some()
+    });
+    let decided = stage.question("files/resolve").unwrap();
+    // It counts for these two versions, and for no later ones.
+    let seen = (&decided["conflict"], &decided["head"], &decided["tip"]);
+    assert_eq!(seen, (&json!(7), &json!(3), &json!(2)));
+    assert_eq!(
+        decided["decision"],
+        json!({"kind": "keep", "side": "other"})
+    );
+}
+
 /// How wide and how high the slides of these tests are.
 const SLIDE: (i64, i64) = (9_144_000, 6_858_000);
 
