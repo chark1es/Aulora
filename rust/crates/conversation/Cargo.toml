@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+aulora-account = { path = "../account" }
 aulora-api = { path = "../api" }
 aulora-api-client = { path = "../api-client" }
 aulora-client-chat = { path = "../client-chat" }
