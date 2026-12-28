@@ -210,8 +210,7 @@ fn sees_green(phone: &Phone, when: &str) -> Outcome<Node> {
 
 /// Her camera comes, stays when someone turns the phone, and goes.
 pub fn sees(phone: &Phone) -> Outcome {
-    mira("leave")?;
-    signed_in(phone)?;
+    begins(phone)?;
     press_row(phone, HER_ROW)?;
     field(phone, MESSAGE)?;
     press_button(phone, "Call")?;
@@ -277,8 +276,7 @@ fn is_dark(now: &Value) -> bool {
 /// Theo's camera goes on after two questions, films with either side however the phone is held,
 /// and goes off with the app.
 pub fn shows(phone: &Phone) -> Outcome {
-    mira("leave")?;
-    signed_in(phone)?;
+    begins(phone)?;
     press_row(phone, HER_ROW)?;
     field(phone, MESSAGE)?;
     press_button(phone, "Call")?;
