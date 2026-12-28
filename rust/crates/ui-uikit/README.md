@@ -7,6 +7,7 @@ account. What the screens show comes from [`aulora-screens`](../screens/README.m
 
 | Module | What it does | Runs in host tests |
 | --- | --- | --- |
+| [`rows`](src/rows.rs) | What changed between two versions of a list, so that a table keeps the rest | Yes |
 | [`saved`](src/saved.rs) | One small file that survives the app, replaced whole | Yes |
 | [`turn`](src/turn.rs) | Wakes the main thread from another one | |
 | [`callback`](src/callback.rs) | Buttons, menu entries and other blocks that keep nothing alive | |

@@ -1,7 +1,7 @@
 # Aulora for iOS
 
 The app for 2.0, by the plan in [ios-client.md](../../../docs/rust-redesign/ios-client.md). It adds a workspace
-by its address, signs in, and shows workspaces, channels and signed-in devices. It has no conversations yet.
+by its address, signs in, and shows workspaces, channels, conversations, threads and signed-in devices.
 
 [`aulora-screens`](../../crates/screens/README.md) decides what is shown and what a tap means, for Android too.
 What is here draws that and carries it out, on the foundation of
@@ -13,10 +13,11 @@ What is here draws that and carries it out, on the foundation of
 | [`scene.rs`](src/scene.rs) | What iOS reports about the window, and which stacks and screens are in it |
 | [`screen.rs`](src/screen.rs) | When a screen is still the same one, and the buttons in the bar |
 | [`form.rs`](src/form.rs), [`list.rs`](src/list.rs) | The two kinds of screen |
+| [`talk.rs`](src/talk.rs), [`message.rs`](src/message.rs) | A conversation or a thread: its list, the field, and one message |
 | [`visit.rs`](src/visit.rs) | The system's sheet for signing in with a provider |
 | [`network.rs`](src/network.rs) | Hears at once when the network comes, goes or changes |
 | [`vault.rs`](src/vault.rs) | The sign-ins, and why nobody is signed in who installs the app again |
-| [`keychain.rs`](src/keychain.rs) | The one keychain item that it uses. It stays on this phone |
+| [`keychain.rs`](src/keychain.rs) | The keychain: the sign-ins, and a key for each account's messages. All of it stays on this phone |
 | [`trust.rs`](src/trust.rs) | iOS judges every server's certificate, also with an authority that somebody installed |
 
 Each account has a stack of its own. The list of workspaces is another one, and so is adding a workspace,
