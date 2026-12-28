@@ -75,8 +75,8 @@ pub struct Batch {
 /// What becomes of them.
 pub enum Goal {
     New(FilePlace, Vec<Person>),
-    /// A new version of this file.
-    Over(Id),
+    /// A new version of this file, over the one that somebody saw.
+    Over(Id, i64),
 }
 
 /// Files that somebody chose. None of them leaves before every question is answered.

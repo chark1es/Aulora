@@ -59,8 +59,6 @@ pub fn let_go(gone: impl IntoIterator<Item = Picture>, cx: &mut App) {
     }
 }
 
-type Targets = Arc<Mutex<HashMap<u64, PathBuf>>>;
-
 pub struct Files {
     access: Access,
     /// Nothing if nobody is signed in there any more.
@@ -68,8 +66,6 @@ pub struct Files {
     /// It works in the store's thread.
     keeper: Arc<Mutex<Keeper>>,
     wake: Option<Task<()>>,
-    /// Where on the disk each download goes, once that is known.
-    targets: Targets,
     /// Bytes for views, until all of them are there, by the number of the download.
     shown: HashMap<u64, Vec<u8>>,
     /// Pictures that somebody looks at, by the number of the view.
@@ -94,12 +90,19 @@ pub fn files(access: &Access, cx: &mut App) -> Entity<Files> {
     files
 }
 
-/// Whether something of this account is lost if the app ends now.
-pub fn is_changing(number: u64, cx: &App) -> bool {
-    let known = cx.try_global::<Known>();
-    let files = known.and_then(|known| known.0.get(&number)?.upgrade());
-    let files = files.as_ref().map(|files| files.read(cx));
-    files.is_some_and(|files| files.drive(cx).is_some_and(Drive::has_changes))
+/// What of this account is lost if the app ends now, in one sentence.
+pub fn is_changing(number: u64, cx: &App) -> Option<&'static str> {
+    let files = cx.try_global::<Known>()?.0.get(&number)?.upgrade()?;
+    let drive = files.read(cx).drive(cx)?;
+    if !drive.rescued().is_empty() {
+        return Some("Words that you typed couldn’t be saved. Drive still has them for you.");
+    }
+    if drive.is_unkept() {
+        return Some("This computer couldn’t keep a change to a file, and it isn’t saved yet.");
+    }
+    drive
+        .has_changes()
+        .then_some("A change to a file is still on its way.")
 }
 
 impl Files {
@@ -132,7 +135,6 @@ impl Files {
             runner,
             keeper: Arc::default(),
             wake: None,
-            targets: Targets::default(),
             shown: HashMap::new(),
             pictures: HashMap::new(),
             last_view: 0,
@@ -220,6 +222,8 @@ impl Files {
     fn follow(&mut self, step: Step, cx: &mut Context<Self>) {
         for job in step.jobs {
             let keeper = self.keeper.clone();
+            // Without an answer nothing leaves, and nobody would hear why.
+            let lost = job.lost();
             let done = self.access.store(
                 move |store| {
                     let mut keeper = keeper.lock().unwrap_or_else(PoisonError::into_inner);
@@ -228,7 +232,7 @@ impl Files {
                 cx,
             );
             cx.spawn(async move |this, cx| {
-                if let Some(Some(back)) = done.await {
+                if let Some(back) = done.await.unwrap_or(lost) {
                     let _ = this.update(cx, |this, cx| {
                         this.run(cx, |runner, accounts, now| {
                             ((), runner.back(accounts, back, now))
@@ -280,9 +284,20 @@ impl Files {
                 .detach();
             }
             Disk::Write(part) => self.write(part, cx),
-            Disk::Look { load, to, name } => {
+            Disk::Reserve { load, to, name } => {
                 let executor = cx.background_executor();
-                let found = executor.spawn(async move { there(&to, &name) });
+                let place = executor.spawn(async move { reserve(&to, &name) });
+                cx.spawn(async move |this, cx| {
+                    let place = place.await.map_err(|_| NOT_WRITTEN.to_owned());
+                    let _ = this.update(cx, |this, cx| {
+                        this.call(cx, |drive, now| drive.reserved(load, place, now));
+                    });
+                })
+                .detach();
+            }
+            Disk::Look { load, place } => {
+                let executor = cx.background_executor();
+                let found = executor.spawn(async move { download::written(Path::new(&place)) });
                 cx.spawn(async move |this, cx| {
                     let bytes = found.await;
                     let _ = this.update(cx, |this, cx| {
@@ -293,13 +308,11 @@ impl Files {
             }
             // A chosen file is read where it is, and there is no copy of it.
             Disk::Free(_) => {}
-            Disk::Drop { to, name } => {
+            Disk::Drop { place } => {
                 let executor = cx.background_executor();
                 let forget = async move {
-                    if let Some(target) = target(&to, &name) {
-                        // At worst an unfinished file stays, with a name that says so.
-                        let _ = download::forget(&target);
-                    }
+                    // At worst an unfinished file stays, with a name that says so.
+                    let _ = download::forget(Path::new(&place));
                 };
                 executor.spawn(forget).detach();
             }
@@ -311,9 +324,8 @@ impl Files {
         if let To::View(view) = part.to {
             return self.show(view, part, cx);
         }
-        let targets = self.targets.clone();
         let executor = cx.background_executor();
-        let written = executor.spawn(async move { put(&targets, &part) });
+        let written = executor.spawn(async move { put(&part) });
         cx.spawn(async move |this, cx| {
             let result = written.await.map_err(|_| NOT_WRITTEN.to_owned());
             let _ = this.update(cx, |this, cx| {
@@ -410,10 +422,11 @@ impl Files {
         self.bring(move || gather(&paths, into), goal, cx)
     }
 
-    /// Uploads a new version of a file, or gives it back in the same way.
+    /// Uploads a new version of a file, over the one that somebody saw when they wanted that, or
+    /// gives it back in the same way.
     pub fn replace(
         &mut self,
-        file: Id,
+        (file, seen): (Id, i64),
         path: PathBuf,
         cx: &mut Context<Self>,
     ) -> Task<Option<Adding>> {
@@ -428,7 +441,7 @@ impl Files {
             }
             Err(why) => (vec![], Some(why)),
         };
-        self.bring(look, Goal::Over(file), cx)
+        self.bring(look, Goal::Over(file, seen), cx)
     }
 
     /// Uploads a file that becomes no file of its own here.
@@ -492,9 +505,10 @@ impl Files {
                         drive.upload(folder, files, place, people, now)
                     });
                 }
-                Goal::Over(file) => {
+                Goal::Over(file, seen) => {
                     for (source, _) in files {
-                        let begun = self.with(cx, |drive, now| drive.replace(file, source, now));
+                        let begun =
+                            self.with(cx, |drive, now| drive.replace(file, *seen, source, now));
                         if let Some(Err(why)) = begun {
                             cx.emit(Heard(Say::Tell(why)));
                         }
@@ -519,44 +533,34 @@ impl<T: 'static> DeferInSelf<T> for Context<'_, T> {
     }
 }
 
-/// Where a download goes, by what the shared state knows of it.
-fn target(to: &To, name: &str) -> Option<PathBuf> {
+/// Where a download is to go. Whether that name is free, only the end says.
+fn target(to: &To, name: &str) -> std::io::Result<PathBuf> {
     match to {
-        To::File(target) => Some(PathBuf::from(target)),
-        To::Folder(folder) => Some(Path::new(folder).join(name)),
-        To::View(_) => None,
+        To::File(target) => Ok(PathBuf::from(target)),
+        To::Folder(folder) => Ok(download::within(Path::new(folder), name)),
+        To::View(_) => Err(std::io::ErrorKind::InvalidInput.into()),
     }
 }
 
-/// How much of an unfinished download is on the disk.
-fn there(to: &To, name: &str) -> u64 {
-    match target(to, name).map(|target| download::written(&target)) {
-        Some(download::Written::Part(bytes)) => bytes,
-        // A whole file with this name is somebody else's, since the last part isn't written.
-        _ => 0,
-    }
+/// An unfinished file for this download alone, in words that find it again after a restart.
+fn reserve(to: &To, name: &str) -> std::io::Result<String> {
+    let place = download::reserve(&target(to, name)?)?;
+    let words = place.to_str().map(str::to_owned);
+    words.ok_or_else(|| {
+        let _ = download::forget(&place);
+        std::io::ErrorKind::InvalidInput.into()
+    })
 }
 
 /// Writes one part. With the last one the file gets its name, and this says where it is.
-fn put(targets: &Mutex<HashMap<u64, PathBuf>>, part: &Part) -> std::io::Result<Option<PathBuf>> {
-    let mut targets = targets.lock().unwrap_or_else(PoisonError::into_inner);
-    let known = targets.get(&part.load).cloned();
-    let target = match (known, &part.to) {
-        (Some(target), _) => target,
-        // Another download can be going to the same name.
-        (None, To::Folder(folder)) if part.from == 0 => {
-            download::place(Path::new(folder), &part.name)?
-        }
-        (None, to) => target(to, &part.name).ok_or(std::io::ErrorKind::InvalidInput)?,
-    };
-    if part.is_last {
-        targets.remove(&part.load);
-    } else {
-        targets.insert(part.load, target.clone());
-    }
-    // Others may write meanwhile.
-    drop(targets);
-    download::write(&target, part.from, &part.bytes.0, part.is_last)
+fn put(part: &Part) -> std::io::Result<Option<PathBuf>> {
+    let place = part
+        .place
+        .as_deref()
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    let target = target(&part.to, &part.name)?;
+    let (from, bytes) = (part.from, &part.bytes.0);
+    download::write(Path::new(place), &target, from, bytes, part.is_last)
 }
 
 /// Where a download is offered to go.

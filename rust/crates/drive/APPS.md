@@ -24,8 +24,8 @@ It reads the code here to do the same in the same order.
 | --- | --- |
 | **Network** | Whatever carries out the `Do` of `Accounts`. Drive has no connection of its own |
 | **Clock** | `Now`, and a timer: after `Step::wake` milliseconds call `Runner::tick`. The last one counts |
-| **Store** | The account's sealed store. Give it the `jobs` in their order, in its own thread |
-| **Disk** | `Disk::Read`, `Write`, `Look`, `Free` and `Drop`, away from the main thread |
+| **Store** | The account's sealed store. Give it the `jobs` in their order, in its own thread, and pass on every answer: nothing leaves before it |
+| **Disk** | `Disk::Read`, `Reserve`, `Write`, `Look`, `Free` and `Drop`, away from the main thread |
 | **Picker** | The system's, for files to add and for the place of a download. What comes back is a `Source` |
 | **What it can do** | `Can`. **An app that only shows files gives `edit: false`** and `pdf: Pdf::Server`. Then no file says that it can be changed, and `Shown::why` says "You can change this file in the desktop app." |
 
@@ -33,7 +33,10 @@ It reads the code here to do the same in the same order.
 bytes whenever `Disk::Read` asks, also after a restart. Give nothing if it isn't the same file any more.
 - Delete a copy after `Disk::Free`. At the start, delete those that aren't in `Drive::sources`, but only once
   `Drive::is_ready` says yes. Before that the list isn't here yet, and every copy would go.
-- What was added is written down half a second later at the latest. A copy without an upload can be one from that moment.
+- What was added is written down at once. A copy without an upload can be one from the moment before.
+- An upload is read twice: before a file is made of it, every part is compared with what was sent.
+- A download gets a place of its own with `Reserve`, before its first part. With `To::View` there is none, and it begins
+  anew after a restart.
 
 **Memory.** Text, tables, documents and slides come as a whole in `Sheet::content`. A file has at most 100 MB.
 - Draw only the rows in view. [`look::lines` and `look::tables`](../client-edit/src/look.rs) make plain lines and cells of
@@ -55,10 +58,16 @@ Nothing is chosen beforehand, and going away means no.
 | **Two versions wait** | That they do. Deciding is for the desktop in 2.0 | |
 | **They link a file with Google Drive** | `Google::terms` in full | `link_pick` |
 | **A link has stopped** | The reasons in `DriveLink`, and `link::offers` | `decide_link` |
+| **Their words can't be saved any more** (`Drive::rescued`) | The words, on the first page, with a way to copy them | `take_rescued` |
+| **The device can't write** (`Drive::is_unkept`) | That nothing is sent until it can | Nothing. It is tried again |
 | **They disconnect Google** | `Google::affected` | `disconnect` |
 
-**One question, not two.** Messages always get a cleaned file, and somebody is asked only if that didn't work. In Drive people keep
-their own files as they are, so there the original goes up, and the question is `Telling`. Don't clean a file before it is asked.
+**One question, not two.** Messages always get a cleaned file, and somebody is asked only if that didn't work. In Drive
+people keep their own files as they are, so there the original goes up, and the question is `Telling`. Don't clean a file
+before it is asked.
+
+**A new version** names the version that somebody saw when they wanted it: `Drive::replace` takes it. Remember it before
+the picker opens. If others were faster, both versions wait.
 
 ## Google
 
