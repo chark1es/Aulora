@@ -163,6 +163,19 @@ the message that quotes it.
 - **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
   changed it, their text stands beside it.
 
+## Notes
+
+[`aulora-client-notes`](../crates/client-notes/README.md) has the rules that every client shares.
+[`features/notes`](features/notes/src/lib.rs) adds what a browser needs:
+
+- **The library.** One [list](features/notes/src/shelf.rs) of all notes makes every view of it. A note goes
+  into a folder by dragging or in its dialog.
+- **Writing.** The [editor](features/notes/src/write.rs) is the browser's own text field. Buttons and keys
+  change its text as typing does, so the browser's undo takes them back. It saves after a pause, and what
+  isn't saved is a draft.
+- **Together.** Where nobody typed, the other person's changes show up at once. Where both did, their
+  version stands beside it, line by line.
+
 ## Budget
 
 | Part | Limit, Brotli |
@@ -175,6 +188,7 @@ the message that quotes it.
 | Later: settings | 43 kB (now 39 kB) |
 | Later: administration | 65 kB (now 60 kB) |
 | Later: boards | 60 kB (not measured yet) |
+| Later: notes | 60 kB (not measured yet) |
 | Later: what these share | 42 kB (was 19 kB before the parser for addresses moved here) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
