@@ -358,6 +358,53 @@ fn an_undone_change_that_got_there_all_the_same_is_taken_back() {
     }
 }
 
+/// Someone writes Japanese, and thinks about which signs to choose.
+#[test]
+fn half_a_word_stays_on_the_device() {
+    let composing = |hand: &mut Hand, is: bool| {
+        hand.call(|book, now| book.composes(&id("a"), is, now));
+    };
+    let mut hand = Hand::new(library(vec![summary("a", 1)]));
+    hand.open(&note("a", 1, "one"));
+    composing(&mut hand, true);
+    hand.write("a", "one か");
+    hand.pass(20_000);
+    assert!(hand.change().is_none() && hand.page("a").is_unsaved());
+    let kept = |want: &Want| matches!(want, Want::Keep(Job(Work::Draft { .. })));
+    assert!(hand.wants.iter().any(kept));
+    // The app goes out of sight, and that changes nothing.
+    hand.call(Notebook::pause);
+    hand.pass(5_000);
+    assert!(hand.change().is_none());
+    // It ends as it was.
+    composing(&mut hand, false);
+    hand.pass(1499);
+    assert!(hand.change().is_none());
+    hand.pass(1);
+    let (act, update) = hand.update();
+    assert_eq!(update.body.as_deref(), Some("one か"));
+    // The next word begins during that save.
+    composing(&mut hand, true);
+    hand.write("a", "one か k");
+    hand.done(act, Ok(json!(2)));
+    hand.pass(20_000);
+    assert!(hand.change().is_none());
+    // Whoever leaves is done with it.
+    hand.call(|book, now| book.end_writing(&id("a"), now));
+    let (act, update) = hand.update();
+    assert_eq!(update.body.as_deref(), Some("one か k"));
+    hand.done(act, Ok(json!(3)));
+
+    // A keyboard that never ends a word doesn't keep it from the others for good.
+    hand.call(|book, now| book.begin_writing(&id("a"), now));
+    composing(&mut hand, true);
+    hand.write("a", "rope");
+    hand.pass(29_999);
+    assert!(hand.change().is_none());
+    hand.pass(1);
+    assert!(hand.change().is_some());
+}
+
 #[test]
 fn a_change_goes_on_over_a_faster_one() {
     let mut hand = Hand::new(library(vec![summary("a", 1)]));

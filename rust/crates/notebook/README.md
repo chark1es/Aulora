@@ -48,6 +48,8 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
   searching do it by themselves.
 - **`sort_by`** changes the order of every `list`: last changed, last made, or by title. The device remembers it, and
   forgets it with the notes when access ends.
+- **`composes`** says that the keyboard is in the middle of a word, as with Japanese and Chinese. Nobody else gets half
+  a word then. A view can also keep such a text to itself, and hand it over once the word is done.
 - **`open` and `close`** are for each view that shows a note. The last `close` saves at once.
 - **A field takes the text over** when `Page::version` is another one than before. Typing changes it too, for the
   other views of the same note. The field that someone types in has that text already: remember the new version right

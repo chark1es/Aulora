@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 
 /// Save after nothing was typed for this long.
 pub const PAUSE_MS: u64 = 1500;
+/// The same in the middle of a word that the keyboard composes. Whoever writes Japanese or
+/// Chinese stops there to choose, and nobody else should read half a word. It has an end, because
+/// Android's keyboards compose every word, and don't end the last one by themselves.
+pub const COMPOSING_MS: u64 = 30_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Text {
