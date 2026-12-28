@@ -105,6 +105,10 @@ const SERVER: &[(&str, Check)] = &[
         "drive: a file gets a name, opens offline, and comes back",
         drive::manages,
     ),
+    (
+        "server: the list of open apps shows nothing, if they want that",
+        server::hides_itself,
+    ),
     ("server: signing out leaves nothing", server::signs_out),
     (
         "people: a private note is saved, and a draft survives a restart",
@@ -176,6 +180,11 @@ const FAULTS: &[(&str, Check, &str)] = &[
         "meetings.cancel",
     ),
     ("no draft of a meeting is made up", meetings::plans, "type"),
+    (
+        "an app that nobody hides is in the list of open apps",
+        server::hides_itself,
+        "hide",
+    ),
 ];
 
 /// The step that is left out now, and whether the check got there.

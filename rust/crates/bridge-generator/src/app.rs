@@ -129,8 +129,11 @@ const STUBS: &[Stub] = &[
             step("onNewIntent", &[pass(INTENT, "intent")]),
             event("onBackPressed", &[]),
             step("onStart", &[]),
+            step("onResume", &[]),
             // Someone goes to another app.
             step("onUserLeaveHint", &[]),
+            // Before Android takes the picture for its list of open apps.
+            step("onPause", &[]),
             step("onStop", &[]),
             step("onDestroy", &[]),
             // The small window over other apps came or went.

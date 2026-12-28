@@ -148,7 +148,11 @@ bind! { Rect => "android.graphics.Rect",
     fields { left: jint, top: jint, right: jint, bottom: jint },
 }
 bind! { Bitmap => "android.graphics.Bitmap",
-    methods { fn get_pixel(x: jint, y: jint) -> jint },
+    methods {
+        fn get_height() -> jint,
+        fn get_pixel(x: jint, y: jint) -> jint,
+        fn get_width() -> jint,
+    },
 }
 bind! { ParcelFileDescriptor => "android.os.ParcelFileDescriptor",
     methods { fn detach_fd() -> jint },

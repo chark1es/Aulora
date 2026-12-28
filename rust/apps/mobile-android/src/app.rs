@@ -27,6 +27,7 @@ use aulora_screens::{
     calling::{Act, Call, Output, Sound},
     chat::{Board, Hint, Room, Said},
     drive::Goes,
+    hiding::UNKEPT,
     input::Change,
     paper::{Format, Page, Typing},
     pictures::{Key, Pictures, What},
@@ -50,6 +51,7 @@ use crate::{
     android::*,
     call,
     files::{Chosen, Done, Files, Held, Saving},
+    hiding,
     net::{self, PhoneKeys},
     notices::{self, Heard, Touch},
     reminders::Reminders,
@@ -148,6 +150,8 @@ pub struct App {
     photos: Option<PathBuf>,
     /// What someone chose for calls on this phone.
     tuning: Option<PathBuf>,
+    /// Whether they hide the app in the list of open apps.
+    hiding: Option<PathBuf>,
     /// Calls [`App::news`] when something wants to happen later, and when that is.
     timer: Timer,
     /// One for each activity that is there. A replacement can start before the old one
@@ -236,6 +240,8 @@ struct Window {
     is_small: Cell<bool>,
     was_small: Cell<bool>,
     told: small::Told,
+    /// Whether Android may take pictures of it for the list of open apps.
+    hiding: hiding::Told,
 }
 
 fn random<const N: usize>() -> Option<[u8; N]> {
@@ -288,8 +294,11 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
     client.version(VERSION);
     let tuning = folder.as_deref().map(|folder| folder.join("calls"));
-    let kept = tuning.as_deref().and_then(kept_calls);
+    let kept = tuning.as_deref().and_then(kept_text);
     client.use_call_settings(kept.as_deref());
+    let hiding = folder.as_deref().map(|folder| folder.join("hiding"));
+    let kept = hiding.as_deref().and_then(kept_text);
+    client.use_hiding(kept.as_deref());
     match emojis(env) {
         Ok(support) => client.draws_emojis(support),
         // Then all are offered, also those that this phone shows as a box.
@@ -323,6 +332,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         shared: RefCell::default(),
         photos: photo_folder(env, &context),
         tuning,
+        hiding,
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
         field: RefCell::new(None),
@@ -410,7 +420,7 @@ fn engine(_: &mut Env, _: &Context) -> Option<MakeHosts> {
 }
 
 /// Nothing if there is no such file. One that can't be read isn't the same: then it's empty.
-fn kept_calls(file: &Path) -> Option<String> {
+fn kept_text(file: &Path) -> Option<String> {
     match fs::read_to_string(file) {
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         read => Some(read.unwrap_or_default()),
@@ -665,6 +675,9 @@ impl App {
                     // Whoever listens hears who comes and goes.
                     Hint::Cue(cue, volume) => sounds::cue(cue, volume),
                     Hint::KeepCalls(text) => self.keep_calls(&text),
+                    Hint::KeepHiding(text) => {
+                        self.keep_hiding(&text);
+                    }
                     // Nobody has to see this, and it isn't said again in this run.
                     Hint::Leave1x { messages } => self.leave_1x(messages),
                     Hint::Forget1x { user, address } => self.forget_1x(&user, &address),
@@ -697,6 +710,7 @@ impl App {
                 | Hint::Tick
                 | Hint::Microphone
                 | Hint::Camera
+                | Hint::KeepHiding(_)
                 | Hint::Screen => {
                     after.push(hint);
                 }
@@ -708,6 +722,8 @@ impl App {
                 to => self.moves.borrow_mut().push(to),
             }
         }
+        let hides = self.client.borrow().hides_itself();
+        window.hiding.follow(env, &window.host.activity, hides);
         let is_small = window.is_small.get();
         let is_in_call = self.call().is_some_and(|call| call.is_on());
         if is_small && !(view.shape.call && is_in_call) {
@@ -792,6 +808,15 @@ impl App {
                     }
                     env.exception_clear();
                     NO_BROWSER.to_owned()
+                }
+                Hint::KeepHiding(text) => {
+                    if !self.keep_hiding(&text) {
+                        self.run(env, |client, _| {
+                            client.inform(UNKEPT);
+                            vec![]
+                        })?;
+                    }
+                    continue;
                 }
                 Hint::Say(text) => text,
                 Hint::Tick => {
@@ -1256,6 +1281,12 @@ impl App {
         self.newest().map(|window| window.host.clone())
     }
 
+    /// False if it only counts until the app ends.
+    fn keep_hiding(&self, text: &str) -> bool {
+        let file = self.hiding.as_deref();
+        file.is_some_and(|file| net::replace(file, text.as_bytes()).is_ok())
+    }
+
     fn keep_calls(&self, text: &str) {
         if let Some(file) = &self.tuning {
             // Without any room left, it counts until the app ends.
@@ -1647,6 +1678,7 @@ impl App {
             is_small: Cell::new(is_small),
             was_small: Cell::new(is_small),
             told: small::Told::default(),
+            hiding: hiding::Told::default(),
         }));
         self.draw(env)?;
         self.follow_ring(env)?;
@@ -1672,6 +1704,29 @@ impl App {
         match self.window(id) {
             Some(window) if window.is_small.replace(is_small) != is_small => self.draw(env),
             _ => Ok(()),
+        }
+    }
+
+    /// Somebody sees this activity again, or for the first time.
+    pub fn is_seen(&self, env: &mut Env, id: jlong) {
+        if let Some(window) = self.window(id) {
+            window.hiding.comes(env, &window.host.activity);
+        }
+    }
+
+    /// Something else is in front of this activity.
+    pub fn pauses(&self, env: &mut Env, id: jlong) {
+        if let Some(window) = self.window(id) {
+            let hides = self.client.borrow().hides_itself();
+            window.hiding.leaves(env, &window.host.activity, hides);
+        }
+    }
+
+    /// Nothing of this activity is on the screen any more.
+    pub fn stops(&self, env: &mut Env, id: jlong) {
+        if let Some(window) = self.window(id) {
+            let hides = self.client.borrow().hides_itself();
+            window.hiding.stops(env, &window.host.activity, hides);
         }
     }
 
@@ -1896,12 +1951,12 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("aulora-calls-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("calls");
-        assert_eq!(kept_calls(&file), None);
+        assert_eq!(kept_text(&file), None);
         net::replace(&file, b"{}").unwrap();
-        assert_eq!(kept_calls(&file).as_deref(), Some("{}"));
+        assert_eq!(kept_text(&file).as_deref(), Some("{}"));
         // Not text any more.
         net::replace(&file, &[0xff, 0xfe]).unwrap();
-        assert_eq!(kept_calls(&file).as_deref(), Some(""));
+        assert_eq!(kept_text(&file).as_deref(), Some(""));
         fs::remove_dir_all(folder).unwrap();
     }
 }

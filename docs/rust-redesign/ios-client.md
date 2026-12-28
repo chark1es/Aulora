@@ -219,6 +219,19 @@ If older versions of iOS have to be able to share as well, the second way comes 
 
 ### When the app isn't in front
 
+**Somebody can hide the app in the app switcher.** The setting belongs to the phone and is off at first. A plain cover
+([`Window::cover`](../../rust/apps/mobile-ios/src/scene.rs)) lies over the window as soon as the app isn't in front, because
+the switcher shows the window itself before it shows a picture of it. The cover goes before the first frame that somebody
+sees again. Three things to know:
+
+- iOS doesn't say what has come to the front. So the cover also shows behind a question of the system or the Control
+  Center.
+- The card of a call that rings lies above the cover. The page of a call is covered only once the app is away, because the
+  call's small window grows out of it.
+- **Not tried yet, and only a real iPhone shows it:** that the small window still opens by itself, that nobody sees the
+  cover flash on the way back, and whether an open keyboard is in the picture. The cover doesn't reach the keyboard, which
+  can suggest the last word that was typed.
+
 A call goes on when the phone is locked or another app is in front, as it does in 1.x. This replaces the first plan,
 in which calls lasted only while the app was in front: iOS stops an app soon after someone leaves it, so locking the
 phone would have ended the call. The decision has two parts.

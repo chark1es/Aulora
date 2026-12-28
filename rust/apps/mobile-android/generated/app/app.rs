@@ -211,10 +211,20 @@ jni::bind_java_type! {
             name = "nativeOnStart",
             fn = callbacks::main::on_start,
         },
+        static extern fn on_resume {
+            sig = (session: jlong, owner: MainActivity),
+            name = "nativeOnResume",
+            fn = callbacks::main::on_resume,
+        },
         static extern fn on_user_leave_hint {
             sig = (session: jlong, owner: MainActivity),
             name = "nativeOnUserLeaveHint",
             fn = callbacks::main::on_user_leave_hint,
+        },
+        static extern fn on_pause {
+            sig = (session: jlong, owner: MainActivity),
+            name = "nativeOnPause",
+            fn = callbacks::main::on_pause,
         },
         static extern fn on_stop {
             sig = (session: jlong, owner: MainActivity),

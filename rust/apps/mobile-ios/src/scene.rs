@@ -13,8 +13,8 @@ use objc2_foundation::{NSArray, NSData, NSError, NSPoint, NSRect, NSSet, NSSize,
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIApplication, UIApplicationDelegate, UIButton,
     UIButtonConfiguration, UIOpenURLContext, UIPopoverArrowDirection, UIResponder, UIScene,
-    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIViewController, UIWindow,
-    UIWindowScene, UIWindowSceneDelegate,
+    UISceneActivationState, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView,
+    UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
 };
 
 use crate::app;
@@ -69,7 +69,12 @@ define_class!(
         fn connect(&self, scene: &UIScene, _: &UISceneSession, how: &UISceneConnectionOptions) {
             if let Some(scene) = scene.downcast_ref::<UIWindowScene>() {
                 let mtm = self.mtm();
-                app::start(mtm).connect(scene, mtm);
+                let app = app::start(mtm);
+                app.connect(scene, mtm);
+                // iOS can start it without showing it, and takes its picture then too.
+                if scene.activationState() == UISceneActivationState::Background {
+                    app.hides_in_background();
+                }
                 // A link that started the app comes only here. Apple says that this is never
                 // null, and without a link it is. The binding believes Apple, and ends the app.
                 // SAFETY: the property's own type, with room for null.
@@ -93,10 +98,29 @@ define_class!(
             }
         }
 
+        /// Before the first frame that somebody sees.
         #[unsafe(method(sceneWillEnterForeground:))]
         fn comes(&self, _: &UIScene) {
             if let Some(app) = app::running() {
+                app.hides(false);
                 app.shown(true);
+            }
+        }
+
+        /// Also after the app was never away, such as when the app switcher only opened.
+        #[unsafe(method(sceneDidBecomeActive:))]
+        fn is_in_front(&self, _: &UIScene) {
+            if let Some(app) = app::running() {
+                app.hides(false);
+            }
+        }
+
+        /// The app switcher shows the window itself for as long as it isn't closed, and only later
+        /// a picture of it. iOS doesn't say what has come: it can be a question of the system too.
+        #[unsafe(method(sceneWillResignActive:))]
+        fn is_left(&self, _: &UIScene) {
+            if let Some(app) = app::running() {
+                app.hides(true);
             }
         }
 
@@ -104,6 +128,8 @@ define_class!(
         fn goes(&self, _: &UIScene) {
             if let Some(app) = app::running() {
                 app.shown(false);
+                // Last, because iOS takes its picture after this.
+                app.hides_in_background();
             }
         }
     }
@@ -139,6 +165,8 @@ pub struct Window {
     /// The call that rings, over everything, and its sound.
     card: RefCell<Option<Card>>,
     bell: RefCell<Option<Bell>>,
+    /// Lies over everything but that card while the app hides itself.
+    shade: RefCell<Option<Retained<UIView>>>,
 }
 
 impl Window {
@@ -156,6 +184,35 @@ impl Window {
             line: RefCell::new(None),
             card: RefCell::new(None),
             bell: RefCell::new(None),
+            shade: RefCell::new(None),
+        }
+    }
+
+    /// Covers everything in the window, except for a call that rings. It is no screen of the deck,
+    /// so whatever is open stays open.
+    pub fn cover(&self) {
+        let old = self.shade.borrow().clone();
+        let shade = old.unwrap_or_else(|| {
+            let shade = UIView::new(self.deck.mtm());
+            shade.setBackgroundColor(Some(&color(|p| p.bg)));
+            shade.setFrame(self.window.bounds());
+            shade.setAutoresizingMask(
+                UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+            );
+            self.window.addSubview(&shade);
+            shade
+        });
+        // A sheet can have come since.
+        self.window.bringSubviewToFront(&shade);
+        self.shade.replace(Some(shade));
+        if let Some(card) = &*self.card.borrow() {
+            card.paint();
+        }
+    }
+
+    pub fn uncover(&self) {
+        if let Some(shade) = self.shade.take() {
+            shade.removeFromSuperview();
         }
     }
 

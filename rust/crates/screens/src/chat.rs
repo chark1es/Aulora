@@ -180,6 +180,9 @@ pub enum Hint {
     /// Write this into a plain file of the app, in place of what was there, for
     /// [`Client::use_call_settings`] at the next start. It has nothing that somebody wrote.
     KeepCalls(String),
+    /// The same with a file of its own, for [`Client::use_hiding`]. If that fails, say
+    /// [`UNKEPT`](crate::hiding::UNKEPT). What counts now is in [`Client::hides_itself`].
+    KeepHiding(String),
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
     /// Open this app's page in the phone's store.

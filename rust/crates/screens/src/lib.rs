@@ -24,6 +24,7 @@ mod enter;
 pub mod files;
 mod finding;
 mod foryou;
+pub mod hiding;
 pub mod input;
 pub mod keeping;
 mod known;
@@ -317,6 +318,8 @@ pub struct Client {
     /// Something from another app, until someone has chosen where it goes.
     sharing: Option<Sharing>,
     arriving: Arriving,
+    /// Nothing of the app shows in the phone's app switcher.
+    hides: bool,
     /// The server of the offline demo. It does nothing until someone enters its address.
     review: Review,
     /// The accounts that still write something down after [`Client::pause`].
@@ -380,6 +383,7 @@ impl Client {
             entering: vec![],
             sharing: None,
             arriving: Arriving::default(),
+            hides: false,
             review: Review::default(),
             resting: BTreeSet::new(),
             pauses: false,

@@ -26,6 +26,7 @@ mod files;
 #[cfg(test)]
 #[path = "../device/heap.rs"]
 mod heap;
+mod hiding;
 mod model;
 mod net;
 mod notices;

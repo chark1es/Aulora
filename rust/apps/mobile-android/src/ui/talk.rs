@@ -601,6 +601,7 @@ impl Talk {
                 | Hint::Cue(..)
                 | Hint::Tick
                 | Hint::KeepCalls(_)
+                | Hint::KeepHiding(_)
                 | Hint::Rested => {}
             }
         }

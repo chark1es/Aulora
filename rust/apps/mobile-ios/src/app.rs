@@ -20,6 +20,7 @@ use aulora_screens::{
     chat::{Board, Hint, Room, Said},
     drive::{self, Goes},
     files::File as Shown,
+    hiding::UNKEPT,
     input::Change,
     paper::{At, Format, Page, Paper, Typing},
     pictures::{Key, What},
@@ -115,6 +116,8 @@ pub struct App {
     note: RefCell<Note>,
     /// What someone chose for calls.
     tuning: File,
+    /// Whether they hide the app in the app switcher.
+    hiding: File,
     notices: Notices,
     /// Tells about the network for as long as the process lives.
     _network: Option<Network>,
@@ -296,6 +299,9 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     // One that can't be read isn't the same as none.
     let kept = tuning.path().exists().then(|| tuning.read::<String>());
     client.use_call_settings(kept.map(Option::unwrap_or_default).as_deref());
+    let hiding = File::new(folder.join("hiding"));
+    let kept = hiding.path().exists().then(|| hiding.read::<String>());
+    client.use_hiding(kept.map(Option::unwrap_or_default).as_deref());
     if let Some(own) = installation(&folder) {
         client.with_calls(own, engine(), || turn::wake(calls_work));
         if cfg!(feature = "calls") {
@@ -327,6 +333,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         written: RefCell::new(None),
         note: RefCell::new(note),
         tuning,
+        hiding,
         notices,
         _network: Network::watch(network),
         _interruptions: Interruptions::watch(),
@@ -1499,6 +1506,12 @@ impl App {
                     // Without any room left, it counts until the app ends.
                     let _ = self.tuning.write(&text);
                 }
+                Hint::KeepHiding(text) => {
+                    if self.hiding.write(&text).is_err() {
+                        self.client.borrow_mut().inform(UNKEPT);
+                        turn::wake(draw);
+                    }
+                }
                 Hint::Rested => self.rest.end(),
                 Hint::Microphone
                 | Hint::Camera
@@ -1625,6 +1638,35 @@ impl App {
     pub fn disconnect(&self) {
         self.end_visit();
         drop(self.window.take());
+    }
+
+    /// The app isn't in front any more, or is again. If somebody hides it in the app switcher,
+    /// a cover lies over it meanwhile.
+    pub fn hides(&self, hides: bool) {
+        let Some(window) = self.window.borrow().clone() else {
+            return;
+        };
+        if !hides {
+            window.uncover();
+        } else if window.call().is_none() {
+            self.cover(&window);
+        }
+        // The small window of a call grows out of the call's page, and iOS needs to see it for
+        // that. So this one page is covered only once the app is away.
+    }
+
+    /// iOS takes the picture for the app switcher now.
+    pub fn hides_in_background(&self) {
+        if let Some(window) = self.window.borrow().clone() {
+            self.cover(&window);
+        }
+    }
+
+    fn cover(&self, window: &Window) {
+        let hides = self.client.borrow().hides_itself();
+        if hides {
+            window.cover();
+        }
     }
 
     pub fn shown(&self, shown: bool) {

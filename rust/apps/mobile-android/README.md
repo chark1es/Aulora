@@ -140,6 +140,10 @@ What Android needs around a call is in every build:
 - [`sounds`](src/sounds.rs) plays the ringtone and the short sounds of a call. They are computed in
   [`aulora-media`](../../crates/media/README.md), so there are no files.
 - A phone call interrupts the call. Another app that keeps the sound ends it.
+- **Somebody can hide the app in the list of open apps** ([`hiding`](src/hiding.rs)). It is off at first, and belongs to
+  the phone. From Android 13 on, the activity says that no picture may be taken for that list. Older versions only know a
+  mark for the whole window, so it has it from the moment when something else is in front until somebody sees it again.
+  Pictures that people take in the app itself always work. The small window of a call never has the mark.
 - Every other screen has a line under its title that leads back to the call. It gives way to a keyboard together with
   the title.
 - The sentences about a transcript stand above everything that scrolls. They count as shown only when all of their
