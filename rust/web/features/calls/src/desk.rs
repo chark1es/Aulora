@@ -113,6 +113,8 @@ pub struct Desk {
     pub devices: RwSignal<Devices>,
     /// The dialog for it.
     pub arranging: RwSignal<bool>,
+    /// Whether everybody may see this person's room is asked now.
+    pub unveiling: RwSignal<bool>,
     /// The microphone is sent as it is, although something was to be done to it.
     pub unshaped: RwSignal<bool>,
     /// What is held to talk.
@@ -253,6 +255,7 @@ impl Desk {
             microphone: StoredValue::new(None),
             devices: RwSignal::new(devices::kept()),
             arranging: RwSignal::new(false),
+            unveiling: RwSignal::new(false),
             unshaped: RwSignal::new(false),
             held: RwSignal::new(false),
             network: StoredValue::new(Network::default()),

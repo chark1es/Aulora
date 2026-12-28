@@ -175,6 +175,9 @@ turned on.
 - A device that isn't connected gives way to the system's own, and the dialog shows that.
 - The space bar talks only where it means nothing else. In 1.x it also took it from buttons, so nobody could press
   one with it. There is a button to hold as well, for phones and for whoever can't hold a key.
+- **Whoever hid their background in 1.x** is asked before the camera goes on for the first time, because 2.0 can't
+  hide it yet. For them it never goes on by itself, also after a yes. The choice of 1.x stays, and the yes is beside
+  it as `backgroundShown`, as on the desktop.
 - **Still missing:** making the others louder than they are. 1.x went to 200 %, by playing them through Web Audio.
   Here a browser's own player plays them, and it ends at 100 %.
 

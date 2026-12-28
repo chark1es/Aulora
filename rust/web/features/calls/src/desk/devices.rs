@@ -107,12 +107,9 @@ impl Desk {
         self.arrived.set_value(Some(call.clone()));
         self.network.set_value(Network::default());
         self.saving.set(None);
-        let (muted, camera) = self.devices.with_untracked(|devices| {
-            (
-                devices.is(Switch::JoinMuted),
-                devices.is(Switch::JoinWithCamera),
-            )
-        });
+        let (muted, camera) = self
+            .devices
+            .with_untracked(|devices| (devices.is(Switch::JoinMuted), devices.joins_with_camera()));
         if muted {
             self.mute(true);
         }

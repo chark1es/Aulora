@@ -3,7 +3,10 @@
 use super::{Desk, constraints};
 use crate::line::{Line, Opening};
 use aulora_api::calls::Media;
-use aulora_client_calls::{Line as Number, Session, devices::Kind};
+use aulora_client_calls::{
+    Line as Number, Session,
+    devices::{Devices, Kind},
+};
 use aulora_web_call::{Mine, Source, Trouble, cameras};
 use aulora_web_shell::pause;
 use js_sys::Reflect;
@@ -72,10 +75,21 @@ impl Desk {
         }
     }
 
-    /// Also for a new line, while the camera is on.
+    /// The answer to the question about their room.
+    pub fn show_room(self) {
+        self.unveiling.set(false);
+        self.arrange(Devices::show_room);
+        self.turn_camera(true);
+    }
+
+    /// Also for a new line, while the camera is on. Every way to it goes through here.
     pub(super) fn open_camera(self) {
         // The most that it sends. The engine sends smaller sizes too.
         let chosen = self.devices.get_untracked();
+        if chosen.asks_about_room() {
+            self.unveiling.set(true);
+            return;
+        }
         let (_, (width, height, rate)) = chosen.size();
         let wanted = constraints(&chosen.camera());
         let asked = self.ask_line(|line| line.camera(wanted, width, height, rate));
