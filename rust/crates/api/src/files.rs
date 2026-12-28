@@ -1007,7 +1007,29 @@ pub enum LinkStep {
     Acknowledge { gap: i64 },
     /// Here are the bytes of a version that couldn't be fetched.
     Supply { gap: i64, upload: Id },
+    /// Ends the link for good, for those who have [`DriveLink::ending`]. Both files stay as they
+    /// are. `seen` is that, as the person was shown it: if more is open by now, nothing happens,
+    /// and they are to look again.
+    End { seen: Ending },
 }
+
+/// What is still open on a link. Say it before the link is ended. Whatever only one side has
+/// stays there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Ending {
+    /// Drive doesn't have the newest version from here.
+    pub unsent: bool,
+    /// An upload may still arrive, or waits for somebody to look at it.
+    pub uncertain: bool,
+    /// Drive has a version that isn't here yet.
+    pub missing: bool,
+    /// Both sides have changed, and nobody has decided yet.
+    pub conflict: bool,
+    /// There is a separate copy in Drive. It stays, and so does who can see it.
+    pub copy: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Decide {
@@ -1054,6 +1076,10 @@ pub struct DriveLink {
     #[serde(default)]
     pub history: DriveHistory,
     pub copy: Option<ConflictCopy>,
+    /// Only for those who may end the link: whoever linked the file, whoever's Google account it
+    /// uses, and whoever manages the file. For [`LinkStep::End`].
+    #[serde(default)]
+    pub ending: Option<Ending>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1134,6 +1160,17 @@ mod tests {
         assert_eq!(place, json!({"kind": "channel", "id": "c"}));
         let step: LinkStep = serde_json::from_value(json!({"do": "review", "gap": 4})).unwrap();
         assert!(matches!(step, LinkStep::Review { gap: 4 }));
+        // What a newer server knows of besides doesn't get in the way.
+        let seen = json!({"unsent": true, "later": true});
+        let step: LinkStep = serde_json::from_value(json!({"do": "end", "seen": seen})).unwrap();
+        let LinkStep::End { seen } = step else {
+            panic!("{step:?}");
+        };
+        let unsent = Ending {
+            unsent: true,
+            ..Ending::default()
+        };
+        assert_eq!(seen, unsent);
         let keep: Decision =
             serde_json::from_value(json!({"kind": "keep", "side": "current"})).unwrap();
         assert!(matches!(

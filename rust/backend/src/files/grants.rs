@@ -138,7 +138,8 @@ impl Picked {
         let user = self.user.as_str();
         let stopped: Vec<(String, String)> = sqlx::query_as(
             "SELECT l.id, l.drive_file_id FROM drive_links l JOIN drive_grants g ON g.id = l.grant_id
-             WHERE g.member = $1 AND l.drive_file_id = ANY($2) AND drive_state(l.id) = 'stopped'",
+             WHERE g.member = $1 AND l.drive_file_id = ANY($2) AND drive_state(l.id) = 'stopped'
+             AND l.ended_at IS NULL",
         )
         .bind(user)
         .bind(&self.files)

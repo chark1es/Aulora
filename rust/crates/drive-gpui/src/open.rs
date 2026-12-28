@@ -156,6 +156,8 @@ pub struct FileView {
     asking: Option<Adding>,
     /// The bytes of a version that Google Drive has lost.
     supplying: Option<Supplying>,
+    /// Somebody is asked whether a link to Google Drive is to end.
+    ending: Option<link::EndingLink>,
     /// Another name, place or reader.
     managing: Managing,
     /// What can be done with the file as a whole is shown.
@@ -219,6 +221,7 @@ impl FileView {
             pdf: None,
             asking: None,
             supplying: None,
+            ending: None,
             managing: Managing::new(cx),
             options: false,
             replacing: false,
@@ -274,6 +277,7 @@ impl FileView {
                 if let Err(why) = result {
                     self.said = Some((why.clone().into(), true));
                 }
+                self.has_ended(*act, result.is_ok());
             }
             Say::Saved { act, .. } if self.acts.contains(act) => {
                 self.acts.retain(|own| own != act);
@@ -377,6 +381,7 @@ impl FileView {
         self.follow_frame(cx);
         self.follow_pdf(cx);
         self.follow_conflicts(cx);
+        self.follow_links(cx);
         let name: SharedString = self.name(cx).into();
         if name != self.named {
             self.named = name.clone();
@@ -593,6 +598,8 @@ impl FileView {
             // It was for a form, or for the search.
         } else if plain && stroke.key == "escape" && self.asks.contains_focused(w, cx) {
             self.answer(None, w, cx);
+        } else if plain && stroke.key == "escape" && self.asks_to_end(w, cx) {
+            self.keep_link(cx);
         } else if plain && self.marks_key(event, w, cx) {
             // It was for a mark.
         } else if self.is_looking(w, cx) {

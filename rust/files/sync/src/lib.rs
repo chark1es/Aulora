@@ -21,7 +21,7 @@ pub use engine::{
     Affected, Capture, CopyStatus, Delivery, Engine, GapNote, Ids, Inbox, LinkStatus, Notice,
     Outcome, Pick, Pins, Planted, Repicked, Setup, Time, Unreached, end_grants, grants_stop,
 };
-pub use store::{JobKind, LinkState, waiting_since};
+pub use store::{Ending, JobKind, LinkState, waiting_since};
 
 #[cfg(feature = "standalone")]
 use sqlx::PgPool;
@@ -44,6 +44,9 @@ pub enum Error {
 /// The sync tables. They go on top of the file log's.
 pub const SCHEMA: &str = include_str!("../migrations/0001_sync.sql");
 
+/// What ending a link needs, on top of [`SCHEMA`].
+pub const ENDS: &str = include_str!("../migrations/0002_end.sql");
+
 /// Apply the log's standalone schema and the sync tables, once.
 #[cfg(feature = "standalone")]
 pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
@@ -57,6 +60,15 @@ pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
         .await?;
     if !applied {
         sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
+    }
+    let ends = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('drive_links')
+         AND attname='ended_at' AND NOT attisdropped)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !ends {
+        sqlx::raw_sql(ENDS).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(())
