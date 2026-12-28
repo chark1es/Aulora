@@ -25,6 +25,7 @@ pub fn start() {
     run(Options {
         begin: calls::begin,
         above: calls::above,
+        rail_end: calls::rail_end,
         ..Options::new(features, sign_in::sign_in)
     });
 }

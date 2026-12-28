@@ -126,6 +126,7 @@ pub fn start() {
     run(Options {
         begin,
         above,
+        rail_end: |shell| aulora_web_calls::rail_end(shell, parts::CALL_RAIL),
         start: Some(Route::Chat),
         // The last one first. What few people ever open comes when they do: the
         // pages about the server, and those about bots.

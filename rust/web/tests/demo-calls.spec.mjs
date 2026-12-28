@@ -1,7 +1,7 @@
 // Being in a call, with an engine and a server that the test plays: joining,
 // ringing, the bar, and everything that ends a call. Sound itself is tried in
 // tests/call.
-import { expect, start, test } from "./support.mjs";
+import { expect, phone, start, test } from "./support.mjs";
 
 const heading = (page) =>
   page.locator("[data-view]:not([inert])").getByRole("heading", { level: 1 });
@@ -1317,7 +1317,7 @@ test("a room that was hidden in 1.x is covered from the first picture", async ({
   // In a video call the camera goes on by itself, once it can be covered.
   await join(page, calls, 0, { kind: "video" });
   const camera = button(page, "Camera");
-  await expect(button(bar(page), "Mute")).toBeVisible();
+  await expect(button(page, "Mute")).toBeVisible();
   expect(await calls.pictures()).toEqual([]);
   await rust("cover_is", "");
   await expect(camera).toHaveAttribute("aria-pressed", "true");
@@ -1563,6 +1563,34 @@ test("a new version that nobody asked for waits after the call too", async ({
   // Only a click brings it, as without a call.
   await expect(button(page, "Reload")).toBeVisible();
   expect(loads).toBe(0);
+});
+
+test("on a wide page the rail has the call, and on a narrow one the bar has all of it", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  const box = page.getByRole("region", { name: "Call controls" });
+  await expect(box).toHaveCount(0);
+  await join(page, calls);
+  // Each is there once, wherever it stands.
+  for (const name of ["Mute", "Deafen", "Leave"]) await expect(button(page, name)).toHaveCount(1);
+  if (phone()) {
+    await expect(box).toHaveCount(0);
+    await expect(button(bar(page), "Mute")).toBeVisible();
+    return;
+  }
+  await expect(button(bar(page), "Mute")).toHaveCount(0);
+  await expect(box).toContainText(/1:\d\d/);
+  await button(box, "Mute").click();
+  await expect(button(box, "Mute")).toHaveAttribute("aria-pressed", "true");
+  await box.getByRole("link", { name: "Open the call" }).click();
+  await expect(heading(page)).toHaveText("Porch");
+  await button(box, "Hang up").click();
+  await expect(box).toHaveCount(0);
+  await expect(bar(page)).toHaveCount(0);
+  await expect.poll(() => calls.sent("calls.leave")).toHaveLength(1);
 });
 
 test("signing out ends the call", async ({ page, server, rust }) => {

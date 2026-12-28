@@ -310,6 +310,16 @@ pub fn begin(shell: Shell) {
     aulora_web_calls::begin(shell, facts, ENGINE, VOICE, COVER);
 }
 
+pub fn rail_end(shell: Shell) -> AnyView {
+    const RAIL: Part = || {
+        Box::pin(async {
+            let draw: Draw = |_, _| aulora_web_calls::rail();
+            Some(draw)
+        })
+    };
+    aulora_web_calls::rail_end(shell, RAIL)
+}
+
 pub fn above(shell: Shell) -> AnyView {
     aulora_web_calls::above(shell, EVERYWHERE)
 }

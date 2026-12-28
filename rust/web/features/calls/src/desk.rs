@@ -243,6 +243,7 @@ pub(crate) fn desk() -> Desk {
     // The page owns it, and not the view that happens to be the first.
     let desk = owner.with(|| Desk::new(shell, facts, engine, voice, covers));
     DESK.set(Some(desk));
+    rooms::own().begun.set(true);
     desk
 }
 

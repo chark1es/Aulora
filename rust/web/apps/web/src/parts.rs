@@ -145,6 +145,11 @@ pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Pref
             title: "Notifications",
             part: NOTICE_SETTINGS,
         },
+        aulora_web_identity::Group {
+            section: "sound",
+            title: "Sound and camera",
+            part: DEVICES,
+        },
     ],
 };
 part!(dialogs, draw_dialog, DIALOGS, |_, _| {
@@ -152,6 +157,9 @@ part!(dialogs, draw_dialog, DIALOGS, |_, _| {
 });
 part!(calls, draw_calls, CALLS, |shell, _| {
     aulora_web_calls::everywhere(shell, DEVICES, SMALL)
+});
+part!(calls, draw_call_rail, CALL_RAIL, |_, _| {
+    aulora_web_calls::rail()
 });
 part!(small, draw_small, SMALL, |_, _| aulora_web_calls::small());
 part!(devices, draw_devices, DEVICES, |_, _| {

@@ -1,6 +1,9 @@
 //! Choosing microphone, speaker and camera, and how they are used. Everything holds at
 //! once and stays in this browser.
-use crate::desk::{Desk, begun, can_share, on_change, own_picture};
+use crate::{
+    desk::{Desk, begun, can_share, on_change, own_picture},
+    rooms,
+};
 use aulora_client_calls::devices::{
     BACKGROUNDS, Background, Devices, Kind, Level, NO_ISOLATION, Noise, OWN, RATES, SHARES, SIZES,
     Switch, loudness,
@@ -389,11 +392,14 @@ fn sharing(desk: Desk) -> AnyView {
     .into_any()
 }
 
-/// Reach it only from its part.
+/// Reach it only from its part. On the page of the settings, what it needs can still be on
+/// its way.
 pub fn devices() -> AnyView {
-    let Some(desk) = begun() else {
-        return ().into_any();
-    };
+    let is_there = || rooms::own().begun.get();
+    view! { <Show when=is_there>{begun().map(choices)}</Show> }.into_any()
+}
+
+fn choices(desk: Desk) -> AnyView {
     let none = || RwSignal::new(Named::new());
     let (microphones, speakers, cameras) = (none(), none(), none());
     let listed = RwSignal::new(0_u32);
