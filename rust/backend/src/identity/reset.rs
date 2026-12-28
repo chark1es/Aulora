@@ -12,7 +12,10 @@ use crate::{
     mail::{self, Letter},
     stored_id,
 };
-use aulora_api::identity::{Forgot, Removed, Reset};
+use aulora_api::{
+    SessionOver,
+    identity::{Forgot, Removed, Reset},
+};
 use axum::{Json, extract::State as Shared};
 use serde::{Deserialize, Serialize};
 
@@ -145,7 +148,8 @@ pub(super) async fn finish(
         .bind(hash)
         .execute(ctx.db())
         .await?;
-    sessions::end_replaced(&mut ctx, &user, Which::All).await?;
+    let over = Some(SessionOver::PasswordChanged);
+    sessions::end_replaced(&mut ctx, &user, Which::All, over).await?;
     let mut letter = password::changed_letter(&email);
     if let Some(removed) = &removed {
         letter.text.push_str("\n\n");

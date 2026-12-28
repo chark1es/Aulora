@@ -3,7 +3,7 @@ use crate::{
     support::{Socket, call},
     world::*,
 };
-use aulora_api::{Client, Code, Id, Server, access::*, bots::*, chat::*};
+use aulora_api::{Client, Code, Id, Server, SessionOver, access::*, bots::*, chat::*};
 use aulora_backend::{execute, query};
 use serde_json::{Value, json};
 use sqlx::postgres::PgListener;
@@ -602,7 +602,12 @@ async fn a_bot_that_is_switched_off_or_deleted_stops_at_once() {
     run(&server, "mira", text("general", "a secret"))
         .await
         .unwrap();
-    assert_eq!(program.next().await, Some(Server::SignInRequired));
+    assert_eq!(
+        program.next().await,
+        Some(Server::SignInRequired {
+            reason: Some(SessionOver::Ended)
+        })
+    );
     assert_eq!(program.next().await, None);
     let refused = order(&server, &session, &text("general", "x")).await;
     assert_eq!(refused.0, 401);

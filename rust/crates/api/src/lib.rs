@@ -124,6 +124,54 @@ pub enum Code {
     Unavailable,
 }
 
+/// Why the session of this device is over. It stands as `reason` beside the `code` and the
+/// `message` of a 401 to whoever sent the token as a bearer, and in
+/// [`Server::SignInRequired`]. It says nothing about other sessions, or about who did it.
+///
+/// Without one the server doesn't know. The token can be made up, or from before a restore from
+/// a backup, or its session was over so long ago that nothing of it is left. **Then keep what
+/// somebody wrote on this device**, as with every reason but [`Self::Ended`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionOver {
+    /// Somebody signed this device out, or the account was deleted or lost its place in the
+    /// workspace. Delete everything of it here.
+    Ended,
+    /// The password was changed or reset, or went when somebody proved that the address is
+    /// theirs. The same person can sign in again.
+    PasswordChanged,
+    /// Nobody used it for too long.
+    RanOut,
+}
+
+impl SessionOver {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ended => "ended",
+            Self::PasswordChanged => "password_changed",
+            Self::RanOut => "ran_out",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        let all = [Self::Ended, Self::PasswordChanged, Self::RanOut];
+        all.into_iter().find(|one| one.name() == name)
+    }
+
+    /// Out of the body of a 401. Nothing for a reason that only a newer server has.
+    pub fn of(body: &Value) -> Option<Self> {
+        Self::named(body.get("reason")?.as_str()?)
+    }
+}
+
+/// As [`SessionOver::of`] reads it. A reason that nobody knows must not hide the frame.
+pub(crate) fn reason<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SessionOver>, D::Error> {
+    let reason = Value::deserialize(deserializer)?;
+    Ok(reason.as_str().and_then(SessionOver::named))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Failure {

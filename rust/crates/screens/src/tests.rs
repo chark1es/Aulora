@@ -427,7 +427,7 @@ fn a_session_that_the_server_ended_leaves_nothing_here() {
         let socket = socket(&out);
         let out = if connected {
             frame(&mut client, socket, welcome());
-            frame(&mut client, socket, Server::SignInRequired)
+            frame(&mut client, socket, Server::SignInRequired { reason: None })
         } else {
             client.handle(Event::Unauthorized { socket }, NOW)
         };

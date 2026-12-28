@@ -332,7 +332,7 @@ impl Desk {
         failed.retain(|one| one.until > now);
         let same = |one: &&Failed| one.of == *of && (one.part.is_none() || one.part == part);
         match failed.iter().find(same) {
-            Some(one) => Err(Error::Failure(one.why.clone())),
+            Some(one) => Err(Error::Failure(one.why.clone().into())),
             None => Ok(()),
         }
     }
@@ -356,7 +356,7 @@ impl Desk {
                 of: of.clone(),
                 part,
                 until: now + FAILED_MS,
-                why: failure.clone(),
+                why: Failure::clone(failure),
             });
             if failed.len() > FAILED {
                 failed.pop_front();

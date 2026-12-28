@@ -1,4 +1,4 @@
-use crate::{Call, Failure, Id, read};
+use crate::{Call, Failure, Id, SessionOver, read};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -92,7 +92,15 @@ pub enum Server {
     /// The frame couldn't be read.
     Invalid,
     /// The session is over. The server closes the socket after this.
-    SignInRequired,
+    SignInRequired {
+        /// Why, if the server knows.
+        #[serde(
+            default,
+            deserialize_with = "crate::reason",
+            skip_serializing_if = "Option::is_none"
+        )]
+        reason: Option<SessionOver>,
+    },
 }
 
 /// Takes a text out of a frame.
@@ -158,7 +166,9 @@ impl Server {
             },
             "pong" => Self::Pong,
             "invalid" => Self::Invalid,
-            "signInRequired" => Self::SignInRequired,
+            "signInRequired" => Self::SignInRequired {
+                reason: text(frame, "reason").and_then(|name| SessionOver::named(&name)),
+            },
             _ => return None,
         })
     }
@@ -222,7 +232,16 @@ mod tests {
             },
             Server::Pong,
             Server::Invalid,
-            Server::SignInRequired,
+            Server::SignInRequired { reason: None },
+            Server::SignInRequired {
+                reason: Some(SessionOver::Ended),
+            },
+            Server::SignInRequired {
+                reason: Some(SessionOver::PasswordChanged),
+            },
+            Server::SignInRequired {
+                reason: Some(SessionOver::RanOut),
+            },
         ];
         let agrees = |frame: &Value| {
             let frame = serde_json::to_vec(frame).unwrap();
@@ -248,6 +267,17 @@ mod tests {
             more.insert("newer".into(), json!(true));
             agrees(&more.into());
         }
+        // An older app hears of the end also if it doesn't know why, and so does this one.
+        let newer = json!({"type": "signInRequired", "reason": "moved_to_the_moon"});
+        let over = Server::SignInRequired { reason: None };
+        assert_eq!(agrees(&newer), Some(over));
+        assert_eq!(SessionOver::of(&newer), None);
+        let body = json!({"code": "sign_in_required", "message": "No.", "reason": "ran_out"});
+        assert_eq!(SessionOver::of(&body), Some(SessionOver::RanOut));
+        assert_eq!(
+            serde_json::to_value(SessionOver::RanOut).unwrap(),
+            "ran_out"
+        );
         for bad in [&b"[]"[..], b"{", b"\"pong\"", b"{\"type\":\"pong\"} x"] {
             assert_eq!(Server::parse(bad), None);
         }

@@ -704,7 +704,7 @@ fn signing_out_clears_the_store_and_a_lost_session_doesnt() {
     assert_eq!(phone.errands, all);
 
     let mut phone = Phone::with(vec![message(1, "theo")]);
-    phone.hear(Server::SignInRequired);
+    phone.hear(Server::SignInRequired { reason: None });
     let all = [format!("open {account}"), format!("close {account}")];
     assert_eq!(phone.errands, all);
 }

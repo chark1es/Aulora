@@ -234,7 +234,7 @@ impl Cache {
         let mut unviewed = hold(&self.unviewed);
         unviewed.retain(|(_, until, _)| *until > now);
         if let Some((.., why)) = unviewed.iter().find(|(own, ..)| own == view) {
-            return Err(Error::Failure(why.clone()));
+            return Err(Error::Failure(why.clone().into()));
         }
         drop(unviewed);
         let mut views = hold(&self.views);
@@ -249,7 +249,7 @@ impl Cache {
             && failure.code == Code::Invalid
         {
             let mut unviewed = hold(&self.unviewed);
-            unviewed.push_back((view, now + VIEW_MS, failure.clone()));
+            unviewed.push_back((view, now + VIEW_MS, Failure::clone(failure)));
             if unviewed.len() > UNVIEWED {
                 unviewed.pop_front();
             }

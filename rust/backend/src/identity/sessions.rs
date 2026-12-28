@@ -8,7 +8,7 @@ use crate::{
     stored_id,
 };
 use aulora_api::{
-    Id,
+    Id, SessionOver,
     identity::{Confirm, Device, RevokeOthers, RevokeSession, Session, Sessions, SignIn},
 };
 use axum::{
@@ -23,6 +23,10 @@ use futures_util::stream;
 /// How long a proof lasts for sensitive changes.
 const FRESH_MS: i64 = 10 * MINUTE_MS;
 const MAX_DEVICE: usize = 80;
+/// How long a session that is over is remembered, so that its device can hear why. Somebody can
+/// leave a phone in a drawer for a season. Whoever comes back later hears nothing, and keeps what
+/// they wrote there.
+const REMEMBERED_MS: i64 = 90 * 24 * 60 * MINUTE_MS;
 /// 400 days, the most that browsers accept.
 const COOKIE_SECONDS: i64 = 400 * 24 * 60 * 60;
 
@@ -144,14 +148,20 @@ pub(super) enum Which<'a> {
 }
 
 /// Ends sessions and lets other features clean up, such as push devices.
-/// Returns how many ended.
+/// Returns how many ended. `over` is for their devices: see [`SessionOver`]. Of the rest, only
+/// what is needed to know the session again stays.
 ///
 /// Unless it is about one session, the sign-ins that wait for a second factor end too, and
 /// they end first. One in its last step holds its row until it has started its session. So
 /// this waits for it, and then sees that session. The other way round it would stay.
 ///
 /// Don't hold a lock before that such a sign-in still needs: on the user or on the factor.
-pub(super) async fn end(ctx: &mut Ctx, user: &Id, which: Which<'_>) -> Result<usize> {
+pub(super) async fn end(
+    ctx: &mut Ctx,
+    user: &Id,
+    which: Which<'_>,
+    over: Option<SessionOver>,
+) -> Result<usize> {
     let (one, but) = match which {
         Which::One(session) => (Some(session.as_str()), None),
         Which::AllBut(session) => (None, Some(session.as_str())),
@@ -164,7 +174,8 @@ pub(super) async fn end(ctx: &mut Ctx, user: &Id, which: Which<'_>) -> Result<us
             .await?;
     }
     let ended: Vec<String> = sqlx::query_scalar(
-        "UPDATE sessions SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL
+        "UPDATE sessions SET revoked_at = $2, reason = $5, device = NULL, platform = NULL
+         WHERE user_id = $1 AND revoked_at IS NULL
             AND ($3::text IS NULL OR id = $3) AND ($4::text IS NULL OR id <> $4)
          RETURNING id",
     )
@@ -172,6 +183,7 @@ pub(super) async fn end(ctx: &mut Ctx, user: &Id, which: Which<'_>) -> Result<us
     .bind(ctx.now)
     .bind(one)
     .bind(but)
+    .bind(over.map(SessionOver::name))
     .fetch_all(ctx.db())
     .await?;
     let ended = ended
@@ -185,8 +197,13 @@ pub(super) async fn end(ctx: &mut Ctx, user: &Id, which: Which<'_>) -> Result<us
 
 /// [`end`] for whoever replaces or removes a way in. Links that reset the password were
 /// asked for with what is now gone, so they go too.
-pub(super) async fn end_replaced(ctx: &mut Ctx, user: &Id, which: Which<'_>) -> Result<usize> {
-    let ended = end(ctx, user, which).await?;
+pub(super) async fn end_replaced(
+    ctx: &mut Ctx,
+    user: &Id,
+    which: Which<'_>,
+    over: Option<SessionOver>,
+) -> Result<usize> {
+    let ended = end(ctx, user, which, over).await?;
     sqlx::query("DELETE FROM password_resets WHERE user_id = $1")
         .bind(user.as_str())
         .execute(ctx.db())
@@ -215,7 +232,7 @@ pub(crate) async fn start_for_bot(ctx: &mut Ctx, bot: &Id, life: i64) -> Result<
 
 /// Ends every session of a bot. The command has to set `REVOKES`.
 pub(crate) async fn end_for_bot(ctx: &mut Ctx, bot: &Id) -> Result<()> {
-    end(ctx, bot, Which::All).await?;
+    end(ctx, bot, Which::All, Some(SessionOver::Ended)).await?;
     Ok(())
 }
 
@@ -231,17 +248,22 @@ pub(super) async fn end_expired(run: &Run) -> Result<()> {
         .fetch_optional(ctx.db())
         .await?;
         let Some((user, session)) = expired else {
-            // Kept for a while, and then the list needs them no more.
-            sqlx::query("DELETE FROM sessions WHERE coalesce(revoked_at, expires_at) <= $1")
-                .bind(ctx.now - SESSION_MS)
-                .execute(ctx.db())
-                .await?;
+            // A bot begins many, and never asks why one is over.
+            sqlx::query(
+                "DELETE FROM sessions WHERE revoked_at <= $1
+                 OR (revoked_at <= $2 AND proven_at IS NULL)",
+            )
+            .bind(ctx.now - REMEMBERED_MS)
+            .bind(ctx.now - SESSION_MS)
+            .execute(ctx.db())
+            .await?;
             return ctx.commit().await;
         };
         end(
             &mut ctx,
             &stored_id(user)?,
             Which::One(&stored_id(session)?),
+            Some(SessionOver::RanOut),
         )
         .await?;
         ctx.commit().await?;
@@ -340,7 +362,8 @@ pub(super) async fn sign_out(
     caller: Caller,
 ) -> Result<Private<Json<()>>> {
     let mut ctx = Ctx::begin(&state, None).await?;
-    end(&mut ctx, &caller.user, Which::One(&caller.session)).await?;
+    let own = Which::One(&caller.session);
+    end(&mut ctx, &caller.user, own, Some(SessionOver::Ended)).await?;
     ctx.commit().await?;
     Ok(Private(Json(())))
 }
@@ -349,7 +372,8 @@ impl Handle for RevokeSession {
     const REVOKES: bool = true;
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let user = ctx.user()?;
-        match end(ctx, &user, Which::One(&self.session)).await? {
+        let one = Which::One(&self.session);
+        match end(ctx, &user, one, Some(SessionOver::Ended)).await? {
             0 => Err(Error::not_found()),
             _ => Ok(()),
         }
@@ -360,7 +384,8 @@ impl Handle for RevokeOthers {
     const REVOKES: bool = true;
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let caller = ctx.caller()?.clone();
-        end(ctx, &caller.user, Which::AllBut(&caller.session)).await?;
+        let others = Which::AllBut(&caller.session);
+        end(ctx, &caller.user, others, Some(SessionOver::Ended)).await?;
         Ok(())
     }
 }

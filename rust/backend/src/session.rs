@@ -1,5 +1,5 @@
 use crate::{Error, Result, licensing};
-use aulora_api::Id;
+use aulora_api::{Id, SessionOver};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
@@ -70,24 +70,55 @@ impl Caller {
         now: i64,
         lock: bool,
     ) -> Result<Self> {
-        const FIND: &str = "SELECT s.user_id, s.id FROM sessions s JOIN users u ON u.id = s.user_id
-            WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > $2
-            AND u.disabled_at IS NULL";
-        const LOCK: &str = "SELECT s.user_id, s.id FROM sessions s JOIN users u ON u.id = s.user_id
-            WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > $2
-            AND u.disabled_at IS NULL FOR SHARE OF s, u";
-        let (user, session) = sqlx::query_as::<_, (String, String)>(if lock { LOCK } else { FIND })
+        const FIND: &str = "SELECT s.user_id, s.id, s.expires_at, s.revoked_at, s.reason,
+            u.disabled_at IS NOT NULL FROM sessions s JOIN users u ON u.id = s.user_id
+            WHERE s.token_hash = $1";
+        const LOCK: &str = "SELECT s.user_id, s.id, s.expires_at, s.revoked_at, s.reason,
+            u.disabled_at IS NOT NULL FROM sessions s JOIN users u ON u.id = s.user_id
+            WHERE s.token_hash = $1 FOR SHARE OF s, u";
+        type Row = (String, String, i64, Option<i64>, Option<String>, bool);
+        let row = sqlx::query_as::<_, Row>(if lock { LOCK } else { FIND })
             .bind(&token_hash)
-            .bind(now)
-            .fetch_optional(db)
-            .await?
-            .ok_or_else(Error::sign_in)?;
+            .fetch_optional(&mut *db)
+            .await?;
+        // Whoever made a token up learns nothing else than somebody without any.
+        let (user, session, expires_at, revoked_at, reason, disabled) =
+            row.ok_or_else(Error::sign_in)?;
+        if disabled || revoked_at.is_some() || expires_at <= now {
+            let reason = match revoked_at {
+                Some(_) => reason.as_deref().and_then(SessionOver::named),
+                None => Some(SessionOver::RanOut),
+            };
+            return Err(match (disabled, reason) {
+                (true, _) => Error::signed_out(Some(SessionOver::Ended)),
+                (false, reason) => Error::signed_out(since(db, &user, reason).await?),
+            });
+        }
         Ok(Self {
             user: stored_id(user)?,
             session: stored_id(session)?,
             token_hash,
         })
     }
+}
+
+/// The account can have been removed or banned after its session ended by itself. Then there is
+/// nothing to come back to. Without a reason there is none now either: that session is from a
+/// backup, and so is who was a member then.
+async fn since(
+    db: &mut PgConnection,
+    user: &str,
+    reason: Option<SessionOver>,
+) -> Result<Option<SessionOver>> {
+    if matches!(reason, None | Some(SessionOver::Ended)) {
+        return Ok(reason);
+    }
+    let member: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE user_id = $1)")
+            .bind(user)
+            .fetch_one(db)
+            .await?;
+    Ok(reason.filter(|_| member).or(Some(SessionOver::Ended)))
 }
 
 /// An ID read back from the database.

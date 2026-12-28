@@ -298,7 +298,7 @@ fn one_account_that_ends_leaves_the_others_alone() {
     // What that socket still says finds nobody.
     let late = Event::Received {
         socket: first,
-        frame: Server::SignInRequired,
+        frame: Server::SignInRequired { reason: None },
     };
     assert!(all.handle(late, NOW).is_empty());
     let welcome = Server::Welcome {
@@ -418,7 +418,7 @@ fn a_deleted_account_leaves_at_once() {
 fn a_session_that_ends_while_its_account_is_deleted_leaves_nothing() {
     // The server ends all sessions before it answers.
     let (mut all, _, socket, ..) = deleting();
-    hear(&mut all, socket, Server::SignInRequired);
+    hear(&mut all, socket, Server::SignInRequired { reason: None });
     assert_eq!(why(&mut all), [Gone::PerhapsDeleted]);
 
     // The connection breaks first, and the next one is refused.
@@ -438,7 +438,7 @@ fn a_refused_deletion_is_forgotten_at_once() {
         let out = hear(&mut all, socket, failed(&op, code));
         assert_eq!(marked(&out), Some(false), "{code:?}");
         assert!(why(&mut all).is_empty());
-        hear(&mut all, socket, Server::SignInRequired);
+        hear(&mut all, socket, Server::SignInRequired { reason: None });
         assert_eq!(why(&mut all), [Gone::ByServer], "{code:?}");
     }
 }
@@ -462,12 +462,12 @@ fn a_deletion_that_failed_costs_no_draft_later() {
         let (mut all, socket, ticket) = unclear();
         let out = all.handle(reply(ticket, json!({})), NOW);
         assert_eq!(marked(&out), Some(false), "{code:?}");
-        hear(&mut all, socket, Server::SignInRequired);
+        hear(&mut all, socket, Server::SignInRequired { reason: None });
         assert_eq!(why(&mut all), [Gone::ByServer], "{code:?}");
 
         // It ends at once.
         let (mut all, socket, _) = unclear();
-        hear(&mut all, socket, Server::SignInRequired);
+        hear(&mut all, socket, Server::SignInRequired { reason: None });
         assert_eq!(why(&mut all), [Gone::PerhapsDeleted], "{code:?}");
 
         // What was on its way before the deletion proves nothing, whoever says first that the
@@ -498,7 +498,7 @@ fn a_deletion_that_failed_costs_no_draft_later() {
                 };
                 all.handle(refused, NOW);
             } else {
-                hear(&mut all, socket, Server::SignInRequired);
+                hear(&mut all, socket, Server::SignInRequired { reason: None });
             }
             assert_eq!(why(&mut all), [Gone::PerhapsDeleted], "{code:?}");
         }
@@ -513,7 +513,7 @@ fn a_deletion_that_failed_costs_no_draft_later() {
         all.handle(silence, NOW);
         assert!(all.all()[0].kept.deleting);
         assert_eq!(marked(&hear(&mut all, socket, own())), Some(false));
-        hear(&mut all, socket, Server::SignInRequired);
+        hear(&mut all, socket, Server::SignInRequired { reason: None });
         assert_eq!(why(&mut all), [Gone::ByServer], "{code:?}");
     }
 }
@@ -563,7 +563,7 @@ fn a_deletion_outlives_the_app() {
     let socket = sockets(&out)[0];
     let out = hear(&mut all, socket, welcome());
     assert_eq!(marked(&out), Some(false));
-    hear(&mut all, socket, Server::SignInRequired);
+    hear(&mut all, socket, Server::SignInRequired { reason: None });
     assert_eq!(why(&mut all), [Gone::ByServer]);
 }
 

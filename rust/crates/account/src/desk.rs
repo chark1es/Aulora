@@ -564,9 +564,9 @@ mod tests {
                 }
                 Gone::PerhapsDeleted => {
                     desk.ask(delete);
-                    Server::SignInRequired
+                    Server::SignInRequired { reason: None }
                 }
-                _ => Server::SignInRequired,
+                _ => Server::SignInRequired { reason: None },
             };
             let step = desk.hear_of(Event::Received { socket, frame });
             let is_told = |one: &Told| matches!(one, Told::Left { why, .. } if *why == ends);

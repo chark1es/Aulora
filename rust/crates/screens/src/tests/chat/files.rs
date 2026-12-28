@@ -442,7 +442,7 @@ fn copies_go_when_someone_signs_out_and_stay_when_the_server_says_so() {
 
     let mut phone = Phone::new();
     phone.client.chores();
-    phone.hear(Server::SignInRequired);
+    phone.hear(Server::SignInRequired { reason: None });
     assert!(phone.client.chores().is_empty());
 }
 

@@ -627,7 +627,7 @@ mod tests {
     fn it_goes_too_if_the_session_ends_during_the_deletion(cx: &mut TestAppContext) {
         let (left, mut stage) = used_both("perhaps", cx);
         deletes(&mut stage, cx);
-        stage.hear(Server::SignInRequired, cx);
+        stage.hear(Server::SignInRequired { reason: None }, cx);
         cx.run_until_parked();
         assert_eq!(there(&left), ONLY_THEOS);
     }
@@ -661,7 +661,7 @@ mod tests {
     #[gpui::test]
     fn a_session_that_ends_changes_nothing_of_1x(cx: &mut TestAppContext) {
         let (left, stage) = used_both("ends", cx);
-        stage.hear(Server::SignInRequired, cx);
+        stage.hear(Server::SignInRequired { reason: None }, cx);
         cx.run_until_parked();
         assert!(cx.update(|cx| stage.people.read(cx).accounts().all().is_empty()));
         assert_eq!(there(&left), ALL);

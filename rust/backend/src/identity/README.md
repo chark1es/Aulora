@@ -56,6 +56,27 @@ don't have to register new ones.
 A session ends 30 days after its last use. A native client keeps its token, and a browser gets a cookie
 that its scripts can't read.
 
+**Why a session is over.** Its device has to know whether to delete what somebody wrote there. So a 401 has a
+`reason` beside its `code`, and so has the socket's last frame, `signInRequired`. It is
+[`SessionOver`](../../../crates/api/src/lib.rs), and stands in the session's own row.
+
+| Reason | When | The device |
+| --- | --- | --- |
+| `ended` | Signed out, from there or elsewhere. Also once the account is deleted or disabled, or was removed or banned after its session had ended in another way | Deletes everything |
+| `password_changed` | The password was changed or reset, or went when somebody proved that the address is theirs | Keeps the sealed drafts |
+| `ran_out` | Nobody used it for 30 days | Keeps them |
+| none | The server doesn't know, or a second factor was recovered | Keeps them |
+
+- **A restore gives no reason,** because it can't tell what has happened since the backup. Whatever ends sessions
+  without saying why does the same, so forgetting it costs nobody their drafts.
+- **It is known for 90 days after the end,** for a phone that lay in a drawer. Meanwhile the row says whose it was, when
+  it began and ended, and why, and no longer which device it was. After that the server doesn't know the token any more.
+- **Only whoever shows the token hears it.** A made-up one is answered like none at all, and so is the cookie of an
+  ended session: a browser sends that for the next person too. The answer says nothing about other sessions, or who did
+  it.
+- **Being removed or banned ends no session.** The person stays signed in without a place in the workspace, and the
+  client hears that from its streams.
+
 **How long the cookie lives.** 400 days, the most that browsers accept, counted from each sign-in. This
 says nothing about the session: only the server knows when that ends. No answer renews the cookie, so
 somebody who uses Aulora daily has to sign in again after 400 days. A renewal could meet the cookie of
