@@ -1,5 +1,7 @@
 //! Stable view IDs are independent of document IDs. Two views of the same
 //! document have distinct TabIds and can live in different leaves.
+mod snapshot;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LeafId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -124,6 +126,12 @@ impl Node {
             Self::Split { first, .. } => first.first_id(),
         }
     }
+    fn last_id(&self) -> LeafId {
+        match self {
+            Self::Leaf(l) => l.id,
+            Self::Split { second, .. } => second.last_id(),
+        }
+    }
     fn count(&self) -> usize {
         match self {
             Self::Leaf(_) => 1,
@@ -148,15 +156,17 @@ impl Node {
                 Ok(Some(id))
             }
             Self::Split { first, second, .. } => {
-                let (branch, sibling) = if first.leaf(id).is_some() {
-                    (first, second)
+                // The sibling's leaf beside the shared divider is nearest.
+                let (branch, sibling, next) = if first.leaf(id).is_some() {
+                    let next = second.first_id();
+                    (first, second, next)
                 } else {
-                    (second, first)
+                    let next = first.last_id();
+                    (second, first, next)
                 };
                 if let Some(next) = branch.remove(id, tab)? {
                     return Ok(Some(next));
                 }
-                let next = sibling.first_id();
                 // Move out the surviving sibling without cloning its tree.
                 *self = std::mem::replace(sibling.as_mut(), Node::Leaf(Leaf::new(id, tab)));
                 Ok(Some(next))
@@ -164,6 +174,7 @@ impl Node {
         }
     }
 }
+
 pub const MAX_LEAVES: usize = 4;
 pub const MIN_PANE: f32 = 400.;
 pub struct Workspace {
@@ -389,6 +400,68 @@ mod tests {
         assert!(w.close(TabId(3)));
         assert!(!w.close(TabId(0)));
         assert_eq!(w.current().tabs(), [TabId(0)]);
+    }
+    /// Every way to reach four panes: any pane, split on either side.
+    #[test]
+    fn split_orders_survive_snapshots_closes_and_moves() {
+        fn tabs(node: &Node, out: &mut Vec<u64>) {
+            match node {
+                Node::Leaf(leaf) => out.extend(leaf.tabs.iter().map(|tab| tab.0)),
+                Node::Split { first, second, .. } => {
+                    tabs(first, out);
+                    tabs(second, out);
+                }
+            }
+        }
+        let shown = |w: &Workspace| {
+            let mut out = vec![];
+            tabs(&w.root, &mut out);
+            out
+        };
+        for choice in 0..2 * 4 * 6 {
+            let mut w = Workspace::new(A, TabId(0));
+            // Each pane starts with the tab of the same number.
+            let mut order = vec![0];
+            for (new, pick, ratio) in [
+                (1, choice % 2, 0.3),
+                (2, choice / 2 % 4, 0.45),
+                (3, choice / 8, 0.7),
+            ] {
+                let (at, after) = (pick / 2, pick % 2);
+                let target = LeafId(order[at]);
+                let axis = Axis::Horizontal;
+                assert!(w.split_leaf(target, LeafId(new), TabId(new), axis, ratio, after == 0));
+                order.insert(at + after, new);
+                assert_eq!(shown(&w), order);
+
+                let saved = w.snapshot(|tab| tab.0.to_string()).unwrap();
+                let load =
+                    || Workspace::from_snapshot(&saved, |s| s.parse().ok().map(TabId)).unwrap();
+                assert_eq!(load().root, w.root);
+                assert_eq!(load().focused, w.focused);
+
+                for (i, &id) in order.iter().enumerate() {
+                    let mut rest = order.clone();
+                    rest.remove(i);
+                    let mut closed = load();
+                    assert!(closed.close(TabId(id)));
+                    assert_eq!(shown(&closed), rest);
+                    let next = order.iter().position(|x| *x == closed.focused.0).unwrap();
+                    assert_eq!(next.abs_diff(i), 1, "closing {id} in {saved}");
+
+                    let to = order[(i + 1) % order.len()];
+                    let mut moved = load();
+                    moved.move_tab(TabId(id), LeafId(to), 1);
+                    let at = rest.iter().position(|x| *x == to).unwrap();
+                    rest.insert(at + 1, id);
+                    assert_eq!(shown(&moved), rest);
+                    assert_eq!(moved.root.count(), order.len() - 1);
+                    assert_eq!(moved.focused, LeafId(to));
+                    assert_eq!(moved.current().tabs(), [TabId(to), TabId(id)]);
+                    assert_eq!(moved.current().active(), TabId(id));
+                }
+            }
+        }
     }
     #[test]
     fn independent_views_and_minimum() {

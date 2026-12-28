@@ -1,0 +1,722 @@
+//! Carries each window's size, place and workspace layout from one launch to
+//! the next. A window reopens on the display it was on, moved or shrunk as
+//! needed to fit there. Wayland neither reports nor accepts a position, so its
+//! compositor places the windows.
+use aulora_preferences::{SavedPlace, SavedWindow, WindowFile};
+use gpui::{
+    App, Bounds, DisplayId, Entity, Pixels, PlatformDisplay, Point, Size, WeakEntity, Window,
+    WindowId, point, px, size,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+pub const MIN_SIZE: Size<Pixels> = size(px(640.), px(676.));
+/// How far a new window is moved to keep the one below it in sight.
+const CASCADE: Pixels = px(32.);
+/// Windows closer than this on both axes would look like one.
+const STACKED: f32 = 8.;
+/// GPUI opens X11 windows 2 device pixels to the right of where it's asked to
+/// and reports that later. Ignoring it stops a creep to the right with every
+/// launch.
+const UNMOVED: i32 = 2;
+
+/// A connected display. GPUI's coordinates differ by platform: macOS counts
+/// from the corner of each display, while Windows counts from the primary one,
+/// so displays to its left or above have a negative origin. Offsets from
+/// `bounds` mean the same on both.
+#[derive(Clone, Copy)]
+struct Screen {
+    id: DisplayId,
+    tag: u16,
+    bounds: Bounds<Pixels>,
+    /// Without the taskbar, dock and menu bar, where the platform says.
+    visible: Bounds<Pixels>,
+}
+
+/// Shortens the display's UUID, so the file doesn't identify the hardware.
+fn tag(display: &dyn PlatformDisplay) -> u16 {
+    display.uuid().map_or(0, |uuid| {
+        uuid.as_bytes().iter().fold(0, |tag: u16, byte| {
+            tag.wrapping_mul(31).wrapping_add(u16::from(*byte))
+        })
+    })
+}
+
+fn compositor_places_windows(cx: &App) -> bool {
+    cx.compositor_name() == "Wayland"
+}
+
+fn screens(cx: &App) -> Vec<Screen> {
+    if compositor_places_windows(cx) {
+        return Vec::new();
+    }
+    cx.displays()
+        .iter()
+        .map(|display| Screen {
+            id: display.id(),
+            tag: tag(&**display),
+            bounds: display.bounds(),
+            visible: display.visible_bounds(),
+        })
+        .filter(|it| it.visible.size.width > px(0.) && it.visible.size.height > px(0.))
+        .collect()
+}
+
+/// Where a window is about to open.
+pub struct Opening {
+    pub bounds: Bounds<Pixels>,
+    /// The display `bounds` is for. `None` leaves the choice to the platform.
+    pub display: Option<DisplayId>,
+    pub place: Option<SavedPlace>,
+}
+
+/// Picks the display the window was on, or else the primary one, and fits the
+/// window inside its visible area. A window that isn't exactly where it was
+/// left is kept off the corners in `taken`. `None` without a usable display.
+fn choose(
+    screens: &[Screen],
+    primary: Option<DisplayId>,
+    saved: Option<SavedPlace>,
+    wanted: Size<Pixels>,
+    taken: &[SavedPlace],
+) -> Option<Opening> {
+    let known = saved.and_then(|saved| screens.iter().find(|it| it.tag == saved.display));
+    let screen = known
+        .or_else(|| screens.iter().find(|it| Some(it.id) == primary))
+        .or(screens.first())?;
+    let area = screen.visible;
+    let size = wanted.min(&area.size);
+    let furthest = point(area.right() - size.width, area.bottom() - size.height);
+    let asked = saved.map(|saved| {
+        // On another display the offset still keeps windows apart.
+        screen.bounds.origin + point(px(saved.x as f32), px(saved.y as f32))
+    });
+    let start = match asked {
+        Some(asked) => asked.clamp(&area.origin, &furthest),
+        None => Bounds::centered_at(area.center(), size).origin,
+    };
+    let origin = if known.is_some() && asked == Some(start) {
+        start
+    } else {
+        cascade(start, area.origin, furthest, |at| {
+            let offset = at - screen.bounds.origin;
+            taken.iter().any(|it| {
+                it.display == screen.tag
+                    && (it.x as f32 - offset.x.as_f32()).abs() < STACKED
+                    && (it.y as f32 - offset.y.as_f32()).abs() < STACKED
+            })
+        })
+    };
+    let offset = origin - screen.bounds.origin;
+    Some(Opening {
+        bounds: Bounds::new(origin, size),
+        display: Some(screen.id),
+        place: SavedPlace::new(offset.x.as_f32(), offset.y.as_f32(), screen.tag),
+    })
+}
+
+/// Steps down and right until the corner is free, going back to the left or
+/// top edge where there is no more room. A window as large as the display has
+/// nowhere to go and stays at `start`.
+fn cascade(
+    start: Point<Pixels>,
+    nearest: Point<Pixels>,
+    furthest: Point<Pixels>,
+    taken: impl Fn(Point<Pixels>) -> bool,
+) -> Point<Pixels> {
+    let mut at = start;
+    // Far more steps than there can be windows, as some corners repeat.
+    for _ in 0..64 {
+        if !taken(at) {
+            return at;
+        }
+        at += point(CASCADE, CASCADE);
+        if at.x > furthest.x {
+            at.x = nearest.x;
+        }
+        if at.y > furthest.y {
+            at.y = nearest.y;
+        }
+    }
+    start
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Normal {
+    size: Size<Pixels>,
+    place: Option<SavedPlace>,
+}
+
+/// The bounds to return to from maximized or full screen. Wayland and Windows
+/// report them even then. X11 reports the bounds on screen instead, and can do
+/// so before saying the window is maximized, so those before the latest resize
+/// are kept to go back to.
+#[derive(Clone, Copy)]
+struct NormalBounds {
+    opened: Option<SavedPlace>,
+    last: Normal,
+    before: Normal,
+    expanded: Option<Size<Pixels>>,
+}
+
+impl NormalBounds {
+    fn new(normal: Normal) -> Self {
+        Self {
+            opened: normal.place,
+            last: normal,
+            before: normal,
+            expanded: None,
+        }
+    }
+
+    /// `reported` is what GPUI says to reopen with, and `shown` is the size on
+    /// screen.
+    fn changed(&mut self, reported: Normal, shown: Size<Pixels>, normal: bool) {
+        if !normal && reported.size == shown {
+            self.expanded = Some(shown);
+            return;
+        }
+        self.expanded = None;
+        // Moving alone doesn't count, since maximizing can do both in turn.
+        if reported.size != self.last.size {
+            self.before = self.last;
+        }
+        self.last = reported;
+    }
+
+    fn to_save(self) -> Normal {
+        // X11 can announce maximization while still showing the old size.
+        // Only discard the latest resize if it matches the final geometry.
+        let mut normal = if self.expanded == Some(self.last.size) {
+            self.before
+        } else {
+            self.last
+        };
+        if let (Some(opened), Some(place)) = (self.opened, normal.place)
+            && opened.display == place.display
+            && (opened.x - place.x).abs() <= UNMOVED
+            && (opened.y - place.y).abs() <= UNMOVED
+        {
+            normal.place = self.opened;
+        }
+        normal
+    }
+}
+
+fn reported(window: &Window, cx: &App) -> Normal {
+    let bounds = window.window_bounds().get_bounds();
+    let display = if compositor_places_windows(cx) {
+        None
+    } else {
+        window.display(cx)
+    };
+    Normal {
+        size: bounds.size,
+        place: display.and_then(|display| {
+            let offset = bounds.origin - display.bounds().origin;
+            SavedPlace::new(offset.x.as_f32(), offset.y.as_f32(), tag(&*display))
+        }),
+    }
+}
+
+fn track(normal: &Cell<NormalBounds>, window: &Window, cx: &App) {
+    let mut bounds = normal.get();
+    bounds.changed(
+        reported(window, cx),
+        window.viewport_size(),
+        !window.is_maximized() && !window.is_fullscreen(),
+    );
+    normal.set(bounds);
+}
+
+struct Entry<V: 'static> {
+    id: WindowId,
+    view: WeakEntity<V>,
+    normal: Rc<Cell<NormalBounds>>,
+}
+
+/// A normal quit saves every open window in one operation. Closing a window
+/// removes it from the set, except that the last window is saved on close.
+pub struct Windows<V: 'static> {
+    entries: RefCell<Vec<Entry<V>>>,
+    file: Option<WindowFile>,
+    snapshot: fn(&V) -> Option<String>,
+    /// One for each window the platform is still creating.
+    opening: RefCell<Vec<Option<SavedPlace>>>,
+}
+
+impl<V: 'static> Windows<V> {
+    pub fn new(file: Option<WindowFile>, snapshot: fn(&V) -> Option<String>, cx: &App) -> Rc<Self> {
+        let windows = Rc::new(Self {
+            entries: RefCell::default(),
+            file,
+            snapshot,
+            opening: RefCell::default(),
+        });
+        let group = windows.clone();
+        cx.on_window_closed(move |cx, closed| {
+            let mut entries = group.entries.borrow_mut();
+            if entries.len() == 1 && entries[0].id == closed {
+                group.save(&entries, cx);
+            }
+            entries.retain(|entry| entry.id != closed);
+            drop(entries);
+            if group.is_deserted(cx) {
+                cx.quit();
+            }
+        })
+        .detach();
+        let group = windows.clone();
+        cx.on_app_quit(move |cx| {
+            let entries = group.entries.take();
+            if !entries.is_empty() {
+                group.save(&entries, cx);
+            }
+            async {}
+        })
+        .detach();
+        windows
+    }
+
+    pub fn views(&self) -> Vec<Entity<V>> {
+        self.entries
+            .borrow()
+            .iter()
+            .filter_map(|e| e.view.upgrade())
+            .collect()
+    }
+
+    pub fn count(&self) -> usize {
+        self.entries.borrow().len() + self.opening.borrow().len()
+    }
+
+    /// Whether nothing is left to show or wait for, so the app has to quit.
+    fn is_deserted(&self, cx: &App) -> bool {
+        cx.windows().is_empty() && self.opening.borrow().is_empty()
+    }
+
+    /// Chooses where to open a window, `default` in size unless `saved`. Pass
+    /// the place to [`Self::finish_opening`] once the platform has answered.
+    pub fn start_opening(
+        &self,
+        saved: Option<&SavedWindow>,
+        remaining: &[SavedWindow],
+        default: Size<Pixels>,
+        cx: &App,
+    ) -> Opening {
+        let wanted = saved.map_or(default, |saved| {
+            size(px(saved.width as f32), px(saved.height as f32)).max(&MIN_SIZE)
+        });
+        // Reserve later windows' saved corners too. A displaced window
+        // must not cover one that can still open where it was left.
+        let taken: Vec<_> = self
+            .entries
+            .borrow()
+            .iter()
+            .map(|entry| entry.normal.get().to_save().place)
+            .chain(self.opening.borrow().iter().copied())
+            .chain(remaining.iter().map(|window| window.place))
+            .flatten()
+            .collect();
+        let opening = choose(
+            &screens(cx),
+            cx.primary_display().map(|display| display.id()),
+            saved.and_then(|saved| saved.place),
+            wanted,
+            &taken,
+        )
+        .unwrap_or_else(|| Opening {
+            bounds: Bounds::centered(None, wanted, cx),
+            display: None,
+            place: None,
+        });
+        self.opening.borrow_mut().push(opening.place);
+        opening
+    }
+
+    /// Call this whether or not the window opened. Quits and returns true if
+    /// no window is left: the new one can be closed before its opener hears
+    /// that it opened, and closing it doesn't quit while it still counts as
+    /// opening.
+    pub fn finish_opening(&self, place: Option<SavedPlace>, cx: &App) -> bool {
+        let mut opening = self.opening.borrow_mut();
+        // Equal places are interchangeable.
+        if let Some(index) = opening.iter().position(|it| *it == place) {
+            opening.swap_remove(index);
+        }
+        drop(opening);
+        let deserted = self.is_deserted(cx);
+        if deserted {
+            cx.quit();
+        }
+        deserted
+    }
+
+    fn save(&self, entries: &[Entry<V>], cx: &App) {
+        let Some(file) = &self.file else { return };
+        let saved: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| {
+                let view = entry.view.upgrade()?;
+                let Normal { size, place } = entry.normal.get().to_save();
+                Some(SavedWindow {
+                    width: size.width.as_f32().round() as u32,
+                    height: size.height.as_f32().round() as u32,
+                    place,
+                    layout: (self.snapshot)(view.read(cx)),
+                })
+            })
+            .collect();
+        if let Err(error) = file.save(&saved) {
+            eprintln!("Could not save the windows: {error}");
+        }
+    }
+
+    pub fn remember(&self, view: &Entity<V>, window: &mut Window, cx: &mut App) {
+        let normal = Rc::new(Cell::new(NormalBounds::new(reported(window, cx))));
+        view.update(cx, |_, cx| {
+            let moved = normal.clone();
+            cx.observe_window_bounds(window, move |_, window, cx| track(&moved, window, cx))
+                .detach();
+            // The platform can report the move before the new display.
+            let moved = normal.clone();
+            cx.observe_window_display(window, move |_, window, cx| track(&moved, window, cx))
+                .detach();
+        });
+
+        self.entries.borrow_mut().push(Entry {
+            id: window.window_handle().window_id(),
+            view: view.downgrade(),
+            normal,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AnyWindowHandle, Context, Empty, IntoElement, Render, TestAppContext};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    struct View(&'static str);
+    impl Render for View {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    /// A directory under `target` that is removed when the test ends.
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new(test: &str) -> Self {
+            Self(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../target")
+                    .join(format!("window-{test}-{}", std::process::id())),
+            )
+        }
+        fn file(&self) -> WindowFile {
+            WindowFile::in_dir(self.0.clone())
+        }
+        fn windows(&self, cx: &mut TestAppContext) -> Rc<Windows<View>> {
+            cx.update(|cx| Windows::new(Some(self.file()), |view: &View| Some(view.0.into()), cx))
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Opens a window in the corner of the only display.
+    fn open(windows: &Rc<Windows<View>>, cx: &mut TestAppContext) -> AnyWindowHandle {
+        let handle: AnyWindowHandle = cx
+            .open_window(size(px(1000.), px(700.)), |_, _| View("opened"))
+            .into();
+        handle
+            .update(cx, |root, window, cx| {
+                let view = root.downcast::<View>().ok().unwrap();
+                windows.remember(&view, window, cx);
+                view.update(cx, |view, _| view.0 = "arranged");
+            })
+            .unwrap();
+        handle
+    }
+    fn close(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+    fn arranged(width: u32, height: u32, cx: &mut TestAppContext) -> SavedWindow {
+        let display = cx.update(|cx| tag(&*cx.primary_display().unwrap()));
+        SavedWindow {
+            width,
+            height,
+            place: at(0, 0, display),
+            layout: Some("arranged".into()),
+        }
+    }
+    fn at(x: i32, y: i32, display: u16) -> Option<SavedPlace> {
+        Some(SavedPlace { x, y, display })
+    }
+    fn area(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[gpui::test]
+    fn the_titlebar_close_saves_the_last_size_and_layout(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("close");
+        let handle = open(&scratch.windows(cx), cx);
+        cx.simulate_window_resize(handle, size(px(1200.4), px(800.)));
+        assert!(!scratch.0.exists(), "resizing writes nothing");
+        close(handle, cx);
+        let saved = arranged(1200, 800, cx);
+        assert_eq!(scratch.file().load().unwrap(), [saved]);
+    }
+
+    #[gpui::test]
+    fn quitting_with_the_window_open_saves_it(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("quit");
+        open(&scratch.windows(cx), cx);
+        let saved = arranged(1000, 700, cx);
+        cx.quit();
+        assert_eq!(scratch.file().load().unwrap(), [saved]);
+    }
+
+    #[gpui::test]
+    fn closing_a_window_before_its_opener_hears_of_it_still_quits(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("early-close");
+        let windows = scratch.windows(cx);
+        let default = size(px(1000.), px(700.));
+        let start = |cx: &mut TestAppContext| {
+            cx.update(|cx| windows.start_opening(None, &[], default, cx).place)
+        };
+        let (first, second) = (start(cx), start(cx));
+        let handle = open(&windows, cx);
+        close(handle, cx);
+        let saved = arranged(1000, 700, cx);
+        assert_eq!(scratch.file().load().unwrap(), [saved]);
+        assert!(!cx.update(|cx| windows.is_deserted(cx)));
+        let finish =
+            |place, cx: &mut TestAppContext| cx.update(|cx| windows.finish_opening(place, cx));
+        assert!(!finish(first, cx), "the second is still opening");
+        assert!(finish(second, cx));
+
+        let third = start(cx);
+        let handle = open(&windows, cx);
+        assert!(!finish(third, cx), "a window is open");
+        close(handle, cx);
+        assert!(cx.update(|cx| windows.is_deserted(cx)));
+    }
+
+    #[gpui::test]
+    fn a_saved_size_is_kept_within_the_display(cx: &mut TestAppContext) {
+        let default = size(px(1440.), px(900.));
+        let centered = |wanted: Option<(u32, u32)>| {
+            let saved = wanted.map(|(width, height)| SavedWindow {
+                width,
+                height,
+                place: None,
+                layout: None,
+            });
+            cx.update(|cx| {
+                let windows = Windows::<View>::new(None, |_| None, cx);
+                windows
+                    .start_opening(saved.as_ref(), &[], default, cx)
+                    .bounds
+            })
+        };
+        let display = area(0., 0., 1920., 1080.);
+        assert_eq!(
+            centered(None),
+            Bounds::centered_at(display.center(), default)
+        );
+        let restored = centered(Some((1000, 700)));
+        assert_eq!(restored.size, size(px(1000.), px(700.)));
+        assert_eq!(restored.center(), display.center());
+        assert_eq!(centered(Some((10, 10))).size, MIN_SIZE);
+        assert_eq!(centered(Some((9000, 9000))), display);
+    }
+
+    #[gpui::test]
+    fn new_windows_step_away_from_open_and_opening_ones(cx: &mut TestAppContext) {
+        let windows = Scratch::new("cascade").windows(cx);
+        cx.update(|cx| {
+            let start = || {
+                let opening = windows.start_opening(None, &[], size(px(960.), px(760.)), cx);
+                opening.bounds.origin
+            };
+            let first = start();
+            assert_eq!(start(), first + point(CASCADE, CASCADE));
+            assert_eq!(windows.count(), 2);
+        });
+    }
+
+    #[gpui::test]
+    fn displaced_window_leaves_room_for_one_restoring_later(cx: &mut TestAppContext) {
+        let original = arranged(960, 760, cx);
+        let tag = original.place.unwrap().display;
+        let displaced = SavedWindow {
+            place: at(0, 0, tag.wrapping_add(1)),
+            ..original.clone()
+        };
+        let windows = Scratch::new("displaced").windows(cx);
+        cx.update(|cx| {
+            let first = windows.start_opening(
+                Some(&displaced),
+                std::slice::from_ref(&original),
+                MIN_SIZE,
+                cx,
+            );
+            let second = windows.start_opening(Some(&original), &[], MIN_SIZE, cx);
+            assert_ne!(first.place, second.place);
+            assert_eq!(second.place, original.place);
+        });
+    }
+
+    const LEFT: u16 = 7;
+    const PRIMARY: u16 = 3;
+    /// A primary display with a menu bar, and one to its left with a taskbar.
+    fn pair() -> [Screen; 2] {
+        [
+            Screen {
+                id: DisplayId::new(1),
+                tag: LEFT,
+                bounds: area(-1920., -200., 1920., 1080.),
+                visible: area(-1920., -200., 1920., 1040.),
+            },
+            Screen {
+                id: DisplayId::new(2),
+                tag: PRIMARY,
+                bounds: area(0., 0., 2560., 1440.),
+                visible: area(0., 25., 2560., 1415.),
+            },
+        ]
+    }
+    fn restore(screens: &[Screen], place: Option<SavedPlace>, taken: &[SavedPlace]) -> Opening {
+        let wanted = size(px(1000.), px(700.));
+        choose(screens, Some(DisplayId::new(2)), place, wanted, taken).unwrap()
+    }
+
+    #[test]
+    fn a_window_returns_to_its_display() {
+        let place = at(100, 50, LEFT);
+        let opening = restore(&pair(), place, &[]);
+        assert_eq!(opening.bounds, area(-1820., -150., 1000., 700.));
+        assert_eq!(opening.display, Some(DisplayId::new(1)));
+        assert_eq!(opening.place, place);
+        // Being there already doesn't push it away.
+        let opening = restore(&pair(), place, &[place.unwrap()]);
+        assert_eq!(opening.place, place);
+    }
+
+    #[test]
+    fn a_window_is_brought_back_into_sight() {
+        for (place, x, y) in [
+            (at(-300, 900, LEFT), -1920., 140.),
+            (at(5000, -5000, LEFT), -1000., -200.),
+            (at(20, 0, PRIMARY), 20., 25.),
+        ] {
+            let opening = restore(&pair(), place, &[]);
+            assert_eq!(opening.bounds, area(x, y, 1000., 700.), "{place:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_display_falls_back_to_the_primary_one() {
+        let [left, primary] = pair();
+        let opening = restore(&[primary], at(100, 300, LEFT), &[]);
+        assert_eq!(opening.bounds, area(100., 300., 1000., 700.));
+        assert_eq!(opening.place, at(100, 300, PRIMARY));
+        // Another window can already be at the same offset there.
+        let opening = restore(&[primary], at(100, 300, LEFT), &[opening.place.unwrap()]);
+        assert_eq!(opening.place, at(132, 332, PRIMARY));
+        // The primary display itself can be the one that's gone.
+        let opening = restore(&[left], at(100, 300, PRIMARY), &[]);
+        assert_eq!(opening.display, Some(DisplayId::new(1)));
+        let wanted = size(px(1000.), px(700.));
+        assert!(choose(&[], None, None, wanted, &[]).is_none());
+    }
+
+    #[test]
+    fn a_larger_scale_shrinks_the_window_to_fit() {
+        let [mut left, primary] = pair();
+        left.bounds = area(-960., -100., 960., 540.);
+        left.visible = area(-960., -100., 960., 520.);
+        let opening = restore(&[left, primary], at(100, 50, LEFT), &[]);
+        assert_eq!(opening.bounds, left.visible);
+    }
+
+    #[test]
+    fn cascading_wraps_inside_the_display() {
+        let [_, mut primary] = pair();
+        primary.bounds = area(0., 0., 1280., 800.);
+        primary.visible = primary.bounds;
+        let mut taken = Vec::new();
+        for _ in 0..aulora_preferences::MAX_WINDOWS {
+            let opening = restore(&[primary], None, &taken);
+            let bounds = opening.bounds;
+            assert!(bounds.left() >= px(0.) && bounds.right() <= px(1280.));
+            assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(800.));
+            let place = opening.place.unwrap();
+            assert!(!taken.contains(&place), "{place:?}");
+            taken.push(place);
+        }
+        // There is no room to move a window that fills the display.
+        primary.bounds = area(0., 0., 1000., 700.);
+        primary.visible = primary.bounds;
+        let first = restore(&[primary], None, &[]);
+        let second = restore(&[primary], None, &[first.place.unwrap()]);
+        assert_eq!(second.bounds, primary.visible);
+    }
+
+    fn normal(width: f32, height: f32, place: Option<SavedPlace>) -> Normal {
+        Normal {
+            size: size(px(width), px(height)),
+            place,
+        }
+    }
+
+    #[test]
+    fn maximizing_keeps_the_bounds_to_return_to() {
+        let first = normal(1000., 700., at(40, 40, LEFT));
+        let resized = normal(1100., 800., at(90, 60, LEFT));
+        let full = normal(1920., 1080., at(0, 0, LEFT));
+        let mut tracked = NormalBounds::new(first);
+        tracked.changed(resized, resized.size, true);
+        tracked.changed(resized, full.size, false);
+        assert_eq!(tracked.to_save(), resized, "Wayland and Windows");
+        tracked.changed(resized, resized.size, false);
+        tracked.changed(full, full.size, false);
+        assert_eq!(tracked.to_save(), resized, "X11, state first");
+        // X11 reports the new size at the old corner before the new corner.
+        let grown = normal(1920., 1080., resized.place);
+        tracked.changed(grown, full.size, true);
+        tracked.changed(full, full.size, true);
+        tracked.changed(full, full.size, false);
+        tracked.changed(full, full.size, false);
+        assert_eq!(tracked.to_save(), resized, "X11, size first");
+        tracked.changed(first, first.size, true);
+        assert_eq!(tracked.to_save(), first);
+    }
+
+    #[test]
+    fn a_window_nobody_moved_does_not_creep() {
+        let opened = normal(1000., 700., at(100, 50, LEFT));
+        let mut tracked = NormalBounds::new(opened);
+        for (place, saved) in [
+            (at(102, 50, LEFT), opened.place),
+            (at(103, 50, LEFT), at(103, 50, LEFT)),
+            (at(102, 50, PRIMARY), at(102, 50, PRIMARY)),
+            (None, None),
+        ] {
+            tracked.changed(normal(1000., 700., place), opened.size, true);
+            assert_eq!(tracked.to_save().place, saved);
+        }
+    }
+}

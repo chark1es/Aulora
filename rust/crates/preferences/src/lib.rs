@@ -1,0 +1,581 @@
+//! What the desktop app remembers between launches: the chosen theme, each
+//! window's size and place and the workspace layout. Nothing private belongs
+//! here.
+use aulora_tokens::Theme;
+use std::{
+    ffi::OsString,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+/// Matches the iOS preview, and stays apart from 1.x's `dev.spwnd.aulora`.
+const NAMESPACE: &str = "dev.spwnd.aulora.rust-preview";
+
+/// The file holding the theme choice.
+pub struct ThemeFile {
+    dir: PathBuf,
+}
+
+impl ThemeFile {
+    /// `None` for a diagnostic or qualification run, which must neither read
+    /// nor change the reader's choice, and when there is no config directory.
+    pub fn for_this_run() -> Option<Self> {
+        Some(Self { dir: run_dir()? })
+    }
+
+    /// The saved choice, or the default when nothing was saved. Fails when
+    /// the file is unreadable or doesn't name a theme.
+    pub fn load(&self) -> io::Result<Theme> {
+        // Longer than any valid file.
+        let Some(saved) = read(&self.dir.join("theme"), 63)? else {
+            return Ok(Theme::default());
+        };
+        match saved.trim() {
+            "dark" => Ok(Theme::Dark),
+            "light" => Ok(Theme::Light),
+            "system" => Ok(Theme::System),
+            _ => Err(invalid("not a known theme")),
+        }
+    }
+
+    pub fn save(&self, theme: Theme) -> io::Result<()> {
+        let name = match theme {
+            Theme::Dark => "dark",
+            Theme::Light => "light",
+            Theme::System => "system",
+        };
+        replace(&self.dir, "theme", &format!("{name}\n"))
+    }
+}
+
+/// Bound the number of native windows a file can open at launch.
+pub const MAX_WINDOWS: usize = 8;
+/// The longest layout that is saved or read, in bytes.
+pub const MAX_LAYOUT: usize = 64 * 1024;
+/// Longer than any valid first line.
+const MAX_HEADER: usize = 64;
+/// The longest window side, so a damaged file can't ask for a huge surface.
+const MAX_SIDE: u32 = 16_384;
+/// The furthest a window can be from its display's corner, on either axis.
+const MAX_OFFSET: i32 = 65_536;
+
+/// Where a window's top left corner was on its display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedPlace {
+    /// Logical pixels from the display's top left corner. Negative when the
+    /// window hangs over the left or top edge.
+    pub x: i32,
+    pub y: i32,
+    /// Tells the displays of one computer apart. Too short to identify a
+    /// display anywhere else.
+    pub display: u16,
+}
+
+impl SavedPlace {
+    /// `None` when the offsets are too far away to be worth restoring.
+    pub fn new(x: f32, y: f32, display: u16) -> Option<Self> {
+        let place = Self {
+            x: x.round() as i32,
+            y: y.round() as i32,
+            display,
+        };
+        (x.is_finite() && y.is_finite() && place.valid()).then_some(place)
+    }
+
+    fn valid(&self) -> bool {
+        let offset = -MAX_OFFSET..=MAX_OFFSET;
+        offset.contains(&self.x) && offset.contains(&self.y)
+    }
+}
+
+/// The window as it was last left.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedWindow {
+    /// Logical pixels, when neither maximized nor full screen.
+    pub width: u32,
+    pub height: u32,
+    /// `None` where the compositor places windows, and in files written
+    /// before places were saved.
+    pub place: Option<SavedPlace>,
+    /// Written by the shell and opaque here. An empty one loads as `None`.
+    pub layout: Option<String>,
+}
+
+impl SavedWindow {
+    fn parse(saved: &str) -> Option<Self> {
+        let (header, layout) = saved.split_once('\n')?;
+        let mut words = header.split(' ');
+        let placed = match words.next()? {
+            "1" => false,
+            "3" => true,
+            _ => return None,
+        };
+        let width: u32 = words.next()?.parse().ok()?;
+        let height: u32 = words.next()?.parse().ok()?;
+        let place = if placed {
+            Some(SavedPlace {
+                x: words.next()?.parse().ok()?,
+                y: words.next()?.parse().ok()?,
+                display: words.next()?.parse().ok()?,
+            })
+        } else {
+            None
+        };
+        let window = Self {
+            width,
+            height,
+            place,
+            layout: (!layout.is_empty()).then(|| layout.to_owned()),
+        };
+        (words.next().is_none() && window.valid()).then_some(window)
+    }
+
+    fn valid(&self) -> bool {
+        let side = 1..=MAX_SIDE;
+        side.contains(&self.width)
+            && side.contains(&self.height)
+            && self.place.as_ref().is_none_or(SavedPlace::valid)
+            && self.layout.as_ref().is_none_or(|it| it.len() <= MAX_LAYOUT)
+    }
+}
+
+/// A record starts with `1 width height`, or `3 width height x y display` when
+/// the place is known, and the layout follows. One window is a lone record.
+/// Version 2 groups several: a count, then a byte length before each record,
+/// as layouts may contain newlines.
+pub struct WindowFile {
+    dir: PathBuf,
+}
+
+impl WindowFile {
+    /// `None` in the same cases as [`ThemeFile::for_this_run`].
+    pub fn for_this_run() -> Option<Self> {
+        Some(Self::in_dir(run_dir()?))
+    }
+
+    /// For tests, which must stay out of the real config directory.
+    pub fn in_dir(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    pub fn load(&self) -> io::Result<Vec<SavedWindow>> {
+        let limit = MAX_HEADER + MAX_WINDOWS * (2 * MAX_HEADER + MAX_LAYOUT);
+        let Some(saved) = read(&self.dir.join("window"), limit)? else {
+            return Ok(Vec::new());
+        };
+        let bad = || invalid("invalid saved window");
+        let Some(group) = saved.strip_prefix("2 ") else {
+            return Ok(vec![SavedWindow::parse(&saved).ok_or_else(bad)?]);
+        };
+        let (count, mut records) = group.split_once('\n').ok_or_else(bad)?;
+        let count = count.parse::<usize>().map_err(|_| bad())?;
+        if !(2..=MAX_WINDOWS).contains(&count) {
+            return Err(bad());
+        }
+        let mut windows = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (length, tail) = records.split_once('\n').ok_or_else(bad)?;
+            let length = length.parse().map_err(|_| bad())?;
+            let (record, rest) = tail.split_at_checked(length).ok_or_else(bad)?;
+            windows.push(SavedWindow::parse(record).ok_or_else(bad)?);
+            records = rest;
+        }
+        if !records.is_empty() {
+            return Err(bad());
+        }
+        Ok(windows)
+    }
+
+    pub fn save(&self, windows: &[SavedWindow]) -> io::Result<()> {
+        if !(1..=MAX_WINDOWS).contains(&windows.len()) || !windows.iter().all(SavedWindow::valid) {
+            return Err(invalid("window count, size, place or layout out of range"));
+        }
+        let mut contents = String::new();
+        if windows.len() > 1 {
+            contents = format!("2 {}\n", windows.len());
+        }
+        for SavedWindow {
+            width,
+            height,
+            place,
+            layout,
+        } in windows
+        {
+            let layout = layout.as_deref().unwrap_or_default();
+            let record = match place {
+                None => format!("1 {width} {height}\n{layout}"),
+                Some(SavedPlace { x, y, display }) => {
+                    format!("3 {width} {height} {x} {y} {display}\n{layout}")
+                }
+            };
+            if windows.len() > 1 {
+                contents.push_str(&format!("{}\n", record.len()));
+            }
+            contents.push_str(&record);
+        }
+        replace(&self.dir, "window", &contents)
+    }
+}
+
+fn invalid(problem: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, problem)
+}
+
+/// The whole file, or `None` when there isn't one. Fails past `most` bytes, so
+/// a damaged file can't fill memory.
+fn read(path: &Path, most: usize) -> io::Result<Option<String>> {
+    let file = match fs::File::open(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    let mut saved = String::new();
+    file.take(most as u64 + 1).read_to_string(&mut saved)?;
+    if saved.len() > most {
+        return Err(invalid("file too long"));
+    }
+    Ok(Some(saved))
+}
+
+/// Replaces the file in one step, so a crash leaves the old contents or the
+/// new ones.
+fn replace(dir: &Path, name: &str, contents: &str) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    // Two running copies must not share a temporary file.
+    let temporary = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, dir.join(name))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+/// Diagnostic windows have a fixed command list even on hosts without
+/// a config directory. Ordinary windows may share state in memory there.
+pub fn diagnostic_run() -> bool {
+    // Count arguments only. Their contents are never used.
+    // nosemgrep: rust.lang.security.args-os.args-os
+    let arguments = std::env::args_os().skip(1).count();
+    let names = std::env::vars_os().map(|(name, _)| name);
+    diagnostic(arguments, names)
+}
+
+fn run_dir() -> Option<PathBuf> {
+    if diagnostic_run() {
+        return None;
+    }
+    config_dir(|name| std::env::var_os(name))
+}
+
+/// M0a runs pass a flag, and M0b and the X11 smoke check set variables. Any
+/// argument counts, so a new diagnostic flag is isolated from the start.
+fn diagnostic(arguments: usize, mut names: impl Iterator<Item = OsString>) -> bool {
+    arguments > 0
+        || names.any(|name| {
+            let name = name.to_string_lossy();
+            name.starts_with("M0B_") || name.starts_with("AULORA_")
+        })
+}
+
+/// Relative paths are ignored, as the XDG specification requires.
+fn config_dir(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        var(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let base = if cfg!(target_os = "windows") {
+        absolute("APPDATA")?
+    } else if cfg!(target_os = "macos") {
+        absolute("HOME")?.join("Library/Application Support")
+    } else {
+        absolute("XDG_CONFIG_HOME").or_else(|| Some(absolute("HOME")?.join(".config")))?
+    };
+    Some(base.join(NAMESPACE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A directory under `target` that is removed when the test ends.
+    struct Scratch(ThemeFile);
+    impl Scratch {
+        fn new(test: &str) -> Self {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target")
+                .join(format!("preferences-{test}-{}", std::process::id()));
+            Self(ThemeFile { dir })
+        }
+        fn window(&self) -> WindowFile {
+            WindowFile::in_dir(self.0.dir.clone())
+        }
+        fn files(&self) -> Vec<OsString> {
+            fs::read_dir(&self.0.dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect()
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0.dir);
+        }
+    }
+
+    #[test]
+    fn a_choice_survives_and_the_last_one_wins() {
+        let scratch = Scratch::new("round-trip");
+        assert_eq!(scratch.0.load().unwrap(), Theme::Dark);
+        assert!(!scratch.0.dir.exists(), "loading creates nothing");
+        for theme in [Theme::Light, Theme::System, Theme::Dark] {
+            scratch.0.save(theme).unwrap();
+            assert_eq!(scratch.0.load().unwrap(), theme);
+        }
+        assert_eq!(scratch.files(), ["theme"]);
+    }
+
+    #[test]
+    fn a_damaged_file_is_an_error_until_the_next_choice() {
+        let scratch = Scratch::new("damaged");
+        fs::create_dir_all(&scratch.0.dir).unwrap();
+        let path = scratch.0.dir.join("theme");
+        for bytes in [
+            &b""[..],
+            b"sepia",
+            b"light dark",
+            b"\xff\xfe",
+            &[b'x'; 4096],
+        ] {
+            fs::write(&path, bytes).unwrap();
+            let error = scratch.0.load().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{bytes:?}");
+        }
+        scratch.0.save(Theme::Light).unwrap();
+        assert_eq!(scratch.0.load().unwrap(), Theme::Light);
+    }
+
+    #[test]
+    fn a_failed_save_reports_it_and_leaves_no_temporary_file() {
+        let scratch = Scratch::new("failed");
+        // A directory in the way makes the final rename fail everywhere.
+        fs::create_dir_all(scratch.0.dir.join("theme/blocker")).unwrap();
+        assert!(scratch.0.save(Theme::Light).is_err());
+        assert_eq!(scratch.files(), ["theme"]);
+    }
+
+    #[test]
+    fn a_window_survives_beside_the_theme() {
+        let scratch = Scratch::new("window");
+        let file = scratch.window();
+        assert!(file.load().unwrap().is_empty());
+        assert!(!scratch.0.dir.exists(), "loading creates nothing");
+        scratch.0.save(Theme::Light).unwrap();
+        for layout in [
+            Some("tabs\n\nsplit 0.5\r\né\n".to_owned()),
+            Some("x".repeat(MAX_LAYOUT)),
+            None,
+        ] {
+            let window = SavedWindow {
+                width: MAX_SIDE,
+                height: 676,
+                place: None,
+                layout,
+            };
+            file.save(std::slice::from_ref(&window)).unwrap();
+            assert!(file.load().unwrap() == [window]);
+        }
+        assert_eq!(scratch.0.load().unwrap(), Theme::Light);
+        let mut files = scratch.files();
+        files.sort();
+        assert_eq!(files, ["theme", "window"]);
+    }
+
+    #[test]
+    fn windows_restore_together_or_not_at_all() {
+        let scratch = Scratch::new("group");
+        let file = scratch.window();
+        let windows = [
+            SavedWindow {
+                width: 1024,
+                height: 800,
+                place: SavedPlace::new(-12.4, 30.6, u16::MAX),
+                layout: Some("a\n🗺️".into()),
+            },
+            SavedWindow {
+                width: 1190,
+                height: 840,
+                place: None,
+                layout: None,
+            },
+        ];
+        file.save(&windows).unwrap();
+        assert_eq!(file.load().unwrap(), windows);
+        let path = file.dir.join("window");
+        let mut data = fs::read(&path).unwrap();
+        data.pop();
+        fs::write(&path, data).unwrap();
+        assert!(file.load().is_err());
+    }
+
+    #[test]
+    fn a_place_survives_at_its_limits() {
+        let scratch = Scratch::new("place");
+        let file = scratch.window();
+        for (x, y) in [(0, 0), (-MAX_OFFSET, MAX_OFFSET)] {
+            let window = SavedWindow {
+                width: MAX_SIDE,
+                height: MAX_SIDE,
+                place: Some(SavedPlace {
+                    x,
+                    y,
+                    display: u16::MAX,
+                }),
+                layout: Some("3 1 1\n".into()),
+            };
+            let group = vec![window.clone(); MAX_WINDOWS];
+            file.save(&group).unwrap();
+            assert_eq!(file.load().unwrap(), group);
+            file.save(std::slice::from_ref(&window)).unwrap();
+            assert_eq!(file.load().unwrap(), [window]);
+        }
+        for bad in [f32::NAN, f32::INFINITY, -65_537., 1e30] {
+            assert_eq!(SavedPlace::new(bad, 0., 0), None);
+            assert_eq!(SavedPlace::new(0., bad, 0), None);
+        }
+    }
+
+    #[test]
+    fn files_from_before_places_were_saved_still_load() {
+        let scratch = Scratch::new("older");
+        fs::create_dir_all(&scratch.0.dir).unwrap();
+        let path = scratch.0.dir.join("window");
+        let window = |width, height, layout: Option<&str>| SavedWindow {
+            width,
+            height,
+            place: None,
+            layout: layout.map(Into::into),
+        };
+        fs::write(&path, "1 1024 800\ntabs\n").unwrap();
+        assert_eq!(
+            scratch.window().load().unwrap(),
+            [window(1024, 800, Some("tabs\n"))]
+        );
+        fs::write(&path, "2 2\n15\n1 1024 800\ntabs11\n1 1190 840\n").unwrap();
+        assert_eq!(
+            scratch.window().load().unwrap(),
+            [window(1024, 800, Some("tabs")), window(1190, 840, None)]
+        );
+    }
+
+    #[test]
+    fn a_damaged_window_is_an_error() {
+        let scratch = Scratch::new("damaged-window");
+        fs::create_dir_all(&scratch.0.dir).unwrap();
+        let too_long = format!("1 800 700\n{}", "x".repeat(MAX_LAYOUT + 1));
+        for bytes in [
+            &b""[..],
+            b"1 800 700",
+            b"2 800 700\n",
+            b"1 800\n",
+            b"1 800 700 1\n",
+            b"1 0 700\n",
+            b"1 800 -700\n",
+            b"1 800 NaN\n",
+            b"1 4294967295 700\n",
+            b"3 800 700\n",
+            b"3 800 700 0 0\n",
+            b"3 800 700 0 0 0 0\n",
+            b"3 800 700 0 0 -1\n",
+            b"3 800 700 0 0 65536\n",
+            b"3 800 700 0.5 0 0\n",
+            b"3 800 700 65537 0 0\n",
+            b"3 800 700 0 -2147483648 0\n",
+            b"4 800 700\n",
+            b"1 800 700\n\xff",
+            too_long.as_bytes(),
+            &[b'x'; 2 * MAX_LAYOUT],
+        ] {
+            fs::write(scratch.0.dir.join("window"), bytes).unwrap();
+            let error = scratch.window().load().unwrap_err();
+            let start = &bytes[..bytes.len().min(20)];
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{start:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_that_could_not_be_read_back_is_not_saved() {
+        let scratch = Scratch::new("refused-window");
+        let good = SavedWindow {
+            width: 800,
+            height: 700,
+            place: None,
+            layout: Some("good".into()),
+        };
+        scratch.window().save(std::slice::from_ref(&good)).unwrap();
+        let long = SavedWindow {
+            layout: Some("x".repeat(MAX_LAYOUT + 1)),
+            ..good.clone()
+        };
+        let empty = SavedWindow {
+            width: 0,
+            ..good.clone()
+        };
+        let far = SavedWindow {
+            place: Some(SavedPlace {
+                x: MAX_OFFSET + 1,
+                y: 0,
+                display: 0,
+            }),
+            ..good.clone()
+        };
+        for bad in [long, empty, far] {
+            assert!(scratch.window().save(&[bad]).is_err());
+        }
+        assert_eq!(scratch.window().load().unwrap(), [good]);
+    }
+
+    #[test]
+    fn diagnostic_runs_are_isolated() {
+        let run = |arguments, names: &[&str]| {
+            let names = names.iter().map(OsString::from);
+            diagnostic(arguments, names)
+        };
+        assert!(!run(0, &["HOME", "PATH", "WAYLAND_DISPLAY"]));
+        assert!(run(1, &["HOME"]));
+        assert!(run(0, &["HOME", "M0B_ORIGIN"]));
+        assert!(run(0, &["AULORA_X11_SMOKE"]));
+    }
+
+    #[test]
+    fn the_directory_follows_the_platform() {
+        let home = Path::new(if cfg!(windows) { r"C:\eli" } else { "/eli" });
+        let only = |wanted: &'static str, value: &Path| {
+            let value = value.as_os_str().to_owned();
+            config_dir(move |name| (name == wanted).then(|| value.clone()))
+        };
+        let (variable, base) = if cfg!(target_os = "windows") {
+            ("APPDATA", home.to_owned())
+        } else if cfg!(target_os = "macos") {
+            ("HOME", home.join("Library/Application Support"))
+        } else {
+            assert_eq!(
+                only("XDG_CONFIG_HOME", home),
+                Some(home.join("dev.spwnd.aulora.rust-preview"))
+            );
+            ("HOME", home.join(".config"))
+        };
+        assert_eq!(
+            only(variable, home),
+            Some(base.join("dev.spwnd.aulora.rust-preview"))
+        );
+        assert_eq!(only(variable, Path::new("relative")), None);
+        assert_eq!(config_dir(|_| None), None);
+    }
+}

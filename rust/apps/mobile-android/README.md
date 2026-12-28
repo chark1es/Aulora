@@ -1,0 +1,303 @@
+# Android spike (M7)
+
+This debug app uses Rust and native Android views. The directory shows each
+conversation’s draft or latest message. Search matches conversation titles,
+senders, messages and drafts, and each result shows the text that matched. Opening
+a result goes to the newest matching message and highlights it until you send
+something or leave the conversation. If the conversation has more matches, ↑ goes to
+an older one and ↓ to a newer one, wrapping at the ends. “2/3” shows where you
+are, counting from the oldest. Sending adds a message on this device only.
+
+Tap a message to reply to it. The message field opens with “Replying to …” above it,
+and Cancel ends the reply without changing your draft. Sending puts a short quote of
+the message above your text. Until you send or cancel, the reply waits with the draft in
+its own conversation. Touch and hold a message to copy its whole text, without
+the sender.
+
+Messages you sent have an Edit button, in every conversation. The sample messages don't.
+Edit puts the whole message in an editor in place of the message field, including the
+quote at the start of a reply. Save changes the message where it is. Cancel or Back
+leaves it as it was, and so does Save if you changed nothing. Your draft and pending
+reply return unchanged either way.
+
+The app has no network permission. “Offline” under each screen's title is the
+reminder that nothing is delivered.
+
+Drafts, pending replies, recent messages and the open conversation come back the next
+time you open the app. They are stored on the device and the app doesn't encrypt them, so don't
+enter real data. Uninstalling the app or clearing its storage deletes them.
+
+Colors follow the system's light or dark setting.
+
+It installs as `dev.spwnd.aulora.rustspike`, next to the released app.
+
+## Run it
+
+You need Linux, JDK 21, `~/Android/Sdk` (or `ANDROID_HOME`) with build tools
+37.0.0 or 36.0.0, platform `android-37.0` and NDK 27.1.12297006, and a device or
+emulator with Android 13 or newer. From `rust/`:
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+apps/mobile-android/build.sh            # phones, arm64-v8a
+apps/mobile-android/build.sh x86_64     # emulators
+```
+
+The last line printed is the path of the APK. Install and open it:
+
+```sh
+~/Android/Sdk/platform-tools/adb install -r <apk>
+~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.rustspike/.SpikeActivity
+```
+
+The build uses the SDK's tools directly, without Gradle. It signs with a debug key
+that it creates under `target/android-spike`, so never distribute the APK.
+
+## How it works
+
+| Part | Does |
+| --- | --- |
+| [bridge-generator](../../crates/bridge-generator/src/lib.rs) | Writes all the Java, the matching Rust declarations and the shrinker rules from one table |
+| `src/android.rs` | Typed bindings for the Android classes in use |
+| `src/callbacks.rs` | Handles each Android callback and owns the sessions |
+| `src/edit.rs` | Holds an unfinished edit and saves it only to the message it started from |
+| `src/screen.rs` | Builds the views from Ember Loam tokens |
+| `src/search.rs` | Maps rows in the filtered list to conversations, and steps through the matching messages in the open one |
+| `res/values`, `res/values-night` | Light and dark launch window, system bars and cursor |
+| `src/saved.rs` | Keeps drafts, pending replies and added messages through rotation, process death and cold launches |
+
+- The `jni` crate's wrappers turn a Rust error or panic into a Java exception.
+  Nothing passes a pointer to Java.
+- Each activity has its own session, which is dropped in `onDestroy`. Each
+  navigation starts a new screen. A callback from an old session or screen does
+  nothing.
+- Changing the system theme recreates the activity, like rotation. Rust then picks
+  the matching `aulora-tokens` palette.
+- The text field owns the text while someone types. Rust reads it before Back,
+  Send and saving state. The search field reports each change instead.
+- Rotation hands the whole session to the new activity in memory. If Android ends
+  the process in the background, saved state restores the selected conversation,
+  drafts, pending replies and recent messages. Only conversations with local sends share the
+  saved-state history budget. If the file has more messages and its newest
+  messages match the saved state, the older messages are restored too.
+  A cold launch reads the file directly.
+- The session file is written when the app pauses and again when it stops, including
+  the text in the message field. It is `session` in `getNoBackupFilesDir()`, which is
+  private to the app and left out of backups. A failed write leaves the app running,
+  and the next pause or stop tries again. If the file can't be read, the app starts
+  fresh and replaces the file only once there is a new draft, reply or message.
+- Files from earlier versions still open, without replies. An earlier version of the
+  app can't read the current format.
+- A search stays when you open a conversation and come back. Back in the list
+  ends the search first, then leaves the app. Rotation and process death also end
+  the search and remove the highlight. Neither the session file nor Android's saved
+  state includes the search or the match.
+- A conversation normally goes to its newest message whenever the list changes size.
+  Opening the keyboard keeps a search result in view until you scroll by touch or
+  with TalkBack. Scrolling leaves the highlight in place without pulling you back
+  when the keyboard or composer resizes. Stepping to another match holds that one in
+  view again. Sending returns to the newest message and removes the match controls.
+- The match controls share the title's row, and each arrow is a 48 dp touch target.
+  Pressing one doesn't touch the message field, so its text, cursor and keyboard stay
+  as they are.
+- TalkBack reads “Search result” before the highlighted message. It calls the arrows
+  “Older match” and “Newer match”, and reads “2/3” as “Match 2 of 3”. After a step it
+  stays on the button and reads the new place and message. It reads “Offline” as
+  “Offline preview. Messages stay on this device.”
+- `aulora-chat` holds one pending reply per conversation and adds the quote on Send. The
+  preview above the message field shows the same excerpt, cut to two lines if needed.
+  Sending a blank message keeps the reply. Tapping another message replaces it. Send and
+  Cancel affect only the open conversation.
+- A pending reply is the sender and a copy of the excerpt, up to 96 characters and an
+  ellipsis, not a row number. It stays the same when the original is too old for the
+  file or saved state, and it can't move to another message.
+- Starting or cancelling a reply never reads or writes the message field, so a draft
+  and any text the keyboard is still composing stay as they are. The message stays in
+  view while the keyboard opens, until you scroll or send.
+- Rotation, leaving the conversation, process death and a cold launch all keep the
+  reply. The directory doesn't show it, and search doesn't look in it.
+- TalkBack reads a message as one item with “Reply” as its double-tap action. It reads
+  the preview when a reply starts and “Reply cancelled” when it ends. With a hardware
+  keyboard, the arrow keys choose a message and Enter replies.
+- A long press on a message copies its text exactly as Rust holds it, including
+  spaces, line breaks and emoji. It replaces what was on the clipboard. The app
+  copies only then, and it never reads the clipboard. Android vibrates and shows its
+  own preview of the copied text, so the app adds nothing to the screen.
+- Copying opens no menu and takes no focus, so the draft, its cursor or selection,
+  the keyboard, the list position and any search result stay as they are. The list
+  is asked which message was pressed at that moment, so a recycled row can't copy an
+  old one.
+- TalkBack offers “Copy message” as the long-press action on each message, by
+  double-tapping and holding. It then reads “Message copied”, or “Couldn’t copy the
+  message” if Android refuses.
+- An edit has its own text field, so it never reads or writes the draft or the pending
+  reply. It remembers its conversation, row and original text, and Save does nothing if
+  any of them no longer match. Leaving the conversation always ends the edit first.
+- Save refuses blank text and keeps the editor open. The editor allows 4,000 UTF-16
+  units, or the length of the original if a quote made that longer, so opening a message
+  never cuts it. Most letters are one unit and most emoji are two or more.
+- While an edit is open, tapping a message or another Edit button returns to the editor.
+  So does a late tap on the hidden Send or Cancel reply, which leaves the draft and
+  reply alone. Copying and the match controls still work.
+- When an edit ends, the message field returns in the same place. Send, Cancel reply,
+  and taps on messages and their Edit buttons are ignored for Android's double-tap
+  timeout plus its touch-and-hold delay, usually under a second. A double tap on Save or
+  Cancel then can't send the draft or change the reply. Back, scrolling, typing, copying
+  and the match controls work at once.
+- Saving a change removes the highlight and match controls, like sending. Save without a
+  change is the same as Cancel, so they stay. The results are searched again when you go
+  back to them. The changed message goes into the session file at the next pause or stop.
+- Rotation keeps an unfinished edit. Process death keeps it only if its message is still
+  among those restored from saved state and the session file. If the message was too old
+  to keep, the edit is lost with it. A cold launch always drops the edit, and keeps the
+  original message if the file still has it. Replies already sent keep the quote they were sent with.
+- TalkBack reaches “Edit message” as a separate button after the message. It reads
+  “Editing your message”, “Message changed” or “Edit cancelled”, and says why when Save
+  is refused. Save without a change reads “Edit cancelled”. The Cancel button reads
+  “Cancel edit”.
+
+## Check match navigation by hand
+
+The unit tests cover the order, count and wrapping of matches, not the views. On a
+device or emulator:
+
+1. Search for `maps` and open #design-review. The second message is highlighted and
+   the controls say “2/2”. Go back, search for `northern loop` and open Theo Park.
+   There is one match, so there are no controls.
+2. Send enough messages in #design-review to fill several screens, some containing
+   `maps`. Go back, search for `maps` and open it again. Press ↑ and ↓ past both ends.
+   Each press moves the highlight, scrolls to it and updates the count.
+3. Type part of a word with a composing keyboard, such as Japanese or Gboard with
+   suggestions, and press ↑. The keyboard stays open and the text stays underlined.
+   Go back and open the conversation again. The draft is still there. If it contains
+   `maps`, the result is now the draft and has no controls.
+4. Clear the draft, open the result and scroll away by touch. Open and close the
+   keyboard: the list doesn't jump back. Press ↓ during a fling: the list stops at the
+   match. Open the keyboard: the match stays in view.
+5. Repeat step 4 with TalkBack on, using its scroll gestures. Check the button names
+   and what it reads after each press.
+6. Send a message. The highlight and controls disappear and the new message is in
+   view.
+7. Go back. The search and its results are still there. Repeat steps 2 to 4 in
+   landscape and with the largest system font size.
+
+## Check copying by hand
+
+On a device or emulator, paste into another app to compare:
+
+1. Send a message with leading spaces, a blank line, `مرحبا` and 👩🏽‍💻. Touch and hold
+   it, then paste. The text is the same and has no sender. Do the same beside the
+   text and on the sender's name.
+2. Type part of a word with a composing keyboard, select some of the draft, then
+   touch and hold a message. The keyboard, underline, cursor and selection stay.
+3. Search for `maps` and open #design-review. Copy the highlighted message, then
+   another one. The highlight, count and scroll position stay. Paste has no “Search
+   result”. ↑ and ↓ still work, and the results are still there after Back.
+4. Fill several screens, scroll both ways and copy messages at the top, middle and
+   bottom. Each paste matches its message. Drag slowly from a message: the list
+   scrolls and nothing is copied. A tap starts a reply and copies nothing.
+5. With TalkBack on, focus a message. It offers “Copy message”. Double-tap and hold.
+   It reads “Message copied” and focus stays on the message.
+
+## Check replies by hand
+
+On a device or emulator:
+
+1. Open #general and tap the first message. The keyboard opens, the preview names Nina
+   Vale and the message is still in view. Type an answer and send it. The new message
+   starts with one quote line, and the preview is gone.
+2. Type part of a word with a composing keyboard, then tap a message, tap another one
+   and press Cancel. The underline, text, cursor and keyboard stay each time.
+3. Start a reply and press Send with an empty field. Nothing is sent and the preview
+   stays. Type a draft and rotate: the preview and draft stay. Start another reply in
+   Theo Park, then go back and forth: each conversation has its own preview and draft.
+   Close the app from Recents and open it, then repeat with “Don't keep activities” on in
+   the developer options: both are still there. Cancel one and send the other. Neither
+   changes the other conversation.
+4. Tap the reply from step 1. Its preview shows your answer, not the older quote.
+5. Fill several screens, scroll both ways and tap messages at the top, middle and
+   bottom. Each preview names the right message. Dragging, or tapping to stop a fling,
+   doesn't start a reply. Touch and hold copies and doesn't start one either.
+6. Search for `maps`, open #design-review and reply to a message other than the
+   highlighted one. ↑ and ↓ still work and the preview stays.
+7. With TalkBack on, focus a message. It offers “Reply” and “Copy message”. Reply, then
+   find “Cancel reply” and use it. Repeat with a hardware keyboard, using the arrow
+   keys, Enter and Tab.
+8. Repeat steps 1 and 6 in landscape and with the largest system font size. The title,
+   match controls, preview and Cancel stay readable and don't overlap.
+
+## Check editing by hand
+
+On a device or emulator:
+
+1. Open each conversation. No sample message has an Edit button. Send a message in each:
+   only that message has one. Fill several screens and scroll both ways: the buttons stay
+   on your own messages, and Edit opens the message it is on.
+2. Reply to a message and send it. Then type a draft, start another reply and press Edit
+   on the sent one. The editor holds the quote and your text, and the message stays in
+   view. Change both and press Save. The message changes in place, and the draft and
+   pending reply are back.
+3. Edit again and press Cancel, then edit and use Back. The message stays as it was, and
+   Back doesn't leave the conversation until the edit has ended.
+4. Clear the editor, or leave only spaces, and press Save. The editor stays open and the
+   message is unchanged.
+5. Type a draft and start a reply, then edit a sent message and double-tap Save. Try it
+   quickly, then with the taps up to about a quarter of a second apart. The message
+   changes once, nothing is sent, and the draft and reply are still there. Do the same
+   with Cancel. Repeat Cancel with no pending reply, and with five lines in the editor
+   and a one-line draft: no reply starts or changes and no other edit opens. Try each
+   with the keyboard open and closed. Wait a second: Send, Cancel reply, tapping a
+   message and Edit all work.
+6. Fill the message field to its limit in a reply and send it. Edit it, change one
+   character near the start and save. Copy it and compare: the end isn't cut.
+7. Start an edit and tap another message, then another Edit button. The first edit and its
+   text stay.
+8. Send two messages with the same word, search for it and open the result. Edit one and
+   press Save without changing it: the highlight and controls stay, and ↑ and ↓ still
+   work. Edit it again and change the word. The highlight and controls go. Go back: the
+   results no longer show that message, and a search for the new word finds it.
+9. Type part of an edit and rotate, then repeat with “Don't keep activities” on. The edit,
+   draft and pending reply stay. Save, close the app from Recents and open it: the changed
+   message is there. Close it during another edit: the original message is there.
+10. With TalkBack on, find “Edit message”, save one edit, save another without a change
+    and cancel a third. It reads “Message changed” only for the first. Repeat steps 2, 4
+    and 5 in both themes, in landscape and with the largest system font size.
+
+## Limits
+
+- This does not pass M7. That also needs signed release builds on two devices, and
+  tests of TalkBack, text composition, audio, process recreation and 100 reopens.
+- Lists use the platform's `ListView`. The plan names RecyclerView, which would add
+  AndroidX. Row recycling works, but this says nothing about RecyclerView.
+- The saved-state tests cover restoring drafts, replies and recent messages and when the
+  session file is replaced, and the search tests cover which conversation and message
+  a row opens and how stepping moves between matches. Scrolling to a match and its
+  highlight, the match controls, opening a chat, searching, sending, keeping drafts
+  across Back, rotation, process recreation and cold launches still need verification
+  on physical Android devices. On an x86_64 emulator, the selected chat, draft
+  and pending reply survived process death and a cold launch.
+- The file keeps up to 256 recent sends per conversation within 64 KiB.
+  Android's saved state has a separate size limit. Older messages can be
+  missing after process death or a cold launch. A crash loses whatever changed
+  since the app was last paused.
+- Opening a conversation goes to the newest message unless a search matched an
+  earlier one, and rotating always goes to the newest. The last scroll position
+  isn't kept.
+- The list has one result per conversation. If the draft matches, the result is the
+  draft, and matching messages can't be stepped through until it is sent or changed.
+- The matches are the ones found when the conversation was opened. The whole message
+  is highlighted, not the matching words. TalkBack's focus doesn't move to it.
+- Replying hasn't been tried on a device. The quote is plain text at the start of the
+  message: it doesn't link to the original, and it is part of what search, copying and
+  the directory's preview see. The limit of 4,000 UTF-16 units applies to what you
+  type, so a reply can be slightly longer than the server would accept.
+- Editing hasn't been tried on a device. A hardware keyboard can't reach the Edit button
+  in a message, but can use the editor. An edited message isn't marked as edited, and
+  there is no undo.
+- Copying hasn't been tried on a device. It takes the whole message, with no way to
+  select part of one, and only touch, a mouse or an accessibility service can start
+  it, not a hardware keyboard. Android's preview can cover part of the message field
+  for a few seconds, and a keyboard or the system may keep a clipboard history. If
+  Android refuses to copy, only TalkBack says so.
+- There is no theme setting in the app, and no server, account, notification, audio
+  or image.

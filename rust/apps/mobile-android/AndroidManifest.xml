@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The package differs from the released app, dev.spwnd.aulora, so both can be installed. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.spwnd.aulora.rustspike">
+
+    <application
+        android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
+        android:extractNativeLibs="false"
+        android:label="Aulora Rust spike"
+        android:supportsRtl="true"
+        android:theme="@style/EmberLoam">
+        <!-- One activity at a time, because they would share one saved session. -->
+        <activity
+            android:name=".SpikeActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

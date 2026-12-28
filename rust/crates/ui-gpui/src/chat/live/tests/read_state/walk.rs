@@ -166,13 +166,18 @@ fn assert_focus_in_view(rig: &mut Rig, how: &str) {
         rows.iter().position(|row| row.base.as_ref() == id)
     });
     let index = index.unwrap_or_else(|| panic!("{how}: focus on {id}"));
-    // The end anchor gives no row bounds, and shows the last row.
-    let last = rig.read(|s| {
+    // At the end anchor GPUI reports no row bounds. The focused row's
+    // bottom is in view if the rows after it take less than one viewport.
+    let visible_at_end = rig.read(|s| {
         let view = &s.views.timelines[&DESIGN];
-        view.at_end() && index == view.rows.len() - 1
+        view.at_end()
+            && (index + 1..view.rows.len())
+                .map(|i| view.measured_height(i))
+                .sum::<Pixels>()
+                < view.list.viewport_bounds().size.height
     });
     assert!(
-        last || part_in_view(rig, index).is_some(),
+        visible_at_end || part_in_view(rig, index).is_some(),
         "{how}: {id} out of view"
     );
 }

@@ -1,0 +1,465 @@
+//! The offline shell restores only known fixture destinations. Do not reuse
+//! this route list for real accounts without checking access on the server.
+//! Parse the entire window before creating any editors or changing focus.
+use super::*;
+use std::fmt::Write;
+
+const MAX_TABS: usize = 64;
+const MAX_HISTORY: usize = 16;
+
+struct SavedTab {
+    route: Tab,
+    hidden: bool,
+    back: Vec<Tab>,
+    forward: Vec<Tab>,
+    anchor: Option<usize>,
+}
+
+fn route(s: &str) -> Option<Tab> {
+    let n = s.parse().ok()?;
+    (n <= 17).then_some(Tab(n))
+}
+
+fn history(list: &[Tab]) -> String {
+    list.iter()
+        .skip(list.len().saturating_sub(MAX_HISTORY))
+        .map(|t| t.0.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+impl SavedTab {
+    fn parse(token: &str) -> Option<Self> {
+        let mut words = token.split(':');
+        let destination = route(words.next()?)?;
+        let hidden = words.next()?.parse().ok()?;
+        let parse_history = |s: &str| {
+            let mut stack = Vec::new();
+            if !s.is_empty() {
+                for id in s.split(',') {
+                    let entry = route(id)?;
+                    if feature(destination) != DESIGN
+                        || feature(entry) != DESIGN
+                        || stack.len() >= MAX_HISTORY
+                    {
+                        return None;
+                    }
+                    stack.push(entry);
+                }
+            }
+            Some(stack)
+        };
+        let back = parse_history(words.next()?)?;
+        let forward = parse_history(words.next()?)?;
+        let anchor = match words.next()? {
+            "" => None,
+            value if destination == DESIGN => Some(value.parse().ok()?),
+            _ => return None,
+        };
+        words.next().is_none().then_some(Self {
+            route: destination,
+            hidden,
+            back,
+            forward,
+            anchor,
+        })
+    }
+}
+
+/// The platform creates the new native window asynchronously. Only remove
+/// the source after the destination has accepted this exact tab.
+#[derive(Clone)]
+pub struct MoveToWindow {
+    form: Option<transfer::Form>,
+    pub layout: String,
+    server: usize,
+    tab: Tab,
+    route: Tab,
+}
+impl EventEmitter<MoveToWindow> for Shell {}
+
+impl Shell {
+    pub fn join_desktop(&mut self, peer: Option<&Entity<Shell>>, cx: &mut Context<Self>) {
+        if self.live.is_none() && self.trace.is_none() {
+            let group = if let Some(peer) = peer {
+                let peer = peer.read(cx);
+                self.theme = peer.theme;
+                self.reactions = peer.reactions.clone();
+                self.boards = peer.boards.clone();
+                self.notes = peer.notes.clone();
+                self.schedules = peer.schedules.clone();
+                let chat = peer.shared_chat.clone();
+                self.observe_work(cx);
+                chat
+            } else {
+                None
+            };
+            self.join_chat(group, cx);
+        }
+    }
+
+    pub(super) fn can_move_out(&self) -> bool {
+        self.shared_chat.is_some()
+            && !self.move_pending
+            && !self.detached
+            && !matches!(self.workspace.root(), Node::Leaf(leaf) if leaf.tabs().len() == 1)
+    }
+
+    pub(super) fn move_to_window(&mut self, cx: &mut Context<Self>) {
+        if !self.can_move_out() {
+            return;
+        }
+        let tab = self.workspace.current().active();
+        if self.composing_in(tab, cx) {
+            return;
+        }
+        let code = SERVERS[self.server].0;
+        let layout = format!(
+            "v1 {code} {}\n{code} {} 0 L 0 0 1 {}",
+            self.server_list,
+            self.saved_ratio,
+            self.saved_tab(tab)
+        );
+        self.move_pending = true;
+        cx.emit(MoveToWindow {
+            form: self.form(tab, cx),
+            layout,
+            server: self.server,
+            tab,
+            route: self.views.routes[&tab],
+        });
+    }
+
+    /// Only for a newly detached tab. A restart has no unsubmitted form.
+    pub fn receive_move(&mut self, request: &MoveToWindow, cx: &mut Context<Self>) {
+        let tab = self.workspace.current().active();
+        if self.server == request.server
+            && self.views.routes[&tab] == request.route
+            && let Some(form) = &request.form
+        {
+            self.apply_form(tab, form, cx);
+        }
+    }
+
+    pub fn finish_move(
+        &mut self,
+        request: &MoveToWindow,
+        opened: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_pending = false;
+        if !opened {
+            self.announce("Could not open another window", cx);
+        } else if self.can_move_out()
+            && self.server == request.server
+            && self.workspace.current().active() == request.tab
+            && self.views.routes.get(&request.tab) == Some(&request.route)
+            && !self.composing_in(request.tab, cx)
+            && self.form(request.tab, cx) == request.form
+        {
+            self.command(Command::MovedOut(request.tab), w, cx);
+        }
+    }
+
+    fn saved_tab(&self, tab: Tab) -> String {
+        let route = self.views.routes[&tab];
+        let hidden = self.views.hidden.contains(&tab);
+        let (back, forward) = self
+            .views
+            .history
+            .get(&tab)
+            .map(|(b, f)| (history(b), history(f)))
+            .unwrap_or_default();
+        // Only Design has stable message IDs across offline launches. A
+        // missing ID (including the end anchor) follows the newest message.
+        let anchor = if route == DESIGN {
+            let top = self.views.timelines[&tab].list.logical_scroll_top();
+            self.messages
+                .get(top.item_ix)
+                .map(|m| m.id.to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        format!("{}:{hidden}:{back}:{forward}:{anchor}", route.0)
+    }
+
+    /// One record per visited fixture server. No input text, identities,
+    /// message bodies, open menus or connection information go into the file.
+    pub fn snapshot(&self) -> Option<String> {
+        if self.live.is_some() || self.trace.is_some() {
+            return None;
+        }
+        let mut out = format!("v1 {} {}", SERVERS[self.server].0, self.server_list);
+        let mut count = 0;
+        for (index, (code, _)) in SERVERS.iter().enumerate() {
+            let (workspace, ratio, empty) = if index == self.server {
+                (&self.workspace, self.saved_ratio, self.detached)
+            } else if let Some(saved) = self.sessions.get(&index) {
+                (&saved.workspace, saved.ratio, saved.empty)
+            } else {
+                continue;
+            };
+            write!(out, "\n{code} {ratio} ").ok()?;
+            if empty {
+                out.push('-');
+            } else {
+                out.push_str(&workspace.snapshot(|tab| {
+                    count += 1;
+                    self.saved_tab(tab)
+                })?);
+            }
+        }
+        (count <= MAX_TABS).then_some(out)
+    }
+
+    /// Call once after Shell::open, before the first frame. Invalid files
+    /// leave the original offline fixture intact.
+    pub fn restore_layout(&mut self, data: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.live.is_some() || self.trace.is_some() {
+            return false;
+        }
+        let Some(mut saved) = WindowLayout::parse(data, self.views.next_id) else {
+            return false;
+        };
+        self.views.history.clear();
+        self.mru.clear();
+        for (server, id, tab) in saved.tabs {
+            self.server = server;
+            if id.0 >= self.views.next_id {
+                let allocated = self.allocate(tab.route, cx);
+                debug_assert_eq!(allocated, id);
+            }
+            if tab.hidden {
+                self.views.hidden.insert(id);
+            }
+            if !tab.back.is_empty() || !tab.forward.is_empty() {
+                self.views.history.insert(id, (tab.back, tab.forward));
+            }
+            if let Some(anchor) = tab.anchor
+                && let Some(item_ix) = self.messages.iter().position(|m| m.id == anchor)
+            {
+                self.views.timelines[&id].list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: px(0.),
+                });
+            }
+        }
+        self.server = saved.current;
+        self.server_list = saved.server_list;
+        let selected = saved.sessions.remove(&self.server).unwrap();
+        self.sessions = saved.sessions;
+        self.workspace = selected.workspace;
+        self.saved_ratio = selected.ratio;
+        self.detached = selected.empty;
+        self.mru.push(self.workspace.current().active());
+        self.focus_server(w, cx);
+        true
+    }
+}
+
+struct WindowLayout {
+    current: usize,
+    server_list: bool,
+    sessions: HashMap<usize, Session>,
+    tabs: Vec<(usize, Tab, SavedTab)>,
+}
+
+impl WindowLayout {
+    fn parse(data: &str, mut next: u64) -> Option<Self> {
+        let server = |code: &str| SERVERS.iter().position(|s| s.0 == code);
+        let mut lines = data.lines();
+        let mut header = lines.next()?.split_whitespace();
+        if header.next()? != "v1" {
+            return None;
+        }
+        let current = server(header.next()?)?;
+        let server_list = header.next()?.parse().ok()?;
+        if header.next().is_some() {
+            return None;
+        }
+        let mut tabs = Vec::new();
+        let mut open_tabs = 0;
+        let mut sessions = HashMap::new();
+        // The initial shell has one view of each of these routes on server
+        // zero. Keep its Design and Roadmap connector endpoints intact.
+        let mut used = [false; INBOX.0 as usize + 1];
+        for line in lines {
+            let mut fields = line.splitn(3, ' ');
+            let index = server(fields.next()?)?;
+            let ratio = fields.next()?.parse::<f32>().ok()?;
+            if sessions.contains_key(&index) || !(0.0..=1.0).contains(&ratio) {
+                return None;
+            }
+            let mut register = |tab: SavedTab| {
+                let id = if index == 0
+                    && tab.route.0 < used.len() as u64
+                    && !std::mem::replace(&mut used[tab.route.0 as usize], true)
+                {
+                    tab.route
+                } else {
+                    next += 1;
+                    Tab(next - 1)
+                };
+                tabs.push((index, id, tab));
+                Some(id)
+            };
+            let tree = fields.next()?;
+            let empty = tree == "-";
+            let workspace = if empty {
+                Workspace::new(
+                    CHAT,
+                    register(SavedTab {
+                        route: INBOX,
+                        hidden: false,
+                        back: vec![],
+                        forward: vec![],
+                        anchor: None,
+                    })?,
+                )
+            } else {
+                Workspace::from_snapshot(tree, |token| {
+                    open_tabs += 1;
+                    if open_tabs > MAX_TABS {
+                        return None;
+                    }
+                    register(SavedTab::parse(token)?)
+                })?
+            };
+            sessions.insert(
+                index,
+                Session {
+                    workspace,
+                    ratio,
+                    memory: HashMap::new(),
+                    empty,
+                },
+            );
+        }
+        sessions.contains_key(&current).then_some(Self {
+            current,
+            server_list,
+            sessions,
+            tabs,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::shell;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn restart_restores_servers_and_duplicate_tabs_without_draft_text() {
+        let (mut v, s) = shell();
+        v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                s.server_list = true;
+                s.navigate(GENERAL, w, cx);
+                s.show_other(CHAT, w, cx);
+                s.views.hidden.insert(s.workspace.current().active());
+                s.switch_server(1, w, cx);
+                s.navigate(THEO, w, cx);
+            })
+        });
+        v.run_until_parked();
+        v.simulate_keystrokes("s e c r e t");
+        v.run_until_parked();
+        let saved = v.update(|_, cx| {
+            let s = s.read(cx);
+            assert_eq!(
+                s.editor(s.workspace.current().active()).read(cx).content,
+                "secret"
+            );
+            s.snapshot().unwrap()
+        });
+        assert!(!saved.contains("secret"));
+
+        let (mut v, s) = shell();
+        v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                let original = s.snapshot();
+                assert!(!s.restore_layout(
+                    &format!("{saved}\nFW 0.4 0 L 0 0 1 99:false:::"),
+                    w,
+                    cx
+                ));
+                assert_eq!(s.snapshot(), original);
+                assert!(s.restore_layout(&saved, w, cx));
+                assert_eq!(s.snapshot().unwrap(), saved);
+                let active = s.workspace.current().active();
+                assert_eq!(s.server, 1);
+                assert_eq!(s.views.routes[&active], THEO);
+                assert!(s.editor(active).read(cx).content.is_empty());
+                s.switch_server(0, w, cx);
+                let other = s.workspace.current().active();
+                assert!(s.views.hidden.contains(&other));
+                let first = s.workspace.root().leaf(CHAT).unwrap().active();
+                assert_ne!(first, other);
+                assert_eq!(s.views.routes[&first], GENERAL);
+                assert_eq!(s.views.routes[&other], GENERAL);
+                assert_eq!(s.views.history[&first].0.last(), Some(&DESIGN));
+            })
+        });
+        v.run_until_parked();
+    }
+
+    #[test]
+    fn moving_a_tab_waits_for_the_destination_and_preserves_reopen_history() {
+        let (mut v, source) = shell();
+        let request = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let capture = request.clone();
+        v.update(|_, cx| {
+            cx.subscribe(&source, move |_, event: &MoveToWindow, _| {
+                capture.replace(Some(event.clone()));
+            })
+            .detach();
+            source.update(cx, |s, cx| s.join_desktop(None, cx));
+        });
+        v.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-shift-n"
+        } else {
+            "ctrl-shift-n"
+        });
+        v.run_until_parked();
+        let request = request.take().unwrap();
+        v.update(|w, cx| {
+            source.update(cx, |s, cx| {
+                assert_eq!(s.workspace.current().active(), DESIGN);
+                let parsed = WindowLayout::parse(&request.layout, 11).unwrap();
+                assert_eq!(parsed.tabs.len(), 1);
+                assert_eq!(parsed.tabs[0].2.back, [GENERAL]);
+                s.finish_move(&request, false, w, cx);
+                assert_eq!(s.workspace.current().active(), DESIGN);
+                s.finish_move(&request, true, w, cx);
+                assert!(s.workspace.root().owner(DESIGN).is_none());
+                assert!(s.views.closed[0].is_empty());
+            })
+        });
+    }
+
+    #[test]
+    fn only_unambiguous_sessions_are_accepted() {
+        let empty = "v1 RS true\nRS 0.5 -";
+        assert!(WindowLayout::parse(empty, 11).unwrap().sessions[&0].empty);
+        for bad in [
+            "v1 RS true\nNB 0.5 -",
+            "v1 RS true\nRS 0.5 -\nRS 0.5 -",
+            "v1 RS true\nRS NaN -",
+            "v1 RS true\nRS 0.5 0 L 0 0 1 2:false:4::",
+            "v1 RS true\nRS 0.5 0 L 0 0 1 4:false:::1",
+        ] {
+            assert!(WindowLayout::parse(bad, 11).is_none(), "{bad}");
+        }
+        let at_limit = format!(
+            "v1 RS true\nRS 0.5 -\nNB 0.5 0 L 0 0 64{}",
+            " 2:false:::".repeat(64)
+        );
+        assert!(WindowLayout::parse(&at_limit, 11).is_some());
+        let over_limit = format!("{at_limit}\nOT 0.5 0 L 0 0 1 2:false:::");
+        assert!(WindowLayout::parse(&over_limit, 11).is_none());
+    }
+}

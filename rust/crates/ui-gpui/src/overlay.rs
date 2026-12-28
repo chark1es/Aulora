@@ -1,6 +1,6 @@
 use super::*;
 use commands::{modified, primary};
-use navigation::{monogram, title};
+use navigation::title;
 use std::{
     cell::Cell,
     rc::Rc,
@@ -85,7 +85,6 @@ pub(super) fn menu_button(
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Menu {
     Servers,
-    Elsewhere,
     Account,
     Tabs(Pane),
     Compose(Tab),
@@ -95,13 +94,17 @@ pub(super) enum Menu {
 #[derive(Clone, Copy)]
 enum Action {
     Server(usize),
-    Tab(Tab),
+    Tab(Tab, Option<&'static str>),
     Route(Tab),
     Cycle(bool),
+    Reopen,
+    MoveOut,
+    MoveNext,
+    Quit,
     Search,
-    Link,
     Jump,
     Setting,
+    UseTheme(Theme),
     Unread,
     Fixture,
 }
@@ -132,10 +135,12 @@ impl Item {
             Action::Cycle(false) if mac => "⌃Tab",
             Action::Cycle(true) => "Ctrl+Shift+Tab",
             Action::Cycle(false) => "Ctrl+Tab",
+            Action::MoveOut if mac => "⇧⌘N",
+            Action::MoveOut => "Ctrl+Shift+N",
+            Action::Reopen if mac => "⇧⌘T",
+            Action::Reopen => "Ctrl+Shift+T",
             Action::Search if mac => "⇧⌘F",
             Action::Search => "Ctrl+Shift+F",
-            Action::Link if mac => "⇧⌘L",
-            Action::Link => "Ctrl+Shift+L",
             _ => "",
         }
     }
@@ -146,10 +151,21 @@ pub(super) struct Popup {
     origin: FocusHandle,
     pub index: usize,
     handles: Vec<FocusHandle>,
+    items: Vec<Item>,
+    scroll: Option<ScrollHandle>,
     prefix: String,
     last: Instant,
 }
 impl Popup {
+    pub(super) fn reset_results(&mut self) {
+        if self.menu.is_none() {
+            self.index = 0;
+            if let Some(scroll) = &self.scroll {
+                scroll.scroll_to_item(0);
+            }
+        }
+    }
+
     fn type_ahead(&mut self, key: &str, prefix: bool, items: &[Item]) {
         let n = items.len();
         if !prefix || self.prefix == key {
@@ -175,7 +191,7 @@ fn dismiss_key(key: &str, m: Modifiers) -> bool {
 }
 fn menu_name(menu: Menu) -> &'static str {
     match menu {
-        Menu::Servers | Menu::Elsewhere => "Servers",
+        Menu::Servers => "Servers",
         Menu::Account => "Account",
         Menu::Tabs(_) => "All tabs",
         Menu::Compose(_) => "Add to message",
@@ -229,26 +245,24 @@ impl Shell {
             "Invisible",
             "Microphone",
             "Speaker",
-            "Show server list",
-            "Settings",
-            "Sign out",
         ]
-        .map(|n| {
-            Item::new(
-                n,
-                if n == "Show server list" {
-                    Setting
-                } else {
-                    Fixture
-                },
-            )
-        })
-        .into()
+        .map(|n| Item::new(n, Fixture))
+        .into_iter()
+        .chain(Self::theme_items())
+        .chain([
+            Item::new("Show server list", Setting),
+            Item::new("Settings", Fixture),
+            Item::new("Sign out", Fixture),
+        ])
+        .collect()
     }
-    fn menu_items(&self, menu: Menu) -> Vec<Item> {
+    fn theme_items() -> [Item; 3] {
+        theme::CHOICES.map(|(label, theme)| Item::new(label, Action::UseTheme(theme)))
+    }
+    fn menu_items(&self, menu: Menu, w: &Window) -> Vec<Item> {
         use self::Action::*;
         match menu {
-            Menu::Servers | Menu::Elsewhere => SERVERS
+            Menu::Servers => SERVERS
                 .iter()
                 .enumerate()
                 .map(|(i, (_, n))| Item::new(n, Server(i)))
@@ -266,18 +280,36 @@ impl Shell {
             .map(|n| Item::new(n, Fixture))
             .into(),
             Menu::Message(..) => vec![Item::new("Mark unread", Unread)],
-            Menu::Tabs(p) => self
-                .workspace
-                .root()
-                .leaf(p)
-                .unwrap()
-                .tabs()
-                .iter()
-                .map(|t| Item::new(title(self.views.routes[t]), Tab(*t)))
-                .collect(),
+            Menu::Tabs(p) => {
+                let mut items = vec![];
+                let mut add = |pane, group| {
+                    let leaf = self.workspace.root().leaf(pane).unwrap();
+                    items.extend(
+                        leaf.tabs()
+                            .iter()
+                            .map(|t| Item::new(title(self.views.routes[t]), Tab(*t, group))),
+                    );
+                };
+                add(p, None);
+                let width = self.width(w);
+                let columns = self.columns(width);
+                if columns.collapsed(width) {
+                    for (i, (pane, _)) in columns.iter().enumerate() {
+                        if pane != p {
+                            let group = if columns.count == 2 {
+                                "Other pane"
+                            } else {
+                                ["Pane 1", "Pane 2", "Pane 3", "Pane 4"][i]
+                            };
+                            add(pane, Some(group));
+                        }
+                    }
+                }
+                items
+            }
         }
     }
-    fn results(&self, new: bool, cx: &App) -> Vec<Item> {
+    fn results(&self, new: bool, w: &Window, cx: &App) -> Vec<Item> {
         let q = self.query.read(cx).content.to_lowercase();
         let mut items = vec![];
         for (label, route) in [
@@ -295,6 +327,22 @@ impl Shell {
         ] {
             items.push(Item::new(label, Action::Route(route)))
         }
+        if !q.is_empty() {
+            for route in [
+                INBOX,
+                GUIDE,
+                MEETINGS,
+                CALENDAR,
+                GITHUB,
+                Tab(11),
+                Tab(13),
+                Tab(14),
+                Tab(15),
+                Tab(17),
+            ] {
+                items.push(Item::new(navigation::title(route), Action::Route(route)));
+            }
+        }
         if !new {
             items.extend(
                 SERVERS
@@ -305,11 +353,23 @@ impl Shell {
             );
             if !q.is_empty() {
                 items.extend([
-                    Item::new("Search messages", Action::Search),
-                    Item::new("Insert link", Action::Link),
+                    Item::new("Search workspace", Action::Search),
                     Item::new("Next tab", Action::Cycle(false)),
                     Item::new("Previous tab", Action::Cycle(true)),
                 ]);
+                items.extend(Self::theme_items());
+                if self.shared_chat.is_some() {
+                    if self.can_move_out() {
+                        items.push(Item::new("Move tab to new window", Action::MoveOut));
+                    }
+                    if self.next_window(w, cx).is_some() {
+                        items.push(Item::new("Move tab to next window", Action::MoveNext));
+                    }
+                    items.push(Item::new("Quit Aulora", Action::Quit));
+                }
+                if !self.views.closed[self.server].is_empty() {
+                    items.push(Item::new("Reopen closed tab", Action::Reopen));
+                }
             }
         }
         items.retain(|item| item.label.to_lowercase().contains(&q));
@@ -334,13 +394,24 @@ impl Shell {
     }
     /// Focus that an assistive technology moved out of an open menu and its
     /// button dismisses it, and stays where it went (I-4).
-    pub(super) fn dismiss_abandoned_menu(&mut self, w: &Window, cx: &App) {
+    pub(super) fn dismiss_abandoned_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.popup.as_ref().filter(|p| p.menu.is_some()) else {
             return;
         };
         let inside = |f: FocusHandle| f == p.origin || p.handles.contains(&f);
         if w.focused(cx).is_some_and(|f| !inside(f)) {
             self.set_popup(None, w);
+        } else if let Some(Menu::Tabs(_)) = p.menu {
+            // Crossing the split threshold changes the list and its focus handles.
+            let width = self.width(w);
+            let columns = self.columns(width);
+            let grouped = matches!(
+                p.items.last().map(|i| i.action),
+                Some(Action::Tab(_, Some(_)))
+            );
+            if grouped != (columns.count > 1 && columns.collapsed(width)) {
+                self.dismiss(w, cx);
+            }
         }
     }
     /// Whether the palette covers everything behind it.
@@ -357,10 +428,11 @@ impl Shell {
         if let Menu::Tabs(pane) = menu {
             self.workspace.focus(pane)
         }
-        let count = self.menu_items(menu).len();
+        let items = self.menu_items(menu, w);
+        let count = items.len();
         let selected = match menu {
             Menu::Account => 1,
-            Menu::Servers | Menu::Elsewhere => self.server,
+            Menu::Servers => self.server,
             Menu::Tabs(p) => {
                 let l = self.workspace.root().leaf(p).unwrap();
                 l.tabs().iter().position(|t| *t == l.active()).unwrap()
@@ -379,6 +451,12 @@ impl Shell {
             origin,
             index,
             handles,
+            items,
+            scroll: matches!(menu, Menu::Tabs(_)).then(|| {
+                let scroll = ScrollHandle::new();
+                scroll.scroll_to_item(index);
+                scroll
+            }),
             prefix: String::new(),
             last: Instant::now(),
         };
@@ -412,6 +490,8 @@ impl Shell {
             origin,
             index: 0,
             handles: vec![],
+            items: vec![],
+            scroll: Some(ScrollHandle::new()),
             prefix: String::new(),
             last: Instant::now(),
         };
@@ -438,10 +518,15 @@ impl Shell {
                 self.server_list = !self.server_list;
                 cx.notify()
             }
+            Action::UseTheme(theme) => self.use_theme(theme, cx),
             Action::Server(i) => self.switch_server(i, w, cx),
-            Action::Tab(t) => self.command(Command::SelectTab(t), w, cx),
+            Action::Tab(t, _) => self.command(Command::SelectTab(t), w, cx),
             Action::Route(t) => self.visit(t, false, new, m.shift, w, cx),
             Action::Cycle(prev) => self.cycle(prev, w, cx),
+            Action::Reopen => self.reopen_tab(w, cx),
+            Action::MoveOut => self.move_to_window(cx),
+            Action::MoveNext => self.move_to_next_window(w, cx),
+            Action::Quit => cx.quit(),
             Action::Search => w.focus(&self.search.focus_handle(cx), cx),
             Action::Unread => {
                 if let Some(Menu::Message(tab, id)) = menu {
@@ -454,11 +539,12 @@ impl Shell {
             _ => {}
         }
     }
-    fn popup_items(&self, cx: &App) -> Vec<Item> {
-        if let Some(menu) = self.menu() {
-            self.menu_items(menu)
+    fn popup_items(&self, w: &Window, cx: &App) -> Vec<Item> {
+        let popup = self.popup.as_ref().unwrap();
+        if popup.menu.is_some() {
+            popup.items.clone()
         } else {
-            self.results(self.popup.as_ref().unwrap().new, cx)
+            self.results(popup.new, w, cx)
         }
     }
     pub(super) fn popup_key(
@@ -473,7 +559,7 @@ impl Shell {
             self.dismiss(w, cx);
             return false;
         }
-        let items = self.popup_items(cx);
+        let items = self.popup_items(w, cx);
         let p = self.popup.as_mut().unwrap();
         let n = items.len().max(1);
         let plain = m == Modifiers::default();
@@ -502,10 +588,13 @@ impl Shell {
             }
             _ => {}
         }
-        if let Some(p) = &self.popup
-            && let Some(handle) = p.handles.get(p.index)
-        {
-            w.focus(handle, cx)
+        if let Some(p) = &self.popup {
+            if let Some(scroll) = &p.scroll {
+                scroll.scroll_to_item(p.index);
+            }
+            if let Some(handle) = p.handles.get(p.index) {
+                w.focus(handle, cx)
+            }
         }
         cx.notify();
         true
@@ -514,3 +603,28 @@ impl Shell {
 mod render;
 #[cfg(test)]
 pub(crate) use render::TEST_RING;
+
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn jump_scrolls_to_the_wrapped_selection_and_back_on_filtering() {
+    let (mut view, shell) = crate::tests::shell();
+    view.simulate_resize(size(px(1100.), px(540.)));
+    view.update(|w, cx| shell.update(cx, |s, cx| s.palette(false, w, cx)));
+    view.simulate_keystrokes("a up");
+    view.run_until_parked();
+    let scroll = view.read(|cx| {
+        shell
+            .read(cx)
+            .popup
+            .as_ref()
+            .unwrap()
+            .scroll
+            .clone()
+            .unwrap()
+    });
+    assert!(scroll.offset().y < px(0.));
+    assert!(scroll.offset().y + scroll.max_offset().y <= px(8.));
+    view.simulate_keystrokes("backspace");
+    view.run_until_parked();
+    assert_eq!(scroll.offset().y, px(0.));
+}

@@ -51,11 +51,11 @@ fn document_structure_and_timeline() {
     let lists = role("List");
     assert_eq!(lists.len(), 1);
     let children = lists[0]["children"].as_array().unwrap();
-    assert_eq!(children.len(), 4);
+    assert_eq!(children.len(), 5);
     for (i, child) in children.iter().enumerate() {
         let a = &nodes[child.as_str().unwrap()]["aria"];
         assert_eq!(a["role"], "ListItem");
-        assert_eq!(a["position_in_set"], 997 + i);
+        assert_eq!(a["position_in_set"], 996 + i);
         assert_eq!(a["size_of_set"], 1000);
     }
 }
@@ -200,13 +200,13 @@ fn repeated_announcements_clear_for_one_frame_and_expire_independently() {
 }
 
 #[test]
-fn insert_link_keeps_the_call_toast_until_its_own_deadline() {
+fn document_find_keeps_the_call_toast_until_its_own_deadline() {
     let (mut view, shell) = shell();
     let toast = |v: &mut VisualTestContext| v.update(|_, cx| shell.read(cx).feedback.toast);
     view.shell_keys("f6 shift-tab end left ctrl-shift-m");
     assert_eq!(live_label(&tree(&mut view), None), "Microphone muted");
     assert_eq!(toast(&mut view), Some("Microphone muted"));
-    assert_focus(&mut view, "Insert link");
+    assert_focus(&mut view, "find-document");
     advance(&mut view, 1);
     press(&mut view, "space");
     assert_eq!(live_label(&tree(&mut view), None), "Microphone muted");

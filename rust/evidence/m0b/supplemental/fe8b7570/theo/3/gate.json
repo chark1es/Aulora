@@ -1,0 +1,26 @@
+{
+  "sample_seconds": 5,
+  "limit_busy_cpus": 1.2,
+  "timeout_seconds": 160,
+  "client_cpus": "0,1",
+  "sampler": "client CPU tick fractions",
+  "docker_gomaxprocs": 1,
+  "xvfb": "private mount namespace",
+  "max_load_per_cpu": 0.5,
+  "host_cpus": 4,
+  "load1": [
+    2.72900390625,
+    2.51025390625,
+    2.30908203125,
+    2.1240234375,
+    1.95361328125
+  ],
+  "samples": [
+    0.006,
+    0.0040040080160320644,
+    0.002004008016032064,
+    0.0040000160000639995,
+    0.003992015968063872
+  ],
+  "elapsed": 25.004411088000097
+}

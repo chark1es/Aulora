@@ -1,0 +1,101 @@
+[package]
+name = "aulora-mobile-ios"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Everything is iOS-only, so host workspace builds gain no dependencies.
+[target.'cfg(target_os = "ios")'.dependencies]
+aulora-chat = { path = "../../crates/chat" }
+aulora-tokens = { path = "../../crates/tokens" }
+block2 = "0.6.2"
+objc2 = "0.6.5"
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-foundation]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "NSArray",
+    "NSAttributedString",
+    "NSDictionary",
+    "NSGeometry",
+    "NSIndexPath",
+    "NSObject",
+    "NSPathUtilities",
+    "NSRange",
+    "NSString",
+    "objc2-core-foundation",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-ui-kit]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "NSAttributedString",
+    "NSIndexPath_UIKitAdditions",
+    "NSLayoutAnchor",
+    "NSLayoutConstraint",
+    "UIAccessibility",
+    "UIAccessibilityConstants",
+    "UIAccessibilityCustomAction",
+    "UIAction",
+    "UIApplication",
+    "UIBackgroundConfiguration",
+    "UIBarAppearance",
+    "UIBarButtonItem",
+    "UIBarItem",
+    "UIButton",
+    "UIButtonConfiguration",
+    "UIColor",
+    "UIContentConfiguration",
+    "UIContentSizeCategory",
+    "UIContentSizeCategoryAdjusting",
+    "UIContextMenuConfiguration",
+    "UIControl",
+    "UIFont",
+    "UIFontDescriptor",
+    "UIGeometry",
+    "UIImage",
+    "UIInteraction",
+    "UIInterface",
+    "UIKeyboardLayoutGuide",
+    "UILabel",
+    "UILargeContentViewer",
+    "UILayoutGuide",
+    "UIListContentConfiguration",
+    "UIListContentTextProperties",
+    "UIMenu",
+    "UIMenuElement",
+    "UINavigationBar",
+    "UINavigationBarAppearance",
+    "UINavigationController",
+    "UINavigationItem",
+    "UIPasteboard",
+    "UIResponder",
+    "UIScene",
+    "UISceneOptions",
+    "UISceneSession",
+    "UIScrollView",
+    "UISearchBar",
+    "UISearchController",
+    "UISearchTextField",
+    "UIStackView",
+    "UITableView",
+    "UITableViewCell",
+    "UITableViewController",
+    "UITableViewHeaderFooterView",
+    "UITextField",
+    "UITextInput",
+    "UITextInputTraits",
+    "UITextView",
+    "UITrackingLayoutGuide",
+    "UITraitCollection",
+    "UIView",
+    "UIViewController",
+    "UIWindow",
+    "UIWindowScene",
+]

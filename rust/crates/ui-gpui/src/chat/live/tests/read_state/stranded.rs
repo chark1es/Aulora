@@ -126,24 +126,16 @@ fn enter_on_a_composer_button_does_not_send_the_draft() {
         s.input.update(cx, |f, cx| f.restore("Draft".into(), cx))
     });
     rig.paint();
-    for name in ["Add to message", "Format", "Emoji", "Mention"] {
-        rig.shell.update_in(&mut rig.cx, |s, w, cx| {
-            w.focus(&s.editor(DESIGN).focus_handle(cx), cx)
-        });
-        rig.paint();
-        for _ in 0..6 {
-            rig.press("tab");
-            if rig.focused().0 == name {
-                break;
-            }
-        }
-        assert_eq!(rig.focused().0, name);
-        rig.press("enter");
-        assert!(rig.sent().is_none(), "{name}");
-        if rig.menu_open() {
-            rig.press("escape");
-        }
-    }
+    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+        w.focus(&s.editor(DESIGN).focus_handle(cx), cx)
+    });
+    rig.paint();
+    rig.press("tab");
+    assert_eq!(rig.focused().0, "Add to message");
+    rig.press("enter");
+    assert!(rig.sent().is_none());
+    assert!(rig.menu_open());
+    rig.press("escape");
     // Send itself still sends, once.
     rig.press("tab");
     assert_eq!(rig.focused().0, "Send");

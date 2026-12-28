@@ -37,7 +37,7 @@ follow reorder with Ctrl+W (Cmd+W on Mac). For servers, open the account
 menu and toggle Show server list. Inspect the Servers and Features tab lists,
 Left pane tabs and Right pane tabs, the Conversations navigation and the
 selected destination. Check positions, list totals, level-one headings and
-the Paragraph listbox hint. Undo and Redo have no pressed state. In the
+the document tools. In the
 initial view Forward and Send are disabled and skipped by Tab. From
 a fresh launch, Back opens general, disables itself and enables Forward.
 Forward returns to design-review. Back is unavailable on the other seeded
@@ -45,8 +45,7 @@ tabs. Check each direct-message row for presence in the accessible name
 alone. Mira Solen, Theo Park and Nina Vale are Online. Liv Chen is Away.
 Confirm each status is spoken once. For Theo, listen for Online before
 the unread count.
-Nina’s Eyes reaction leads directly to React. Only Mira has an Add
-reaction stop. Focus on Nina’s message speaks “New messages. Nina Vale,
+Nina’s Eyes reaction leads directly to Reply and Copy message. Focus on Nina’s message speaks “New messages. Nina Vale,
 10:28 AM.” before the text, because the first unseen message names the
 New line. Object navigation inside Nina’s message reaches the New
 line before Eyes as a separator named “New messages”, with no value or
@@ -54,16 +53,12 @@ action and no Tab stop. AT-SPI and UIA report Separator. macOS reports
 AccessKit’s splitter role with the role description “separator”, so
 VoiceOver says “separator”.
 
-From Document options press Tab once to enter the horizontal Formatting
-toolbar at Undo. Confirm the Read only status and the following description
-on the toolbar and all eight disabled buttons. “Read only. Editing isn't
-available for this document.” Use Right to visit each button including
-Redo, wrapping to Undo. Left wraps to Bulleted list. Home and End go to
-Undo and Bulleted list. Move Left to Insert link. Enter and Space must
-leave the selection and pressed states unchanged and make no announcement.
-Tab goes to the paper. Shift+Tab returns to Insert link. Shift+Tab again
-goes to Document options. Restart to reset the toolbar stop before the
-manifest traversal.
+From the last tab-strip control, press Tab once to enter Document tools at
+Find in document. Right moves to Copy document text. Tab goes to the
+paper. Shift+Tab returns to Copy document text. Left or Home selects Find.
+Enter opens the document search. Escape returns to Find in document.
+Right and Enter copy the document text. Check the clipboard and the
+Document copied announcement. Restart before the manifest traversal.
 
 For each of these states, start on the divider. Press Tab for each F entry
 in order and Shift+Tab to return. Navigate static and disabled nodes in object order with
@@ -110,14 +105,16 @@ Read each `!` line as the popup name, background state, expanded button
 and trapped focus target. Decode underscores in the button name as spaces.
 Inspect the full declared background and popup in each state. Right All
 tabs uses the Roadmap background with the right pane focused. Open the
-title-bar server switcher, the other-servers chip (elsewhere),
+title-bar server switcher,
 Eli Rowan's account menu, Add to message and All tabs in each pane. Check
 the opener changes to expanded and returns to collapsed after Escape, and
 after activating it again, by pointer or with the reader, with focus left on
 it.
 Check the menu name and the checked item. Up and Down wrap, Home and End
 reach the boundaries, and Escape returns to the opener. In the switcher,
-press N to select North Bay. Enter switches to it. Fixture entries such
+press N to select North Bay. Enter switches to it. In the account menu,
+exactly one of Dark theme, Light theme and Match system theme is checked.
+Enter on another returns to the account button and announces the change. Fixture entries such
 as Upload a file only dismiss the menu.
 
 Use Ctrl+K for palette and Ctrl+T for newTab (Cmd on Mac). Check the named
@@ -125,11 +122,11 @@ modal dialog, expanded combobox, Results list and selected option. The GPUI
 dump keeps the background under a hidden Workspace group. Readers must skip
 that subtree. Tab, Shift+Tab, F6 and Ctrl+Tab must all leave focus in the
 query field and the selected option unchanged.
-For tabCommands, searchCommand and linkCommand open Jump and type `tab`,
-`search` and `link` respectively. Verify Next tab and Previous tab by
+For tabCommands and searchCommand open Jump and type `tab` and
+`search` respectively. Verify Next tab and Previous tab by
 pressing Enter on each in separate runs from design-review. Expect Launch
-board and Field trip itinerary and packing list respectively. Search messages
-focuses title-bar search. Insert link only returns focus in this fixture.
+board and Field trip itinerary and packing list respectively. Search workspace
+focuses title-bar search.
 Check Escape and the return target on each restart.
 
 ### Live jump control

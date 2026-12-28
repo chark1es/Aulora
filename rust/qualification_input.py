@@ -17,7 +17,8 @@ class NativeInput(unittest.TestCase):
         self.assertEqual(steps[9], (1, 16, "move", "divider", 872, 333))
         self.assertEqual([s[2] for s in steps[-3:]], ["board", "alt-shift-left", "ctrl-w"])
         self.assertEqual([s[3] for s in steps[-11:-3]],
-                         ["paper", "Undo", "Redo", "paper", "Redo", "Undo", "paper", "composer"])
+                         ["paper", "find-document", "copy-document", "paper",
+                          "copy-document", "find-document", "paper", "composer"])
         row = {"cycle": "0", "delay_ms": "16", "action": "move", "expected": "divider", "focus": "divider",
                "x": "904", "y": "333", "ok": "true", "timing_ok": "true", "actual_us": "16230"}
         os_replay.check(row, steps[3], 16000)

@@ -155,8 +155,7 @@ fn check_abandoned_presses(
 #[test]
 fn a_second_click_closes_every_menu() {
     for (menu, other) in [
-        (Menu::Servers, Menu::Elsewhere),
-        (Menu::Elsewhere, Menu::Tabs(DRIVE)),
+        (Menu::Servers, Menu::Tabs(DRIVE)),
         (Menu::Account, Menu::Tabs(CHAT)),
         (Menu::Tabs(CHAT), Menu::Tabs(DRIVE)),
         (Menu::Tabs(DRIVE), Menu::Compose(DESIGN)),
@@ -184,7 +183,6 @@ fn bounds(v: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
 fn every_menu_insets_its_items_by_four_pixels() {
     for menu in [
         Menu::Servers,
-        Menu::Elsewhere,
         Menu::Account,
         Menu::Tabs(CHAT),
         Menu::Tabs(DRIVE),

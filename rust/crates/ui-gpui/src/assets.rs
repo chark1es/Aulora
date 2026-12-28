@@ -21,24 +21,15 @@ pub fn fonts(cx: &App) {
 }
 fn editing_icon(name: &str) -> &'static [u8] {
     match name {
-        "type" => include_bytes!("../assets/type.svg"),
+        "copy" => include_bytes!("../assets/copy.svg"),
         "send" => include_bytes!("../assets/send.svg"),
         "comment" => include_bytes!("../assets/comment.svg"),
-        "undo" => include_bytes!("../assets/undo.svg"),
-        "redo" => include_bytes!("../assets/redo.svg"),
-        "bold" => include_bytes!("../assets/bold.svg"),
-        "italic" => include_bytes!("../assets/italic.svg"),
-        "under" => include_bytes!("../assets/under.svg"),
-        "link" => include_bytes!("../assets/link.svg"),
-        "list" => include_bytes!("../assets/list.svg"),
-        "align" => include_bytes!("../assets/align.svg"),
         "pen" => include_bytes!("../assets/pen.svg"),
         "check" => include_bytes!("../assets/check.svg"),
-        "cloud" => include_bytes!("../assets/cloud.svg"),
         _ => panic!("unknown icon {name}"),
     }
 }
-pub fn icon(name: &str) -> Svg {
+pub fn icon(colors: super::Colors, name: &str) -> Svg {
     let bytes: &[u8] = match name {
         "side" => include_bytes!("../assets/side.svg"),
         "split" => include_bytes!("../assets/split.svg"),
@@ -46,12 +37,10 @@ pub fn icon(name: &str) -> Svg {
         "right" => include_bytes!("../assets/right.svg"),
         "down" => include_bytes!("../assets/down.svg"),
         "up" => include_bytes!("../assets/up.svg"),
-        "switch" => include_bytes!("../assets/switch.svg"),
         "minus" => include_bytes!("../assets/minus.svg"),
         "maximize" => include_bytes!("../assets/maximize.svg"),
         "x" => include_bytes!("../assets/x.svg"),
         "search" => include_bytes!("../assets/search.svg"),
-        "bell" => include_bytes!("../assets/bell.svg"),
         "chat" => include_bytes!("../assets/chat.svg"),
         "video" => include_bytes!("../assets/video.svg"),
         "board" => include_bytes!("../assets/board.svg"),
@@ -66,12 +55,7 @@ pub fn icon(name: &str) -> Svg {
         "mic" => include_bytes!("../assets/mic.svg"),
         "hangup" => include_bytes!("../assets/hangup.svg"),
         "headphones" => include_bytes!("../assets/headphones.svg"),
-        "settings" => include_bytes!("../assets/settings.svg"),
-        "people" => include_bytes!("../assets/people.svg"),
-        "pin" => include_bytes!("../assets/pin.svg"),
         "more" => include_bytes!("../assets/more.svg"),
-        "download" => include_bytes!("../assets/download.svg"),
-        "smile" => include_bytes!("../assets/smile.svg"),
         "react" => include_bytes!("../assets/react.svg"),
         "reply" => include_bytes!("../assets/reply.svg"),
         "at" => include_bytes!("../assets/at.svg"),
@@ -79,7 +63,7 @@ pub fn icon(name: &str) -> Svg {
     };
     svg()
         .data(bytes)
-        .text_color(gpui::rgb(aulora_tokens::RAIL_TEXT.0))
+        .text_color(super::c(colors.rail_text))
         .size(px(16.))
         .flex_none()
 }

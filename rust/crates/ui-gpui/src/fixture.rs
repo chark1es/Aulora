@@ -21,6 +21,13 @@ pub const SERVERS: [(&str, &str); 4] = [
 ];
 // The frozen frame reserves 568 px for Drive at the reference width.
 pub const INITIAL_RATIO: f32 = 808. / 1376.;
+pub fn conversation(route: Tab) -> Option<&'static aulora_chat::Conversation> {
+    let title = navigation::title(route);
+    aulora_chat::DIRECTORY
+        .iter()
+        .find(|c| c.title.trim_start_matches('#') == title)
+}
+
 pub const fn feature(route: Tab) -> Tab {
     match route {
         GUIDE => ROADMAP,
@@ -45,5 +52,6 @@ pub enum Command {
     Activate(Tab),
     SelectTab(Tab),
     Close(Tab),
+    MovedOut(Tab),
     Move(Tab, Pane, usize),
 }

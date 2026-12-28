@@ -1,11 +1,44 @@
-# M0b Linux diagnostics · 17–23 December 2026
+# M0b Linux diagnostics · 17–26 December 2026
 
-The [latest registered series](palette-tests.md) covers build `f7175447`,
+The latest [registered series](xvfb/9f0d40d0/operator.log) covers offline
+message editing in client build [`9f0d40d0`](inputs.txt).
+The [Ubuntu 24.04 runner](https://github.com/chark1es/Aulora/actions/runs/51924544602/job/160539401200)
+denied the private mount setup before the series started. The
+[Ubuntu 22.04 runner](https://github.com/chark1es/Aulora/actions/runs/51924640153/job/160539795535)
+ran the unchanged [series plan](../../m0b/series.sh). All six attempts per
+direction passed the quiet-host gate and failed during capture with
+`ExceptionGroup`. Neither direction has a p95, median or qualifying result.
+
+In each [Mira](supplemental/9f0d40d0/mira/1/traces.json) and
+[Theo](supplemental/9f0d40d0/theo/1/traces.json) trial, each client recorded
+1,000 deliveries, 1,000 distinct painted message IDs and zero Xvfb screen
+samples. All six observer requests per trial were denied. The
+[separate Linux diagnostic](https://github.com/chark1es/Aulora/actions/runs/51924640153/job/160539818819)
+recorded 1,000 displays per client with no duplicates. That single run
+does not establish presentation latency for the registered series.
+The retained pair from `f7175447` remains historical.
+
+The previous [registered series](xvfb/fe8b7570/operator.log) covers native
+client build `fe8b7570`. The [Ubuntu 22.04 runner](https://github.com/chark1es/Aulora/actions/runs/51908314406/job/160487587742)
+ran the unchanged [series plan](../../m0b/series.sh). All twelve trials
+passed the quiet-host gate and failed during capture with `ExceptionGroup`.
+Mira completed 0 of 6 attempts and Theo completed 0 of 6. Neither direction
+has a p95, median or retained result for this build.
+
+The [attempt ledger](attempts.json) includes every trial in order. The
+[Mira](supplemental/fe8b7570/mira/1/traces.json) and
+[Theo](supplemental/fe8b7570/theo/1/traces.json) traces show 1,000 deliveries
+and distinct painted message IDs per client and six observer denials per
+trial. Neither client recorded any Xvfb screen samples. The traces cannot
+establish presentation latency or the cause of the missing samples.
+The retained pair below is historical. Physical qualification remains open.
+
+The [palette-test series](palette-tests.md) covers build `f7175447`,
 which only changes how four read-state tests open the palette. Mira trial 1
 and Theo trial 1 were clean, so each direction completed 3 of 3 attempts,
 and the two form the retained pair in the top-level sender directories. No
-launch failed before the gate. Strict verification passes with and
-without `--require-retained`. The `33c4896a` pair is archived under
+launch failed before the gate. Strict verification passed with and
+without `--require-retained` while that build was current. The `33c4896a` pair is archived under
 `supplemental/33c4896a`.
 
 The [Mark unread series](mark-unread.md) covers build `33c4896a`,
@@ -96,8 +129,8 @@ The [reading-rule series](reading-rule.md) covers build `9c594d1a`,
 which carries the paint-based reading rule and the retained-pair merge
 fix. Mira completed 2/3 and Theo 3/3. Mira trial 1 was rejected as
 `HostBusy`. Every completed trial was clean, so Mira trial 2 and Theo
-trial 1 form a new retained pair in the top-level sender directories.
-Strict verification passes with and without `--require-retained`. The
+trial 1 formed the retained pair until `760470d3`.
+Strict verification passed with and without `--require-retained` at the time. The
 previous `5ebc6ec2` pair is archived under `supplemental/5ebc6ec2`.
 
 The [retained-binding series](retained-binding.md) covers build `975142b7`.
@@ -596,7 +629,7 @@ the next worker tick after confirmation.
 An older unarchived run on `03211b69` reportedly measured 212.17 ms
 during qualification tests. Its traces remain unverifiable.
 
-## Correctness and provenance
+## Correctness and provenance of the historical pair at `f7175447`
 
 In each direction the proxy dropped 100 first acknowledgements and
 verified every retry against its original command. The 1,100 attempts
@@ -613,7 +646,9 @@ either directory must fall within the single span in which `f7175447`
 was current. The [runbook](../../m0b/README.md) describes the rule. Run
 `python -B m0b/provenance.py --build --verify --strict` from rust/ on the capture
 host with full Git history to verify the traces and executables. Adding
-`--require-retained` also passes, since `f7175447` has its own pair.
+`--require-retained` passed when `f7175447` was current. It fails on
+both `fe8b7570` and `9f0d40d0` because neither direction produced a
+qualifying capture.
 These are local diagnostics, so a dedicated runner is still needed for
 Checkpoint B.
 See the [runbook](../../server/README.md) for capture and reference checks.

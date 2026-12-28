@@ -5,9 +5,14 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+aulora-board = { path = "../board" }
+aulora-notes = { path = "../notes" }
+aulora-schedule = { path = "../schedule" }
+aulora-chat = { path = "../chat" }
 aulora-sync = { path = "../sync" }
 gpui.workspace = true
 aulora-workspace = { path = "../workspace" }
+aulora-text-layout = { path = "../text-layout" }
 aulora-tokens = { path = "../tokens" }
 unicode-segmentation = "1"
 

@@ -1,0 +1,26 @@
+2026-12-26T08:57:55Z plan fixed; build 9f0d40d0516806541a228b267036fc9c0125a5b5; load 4.47; Xvfb /usr/bin/Xvfb; xkbcomp /usr/bin/xkbcomp
+2026-12-26T08:58:03Z start mira trial 1 after 0s wait, load 4.17, container m0b-series-mira-1 port 32768
+2026-12-26T09:00:49Z end mira trial 1 exit 1, phase capture, failure ExceptionGroup, digest 8ef23459c1f9c7adb6e3819756dbe374caec03070daf917fdc3e2f6311a492ae, load 2.25
+2026-12-26T09:00:53Z start theo trial 1 after 0s wait, load 2.07, container m0b-series-theo-1 port 32769
+2026-12-26T09:02:56Z end theo trial 1 exit 1, phase capture, failure ExceptionGroup, digest ef7f43bdc659d0787b676ef9495d5da8e9f8a01d199d2f984da3dced4329ed2e, load 1.51
+2026-12-26T09:03:00Z start mira trial 2 after 0s wait, load 1.55, container m0b-series-mira-2 port 32770
+2026-12-26T09:05:03Z end mira trial 2 exit 1, phase capture, failure ExceptionGroup, digest 7a6222b6be92aea9c6755721521ea369701e39cb685a7882f5866bf7e7eb8472, load 2.44
+2026-12-26T09:05:07Z start theo trial 2 after 0s wait, load 2.25, container m0b-series-theo-2 port 32771
+2026-12-26T09:07:15Z end theo trial 2 exit 1, phase capture, failure ExceptionGroup, digest 75997b0f5d3caa09dcc6056e38dc9023144878dcb311e0f9a78e442d10975af3, load 1.40
+2026-12-26T09:07:19Z start mira trial 3 after 0s wait, load 1.37, container m0b-series-mira-3 port 32772
+2026-12-26T09:09:23Z end mira trial 3 exit 1, phase capture, failure ExceptionGroup, digest 6f9ad7173b553b6445bc7128e1e55be0c083537541752e8da7da5e03d25c4ead, load 1.44
+2026-12-26T09:09:26Z start theo trial 3 after 0s wait, load 1.44, container m0b-series-theo-3 port 32773
+2026-12-26T09:11:30Z end theo trial 3 exit 1, phase capture, failure ExceptionGroup, digest 21e89e8a9f8af785a387daa16cf850c253284bd2b3125029d3187645b3af9095, load 1.60
+2026-12-26T09:11:33Z start mira trial 4 after 0s wait, load 1.47, container m0b-series-mira-4 port 32774
+2026-12-26T09:13:37Z end mira trial 4 exit 1, phase capture, failure ExceptionGroup, digest 19f3b784759794447387a9f701f267f3f9c9475fd6effb77b635d74b974ed08e, load 1.83
+2026-12-26T09:13:40Z start theo trial 4 after 0s wait, load 1.83, container m0b-series-theo-4 port 32775
+2026-12-26T09:15:44Z end theo trial 4 exit 1, phase capture, failure ExceptionGroup, digest 01cfcdaa750c2ea788edcf9da846bc4a54a695bf9362e7f505d39bee940d9065, load 1.00
+2026-12-26T09:15:47Z start mira trial 5 after 0s wait, load 0.92, container m0b-series-mira-5 port 32776
+2026-12-26T09:17:51Z end mira trial 5 exit 1, phase capture, failure ExceptionGroup, digest c241fa5c4c18131dc1466249f69c0b25e87871a0b43a70806134dbc7b6059183, load 1.79
+2026-12-26T09:17:54Z start theo trial 5 after 0s wait, load 1.73, container m0b-series-theo-5 port 32777
+2026-12-26T09:19:58Z end theo trial 5 exit 1, phase capture, failure ExceptionGroup, digest ef6e716081025d533121b5619915cab9210b517475bbe9783253df6b4dfdba8e, load 0.68
+2026-12-26T09:20:01Z start mira trial 6 after 0s wait, load 0.68, container m0b-series-mira-6 port 32778
+2026-12-26T09:22:05Z end mira trial 6 exit 1, phase capture, failure ExceptionGroup, digest 8d8fea21c8470ec6567fb5455040d4cf9cbc87ddaf201ef4864b295f31717d1b, load 1.87
+2026-12-26T09:22:09Z start theo trial 6 after 0s wait, load 1.72, container m0b-series-theo-6 port 32779
+2026-12-26T09:24:12Z end theo trial 6 exit 1, phase capture, failure ExceptionGroup, digest a291578b3db7604a378dd44d127d9121923825b052e12fb10069e3fd5a94077e, load 1.89
+2026-12-26T09:24:13Z series finished: mira 6, theo 6

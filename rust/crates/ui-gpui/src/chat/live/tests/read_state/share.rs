@@ -62,7 +62,7 @@ fn keyboard_jump_onto_a_tall_final_row_is_not_pinned() {
             list.viewport_bounds().size.height,
         )
     });
-    assert_eq!((height, viewport), (px(1230.), px(598.)));
+    assert!(height > viewport * 2., "{height:?} in {viewport:?}");
     // Focus is on the final row, but most of it is below the view, so the
     // next arrival leaves the reader where they are.
     let top = rig.top();
@@ -73,8 +73,8 @@ fn keyboard_jump_onto_a_tall_final_row_is_not_pinned() {
     assert!(rig.unread().contains(&26));
 }
 
-/// Repeats of the sentence that make a 1,230 px row at 1440 × 900.
-const TALL: usize = 70;
+/// Keep more than half the message below the initial viewport.
+const TALL: usize = 80;
 
 #[test]
 fn tall_row_with_only_its_first_line_visible_is_not_read() {

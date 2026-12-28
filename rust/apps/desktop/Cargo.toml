@@ -7,4 +7,8 @@ publish.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
+aulora-preferences = { path = "../../crates/preferences" }
 aulora-ui-gpui = { path = "../../crates/ui-gpui" }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
