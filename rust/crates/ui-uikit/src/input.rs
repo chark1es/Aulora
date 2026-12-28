@@ -8,12 +8,13 @@ use std::mem::transmute;
 use std::ops::Range;
 
 use objc2::ffi::objc_msgSend;
+use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, Sel};
 use objc2::{Encode, msg_send, sel};
-use objc2_foundation::{NSInteger, NSRect};
+use objc2_foundation::{NSInteger, NSRect, NSString};
 use objc2_ui_kit::{
     UIKeyboardType, UIReturnKeyType, UITextAutocapitalizationType, UITextAutocorrectionType,
-    UITextContentType, UITextField, UITextInput, UITextView,
+    UITextContentType, UITextField, UITextInput, UITextRange, UITextView,
 };
 
 fn knows(object: &AnyObject, what: Sel) -> bool {
@@ -146,14 +147,25 @@ pub fn chosen(field: &UITextView) -> Option<Range<usize>> {
     Some(usize::try_from(from).ok()?..usize::try_from(to).ok()?)
 }
 
-/// Selects that part, if the text is that long.
-pub fn choose(field: &UITextView, chosen: Range<usize>) {
+/// Nothing if the text isn't that long.
+fn part(field: &UITextView, part: Range<usize>) -> Option<Retained<UITextRange>> {
     let start = field.beginningOfDocument();
     let place = |at: usize| field.positionFromPosition_offset(&start, at as NSInteger);
-    let ends = place(chosen.start).zip(place(chosen.end));
-    let range = ends.and_then(|(from, to)| field.textRangeFromPosition_toPosition(&from, &to));
-    if let Some(range) = range {
+    let (from, to) = place(part.start).zip(place(part.end))?;
+    field.textRangeFromPosition_toPosition(&from, &to)
+}
+
+/// Selects that part, if the text is that long.
+pub fn choose(field: &UITextView, chosen: Range<usize>) {
+    if let Some(range) = part(field, chosen) {
         field.setSelectedTextRange(Some(&range));
+    }
+}
+
+/// Puts these words in place of that part, as if someone had typed them.
+pub fn replace(field: &UITextView, place: Range<usize>, with: &NSString) {
+    if let Some(range) = part(field, place) {
+        field.replaceRange_withText(&range, with);
     }
 }
 
