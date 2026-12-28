@@ -231,6 +231,7 @@ test("a busy server ends a stream without costing a draft", async ({ page, serve
   await expect(composer(page)).toHaveValue("half a thought");
   // Losing access is different.
   await server("close", { code: "denied" });
+  await expect(page.getByText("This conversation is gone.")).toBeVisible();
   await page.reload();
   await expect(composer(page)).toHaveValue("");
 });

@@ -35,10 +35,10 @@ const become = (context, person) =>
 test("signing out without a server sends nothing, and is finished later", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("leaving");
+  const id = await newChannel("leaving");
   const page = await theo.open(`/chat/${id}`);
   await expect(composer(page)).toBeVisible();
   await stage(owner.context, "outage", { on: true });
@@ -72,10 +72,10 @@ test("signing out without a server sends nothing, and is finished later", async 
 test("another account in the same browser sends nothing of the first", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
-  const id = await channel("two-accounts");
+  const id = await newChannel("two-accounts");
   const question = await owner.say(id, "Who is there?");
   const page = await theo.open(`/chat/${id}`);
   await expect(row(page, "Who is there?")).toBeVisible();

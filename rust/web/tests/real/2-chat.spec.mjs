@@ -24,10 +24,10 @@ const refusal = (stream, code) => ({
 test("two people talk, and the client says nothing to the console", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("field-guide");
+  const id = await newChannel("field-guide");
   const errors = [];
   owner.context.on("console", (line) => line.type() === "error" && errors.push(line.text()));
   owner.context.on("weberror", (error) => errors.push(String(error.error())));
@@ -51,10 +51,10 @@ test("two people talk, and the client says nothing to the console", async ({
 test("a message is edited, reacted to, quoted, pinned and deleted", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("changes");
+  const id = await newChannel("changes");
   const [mine, theirs] = [await owner.open(`/chat/${id}`), await theo.open(`/chat/${id}`)];
   await write(mine, "Meet at eigth");
   await choose(mine, "Meet at eigth", "Edit");
@@ -107,10 +107,10 @@ test("a message is edited, reacted to, quoted, pinned and deleted", async ({
 test("a thread has its own place, and can answer in the channel too", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("threads");
+  const id = await newChannel("threads");
   const { id: root } = await owner.say(id, "Which map do we print?");
   const page = await theo.open(`/chat/${id}`);
   await choose(page, "Which map", "Open thread");
@@ -136,10 +136,10 @@ test("a thread has its own place, and can answer in the channel too", async ({
 test("a name can be chosen by keyboard, and calls that person", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("mentions");
+  const id = await newChannel("mentions");
   const theirs = await theo.open("/people");
   const mine = await owner.open(`/chat/${id}`);
   await composer(mine).click();
@@ -163,10 +163,10 @@ test("a name can be chosen by keyboard, and calls that person", async ({
 test("unread messages are marked, and reading moves the mark", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("unread");
+  const id = await newChannel("unread");
   await owner.say(id, "seen before");
   const page = await theo.open(`/chat/${id}`);
   await expect(row(page, "seen before")).toBeVisible();
@@ -187,9 +187,9 @@ test("unread messages are marked, and reading moves the mark", async ({
   await expect(row(page, /line 1(?!\d)/)).toContainText("New");
 });
 
-test("typing is shown and ends", async ({ owner, member, channel }) => {
+test("typing is shown and ends", async ({ owner, member, newChannel }) => {
   const theo = await member("Theo Park");
-  const id = await channel("typing");
+  const id = await newChannel("typing");
   const [mine, theirs] = [await owner.open(`/chat/${id}`), await theo.open(`/chat/${id}`)];
   await expect(composer(theirs)).toBeVisible();
   await expect(composer(mine)).toBeVisible();
@@ -199,8 +199,8 @@ test("typing is shown and ends", async ({ owner, member, channel }) => {
   await expect(view(mine).getByText("Theo Park is typing…")).toHaveCount(0);
 });
 
-test("older messages load, and a link leads to one of them", async ({ owner, channel }) => {
-  const id = await channel("history");
+test("older messages load, and a link leads to one of them", async ({ owner, newChannel }) => {
+  const id = await newChannel("history");
   const sent = [];
   for (let n = 1; n <= 250; n++) sent.push(await owner.say(id, `entry ${n}.`));
   const began = Date.now();
@@ -231,9 +231,9 @@ test("older messages load, and a link leads to one of them", async ({ owner, cha
 
 test("a draft survives a reload, and an unsent message survives an outage", async ({
   owner,
-  channel,
+  newChannel,
 }) => {
-  const id = await channel("offline");
+  const id = await newChannel("offline");
   const page = await owner.open(`/chat/${id}`);
   await composer(page).fill("half a thought");
   await page.reload();
@@ -259,8 +259,8 @@ test("a draft survives a reload, and an unsent message survives an outage", asyn
   expect(held.map((m) => m.body)).toEqual(["written without a connection", "and a second one"]);
 });
 
-test("a busy server costs nobody a draft or an unsent message", async ({ owner, channel }) => {
-  const id = await channel("busy");
+test("a busy server costs nobody a draft or an unsent message", async ({ owner, newChannel }) => {
+  const id = await newChannel("busy");
   await owner.say(id, "already here");
   const page = await owner.open(`/chat/${id}`);
   await expect(row(page, "already here")).toBeVisible();
@@ -295,10 +295,10 @@ test("a busy server costs nobody a draft or an unsent message", async ({ owner, 
 test("losing a channel takes it away at once, also from this browser", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("secret-plans", [theo]);
+  const id = await newChannel("secret-plans", [theo]);
   await owner.say(id, "The hut is behind the ridge");
   const page = await theo.open(`/chat/${id}`);
   await expect(row(page, "The hut is behind the ridge")).toBeVisible();
@@ -315,8 +315,8 @@ test("losing a channel takes it away at once, also from this browser", async ({
   await expect(composer(page)).toHaveValue("");
 });
 
-test("search finds words here, and forgets what was deleted", async ({ owner, channel }) => {
-  const id = await channel("archive");
+test("search finds words here, and forgets what was deleted", async ({ owner, newChannel }) => {
+  const id = await newChannel("archive");
   const old = await owner.say(id, "The heliotrope compass points north");
   for (let n = 0; n < 120; n++) await owner.say(id, `filler ${n}`);
   const page = await owner.open(`/chat/${id}`);
@@ -339,9 +339,9 @@ test("search finds words here, and forgets what was deleted", async ({ owner, ch
   await expect(dialog.getByText("Nothing found.")).toBeVisible();
 });
 
-test("without the right to write there is no composer", async ({ owner, member, channel }) => {
+test("without the right to write there is no composer", async ({ owner, member, newChannel }) => {
   const theo = await member("Theo Park");
-  const id = await channel("news");
+  const id = await newChannel("news");
   const page = await theo.open(`/chat/${id}`);
   await expect(composer(page)).toBeVisible();
   // Bit 12 is `SendMessages`.
@@ -357,9 +357,9 @@ test("without the right to write there is no composer", async ({ owner, member, 
   await expect(view(page).getByText("This channel is archived.")).toBeVisible();
 });
 
-test("looks right with real messages", async ({ owner, member, channel }) => {
+test("looks right with real messages", async ({ owner, member, newChannel }) => {
   const theo = await member("Theo Park");
-  const id = await channel("looks");
+  const id = await newChannel("looks");
   await owner.say(id, "Packing list:\n```\npaper map\nwater filter\n```");
   const root = await theo.say(id, "Who has the *spare* batteries? See https://example.org/list.");
   await owner.say(id, "I do", { thread: root.id });

@@ -127,7 +127,7 @@ export const test = base.extend({
     for (const context of open) await context.close();
   },
   /** A new public channel, or a private one with these people. */
-  channel: async ({ owner }, use) => {
+  newChannel: async ({ owner }, use) => {
     await use((name, members) =>
       owner.run("access.create_channel", {
         kind: "text",
