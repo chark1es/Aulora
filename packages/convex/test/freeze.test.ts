@@ -160,6 +160,25 @@ describe("freeze", () => {
     });
   });
 
+  it("finds the open jobs behind many pages of others in one scan", async () => {
+    vi.useFakeTimers();
+    const { t } = await workspace();
+    // More than two pages.
+    await t.run(async (ctx) => {
+      await ctx.scheduler.runAfter(60 * 60_000, internal.typing.purgeExpired, {});
+      for (let index = 0; index < 450; index++) {
+        const id = await ctx.scheduler.runAfter(60_000, internal.presence.sweepStale, {});
+        if (index % 100 !== 0) await ctx.scheduler.cancel(id);
+      }
+    });
+    const first = await t.query(internal.bridge.jobs, { cursor: null });
+    expect(first.isDone).toBe(false);
+    const { jobs, isDone } = await t.action(internal.bridge.scanJobs, { cursor: null });
+    expect(isDone).toBe(true);
+    expect(new Set(jobs.map((job) => job.id)).size).toBe(6);
+    expect(jobs).toHaveLength(6);
+  });
+
   it("makes a scheduled action wait while jobs are paused, and keeps it", async () => {
     vi.useFakeTimers();
     const { t, channelId, alice } = await workspace();

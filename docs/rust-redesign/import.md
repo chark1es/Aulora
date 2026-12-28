@@ -28,6 +28,7 @@ you allow.
 | `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Wake phones. The switch and address in the old settings don't move |
 | `UNIFIEDPUSH_ALLOWED_HOSTS` | The same list as for the relay, for push servers at home |
 | `S3_*` | Where the new server keeps files. The bucket must exist. It needs room for all stored files, and may hold other things |
+| `SEND_RATE_LIMIT`, `SEND_RATE_WINDOW_MS`, `UPLOAD_*`, `BACKUP_HOUR_UTC`, `BACKUP_RETENTION` | Limits and habits that people notice. Without them this server has its own, such as 30 messages in 10 seconds |
 | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
 ### If something goes wrong
@@ -45,6 +46,12 @@ before it goes on, which can take minutes.
 **It isn't stuck** as long as it prints. It says how many messages are connected. Each channel is one piece
 of work, and during a large one it prints every ten seconds how many of its messages are written. That
 number starts after they are sorted, and at 100% they are still checked and their mentions stored.
+
+**A long history** takes one to one and a half minutes for each million messages to be connected, after they
+were read. On a machine of GitHub's with 5,000,000 messages, half of them in one channel, that took 6.5
+minutes, and checking them as a whole 38 seconds. Postgres needed 4 GB of disk for temporary files meanwhile,
+beside the 3 GB of the messages. The workflow
+[Rust import scale](../../.github/workflows/rust-import-scale.yml) measures it.
 
 **How long it takes** depends on the stored files. The import reads each of them four times and writes
 it once, and verification reads the export and the bucket again. Every five seconds it prints how many
@@ -77,6 +84,7 @@ import can't run or be verified again.
 
 | Part | Meaning |
 | --- | --- |
+| The table | Every row of 1.x is in one column, so each line adds up. "Nothing to do" means that this part needs nothing from the row. Most of those are stored by another part, on a line of its own |
 | Rejected rows | Damage. Verification fails until you add `--accept-rejected <number>` with their exact number |
 | Leftovers | Rows that nobody misses, each with its reason, such as a password whose account is gone |
 | References to something that is gone | The row is there without the part that named it |
@@ -150,7 +158,11 @@ impl Import for Reactions {
 - **Rows that name each other,** such as a reply and its thread, may come in any order. Store them
   first and connect them in `finish`. If the table can have millions of rows, name `parts` instead. Each
   gets a transaction of its own, and a run that stopped goes on with the next one. Don't rely on
-  statistics there: the tables were just filled, and the server's role may not analyze them.
+  statistics there: the tables were just filled, and the server's role may not analyze them. Join by one
+  unique ID and compare everything else after the join. With a channel, board or account in the condition
+  too, Postgres may merge by that alone and compare all of its rows with each other.
+- **In `compare`,** read only what belongs to the rows of the batch. A query over a whole note or account
+  would run again for each batch of it.
 - **Numbers** are floats in 1.x. Use `Ms` for times, `Whole` for counts and `Mask` for permissions.
 - **Sealed values** move as they are. `to.sealed` checks that one opens, and seals what 1.x had left
   open. Read stored files with `to.source().copy_object` on a blocking thread.

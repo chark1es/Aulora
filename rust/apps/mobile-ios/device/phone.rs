@@ -24,6 +24,8 @@ pub enum Kind {
     Text,
     Field,
     Button,
+    /// Of the keyboard on the screen.
+    Key,
 }
 
 /// Values of `UIDeviceOrientation`.
@@ -54,6 +56,7 @@ impl App {
                 Kind::Text => msg_send![app, staticTexts],
                 Kind::Field => msg_send![app, textFields],
                 Kind::Button => msg_send![app, buttons],
+                Kind::Key => msg_send![app, keys],
             };
             msg_send![&*all, objectForKeyedSubscript: &*NSString::from_str(name)]
         };

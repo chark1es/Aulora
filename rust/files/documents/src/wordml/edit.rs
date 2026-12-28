@@ -336,7 +336,10 @@ pub(crate) fn plan(parts: &Parts, main: usize, edit: &WordEdit) -> Result<Option
         let xml = Xml::parse(&source, parts)?;
         let near = near(&Editing::new(&xml)?, *paragraph);
         let known = known_lists(&draft, &name)?;
-        number = Some(lists::number(&mut draft, &name, *list, &near, &known)?);
+        let used = lists::named(&xml, "numId");
+        number = Some(lists::number(
+            &mut draft, &name, *list, &near, &known, used,
+        )?);
     }
     let mut followed = true;
     let addressed = addresses(&expected.blocks);

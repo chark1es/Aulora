@@ -5,7 +5,7 @@ use aulora_api::identity::{
     Probe, Setting, Setup, SignInSettings, Source, Switch, TestMail, Tls, path,
 };
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Choice, TextField, Toggle};
+use aulora_web_ui::{Choice, Show, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 
 fn choices(list: &'static [(&'static str, &'static str)]) -> Signal<Vec<(String, String)>> {

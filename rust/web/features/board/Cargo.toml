@@ -1,0 +1,36 @@
+[package]
+name = "aulora-web-board"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+aulora-api.workspace = true
+aulora-client-board.workspace = true
+aulora-client-chat.workspace = true
+aulora-web-client.workspace = true
+aulora-web-identity.workspace = true
+aulora-web-shell.workspace = true
+aulora-web-ui.workspace = true
+aulora-web-workspace.workspace = true
+futures-channel = "0.3"
+js-sys.workspace = true
+leptos.workspace = true
+serde = "1"
+wasm-bindgen.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies.web-sys]
+workspace = true
+features = [
+    "Document",
+    "DomRect",
+    "Element",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlTextAreaElement",
+    "KeyboardEvent",
+    "NodeList",
+    "PointerEvent",
+    "ValidityState",
+    "Window",
+]

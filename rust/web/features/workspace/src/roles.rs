@@ -9,7 +9,7 @@ use aulora_api::access::{
 };
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Confirm, Dialog, TextField, Toggle};
+use aulora_web_ui::{Confirm, Dialog, Show, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 
 #[component]
