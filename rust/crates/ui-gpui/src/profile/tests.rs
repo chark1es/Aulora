@@ -128,6 +128,36 @@ fn a_profile_that_would_mix_up_servers_is_refused() {
     assert_eq!(set(&mut v, &|all| all.push(live("x", "X"))), Ok(()));
 }
 
+/// A window that opens later starts with the sample's four servers.
+#[test]
+fn a_new_window_has_room_for_every_server_of_the_account() {
+    let (mut v, first) = shell();
+    v.update(|_, cx| {
+        first.update(cx, |s, cx| {
+            let mut profile = Profile::default();
+            profile.servers.push(live("srv-5", "Harbor Works"));
+            profile.servers.push(live("srv-6", "Quiet Pines"));
+            s.join_desktop(None, cx);
+            s.set_profile(profile, cx).unwrap();
+        })
+    });
+    let window = v.cx.open_window(size(px(1440.), px(900.)), Shell::new);
+    window
+        .update(&mut v.cx, |s, w, cx| {
+            s.join_desktop(Some(&first), cx);
+            for server in [5, 4, 5] {
+                s.switch_server(server, w, cx);
+                // Both look up what is kept for each server.
+                s.visit(DESIGN, false, true, false, w, cx);
+                let tab = s.workspace.current().active();
+                s.command(Command::Close(tab), w, cx);
+                s.reopen_tab(w, cx);
+                assert_eq!(s.design_len(), s.messages.len());
+            }
+        })
+        .unwrap();
+}
+
 #[test]
 fn a_server_that_goes_live_loses_its_sample_tabs() {
     let (mut v, s) = shell();

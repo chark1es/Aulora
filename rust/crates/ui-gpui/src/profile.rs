@@ -168,6 +168,13 @@ impl Shell {
         Ok(())
     }
 
+    /// Fits this window to the servers of the shared profile.
+    pub(super) fn follow_profile(&mut self, cx: &mut Context<Self>) {
+        let count = self.profile.read(cx).servers.len();
+        self.fit_servers(count, cx);
+        self.leave_samples(cx);
+    }
+
     fn workspace_of(&mut self, server: usize) -> Option<&mut Workspace> {
         if server == self.server {
             Some(&mut self.workspace)

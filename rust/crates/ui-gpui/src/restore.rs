@@ -144,6 +144,8 @@ impl Shell {
                 self.schedules = peer.schedules.clone();
                 let chat = peer.shared_chat.clone();
                 self.observe_work(cx);
+                // The account can have more servers than the sample.
+                self.follow_profile(cx);
                 chat
             } else {
                 None

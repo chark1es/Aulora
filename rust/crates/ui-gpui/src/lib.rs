@@ -419,10 +419,8 @@ impl Shell {
     // keeps its own selection, filter, editor and scroll position.
     fn observe_work(&self, cx: &mut Context<Self>) {
         cx.observe(&self.reactions, |_, _, cx| cx.notify()).detach();
-        cx.observe(&self.profile, |shell, profile, cx| {
-            let count = profile.read(cx).servers.len();
-            shell.fit_servers(count, cx);
-            shell.leave_samples(cx);
+        cx.observe(&self.profile, |shell, _, cx| {
+            shell.follow_profile(cx);
             cx.notify();
         })
         .detach();
