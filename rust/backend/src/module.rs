@@ -118,9 +118,7 @@ type EndSessions = for<'a> fn(&'a mut Ctx, &'a Id, &'a [Id]) -> Boxed<'a, ()>;
 type EndAccount = for<'a> fn(&'a mut Ctx, &'a Id) -> Boxed<'a, ()>;
 
 fn args<T: DeserializeOwned>(value: Value) -> Result<T> {
-    // Serde's message can quote the input, which may be private.
-    serde_json::from_value(value)
-        .map_err(|_| Error::invalid("The request has missing or malformed fields."))
+    serde_json::from_value(value).map_err(|_| Error::malformed())
 }
 
 fn command<C: Handle>(ctx: &mut Ctx, value: Value) -> Boxed<'_, Value> {
@@ -207,6 +205,7 @@ pub struct Module {
     pub(crate) cleanups: Vec<CleanupEntry>,
     pub(crate) message_hooks: Vec<HookEntry>,
     pub(crate) append_only: Vec<&'static str>,
+    pub(crate) kept: Vec<&'static str>,
     pub(crate) capabilities: Vec<&'static str>,
     pub(crate) routes: Option<Router<State>>,
     pub(crate) imports: Vec<import::Entry>,
@@ -227,6 +226,11 @@ impl Module {
     /// It holds only where the server has a database role of its own.
     pub fn append_only(mut self, table: &'static str) -> Self {
         self.append_only.push(table);
+        self
+    }
+    /// The server may change rows of this table, and never delete one.
+    pub fn kept(mut self, table: &'static str) -> Self {
+        self.kept.push(table);
         self
     }
     pub fn command<C: Handle>(mut self) -> Self {

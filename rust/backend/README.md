@@ -12,6 +12,9 @@ Run it with
   describes.
 
 It migrates the database, gives the serving role its rights, and then listens. Put TLS in front.
+Without `AULORA_MIGRATION_DATABASE_URL`, a server with separate roles only checks that its migrations
+have run. A [real deployment](../deploy/README.md) does it that way: `aulora setup-database` migrates,
+and the server never learns the owner's password.
 Except on localhost, it refuses to start if the serving role could change the tables, because then
 nothing would protect [second factors](src/identity/README.md#second-factors) from it.
 
@@ -53,6 +56,8 @@ table as `dead`.
 
 **Settings and requests.** Read variables with `state.env()` and call other servers with
 `state.outbound()`, so that tests can replace both. Outbound requests follow no redirect.
+Owners can change [some variables](src/administration/README.md) in the app. Read those with
+`administration::environment`.
 
 **Rate limits by address.** Extract `Address`. It believes `X-Forwarded-For` only from the
 proxies in `AULORA_TRUSTED_PROXIES`, a list of addresses or CIDR ranges. Without that setting
@@ -60,7 +65,8 @@ everyone behind a proxy shares the proxy's limit. IPv6 counts by /64.
 
 **Secrets.** Seal them with `state.keys()` under a `Context` that names what they belong to. Never
 put a password, code or token into a command: its receipt keeps a copy of the output for 31 days.
-Use a route instead. Never store a plain hash of something that a person could guess, such as text, a
+Use a route instead. Take its JSON with `http::Body` and never with axum's `Json`, whose refusal quotes
+what was sent. Never store a plain hash of something that a person could guess, such as text, a
 short code or an address. `state.keys().fingerprint` makes one that needs the server's key.
 
 **People.** Check `access` for what someone may do. For a sensitive change also call

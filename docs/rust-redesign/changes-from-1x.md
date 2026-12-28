@@ -74,6 +74,19 @@ These were checked because they may look like changes.
 | Sensitive changes needed a session. | They need a password or code from the last ten minutes. | Everyone, now and then | Nothing |
 | `SETUP_TOKEN` could be short. | It needs 16 characters. | Automated installs | Use a longer one |
 
+## Installing and running a server
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Setup finished without mail. | It finishes once a relay has accepted a test mail. | Operators without a relay. | Set up any SMTP relay, or Resend. |
+| An update kept the server running, and only the web page could go back. | The server is away while it is backed up and updated. If the new version doesn't start, the old one and its data come back. | Everyone, for a few minutes. | Update at a quiet time. |
+| Backups ran only with the `backups` profile, and a request from the app did nothing but leave a note. | They run by default, and the runner answers requests. | Operators, who need disk space for them. | `BACKUP_ENABLED=false`, or fewer with `BACKUP_RETENTION`. |
+| A restored server went on sending mail, notifications and webhooks. | It sends nothing until `aulora go-live`, and everyone signs in again. The same goes for a server whose public address changed. | Operators who restore or move a server. | Run `auloractl go-live` after checking it. |
+| Postgres, MinIO and the Convex dashboard were open on the machine's ports. | Only the proxy is. | Scripts that connected to them. | Use `docker compose exec`, or publish a port in `compose.override.yaml`. |
+| The bundled Vault kept its keys in memory and lost them on a restart. | It keeps them on disk and has to be unsealed after a restart. | Operators who used `--profile ekm`. | `auloractl vault unseal`. |
+| The bundled relay needed 49160–49200/udp open and `TURN_EXTERNAL_IP` behind NAT. | It needs only 3478, and 5349/tcp for TLS. | Operators with a relay. | Close the range in the firewall and remove the setting. |
+| Installing meant cloning the repository, and updates built images on the machine if none were published. | `auloractl` needs only Docker and signed releases. | Operators with local changes to the source. | Build the images and use `--local-images`. |
+
 ## Import
 
 [The guide](import.md) has the procedure. Everyone signs in once more after the move. The report names
@@ -179,3 +192,31 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 | One person had one device for each push address. | Each session has one. Signing out, or someone else signing in on that device, ends its wakes. | People who share a browser | Nothing |
 
 Message alignment (D03) is still kept on the device and needs nothing from the server.
+
+## Administration
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Backups could fail for months, and only the backup list said so. | Owners get a mail when one fails or none was made for two days, and again each week. | Owners | Repair the backups. With `BACKUP_ENABLED=false` nobody gets mail. |
+| The push relay's switch, address and server ID in the panel did nothing. Only the environment counted. | They work. The address and the token are saved together. | Owners who use the panel. **The import leaves the old values behind:** they did nothing, and now they could stop push that works. | Set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN` as before, or enter them in the app. |
+| An `http` address was accepted for the push relay. | An owner can enter only `https`. The deployment can still set `http`. | Owners with a relay on a private network | `PUSH_RELAY_URL` in the deployment |
+| A switch in the panel turned off the note about nightly backups, and not the backups. | It is gone. | Owners who used it | `BACKUP_ENABLED=false` |
+| `AULORA_ICE_SERVERS` could be set. | It is gone. LiveKit tells apps which servers to use, and `TURN_URLS` adds relays. | Operators with their own STUN server | `TURN_URLS`, or LiveKit's own settings |
+| `TURN_URLS` took any text. | Every entry must start with `turn:` or `turns:`. | Owners who mistyped one | Nothing |
+| Changing a variable needed an owner's session. | It also needs a password or code from the last ten minutes. | Owners | Nothing |
+| The channel count included conversations. | It doesn't. | Owners, who see a smaller number | Nothing |
+| Every number was exact. | Above 5,000 rows it can be half an hour old. | Owners of large workspaces | Nothing |
+
+## Licensing
+
+The key, the requests, the signed answers, who counts and what an expired license means are as in 1.x.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Anyone who could read the database could read the key. | It is sealed. | Nobody | Nothing |
+| Changing or removing the key needed an owner's session. | It also needs a password or code from the last ten minutes. | Owners | Nothing |
+| Saving the same key again made it invalid until the next answer. | It keeps its state. | Nobody | Nothing |
+| The panel said nothing about a failed validation until the old one had expired. | It says at once what went wrong. | Owners | Nothing |
+| An answer that a license had expired could show as a connection problem. | It shows as expired. | Owners of an expired license | Renew it |
+| The last report of a month could be sent before the month's last message was stored. | It waits five minutes. | Nobody | Nothing |
+| With more than 24 licenses over time, the newest ones weren't reported. | Finished licenses no longer take a place. | Nobody so far | Nothing |

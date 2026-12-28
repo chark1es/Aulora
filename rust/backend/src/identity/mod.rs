@@ -17,13 +17,13 @@ mod visit;
 pub(crate) use accounts::rename;
 pub(crate) use oidc::Cache;
 pub(crate) use sessions::confirmed;
-pub(crate) use settings::{can_be_saved, group_role_map, offered};
+pub(crate) use settings::{can_be_saved, for_legacy, group_role_map, offered};
 pub use {
     factor::recover_factor,
     setup::{issue_setup_token, seed_owner},
 };
 
-use crate::{Address, Error, Job, Module, Result, Run, State, limit};
+use crate::{Address, Error, Job, Module, Result, Run, State, administration, limit};
 use aulora_api::identity::path;
 use axum::{
     Router,
@@ -87,8 +87,11 @@ impl FromRequestParts<State> for Client {
             Some(origin) if origin == state.settings().origin.as_str() => Self::Browser,
             Some(_) => return Err(Error::denied()),
         };
-        let per_minute = state
-            .env()
+        let env = {
+            let mut db = state.pool().acquire().await?;
+            administration::environment(state, &mut db).await?
+        };
+        let per_minute = env
             .get("AUTH_RATE_LIMIT_MAX")
             .and_then(|max| max.parse().ok())
             .filter(|max| *max > 0)

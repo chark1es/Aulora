@@ -28,6 +28,32 @@ pub(super) async fn load(db: &mut PgConnection) -> Result<Settings> {
     Ok(serde_json::from_value(value)?)
 }
 
+/// What the workspace shows to people who haven't signed in.
+pub(crate) struct Front {
+    pub name: String,
+    pub description: String,
+    pub icon_seed: String,
+    pub signup: bool,
+    pub invite_only: bool,
+}
+
+/// For 1.x clients, which show it next to the request to update.
+pub(crate) async fn for_legacy(db: &mut PgConnection) -> Result<Front> {
+    let (name, description, icon_seed) = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT name, description, icon_seed FROM workspace",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    let settings = load(db).await?;
+    Ok(Front {
+        name,
+        description,
+        icon_seed,
+        signup: settings.signup_enabled,
+        invite_only: settings.invite_only,
+    })
+}
+
 pub(super) async fn save(db: &mut PgConnection, settings: &Settings) -> Result<()> {
     sqlx::query("UPDATE workspace SET settings = $1")
         .bind(serde_json::to_value(settings)?)

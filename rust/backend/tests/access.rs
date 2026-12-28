@@ -39,11 +39,11 @@ async fn count(server: &Fixture, text: &str) -> i64 {
 /// `mod` one at 3, and `mira` and `theo` hold nothing. `stranger` has an
 /// account and isn't a member.
 async fn workspace() -> Option<Fixture> {
-    // A relay is configured, so mail is queued. Nothing sends it here.
+    // Mail is queued, and the network of the tests delivers nothing.
     let server = server_with(modules(), |settings| {
         settings.env = settings
             .env
-            .with("SMTP_HOST", "mail.example.com")
+            .with("RESEND_API_KEY", "synthetic")
             .with("AULORA_EMAIL_FROM", "team@example.com");
     })
     .await?;
