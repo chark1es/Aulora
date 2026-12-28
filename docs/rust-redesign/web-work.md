@@ -123,8 +123,13 @@ true, the page says that some characters can't be shown (`client_files::pages::M
 current one again. A conflict shows both versions with author and time, and points to the desktop app, which
 resolves it.
 
-**Before anything is sent,** `client-clean` takes the place and other traces out of pictures and films, as 1.x did.
-It works on pieces, so a large film is never in memory. If a file can't be cleaned for sure, the person decides.
+**The place of a photo.** `client-clean` takes the place and other traces out of pictures, films and voices, in pieces, so
+a large film is never in memory. On messages and cards that always happens. If a file can't be cleaned for sure, the
+person decides. "My files" keep the original. When a file is added where others can open it, or a new version goes over
+such a file, one question comes for all files that were picked together, and only if one of them says something. When a
+file that is already here is moved or shared, the server looks at it and at its older versions (`GetTells`), and can
+share a clean copy (`CopyClean`). The original stays as it is, and the words say that there are two files then. That
+comes with server round 6.
 
 **5. Chat and cards** use the same uploads and the same viewer for pictures. With that, the client's oldest known gap
 closes: attachments in messages show only as a number today.

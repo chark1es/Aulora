@@ -186,6 +186,8 @@ the message that quotes it.
 - **Saving.** Content goes up like an [attachment](features/attachments/src/tray.rs). Then
   [one request](features/files/src/saving.rs) makes a version of it. It is sent again under the same ID until there is
   an answer, and the browser asks before the page is left meanwhile.
+- **The place of a photo.** One's own files stay as they are. Before others can open a new one, the tray
+  [asks once](features/attachments/src/care.rs) about everything that was picked together.
 - **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Everything else can be
   saved to disk. Two versions that wait for a decision are shown with author and time. The desktop app decides.
 
