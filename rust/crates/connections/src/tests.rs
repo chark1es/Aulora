@@ -1070,6 +1070,8 @@ fn an_author_shows_a_title_after_reading_what_others_will_see() {
     app.answer("github/preview", preview);
     app.call(|services, accounts, now| services.answer_offer(accounts, false, now));
     assert_eq!(app.left("github.shareLink").len(), 1);
+    // The timer goes on, or nobody would be reminded of an event any more.
+    assert!(app.wake.is_some());
 }
 
 #[test]
@@ -1106,6 +1108,7 @@ fn a_card_is_made_after_reading_what_others_will_see() {
         sent
     };
     assert_eq!(make(&mut app), None);
+    assert!(app.wake.is_some());
     let preview = json!({"id": "p1", "private": true, "shared": pull("Faster maps")});
     app.answer("github/preview", preview);
     let making = app.services.making(PULL).unwrap();
