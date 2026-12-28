@@ -206,10 +206,11 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: people and invites | 33 kB (now 22 kB) |
 | Later: settings | 43 kB (now 38 kB) |
 | Later: administration | 65 kB (now 50 kB) |
-| Later: boards | 80 kB (now 76 kB) |
-| Later: one card | 85 kB (now 76 kB) |
-| Later: the library of notes | 70 kB (not measured yet) |
-| Later: one note | 70 kB (not measured yet) |
+| Later: boards | 80 kB (was 80 kB with its settings) |
+| Later: one card | 85 kB (now 75 kB) |
+| Later: settings of a board | 40 kB (not measured yet) |
+| Later: the library of notes | 45 kB (now 37 kB) |
+| Later: one note | 50 kB (now 41 kB) |
 | Later: lists of files | 60 kB (not measured yet) |
 | Later: one file | 60 kB (not measured yet) |
 

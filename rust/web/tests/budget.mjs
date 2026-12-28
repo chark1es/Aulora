@@ -26,10 +26,11 @@ const limits = [
   ["Later: administration", /^part-admin\./, 65_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
+  ["Later: settings of a board", /^part-board_settings\./, 40_000],
   ["Later: showing attachments", /^part-attached\./, 30_000],
   ["Later: uploading", /^part-attach\./, 40_000],
-  ["Later: the library of notes", /^part-notes\./, 70_000],
-  ["Later: one note", /^part-note\./, 70_000],
+  ["Later: the library of notes", /^part-notes\./, 45_000],
+  ["Later: one note", /^part-note\./, 50_000],
   ["Later: lists of files", /^part-files\./, 60_000],
   ["Later: one file", /^part-file\./, 60_000],
 ];
@@ -40,6 +41,7 @@ const waits = {
   sign_in: ["Sign-in", ["sign_in"], 660_000],
   // The card opens beside its board.
   card: ["One card, by its link", ["board", "card"], 750_000],
+  board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
 };
 
 // The script that loads the parts says which shared files each of them needs.
