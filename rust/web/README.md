@@ -182,20 +182,28 @@ Most of a view's weight is generic code that the compiler writes again for each 
 [`Show` and `For`](crates/ui/src/once.rs) from `aulora-web-ui`, commands through `act` and `run`, and no
 `parse::<f64>()`, which brings 13 kB of tables. `tests/weigh.sh` shows what a part consists of.
 
-
 | Part | Limit, Brotli |
 | --- | --- |
-| First screen of the signed-in client, Wasm | 550 kB (now 526 kB) |
-| Guest page, Wasm | 60 kB (now 43 kB) |
+| First screen of the signed-in client, Wasm | 550 kB (now 523 kB) |
+| Guest page, Wasm | 60 kB (now 52 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 30 kB (now 27 kB) |
-| Later: people and invites | 33 kB (now 30 kB) |
-| Later: settings | 43 kB (now 41 kB) |
-| Later: administration | 65 kB (now 60 kB) |
-| Later: boards | 80 kB (not measured yet) |
-| Later: one card | 80 kB (not measured yet) |
-| Later: notes | 60 kB (not measured yet) |
-| Later: what these share | 50 kB (now 47 kB, and 19 kB before the parser for addresses moved here) |
+| Later: people and invites | 33 kB (now 22 kB) |
+| Later: settings | 43 kB (now 38 kB) |
+| Later: administration | 65 kB (now 50 kB) |
+| Later: boards | 80 kB (now 76 kB) |
+| Later: one card | 85 kB (now 76 kB) |
+| Later: the library of notes | 70 kB (not measured yet) |
+| Later: one note | 70 kB (not measured yet) |
+
+What two parts have in common is a file of its own, which only those two load. So there is also a limit for
+what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
+
+| Opened first | Limit, Brotli |
+| --- | --- |
+| Signing in | 660 kB (now 600 kB) |
+| One card, by its link, with its board | 750 kB (now 715 kB) |
+| Any other page | 700 kB (now at most 631 kB, for a board) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.

@@ -336,8 +336,8 @@ exit 0
   }
 });
 
-// A scratch clone of a repository that publishes v1.0.0 and v1.1.0 (plus a
-// pre-release tag the installer must ignore). The clone sits on an older commit
+// A scratch clone of a repository that publishes v1.0.0 and v1.1.0 (plus tags of
+// a pre-release and of 2.0 that the installer must ignore). The clone sits on an older commit
 // so the installer has to move it.
 function releaseFixture() {
   const dir = makeEnvDir();
@@ -377,6 +377,8 @@ function releaseFixture() {
   git(upstream, "tag", "v1.1.0");
   git(upstream, "tag", "v1.2.0-beta.1");
   commit("three");
+  // 2.0 is another server. The installer of 1.x must not move there.
+  for (const tag of ["v2.0.0", "v2.0.0-rc.1", "aulora-2.0.0"]) git(upstream, "tag", tag);
   const clone = join(dir, "clone");
   git(dir, "clone", "-q", upstream, clone);
   return { dir, clone, git, head: () => git(clone, "rev-parse", "HEAD") };

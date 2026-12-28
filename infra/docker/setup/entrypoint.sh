@@ -124,7 +124,9 @@ set_env_if_present() {
   else
     log "setting env ${key}=${value}"
   fi
-  convex env set "$key" "$value" >/dev/null
+  # Through stdin: as an argument, a value that starts with "-" is an option to the
+  # CLI, which then stops setup. One in 64 generated tokens starts with it.
+  printf '%s' "$value" | convex env set "$key" >/dev/null
 }
 
 # Runs a Convex function and prints its JSON result. Works for both a

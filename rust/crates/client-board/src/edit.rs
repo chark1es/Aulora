@@ -34,7 +34,10 @@ impl Writing {
     }
 
     pub fn restored(draft: &str) -> Option<Self> {
-        serde_json::from_str(draft).ok()
+        // Through a value, as everything else is read. A second way to read
+        // costs the web client room.
+        let value: serde_json::Value = serde_json::from_str(draft).ok()?;
+        Self::deserialize(&value).ok()
     }
 
     /// Whether somebody else has changed it since, to something else.

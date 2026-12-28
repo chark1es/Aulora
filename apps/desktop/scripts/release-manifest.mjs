@@ -7,7 +7,8 @@ import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-const TARGET = /^(darwin|windows|linux)-(x86_64|aarch64|i686|armv7)$/;
+// An installed Debian package only accepts another one, so it has its own entry.
+const TARGET = /^(?:(?:darwin|windows|linux)-(?:x86_64|aarch64|i686|armv7)|linux-x86_64-deb)$/;
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 export function validateVersion(version) {
