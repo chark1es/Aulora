@@ -65,6 +65,14 @@ pub struct OpenPicture {
 }
 impl EventEmitter<OpenPicture> for Lane {}
 
+/// Someone wants to read a PDF of this message.
+pub struct OpenPdf {
+    pub message: Id,
+    pub file: Id,
+    pub name: String,
+}
+impl EventEmitter<OpenPdf> for Lane {}
+
 /// What someone can do with a message.
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
