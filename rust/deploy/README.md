@@ -55,6 +55,10 @@ Calls need 7881/tcp and 7882/udp open, and a relay 3478 for both protocols and 4
 certificate of the server's own, the relay also speaks TLS on 5349/tcp, which gets people out of the
 strictest networks. Behind another proxy it has no certificate and doesn't offer that.
 
+LiveKit tells the server who came and went at `/v2/calls/livekit`, inside the deployment's own network.
+The proxy refuses that path to everyone. With a LiveKit elsewhere, the server therefore notices a crashed
+app only when it looks by itself, up to 30 seconds later.
+
 **In a private network** (at home, in an office, over a VPN), LiveKit can't find its address by asking
 the Internet. Set `NODE_IP` to this machine's own address there, such as `192.168.1.20`, before
 `auloractl install --relay`. The relay refuses every private address, so that nobody can use it to look

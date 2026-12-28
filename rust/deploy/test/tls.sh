@@ -108,6 +108,9 @@ relay_ready
 wait_for 60 LiveKit livekit_answers
 aulora doctor | tee "$work/doctor"
 grep -q 'LiveKit answers and knows the key' "$work/doctor"
+# The doctor joined a call, and the server may not know the way for LiveKit's news.
+[ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$(compose ps -q livekit)")" = 'true 0' ] ||
+  fail 'LiveKit restarted'
 
 step "the relay carries data to LiveKit's private address"
 [ "$(setting TURN_EXTERNAL_IP)" = "$node" ]

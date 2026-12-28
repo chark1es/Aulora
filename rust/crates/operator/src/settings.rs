@@ -644,6 +644,13 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         CALLS,
+        "AULORA_CALL_ALONE_TIMEOUT_SECONDS",
+        "300",
+        SERVER,
+        "How long someone may be alone in a call before it ends for them, from 60 to 86400.",
+    ),
+    set(
+        CALLS,
         "NODE_IP",
         "found by LiveKit",
         &[To::LiveKit, To::Turn],
@@ -1058,6 +1065,20 @@ mod tests {
             let revocation = livekit.split("token_revocation:").nth(1).unwrap();
             let next: Vec<&str> = revocation.lines().skip(1).take(2).map(str::trim).collect();
             assert_eq!(next, ["enabled: true", "ttl: 11m10s"]);
+        }
+    }
+
+    /// LiveKit doesn't start if it lacks the key that its webhook names.
+    #[test]
+    fn livekit_tells_the_server_with_the_key_that_both_share() {
+        for file in [COMPOSE, COOLIFY] {
+            let livekit = &services(file)["livekit"];
+            let keys = livekit.split("LIVEKIT_KEYS: \"").nth(1).unwrap();
+            let (name, _) = keys.split_once(": ").unwrap();
+            let webhook = livekit.split("webhook:\n").nth(1).unwrap();
+            let next: Vec<&str> = webhook.lines().take(2).map(str::trim).collect();
+            assert_eq!(next[0], format!("api_key: \"{name}\""));
+            assert_eq!(next[1], r#"urls: ["http://server:38200/v2/calls/livekit"]"#);
         }
     }
 

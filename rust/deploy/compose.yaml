@@ -182,6 +182,7 @@ services:
       LIVEKIT_API_URL: ${LIVEKIT_API_URL:-}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+      AULORA_CALL_ALONE_TIMEOUT_SECONDS: ${AULORA_CALL_ALONE_TIMEOUT_SECONDS:-}
       TURN_URLS: ${TURN_URLS:-}
       TURN_SECRET: ${TURN_SECRET:-}
       TURN_TTL_SECONDS: ${TURN_TTL_SECONDS:-}
@@ -290,6 +291,11 @@ services:
         token_revocation:
           enabled: true
           ttl: 11m10s
+        # Tells the server at once who came and went. It stays in this network,
+        # and the proxy lets nobody else ask for it. The key is the one above.
+        webhook:
+          api_key: "${LIVEKIT_API_KEY:-unset}"
+          urls: ["http://server:38200/v2/calls/livekit"]
         room:
           auto_create: true
           empty_timeout: 60
