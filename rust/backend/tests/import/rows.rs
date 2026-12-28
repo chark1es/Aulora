@@ -63,7 +63,7 @@ async fn a_whole_workspace_moves_and_every_row_is_accounted_for() {
     has(&report, "unresolved", "bots", "b1", "deleted-channel");
     has(&report, "unresolved", "members", "m2", "long-gone");
     has(&report, "unresolved", "categories", "k1", "deleted");
-    assert_eq!(of("identity", "envOverrides").passed, 1);
+    assert_eq!(of("identity", "envOverrides").passed, 5);
     let behind = report
         .behind
         .iter()
@@ -74,7 +74,7 @@ async fn a_whole_workspace_moves_and_every_row_is_accounted_for() {
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
     assert_eq!(report.of_kind("changed").count(), 0, "{report}");
-    assert_eq!(report.compared.len(), 4);
+    assert_eq!(report.compared.len(), 6);
 
     // Nobody is signed in, and nothing waits to be sent.
     for table in [
@@ -324,21 +324,21 @@ async fn a_bot_that_ran_in_the_old_server_is_named() {
         json!({"botId": "b1", "path": "main.py", "contentCiphertext": sealed}),
     );
     let digest = export.write(&world.directory);
-    world.import(&rehearsal(&digest)).await.unwrap();
-    let report = world.verify(0).await.unwrap();
+    let report = world.import(&rehearsal(&digest)).await.unwrap();
+    has(&report, "noted", "bots", "b1", "stands still");
     // It is news and no fault.
+    let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
-    has(&report, "noted", "all", "b1", "stands still");
     world.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn another_push_key_is_noticed() {
+async fn a_push_key_must_be_here_and_1x_never_took_one_from_the_app() {
     let Some(mut world) = World::new().await else {
         return;
     };
     let mut export = workspace();
-    let sealed = Root::key(KEY).seal("2", "env-override", "VAPID_PUBLIC_KEY", "the-old-key=");
+    let sealed = Root::key(KEY).seal("2", "env-override", "VAPID_PUBLIC_KEY", "another-key");
     export.row(
         "envOverrides",
         "vapid",
@@ -348,12 +348,16 @@ async fn another_push_key_is_noticed() {
         }),
     );
     let digest = export.write(&world.directory);
-    world.set("VAPID_PUBLIC_KEY", "a-new-key");
-    world.import(&rehearsal(&digest)).await.unwrap();
+    let report = world.import(&rehearsal(&digest)).await.unwrap();
+    has(&report, "left", "envOverrides", "vapid", "1.x ignored it");
+    // Its browsers knew the key of the environment, so this row stops nobody.
+    let report = world.verify(0).await.unwrap();
+    assert!(report.verified, "{report}");
+
+    world.set("VAPID_PUBLIC_KEY", "");
     let report = world.verify(0).await.unwrap();
     assert!(!report.verified);
-    assert!(report.to_string().contains("VAPID_PUBLIC_KEY"), "{report}");
-    world.set("VAPID_PUBLIC_KEY", "the-old-key");
-    assert!(world.verify(0).await.unwrap().verified);
+    let missing = report.of_kind("difference").next().unwrap();
+    assert!(missing.message.contains("2 browsers"), "{report}");
     world.close().await;
 }

@@ -166,7 +166,7 @@ jobs:
         with:
           workspaces: rust
           key: calls-v1
-      - run: cargo test --locked -p aulora-backend --test calls --no-run
+      - run: cargo test --locked -p aulora-backend --test calls --test meetings --no-run
       - name: Test tokens, revocation, removal and webhooks against LiveKit
         env:
           AULORA_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
@@ -186,7 +186,8 @@ jobs:
             if docker exec calls-pg pg_isready -h 127.0.0.1 -U postgres && curl -fs http://127.0.0.1:7880; then break; fi
             sleep 1
           done
-          cargo test --locked -p aulora-backend --test calls live:: -- --ignored --nocapture
+          # One at a time, because LiveKit has one address for its webhooks.
+          cargo test --locked -p aulora-backend --test calls --test meetings --no-fail-fast live:: -- --ignored --nocapture --test-threads=1
 
   shell:
     needs: [changes, quick]

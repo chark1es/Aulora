@@ -6,13 +6,17 @@ use super::{
     store::Store,
 };
 use crate::{
-    Env, Outbound, Reply, Request, State, WorkerHealth, administration,
+    Env, Outbound, Reply, Request, State, TranscriberHealth, WorkerHealth, access, administration,
     attachments::room,
     connections, examine_workers,
     keys::{explain, may_pass},
     mail::{self, Seen},
+    meetings,
 };
-use aulora_api::connections::{Service, SetupLevel};
+use aulora_api::{
+    access::Addon,
+    connections::{Service, SetupLevel},
+};
 use aulora_crypto::KeyState;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
@@ -66,12 +70,13 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
         None => state.outbound().clone(),
     };
     let env = environment(state).await;
-    let (stored, documents, relayed, livekit, turn) = tokio::join!(
+    let (stored, documents, relayed, livekit, turn, transcripts) = tokio::join!(
         storage(state),
         documents(state),
         push(state, &env, &outbound),
         calls(state, &outbound),
         relays(state, &env, effort == Effort::Full),
+        transcripts(state, &outbound),
     );
     let mut findings = vec![version(state)];
     findings.extend(trial(state).await);
@@ -87,6 +92,8 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.extend(letters(state).await);
     findings.extend([relayed, livekit]);
     findings.extend(turn);
+    findings.push(transcripts);
+    findings.extend(summaries(state).await);
     findings.extend(accounts(state).await);
     findings.push(backups(state).await);
     findings.extend(old_database(state).await);
@@ -573,6 +580,77 @@ async fn relays(state: &State, env: &Env, try_them: bool) -> Vec<Finding> {
     findings
 }
 
+/// Off until an owner switches the addon on, and until then nobody is asked.
+async fn transcripts(state: &State, outbound: &Outbound) -> Finding {
+    const WHAT: &str = "transcripts";
+    let unknown = || finding(WHAT, Level::Broken, "their settings can't be read");
+    let on = async {
+        // Given back before the request, which can take five seconds.
+        let mut db = state.pool().acquire().await?;
+        let settings = access::settings(&mut db).await?;
+        Ok::<_, crate::Error>(settings.addons.contains(&Addon::Transcription))
+    };
+    match on.await {
+        Ok(true) => {}
+        Ok(false) => {
+            return finding(
+                WHAT,
+                Level::Off,
+                "an owner can switch the addon on in the app",
+            );
+        }
+        Err(_) => return unknown(),
+    }
+    match meetings::ask_transcriber(state, outbound).await {
+        Ok(health) => {
+            let (level, detail) = transcriber(health);
+            finding(WHAT, level, detail)
+        }
+        Err(_) => unknown(),
+    }
+}
+
+fn transcriber(health: TranscriberHealth) -> (Level, String) {
+    use TranscriberHealth as Health;
+    match health {
+        Health::Ready { model } => (Level::Ok, format!("the transcriber is ready, with {model}")),
+        Health::WithoutModel { downloading: true } => {
+            (Level::Ok, "the transcriber is downloading its model".into())
+        }
+        Health::WithoutModel { downloading: false } => (
+            Level::Warning,
+            "the transcriber has no model yet. An owner can download it in the app".into(),
+        ),
+        // What was written before can still be read.
+        Health::NotSetUp => (
+            Level::Warning,
+            "the addon is on, and this server has no transcriber. Run `auloractl transcriber on`"
+                .into(),
+        ),
+        Health::Unreachable => (
+            Level::Broken,
+            "nothing answers at TRANSCRIBER_URL. See `docker compose logs transcriber`".into(),
+        ),
+        Health::Silent => (
+            Level::Broken,
+            "the transcriber answers, and its reports don't arrive here. It has another \
+             TRANSCRIBER_TOKEN, or doesn't find this server. Run `auloractl transcriber on`"
+                .into(),
+        ),
+        Health::Failed(why) => (
+            Level::Broken,
+            format!("the transcriber can't use its model: {why}"),
+        ),
+    }
+}
+
+/// Only if something is wrong. Trying the service would cost a request each time,
+/// and the form in the app does that.
+async fn summaries(state: &State) -> Option<Finding> {
+    let why = meetings::summary_problem(state).await.ok()??;
+    Some(finding("summaries", Level::Warning, why))
+}
+
 /// It is easy to forget, and keeps what people have deleted.
 async fn old_database(state: &State) -> Option<Finding> {
     let since = super::replaced::replaced_since(state.pool()).await.ok()??;
@@ -675,6 +753,57 @@ async fn backups(state: &State) -> Finding {
 mod tests {
     use super::*;
     use crate::{modules, support::server_with};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn transcripts_count_only_once_the_addon_is_on() {
+        let started = server_with(modules(), |settings| {
+            settings.env = settings
+                .env
+                .with("SUMMARY_ALLOWED_HOSTS", "http://llm.home");
+        });
+        let Some(server) = started.await else {
+            return;
+        };
+        let look = async || {
+            let found = examine(&server.state, Effort::Regular { sign_in: false }).await;
+            let of = |what: &str| {
+                let found = found.iter().find(|finding| finding.what == what);
+                found.map(|finding| (finding.level, finding.detail.clone()))
+            };
+            (of("transcripts").unwrap(), of("summaries"))
+        };
+        let (speech, summaries) = look().await;
+        assert_eq!((speech.0, summaries), (Level::Off, None));
+        sqlx::query(
+            "UPDATE workspace SET settings = settings || '{\"addons\": [\"transcription\"]}'",
+        )
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+        let (speech, summaries) = look().await;
+        assert_eq!(speech.0, Level::Warning);
+        assert!(speech.1.contains("transcriber on"), "{}", speech.1);
+        let (level, why) = summaries.unwrap();
+        assert_eq!(level, Level::Warning);
+        assert!(why.contains("http://llm.home"), "{why}");
+        server.close().await;
+    }
+
+    #[test]
+    fn a_silent_transcriber_is_worse_than_one_without_a_model() {
+        use TranscriberHealth as Health;
+        for (health, level) in [
+            (Health::Ready { model: "m".into() }, Level::Ok),
+            (Health::WithoutModel { downloading: true }, Level::Ok),
+            (Health::WithoutModel { downloading: false }, Level::Warning),
+            (Health::NotSetUp, Level::Warning),
+            (Health::Unreachable, Level::Broken),
+            (Health::Silent, Level::Broken),
+            (Health::Failed("why".into()), Level::Broken),
+        ] {
+            assert_eq!(transcriber(health.clone()).0, level, "{health:?}");
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn half_of_a_connected_service_is_broken_and_none_is_off() {

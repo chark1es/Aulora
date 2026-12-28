@@ -160,7 +160,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `TRANSCRIBER_CPUS` | 2 | How many processors it may use. Docker refuses more than the machine has. |
 | `TRANSCRIBER_THREADS` | chosen by itself | How many threads work on one piece of sound. |
 | `TRANSCRIBER_MAX_STREAMS` | 32 | How many voices it takes at the same time. |
-| `SUMMARY_ALLOWED_HOSTS` |  | Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443. |
+| `SUMMARY_ALLOWED_HOSTS` |  | Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443. A model on this machine is `host.docker.internal:11434`, for example, and has to listen for more than this machine. |
 
 ## Push notifications
 

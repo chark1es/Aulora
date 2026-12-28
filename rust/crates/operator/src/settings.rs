@@ -69,8 +69,8 @@ const KEYS: &[To] = &[To::Server, To::Owner];
 const FILES: &[To] = &[To::Server, To::Owner, To::Backup];
 const SAVES: &[To] = &[To::Backup, To::Owner];
 const NIGHTS: &[To] = &[To::Server, To::Backup, To::Owner];
-/// The import from 1.x compares how people signed in there and will here, and
-/// the key that browsers know.
+/// The import from 1.x compares how people signed in there and will here, the key
+/// that browsers know, and whether summaries can still be written.
 const PEOPLE: &[To] = &[To::Server, To::Owner];
 const HOST: &[To] = &[To::Host];
 
@@ -700,7 +700,7 @@ pub const SETTINGS: &[Setting] = &[
         CALLS,
         "LIVEKIT_URL",
         "the site's `/livekit`",
-        SERVER,
+        &[To::Server, To::Proxy],
         "Where apps reach LiveKit, as `wss://`.",
     ),
     set(
@@ -812,8 +812,8 @@ pub const SETTINGS: &[Setting] = &[
         MEETINGS,
         "SUMMARY_ALLOWED_HOSTS",
         "",
-        SERVER,
-        "Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443.",
+        PEOPLE,
+        "Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443. A model on this machine is `host.docker.internal:11434`, for example, and has to listen for more than this machine.",
     ),
     set(
         PUSH,
@@ -1627,6 +1627,69 @@ mod tests {
                     "{range}"
                 );
             }
+        }
+    }
+
+    /// Reads every address in the server's source and in its interface, so that no
+    /// feature waits behind the proxy for requests that go to the client's page.
+    #[test]
+    fn the_proxy_knows_every_address_of_the_server() {
+        let site = include_str!("../../../deploy/proxy/site.conf");
+        let legacy = include_str!("../../../deploy/proxy/legacy.conf");
+        let served = |path: &str| {
+            let places = [site, legacy].into_iter().flat_map(str::lines);
+            places
+                .filter_map(|line| line.strip_prefix("location "))
+                .any(|line| {
+                    let words: Vec<&str> = line.split(' ').collect();
+                    match words[..] {
+                        ["=", exact, ..] => exact == path,
+                        ["~", "^/call/guest(/|$)", ..] => path == "/call/guest",
+                        ["~", ..] => panic!("this test can't read {line}"),
+                        // Everything else is the client's.
+                        [prefix, ..] => prefix != "/" && path.starts_with(prefix),
+                        [] => false,
+                    }
+                })
+        };
+        let crates = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+        let mut folders = ["../backend/src", "api/src", "legacy/src"]
+            .map(|folder| std::path::Path::new(crates).join(folder))
+            .to_vec();
+        let mut found = BTreeSet::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                // A constant, a route and an action of the files, over one line or two.
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                for (at, _) in text.match_indices("\"/") {
+                    let before = text[..at].trim_end();
+                    let starts = before.ends_with("str =")
+                        || before.ends_with(".route(")
+                        || before
+                            .rsplit_once("action!(")
+                            .is_some_and(|(_, name)| name.len() < 20 && name.ends_with(','));
+                    let address = text[at + 1..].split('"').next().unwrap();
+                    let file = address.contains('.') && !address.starts_with("/.well-known");
+                    if starts && !file {
+                        found.insert(address.to_owned());
+                    }
+                }
+            }
+        }
+        let missing: Vec<_> = found.iter().filter(|path| !served(path)).collect();
+        assert!(
+            missing.is_empty(),
+            "site.conf sends these to the client: {missing:?}"
+        );
+        assert!(found.len() > 90, "only {} addresses", found.len());
+        for one in ["/oauth/github", "/call/guest", "/api/webhooks/{id}/{token}"] {
+            assert!(found.contains(one), "{one}");
         }
     }
 

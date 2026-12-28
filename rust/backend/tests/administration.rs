@@ -125,7 +125,7 @@ async fn the_overview_counts_and_says_what_is_missing() {
         (new.counts.members, new.counts.channels),
         (exact(5), exact(1))
     );
-    assert_eq!(new.counts.devices, None);
+    assert_eq!(new.counts.devices, Some(exact(0)));
     assert_eq!(new.counts.files, Some(exact(0)));
     assert_eq!(new.storage.used_bytes, Some(exact(0)));
     assert_eq!(new.storage.deleted_bytes, Some(exact(0)));
@@ -274,19 +274,23 @@ async fn a_restored_copy_leaves_everyone_alone() {
     let (_, copy) = start(pool, settings, modules()).await.unwrap();
     assert!(copy.held().is_some());
     while run_next(&copy).await.unwrap() {}
-    for end in ["/v1/wake", "/emails", "/validate", "/usage"] {
-        assert!(office.net.take(end).is_empty(), "{end}");
-    }
+    // Not one request, to whomever. `connections/held.rs` plants more work.
+    let asked = office.net.take("");
+    assert!(asked.is_empty(), "{asked:?}");
     let looked = "SELECT count(*) FROM checkup WHERE at IS NOT NULL
         OR backups_mailed_at IS NOT NULL";
     assert_eq!(office.number(looked).await, 0);
-    // It still counts, and it says why no license can be checked.
-    assert_eq!(
-        office.number("SELECT count(*) FROM instance_counts").await,
-        2
-    );
+    // It says why no license can be checked.
     let problems = "SELECT count(*) FROM license WHERE problem IS NOT NULL";
     assert_eq!(office.number(problems).await, 1);
+    // It still counts, and as much as the real server does.
+    let counts = "SELECT count(*) FROM instance_counts";
+    let counted = office.number(counts).await;
+    office.sql("DELETE FROM instance_counts").await;
+    office.server.advance(30 * MINUTE);
+    office.drain().await;
+    assert!(counted > 0);
+    assert_eq!(office.number(counts).await, counted);
     office.server.close().await;
 }
 

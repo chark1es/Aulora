@@ -23,7 +23,11 @@ you allow.
 | `AULORA_RETIRED_KEYS` | Older versions from a key manager |
 | `BETTER_AUTH_SECRET` | Opens the second factors. Remove it after the move |
 | `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
-| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if it isn't the old one, as far as the export can tell |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if there is none here. The export doesn't say which it was, so compare it with the old `.env` |
+| `SUMMARY_ALLOWED_HOSTS` | `host:port` of a model in your own network that writes summaries. The report says if it is missing |
+| `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Wake phones. The switch and address in the old settings don't move |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` | The same list as for the relay, for push servers at home |
+| `S3_*` | Where the new server keeps files. The bucket must exist. It needs room for all stored files, and may hold other things |
 | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
 ### If something goes wrong
@@ -34,7 +38,16 @@ starts on the empty database makes it unusable for the import.
 Without `auloractl`, run `aulora import` with a database that no server has started on and with the
 [two database roles](../../rust/crates/crypto/README.md#database-roles) as for the server.
 
-**If it stops,** run the same command again. It continues after the last committed batch.
+**If it stops,** run the same command again. It continues after the last committed batch, or with the
+file that it was copying. Each start checks the whole export again before it goes on, which can take
+minutes.
+
+**How long it takes** depends on the stored files. The import reads each of them four times and writes
+it once, and verification reads the export and the bucket again. Every five seconds it prints how many
+bytes are done, how many there are and the speed, when the current file is done. A file is never held in
+memory as a whole, however large it is. The workflow
+[Rust import](../../.github/workflows/rust-import.yml) measures speed and memory with 2 GiB of synthetic
+files, and a storage on the same disk.
 
 **To go back before traffic goes to the new server,** stop the new server, drop its database and
 [unfreeze the old one](bridge-export.md#operator-procedure). What was written on the new server while
@@ -50,6 +63,7 @@ Nothing is written until all of this is right, and every problem is listed at on
 - the archive, each table and each stored file against the manifest
 - every key version, by opening real content with it, and `BETTER_AUTH_SECRET` with a second factor
 - an owner for each table, and an importer for each part of it
+- the file storage, if the export has stored files
 - an empty database, or one with an unfinished import of the same export.
 
 The server refuses to start on an import that is unfinished or unverified. Once it has started, the
@@ -60,14 +74,15 @@ import can't run or be verified again.
 | Part | Meaning |
 | --- | --- |
 | Rejected rows | Damage. Verification fails until you add `--accept-rejected <number>` with their exact number |
-| Leftovers | Rows that 1.x didn't use either, such as a password whose account is gone |
+| Leftovers | Rows that nobody misses, each with its reason, such as a password whose account is gone |
 | References to something that is gone | The row is there without the part that named it |
 | People for whom something changes as announced | [Changes from 1.x](changes-from-1x.md#import) explains each |
 | People for whom something changes, and shouldn't | Always stops the move |
 | Differences | The database isn't what the export says. Always stops the move |
 
-It holds IDs and reasons, and the email addresses of people for whom something changes. It never holds
-content.
+It holds IDs and reasons, the email addresses of people for whom something changes, and the names of bots
+that ran on the old server. **Those stand still:** run them elsewhere, or deploy them if the server has a
+bot runner. It never holds content, secrets or their digests.
 
 If a row must be repaired, unfreeze the old server, repair it there, and export again into a new
 database.
@@ -86,7 +101,7 @@ reaches no other service. The same holds while it is verified.
 - **IDs stay,** because the encryption is bound to them. `@everyone` becomes `everyone`. Other roles
   keep the name that members and overrides use, which is their key or else their ID.
 - **Nothing leaves the server.** An importer gets the database, the keys and the export. It can't queue
-  a job, send mail or make a request. Verification also fails if a session, a job or an event exists.
+  a job, send mail or make a request, except that files go to the server's own storage. Verification also fails if a session, a job or an event exists.
 - **Two answers for each permission.** Verification asks 2.0 what everyone may do in each channel. It
   compares that with a second copy of the 1.x rules, which reads the export and not the database.
 
@@ -133,32 +148,38 @@ impl Import for Reactions {
 - **Numbers** are floats in 1.x. Use `Ms` for times, `Whole` for counts and `Mask` for permissions.
 - **Sealed values** move as they are. `to.sealed` checks that one opens, and seals what 1.x had left
   open. Read stored files with `to.source().copy_object` on a blocking thread.
+- **Rows that take long** can have a transaction of their own, with `const BATCH: usize = 1`.
+- **Pictures and files.** `files` has made an attachment for each before you come. A profile names its
+  picture by `avatarStorageId`, a card its files by their IDs. Name `("files", "members")` or
+  `("files", "files")` in `AFTER` if you check that they are there. `files` also writes `profiles.avatar`,
+  so insert a profile with `ON CONFLICT (user_id) DO UPDATE`.
 - **Work that was planned** in 1.x, such as opening a scheduled call, comes back from your own records
   once the server runs. An importer can't queue it.
 - If something should be compared as a whole, implement `Check` and add it with `.import_check`.
 
 ## Who imports what
 
-Done: accounts, passwords, providers, second factors, sign-in and mail settings, the workspace, its
-settings and owners, members, roles, overrides, categories, channels, conversations, bots' accounts and
-permissions, bans, invites, the audit log and the key registry.
-
-| Feature | Still has to import |
-| --- | --- |
-| chat | `messages`, `threadParticipants`, `reactions`, `readStates`, `broadcastMentionJobs` |
-| files | `_storage`, `files`, the logo in `server`, the limits in `instanceSettings` |
-| people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs`, the push relay in `instanceSettings` |
-| meetings | `scheduledCalls`, `callGuestLinks`, `callGuestSessions`, `transcriptionSessions`, `transcriptSegments`, `transcriptionConfig` |
-| board | `kanbanBoards`, `kanbanCards`, `kanbanComments`, `kanbanActivity` |
-| github | `kanbanGithub` |
-| notes | `noteFolders`, `notePages`, `noteRevisions`, `noteTags` |
-| bots | Code and tokens in `bots`, `botFiles`, `botLogs`, `botMcpTokens`, `webhooks` |
-| admin | The licence in `server`, `licenseReportKeys`, `licenseActivity`, `licenseUsageMonths`, `backups`, the rest of `envOverrides` and `instanceSettings` |
+Everything that 2.0 keeps: accounts, passwords, providers, second factors, sign-in and mail settings, the
+workspace, its settings, owners and logo, members, roles, overrides, categories, channels, conversations,
+bots' accounts and permissions, bans, invites, the audit log, the key registry, messages, threads, reactions,
+read marks, files with their bytes, which message has which files, scheduled calls, guest links, transcripts
+and their settings, bots with their code and tokens, webhooks, boards with their cards, comments and
+activity, notes with their folders, tags and revisions, who had connected GitHub, the commercial license with
+its reports, the server's other settings with the storage limits, bios and profile pictures, private notes,
+devices, notification preferences, and the statuses that people chose.
 
 Everything else stays behind on purpose. `tables.rs` gives the reason for each table, and the report
 counts its rows. A table that isn't in `tables.rs` stops the import.
 
-`threadParticipants` can be incomplete, so rebuild it from the messages.
+**The files of a message** keep their IDs, also those of files that are gone. Messages that 1.x had deleted
+come without any.
+
+**The license** stays with the installation, because the workspace keeps its ID. An import, its verification
+and a rehearsal never ask the licensing server. The real server asks when it starts, and sends the reports
+that 1.x still owed.
+
+**The push relay in the panel** stays behind, and the report says why: 1.x only showed it, and here it could
+stop push that works. Set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN` as on the old server.
 
 ## Before the real move
 

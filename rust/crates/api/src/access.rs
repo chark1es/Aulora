@@ -643,7 +643,7 @@ pub fn parse_channel_link(link: &str) -> Option<(&str, Id)> {
 }
 
 macro_rules! requests {
-    ($kind:ident: $($(#[$note:meta])* $name:ident($wire:literal) -> $output:ty {
+    ($kind:ident: $($(#[$note:meta])* $name:ident($wire:literal $(, LARGE = $large:literal)?) -> $output:ty {
         $($(#[$field_note:meta])* $field:ident: $type:ty,)*
     })*) => {$(
         $(#[$note])*
@@ -654,6 +654,7 @@ macro_rules! requests {
         }
         impl $kind for $name {
             const NAME: &'static str = $wire;
+            $(const LARGE: bool = $large;)?
             type Output = $output;
         }
     )*};

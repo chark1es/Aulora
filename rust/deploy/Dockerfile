@@ -19,6 +19,7 @@ RUN --mount=type=cache,target=/src/target --mount=type=cache,target=/usr/local/c
 # No shell, no package manager, and an account without rights.
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS server
 COPY --from=build /aulora /aulora
+COPY crates/ui-gpui/assets/fonts/dmsans-OFL.txt /licenses/dmsans-OFL.txt
 USER 65532:65532
 EXPOSE 38200
 ENTRYPOINT ["/aulora"]
@@ -27,6 +28,7 @@ ENTRYPOINT ["/aulora"]
 FROM postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f AS tools
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /aulora /aulora
+COPY crates/ui-gpui/assets/fonts/dmsans-OFL.txt /licenses/dmsans-OFL.txt
 RUN install -d -o postgres -g postgres -m 0700 /backup
 USER postgres
 ENTRYPOINT ["/aulora"]
@@ -36,7 +38,8 @@ FROM nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e8546840f86e0de20a
 COPY deploy/proxy/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/proxy/headers.conf deploy/proxy/legacy.conf deploy/proxy/legacy-host.conf \
   deploy/proxy/server.conf deploy/proxy/site.conf deploy/proxy/tls.conf /etc/nginx/aulora/
-COPY deploy/proxy/index.html /srv/aulora/index.html
+# What the web client replaces: these two pages, and its files beside them.
+COPY deploy/proxy/index.html deploy/proxy/guest.html /srv/aulora/
 COPY deploy/proxy/start.sh deploy/proxy/certificate.sh /
 USER 101:101
 EXPOSE 8080 8443

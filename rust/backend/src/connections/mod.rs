@@ -2,6 +2,7 @@
 //! asked for, kept, refreshed, lost and given back. See the README.
 mod app;
 mod grant;
+mod picks;
 mod provider;
 mod revoke;
 pub(crate) mod seams;
@@ -12,11 +13,12 @@ mod visit;
 pub(crate) use app::setup;
 pub(crate) use aulora_api::connections::Access;
 pub(crate) use grant::{Answer, Token, Trouble, Whose, call, still};
+pub(crate) use picks::{PICKED_MS, Pick, picks, require_pick};
 pub(crate) use provider::{GITHUB_API, GOOGLE_API, access as allows, configured};
 
 use crate::{
     Answer as Reads, Cleanup, Ctx, Error, Handle, Job, Module, Result, Run, State, View, access,
-    calendar, github, stored_id,
+    calendar, github, meetings, stored_id,
 };
 use aulora_api::{
     Id,
@@ -306,6 +308,10 @@ impl Handle for Disconnect {
 /// Throws the connection away and gives the grant back.
 async fn end(ctx: &mut Ctx, user: &Id, service: Service) -> Result<()> {
     let state = ctx.state.clone();
+    if service == Service::GoogleCalendar {
+        // What is in the calendar stays there, and nothing changes it any more.
+        meetings::copies_ended(ctx, user, None).await?;
+    }
     let row = sqlx::query_as::<_, Old>(
         "SELECT id, account_id, client_id, tokens, token_expires_at FROM connections
          WHERE user_id = $1 AND service = $2 FOR UPDATE",
@@ -428,7 +434,8 @@ impl Job for Prune {
             .bind(run.state.now() - 7 * DAY_MS)
             .execute(run.state.pool())
             .await?;
-        Ok(())
+        let mut db = run.state.pool().acquire().await?;
+        picks::forget(&mut db, run.state.now()).await
     }
 }
 

@@ -284,6 +284,8 @@ async fn a_server_without_a_key_of_its_own_moves_too() {
     assert!(said.contains("INSTANCE_SECRET"), "{said}");
 
     world.set("INSTANCE_SECRET", secret);
+    let bucket = world.bucket.clone();
+    bucket.configure(&mut world.settings);
     world.import(&real(&digest)).await.unwrap();
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");

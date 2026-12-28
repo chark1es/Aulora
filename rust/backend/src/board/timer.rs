@@ -10,6 +10,7 @@ use aulora_api::{
     access::Addon,
     board::{StartTimer, StopTimer},
 };
+use sqlx::PgConnection;
 use std::collections::HashMap;
 
 /// Adds the time that has passed and stops. The clock can't run backwards.
@@ -88,50 +89,57 @@ impl Handle for StopTimer {
 
 type Running = (String, String, bool);
 
+/// The cards with a timer whose owner couldn't start it any more.
+pub(super) async fn lost(
+    db: &mut PgConnection,
+    user: Option<&Id>,
+    now: i64,
+) -> Result<Vec<String>> {
+    let running: Vec<Running> = sqlx::query_as(
+        "SELECT c.id, c.timer_user, NOT b.private OR EXISTS (SELECT 1 FROM board_members m
+            WHERE m.board_id = b.id AND m.user_id = c.timer_user)
+         FROM cards c JOIN boards b ON b.id = c.board_id
+         WHERE c.timer_user IS NOT NULL AND ($1::text IS NULL OR c.timer_user = $1)
+         ORDER BY c.id",
+    )
+    .bind(user.map(Id::as_str))
+    .fetch_all(&mut *db)
+    .await?;
+    if running.is_empty() {
+        return Ok(Vec::new());
+    }
+    let on = match access::require_addon(db, Addon::Kanban).await {
+        Ok(()) => true,
+        Err(e) if e.code() == Code::Denied => false,
+        Err(e) => return Err(e),
+    };
+    let owners: Vec<String> = running.iter().map(|(_, user, _)| user.clone()).collect();
+    let members: HashMap<String, access::Member> = access::members_among(db, &owners, now)
+        .await?
+        .into_iter()
+        .map(|member| (member.user().to_string(), member))
+        .collect();
+    let stays = |user: &String, listed: bool| {
+        on && members.get(user).is_some_and(|member| {
+            member.has(Permission::ViewKanban)
+                && member.may(Permission::EditKanban, now)
+                && (listed || member.has(Permission::ManageKanban))
+        })
+    };
+    Ok(running
+        .iter()
+        .filter(|(_, user, listed)| !stays(user, *listed))
+        .map(|(card, _, _)| card.clone())
+        .collect())
+}
+
 /// Stops a timer as soon as its owner couldn't start it any more. Otherwise it
 /// would run on where they can't see it.
 pub(super) struct Standing;
 impl Cleanup for Standing {
     async fn access(ctx: &mut Ctx, user: Option<&Id>) -> Result<()> {
-        let running: Vec<Running> = sqlx::query_as(
-            "SELECT c.id, c.timer_user, NOT b.private OR EXISTS (SELECT 1 FROM board_members m
-                WHERE m.board_id = b.id AND m.user_id = c.timer_user)
-             FROM cards c JOIN boards b ON b.id = c.board_id
-             WHERE c.timer_user IS NOT NULL AND ($1::text IS NULL OR c.timer_user = $1)
-             ORDER BY c.id",
-        )
-        .bind(user.map(Id::as_str))
-        .fetch_all(ctx.db())
-        .await?;
-        if running.is_empty() {
-            return Ok(());
-        }
-        let on = match access::require_addon(ctx.db(), Addon::Kanban).await {
-            Ok(()) => true,
-            Err(e) if e.code() == Code::Denied => false,
-            Err(e) => return Err(e),
-        };
         let now = ctx.now;
-        let owners: Vec<String> = running.iter().map(|(_, user, _)| user.clone()).collect();
-        let members: HashMap<String, access::Member> =
-            access::members_among(ctx.db(), &owners, now)
-                .await?
-                .into_iter()
-                .map(|member| (member.user().to_string(), member))
-                .collect();
-        let lost: Vec<String> = running
-            .into_iter()
-            .filter(|(_, user, listed)| {
-                let stays = on
-                    && members.get(user).is_some_and(|member| {
-                        member.has(Permission::ViewKanban)
-                            && member.may(Permission::EditKanban, now)
-                            && (*listed || member.has(Permission::ManageKanban))
-                    });
-                !stays
-            })
-            .map(|(card, _, _)| card)
-            .collect();
+        let lost = lost(ctx.db(), user, now).await?;
         if lost.is_empty() {
             return Ok(());
         }

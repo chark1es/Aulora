@@ -14,7 +14,8 @@ pub const REGISTER_DEVICE: &str = "/v2/push/device";
 pub enum Level {
     #[default]
     All,
-    /// Mentions, calls and what else is meant for this person.
+    /// Mentions, calls and what else is meant for this person. Not the comments
+    /// on a card that they follow.
     Mentions,
     Nothing,
 }
@@ -52,7 +53,7 @@ pub struct Preference {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Dnd {
-    /// Only `@everyone` and `@here`, as in 1.x.
+    /// Only `@everyone` and `@here`, as in 1.x, and [`Reason::Follow`].
     #[default]
     Broadcasts,
     AllButCalls,
@@ -68,6 +69,8 @@ pub enum Reason {
     Mention,
     /// `@everyone` or `@here`, and nothing else names them.
     Broadcast,
+    /// Something new on a card that they have or made. The quietest of all.
+    Follow,
     Call,
 }
 
@@ -103,7 +106,7 @@ impl Effective {
         }
         match self.level {
             Level::All => true,
-            Level::Mentions => reason != Reason::Message,
+            Level::Mentions => !matches!(reason, Reason::Message | Reason::Follow),
             Level::Nothing => false,
         }
     }
@@ -113,7 +116,7 @@ impl Dnd {
     /// Whether this is silent while the person has chosen Do Not Disturb.
     pub fn silences(self, reason: Reason) -> bool {
         match self {
-            Self::Broadcasts => reason == Reason::Broadcast,
+            Self::Broadcasts => matches!(reason, Reason::Broadcast | Reason::Follow),
             Self::AllButCalls => reason != Reason::Call,
             Self::Everything => true,
         }
@@ -304,6 +307,18 @@ mod tests {
             level: Some(level),
             ..Preference::default()
         }
+    }
+
+    #[test]
+    fn what_someone_only_follows_is_the_first_to_go() {
+        let wants = |level: Level| Effective::of(&self::level(level), None, NOW);
+        assert!(Effective::of(&Preference::default(), None, NOW).wants(Reason::Follow));
+        assert!(wants(Level::All).wants(Reason::Follow));
+        assert!(!wants(Level::Mentions).wants(Reason::Follow));
+        assert!(wants(Level::Mentions).wants(Reason::Mention));
+        // Do Not Disturb silences it without any setting, and not a mention.
+        assert!(Dnd::default().silences(Reason::Follow));
+        assert!(!Dnd::default().silences(Reason::Mention));
     }
 
     #[test]

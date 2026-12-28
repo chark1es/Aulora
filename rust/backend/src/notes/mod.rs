@@ -6,6 +6,7 @@
 //! that is just being deleted, and two moves can't close a circle.
 mod folders;
 mod history;
+mod import;
 mod pages;
 mod purge;
 mod search;
@@ -28,6 +29,10 @@ pub fn module() -> Module {
         )
         .stream::<stream::Notes>()
         .job::<purge::PurgeNote>()
+        .import::<import::Folders>()
+        .import::<import::Tags>()
+        .import::<import::Pages>()
+        .import::<import::Revisions>()
         .command::<api::CreateFolder>()
         .command::<api::RenameFolder>()
         .command::<api::MoveFolder>()

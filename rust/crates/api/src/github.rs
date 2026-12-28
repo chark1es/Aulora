@@ -296,6 +296,53 @@ impl Fetch for Resolve {
     type Output = Vec<Resolved>;
 }
 
+/// Shows everyone who can read a message what [`Preview`] showed its author. The
+/// message has to be the caller's own, with that link in it. Do this right after
+/// sending. Sharing a link again replaces what it showed.
+///
+/// `chat:<channel>` announces it as `github` with the `message`.
+#[derive(Serialize, Deserialize)]
+pub struct ShareLink {
+    pub message: Id,
+    pub preview: Id,
+}
+impl Command for ShareLink {
+    const NAME: &'static str = "github.shareLink";
+    type Output = ();
+}
+/// Takes it back. The link stays in the message. Editing the link out or
+/// deleting the message does the same.
+#[derive(Serialize, Deserialize)]
+pub struct UnshareLink {
+    pub message: Id,
+    pub url: String,
+}
+impl Command for UnshareLink {
+    const NAME: &'static str = "github.unshareLink";
+    type Output = ();
+}
+/// Links that one message can show.
+pub const MAX_CARDS: usize = 5;
+/// Messages in one [`GetCards`].
+pub const MAX_MESSAGES: usize = 100;
+
+/// What was shared under these messages. For any other link, ask [`Resolve`] what
+/// the reader's own account sees.
+#[derive(Serialize, Deserialize)]
+pub struct GetCards {
+    pub messages: Vec<Id>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card {
+    pub message: Id,
+    /// As it was when it was shared.
+    pub shared: Shared,
+}
+impl Query for GetCards {
+    const NAME: &'static str = "github.cards";
+    type Output = Vec<Card>;
+}
+
 /// Why something waits for you.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -87,6 +87,10 @@ graphics card.
   and what it hears it tells the server inside the deployment, where the proxy refuses `/transcription/`.
 - Sound is never stored. Transcripts stay readable after `off`, and the model stays in the volume
   `transcriber`.
+- `doctor` asks it how it is while the addon is on, and says if its reports don't arrive.
+- **Summaries** are written by a service that an owner enters in the app. One in your own network has to be
+  in `SUMMARY_ALLOWED_HOSTS`, as `host:port`. One on this machine is `host.docker.internal:<port>`, and has to
+  listen on more than `127.0.0.1`. Nobody can allow the addresses where clouds keep their credentials.
 - It is the program of 1.x. Which one 2.0 will use isn't decided. Only the service `transcriber` in the
   Compose files knows it, so another one is exchanged there. `AULORA_TRANSCRIBER_IMAGE` tries another image
   that speaks the same protocol.
@@ -264,6 +268,11 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
   lock `hashtextextended('aulora.backup', 0)` meanwhile. Never write a key twice.
 - **Everything that leaves the server** goes through `state.outbound()` or the mail module, or checks
   `state.held()`.
+- **A new address** needs a place in [site.conf](proxy/site.conf) unless it begins with `/v2/` or `/api/`.
+  Otherwise visitors get the client's page there. A test compares it with every route of the server.
+- **The web client** replaces `index.html` and `guest.html` in `/srv/aulora` of the proxy's image and puts its
+  files beside them. `/call/guest` always shows `guest.html`, with a stricter policy, no referrer and no copy
+  in any cache. If `headers.json` of the bundle changes, change `site.conf` too.
 - **A new setting** goes into [settings.rs](../crates/operator/src/settings.rs), the Compose files and
   SETTINGS.md. Tests compare them with the server's source.
 

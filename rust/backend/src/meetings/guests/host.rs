@@ -1,0 +1,282 @@
+//! What members do about guests: seeing the lobby, letting in, and putting out.
+use super::{Guest, GuestStatus, find, guest, hash, links, lock, open};
+use crate::{
+    Answer, Ctx, Error, Handle, Result, State, View,
+    access::{self, Permission, Scope},
+    calls::{self, Seating},
+    meetings::{STREAM, door, store as meetings, transcripts, turn},
+};
+use aulora_api::{
+    Id,
+    access::Addon,
+    guests::{
+        AdmitGuest, DenyGuest, GetLobby, Lobby, LobbyGuest, MAX_GUESTS, RemoveGuest, STAY_MS,
+    },
+    meetings::MeetingStatus,
+};
+use serde_json::json;
+use sqlx::PgConnection;
+
+const MAX_BLOCKED: i64 = 50;
+
+pub(in crate::meetings) fn lobby_changed(ctx: &mut Ctx, call: &Id) {
+    ctx.emit(STREAM, "lobby", json!({"call": call}));
+}
+
+/// Whether this member answers for the guests of a call: with
+/// `ManageGuestAccess`, or by being in the call and having made one of its links
+/// that works. Whoever is in a timeout answers for nobody.
+pub(super) async fn in_charge(
+    db: &mut PgConnection,
+    user: &Id,
+    call: &Id,
+    now: i64,
+) -> Result<bool> {
+    let workspace = Scope::Workspace;
+    let connect = Permission::Connect;
+    let member = match access::allowed(db, user, connect, &workspace, now).await {
+        Ok(member) => member,
+        Err(Error::Failure(_)) => {
+            // `Connect` isn't needed for whoever manages all guests.
+            let manage = Permission::ManageGuestAccess;
+            return match access::allowed(db, user, manage, &workspace, now).await {
+                Ok(_) => Ok(true),
+                Err(Error::Failure(_)) => Ok(false),
+                Err(e) => Err(e),
+            };
+        }
+        Err(e) => return Err(e),
+    };
+    if member.has(Permission::ManageGuestAccess) {
+        return Ok(true);
+    }
+    let people = calls::people_in(db, call).await?;
+    if !people.iter().any(|(id, guest)| id == user && !guest) {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM guest_links l WHERE l.created_by = $1
+            AND l.revoked_at IS NULL
+            AND (l.channel_id = (SELECT channel_id FROM calls WHERE id = $2)
+                OR l.meeting_id = (SELECT id FROM meetings WHERE call_id = $2)))",
+    )
+    .bind(user.as_str())
+    .bind(call.as_str())
+    .fetch_one(db)
+    .await?)
+}
+
+/// The lobby of a call, if this member answers for it.
+pub(in crate::meetings) async fn lobby(
+    state: &State,
+    db: &mut PgConnection,
+    user: &Id,
+    call: &Id,
+    now: i64,
+) -> Result<Option<Lobby>> {
+    if !in_charge(db, user, call, now).await? {
+        return Ok(None);
+    }
+    let rows = sqlx::query(&format!(
+        "{} WHERE g.call_id = $1 AND g.status IN ('pending', 'admitted') AND g.expires_at > $2
+         ORDER BY g.requested_at, g.id LIMIT 300",
+        super::GUEST
+    ))
+    .bind(call.as_str())
+    .bind(now)
+    .fetch_all(db)
+    .await?;
+    let mut lobby = Lobby::default();
+    for raw in rows {
+        let Guest {
+            id,
+            name,
+            affiliation,
+            status,
+            requested_at,
+            admitted_at,
+            expires_at,
+            ..
+        } = guest(raw)?;
+        let list = match status {
+            GuestStatus::Pending => &mut lobby.pending,
+            _ => &mut lobby.admitted,
+        };
+        list.push(LobbyGuest {
+            name: open(state, &id, &name),
+            affiliation: affiliation.map(|text| open(state, &id, &text)),
+            guest: id,
+            requested_at,
+            admitted_at,
+            expires_at,
+        });
+    }
+    Ok(Some(lobby))
+}
+
+impl Answer for GetLobby {
+    async fn run(self, view: &mut View) -> Result<Option<Lobby>> {
+        access::browse(view).await?;
+        let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
+        let db = view.db();
+        access::require_addon(db, Addon::GuestCalls).await?;
+        lobby(&state, db, &user, &self.call, now).await
+    }
+}
+
+/// Finds a guest for a member who answers for them, and locks their link.
+async fn answer_for(ctx: &mut Ctx, id: &Id) -> Result<(Guest, links::Link, Id)> {
+    let (user, now) = (ctx.user()?, ctx.now);
+    access::require_addon(ctx.db(), Addon::GuestCalls).await?;
+    let found = find(ctx.db(), id).await?;
+    let found = found.ok_or_else(Error::not_found)?;
+    let call = found.call.clone().ok_or_else(Error::not_found)?;
+    // Takes the policy lock, so that the answer stays true.
+    let manage = Permission::ManageGuestAccess;
+    let workspace = Scope::Workspace;
+    let manages = match access::require(ctx.db(), &user, manage, &workspace, now).await {
+        Ok(_) => true,
+        Err(Error::Failure(_)) => false,
+        Err(e) => return Err(e),
+    };
+    if !manages && !in_charge(ctx.db(), &user, &call, now).await? {
+        // Whoever doesn't answer for a guest isn't told that they exist.
+        return Err(Error::not_found());
+    }
+    let link = links::of_guest(ctx.db(), &found).await?;
+    Ok((found, link, call))
+}
+
+fn no_longer() -> Error {
+    Error::conflict("This guest isn't waiting any more.")
+}
+
+impl Handle for AdmitGuest {
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        let (state, user, now) = (ctx.state.clone(), ctx.user()?, ctx.now);
+        // A meeting comes before its call, and so before everything here.
+        let (found, link, call) = answer_for(ctx, &self.guest).await?;
+        if !found.waits(now) {
+            return Err(no_longer());
+        }
+        if !link.works(now) {
+            return Err(links::unusable());
+        }
+        if let Some(meeting) = &link.meeting {
+            let meeting = meetings::lock(ctx.db(), meeting).await?;
+            let mut meeting = meeting
+                .filter(|meeting| meeting.is_open(now))
+                .ok_or_else(no_longer)?;
+            match door::room(ctx.db(), &meeting).await? {
+                door::Room::Own(own) if own == call => {}
+                door::Room::Free(free) if free == call => {
+                    let here = calls::hold_call(ctx, &call, &found.id).await?;
+                    let out = door::uninvited(ctx.db(), &meeting, &here, now).await?;
+                    if !out.is_empty() {
+                        // Letting a guest in must not put others out by accident.
+                        return Err(Error::conflict(
+                            "Others are in this call who aren't invited. Join the meeting first.",
+                        ));
+                    }
+                    door::claim(ctx, &mut meeting, &call).await?;
+                    if meeting.status == MeetingStatus::Scheduled {
+                        turn::open(ctx, &mut meeting).await?;
+                        turn::plan(ctx, &meeting).await?;
+                    }
+                }
+                // The room that they asked for now belongs to another meeting.
+                _ => return Err(no_longer()),
+            }
+        }
+        let guests = calls::people_in(ctx.db(), &call).await?;
+        if guests.iter().filter(|(_, guest)| *guest).count() >= MAX_GUESTS {
+            return Err(Error::conflict("This call can't take more guests."));
+        }
+        let admitted = sqlx::query(
+            "UPDATE guests SET status = 'admitted', admitted_at = $2, admitted_by = $3,
+                expires_at = $4 WHERE id = $1 AND status = 'pending'",
+        )
+        .bind(found.id.as_str())
+        .bind(now)
+        .bind(user.as_str())
+        .bind(now + STAY_MS)
+        .execute(ctx.db())
+        .await?;
+        if admitted.rows_affected() == 0 {
+            return Err(no_longer());
+        }
+        // Imported requests can come without a browser.
+        let client = found.client.clone().and_then(Id::new);
+        let client = client.unwrap_or_else(|| ctx.new_id());
+        let name = open(&state, &found.id, &found.name);
+        match calls::seat_guest(ctx, &call, &found.id, &client, &name).await? {
+            Seating::Seated => {}
+            Seating::Full => return Err(Error::conflict("This call is full.")),
+            Seating::Ended => return Err(no_longer()),
+        }
+        sqlx::query("UPDATE guest_links SET uses = uses + 1 WHERE id = $1")
+            .bind(link.id.as_str())
+            .execute(ctx.db())
+            .await?;
+        lobby_changed(ctx, &call);
+        let about = json!({"call": call});
+        access::audit(ctx, "guestCall.admit", Some(&found.id), about).await
+    }
+}
+
+/// Refuses a guest. Returns whether they were still there.
+async fn refuse(ctx: &mut Ctx, id: &Id, from: &[&str], to: &str) -> Result<bool> {
+    let now = ctx.now;
+    let done = sqlx::query(
+        "UPDATE guests SET status = $3, refused_at = $4, expires_at = $4
+         WHERE id = $1 AND status = ANY($2)",
+    )
+    .bind(id.as_str())
+    .bind(from)
+    .bind(to)
+    .bind(now)
+    .execute(ctx.db())
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+impl Handle for DenyGuest {
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        let (found, _, call) = answer_for(ctx, &self.guest).await?;
+        if refuse(ctx, &found.id, &["pending"], "denied").await? {
+            lobby_changed(ctx, &call);
+            access::audit(ctx, "guestCall.deny", Some(&found.id), json!({})).await?;
+        }
+        Ok(())
+    }
+}
+
+impl Handle for RemoveGuest {
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        let now = ctx.now;
+        let (found, link, call) = answer_for(ctx, &self.guest).await?;
+        if !found.waits(now) && !found.is_in(now) {
+            return Ok(());
+        }
+        // The seat first: whoever locks a call locks its guests afterwards.
+        calls::unseat_guest(ctx, &found.id, true).await?;
+        transcripts::block(ctx, &call, &found.id).await?;
+        lock(ctx.db(), &found.id).await?;
+        // Leaving the seat has already ended the visit. This says why.
+        refuse(ctx, &found.id, &["pending", "admitted", "left"], "removed").await?;
+        if let Some(client) = &found.client {
+            sqlx::query(
+                "INSERT INTO guest_blocks (link_id, client_hash) SELECT $1, $2
+                 WHERE (SELECT count(*) FROM guest_blocks WHERE link_id = $1) < $3
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(link.id.as_str())
+            .bind(hash(client))
+            .bind(MAX_BLOCKED)
+            .execute(ctx.db())
+            .await?;
+        }
+        lobby_changed(ctx, &call);
+        access::audit(ctx, "guestCall.remove", Some(&found.id), json!({})).await
+    }
+}

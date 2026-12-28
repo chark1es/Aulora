@@ -113,6 +113,13 @@ relay_answers() { offered && python3 -I "$here/turn.py" "$node" "$(setting TURN_
 relay_ready() { wait_for 60 'the relay' relay_answers; }
 livekit_answers() { [ "$(code https://team.example.com:8443/livekit/)" = 200 ]; }
 
+step 'browsers may reach LiveKit, on the page of guests too'
+for path in / /call/guest; do
+  ask -D - -o /dev/null "https://team.example.com:8443$path" |
+    has -i "^content-security-policy: .*connect-src 'self' wss://team.example.com https://team.example.com;" ||
+    fail "the policy of $path forbids calls"
+done
+
 step 'LiveKit has our settings and our key'
 relay_ready
 wait_for 60 LiveKit livekit_answers
@@ -251,6 +258,38 @@ knows_token() {
 [ -n "$(setting TRANSCRIBER_TOKEN)" ]
 knows_token "$listener"
 knows_token "$(compose ps -q server)" || fail 'the server has another token'
+
+step 'the transcriber reports to the server, and the doctor knows how it is'
+addon() {
+  sql "UPDATE workspace SET settings = settings || '{\"addons\": [$1]}'"
+}
+reported() { [ "$(sql 'SELECT seen_at IS NOT NULL AND NOT loaded FROM transcription')" = t ]; }
+speech() { aulora doctor > "$work/doctor" || true; grep ' transcripts: ' "$work/doctor"; }
+speech | has '^off '
+addon '"transcription"'
+# It says hello when it starts, and then every minute.
+wait_for 90 'the first hello' reported
+speech | has '^warning .*has no model yet'
+# With another secret it still answers, and nothing that it says counts.
+cp "$site/compose.override.yaml" "$work/override"
+printf '  transcriber: {environment: {TRANSCRIBER_TOKEN: another-synthetic-token}}\n' >> "$site/compose.override.yaml"
+compose up -d transcriber
+sql 'UPDATE transcription SET seen_at = NULL'
+wait_for 90 'the transcriber' knock
+sleep 5
+if reported; then fail 'it took a hello with another secret'; fi
+speech | has "^BROKEN .*its reports don't arrive"
+# From outside nobody can say hello, also with the right secret.
+[ "$(code -X POST -H "Authorization: Bearer $(setting TRANSCRIBER_TOKEN)" -d '{}' \
+  https://team.example.com:8443/transcription/hello)" = 404 ]
+compose stop transcriber
+speech | has '^BROKEN .*nothing answers at TRANSCRIBER_URL'
+cp "$work/override" "$site/compose.override.yaml"
+ctl transcriber on
+wait_for 90 'a hello with the right secret' reported
+speech | has '^warning .*has no model yet'
+addon ''
+listener=$(compose ps -q transcriber)
 
 step 'and off again'
 ctl transcriber off

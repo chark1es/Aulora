@@ -101,6 +101,55 @@ no moderators.
 - Relay sign-ins, with the same variables and limits.
 - No history of calls. An import brings none.
 
+## Meetings
+
+### Can surprise someone
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| An invitation of everyone's role let nobody in. | It invites every member. | People who chose it for a planned call | Look at planned calls that name this role |
+| A planned call in a private channel was in everyone's list. | Only people in the channel see it. | Members who aren't in the channel | Nothing |
+| Whoever was in the channel's call stayed when an invite-only meeting began there. | The first invited person who joins is asked. If they agree, the room is the meeting's, and people who aren't invited are put out and told why. Until then everything stays as it is. | People in the channel at that moment | Plan the meeting without a channel |
+| A setting in the app was enough to send summaries to a model in the own network, or over http. | The host must also be in `SUMMARY_ALLOWED_HOSTS`. Everything else has to be a public https address, also after its name was looked up. | Servers with a model at home. The import and the settings say so | Set `SUMMARY_ALLOWED_HOSTS=ollama:11434`, with the host and port of the service |
+| The key for summaries went to any address that was entered. | A new address needs the key again. | Whoever changes the settings | Enter the key once more |
+
+### Different
+
+| 1.x | 2.0 | Who notices |
+| --- | --- | --- |
+| Invited people needed `ViewScheduledCalls` to see their meeting. | An invitation is enough. | Invited people without that permission |
+| Someone who was turned away could ask again at once by leaving first. | They wait a minute either way. | People who knock |
+| Hidden meetings used up places in the list of past ones. | The list is always full. | People with many meetings |
+| Keeping your voice out of a transcript was only in the app. | The server refuses it too, also from an old app. | Nobody |
+| A lost answer to the transcriber ended that person's transcript. | The same lines again get the same answer. | People with a bad connection to the transcriber |
+| Someone in a timeout could ask for a summary. | They can only read. | People in a timeout |
+| A new summary that was stopped halfway hid the old one. | The old one stays. | Whoever asks for another summary |
+| Turning guests off left them in the call. | They are out at once. | Guests in a call |
+| The names of guests lost look-alike characters. | Only characters that change the text around them go. | Nobody |
+
+### New
+
+| What | Who may |
+| --- | --- |
+| Closing the door of a meeting, so that nobody new gets in without asking | Its hosts |
+| Silencing and removing people in the meeting's call while it runs, except administrators and people with a higher role. It is in the audit log | Its hosts |
+| Seeing why one was put out of a call, and whom to ask to be let in again | Whoever was put out |
+| Searching what was said in all transcripts | `ViewTranscripts` |
+| Exporting a transcript with its summary as Markdown | `ViewTranscripts` |
+| A notice when a meeting opens, when it is planned, changed or cancelled, and when someone knocks | Everyone it concerns, once notifications use it |
+| A copy of a meeting in one's own calendar | Everyone who sees the meeting, once a calendar is connected |
+
+### The same as 1.x
+
+- No repeating meetings. 1.x had none either.
+- Titles, descriptions, names of guests, what was said and summaries are sealed.
+- The limits for meetings, links, guests and transcripts, and all their permissions.
+- Whoever may read transcripts reads all of them.
+- The requests of the transcriber, the prompts for summaries, and their provider and addresses.
+- Transcripts are kept for 30 days unless the settings say otherwise.
+- An import brings meetings, guest links, transcripts and the settings. Links that people have sent go on
+  working. Waiting rooms and guests' visits stay behind, because every call has ended.
+
 ## Identity
 
 | 1.x | 2.0 | Who notices | What an operator can do |
@@ -124,7 +173,7 @@ Google Calendar is new in 2.0, so nothing changes there.
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
-| People pasted a personal access token. | They connect through the operator's GitHub App. Pasted tokens aren't imported. | **Everyone who connected GitHub** has to do it once more. Links on cards stay. | Register a GitHub App from the server settings, with one button there and one at GitHub. Without one nobody can browse GitHub. Ask people to delete their old token on GitHub, because Aulora can't. |
+| People pasted a personal access token. | They connect through the operator's GitHub App. Pasted tokens aren't imported. Whoever had one sees that they have to connect again. | **Everyone who connected GitHub** has to do it once more. Links on cards stay. | Register a GitHub App from the server settings, with one button there and one at GitHub. Without one nobody can browse GitHub. The import's report names the people. Ask them to delete their old token on GitHub, because Aulora can't. |
 | A token reached every repository that it was made for. | The app sees only repositories whose owners installed it there. | People with repositories of an organization that hasn't installed the app. | Ask the organization to install it. |
 | All repositories came as one list, the last changed first. | The list is grouped by the account that owns them. | People who browse. | Nothing. |
 | Browsing needed the Board addon and `ViewKanban`. | GitHub is a section of its own. Every member can connect. | People without the Board. They can do more. | Leave out the settings to switch GitHub off. |
@@ -161,6 +210,7 @@ sign-in stops the move.
 | Mail went through an SMTP gateway, with encryption if the relay offered it. | Aulora talks to the relay itself and needs STARTTLS or TLS. | Operators whose relay has neither. | Send a test mail before traffic switches. |
 | New accounts worked at once. | They work once an owner's test mail was accepted. | People who join right after the move. | The same test mail. |
 | `AULORA_EMAIL_PROVIDER` could be overruled with "no mail" in the settings. | There is no such setting, and the environment counts. | Operators who had switched mail off there. | Take the relay out of the environment. |
+| A profile picture or logo could be an SVG. | It is a PNG now, up to 512 pixels wide or high, and 1024 for the logo. Its words are set in DM Sans if they were text. One with letters outside the Latin alphabet, another picture in it or unusual parts stays an SVG, which can be saved but isn't shown. | People with such a picture. The report names each stored file and says what became of it. | Upload it again as PNG if it isn't shown or looks wrong. |
 | Several bans of one person could exist, and any of them counted. | One remains, the one that lasts longest. | Nobody. | Nothing. |
 
 ## Chat
@@ -192,6 +242,7 @@ sign-in stops the move.
 | A thread counted replies that had been deleted, and showed their authors. | It doesn't. | People see lower numbers after the import. | Nothing. |
 | A thread stayed marked after the reply that mentioned someone was deleted. | The mark goes with the reply. | Mentioned people. | Nothing. |
 | Unread counts looked at a limited number of messages and could be too low or guess. Mentions stopped at 200. | They are exact up to 100, which shows as 99+. | Nobody. | Nothing. |
+| Threads from before 1.x kept a list of who takes part were missing from Threads. | They are there after the import, as read. | People who replied in old threads. | Nothing. |
 | The line about a pin made a channel unread in the list and not in the badge. | It is quiet in both. | Nobody misses anything. | Nothing. |
 
 New: people can unfollow a thread, or follow one that they haven't replied in.
@@ -243,9 +294,8 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
-| A UnifiedPush address could use HTTP or lead into the local network. | It must be a public https address. | People with a push server at home or without a certificate | Give the push server a public name and a certificate |
+| A UnifiedPush address could use HTTP or lead into the local network. The last 1.x release already asks for a list. | It must be a public https address, or its host is in `UNIFIEDPUSH_ALLOWED_HOSTS`. | People with a push server at home or without a certificate | Set the same list for the server and the relay |
 | Wakes for phones carried the IDs of the channel and the message. | They carry a random ID, and `-` instead of the channel. | Operators of a relay of their own, if it reads these fields | Nothing for the bundled relay |
-| `VAPID_*`, `PUSH_RELAY_*` and `DEVICE_RETENTION_DAYS` could be changed in the app. | They are read from the environment. | Owners who had changed them in the app | Copy the values to the environment |
 
 ### Who is woken
 
@@ -254,9 +304,11 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 | An open app held back every push, also in a hidden tab. | Only a device that someone is using does. | People who left a tab open. Their phone is woken now. | Nothing |
 | Invisible people were woken while they used the app. | They aren't, like everyone else. | People who are invisible | Nothing |
 | A `#channel` mention also woke people who couldn't read the message. | They have to be able to read it when it is delivered. | Members of a mentioned channel without access to the other one | Nothing |
+| Every reply in a thread woke everyone who had joined the channel. | The same, except for people who unfollowed the thread. They are woken only if the reply names them or their role, and then follow it again. | Nobody, until they unfollow a thread | Nothing |
 | Someone who was named in a public channel that they hadn't joined wasn't woken. | They are, if they can read it. | People who are mentioned there | Nothing |
 | `@everyone` asked for `ViewChannel`. | It asks for `ReadHistory`, like all messages. | People who see a channel and can't read it | Nothing |
 | A push to a browser about a call waited for up to four weeks. | It ends with the ringing, after 60 seconds. | People whose browser was closed | Nothing |
+| Nobody was woken about a call that they had missed. | They are, unless they declined it. | People who are called | Nothing |
 | Do Not Disturb silenced only `@everyone` and `@here`. | The same, and people can choose more. | Nobody, until they choose | Nothing |
 | A failed push was tried again even if it may have arrived. | It is tried again only if it surely didn't. | Nobody is woken twice. In rare cases a wake is lost. | Nothing |
 | Pushes for ordinary messages weren't tried again, and dead addresses stayed. | They are tried for up to a day, and dead ones are removed. | People with a bad connection to their push service | Nothing |
@@ -290,11 +342,11 @@ Nobody loses a board, card or comment that they could read.
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
-| A running timer stopped only when the addon was turned off, when its card or board was archived, or when its owner was removed from a private board. After a kick or a lost role it ran on. | It stops as soon as its owner couldn't start it any more, also during a timeout. The time until then counts. | People with a running timer who lose a role or get a timeout. They start it again afterwards. | Nothing. |
+| A running timer stopped only when the addon was turned off, when its card or board was archived, or when its owner was removed from a private board. After a kick or a lost role it ran on. | It stops as soon as its owner couldn't start it any more, also during a timeout. The time until then counts. | People with a running timer who lose a role or get a timeout. They start it again afterwards. After the import, a timer of someone who lost that right before has stopped with the time until the freeze. | Nothing. |
 | Moving a card, archiving it or commenting on it made an open editor refuse to save. | Only a change of the card's own fields does. | Editors, who see fewer conflicts. | Nothing. |
 | A card couldn't be moved inside a column that was over its limit. | It can. The limit counts only cards that come in. | People who sort a full column. | Nothing. |
 | A removed attachment, or an upload that no card ever showed, stayed stored until its board was deleted. | It is deleted when no card shows it. | People who kept a download address. | Nothing. |
-| Nobody was told about assignments or comments. | The person who is assigned or mentioned is told, and so are the author and the people of a card when someone comments. Only if they can see the board. | Members of boards. | Nothing. |
+| Nobody was told about assignments or comments. | The person who is assigned or mentioned is told, and so are the author and the people of a card when someone comments. Only if they can see the board. Devices that aren't in use are woken too: at once for what is meant for that person, and at most once an hour for comments on one card. Do Not Disturb silences those comments. | Members of boards. | Nothing. |
 | The audit log held names of boards and titles of cards in readable form. | It holds IDs. Imported entries stay as they are. | Readers of the audit log. | Nothing. |
 | Saving a board failed if anyone on its list had left the workspace. | Only newly added people are checked. | Managers of private boards. | Nothing. |
 | Search looked only at the open board, in the client. | It can also search every board that one sees. | Nobody loses anything. | Nothing. |

@@ -15,8 +15,7 @@ pub(super) struct Counted {
     bytes: Option<&'static str>,
 }
 
-/// A feature with a table that belongs here adds a line. `devices` appear in the
-/// overview once they are in this list.
+/// A feature with a table that belongs here adds a line.
 static COUNTED: &[Counted] = &[
     // Uploads that are complete, and every version of a file that is kept.
     Counted {
@@ -45,6 +44,16 @@ static COUNTED: &[Counted] = &[
     Counted {
         name: "channels",
         rows: "channels WHERE dm_key IS NULL",
+        bytes: None,
+    },
+    Counted {
+        name: "devices",
+        rows: "devices",
+        bytes: None,
+    },
+    Counted {
+        name: "devices",
+        rows: "devices",
         bytes: None,
     },
 ];

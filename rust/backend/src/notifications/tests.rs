@@ -6,7 +6,8 @@ use crate::{
     support::{Fixture, call, server_with},
 };
 use aulora_api::{
-    Client, Code, Command, Id, Query, Server, access as rights, notifications::*, people,
+    Client, Code, Command, Id, Query, Server, access as rights, board, calls, chat,
+    notifications::*, people,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as URL};
 use ring::{
@@ -26,6 +27,8 @@ use std::{
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 24 * 60 * MINUTE;
 const RELAY: &str = "http://push-relay:8790/v1/wake";
+/// What an owner enters later.
+const OTHER: &str = "https://relay.example.com/push";
 
 fn id(name: &str) -> Id {
     Id::new(name).unwrap()
@@ -43,9 +46,12 @@ enum Answer {
     /// The connection breaks after the request has left.
     Broken,
     Silent,
+    /// Agrees to whatever isn't a wake.
+    Other,
 }
 
 struct Seen {
+    url: String,
     to: String,
     headers: HashMap<&'static str, String>,
     body: Vec<u8>,
@@ -76,11 +82,21 @@ impl Services {
     }
 
     fn note(&self, request: Request) -> Answer {
+        let wake = request.url.ends_with("/v1/wake");
+        // The checkup and the media server's rooms wake nobody.
+        if !wake && !request.url.starts_with("https://push.example.com/") {
+            return Answer::Other;
+        }
         let mut to = request.url.clone();
-        if request.url == RELAY {
+        if wake {
             // In the order of `infra/push-relay`: first the token, then the body. It
             // wakes nobody, so it isn't noted. Anything else that is wrong stops the test.
-            let sign_in = ("authorization", "Bearer synthetic".to_owned());
+            let token = if request.url == RELAY {
+                "synthetic"
+            } else {
+                "owner-token"
+            };
+            let sign_in = ("authorization", format!("Bearer {token}"));
             assert!(request.headers.contains(&sign_in));
             let Ok(body) = serde_json::from_slice::<Value>(&request.body) else {
                 return Answer::NoWake;
@@ -92,6 +108,7 @@ impl Services {
             .to_owned();
         let answer = self.answers.lock().unwrap().get(&to).copied();
         self.seen.lock().unwrap().push(Seen {
+            url: request.url,
             to,
             headers: request.headers.into_iter().collect(),
             body: request.body,
@@ -116,6 +133,7 @@ impl HttpClient for Services {
                     (502, body.to_string())
                 }
                 Answer::NoWake => (400, json!({"error": "bad-request"}).to_string()),
+                Answer::Other => (200, "{}".into()),
                 Answer::NotSent => return Err(Undelivered::NotSent),
                 Answer::Broken => return Err(Undelivered::Unknown),
                 Answer::Silent => std::future::pending::<(u16, String)>().await,
@@ -158,10 +176,12 @@ async fn world() -> Option<World> {
             .env
             .with("VAPID_PUBLIC_KEY", &URL.encode(&key))
             .with("VAPID_PRIVATE_KEY", &secret)
-            .with("VAPID_SUBJECT", "mailto:push@example.com")
             .with("PUSH_RELAY_URL", "http://push-relay:8790/")
             .with("PUSH_RELAY_TOKEN", "synthetic")
-            .with("AULORA_SERVER_ID", "server-1");
+            .with("AULORA_SERVER_ID", "server-1")
+            .with("LIVEKIT_API_URL", "http://livekit.example:7880")
+            .with("LIVEKIT_API_KEY", "synthetic")
+            .with("LIVEKIT_API_SECRET", "synthetic");
     })
     .await?;
     for name in ["owner", "mira", "theo", "zoe", "ada", "stranger"] {
@@ -303,6 +323,32 @@ impl World {
         Ok(serde_json::from_value(output)?)
     }
 
+    /// What an owner saves in the app.
+    async fn settings(&self, set: Value, clear: Value) {
+        let (_, token) = self.server.sign_in("owner").await;
+        let reply = reqwest::Client::new()
+            .post(format!(
+                "http://{}{}",
+                self.server.address,
+                aulora_api::administration::path::SETTINGS
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(json!({"set": set, "clear": clear}).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert!(reply.status().is_success(), "{}", reply.status());
+    }
+
+    /// Where the relay's requests went since the last time, and with which token.
+    fn relayed(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.services.seen.lock().unwrap())
+            .into_iter()
+            .map(|seen| (seen.url, seen.headers["authorization"].clone()))
+            .collect()
+    }
+
     async fn sql(&self, text: &str) {
         sqlx::raw_sql(text)
             .execute(self.server.state.pool())
@@ -378,7 +424,7 @@ async fn no_wake_says_what_happened() {
     let expected = json!({
         "aud": "https://push.example.com",
         "exp": world.server.now() / 1000 + 12 * 60 * 60,
-        "sub": "mailto:push@example.com",
+        "sub": crate::support::ORIGIN,
     });
     assert_eq!(claims, expected);
     // The relay refuses every field that isn't one of these.
@@ -1102,4 +1148,428 @@ async fn without_settings_nothing_is_kept_or_promised() {
     let expected = json!({"webKey": null, "relay": false, "server": crate::support::ORIGIN});
     assert_eq!(settings, expected);
     server.close().await;
+}
+
+/// Boards had no notices in 1.x. What is meant for someone wakes them, and the
+/// comments on a card that they follow stay quiet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_wakes_whom_it_is_for_and_hardly_anyone_else() {
+    const HOUR: i64 = 60 * MINUTE;
+    let Some(world) = world().await else {
+        return;
+    };
+    // They look at boards, edit cards and comment.
+    let rights: i64 = (1 << 30) | (1 << 31) | (1 << 32);
+    world
+        .sql(&format!(
+            "UPDATE roles SET permissions = permissions | {rights};
+             UPDATE workspace SET settings = '{{\"addons\":[\"kanban\"]}}'"
+        ))
+        .await;
+    world.browsers(&["owner", "mira", "theo", "zoe"]).await;
+    let new = board::CreateBoard {
+        name: "Launch".into(),
+        private: true,
+        members: vec![id("mira"), id("theo")],
+    };
+    let on = world.run("owner", new).await.unwrap();
+    let new = board::CreateCard {
+        board: on.clone(),
+        column: "todo".into(),
+        title: "Secret".into(),
+        github_link: None,
+    };
+    let card = world.run("theo", new).await.unwrap();
+    let woken = async || {
+        drain(&world.server.state).await;
+        world.services.take()
+    };
+    let nobody: [&str; 0] = [];
+    let assign = |revision, users: &[&str]| board::UpdateCard {
+        assignees: Some(users.iter().map(|user| id(user)).collect()),
+        ..board::UpdateCard::new(card.clone(), revision)
+    };
+    let say = |mentions: &[&str]| board::AddComment {
+        card: card.clone(),
+        body: "Secret".into(),
+        mentions: mentions.iter().map(|user| id(user)).collect(),
+    };
+    world
+        .run("theo", assign(0, &["mira", "theo"]))
+        .await
+        .unwrap();
+    assert_eq!(woken().await, ["mira"]);
+
+    // One comment is heard, the next ones within the hour aren't. Another
+    // person's hour is their own.
+    world.run("theo", say(&[])).await.unwrap();
+    assert_eq!(woken().await, ["mira"]);
+    world.run("owner", say(&[])).await.unwrap();
+    assert_eq!(woken().await, ["theo"]);
+    world.run("owner", say(&[])).await.unwrap();
+    assert_eq!(woken().await, nobody);
+    // A mention doesn't wait, and nobody hears of a board that they can't see.
+    world.run("owner", say(&["mira", "zoe"])).await.unwrap();
+    assert_eq!(woken().await, ["mira"]);
+    world.server.advance(HOUR);
+    world.run("owner", say(&[])).await.unwrap();
+    assert_eq!(woken().await, ["mira", "theo"]);
+
+    // Do Not Disturb silences comments without any setting. So does the level
+    // for mentions.
+    let choice = people::Choice::Dnd;
+    world
+        .run("mira", people::SetStatus { choice })
+        .await
+        .unwrap();
+    let level = SetLevel {
+        channel: None,
+        level: Some(Level::Mentions),
+    };
+    world.run("theo", level).await.unwrap();
+    world.server.advance(HOUR);
+    world.run("owner", say(&[])).await.unwrap();
+    assert_eq!(woken().await, nobody);
+    world.run("owner", say(&["mira", "theo"])).await.unwrap();
+    assert_eq!(woken().await, ["mira", "theo"]);
+
+    // What isn't true any more when the wake would leave doesn't wake.
+    world.run("owner", say(&["mira", "theo"])).await.unwrap();
+    let share = board::ShareBoard {
+        board: on,
+        revision: 0,
+        private: true,
+        members: vec![id("theo")],
+    };
+    world.run("owner", share).await.unwrap();
+    assert_eq!(woken().await, ["theo"]);
+    world.run("owner", say(&["theo"])).await.unwrap();
+    world
+        .run("owner", board::DeleteCard { card: card.clone() })
+        .await
+        .unwrap();
+    assert_eq!(woken().await, nobody);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wake_about_a_card_opens_it_only_while_one_may_see_it() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let rights: i64 = (1 << 30) | (1 << 31) | (1 << 32);
+    world
+        .sql(&format!(
+            "UPDATE roles SET permissions = permissions | {rights};
+             UPDATE workspace SET settings = '{{\"addons\":[\"kanban\"]}}'"
+        ))
+        .await;
+    let token = world.device("mira", web("mira")).await;
+    let new = board::CreateBoard {
+        name: "Launch".into(),
+        private: true,
+        members: vec![id("mira")],
+    };
+    let on = world.run("owner", new).await.unwrap();
+    let new = board::CreateCard {
+        board: on.clone(),
+        column: "todo".into(),
+        title: "x".into(),
+        github_link: None,
+    };
+    let card = world.run("owner", new).await.unwrap();
+    let assign = board::UpdateCard {
+        assignees: Some(vec![id("mira")]),
+        ..board::UpdateCard::new(card.clone(), 0)
+    };
+    world.run("owner", assign).await.unwrap();
+    drain(&world.server.state).await;
+    let ask = async || world.ask(&token, GetWake { wake: None }).await.unwrap();
+    let woken = ask().await.unwrap();
+    assert_eq!((woken.kind, woken.subject), (NoticeKind::Card, card));
+    let share = board::ShareBoard {
+        board: on,
+        revision: 0,
+        private: true,
+        members: vec![],
+    };
+    world.run("owner", share).await.unwrap();
+    assert_eq!(ask().await, None);
+    world.server.close().await;
+}
+
+fn say(channel: &str, body: &str, mentions: chat::Mentions) -> chat::SendMessage {
+    chat::SendMessage {
+        channel: id(channel),
+        body: body.into(),
+        thread: None,
+        reply_to: None,
+        attachments: vec![],
+        mentions,
+    }
+}
+
+/// Lets everyone write, mention everybody and call.
+async fn talkative(world: &World) {
+    use rights::Permission::{
+        Connect, MentionEveryone, PinMessages, ReadHistory, SendInThreads, SendMessages, Speak,
+        ViewChannel,
+    };
+    let bits = rights::Permissions::of(&[
+        ViewChannel,
+        ReadHistory,
+        SendMessages,
+        SendInThreads,
+        MentionEveryone,
+        PinMessages,
+        Connect,
+        Speak,
+    ])
+    .bits();
+    let sql = format!("UPDATE roles SET permissions = {bits} WHERE id = 'everyone'");
+    world.sql(&sql).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_message_wakes_and_a_deleted_one_does_not() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world.browsers(&["mira", "theo", "zoe", "ada"]).await;
+    let woken = async || {
+        drain(&world.server.state).await;
+        world.services.take()
+    };
+    let nobody = chat::Mentions::default;
+    let sent = world.run("mira", say("general", "hello", nobody())).await;
+    let first = sent.unwrap().id;
+    assert_eq!(woken().await, ["theo", "zoe"]);
+    let named = chat::Mentions {
+        users: vec![id("ada")],
+        ..nobody()
+    };
+    world
+        .run("mira", say("general", "@ada", named))
+        .await
+        .unwrap();
+    assert_eq!(woken().await, ["ada", "theo", "zoe"]);
+    let called = chat::Mentions {
+        everyone: true,
+        ..nobody()
+    };
+    // Only if the text really says it, which chat decides.
+    world
+        .run("mira", say("general", "hi", called.clone()))
+        .await
+        .unwrap();
+    assert_eq!(woken().await, ["theo", "zoe"]);
+    world
+        .run("mira", say("general", "@everyone", called))
+        .await
+        .unwrap();
+    assert_eq!(woken().await, ["ada", "theo", "zoe"]);
+    let reply = chat::SendMessage {
+        thread: Some(first.clone()),
+        ..say("general", "a reply", nobody())
+    };
+    world.run("theo", reply).await.unwrap();
+    assert_eq!(woken().await, ["mira", "zoe"]);
+    // The line about a pin and an edit are quiet.
+    let pin = chat::Pin {
+        message: first.clone(),
+        pinned: true,
+    };
+    world.run("mira", pin).await.unwrap();
+    let edit = chat::Edit {
+        message: first,
+        body: "hello again".into(),
+    };
+    world.run("mira", edit).await.unwrap();
+    assert!(woken().await.is_empty());
+    let sent = world.run("mira", say("general", "oops", nobody())).await;
+    let message = sent.unwrap().id;
+    world.run("mira", chat::Delete { message }).await.unwrap();
+    assert!(woken().await.is_empty());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_call_rings_and_is_missed() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    let theo = world.device("theo", web("theo")).await;
+    world.browsers(&["mira", "zoe"]).await;
+    let open = rights::OpenDirect {
+        users: vec![id("theo"), id("zoe")],
+        group: true,
+    };
+    let channel = world.run("mira", open).await.unwrap();
+    let start = calls::StartCall {
+        channel: channel.clone(),
+        kind: calls::CallKind::Voice,
+        ring: None,
+        client: id("client-1"),
+        takeover: false,
+    };
+    let about = async || {
+        let woken = world.ask(&theo, GetWake { wake: None }).await.unwrap();
+        woken.map(|woken| (woken.kind, woken.subject, woken.channel))
+    };
+    let calls::Entry::Joined { call, .. } = world.run("mira", start).await.unwrap() else {
+        panic!("nothing keeps her from calling");
+    };
+    let call = call.id;
+    // Zoe declines before anything has left.
+    world
+        .run("zoe", calls::DeclineCall { call: call.clone() })
+        .await
+        .unwrap();
+    drain(&world.server.state).await;
+    assert_eq!(world.services.take(), ["theo"]);
+    let ringing = (NoticeKind::Ring, call.clone(), Some(channel.clone()));
+    assert_eq!(about().await, Some(ringing));
+    world
+        .run("mira", calls::EndCall { call: call.clone() })
+        .await
+        .unwrap();
+    drain(&world.server.state).await;
+    // Whoever declined didn't miss it.
+    assert_eq!(world.services.take(), ["theo"]);
+    let missed = (NoticeKind::MissedCall, call, Some(channel.clone()));
+    assert_eq!(about().await, Some(missed));
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_unfollowed_a_thread_hears_only_of_their_own_name() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world
+        .sql(
+            "INSERT INTO roles (id, name, position, permissions, mentionable)
+                VALUES ('crew', 'crew', 1, 0, true);
+             INSERT INTO member_roles VALUES ('zoe', 'crew');",
+        )
+        .await;
+    world.browsers(&["mira", "theo", "zoe"]).await;
+    let nobody = chat::Mentions::default;
+    let root = world.run("mira", say("general", "root", nobody())).await;
+    let thread = root.unwrap().id;
+    drain(&world.server.state).await;
+    world.services.take();
+    let reply = async |mentions: chat::Mentions| {
+        let reply = chat::SendMessage {
+            thread: Some(thread.clone()),
+            ..say("general", "a reply", mentions)
+        };
+        world.run("theo", reply).await.unwrap();
+    };
+    let woken = async || {
+        drain(&world.server.state).await;
+        world.services.take()
+    };
+    let follow = async |following: bool| {
+        let follow = chat::FollowThread {
+            thread: thread.clone(),
+            following,
+        };
+        world.run("zoe", follow).await.unwrap();
+    };
+    reply(nobody()).await;
+    assert_eq!(woken().await, ["mira", "zoe"]);
+    // It counts what she chose when the wake would leave.
+    reply(nobody()).await;
+    follow(false).await;
+    assert_eq!(woken().await, ["mira"]);
+    // Calling the whole channel isn't calling her.
+    let channel = chat::Mentions {
+        channels: vec![id("general")],
+        ..nobody()
+    };
+    reply(channel).await;
+    assert_eq!(woken().await, ["mira"]);
+    // The rest of the channel goes on as before.
+    let other = say("general", "something else", nobody());
+    world.run("theo", other).await.unwrap();
+    assert_eq!(woken().await, ["mira", "zoe"]);
+    let by_name = chat::Mentions {
+        users: vec![id("zoe")],
+        ..nobody()
+    };
+    let by_role = chat::Mentions {
+        roles: vec![id("crew")],
+        ..nobody()
+    };
+    for mentions in [by_name, by_role] {
+        reply(mentions).await;
+        assert_eq!(woken().await, ["mira", "zoe"]);
+        follow(false).await;
+        reply(nobody()).await;
+        assert_eq!(woken().await, ["mira"]);
+    }
+    follow(true).await;
+    reply(nobody()).await;
+    assert_eq!(woken().await, ["mira", "zoe"]);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_that_an_owner_changes_counts_from_the_next_wake() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let ios = PushTarget::Ios {
+        token: "apns-1".into(),
+    };
+    let phone = world.device("mira", ios).await;
+    let deployed = [(RELAY.to_owned(), "Bearer synthetic".to_owned())];
+    let owned = [(format!("{OTHER}/v1/wake"), "Bearer owner-token".to_owned())];
+    world.services.set("apns-1", Answer::Status(503));
+    world.send(message("m1", members())).await;
+    drain(&world.server.state).await;
+    assert_eq!(world.relayed(), deployed);
+
+    // The wake is still waiting for its second try. Another process makes it.
+    world.services.set("apns-1", Answer::Status(202));
+    let set = json!([
+        ["PUSH_RELAY_URL", OTHER],
+        ["PUSH_RELAY_TOKEN", "owner-token"],
+        ["AULORA_SERVER_ID", "server-2"],
+    ]);
+    world.settings(set, json!([])).await;
+    let settings = world.server.state.settings().clone();
+    let pool = world.server.state.pool().clone();
+    let (_, other) = crate::start(pool, settings, modules()).await.unwrap();
+    world.server.advance(3_000);
+    drain(&other).await;
+    assert_eq!(world.relayed(), owned);
+    let told = world.ask(&phone, GetPushSettings {}).await.unwrap();
+    assert_eq!((told.relay, told.server.as_str()), (true, "server-2"));
+
+    // Turned off, also for what is on its way.
+    world.send(message("m2", members())).await;
+    let off = json!([["PUSH_RELAY_ENABLED", "false"]]);
+    world.settings(off, json!([])).await;
+    drain(&world.server.state).await;
+    assert!(world.relayed().is_empty());
+    let told = world.ask(&phone, GetPushSettings {}).await.unwrap();
+    assert!(!told.relay && told.web_key.is_some());
+
+    // Back to what the deployment says.
+    let all = json!([
+        "PUSH_RELAY_ENABLED",
+        "PUSH_RELAY_URL",
+        "PUSH_RELAY_TOKEN",
+        "AULORA_SERVER_ID"
+    ]);
+    world.settings(json!([]), all).await;
+    world.send(message("m3", members())).await;
+    drain(&world.server.state).await;
+    assert_eq!(world.relayed(), deployed);
+    world.server.close().await;
 }

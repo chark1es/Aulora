@@ -108,6 +108,17 @@ def main():
         # A code works once, and the one before may have been this one.
         time.sleep(31)
         print(client.sign_in(rest[0]))
+    elif what == "addon":
+        client.token, addon, enabled = rest
+        client.command("access.set_addon", {"addon": addon, "enabled": enabled == "on"})
+    elif what == "try-summaries":
+        # As the form does before it is saved.
+        client.token, address, key = rest
+        form = {"provider": "openai_compatible", "baseUrl": address, "key": key, "model": "m"}
+        try:
+            client.post("/v2/transcription/test", form)
+        except Refused as error:
+            sys.exit(str(error))
     elif what == "make-file":
         # An empty document. It prints the digest of what the server gives back.
         client.token, file = rest
