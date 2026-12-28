@@ -56,8 +56,16 @@ register(Board { /* … */ });
   `Shell::set_float`. It lies over the corner, also while a window is covered, and takes no focus.
 - **Space** belongs to push-to-talk while a `Call` says so, in the whole window and before any screen sees it. It stays
   a space in every field, because those have the key context `Typing`: give it to a field of your own too.
-- **Restart.** `Feature::restore` says whether a tab reopens on the same object
-  (the default), on the feature's home, or not at all. A tab that moves to
+- **While the shell calls you,** it is being changed: in `Feature::open` and `Feature::search`, and in
+  `Screen::show`, `find` and `restore_draft`. `Host::server`, `colors` and `link` work there, and so does the
+  account of `aulora-feature`. Titles, requests and announcements follow right after. Only `Host::is_shown` can't be
+  answered: a debug build panics and names the feature, and a release says false. Ask that while drawing.
+- **Restart.** `Feature::restore` says whether a tab reopens on the same object,
+  on the feature's home (the default), or not at all. The file with the open tabs
+  isn't sealed, so `Restore::Reopen` is only for routes whose ID tells nothing by
+  itself, such as one that the server made. The name of a repository does, and so
+  would an address or a date of birth. Signing out and losing the workspace take a
+  server's tabs out of that file. A tab that moves to
   another window keeps its object either way. Rights can change while
   the app is closed, so the server must be asked again before a screen shows
   anything. If the reader may not see an object, show the same screen as for one

@@ -4,6 +4,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Duration,
 };
 
 use aulora_client_notices::{Badge, Cue, Notice, Place, Settings, View};
@@ -12,7 +13,12 @@ use aulora_workspace::Route;
 use gpui::{App, Context, Entity, TestAppContext};
 use serde_json::{Value, json};
 
-use crate::{Model, Opened, System};
+use crate::{Model, Opened, System, model::RING};
+
+fn pass(time: Duration, cx: &mut TestAppContext) {
+    cx.executor().advance_clock(time);
+    cx.run_until_parked();
+}
 
 #[derive(Default)]
 struct Told {
@@ -127,6 +133,26 @@ impl Stage {
         self.play(cx, |server, cx| server.answer("people.by_id", &theo, cx));
     }
 
+    /// Theo calls Mira.
+    fn rings(&self, cx: &mut TestAppContext) {
+        let theo = json!({"user": "theo", "generation": 1, "identity": "theo", "guest": null,
+            "joinedAt": 1, "media": {"muted": false, "deafened": false, "camera": false,
+            "sharing": false}, "silenced": false, "client": null, "rights": null});
+        let call = json!({"id": "k", "channel": "general", "kind": "voice", "status": "ringing",
+            "initiator": "theo", "version": 1, "room": 1, "startedAt": 1, "ringing": ["mira"],
+            "sharer": null, "participants": [theo], "aloneDeadline": null,
+            "aloneTimeoutSeconds": null, "endedBecause": null, "transcript": null,
+            "putOut": null, "codecs": ["vp8"], "report": false, "serverNow": 1});
+        self.play(cx, |server, cx| {
+            let none = json!({"available": true, "calls": []});
+            server.snapshot("calls", 1, none, cx);
+            let new = json!({"id": "k", "call": call});
+            server.event("calls", 2, "call", Some(new), cx);
+        });
+        let theo = json!([person("theo", "Theo Park", None)]);
+        self.play(cx, |server, cx| server.answer("people.by_id", &theo, cx));
+    }
+
     fn titles(&self) -> Vec<String> {
         let screen = self.told.screen.borrow();
         screen.iter().map(|one| one.title.clone()).collect()
@@ -184,6 +210,51 @@ fn what_a_window_shows_is_silent(cx: &mut TestAppContext) {
     stage.told.front.replace(vec![View { account, place }]);
     stage.say(cx);
     assert!(stage.titles().is_empty() && stage.told.cues.borrow().is_empty());
+}
+
+#[gpui::test]
+fn a_call_has_one_sound_whoever_plays_it(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let rings = |stage: &Stage| std::mem::take(&mut *stage.told.cues.borrow_mut()).len();
+    let loud = |cx: &mut TestAppContext| stage.model.read_with(cx, |model, _| model.ringing());
+    stage.rings(cx);
+    assert_eq!(stage.titles(), ["Theo Park is calling"]);
+    assert_eq!((loud(cx), rings(&stage)), (Some(70), 1));
+    pass(RING, cx);
+    assert_eq!(rings(&stage), 1);
+
+    // A window with the call is there, and the app plays it by itself.
+    stage
+        .model
+        .update(cx, |model, cx| model.rings_itself(true, cx));
+    pass(RING * 3, cx);
+    assert_eq!((loud(cx), rings(&stage)), (Some(70), 0));
+    // It can't after all.
+    stage
+        .model
+        .update(cx, |model, cx| model.rings_itself(false, cx));
+    assert_eq!(rings(&stage), 1);
+
+    // Someone doesn't want to hear it, and then does.
+    let set = |on: bool, cx: &mut TestAppContext| {
+        stage
+            .model
+            .update(cx, |model, cx| model.set(|own| own.sounds.ring = on, cx));
+        pass(RING, cx);
+    };
+    set(false, cx);
+    assert_eq!((loud(cx), rings(&stage)), (None, 0));
+    set(true, cx);
+    assert_eq!((loud(cx), rings(&stage)), (Some(70), 2));
+
+    stage.play(cx, |server, cx| {
+        let over = json!({"id": "k", "call": null});
+        server.event("calls", 3, "call", Some(over), cx);
+    });
+    assert_eq!(loud(cx), None);
+    rings(&stage);
+    pass(RING * 3, cx);
+    assert!(!stage.told.cues.borrow().contains(&Cue::Ring));
 }
 
 #[gpui::test]

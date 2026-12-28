@@ -43,6 +43,16 @@ pub(super) async fn exchange(Shared(state): Shared<State>, headers: HeaderMap) -
         }
     }
     let mut ctx = Ctx::begin(&state, None).await?;
+    // Its program runs again, somewhere else. Before the lock below, which others share.
+    let back: Option<String> = sqlx::query_scalar(
+        "UPDATE bots SET stands_still = false WHERE token_hash = $1 AND stands_still RETURNING id",
+    )
+    .bind(&hash)
+    .fetch_optional(ctx.db())
+    .await?;
+    if let Some(bot) = back {
+        super::changed(&mut ctx, &stored_id(bot)?);
+    }
     let sql = format!("{FIND} FOR SHARE");
     let found: Option<Found> = sqlx::query_as(&sql)
         .bind(&hash)

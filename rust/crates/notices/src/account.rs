@@ -11,7 +11,7 @@ use std::{
     mem,
 };
 
-use aulora_account::{Account, Accounts, Do, Now, Standing, read};
+use aulora_account::{Do, Now, Standing, read};
 use aulora_api::{
     Code, Failure, Id,
     access::{Section, SectionState},
@@ -36,7 +36,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    Choices, Cue, Job, Kind, Notice, Outcome, Place, Settings, Step, View,
+    Choices, Cue, Host, Job, Kind, Known, Notice, Outcome, Place, Settings, Step, View,
     book::{Book, Deed, Item, OWN, Shown, Work},
     words::{self, Said},
 };
@@ -76,7 +76,7 @@ pub(crate) struct Shared {
 
 /// What one call works with.
 pub(crate) struct Cx<'a> {
-    pub accounts: &'a mut Accounts,
+    pub accounts: &'a mut dyn Host,
     pub shared: &'a mut Shared,
     pub step: &'a mut Step,
     pub now: Now,
@@ -246,8 +246,8 @@ pub(crate) struct One {
 /// The counts that an answer belongs to: read, unread, mentions and the last message.
 pub(crate) type Seen = (i64, u32, u32, Option<i64>);
 
-pub(crate) fn has(account: &Account, section: Section) -> bool {
-    let me = account.lists.me();
+pub(crate) fn has(account: &dyn Known, section: Section) -> bool {
+    let me = account.lists().me();
     me.is_some_and(|me| {
         let mut all = me.sections.iter();
         all.any(|(own, state)| *own == section && *state == SectionState::Available)
@@ -278,10 +278,10 @@ pub(crate) fn lost(connection: &Connection) -> Option<String> {
 }
 
 impl One {
-    pub fn new(account: &Account, step: &mut Step) -> Self {
-        let me = account.kept.user.clone();
+    pub fn new(number: u64, account: &dyn Known, step: &mut Step) -> Self {
+        let me = account.user().clone();
         let this = Self {
-            number: account.number,
+            number,
             prefix: format!("{}/{me}/", account.host()),
             me,
             book: None,
@@ -641,7 +641,7 @@ impl One {
         let Some(account) = cx.accounts.account(self.number) else {
             return;
         };
-        match account.lists.standing() {
+        match account.lists().standing() {
             // Also what an earlier run showed, if the person was removed while the app was away.
             Standing::Outside if self.begun || self.has_any() => self.lose(cx),
             Standing::Member if account.is_online() => {
@@ -680,7 +680,7 @@ impl One {
     }
 
     /// Whether the account knows something that it didn't at the last look.
-    pub fn is_behind(&self, account: &Account) -> bool {
+    pub fn is_behind(&self, account: &dyn Known) -> bool {
         self.known != known(account)
     }
 
@@ -739,7 +739,7 @@ impl One {
         let Some(account) = cx.accounts.account(self.number) else {
             return;
         };
-        let lists = &account.lists;
+        let lists = account.lists();
         let gone = |channel: &&Id| lists.channel(channel).is_none();
         let gone: Vec<Id> = self.watched.keys().filter(gone).cloned().collect();
         let mut asks = vec![];
@@ -834,7 +834,7 @@ impl One {
             return;
         };
         let mut waits: Vec<(Id, Seen)> = account
-            .lists
+            .lists()
             .channels()
             .filter_map(|channel| {
                 let counts = account.unread(&channel.id)?;
@@ -901,7 +901,7 @@ impl One {
         let online = cx
             .accounts
             .account(self.number)
-            .is_some_and(Account::is_online);
+            .is_some_and(|account| account.is_online());
         if !online || cx.now.ticks < self.pause {
             return;
         }
@@ -916,7 +916,7 @@ impl One {
         }
     }
 
-    fn put(&self, question: &Question, accounts: &mut Accounts) -> Option<(u64, Vec<Do>)> {
+    fn put(&self, question: &Question, accounts: &mut dyn Host) -> Option<(u64, Vec<Do>)> {
         let number = self.number;
         match question {
             Question::Preferences(_, after) => {
@@ -1235,9 +1235,9 @@ impl One {
 
 /// Stands for everything that a look depends on and that nobody tells: an answer to the
 /// account itself is told to nobody.
-fn known(account: &Account) -> u64 {
+fn known(account: &dyn Known) -> u64 {
     let mut mark = DefaultHasher::new();
-    let lists = &account.lists;
+    let lists = account.lists();
     (account.is_online(), lists.renamed(), lists.me().is_some()).hash(&mut mark);
     (lists.standing() == Standing::Member).hash(&mut mark);
     for channel in lists.channels() {
@@ -1249,16 +1249,16 @@ fn known(account: &Account) -> u64 {
     mark.finish()
 }
 
-pub(crate) fn is_nameless(account: &Account, who: &Id) -> bool {
+pub(crate) fn is_nameless(account: &dyn Known, who: &Id) -> bool {
     // `called` has a word for everyone else, also for whoever has left.
-    account.lists.called(who) == "…"
+    account.lists().called(who) == "…"
 }
 
-pub(crate) fn name<'a>(account: &'a Account, who: &Id) -> &'a str {
+pub(crate) fn name<'a>(account: &'a dyn Known, who: &Id) -> &'a str {
     if is_nameless(account, who) {
         "Someone"
     } else {
-        account.lists.called(who)
+        account.lists().called(who)
     }
 }
 

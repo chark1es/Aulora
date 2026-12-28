@@ -179,6 +179,38 @@ describe("freeze", () => {
     expect(jobs).toHaveLength(6);
   });
 
+  it("keeps jobs while it looks through the pages, and stops at old ones", async () => {
+    vi.useFakeTimers();
+    const { t } = await workspace();
+    const sweep = internal.presence.sweepStale;
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 250; index++) await ctx.scheduler.runAfter(60_000, sweep, {});
+    });
+    vi.advanceTimersByTime(1000);
+    await t.mutation(internal.bridge.drain, {});
+    const since = Date.now();
+    vi.advanceTimersByTime(1000);
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 5; index++) await ctx.scheduler.runAfter(60_000, sweep, {});
+    });
+    await t.mutation(internal.bridge.freeze, {});
+
+    // The first page reaches back far enough.
+    const recent = await t.action(internal.bridge.scanJobs, { cursor: null, since });
+    expect(recent).toMatchObject({ isDone: true, seen: 200, held: 0 });
+    expect(await t.action(internal.bridge.scanJobs, { cursor: null })).toMatchObject({
+      isDone: true,
+      seen: 255,
+      held: 0,
+    });
+    const kept = await t.action(internal.bridge.scanJobs, { cursor: null, hold: true });
+    expect(kept).toMatchObject({ isDone: true, held: 255 });
+    const after = await t.action(internal.bridge.scanJobs, { cursor: null, hold: true });
+    expect(after).toMatchObject({ jobs: [], held: 0 });
+    const rows = await t.run(async (ctx) => await ctx.db.query("bridgeHeldJobs").collect());
+    expect(new Set(rows.map((row) => row.jobId)).size).toBe(255);
+  });
+
   it("makes a scheduled action wait while jobs are paused, and keeps it", async () => {
     vi.useFakeTimers();
     const { t, channelId, alice } = await workspace();

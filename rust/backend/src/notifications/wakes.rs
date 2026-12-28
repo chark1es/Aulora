@@ -4,14 +4,14 @@ use crate::{
     Answer, Error, Result, View,
     access::{self, Permission, Scope},
     board,
-    chat::unfollowed,
+    chat::followers,
     connections, github,
     people::{Standing, standings},
     stored_id,
 };
 use aulora_api::{
     Id,
-    notifications::{self as api, Effective, GetWake, NoticeKind, Woken},
+    notifications::{self as api, Effective, GetWake, Level, NoticeKind, Woken},
 };
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
@@ -209,9 +209,9 @@ pub(super) async fn wanted(
     let standings = standings(db, &users, now).await?;
     let mut wishes = wishes(db, &users, &places).await?;
     let to = &notice.audience;
-    let left = match &to.thread {
-        Some(thread) => unfollowed(db, thread, &users).await?,
-        None => HashSet::new(),
+    let follow = match &to.thread {
+        Some(thread) => followers(db, thread, &users).await?,
+        None => HashMap::new(),
     };
     let mut wanted = HashSet::new();
     for (name, reached) in people {
@@ -225,9 +225,14 @@ pub(super) async fn wanted(
             NoticeKind::Connection => own.no_connections,
             _ => false,
         };
+        let named = to.people.contains(&user);
+        // What they chose for this channel, and not what applies there by itself.
+        let all = place.is_some_and(|place| place.level == Some(Level::All));
+        let follows = follow.get(name).copied();
+        let elsewhere = to.thread.is_some() && !concerns(reached.reason, follows, named, all);
         let silent = notice.withdrawn.contains(name)
             || unwanted
-            || (left.contains(name) && !to.people.contains(&user))
+            || elsewhere
             || !hears(reached.reason, standing)
             || !Effective::of(&own.workspace, place, now).wants(reason)
             || (standing.dnd && own.dnd.silences(reason));
@@ -237,6 +242,17 @@ pub(super) async fn wanted(
         }
     }
     Ok(wanted)
+}
+
+/// Whether a reply in a thread is for someone. If it names nobody, only for whoever follows the
+/// thread or wants `all` messages of its channel. Whoever unfollowed it hears only of their own
+/// name, whatever they chose for the channel.
+fn concerns(reason: Reason, follows: Option<bool>, named: bool, all: bool) -> bool {
+    match (reason, follows) {
+        (_, Some(false)) => named,
+        (Reason::Message, None) => all,
+        _ => true,
+    }
 }
 
 /// Whoever is at a device sees it there. A call rings everywhere, because the
@@ -297,6 +313,21 @@ impl Answer for GetWake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_is_for_those_who_follow_the_thread() {
+        assert!(concerns(Reason::Message, Some(true), false, false));
+        assert!(!concerns(Reason::Message, None, false, false));
+        assert!(!concerns(Reason::Message, Some(false), false, false));
+        // A mention of the channel names whoever is in it, unless they said no.
+        assert!(concerns(Reason::Mention, None, false, false));
+        assert!(!concerns(Reason::Mention, Some(false), false, false));
+        assert!(concerns(Reason::Mention, Some(false), true, false));
+        // All messages of a channel are also those in its threads. One can still leave a
+        // single thread.
+        assert!(concerns(Reason::Message, None, false, true));
+        assert!(!concerns(Reason::Message, Some(false), false, true));
+    }
 
     #[test]
     fn presence_decides_who_hears_what() {

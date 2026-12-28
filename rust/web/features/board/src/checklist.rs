@@ -3,7 +3,7 @@ use crate::{card::Whole, words::LineForm};
 use aulora_api::board::ChecklistItem;
 use aulora_client_board::{Change, ItemChange, Writing};
 use aulora_web_client::new_id;
-use aulora_web_ui::{Dialog, For, Show, TextField, Toggle};
+use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, icon, icons};
 use leptos::prelude::*;
 
 #[component]
@@ -53,7 +53,7 @@ pub fn Checklist(whole: Whole) -> impl IntoView {
                         aria-label=move || format!("Actions for {}", text().unwrap_or_default())
                         on:click=move |_| changing.set(Some(id.get_value()))
                     >
-                        "⋯"
+                        {icon(icons::MORE)}
                     </button>
                 </Show>
             </li>

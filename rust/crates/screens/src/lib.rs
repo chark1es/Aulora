@@ -972,7 +972,6 @@ impl Client {
             return Some(enter::view(enter, self.has_others, self.authority));
         }
         let here = self.panes.here().copied();
-        let above = here.map_or_else(Vec::new, |here| self.above_channels(here));
         let Some(account) = here.and_then(|here| self.accounts.account(here)) else {
             return Some(self.workspaces(self.notice.clone()));
         };
@@ -981,18 +980,20 @@ impl Client {
         if let Some(pane) = self.panes.top().cloned() {
             return self.opened(number, &pane, notice);
         }
-        self.first(number, notice, above)
+        self.first(number, notice)
     }
 
-    /// The first screen of a workspace. `above` are the rows that stand over everything else.
-    fn first(&mut self, number: u64, notice: Option<String>, above: Vec<Row>) -> Option<View> {
+    /// The first screen of a workspace.
+    fn first(&mut self, number: u64, notice: Option<String>) -> Option<View> {
         let several = self.accounts.all().len() > 1;
         let calls = self.in_calls(number);
+        let above = self.above_channels(number);
         let account = self.accounts.account(number)?;
+        let numbers = &mut self.numbers;
         let mut view = first(
             account,
             &calls,
-            &mut self.numbers,
+            numbers,
             several,
             notice,
             above,
@@ -1020,7 +1021,6 @@ impl Client {
         let enter = enter.map(|enter| enter::view(enter, self.has_others, self.authority));
         let cover = sharing.or(enter);
         let here = self.panes.here().copied();
-        let above = here.map_or_else(Vec::new, |here| self.above_channels(here));
         let account = here.and_then(|here| self.accounts.account(here));
         // Said once, so only where someone looks.
         let notice = self.notice.clone().filter(|_| cover.is_none());
@@ -1034,7 +1034,7 @@ impl Client {
         let number = account.number;
         let panes = self.panes.open(&number).to_vec();
         let own = notice.clone().filter(|_| panes.is_empty());
-        let mut screens: Vec<View> = self.first(number, own, above).into_iter().collect();
+        let mut screens: Vec<View> = self.first(number, own).into_iter().collect();
         for (at, pane) in panes.iter().enumerate() {
             let notice = notice.clone().filter(|_| at + 1 == panes.len());
             screens.extend(self.opened(number, pane, notice));
@@ -1377,12 +1377,10 @@ fn stuck() -> View {
 }
 
 /// Asks first, because what isn't sent goes with the account.
-fn signing_out(account: &Account) -> Action {
+fn signing_out(account: &Account, loss: account::Loss) -> Action {
     let ask = Ask {
         title: format!("Sign out of {}?", account.name()),
-        text: "Messages and drafts that aren’t sent yet go from this phone. You can sign in \
-               again at any time."
-            .into(),
+        text: loss.before("You can sign in again at any time."),
         word: "Sign out".into(),
         is_danger: true,
         then: Action::SignOut(account.number),

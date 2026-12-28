@@ -1,0 +1,12 @@
+[package]
+name = "aulora-from-1x"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-api = { path = "../api" }
+aulora-api-client = { path = "../api-client" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

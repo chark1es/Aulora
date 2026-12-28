@@ -7,8 +7,10 @@ use crate::{
 };
 use aulora_api::{
     Code,
+    attachments::LOGO,
     identity::{
-        Claim, Device, Methods, Provider, Removed, Reset, Return, Setup, SignIn as Progress, path,
+        Claim, Device, Methods, Provider, Removed, Reset, Return, Setup, SignIn as Progress,
+        Welcome, path,
     },
 };
 use aulora_web_client::{
@@ -246,9 +248,11 @@ pub fn sign_in(shell: Shell) -> AnyView {
 #[component]
 fn Ways(shell: Shell) -> impl IntoView {
     let unclaimed = RwSignal::new(false);
+    let front = RwSignal::new(None::<Welcome>);
     spawn_local(async move {
         if let Ok(setup) = shell.http().read::<Setup>(path::SETUP).await {
             unclaimed.try_set(!setup.claimed);
+            front.try_set(setup.workspace);
         }
     });
     let Some(flow) = Flow::new(shell) else {
@@ -316,6 +320,7 @@ fn Ways(shell: Shell) -> impl IntoView {
     view! {
         <main class="sign-in">
             <div class="panel" aria-busy=move || busy.get().to_string()>
+                {move || front.get().map(welcome)}
                 {shown}
                 // An earlier request may have to end first, and that takes a while.
                 <Show when=move || busy.get() && step.get() != Step::Asking>
@@ -330,6 +335,20 @@ fn Ways(shell: Shell) -> impl IntoView {
         </main>
     }
     .into_any()
+}
+
+/// Which workspace this is. It stands above every step.
+fn welcome(front: Welcome) -> impl IntoView {
+    let logo = front.logo.then(|| {
+        // Its name stands beside it, so it has none of its own.
+        view! { <img class="logo" src=LOGO alt="" width="48" height="48" /> }
+    });
+    view! {
+        <p class="workspace">
+            {logo}
+            <strong>{front.name}</strong>
+        </p>
+    }
 }
 
 fn title(text: &'static str) -> impl IntoView {

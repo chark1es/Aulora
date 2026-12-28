@@ -57,6 +57,13 @@ fn wave(cue: Cue, volume: u8) -> Vec<u8> {
     file
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test would have heard, with the volume.
+    pub(crate) static PLAYED: std::cell::RefCell<Vec<(Cue, u8)>> =
+        const { std::cell::RefCell::new(vec![]) };
+}
+
 /// Belongs to the interface's thread.
 pub struct Player {
     real: bool,
@@ -77,6 +84,8 @@ impl Player {
 
     /// Returns at once. A new sound can cut an older one off.
     pub fn play(&self, cue: Cue, volume: u8) {
+        #[cfg(test)]
+        PLAYED.with_borrow_mut(|all| all.push((cue, volume)));
         if self.real && volume > 0 {
             self.sound(cue, volume);
         }
