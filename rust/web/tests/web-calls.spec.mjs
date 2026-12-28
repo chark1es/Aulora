@@ -85,7 +85,7 @@ test("an administrator puts somebody out, and silences nobody without that right
   await hall.opens({ channels: [channel("porch", "Porch")], voiceEnabled: true });
   await hall.answer("calls.remove", null);
   await has(hall, call(1, [guest("g1", "Ada"), guest("g2", "Ben")]));
-  await start(page, "/call/c1");
+  await start(page, "/calls/c1");
   await button(page, "Manage Ada (guest)").click();
   const about = page.getByRole("dialog", { name: "Ada (guest)" });
   await expect(button(about, "Remove from the call…")).toBeVisible();

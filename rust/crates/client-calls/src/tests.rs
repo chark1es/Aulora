@@ -394,6 +394,32 @@ fn a_call_that_vanishes_from_the_list_is_over_after_a_moment() {
 }
 
 #[test]
+fn whoever_loses_access_during_a_call_no_longer_sees_who_is_in_it() {
+    let none = Calls {
+        available: true,
+        calls: vec![],
+    };
+    let gone = CallChange {
+        id: id("call"),
+        call: None,
+    };
+    let lose: [fn(&mut Session, Calls, CallChange); 2] = [
+        |session, none, _| drop(session.listed(none, 0)),
+        |session, _, gone| drop(session.changed(gone, 0)),
+    ];
+    for lose in lose {
+        let mut session = seated();
+        lose(&mut session, none.clone(), gone.clone());
+        // The news can only be older than our entry, so this waits a moment.
+        assert_eq!(session.live().count(), 1);
+        assert_eq!(session.tick(5_000), [Effect::Disconnect(1)]);
+        assert_eq!(session.notice(), Some(&Notice::Gone));
+        assert_eq!(session.live().count(), 0);
+        assert!(session.find(&id("call")).is_none());
+    }
+}
+
+#[test]
 fn it_rings_for_a_minute_and_not_after_a_no() {
     let ringing = |version| Call {
         status: CallStatus::Ringing,
