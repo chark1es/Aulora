@@ -183,3 +183,54 @@ async fn a_codec_that_livekit_refuses_is_nobodys_common_one() {
     assert_eq!(joined(entry.unwrap()).0.codecs, [Vp8]);
     world.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_can_say_in_the_call_that_it_shows_less() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (mira, theo) = (world.person("mira").await, world.person("theo").await);
+    let all = [Vp8, Vp9, Av1];
+    let start = StartCall {
+        decodes: all.to_vec(),
+        ..voice(&mira, "voice")
+    };
+    let (call, _) = joined(world.run(&mira, &start).await.unwrap());
+    let entry = world.run(&theo, &able(&theo, &call.id, &all)).await;
+    let (seen, theirs) = joined(entry.unwrap());
+    assert_eq!(seen.codecs, all);
+
+    let say = |generation, decodes: &[VideoCodec]| SetDecodes {
+        call: call.id.clone(),
+        generation,
+        decodes: decodes.to_vec(),
+    };
+    // Only for the seat that is still theirs.
+    let old = world.run(&theo, &say(theirs - 1, &[Vp8])).await;
+    assert_eq!(old.unwrap(), SeatState::Taken);
+    let boss = world.person("boss").await;
+    let outside = world.run(&boss, &say(theirs, &[Vp8])).await;
+    assert_eq!(outside.unwrap(), SeatState::Gone);
+    assert_eq!(world.see(&mira, &call.id).await.codecs, all);
+
+    let done = world.run(&theo, &say(theirs, &[Av1, Vp8])).await;
+    assert_eq!(done.unwrap(), SeatState::Held);
+    let less = world.see(&mira, &call.id).await;
+    assert_eq!(less.codecs, [Vp8, Av1]);
+    assert!(less.version > seen.version);
+
+    // The same in another order, and with one that nobody uses.
+    let again = world.run(&theo, &say(theirs, &[Other, Vp8, Av1])).await;
+    assert_eq!(again.unwrap(), SeatState::Held);
+    assert_eq!(world.see(&mira, &call.id).await.version, less.version);
+
+    // Whatever else the seat says changes nothing about it.
+    let quiet = SetMedia {
+        muted: Some(true),
+        ..media(&call.id, theirs)
+    };
+    world.run(&theo, &quiet).await.unwrap();
+    assert_eq!(world.see(&mira, &call.id).await.codecs, [Vp8, Av1]);
+    leave(&world, &theo, &call.id, theirs).await;
+    assert_eq!(world.see(&mira, &call.id).await.codecs, all);
+}

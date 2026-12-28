@@ -369,6 +369,14 @@ requests! { Command:
         #[serde(default)]
         sharing: Option<bool>,
     }
+    /// Replaces what the caller's client can show, as [`StartCall::decodes`] said it.
+    /// For a client that can show less than it said, once that matters: a phone that
+    /// opens a shared screen.
+    SetDecodes("calls.set_decodes") -> SeatState {
+        call: Id,
+        generation: i64,
+        decodes: Vec<VideoCodec>,
+    }
     /// Takes someone's microphone away for the rest of the call, or gives it back.
     /// Needs `ModerateAudio`. Nobody can turn on another person's microphone.
     Silence("calls.silence") -> () {
