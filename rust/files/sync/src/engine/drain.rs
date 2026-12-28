@@ -144,7 +144,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// One page's observations, pull jobs and cursor, or none of them. Locks:
-    /// links by ID, their jobs, then the cursor.
+    /// links by ID, their copies, their jobs, then the cursor.
     async fn apply_page(
         &self,
         log: &Log,
@@ -168,6 +168,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         for link in touched.iter().filter(|_| self.ordered()) {
             store::lock_ledger(&mut db, link).await?;
         }
+        // It may be who can see one of them that changed.
+        store::look_at_copies(&mut db, &touched, self.now()).await?;
         for change in changes {
             for link in watching(&mut db, log, Some(&change.file_id)).await? {
                 self.observe_change(&mut db, &link, change).await?;
@@ -211,10 +213,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         .await?;
         if open {
             let gap = Gap {
-                link,
-                operation: None,
-                reason: "G7",
-                detail: "one version with two heads",
+                revision: Some(&head.revision),
+                ..Gap::of(link, None, "G7", "one version with two heads")
             };
             store::record_gap(db, gap, entry.at).await?;
         }
