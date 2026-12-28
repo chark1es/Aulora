@@ -12,8 +12,8 @@ nobody can write (steps 5 to 9).
 ## Before you begin
 
 - **A machine** with Docker, Compose 2.24 or newer, two processors, 4 GB of memory, and twice the space that
-  your files take. For transcripts of calls add 2 GB of memory. These numbers are calculated and not
-  measured yet.
+  your files take. For transcripts of calls add 2 GB of memory. For the import, add 2 GB of space and 3 GB for each
+  million messages. These numbers are calculated and not measured yet.
 - **A mail relay.** 2.0 doesn't let anybody join before it could send a letter.
 - **The same public address** as now. Links of guests, invites and sign-in providers contain it. The address
   that 1.x had for its API must go on existing too.
