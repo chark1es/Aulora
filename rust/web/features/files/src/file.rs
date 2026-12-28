@@ -262,15 +262,12 @@ pub fn file(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
     };
 
     let undecided = move || {
-        provide_context(Looks::Undecided(past));
+        provide_context(Looks { past, list: None });
         piece(shell, versions, "stack")
     };
     let history = move || {
-        provide_context(Looks::List {
-            past,
-            saves,
-            changes,
-        });
+        let list = Some((saves, changes));
+        provide_context(Looks { past, list });
         piece(shell, versions, "stack")
     };
     let open = RwSignal::new(false);

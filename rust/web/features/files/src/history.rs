@@ -47,33 +47,22 @@ pub struct Past {
 
 /// What the part draws. It is in the context.
 #[derive(Clone, Copy)]
-pub enum Looks {
-    /// Two versions wait for a decision.
-    Undecided(Past),
-    /// All of them.
-    List {
-        past: Past,
-        saves: Memo<bool>,
-        changes: Changes,
-    },
+pub struct Looks {
+    pub past: Past,
+    /// For all of them: whether this person may make one current, and what they change. Without
+    /// it, only two that wait for a decision.
+    pub list: Option<(Memo<bool>, Changes)>,
 }
 
 /// Draws what is in the context.
 pub fn versions(_: Shell) -> AnyView {
-    match use_context::<Looks>() {
-        Some(Looks::Undecided(past)) => {
-            past.follow();
-            undecided(past)
-        }
-        Some(Looks::List {
-            past,
-            saves,
-            changes,
-        }) => {
-            past.follow();
-            history(past, saves, changes)
-        }
-        None => ().into_any(),
+    let Some(Looks { past, list }) = use_context() else {
+        return ().into_any();
+    };
+    past.follow();
+    match list {
+        Some((saves, changes)) => history(past, saves, changes),
+        None => undecided(past),
     }
 }
 
