@@ -79,7 +79,7 @@ pub enum Want {
     /// Save the message with [`Post::send`], together with the draft of this slot.
     Send {
         id: Id,
-        message: SendMessage,
+        message: Box<SendMessage>,
         slot: Option<Slot>,
     },
     /// Bring this message into view, and give it the focus.

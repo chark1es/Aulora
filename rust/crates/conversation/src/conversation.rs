@@ -1094,11 +1094,11 @@ impl Conversation {
             thread,
         };
         let copy = copy.filter(|_| message.thread.is_some()).map(|id| {
-            let message = SendMessage {
+            let message = Box::new(SendMessage {
                 thread: None,
                 reply_to: None,
                 ..message.clone()
-            };
+            });
             let slot = None;
             Want::Send { id, message, slot }
         });
@@ -1107,7 +1107,7 @@ impl Conversation {
         self.drafts.insert(slot.clone(), String::new());
         out.wants.push(Want::Send {
             id,
-            message,
+            message: Box::new(message),
             slot: Some(slot.clone()),
         });
         out.wants.extend(copy);
