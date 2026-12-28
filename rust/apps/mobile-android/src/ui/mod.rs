@@ -6,6 +6,7 @@ mod call;
 mod emoji;
 mod form;
 mod list;
+mod message;
 mod paper;
 mod parts;
 mod row;

@@ -100,7 +100,7 @@ an upload while the app is closed. It goes on at the next start.
    | Nothing else, also a question before something happens | [`form`](src/ui/form.rs) |
    | `is_list`, also one out of several | [`list`](src/ui/list.rs), with rows from [`row`](src/ui/row.rs): switches, ticks, people with their picture, pieces of a longer text |
    | `paper` | [`paper`](src/ui/paper.rs): fields for texts that others may change too, and rows below them |
-   | `room`, `emojis`, `call` | [`talk`](src/ui/talk.rs), [`emoji`](src/ui/emoji.rs), [`call`](src/ui/call.rs) |
+   | `room`, `emojis`, `call` | [`talk`](src/ui/talk.rs) with its rows from [`message`](src/ui/message.rs), [`emoji`](src/ui/emoji.rs), [`call`](src/ui/call.rs) |
 
    A screen stays while its shape does. Buttons can change on it, and everything outside of `Shape`. Any other
    change builds a new screen, which takes the focus and the keyboard away.

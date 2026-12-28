@@ -1,14 +1,19 @@
 //! What several screens have: a line that says something, the buttons, and the names that are
 //! offered while someone types.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap};
 
-use aulora_screens::{naming::Offer, text, view};
+use aulora_screens::{naming::Offer, pictures::Key, text, view};
 use aulora_tokens::Palette;
 use aulora_ui_android::{Host, widgets::*};
-use jni::{Env, errors::Result, refs::Global, sys::jint};
+use jni::{
+    Env,
+    errors::Result,
+    refs::Global,
+    sys::{jint, jlong},
+};
 
-use crate::android::*;
+use crate::{android::*, app::App};
 
 /// A line that takes no room while it has nothing to say. Setting the same text again would
 /// lay out the whole screen, and have it read out again.
@@ -45,6 +50,58 @@ impl Line {
 
     pub fn view(&self) -> &TextView<'static> {
         &self.view
+    }
+}
+
+/// Pictures that aren't there yet, by the rows that wait for them.
+///
+/// A row that has scrolled away can come back as it was, without being filled again. So it
+/// goes on waiting until its picture has come, or until its view shows another row.
+#[derive(Default)]
+pub struct Waiting(RefCell<HashMap<jlong, (Key, Global<ImageView<'static>>)>>);
+
+impl Waiting {
+    pub fn forget(&self, row: jlong) {
+        let old = self.0.borrow_mut().remove(&row);
+        drop(old);
+    }
+
+    /// The view shows something else from now on.
+    pub fn release(&self, env: &mut Env, view: &ImageView) -> Result<()> {
+        // Not while it is borrowed, because these call Android.
+        let mut waiting = self.0.take();
+        let mut gone = Vec::new();
+        for (row, (_, own)) in &waiting {
+            if env.is_same_object(&**own, view)? {
+                gone.push(*row);
+            }
+        }
+        waiting.retain(|row, _| !gone.contains(row));
+        self.0.replace(waiting);
+        Ok(())
+    }
+
+    pub fn wait(&self, env: &mut Env, row: jlong, key: Key, view: &ImageView) -> Result<()> {
+        let view = env.new_global_ref(view)?;
+        let old = self.0.borrow_mut().insert(row, (key, view));
+        drop(old);
+        Ok(())
+    }
+
+    /// Puts those in place that have come. The rows stay as they are.
+    pub fn arrive(&self, env: &mut Env, app: &App) -> Result<()> {
+        let mut waiting = self.0.take();
+        let mut shown = Vec::new();
+        for (row, (key, view)) in &waiting {
+            if let Some(picture) = app.picture(key) {
+                view.set_image_bitmap(env, &**picture)?;
+                show_if(env, view.as_ref(), true)?;
+                shown.push(*row);
+            }
+        }
+        waiting.retain(|row, _| !shown.contains(row));
+        self.0.replace(waiting);
+        Ok(())
     }
 }
 

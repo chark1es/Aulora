@@ -172,6 +172,11 @@ pub fn writes(phone: &Phone) -> Outcome {
         "the reply is read as “{}”",
         reply.label()
     );
+    // What a finger finds in the row is in the menu too, for everyone else.
+    phone.press(reply.label())?;
+    phone.press("Go to the message it replies to")?;
+    field(phone, MESSAGE)?;
+    said(phone, "You", SECOND)?;
 
     // The next process shows it all from its own store, and the draft too.
     phone.set_text(MESSAGE, "And the maps")?;
@@ -218,7 +223,7 @@ pub fn reacts(phone: &Phone) -> Outcome {
         let mut nodes = phone.app()?.into_iter();
         Ok(nodes.find(|node| {
             let label = node.label();
-            label.contains(FIRST) && label.contains("rocket 1 with yours")
+            label.contains(FIRST) && label.contains("rocket 1 reaction, with yours")
         }))
     })?;
     phone.picture("reaction")?;
