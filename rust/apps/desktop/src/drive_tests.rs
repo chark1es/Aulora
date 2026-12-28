@@ -962,6 +962,80 @@ fn a_shape_is_pulled_with_the_pointer(cx: &mut TestAppContext) {
     assert!(stage.question("files/edit").is_none());
 }
 
+/// A text of which two versions wait for a decision, with the current one on screen.
+fn open_conflict(cx: &mut TestAppContext) -> Stage {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    let opened = json!({"file": file(3), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    stage.answer("files.conflicts", &waiting(), cx);
+    stage.answer("files/view", &version(3, "blue tiles"), cx);
+    press_on(&stage, "Decide between versions (1)", cx);
+    says(&mut stage, "Version 2 waits beside version 3", cx);
+    stage
+}
+
+fn waiting() -> Value {
+    json!([{"id": 7, "base": 1, "tip": 2, "fromDrive": false}])
+}
+
+fn version(revision: i64, text: &str) -> Value {
+    let content = Content::Text(Text {
+        kind: TextKind::Text,
+        text: vec![text.into()],
+    });
+    json!({"revision": revision, "parts": 1, "content": content})
+}
+
+#[gpui::test]
+fn nobody_decides_over_a_version_that_they_have_not_seen(cx: &mut TestAppContext) {
+    let mut stage = open_conflict(cx);
+    press_on(&stage, "Look at it", cx);
+    stage.answer("files/view", &version(2, "red tiles"), cx);
+    says(&mut stage, "red tiles", cx);
+    // Somebody else saves while they think about it.
+    let news = json!({"file": file(4), "conflicts": waiting()});
+    stage.snapshot("file:lake", 2, news, cx);
+    says(&mut stage, "Somebody has saved since you opened this.", cx);
+    assert!(stage.page(cx).contains("Version 2 waits beside version 3"));
+    // The buttons are off, so Tab passes them by.
+    press_on(&stage, "Decide between the newest ones", cx);
+    says(&mut stage, "Version 2 waits beside version 4", cx);
+    assert!(stage.question("files/resolve").is_none());
+    press_on(&stage, "Keep the other one", cx);
+    stage.wait("the decision", cx, |this, _| {
+        this.question("files/resolve").is_some()
+    });
+    let sent = stage.question("files/resolve").unwrap().clone();
+    assert_eq!(
+        (&sent["conflict"], &sent["head"], &sent["tip"]),
+        (&json!(7), &json!(4), &json!(2))
+    );
+    assert_eq!(sent["decision"]["side"], json!("other"), "{sent}");
+    let saved = json!({"revision": 5, "head": 5, "conflict": null, "fork": null});
+    stage.answer("files/resolve", &saved, cx);
+    says(&mut stage, "Done.", cx);
+    assert!(!stage.page(cx).contains("waits beside version"));
+}
+
+#[gpui::test]
+fn both_versions_are_kept_as_two_files(cx: &mut TestAppContext) {
+    let mut stage = open_conflict(cx);
+    press_on(&stage, "Keep both, as two files", cx);
+    stage.wait("the decision", cx, |this, _| {
+        this.question("files/resolve").is_some()
+    });
+    let sent = stage.question("files/resolve").unwrap()["decision"].clone();
+    assert_eq!(sent["side"], json!("current"), "{sent}");
+    assert_eq!(sent["name"], json!("lake (other version).txt"));
+    assert_eq!(sent["place"], json!({"kind": "channel", "id": "general"}));
+    let fork = sent["file"].as_str().unwrap().to_owned();
+    let saved = json!({"revision": 4, "head": 4, "conflict": null, "fork": fork});
+    stage.answer("files/resolve", &saved, cx);
+    says(&mut stage, "Done.", cx);
+}
+
 #[gpui::test]
 fn words_are_found_in_a_text_and_can_be_typed_over(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
