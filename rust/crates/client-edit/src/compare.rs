@@ -1176,6 +1176,7 @@ mod tests {
             sheets: sheets.iter().map(|(name, _)| sheet(name)).collect(),
             formats: vec![],
             cells: filled.collect(),
+            from_1904: false,
         })
     }
 
