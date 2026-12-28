@@ -19,6 +19,7 @@ mod keys;
 pub mod limit;
 mod mail;
 mod module;
+mod notes;
 mod outbound;
 mod roles;
 mod session;
@@ -65,6 +66,7 @@ pub fn modules() -> Vec<Module> {
         identity::module(),
         mail::module(),
         board::module(),
+        notes::module(),
     ]
 }
 

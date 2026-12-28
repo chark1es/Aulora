@@ -11,6 +11,7 @@ pub mod board;
 mod frame;
 mod id;
 pub mod identity;
+pub mod notes;
 pub use frame::{Client, Server};
 pub use id::Id;
 
