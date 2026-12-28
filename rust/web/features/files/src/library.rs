@@ -20,7 +20,7 @@ use aulora_client_files::{
     save::Work,
     shelf::{Badge, Entry, badge, entries},
 };
-use aulora_web_attachments::{Arrived, Care, Pick, PickFolder, Tray};
+use aulora_web_attachments::{Arrived, Care, Pick, PickFolder, Tray, drop_files};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shell, piece};
 use aulora_web_ui::{For, Show, TextField, fresh_id};
@@ -166,7 +166,7 @@ pub fn library(shell: Shell, place: Place, inside: Inside) -> AnyView {
             class="library"
             on:drop=move |event| {
                 if adds.get_untracked() {
-                    tray.dropped(&event);
+                    drop_files(tray, &event);
                 }
             }
             on:paste=move |event| {

@@ -402,6 +402,16 @@ async function control(name, request, response) {
   }
   if (name === "slow") slow = args.ms ?? 0;
   if (name === "limit") await limit(args.on);
+  // For so many milliseconds this person can begin no upload, as after too many.
+  if (name === "full") {
+    const until = Date.now() + Number(args.ms);
+    const key = `upload:${String(args.user).replace(/[^\w-]/g, "")}`;
+    sql(
+      `INSERT INTO rate_limits (key, tokens, at) VALUES ('${key}', 0, ${until})
+       ON CONFLICT (key) DO UPDATE SET tokens = 0, at = ${until};`,
+      database,
+    );
+  }
   if (name === "asked") {
     const list = asked;
     asked = [];

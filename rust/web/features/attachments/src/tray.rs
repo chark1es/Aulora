@@ -3,11 +3,11 @@ use crate::{
     Arrived, Care, Fresh, Held, Picking, Tray,
     care::{Asked, Batch, refusal, unsure},
     clean::{Look, look},
-    folder::{Folder, Stock, take},
+    folder::{DROPPED, Folder, Stock, take},
     picture, size_text,
 };
 use aulora_api::{
-    Id,
+    Code, Id,
     attachments::{Discard, Start, Variant},
 };
 use aulora_client_clean::REMOVE;
@@ -167,10 +167,15 @@ pub fn draw(shell: Shell) -> AnyView {
         let picked = tray.picked.try_update_value(std::mem::take);
         tray.problem.set(None);
         let mut whole = vec![];
+        let mut dropped = false;
         let single = |one| match one {
             Picking::File(file) => Some(file),
             Picking::Folder(folder) => {
                 whole.push(folder);
+                None
+            }
+            Picking::Dropped => {
+                dropped = true;
                 None
             }
         };
@@ -178,6 +183,9 @@ pub fn draw(shell: Shell) -> AnyView {
         let picked: Vec<Fresh> = picked.collect();
         for folder in whole {
             take(desk, folder);
+        }
+        if dropped {
+            tray.problem.set(Some(DROPPED.into()));
         }
         // Where only one fits, the next one takes the place of one that failed.
         if tray.most == 1 && !picked.is_empty() {
@@ -458,21 +466,20 @@ async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
 }
 
 /// Opens the upload of what is left of a file. From then on [`Job`] goes on with it. One of a
-/// folder comes with the folder's number and with what hears how it ended. It also waits by
-/// itself while the server takes no more, because nobody presses a button for each.
+/// folder comes with it and with what hears how it ended. It also waits by itself
+/// while the server takes no more, because nobody presses a button for each.
 pub async fn upload(
     desk: Desk,
     row: &Row,
     file: &File,
     body: Blob,
-    folder: Option<(u32, Told)>,
+    folder: Option<(&Folder, Told)>,
 ) -> Result<(), String> {
     let Desk {
         shell, tray, jobs, ..
     } = desk;
-    let patient = folder.is_some();
-    let (whose, told) = folder.unzip();
-    let whose = whose.unwrap_or(row.number);
+    let (folder, told) = folder.unzip();
+    let whose = folder.map_or(row.number, |folder| folder.number);
     let picture = picture::read(&body, &file.type_()).await;
     let Some(place) = tray.place.try_get_value() else {
         return Ok(());
@@ -502,9 +509,11 @@ pub async fn upload(
             Trouble::Epoch | Trouble::SignIn => LATER,
             _ => return Err(failure.message),
         };
-        if !patient || !desk.holds(whose) {
+        let Some(folder) = folder.filter(|_| desk.holds(whose)) else {
             return Err(failure.message);
-        }
+        };
+        let wait = wait.max(1_000);
+        folder.wait(desk, failure.code == Code::RateLimited, wait);
         pause(Duration::from_millis(wait)).await;
     };
     let record = Record::new(&start, &started, Some(file.last_modified() as i64));

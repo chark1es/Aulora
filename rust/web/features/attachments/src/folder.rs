@@ -10,11 +10,14 @@ use crate::{
 };
 use aulora_client_clean::{Doing, Kind, Tells, question};
 use aulora_client_files::making;
+use aulora_web_client::Link;
+use aulora_web_shell::pause;
 use aulora_web_ui::Show;
 use futures_channel::oneshot;
 use js_sys::Reflect;
 use leptos::{prelude::*, task::spawn_local};
-use web_sys::{Blob, File, FileList, HtmlInputElement};
+use std::time::Duration;
+use web_sys::{Blob, DragEvent, File, FileList, HtmlInputElement};
 
 /// So many files are on their way at once.
 const AT_ONCE: usize = 2;
@@ -24,6 +27,13 @@ const TOO_MANY: &str = "Only the first 2,000 files of this folder were added.";
 const NOTHING: &str = "There is no file in it that can be added.";
 const UNSURE: &str = "Aulora can't tell whether this says where it was taken. Try again once \
                       fewer files wait for your answer.";
+pub const DROPPED: &str =
+    "A folder can't be dropped here. Press “Add a folder” and choose it there.";
+const FULL: &str =
+    "The server takes only so many files a minute. This waits, and goes on by itself.";
+const AWAY: &str = "The server doesn't answer. This waits, and goes on by itself.";
+/// How long the line goes on saying so, in milliseconds. It would flicker if each file waits.
+const SAID: u64 = 3_000;
 const LOST: &str = "It couldn't be added. Try again.";
 /// A property that only some browsers have.
 const WHOLE: &str = "webkitdirectory";
@@ -105,6 +115,31 @@ pub fn PickFolder(tray: Tray) -> impl IntoView {
     })
 }
 
+/// For `on:drop` where [`PickFolder`] is. A folder comes as if it were a file that can't be
+/// read, so it is left out, and the page says how to add it.
+pub fn drop_files(tray: Tray, event: &DragEvent) {
+    let Some(data) = event.data_transfer() else {
+        return;
+    };
+    let items = data.items();
+    for item in (0..items.length()).filter_map(|at| items.get(at)) {
+        if item.kind() != "file" {
+            continue;
+        }
+        event.prevent_default();
+        let entry = item.webkit_get_as_entry().ok().flatten();
+        if entry.is_some_and(|entry| entry.is_directory()) {
+            tray.put(Picking::Dropped);
+        } else if let Some(file) = item.get_as_file().ok().flatten() {
+            tray.put(Picking::File(Fresh {
+                file,
+                about: tray.about.get_value(),
+                care: tray.care.get_value(),
+            }));
+        }
+    }
+}
+
 /// One of its files.
 struct One {
     file: File,
@@ -156,6 +191,8 @@ pub struct Folder {
     state: ArcRwSignal<State>,
     /// The files that are on their way.
     going: ArcRwSignal<Vec<Row>>,
+    /// How often it had to wait, and why it does now.
+    waits: ArcRwSignal<(u32, Option<&'static str>)>,
 }
 
 /// Begins with one that was just picked.
@@ -183,6 +220,7 @@ pub fn take(desk: Desk, whole: Whole) {
             size: 0,
         }),
         going: ArcRwSignal::new(vec![]),
+        waits: ArcRwSignal::new((0, None)),
     };
     tray.held.update(|held| {
         held.push(Held {
@@ -350,7 +388,7 @@ async fn arrive(
     body: Blob,
 ) -> Result<(), String> {
     let (told, end) = oneshot::channel();
-    upload(desk, row, &one.file, body, Some((folder.number, told))).await?;
+    upload(desk, row, &one.file, body, Some((folder, told))).await?;
     let id = end.await.unwrap_or_else(|_| Err(String::new()))?;
     // Somebody can have stopped it meanwhile, or left the page.
     let each = desk.tray.each.filter(|_| desk.holds(folder.number));
@@ -377,6 +415,34 @@ impl One {
 impl Folder {
     fn stage(&self, stage: Stage) {
         self.state.update(|state| state.stage = stage);
+    }
+
+    /// The server takes nothing more for so many milliseconds. `full` if that is its limit.
+    pub fn wait(&self, desk: Desk, full: bool, milliseconds: u64) {
+        let why = if full { FULL } else { AWAY };
+        let own = self.waits.with_untracked(|(count, _)| count + 1);
+        self.waits.set((own, Some(why)));
+        if own == 1 {
+            desk.shell.say(why);
+        }
+        let waits = self.waits.clone();
+        spawn_local(async move {
+            pause(Duration::from_millis(milliseconds + SAID)).await;
+            if waits.with_untracked(|(count, _)| *count == own) {
+                waits.set((own, None));
+            }
+        });
+    }
+
+    /// Why nothing moves, if it waits.
+    fn waiting(&self, link: Signal<Link>) -> Option<&'static str> {
+        if self.state.with(|state| state.stage != Stage::Going) {
+            return None;
+        }
+        let stuck = |row: &Row| row.stand.with(|stand| *stand == Stand::Interrupted);
+        let away = link.get() != Link::Online || self.going.with(|going| going.iter().any(stuck));
+        away.then_some(AWAY)
+            .or_else(|| self.waits.with(|(_, why)| *why))
     }
 
     fn end(&self, desk: Desk) {
@@ -454,6 +520,8 @@ impl Folder {
             });
             spawn_local(begin(desk, folder.get_value(), stock.failed));
         };
+        let link = desk.shell.link();
+        let waits = move || folder.with_value(|folder| folder.waiting(link));
         let failed = move || {
             let line = |(name, why): &(String, String)| {
                 let line = format!("{name}: {why}");
@@ -466,6 +534,7 @@ impl Folder {
                 <span class="file-name">{name.get_value()}</span>
                 <progress aria-label=progress max="1" prop:value=part></progress>
                 <span class="hint">{move || folder.with_value(Folder::words)}</span>
+                <span class="hint">{waits}</span>
                 <Show when=move || over.get()>
                     <button class="link" type="button" on:click=again>
                         "Try again"

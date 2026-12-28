@@ -10,7 +10,7 @@ mod picture;
 mod shown;
 mod tray;
 
-pub use folder::PickFolder;
+pub use folder::{PickFolder, drop_files};
 pub use pages::{draw as draw_pages, pages};
 pub use shown::draw as draw_shown;
 pub use tray::draw as draw_tray;
@@ -146,6 +146,8 @@ struct Fresh {
 enum Picking {
     File(Fresh),
     Folder(folder::Whole),
+    /// A folder that was dropped, which nobody can read this way.
+    Dropped,
 }
 
 /// A file that the server has now, for whoever adds it to something.

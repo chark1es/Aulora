@@ -389,25 +389,28 @@ test("a folder for a channel asks once, and its photos lose their place", async 
 });
 
 test("a folder goes on by itself, and says what couldn't be added", async ({ owner }) => {
-  // More than the server takes from one person in a moment.
-  test.setTimeout(180_000);
   const page = await owner.open("/drive");
   const mark = randomUUID().slice(0, 8);
   const name = (at) => `Day ${mark} ${String(at).padStart(2, "0")}.txt`;
-  const files = Object.fromEntries(Array.from({ length: 33 }, (_, at) => [name(at), `Day ${at}`]));
+  const files = Object.fromEntries(Array.from({ length: 5 }, (_, at) => [name(at), `Day ${at}`]));
   // The server looks into it, and it is no picture.
   files[`Broken ${mark}.png`] = "No picture";
+  // The server takes no more from this person for a while.
+  await stage(owner.context, "full", { user: owner.user, ms: 8_000 });
   const { line, forget } = await pickFolder(page, `Diary ${mark}`, files);
   try {
-    await expect(line).toContainText(/ of 34 files, /);
+    await expect(line).toContainText("0 of 6 files, ");
+    await expect(line).toContainText("only so many files a minute. This waits, and goes on");
     await stage(owner.context, "outage", { on: true });
+    await expect(line).toContainText("The server doesn't answer. This waits, and goes on");
     await stage(owner.context, "outage", { on: false });
-    await expect(line).toContainText("33 of 34 files were added", { timeout: 150_000 });
+    await expect(line).toContainText("5 of 6 files were added", { timeout: 60_000 });
+    await expect(line).not.toContainText("This waits");
     await line.getByText("1 couldn't be added").click();
     await expect(line.getByRole("listitem")).toContainText(`Broken ${mark}.png: `);
     // Trying again is only about that one.
     await press(line, "Try again");
-    await expect(line).toContainText("33 of 34 files were added");
+    await expect(line).toContainText("5 of 6 files were added");
     await line.getByRole("button", { name: `Remove Diary ${mark}` }).click();
     await expect(line).toHaveCount(0);
   } finally {
@@ -433,4 +436,27 @@ test("a folder can be stopped, and what is there stays", async ({ owner }) => {
   // Two were on their way already, and the third one never began.
   for (const word of ["First", "Second"]) await expect(link(page, name(word))).toBeVisible();
   await expect(link(page, name("Third"))).toHaveCount(0);
+});
+
+test("a folder that somebody drops leads to the button for it", async ({ owner }) => {
+  const page = await owner.open("/drive");
+  await expect(shelf(page, "My files")).toBeVisible();
+  const name = fresh("Beside");
+  // No script can drop a real folder, so the page is told that one of them is.
+  await page.evaluate((name) => {
+    const data = new DataTransfer();
+    data.items.add(new File(["Bring rope"], name, { type: "text/plain" }));
+    data.items.add(new File([""], "Trip"));
+    const entry = DataTransferItem.prototype.webkitGetAsEntry;
+    DataTransferItem.prototype.webkitGetAsEntry = function () {
+      return { isDirectory: this.getAsFile()?.name === "Trip" };
+    };
+    const event = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data });
+    document.querySelector("[data-view]:not([inert]) .library").dispatchEvent(event);
+    DataTransferItem.prototype.webkitGetAsEntry = entry;
+  }, name);
+  await expect(view(page).getByText(/Press “Add a folder” and choose it there\.$/)).toBeVisible();
+  // What lay beside it is added all the same.
+  await expect(link(page, name)).toBeVisible();
+  await expect(view(page).getByText("This can't be read.")).toHaveCount(0);
 });
