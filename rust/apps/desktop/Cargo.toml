@@ -32,6 +32,9 @@ aulora-workspace = { path = "../../crates/workspace" }
 async-channel = "2"
 # Days and times where the reader is.
 jiff = "0.2.46"
+# Pictures in a call. GPUI has it already.
+image = { version = "0.25", default-features = false }
+serde_json = "1"
 zeroize = "1"
 
 # The tray is a StatusNotifierItem on the session bus.
@@ -50,5 +53,5 @@ tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]
 aulora-account = { path = "../../crates/account", features = ["fixtures"] }
+aulora-calls = { path = "../../crates/calls", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }
-serde_json = "1"

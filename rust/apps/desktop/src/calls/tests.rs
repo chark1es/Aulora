@@ -1,0 +1,476 @@
+//! The whole app in a window, with a real engine in a room that isn't there. The test plays
+//! the server, and nothing here reaches a network, a microphone or a screen.
+use super::*;
+use crate::desktop::{
+    Desktop,
+    tests::{start, windows},
+};
+use aulora_account::{Do, Event, Kept, Saved, fixtures};
+use aulora_api::{Server, access::Permission};
+use aulora_api_client::{Origin, Reply, Secret};
+use aulora_calls::fixtures::{Room, call, hosts};
+use aulora_media::{
+    audio::device::Broken, engine::TileKey, synthetic::ColourScreen, transcriber::TranscriberState,
+};
+use aulora_ui_gpui::Shell;
+use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
+use serde_json::{Value, json};
+
+struct Stage {
+    desktop: Rc<Desktop>,
+    people: Entity<People>,
+    calling: Entity<Calling>,
+    window: WindowHandle<Shell>,
+    socket: u64,
+    /// What went to the server on the connection.
+    frames: Vec<Value>,
+    /// Questions that wait for an answer: ticket and path.
+    asked: Vec<(u64, String)>,
+    _events: async_channel::Receiver<crate::Event>,
+}
+
+impl Stage {
+    /// Mira's app on the page with the calls. Theo is in the call of a voice channel.
+    fn new(cx: &mut TestAppContext) -> Self {
+        let (desktop, events) = start(cx);
+        // The store and the engine have threads of their own.
+        cx.executor().allow_parking();
+        let devices = hosts(Room::default());
+        let people = cx.update(|cx| People::played_with(Some(devices), cx));
+        cx.update(|cx| desktop.connect(people.clone(), cx));
+        let opener = desktop.clone();
+        cx.update(|cx| crate::open(opener, None, &[], crate::DEFAULT_SIZE, None, cx));
+        let window = windows(&desktop, cx)[0];
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        view.simulate_accessibility_activation();
+        let mut this = Self {
+            calling: desktop.calling(),
+            desktop,
+            people,
+            window,
+            socket: 0,
+            frames: vec![],
+            asked: vec![],
+            _events: events,
+        };
+        let mira = Kept {
+            origin: Origin::parse("https://chat.example.org").unwrap(),
+            user: fixtures::id("mira"),
+            session: fixtures::id("s1"),
+            token: Secret::new("t0ken"),
+        };
+        let saved = Saved {
+            accounts: vec![mira],
+            visit: None,
+        };
+        this.happens(Event::Recalled(Ok(saved)), cx);
+        this.wait("a connection", cx, |this, _| this.socket != 0);
+        let welcome = Server::Welcome {
+            epoch: 1_800_000_000_000,
+            user: fixtures::id("mira"),
+            session: fixtures::id("s1"),
+        };
+        this.hear(welcome, cx);
+        this.snapshot("user:mira", fixtures::user(true, &[], false), cx);
+        let mut voice = fixtures::channel("voice", "voice", 0);
+        let rights = [Permission::ViewChannel, Permission::Connect];
+        let rights = rights
+            .iter()
+            .fold(0_u64, |all, one| all | (1 << *one as u64));
+        voice["permissions"] = json!(rights.to_string());
+        let workspace = fixtures::workspace(&[], &[voice]);
+        this.snapshot("workspace", workspace, cx);
+        let calls = json!({"available": true, "calls": [call(1, &[("theo", 1)])]});
+        this.snapshot("calls", calls, cx);
+        this.answer(
+            "people.by_id",
+            &json!([fixtures::person("theo", "Theo Park", None)]),
+            cx,
+        );
+        let server = cx.update(|cx| id_of(&this.people.read(cx).accounts().all()[0]).unwrap());
+        let link = format!("aulora://open/{server}/calls");
+        cx.update(|cx| this.desktop.follow(&link, cx));
+        cx.run_until_parked();
+        this
+    }
+
+    fn wait(
+        &mut self,
+        what: &str,
+        cx: &mut TestAppContext,
+        done: impl Fn(&Self, &mut TestAppContext) -> bool,
+    ) {
+        for _ in 0..1_500 {
+            cx.run_until_parked();
+            for order in cx.update(|cx| self.people.read(cx).orders()) {
+                match order {
+                    Do::Open { socket, .. } => self.socket = socket,
+                    Do::Frame { text, .. } => {
+                        self.frames.push(serde_json::from_str(&text).unwrap());
+                    }
+                    Do::Send { ticket, ask, .. } => self.asked.push((ticket, ask.path)),
+                    _ => {}
+                }
+            }
+            if done(self, cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{what} never came. The server got {:?}", self.frames);
+    }
+
+    fn happens(&self, event: Event, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            self.people
+                .update(cx, |people, cx| people.hear_of(event, cx))
+        });
+        cx.run_until_parked();
+    }
+
+    fn hear(&self, frame: Server, cx: &mut TestAppContext) {
+        let socket = self.socket;
+        self.happens(Event::Received { socket, frame }, cx);
+    }
+
+    fn snapshot(&self, stream: &str, data: Value, cx: &mut TestAppContext) {
+        let stream = stream.to_owned();
+        let frame = Server::Snapshot {
+            stream: stream.clone(),
+            head: 1,
+            data,
+        };
+        self.hear(frame, cx);
+        self.hear(Server::Ready { stream, cursor: 1 }, cx);
+    }
+
+    /// The newest state of a call.
+    fn event(&self, seq: i64, call: &Value, cx: &mut TestAppContext) {
+        let frame = Server::Event {
+            stream: "calls".into(),
+            seq,
+            kind: "call".into(),
+            data: Some(json!({"id": call["id"], "call": call})),
+        };
+        self.hear(frame, cx);
+    }
+
+    fn answer(&mut self, query: &str, answer: &Value, cx: &mut TestAppContext) {
+        let path = format!("/{query}");
+        self.wait(query, cx, |this, _| {
+            this.asked.iter().any(|(_, to)| to.ends_with(&path))
+        });
+        for (ticket, to) in std::mem::take(&mut self.asked) {
+            if !to.ends_with(&path) {
+                self.asked.push((ticket, to));
+                continue;
+            }
+            let reply = Reply {
+                status: 200,
+                body: answer.to_string(),
+            };
+            let event = Event::Replied {
+                ticket,
+                reply: Some(reply),
+                refused: None,
+            };
+            self.happens(event, cx);
+        }
+    }
+
+    /// Waits for a command, and takes it: its ID and what it says.
+    fn command(&mut self, name: &str, cx: &mut TestAppContext) -> (Id, Value) {
+        self.wait(name, cx, |this, _| {
+            this.frames.iter().any(|frame| frame["name"] == name)
+        });
+        let at = self.frames.iter().position(|frame| frame["name"] == name);
+        let frame = self.frames.remove(at.unwrap());
+        let op = fixtures::id(frame["op"].as_str().unwrap());
+        (op, frame["args"].clone())
+    }
+
+    /// Everything that a screen reader finds in the window.
+    fn page(&self, cx: &mut TestAppContext) -> String {
+        let mut view = VisualTestContext::from_window(self.window.into(), cx);
+        view.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            w.debug_a11y_tree_json().unwrap()
+        })
+    }
+
+    fn sees(&mut self, words: &str, cx: &mut TestAppContext) {
+        self.wait(words, cx, |this, cx| this.page(cx).contains(words));
+    }
+
+    fn press(&self, key: &str, cx: &mut TestAppContext) {
+        let mut view = VisualTestContext::from_window(self.window.into(), cx);
+        view.simulate_keystrokes(key);
+        // A button answers when the key comes up again.
+        let keystroke = Keystroke::parse(key).unwrap();
+        view.simulate_event(KeyUpEvent { keystroke });
+        view.run_until_parked();
+    }
+
+    /// The name of what has the keyboard.
+    fn focused(&self, cx: &mut TestAppContext) -> String {
+        let page: Value = serde_json::from_str(&self.page(cx)).unwrap();
+        let focus = page["gpui_focus"].as_str().unwrap_or_default();
+        let label = page["nodes"][focus]["aria"]["label"].as_str();
+        label.unwrap_or_default().to_owned()
+    }
+
+    /// Goes to a button with the keyboard, and presses it.
+    fn choose(&self, name: &str, cx: &mut TestAppContext) {
+        let mut passed = vec![];
+        for _ in 0..80 {
+            let here = self.focused(cx);
+            if here == name {
+                return self.press("enter", cx);
+            }
+            passed.push(here);
+            self.press("tab", cx);
+        }
+        panic!("Tab never came to {name}, only to {passed:?}");
+    }
+
+    /// Lets Mira into the call that her app asked for, with a transcript if there is one.
+    fn let_in(&mut self, transcript: Option<&str>, cx: &mut TestAppContext) -> Value {
+        let (op, args) = self.command("calls.join", cx);
+        assert_eq!(args["call"], "c1");
+        let mut entered = call(2, &[("theo", 1), ("mira", 4)]);
+        entered["transcript"] = json!(transcript);
+        entered["participants"][1]["client"] = args["client"].clone();
+        let joined = json!({"type": "joined", "call": entered, "generation": 4, "created": false});
+        self.hear(Server::Done { op, output: joined }, cx);
+        let grant = json!({"type": "grant", "grant": {
+            "url": "wss://calls.example.org", "token": "t", "generation": 4, "room": 1,
+            "expiresAt": 9_000_000, "serverNow": 1_000,
+            "rights": {"speak": true, "camera": true, "share": true},
+        }});
+        self.answer("calls.grant", &grant, cx);
+        let relay = json!({"urls": ["turn:relay.example.org"], "username": "u",
+            "credential": "p", "ttlSeconds": 3_600, "expiresAt": 3_600});
+        self.answer("calls.relay", &relay, cx);
+        self.wait("the call", cx, |this, cx| {
+            this.view(cx)
+                .is_some_and(|view| view.phase == Phase::Connected)
+        });
+        entered
+    }
+
+    fn view(&self, cx: &mut TestAppContext) -> Option<CallView> {
+        cx.update(|cx| self.calling.read(cx).view().cloned())
+    }
+
+    fn join(&mut self, transcript: Option<&str>, cx: &mut TestAppContext) -> Value {
+        self.sees("Join the call in voice", cx);
+        self.choose("Join the call in voice", cx);
+        self.sees("Call in voice", cx);
+        self.choose("Join", cx);
+        self.let_in(transcript, cx)
+    }
+}
+
+#[gpui::test]
+fn someone_joins_with_the_keyboard_and_leaves_again(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.sees("In the call: Theo Park", cx);
+    stage.choose("Come in muted", cx);
+    let muted = cx.update(|cx| stage.calling.read(cx).settings(cx).join_muted);
+    assert!(muted);
+    stage.choose("Join", cx);
+    stage.let_in(None, cx);
+    assert!(stage.view(cx).unwrap().media.muted);
+    for words in [
+        "The call",
+        "Theo Park",
+        "2 people",
+        "Return to the call in voice",
+    ] {
+        stage.sees(words, cx);
+    }
+    stage.choose("Mute", cx);
+    stage.wait("being heard", cx, |stage, cx| {
+        !stage.view(cx).unwrap().media.muted
+    });
+    stage.choose("People", cx);
+    stage.sees("Louder: Theo Park, now 100 percent", cx);
+    let page = stage.page(cx);
+    for words in ["Mute for all", "Remove Theo Park", "for everyone"] {
+        assert!(!page.contains(words), "Mira is no host: {words}");
+    }
+    stage.choose("Louder: Theo Park, now 100 percent", cx);
+    stage.sees("now 125 percent", cx);
+    stage.choose("Leave call", cx);
+    let (_, args) = stage.command("calls.leave", cx);
+    assert_eq!(args["generation"], 4);
+    stage.sees("Join the call in voice", cx);
+}
+
+#[gpui::test]
+fn the_notice_about_a_transcript_counts_once_it_is_drawn(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(Some("t1"), cx);
+    stage.sees(words::TRANSCRIBED, cx);
+    stage.sees("The others can’t hear you until", cx);
+    stage.wait("being heard", cx, |stage, cx| {
+        let view = stage.view(cx).unwrap();
+        view.transcription
+            .is_some_and(|about| about.notice == TranscriptNotice::Stood && !about.holds_sound)
+    });
+    stage.sees(words::TRANSCRIBED, cx);
+    let page = stage.page(cx);
+    assert!(!page.contains("The others can’t hear you until"));
+    assert!(matches!(
+        stage.view(cx).unwrap().transcriber,
+        TranscriberState::Stopped(_)
+    ));
+}
+
+#[gpui::test]
+fn without_the_page_the_window_says_why_nobody_hears_them(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let server = cx.update(|cx| id_of(&stage.people.read(cx).accounts().all()[0]).unwrap());
+    let link = format!("aulora://open/{server}/chat");
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("Join", cx);
+    // They look at something else before the server has answered.
+    cx.update(|cx| stage.desktop.follow(&link, cx));
+    stage.let_in(Some("t1"), cx);
+    stage.sees("nobody hears you before", cx);
+    let about = stage.view(cx).unwrap().transcription.unwrap();
+    assert_eq!(about.notice, TranscriptNotice::Missing);
+    stage.choose("Show the call", cx);
+    stage.sees(words::TRANSCRIBED, cx);
+    stage.wait("the notice", cx, |stage, cx| {
+        let about = stage.view(cx).unwrap().transcription.unwrap();
+        about.notice != TranscriptNotice::Missing
+    });
+    assert!(!stage.page(cx).contains("nobody hears you before"));
+}
+
+#[gpui::test]
+fn a_ringing_call_takes_no_focus_and_goes_when_it_is_declined(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let before = stage.focused(cx);
+    let mut ringing = call(1, &[("theo", 1)]);
+    ringing["id"] = json!("c2");
+    ringing["channel"] = json!("both");
+    ringing["status"] = json!("ringing");
+    ringing["ringing"] = json!(["mira"]);
+    stage.event(2, &ringing, cx);
+    stage.sees("Theo Park is calling.", cx);
+    assert_eq!(stage.focused(cx), before);
+    stage.choose("Decline", cx);
+    let (_, args) = stage.command("calls.decline", cx);
+    assert_eq!(args, json!({"call": "c2"}));
+    stage.wait("silence", cx, |stage, cx| {
+        !stage.page(cx).contains("Theo Park is calling.")
+    });
+}
+
+#[gpui::test]
+fn someone_sees_themselves_before_the_call(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("Camera", cx);
+    stage.sees("Your camera, which nobody else sees yet", cx);
+    let own = |stage: &Stage, cx: &mut TestAppContext| {
+        // The size of the picture is known once it is drawn.
+        stage.page(cx);
+        cx.update(|cx| {
+            let pictures = stage.calling.read(cx).pictures.read(cx);
+            pictures.get(&TileKey::OwnCamera).is_some()
+        })
+    };
+    stage.wait("the camera", cx, own);
+    stage.choose("Back", cx);
+    stage.wait("the camera's end", cx, move |stage, cx| !own(stage, cx));
+}
+
+#[gpui::test]
+fn someone_chooses_what_to_share(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let screens = ColourScreen {
+        bgr: [255, 0, 0],
+        hz: 880.,
+        muted_system: Broken::default(),
+    };
+    cx.update(|cx| {
+        stage
+            .calling
+            .update(cx, |calling, _| calling.screens = Some(Arc::new(screens)));
+    });
+    stage.join(None, cx);
+    stage.choose("Share screen", cx);
+    stage.sees("Share Synthetic screen", cx);
+    stage.choose("Share Synthetic screen", cx);
+    stage.wait("the share", cx, |stage, cx| {
+        stage.view(cx).unwrap().media.sharing
+    });
+    assert!(!stage.page(cx).contains("Share Synthetic screen"));
+    stage.choose("Share screen", cx);
+    stage.wait("its end", cx, |stage, cx| {
+        !stage.view(cx).unwrap().media.sharing
+    });
+}
+
+#[gpui::test]
+fn the_app_leaves_the_call_before_it_ends(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let left = cx.update(|cx| {
+        stage
+            .calling
+            .update(cx, |calling, cx| calling.leave_for_good(cx))
+    });
+    assert!(left.is_none(), "there is nothing to leave");
+    stage.join(None, cx);
+    let left = cx.update(|cx| {
+        stage
+            .calling
+            .update(cx, |calling, cx| calling.leave_for_good(cx))
+    });
+    assert!(left.is_some());
+    stage.command("calls.leave", cx);
+    stage.wait("the end", cx, |stage, cx| {
+        !cx.update(|cx| stage.calling.read(cx).is_busy())
+    });
+}
+
+#[gpui::test]
+fn a_build_without_an_engine_says_so(cx: &mut TestAppContext) {
+    let (desktop, _events) = start(cx);
+    cx.executor().allow_parking();
+    let people = cx.update(|cx| People::played_with(None, cx));
+    cx.update(|cx| desktop.connect(people.clone(), cx));
+    let mira = Kept {
+        origin: Origin::parse("https://chat.example.org").unwrap(),
+        user: fixtures::id("mira"),
+        session: fixtures::id("s1"),
+        token: Secret::new("t0ken"),
+    };
+    let saved = Saved {
+        accounts: vec![mira],
+        visit: None,
+    };
+    cx.update(|cx| {
+        people.update(cx, |people, cx| {
+            people.hear_of(Event::Recalled(Ok(saved)), cx);
+        });
+    });
+    cx.run_until_parked();
+    let calling = desktop.calling();
+    let number = cx.update(|cx| people.read(cx).accounts().all()[0].number);
+    let join = JoinTarget::Call("c1".into());
+    let sent = cx.update(|cx| calling.update(cx, |calling, cx| calling.join(number, join, cx)));
+    assert_eq!(sent, Err(Unsent::NoEngine));
+    assert_eq!(cx.update(|cx| calling.read(cx).shown(cx)), None);
+    // Nothing to mute, and nothing breaks.
+    cx.update(|cx| {
+        calling.update(cx, |calling, cx| calling.asked(CallRequest::Leave, cx));
+    });
+}

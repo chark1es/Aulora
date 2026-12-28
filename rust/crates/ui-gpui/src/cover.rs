@@ -70,6 +70,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// Lays a view over the top right corner of this window, such as for someone who calls. It
+    /// moves nothing, takes no focus, and stays over a cover too. Draw nothing in it while
+    /// there is nothing to say.
+    pub fn set_float(&mut self, view: Option<AnyView>, cx: &mut Context<Self>) {
+        self.float = view;
+        cx.notify();
+    }
+
+    pub(super) fn floating(&self) -> Option<Div> {
+        let view = self.float.clone()?;
+        let place = div().absolute().top(s(14)).right(s(6)).max_w(s(96));
+        Some(place.child(view))
+    }
+
     pub fn has_cover(&self) -> bool {
         self.cover.is_some()
     }
@@ -93,6 +107,7 @@ impl Shell {
                     .as_ref()
                     .map(|cover| div().flex_1().min_h_0().child(cover.view.clone())),
             )
+            .children(self.floating())
             .child(self.live_region(w, cx))
             .when_some(self.feedback.toast, |x, message| {
                 x.child(Self::toast(colors, message))
