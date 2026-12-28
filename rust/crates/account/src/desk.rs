@@ -305,6 +305,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
             Told::News { .. }
             | Told::Answer { .. }
             | Told::Fetched { .. }
+            | Told::Returned { .. }
             | Told::Unsaved
             | Told::Untold => {}
         }

@@ -125,8 +125,8 @@ async fn picture(source: &mut Source, start: u64) -> Result<Picture, Why> {
                 at = compressed(source, end).await?;
                 push(&mut picture.drawn, Piece::Keep(whole.start..at));
             }
-            0xe0..=0xef => note(source, &mut picture, code, whole).await?,
-            // Comments, and what nobody uses.
+            // What programs have added, and comments.
+            0xe0..=0xef | 0xfe => note(source, &mut picture, code, whole).await?,
             _ => {}
         }
     }
@@ -145,8 +145,24 @@ async fn note(
     code: u8,
     whole: Range<u64>,
 ) -> Result<(), Why> {
+    let mut tells = source.tells;
     let bytes = source.read(whole.start, whole.end - whole.start).await?;
     let body = &bytes[4..];
+    match code {
+        0xe1 if body.starts_with(EXIF) => tells.exif(body),
+        0xe1 | 0xfe => tells.words(body),
+        0xed => {
+            tells.words(body);
+            tells.agency(body);
+        }
+        // Frames of other programs, colours, and lists of the pictures behind this one.
+        0xe0 | 0xe2 | 0xec | 0xee => {}
+        // Some cameras have segments of their own. Others say there who made the picture.
+        _ => {
+            tells.words(body);
+            tells.camera = true;
+        }
+    }
     let segment = |body: &[u8]| {
         let mut all = vec![0xff, code];
         all.extend((body.len() as u16 + 2).to_be_bytes());
@@ -182,6 +198,7 @@ async fn note(
         }
         _ => {}
     }
+    source.tells = tells;
     Ok(())
 }
 
@@ -205,8 +222,9 @@ fn beginning(picture: &Picture, map: Option<u64>) -> Vec<u8> {
     all
 }
 
-/// Looks for the gain map among the pictures behind the first one.
-async fn behind(source: &mut Source, mut at: u64) -> Result<Option<Picture>, Why> {
+/// Looks for the gain map among the pictures behind the first one. Also returns where the
+/// last one ends that could be read.
+async fn behind(source: &mut Source, mut at: u64) -> Result<(Option<Picture>, u64), Why> {
     for _ in 0..MOST_BEHIND {
         // Some cameras fill up with zeros in between.
         while at < source.size {
@@ -220,24 +238,36 @@ async fn behind(source: &mut Source, mut at: u64) -> Result<Option<Picture>, Why
         }
         if source.size.saturating_sub(at) < 3 || source.array::<3>(at).await? != [0xff, 0xd8, 0xff]
         {
-            return Ok(None);
+            break;
         }
         match picture(source, at).await {
-            Ok(found) if found.gain.is_map() || found.numbers => return Ok(Some(found)),
+            Ok(found) if found.gain.is_map() || found.numbers => {
+                let end = found.end;
+                return Ok((Some(found), end));
+            }
             Ok(found) => at = found.end,
             Err(Why::Unread) => return Err(Why::Unread),
             // It goes like everything else behind the picture.
-            Err(_) => return Ok(None),
+            Err(_) => {
+                source.tells.unsure();
+                break;
+            }
         }
     }
-    Ok(None)
+    Ok((None, at))
 }
 
 pub async fn pieces(source: &mut Source) -> Result<Vec<Piece>, Why> {
     let mut first = picture(source, 0).await?;
     let drawn = |picture: &Picture| picture.drawn.iter().map(Piece::size).sum::<u64>();
     let mut all = Vec::new();
-    let map = behind(source, first.end).await?;
+    let (map, end) = behind(source, first.end).await?;
+    let rest = source.size.saturating_sub(end);
+    if !source.is_blank(end, rest).await? {
+        // Phones put a film there, or notes of their own.
+        source.tells.camera = true;
+        source.listen(end..end + rest).await?;
+    }
     let sized = map.map(|map| {
         let head = beginning(&map, None);
         let size = head.len() as u64 + drawn(&map);

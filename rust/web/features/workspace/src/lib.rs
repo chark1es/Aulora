@@ -11,6 +11,7 @@ mod people;
 mod permissions;
 mod picker;
 mod roles;
+mod server;
 mod text;
 pub use admin::Admin;
 pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
