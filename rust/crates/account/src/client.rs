@@ -184,10 +184,6 @@ impl Accounts {
                     enter.checked(ticket, gate, refused, tickets)
                 })
             }
-            Event::Unclaimed { ticket } => {
-                self.tickets.waiting.remove(&ticket);
-                self.entering(now, |enter, _| enter.unclaimed(ticket))
-            }
             Event::Replied {
                 ticket,
                 reply,

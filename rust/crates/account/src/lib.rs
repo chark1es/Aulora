@@ -160,10 +160,6 @@ pub enum Event {
         gate: Gate,
         refused: Option<Refusal>,
     },
-    /// The same, for a server that nobody owns yet. Only a browser can claim one.
-    Unclaimed {
-        ticket: u64,
-    },
     Replied {
         ticket: u64,
         /// Nothing if nobody answered.
