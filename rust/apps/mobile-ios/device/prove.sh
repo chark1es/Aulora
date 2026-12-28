@@ -2,7 +2,7 @@
 # Shows on simulators what the real checks stand on:
 #   1. An app that is only signed ad hoc has a keychain, with entitlements in the program.
 #   2. Apple's test runner runs a check that is written in Rust, and the check can fail.
-#   3. The app itself opens, and asks for a server.
+#   3. The app itself passes every check.
 #   ./prove.sh <iOS version>...     such as 18.5 26.2
 set -euo pipefail
 
@@ -111,14 +111,17 @@ PLIST
   plutil -lint -s "$1/checks.xctestrun"
 }
 
-# <folder> <simulator> <app> <text to look for>. Leaves how many passed and failed.
+# <folder> <simulator> <app> <text to look for> [<check>]. Leaves how many passed and failed.
 run_checks() {
+  local only=()
+  [[ -z "${5:-}" ]] || only=("-only-testing:Checks/AuloraChecks/$5")
   local result=$1/result.xcresult summary=$1/summary.json
   rm -rf "$result" "$summary"
   passed=0 failed=0
   describe_run "$1" "$3" "$4"
   xcodebuild test-without-building -xctestrun "$1/checks.xctestrun" \
-    -destination "platform=iOS Simulator,id=$2" -resultBundlePath "$result" 2>&1 | tail -n 60 || true
+    -destination "platform=iOS Simulator,id=$2" -resultBundlePath "$result" \
+    ${only[@]+"${only[@]}"} 2>&1 | tail -n 120 || true
   if xcrun xcresulttool get test-results summary --path "$result" > "$summary"; then
     cat "$summary"
     passed=$(plutil -extract passedTests raw -o - "$summary" || echo 0)
@@ -138,16 +141,18 @@ step() {
 
 # <folder> <simulator> <app>. The check passes, and fails when it should.
 can_fail() {
-  run_checks "$1" "$2" "$3" Ready
+  run_checks "$1" "$2" "$3" Ready testShows
   [[ "$passed/$failed" == 1/0 ]] || return 1
-  run_checks "$1" "$2" "$3" "Not there"
+  run_checks "$1" "$2" "$3" "Not there" testShows
   [[ "$passed/$failed" == 0/1 ]] && grep -q "doesn't show" "$1/summary.json"
 }
 
-# <folder> <simulator> <app> <text>
-shows() {
+# <folder> <simulator> <app> <text>. One that isn't found must not go unnoticed.
+passes() {
+  local count
+  count=$(grep -c '^        test[A-Z][A-Za-z]*: ' "$here/check.rs")
   run_checks "$@"
-  [[ "$passed/$failed" == 1/0 ]]
+  [[ "$passed/$failed" == "$count/0" ]]
 }
 
 # <simulator> <app>. A second start reads what the first one wrote.
@@ -179,8 +184,8 @@ for version in "$@"; do
   xcrun simctl bootstatus "$phone" -b
   step "the keychain keeps a sign-in" keeps "$phone" "$work/Probe.app"
   step "the runner runs a Rust check, which can fail" can_fail "$work/checks" "$phone" "$work/Probe.app"
-  step "the app opens and asks for a server" \
-    shows "$work/checks" "$phone" "$app" "Enter the address of your workspace’s server."
+  step "the app passes every check" \
+    passes "$work/checks" "$phone" "$app" "Enter the address of your workspace’s server."
   xcrun simctl shutdown "$phone"
 done
 printf '%s\n' "${said[@]}"
