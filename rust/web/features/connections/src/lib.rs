@@ -8,6 +8,7 @@ mod visit;
 pub use model::{Links, links};
 pub use page::page;
 
+use aulora_api::{Code, Failure};
 use aulora_client_connections::day::MINUTE;
 use aulora_web_shell::Shell;
 use leptos::prelude::*;
@@ -28,6 +29,12 @@ pub fn begin(shell: Shell) {
 /// happens to need it.
 pub fn page_owner() -> (Shell, Owner) {
     ROOT.with_borrow(|root| root.clone().expect("begin ran first"))
+}
+
+/// Whether this person may no longer see what they asked for. Then nothing of it may stay on
+/// the page. After any other failure it stays, and the page says that it is old.
+pub fn hides(failure: &Failure) -> bool {
+    matches!(failure.code, Code::Denied | Code::NotFound)
 }
 
 /// How far this browser's clocks are ahead of UTC at a moment.

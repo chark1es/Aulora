@@ -20,7 +20,7 @@ use aulora_client_connections::{
     words::ago,
 };
 use aulora_web_client::Name;
-use aulora_web_connections::offset;
+use aulora_web_connections::{hides, offset};
 use aulora_web_identity::act;
 use aulora_web_shell::{Draft, Place, Shell};
 use aulora_web_ui::{For, Show, TextArea, icon, icons};
@@ -67,9 +67,7 @@ impl Thread {
                     self.detail.set(Some(found));
                 }
                 Err(failure) => {
-                    use aulora_api::Code::{Denied, NotFound};
-                    if matches!(failure.code, Denied | NotFound) {
-                        // They may no longer see it.
+                    if hides(&failure) {
                         self.detail.set(None);
                     }
                     self.problem.set(Some(failure.message));

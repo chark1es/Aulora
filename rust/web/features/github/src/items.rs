@@ -103,7 +103,7 @@ pub fn items(shell: Shell, owner: &Name, name: &Name) -> AnyView {
             </button>
         }
     });
-    let nothing = move || list.is_empty() && !list.busy.get();
+    let nothing = move || list.is_empty() && !list.busy.get() && list.problem.with(Option::is_none);
     let more = Signal::derive(move || {
         list.has_more() && (list.problem.with(Option::is_some) || list.pages.with(|p| p.is_begun()))
     });

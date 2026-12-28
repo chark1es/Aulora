@@ -4,6 +4,7 @@ use aulora_api::{
     github::{Fetch, Page},
 };
 use aulora_client_connections::github::{Named, Pages};
+use aulora_web_connections::hides;
 use aulora_web_shell::Shell;
 use aulora_web_ui::Show;
 use leptos::{prelude::*, task::spawn_local};
@@ -65,7 +66,12 @@ impl<T: Named + Clone + Send + Sync + 'static> List<T> {
                 Ok(found) => self.pages.update(|pages| {
                     pages.take(page, found);
                 }),
-                Err(failure) => self.problem.set(Some(failure.message)),
+                Err(failure) => {
+                    if hides(&failure) {
+                        self.pages.set(Pages::default());
+                    }
+                    self.problem.set(Some(failure.message));
+                }
             }
         });
     }

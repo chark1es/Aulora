@@ -14,7 +14,7 @@ use aulora_client_connections::{
     meeting::{Planned, STREAM},
 };
 use aulora_web_client::StreamUpdate;
-use aulora_web_connections::{links, offset, page_owner};
+use aulora_web_connections::{hides, links, offset, page_owner};
 use aulora_web_shell::{Draft, Place, Route, Shell};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
@@ -264,7 +264,12 @@ impl Face {
             }
             match found {
                 Ok(found) => self.calendars.set(Some(found)),
-                Err(failure) => self.problem.set(Some(failure.message)),
+                Err(failure) => {
+                    if hides(&failure) {
+                        self.calendars.set(None);
+                    }
+                    self.problem.set(Some(failure.message));
+                }
             }
         });
     }
@@ -301,8 +306,14 @@ impl Face {
                         }
                     });
                 }
-                Err(failure) if last => self.problem.set(Some(failure.message)),
-                Err(_) => {}
+                Err(failure) => {
+                    if hides(&failure) {
+                        self.lists.set(BTreeMap::new());
+                    }
+                    if last {
+                        self.problem.set(Some(failure.message));
+                    }
+                }
             }
         });
     }

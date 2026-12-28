@@ -270,7 +270,9 @@ withHall("words that GitHub refuses come back to be sent again", async ({ page, 
   await hall.answer("github.sent", { state: "sent", url: PULL });
   hall.github.comments = page1([comment(1, "Looks good"), comment(2, "Ship it")]);
   await button(page, "Comment").click();
-  await expect(view(page).getByRole("article").filter({ hasText: "Ship it" })).toBeVisible();
+  // Comments are articles within the article of the pull request.
+  const comments = view(page).getByRole("article").getByRole("article");
+  await expect(comments.filter({ hasText: "Ship it" })).toBeVisible();
   await expect(field).toHaveValue("");
 });
 
@@ -278,12 +280,35 @@ withHall("what someone may no longer see goes from the page", async ({ page, hal
   await hall.opens();
   await start(page, "/github/ridgeline/maps/pull/7");
   await expect(heading(page)).toHaveText("Faster maps #7");
-  const gone = { code: "notFound", message: "That doesn’t exist there." };
+  const gone = { code: "not_found", message: "That doesn’t exist there." };
   hall.github.item = gone;
   await button(page, "Refresh").click();
   await expect(view(page).getByText("That doesn’t exist there.")).toBeVisible();
   await expect(heading(page)).toHaveText("ridgeline/maps#7");
   await expect(view(page).getByText("Tiles load in half the time.")).toHaveCount(0);
+
+  await view(page).getByRole("link", { name: "ridgeline/maps", exact: true }).click();
+  const list = view(page).getByRole("list", { name: "Pull request (Open)" });
+  await expect(list.getByRole("link")).toHaveCount(1);
+  hall.github.items = gone;
+  await button(page, "Refresh").click();
+  await expect(view(page).getByText("That doesn’t exist there.")).toBeVisible();
+  await expect(list.getByRole("link")).toHaveCount(0);
+  // Something else than an empty list.
+  await expect(view(page).getByText("There is nothing like that here.")).toHaveCount(0);
+});
+
+withHall("a failure that says nothing about rights leaves the page as it was", async ({
+  page,
+  hall,
+}) => {
+  await hall.opens();
+  await start(page, "/github/ridgeline/maps/pull/7");
+  await expect(heading(page)).toHaveText("Faster maps #7");
+  hall.github.item = { code: "unavailable", message: "GitHub doesn’t answer." };
+  await button(page, "Refresh").click();
+  await expect(view(page).getByText("GitHub doesn’t answer.")).toBeVisible();
+  await expect(view(page)).toContainText("Tiles load in half the time.");
 });
 
 withHall("a card is made after someone read what others will see", async ({ page, hall }) => {

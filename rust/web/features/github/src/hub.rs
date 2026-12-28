@@ -9,7 +9,7 @@ use aulora_api::{
     },
 };
 use aulora_client_connections::github::Pages;
-use aulora_web_connections::{links, page_owner};
+use aulora_web_connections::{hides, links, page_owner};
 use aulora_web_shell::Shell;
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
@@ -114,7 +114,12 @@ impl Hub {
                     self.queue_problem.set(None);
                     self.queue.set(Some(found));
                 }
-                Err(failure) => self.queue_problem.set(Some(failure.message)),
+                Err(failure) => {
+                    if hides(&failure) {
+                        self.queue.set(None);
+                    }
+                    self.queue_problem.set(Some(failure.message));
+                }
             }
         });
     }
@@ -152,7 +157,13 @@ impl Hub {
             }
             let found = match found {
                 Ok(found) => found,
-                Err(failure) => return self.problem.set(Some(failure.message)),
+                Err(failure) => {
+                    if hides(&failure) {
+                        self.owners.set(Pages::default());
+                        self.repositories.set(BTreeMap::new());
+                    }
+                    return self.problem.set(Some(failure.message));
+                }
             };
             self.install.set(found.install_url);
             let new: Vec<u64> = found.items.iter().map(|one| one.id).collect();
@@ -180,7 +191,14 @@ impl Hub {
                 Ok(found) => self.repositories.update(|all| {
                     all.entry(installation).or_default().take(page, found);
                 }),
-                Err(failure) => self.problem.set(Some(failure.message)),
+                Err(failure) => {
+                    if hides(&failure) {
+                        self.repositories.update(|all| {
+                            all.remove(&installation);
+                        });
+                    }
+                    self.problem.set(Some(failure.message));
+                }
             }
         });
     }
