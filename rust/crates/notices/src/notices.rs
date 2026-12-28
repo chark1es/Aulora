@@ -199,6 +199,42 @@ impl Notices {
         self.finish(accounts, step, now)
     }
 
+    /// A silent push came: something that this device may still show is over. It shows nothing, and
+    /// [`Step::woken`] says when that is done. Call [`Notices::reopened`] before it, where another
+    /// process shows notices too.
+    pub fn hushed(
+        &mut self,
+        accounts: &mut dyn Host,
+        number: u64,
+        wake: Option<Id>,
+        now: Now,
+    ) -> Step {
+        let mut step = Step::default();
+        self.meet(accounts, &mut step);
+        if self.ones.contains_key(&number) {
+            self.with(accounts, number, &mut step, now, |one, cx| {
+                one.hushed(wake, cx);
+            });
+        } else {
+            step.woken.push((wake, Outcome::Nothing));
+        }
+        self.finish(accounts, step, now)
+    }
+
+    /// Somebody comes back to an app on a phone. Asks the same in every account, once it is
+    /// connected: a silent push can get lost, and none comes during a pause.
+    pub fn came_back(&mut self, accounts: &mut dyn Host, now: Now) -> Step {
+        let mut step = Step::default();
+        self.meet(accounts, &mut step);
+        let numbers: Vec<u64> = self.ones.keys().copied().collect();
+        for number in numbers {
+            self.with(accounts, number, &mut step, now, |one, _| {
+                one.look_at_over();
+            });
+        }
+        self.finish(accounts, step, now)
+    }
+
     // What someone does.
 
     /// Someone clicked on a notice, or put it away. Returns where it leads. Right after a start

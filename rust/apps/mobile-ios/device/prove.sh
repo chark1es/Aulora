@@ -232,6 +232,15 @@ finds_faults() {
   return 1
 }
 
+# <folder> <simulator> <app>. The screen of a made-up call, and once with another call that rings
+# on top of what somebody has to read, which has to be noticed.
+call_stays() {
+  run_checks "$1" "$2" "$3" "" AuloraProbeChecks/testCall
+  [[ "$passed/$failed" == 1/0 ]] || return 1
+  run_checks "$1" "$2" "$3" covered AuloraProbeChecks/testCall
+  [[ "$passed/$failed" == 0/1 ]] && grep -q "It can be read" "$1/summary.json"
+}
+
 # <folder> <simulator> <app> <text>. One that isn't found must not go unnoticed.
 passes() {
   local count
@@ -472,7 +481,7 @@ entitlements=$work/entitlements.plist
 sed "s/dev\.spwnd\.aulora\.rust-preview/$probe_id/g" \
   "$CARGO_TARGET_DIR/dev.spwnd.aulora.rust-preview.entitlements" > "$entitlements"
 grep -q "$probe_id" "$entitlements"
-cargo rustc --locked -p aulora-mobile-ios --target "$triple" --example probe -- \
+cargo rustc --locked -p aulora-mobile-ios --target "$triple" --features trial --example probe -- \
   -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$entitlements"
 package_probe "$work"
 package_checks "$work/checks" "$built/libchecks.dylib"
@@ -504,6 +513,8 @@ for version in "$@"; do
       can_fail "$work/checks" "$phone" "$work/Probe.app" || true
     step "an audit finds what nobody can use" \
       finds_faults "$work/checks" "$phone" "$work/Probe.app" || true
+    step "a call keeps what has to be seen, with any letters" \
+      call_stays "$work/checks" "$phone" "$work/Probe.app" || true
     step "the app passes every check" passes "$work/checks" "$phone" "$app" \
       "Enter the address of your workspace’s server." || true
   fi

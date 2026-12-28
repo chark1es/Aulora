@@ -263,11 +263,11 @@ fn wake(
     // A plain one is from before the server had the keys. It can do no more than a sealed one:
     // the app asks its own server what there is.
     let opened = keys.and_then(|keys| keys.open(&bytes));
-    let Some((server, wake)) = unified::read_push(opened.as_deref().unwrap_or(&bytes)) else {
+    let Some(push) = unified::read_push(opened.as_deref().unwrap_or(&bytes)) else {
         return Ok(());
     };
     let (done, waits) = mpsc::channel();
-    notices::hear(env, context, Heard::Push { server, wake, done })?;
+    notices::hear(env, context, Heard::Push { push, done })?;
     notices::hold(env, receiver, waits)
 }
 

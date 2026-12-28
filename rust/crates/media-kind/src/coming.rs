@@ -326,27 +326,68 @@ impl Reader {
     }
 
     fn wait(&self, index: usize, turn: u64) -> io::Result<()> {
+        if self.wait_any(&[index], turn)? {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::Interrupted.into())
+        }
+    }
+
+    /// Waits until one of these parts is here. False if somebody wants another place before that.
+    fn wait_any(&self, all: &[usize], turn: u64) -> io::Result<bool> {
+        let is_here = |parts: &Parts| all.iter().any(|index| parts.here[*index]);
         let mut parts = lock(&self.coming.0.parts);
-        if !parts.here[index] && !self.ends(&parts, turn) {
-            parts.wanted.push(index);
-            let waits = |parts: &mut Parts| !parts.here[index] && !self.ends(parts, turn);
+        if !is_here(&parts) && !self.ends(&parts, turn) {
+            parts.wanted.extend(all);
+            let waits = |parts: &mut Parts| !is_here(parts) && !self.ends(parts, turn);
             let news = &self.coming.0.news;
             parts = news
                 .wait_while(parts, waits)
                 .unwrap_or_else(PoisonError::into_inner);
-            if let Some(own) = parts.wanted.iter().rposition(|wanted| *wanted == index) {
-                parts.wanted.remove(own);
+            for index in all {
+                if let Some(own) = parts.wanted.iter().rposition(|wanted| wanted == index) {
+                    parts.wanted.remove(own);
+                }
             }
         }
-        if self.reach.left.load(Relaxed) {
-            Err(io::ErrorKind::ConnectionAborted.into())
-        } else if parts.here[index] {
-            Ok(())
-        } else if parts.cut {
+        let is_here = is_here(&parts);
+        if self.reach.left.load(Relaxed) || (parts.cut && !is_here) {
             Err(io::ErrorKind::ConnectionAborted.into())
         } else {
-            Err(io::ErrorKind::Interrupted.into())
+            Ok(is_here)
         }
+    }
+
+    /// What is here of the bytes from `at` on, without waiting. It can be less than there is room
+    /// for, and is nothing while their part isn't here, or at the end of the file.
+    pub(crate) fn here(&self, at: u64, into: &mut [u8]) -> io::Result<usize> {
+        if self.reach.left.load(Relaxed) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        if at >= self.size() || into.is_empty() {
+            return Ok(0);
+        }
+        let (index, rest) = self.coming.part_at(at);
+        if !lock(&self.coming.0.parts).here[index] {
+            return Ok(0);
+        }
+        let count = into.len().min(usize::try_from(rest).unwrap_or(usize::MAX));
+        self.coming.read(at, &mut into[..count])?;
+        Ok(count)
+    }
+
+    /// Waits until the byte at one of these places is here, or for the next [`Self::turn`] after
+    /// the one that `turn` counted. The part of the last one comes first.
+    pub(crate) fn wait_for(&self, places: &[u64], turn: u64) -> io::Result<()> {
+        let all: Vec<usize> = places
+            .iter()
+            .map(|place| self.coming.part_at(*place).0)
+            .collect();
+        self.wait_any(&all, turn).map(drop)
+    }
+
+    pub(crate) fn turns(&self) -> u64 {
+        self.reach.turns.load(Relaxed)
     }
 
     /// Somebody wants another place, so whoever waits right now needn't any more.
@@ -378,7 +419,7 @@ pub mod fixtures {
     use super::*;
     use std::{env, fs, path::PathBuf, process, sync::mpsc, thread, time::Duration};
 
-    pub(super) struct Place(pub PathBuf);
+    pub(crate) struct Place(pub PathBuf);
 
     impl Drop for Place {
         fn drop(&mut self) {
@@ -391,16 +432,27 @@ pub mod fixtures {
         Place(env::temp_dir().join(place))
     }
 
-    pub(super) fn coming(name: &str, size: usize, part: u64) -> (Coming, Place) {
+    pub(crate) fn coming(name: &str, size: usize, part: u64) -> (Coming, Place) {
         let place = place(name);
         let copy = LocalCopy::begin(&place.0).unwrap();
         (Coming::new(copy, size as u64, part).unwrap(), place)
     }
 
-    pub(super) fn put(coming: &Coming, bytes: &[u8], from: u64) {
+    pub(crate) fn put(coming: &Coming, bytes: &[u8], from: u64) {
         let part = coming.0.part as usize;
         let own = &bytes[from as usize..];
         coming.put(from, &own[..part.min(own.len())]).unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn until(what: impl Fn() -> bool) {
+        for _ in 0..4_000 {
+            if what() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("it never happens");
     }
 
     /// Runs `plays` while the parts of this file come one after the other, in the order in
@@ -428,21 +480,11 @@ pub mod fixtures {
 #[cfg(test)]
 mod tests {
     use super::{
-        fixtures::{coming, place, put, while_it_comes},
+        fixtures::{coming, place, put, until, while_it_comes},
         *,
     };
     use crate::samples;
     use std::{fs, thread, time::Duration};
-
-    fn until(what: impl Fn() -> bool) {
-        for _ in 0..4_000 {
-            if what() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        panic!("it never happens");
-    }
 
     #[test]
     fn what_somebody_waits_for_comes_first() {

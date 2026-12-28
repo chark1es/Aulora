@@ -99,6 +99,24 @@ impl App {
         )
     }
 
+    /// The probe with the screen of a call, and with letters of this size if it isn't the usual one.
+    pub fn open_call(id: &str, what: &str, letters: Option<&str>) -> Self {
+        let app = Self::known(id);
+        let arguments = letters.map(|letters| ["-UIPreferredContentSizeCategoryName", letters]);
+        let arguments = arguments.into_iter().flatten().map(NSString::from_str);
+        let arguments: Vec<_> = arguments.collect();
+        let names = [ns_string!("AULORA_TRIAL")];
+        let environment = NSDictionary::from_slices(&names, &[&*NSString::from_str(what)]);
+        // SAFETY: two properties and a method, with what they expect.
+        unsafe {
+            let arguments = NSArray::from_retained_slice(&arguments);
+            let () = msg_send![&*app.0, setLaunchArguments: &*arguments];
+            let () = msg_send![&*app.0, setLaunchEnvironment: &*environment];
+            let () = msg_send![&*app.0, launch];
+        }
+        app
+    }
+
     fn open_with(id: &str, environment: &NSDictionary<NSString, NSString>) -> Self {
         let app = Self::known(id);
         // SAFETY: a property and a method, with what they expect.
@@ -361,6 +379,12 @@ impl App {
             let first: Retained<AnyObject> = msg_send![&*tables, firstMatch];
             let () = msg_send![&*first, swipeUp];
         }
+    }
+
+    /// A finger goes up over the middle of the screen, whatever is there.
+    pub fn scroll(&self) {
+        // SAFETY: a gesture that every element has.
+        let () = unsafe { msg_send![&*self.0, swipeUp] };
     }
 
     /// Opens a row that can be below the screen, where a list has no cells yet.

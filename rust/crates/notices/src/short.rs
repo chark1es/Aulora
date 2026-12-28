@@ -15,8 +15,8 @@ use aulora_api::{
     github,
     meetings::{MeetingStatus, WaitingKind, WaitingState},
     notifications::{
-        ChannelPreference, Deed, Dnd, ForYou, Level, Mute, NoticeKind, Preference, Preferences,
-        SeenForYou, Waits, WaitsChange, Woken,
+        ChannelPreference, Deed, Dnd, ForYou, GoneNotice, Level, Mute, NoticeKind, Preference,
+        Preferences, SeenForYou, Waits, WaitsChange, Woken,
     },
     people,
 };
@@ -236,6 +236,10 @@ object!(Woken {
     subject: "subject",
     channel: "channel",
     at: "at",
+});
+object!(GoneNotice {
+    kind: "kind",
+    subject: "subject",
 });
 object!(Waits {
     id: "id",
@@ -710,6 +714,7 @@ pub(crate) mod tests {
         let woken = json!({"wake": "w1", "kind": "ring", "subject": "k", "channel": "general",
             "at": 5});
         assert!(agree::<Woken>(&[woken]) > 1);
+        assert!(agree::<GoneNotice>(&[json!({"kind": "ring", "subject": "k"})]) > 1);
     }
 
     #[test]

@@ -6,15 +6,19 @@ use aulora_screens::view::{Action, Open, Typed, View};
 use aulora_ui_uikit::callback::action;
 use aulora_ui_uikit::deck::{Deck, Stack};
 use aulora_ui_uikit::theme::{color, letter};
+use block2::DynBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_foundation::{NSArray, NSData, NSError, NSPoint, NSRect, NSSet, NSSize, ns_string};
+use objc2_foundation::{
+    NSArray, NSData, NSDictionary, NSError, NSPoint, NSRect, NSSet, NSSize, ns_string,
+};
 use objc2_ui_kit::{
-    NSLayoutConstraint, NSObjectUIAccessibility, UIApplication, UIApplicationDelegate, UIButton,
-    UIButtonConfiguration, UIOpenURLContext, UIPopoverArrowDirection, UIResponder, UIScene,
-    UISceneActivationState, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView,
-    UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    NSLayoutConstraint, NSObjectUIAccessibility, UIApplication, UIApplicationDelegate,
+    UIBackgroundFetchResult, UIButton, UIButtonConfiguration, UIOpenURLContext,
+    UIPopoverArrowDirection, UIResponder, UIScene, UISceneActivationState,
+    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIViewAutoresizing,
+    UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
 };
 
 use crate::app;
@@ -46,6 +50,17 @@ define_class!(
         #[unsafe(method(application:didRegisterForRemoteNotificationsWithDeviceToken:))]
         fn found(&self, _: &UIApplication, token: &NSData) {
             notices::found(Some(token.to_vec()));
+        }
+
+        /// Only with the mode `remote-notification` in Info.plist.
+        #[unsafe(method(application:didReceiveRemoteNotification:fetchCompletionHandler:))]
+        fn is_told(
+            &self,
+            _: &UIApplication,
+            about: &NSDictionary,
+            told: &DynBlock<dyn Fn(UIBackgroundFetchResult)>,
+        ) {
+            notices::silent(about, told, self.mtm());
         }
 
         #[unsafe(method(application:didFailToRegisterForRemoteNotificationsWithError:))]
@@ -111,7 +126,7 @@ define_class!(
         #[unsafe(method(sceneDidBecomeActive:))]
         fn is_in_front(&self, _: &UIScene) {
             if let Some(app) = app::running() {
-                app.hides(false);
+                app.is_in_front();
             }
         }
 

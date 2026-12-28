@@ -50,6 +50,10 @@ pub struct Style {
     density: f32,
     /// How wide the window is, in pixels.
     pub width: jint,
+    /// And how high, without the bar for going back.
+    pub height: jint,
+    /// How much larger somebody has made all letters.
+    pub letters: f32,
     /// Whether the system's language is written from right to left.
     pub right_to_left: bool,
     /// The window is wider than it is high, so height is what is short.
@@ -65,8 +69,10 @@ impl Style {
         let resources = context.get_resources(env)?;
         let metrics = resources.get_display_metrics(env)?;
         let (density, width) = (metrics.density(env)?, metrics.width_pixels(env)?);
+        let height = metrics.height_pixels(env)?;
         let configuration = resources.get_configuration(env)?;
         let ui_mode = configuration.ui_mode(env)?;
+        let letters = configuration.font_scale(env)?;
         let is_wide = configuration.orientation(env)? == ORIENTATION_LANDSCAPE;
         let right_to_left = configuration.get_layout_direction(env)? == LAYOUT_DIRECTION_RTL;
         let assets = context.get_assets(env)?;
@@ -81,6 +87,8 @@ impl Style {
             palette: scheme.palette(),
             density,
             width,
+            height,
+            letters,
             right_to_left,
             is_wide,
             body: font("fonts/dmsans-400.ttf")?,

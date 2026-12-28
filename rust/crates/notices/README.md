@@ -65,6 +65,12 @@ A push only has an ID. What it was about comes from the server, without a live c
 
 If a system insists on showing something for each push, show a text without content for the last two.
 
+**A silent push** has the kind `seen` or `ended`: something that this phone may still show was read elsewhere, or taken
+back. `PushKind` in [`aulora_api::notifications`](../api/src/notifications.rs) has the names, and a test compares them
+with the relay's. Call `hushed(account, wake)`. The server says what is over, `Step::hides` takes it away, and nobody
+sees or hears the push itself. Call `came_back` whenever somebody opens the app, because such a push can get lost and
+none comes during a pause.
+
 **On an iPhone** a process of its own gets the push, and it can't open the store while the app has it. So the two
 write a file for each other. Each one only writes its own, and both have IDs and times but no content:
 

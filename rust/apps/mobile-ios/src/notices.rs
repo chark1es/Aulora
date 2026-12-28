@@ -9,12 +9,16 @@ use std::{
     ptr::NonNull,
 };
 
-use aulora_api::{Id, notifications::PushTarget};
+use aulora_api::{
+    Id,
+    notifications::{PushKind, PushTarget},
+};
 use aulora_client_notices::Notice;
 use aulora_screens::{
     Client,
     alerts::{Alert, Allowed, is_left_over},
 };
+use aulora_ui_uikit::turn;
 use block2::{DynBlock, RcBlock};
 use dispatch2::DispatchQueue;
 use objc2::{
@@ -22,8 +26,10 @@ use objc2::{
     rc::Retained,
     runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject},
 };
-use objc2_foundation::{NSArray, NSDate, NSError, NSString};
-use objc2_ui_kit::{UIApplication, UIApplicationOpenNotificationSettingsURLString};
+use objc2_foundation::{NSArray, NSDate, NSDictionary, NSError, NSString};
+use objc2_ui_kit::{
+    UIApplication, UIApplicationOpenNotificationSettingsURLString, UIBackgroundFetchResult,
+};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
@@ -141,6 +147,73 @@ pub fn found(token: Option<Vec<u8>>) {
     let token: Option<String> =
         token.map(|bytes| bytes.iter().map(|byte| format!("{byte:02x}")).collect());
     app::tell(|client, now| client.reachable_at(token.map(|token| PushTarget::Ios { token }), now));
+}
+
+/// iOS gives thirty seconds for a silent push.
+const PATIENCE: u64 = 25_000;
+/// iOS takes a notice away in a thread of its own, and stops the app as soon as it is told that
+/// everything is done.
+const A_MOMENT: u64 = 500;
+
+type Told = DynBlock<dyn Fn(UIBackgroundFetchResult)>;
+
+/// A silent push that iOS waits for.
+struct Silent {
+    number: u64,
+    wake: Option<Id>,
+    told: RcBlock<dyn Fn(UIBackgroundFetchResult)>,
+}
+
+thread_local! {
+    static SILENT: RefCell<Vec<Silent>> = const { RefCell::new(Vec::new()) };
+    static LAST: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A push that nobody sees: something that this phone may still show is over. iOS may have started
+/// the app only for this, without a window.
+pub fn silent(about: &NSDictionary, told: &Told, mtm: MainThreadMarker) {
+    let kind = shared::push_kind(about);
+    let is_silent = kind
+        .as_deref()
+        .and_then(PushKind::named)
+        .is_some_and(PushKind::is_silent);
+    let push = shared::push(about).filter(|_| is_silent);
+    let (Some(kind), Some((server, wake))) = (kind, push) else {
+        // The process for pushes has those with a text.
+        return told.call((UIBackgroundFetchResult::NoData,));
+    };
+    let (number, wake) = (LAST.get() + 1, Id::new(wake));
+    LAST.set(number);
+    let waits = Silent {
+        number,
+        wake: wake.clone(),
+        told: told.copy(),
+    };
+    SILENT.with_borrow_mut(|all| all.push(waits));
+    turn::pause(PATIENCE, number, end);
+    app::pushed(&server, wake, &kind, mtm);
+}
+
+/// The client is done with this push.
+fn done(wake: Option<&Id>) {
+    let numbers: Vec<u64> = SILENT.with_borrow(|all| {
+        let own = all.iter().filter(|own| own.wake.as_ref() == wake);
+        own.map(|own| own.number).collect()
+    });
+    for number in numbers {
+        turn::pause(A_MOMENT, number, end);
+    }
+}
+
+/// Tells iOS once that this one is over, also if nobody has answered.
+fn end(number: u64) {
+    let own = SILENT.with_borrow_mut(|all| {
+        let at = all.iter().position(|own| own.number == number)?;
+        Some(all.swap_remove(at))
+    });
+    if let Some(own) = own {
+        own.told.call((UIBackgroundFetchResult::NewData,));
+    }
 }
 
 pub struct Notices {
@@ -285,9 +358,12 @@ impl Notices {
             }
             Alert::TookIn { owner } => self.took_in(&owner),
             Alert::Ledger { owner, text } => shared::write(&self.files.of_app(&owner), &text),
-            // The app does the first one itself. Only the other process gets pushes, and only Apple
-            // wakes an iPhone.
-            Alert::Keep(_) | Alert::Done(..) | Alert::Register(_) | Alert::Unregister(_) => {}
+            // The app does this itself.
+            Alert::Keep(_) => {}
+            // The other process gets all pushes but the silent ones.
+            Alert::Done(wake, _) => done(wake.as_ref()),
+            // Only Apple wakes an iPhone.
+            Alert::Register(_) | Alert::Unregister(_) => {}
         }
     }
 }

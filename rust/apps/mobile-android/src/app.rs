@@ -771,6 +771,7 @@ impl App {
                 | Hint::Tick
                 | Hint::Microphone
                 | Hint::Camera
+                | Hint::TakeSound
                 | Hint::KeepHiding(_)
                 | Hint::Screen => {
                     after.push(hint);
@@ -890,6 +891,10 @@ impl App {
                 }
                 Hint::Microphone => {
                     call::ask_for_microphone(env, self, activity)?;
+                    continue;
+                }
+                Hint::TakeSound => {
+                    call::take_back(env, self)?;
                     continue;
                 }
                 Hint::Camera => {
@@ -1662,10 +1667,11 @@ impl App {
                         self.declines.borrow_mut().push(done);
                         todo.extend(client.declined(&id, place, now));
                     }
-                    Heard::Push { server, wake, done } => {
-                        let wake = wake.and_then(Id::new);
+                    Heard::Push { push, done } => {
+                        let wake = push.wake.and_then(Id::new);
                         self.pushes.borrow_mut().push((wake.clone(), done));
-                        todo.extend(client.woken(&server, wake, now));
+                        let kind = push.kind.as_deref();
+                        todo.extend(client.pushed(&push.server, wake, kind, now));
                     }
                 }
             }

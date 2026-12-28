@@ -259,3 +259,59 @@ fn a_save_of_its_own_says_nothing() {
     }
     assert!(rounds > 1);
 }
+
+/// A silent push comes.
+fn hush(app: &mut App) {
+    let number = app.number();
+    let wake = Some(id("w9"));
+    app.call(|notices, accounts, now| notices.hushed(accounts, number, wake, now));
+    assert_eq!(app.woken.pop(), Some((Some(id("w9")), Outcome::Nothing)));
+    assert!(app.woken.is_empty());
+}
+
+#[test]
+fn what_is_over_goes_with_a_silent_push() {
+    let mut app = asleep();
+    let at = app.server_now();
+    let own = app.say("general", "theo", "hello");
+    let other = app.say("general", "theo", "are you there?");
+    let ring = call("k", "dm", 1, &["mira"], &["theo"]);
+    app.world.calls.insert("k".into(), ring);
+    let planned = meeting("t", at, "cancelled");
+    app.world.meetings.insert("t".into(), planned);
+    let all = [
+        ("message", own.as_str()),
+        ("message", other.as_str()),
+        ("ring", "k"),
+        ("meeting", "t"),
+    ];
+    for (kind, subject) in all {
+        let about = woken(kind, subject, at);
+        app.world.wakes.insert("w1".into(), about);
+        assert!(matches!(push(&mut app), Outcome::Shown(_)), "{kind}");
+    }
+    assert_eq!(app.sees().len(), 4);
+    app.world.gone = json!([
+        {"kind": "message", "subject": own},
+        {"kind": "ring", "subject": "k"},
+        // It was taken back so that the phone could say that it is cancelled.
+        {"kind": "meeting", "subject": "t"},
+    ]);
+    let before = app.shown.len();
+    hush(&mut app);
+    let left = app.sees();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.contains(&("Theo Park in #general", "are you there?")));
+    // It says nothing itself, and asking again does no harm.
+    hush(&mut app);
+    assert_eq!((app.shown.len(), app.sees().len()), (before, 2));
+    // Nobody answers. Then somebody comes back to the app, with a connection.
+    app.world.gone = json!([{"kind": "message", "subject": other}]);
+    app.online = false;
+    hush(&mut app);
+    assert_eq!(app.sees().len(), 2);
+    app.online = true;
+    app.reconnect();
+    app.call(|notices, accounts, now| notices.came_back(accounts, now));
+    assert!(!app.sees().iter().any(|(_, body)| *body == "are you there?"));
+}

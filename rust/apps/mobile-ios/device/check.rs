@@ -98,6 +98,7 @@ extern "C" fn register() {
     // Only for the probe, which has faults on purpose.
     checks! { c"AuloraProbeChecks":
         testAudit: finds_faults,
+        testCall: a_call_keeps_what_has_to_be_seen,
     }
 }
 
@@ -160,6 +161,36 @@ fn finds_faults() {
     let app = open();
     app.shows("Ready");
     app.audit(&given("AULORA_PICTURES"));
+}
+
+/// The sentences about a transcript stay above everything that scrolls, or somebody would be heard
+/// who couldn't read them. With the largest letters the way out and the first person stay too. The
+/// probe's title says what the app would tell the engine. If the run says "covered", another call
+/// rings on top of the sentences, and this has to fail.
+fn a_call_keeps_what_has_to_be_seen() {
+    const LARGEST: &str = "UICTContentSizeCategoryAccessibilityXXXL";
+    let what = given("AULORA_LOOK_FOR");
+    for letters in [None, Some(LARGEST)] {
+        let app = App::open_call(&given("AULORA_APP"), &what, letters);
+        let notice = app.with_words("This call is being transcribed.");
+        let leave = app.element(Kind::Button, "Leave call");
+        notice.wait();
+        let size = letters.unwrap_or("usual letters");
+        app.shows("It can be read");
+        assert!(leave.is_in_view(), "with {size} nobody finds the way out");
+        let first = app.with_words("Theo Park");
+        assert!(first.is_in_view(), "with {size} nobody sees who is there");
+        for _ in 0..6 {
+            app.scroll();
+        }
+        assert!(!first.is_in_view(), "with {size} nothing has scrolled");
+        assert!(notice.is_in_view(), "with {size} the sentences scroll away");
+        assert!(leave.is_in_view(), "with {size} the way out scrolls away");
+        app.shows("It can be read");
+        // What had no room is at the end.
+        let share = app.element(Kind::Button, "Share screen");
+        assert!(share.is_in_view(), "with {size} the other buttons are gone");
+    }
 }
 
 pub const ADDRESS: &str = "Server address";

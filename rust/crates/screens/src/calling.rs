@@ -41,6 +41,8 @@ use crate::{
 
 const NO_MICROPHONE: &str =
     "You can listen. To be heard, allow the microphone in this phone’s settings.";
+pub(crate) const STILL_TAKEN: &str =
+    "Something else still has the sound. Try again when it is over.";
 const TAKEN: &str = "Another app needed the sound, so you left the call.";
 
 /// What someone does in a call.
@@ -55,6 +57,8 @@ pub enum Act {
     Decline(Id),
     Leave,
     Mute(bool),
+    /// Takes the sound back from whatever interrupted the call.
+    GoOn,
     /// Turns the sound of the others off or on.
     Deafen(bool),
     /// For push-to-talk: the button is held down, or was let go. A screen reader can't hold one,
@@ -306,9 +310,13 @@ impl Call {
         } else {
             "Turn sound off"
         };
+        // The system doesn't always say when an interruption is over, and until then nobody hears
+        // anything. So this comes first.
+        let go_on = self.is_interrupted.then_some((Act::GoOn, "Go on"));
         // Its words stay while someone holds it, or an app would make a new one under the finger.
-        let talk = self.holds.then_some((Act::Talk(true), "Hold to talk"));
-        let mut all: Vec<_> = talk.into_iter().collect();
+        let talk = self.holds && !self.is_interrupted;
+        let talk = talk.then_some((Act::Talk(true), "Hold to talk"));
+        let mut all: Vec<_> = go_on.into_iter().chain(talk).collect();
         all.extend([
             (Act::Mute(!self.is_muted), mute),
             (Act::Deafen(!self.is_deafened), deafen),
@@ -383,6 +391,8 @@ pub(crate) struct Calling {
     unsent: Option<&'static str>,
     /// They hold the button of push-to-talk.
     talks: bool,
+    /// They want the sound back, and hear of it if that doesn't work.
+    wants_sound: bool,
     /// What they have read about their camera, and don't want to undo.
     accepted: Option<Reduction>,
     /// Whom they don't want to hear, as long as the app runs, and of whom the engine knows it.
@@ -626,7 +636,8 @@ impl Client {
             holds: goes_on
                 && calling.tuning.settings.push_to_talk
                 && !view.media.muted
-                && !view.media.deafened,
+                && !view.media.deafened
+                && !view.interrupted,
             is_talking: calling.talks,
             is_reduced: goes_on && reduced.is_some(),
             camera: calling.camera.describe(&view),
@@ -812,6 +823,10 @@ impl Client {
                 }
             }
             Act::Pin(tile) => self.calling.stage.pin(tile),
+            Act::GoOn => {
+                self.calling.wants_sound = true;
+                self.hints.push(Hint::TakeSound);
+            }
         }
     }
 
@@ -1045,7 +1060,21 @@ impl Client {
         self.calls_work(now)
     }
 
+    /// Whether a call waits for its sound. A system may never say that an interruption is over, so
+    /// whoever looks at the app gets it back if that is possible. An app that notices more than
+    /// [`Client::shown`] can call it too.
+    pub fn take_sound_back(&mut self) {
+        let is_wanted = |hint: &Hint| *hint == Hint::TakeSound;
+        let waits = self.call().is_some_and(|call| call.is_interrupted);
+        if waits && !self.hints.iter().any(is_wanted) {
+            self.hints.push(Hint::TakeSound);
+        }
+    }
+
     pub fn call_sound(&mut self, sound: Sound, now: Now) -> Vec<Do> {
+        if std::mem::take(&mut self.calling.wants_sound) && sound == Sound::Interrupted {
+            self.tell(STILL_TAKEN);
+        }
         let account = self.calling.calls.as_ref().and_then(Calls::view);
         if let Some((account, _)) = account {
             match sound {

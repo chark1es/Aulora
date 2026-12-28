@@ -113,6 +113,8 @@ pub(crate) struct World {
     pub meetings: BTreeMap<String, Value>,
     pub waiting: Value,
     pub wakes: BTreeMap<String, Value>,
+    /// What this phone was woken for and is over.
+    pub gone: Value,
     /// These channels aren't for Mira any more.
     pub lost: BTreeSet<String>,
     /// Mira isn't in the workspace any more.
@@ -156,6 +158,7 @@ impl World {
             meetings: BTreeMap::new(),
             waiting: json!([]),
             wakes: BTreeMap::new(),
+            gone: json!([]),
             lost: BTreeSet::new(),
             removed: false,
             timeout: None,
@@ -374,6 +377,7 @@ impl World {
                 let wake = args["wake"].as_str().unwrap_or("w1");
                 self.wakes.get(wake).cloned().unwrap_or_default()
             }
+            "notifications.seen" => self.gone.clone(),
             "calls.get" => self.calls.get(text("call")).cloned().ok_or_else(gone)?,
             "meetings.get" => {
                 let found = self.meetings.get(text("meeting"));

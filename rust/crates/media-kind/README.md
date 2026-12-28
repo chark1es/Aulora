@@ -14,6 +14,7 @@ nothing, plays nothing and draws nothing.
 | `Coming` | A copy whose parts come in any order. `next()` says which one should come: the one that a player waits for, or else the one after the last |
 | `Coming::nameless(place, size, part)` | The same in a file without a name, for the phones. Nothing is left of it after a crash |
 | `Coming::open()` | A `Reader` for one player, and a `Leash` |
+| `Feed` | For a player that asks for several pieces at once and takes questions back, such as AVFoundation. One thread has all of them |
 
 ## What to hold to
 

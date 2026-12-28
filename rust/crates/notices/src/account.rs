@@ -25,8 +25,8 @@ use aulora_api::{
     files, github,
     meetings::{GetMeeting, MeetingStatus, WaitingKind, WaitingState},
     notifications::{
-        Deed, ForYou, GetPreferences, GetWake, NoticeKind, Preferences, Reason, SeenForYou, Waits,
-        WaitsChange, Woken,
+        Deed, ForYou, GetPreferences, GetWake, GoneNotice, NoticeKind, Preferences, Reason,
+        SeenForYou, SeenNotices, Waits, WaitsChange, Woken,
     },
     people::{Choice, GetStatus},
 };
@@ -122,13 +122,24 @@ enum Question {
     Queue,
     Connections,
     Files,
+    /// What the system may still show and is over.
+    Over,
 }
 
 enum Asked {
     Own(Question),
+    /// The same as [`Question::Over`], for a silent push with this ID.
+    Hush(Option<Id>),
     /// What a push was about.
     Wake(Option<Id>),
     About(Option<Id>, Box<Woken>),
+}
+
+/// What is over, and the silent pushes that asked, until the book is here.
+#[derive(Default)]
+struct Over {
+    notices: Vec<GoneNotice>,
+    wakes: Vec<Option<Id>>,
 }
 
 /// What is known of a channel's counts.
@@ -207,6 +218,7 @@ pub(crate) struct One {
     /// The next save has something of that in it, and how many of those saves aren't done.
     takes_in: bool,
     taking: u32,
+    over: Over,
     head: Option<i64>,
     list_reader: Option<Reader>,
     calls_reader: Option<Reader>,
@@ -326,6 +338,7 @@ impl One {
             left: None,
             takes_in: false,
             taking: 0,
+            over: Over::default(),
             head: None,
             list_reader: None,
             calls_reader: None,
@@ -446,6 +459,7 @@ impl One {
             self.dirty = true;
             self.takes_in = true;
         }
+        self.end_over(cx);
         if let Some(head) = self.head.take() {
             self.starts_at(head);
         }
@@ -1082,6 +1096,7 @@ impl One {
             Question::Queue => accounts.ask(number, &github::GetQueue {}),
             Question::Connections => accounts.ask(number, &Connections {}),
             Question::Files => accounts.ask(number, &files::GetNotices {}),
+            Question::Over => accounts.ask(number, &SeenNotices {}),
         }
     }
 
@@ -1101,6 +1116,13 @@ impl One {
                 }
                 Err(_) => self.unanswered(&question, cx),
             },
+            Some(Asked::Hush(wake)) => {
+                let over = answer.as_ref().ok();
+                let over = over.and_then(|text| read::<Vec<GoneNotice>>(text));
+                self.over.notices.extend(over.unwrap_or_default());
+                self.over.wakes.push(wake);
+                self.end_over(cx);
+            }
             Some(Asked::Wake(wake)) => self.woken_by(wake, answer, cx),
             Some(Asked::About(wake, woken)) => self.woken_about(wake, &woken, answer, cx),
             None => {}
@@ -1197,6 +1219,10 @@ impl One {
             Question::Queue => self.all_reviews(read::<Queue>(text)?.items, cx),
             Question::Connections => self.all_connections(read::<Vec<Connection>>(text)?, cx),
             Question::Files => self.files = read::<Vec<FileNotice>>(text)?,
+            Question::Over => {
+                self.over.notices.extend(read::<Vec<GoneNotice>>(text)?);
+                self.end_over(cx);
+            }
         }
         Some(())
     }

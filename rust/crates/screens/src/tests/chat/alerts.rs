@@ -22,12 +22,14 @@ use crate::{
     alerts::{Alert, Allowed, KeptFile, is_left_over},
     apart::{Apart, Ledgers},
     calling::Act,
-    unified::{Distributor, Registration, Said, Wakers, read_push, registration},
+    unified::{Distributor, Push, Registration, Said, Wakers, read_push, registration},
 };
 
 thread_local! {
     /// How the server proves to push services who it is.
     static WEB_KEY: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// The message that was read on another device.
+    static OVER: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
 fn target() -> PushTarget {
@@ -70,6 +72,13 @@ fn answer(path: &str, body: &Value, relay: bool) -> Option<Value> {
             let wake = body["wake"].as_str()?;
             json!({"wake": wake, "kind": "message", "subject": wake.replace('w', "m"),
                 "channel": "general", "at": NOW.unix})
+        }
+        "notifications.seen" => {
+            let over = OVER.get().into_iter();
+            json!(
+                over.map(|own| json!({"kind": "message", "subject": own}))
+                    .collect::<Vec<_>>()
+            )
         }
         "chat.messages" => {
             let own = body["messages"][0].as_str()?;
@@ -413,6 +422,48 @@ fn a_push_is_shown_once_and_leads_to_its_message() {
     // With the app put away it does.
     phone.call(|client, now| client.shown(false, now));
     assert_eq!(shown(&phone.push("w7")).len(), 1);
+}
+
+fn hides(alerts: &[Alert]) -> Vec<&str> {
+    let hides = alerts.iter().filter_map(|alert| match alert {
+        Alert::Hide(id) => Some(id.as_str()),
+        _ => None,
+    });
+    hides.collect()
+}
+
+/// By the names that the relay sends. The apps pass them on as they are.
+#[test]
+fn a_silent_push_takes_away_what_was_read_elsewhere() {
+    let mut phone = Phone::noticing(true, None);
+    phone.allow();
+    phone.call(|client, now| client.shown(false, now));
+    let own = shown(&phone.push("w5"))[0].id.clone();
+    let hush = |phone: &mut Phone, kind: Option<&str>| {
+        phone.call(|client, now| client.pushed("ridge", Some(id("w9")), kind, now));
+        phone.serve(true);
+        phone.client.alerts()
+    };
+    for kind in ["seen", "ended"] {
+        // Nothing is over yet, and nobody sees anything of the push.
+        let alerts = hush(&mut phone, Some(kind));
+        assert!(shown(&alerts).is_empty() && hides(&alerts).is_empty());
+        let done = Alert::Done(Some(id("w9")), Outcome::Nothing);
+        assert!(alerts.contains(&done), "{alerts:?}");
+    }
+    OVER.set(Some("m5"));
+    let alerts = hush(&mut phone, Some("seen"));
+    assert_eq!(hides(&alerts), [own.as_str()]);
+    assert!(shown(&alerts).is_empty());
+    // A kind that this version doesn't know is about something new.
+    let alerts = hush(&mut phone, Some("later"));
+    assert_eq!(shown(&alerts).len(), 1);
+    // That push got lost. Whoever comes back to the app doesn't find the notice any more.
+    OVER.set(Some("m9"));
+    phone.call(|client, now| client.shown(true, now));
+    phone.serve(true);
+    assert_eq!(hides(&phone.client.alerts()).len(), 1);
+    OVER.set(None);
 }
 
 #[test]
@@ -1215,7 +1266,12 @@ fn an_app_that_wants_to_know_the_server_hears_its_key() {
 fn a_push_through_another_app_has_what_google_brings() {
     let push = br#"{"serverId": "ridge", "channelId": "-", "messageId": "w5", "kind": "message"}"#;
     let read = read_push(push);
-    assert_eq!(read, Some(("ridge".into(), Some("w5".into()))));
+    let same = Push {
+        server: "ridge".into(),
+        wake: Some("w5".into()),
+        kind: Some("message".into()),
+    };
+    assert_eq!(read, Some(same));
     assert_eq!(read_push(br#"{"messageId": "w5"}"#), None);
     assert_eq!(read_push(b"\xff\x00"), None);
     assert_eq!(registration("not ours"), None);
