@@ -7,6 +7,7 @@ mod chat;
 mod desktop;
 #[cfg(test)]
 mod drive_tests;
+mod earlier;
 mod instance;
 mod licences;
 mod motion;

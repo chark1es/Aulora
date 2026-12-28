@@ -24,12 +24,12 @@ use objc2_foundation::{
 use objc2_ui_kit::{
     NSDirectionalEdgeInsets, NSIndexPathUIKitAdditions, NSLayoutConstraint,
     NSObjectUIAccessibility, UIButton, UIButtonConfiguration, UIContentSizeCategoryAdjusting,
-    UIControlEvents, UIFontTextStyleBody, UIFontTextStyleFootnote, UIImage, UILabel,
-    UILayoutConstraintAxis, UIMenu, UIMenuElement, UIScrollView, UIScrollViewDelegate,
-    UIScrollViewKeyboardDismissMode, UIStackView, UIStackViewAlignment, UISwitch, UITableView,
-    UITableViewCell, UITableViewCellSeparatorStyle, UITableViewDataSource, UITableViewDelegate,
-    UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle, UITextView,
-    UITextViewDelegate, UIView, UIViewController,
+    UIContentSizeCategoryIsAccessibilityCategory, UIControlEvents, UIFontTextStyleBody,
+    UIFontTextStyleFootnote, UIImage, UILabel, UILayoutConstraintAxis, UIMenu, UIMenuElement,
+    UIScrollView, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode, UIStackView,
+    UIStackViewAlignment, UISwitch, UITableView, UITableViewCell, UITableViewCellSeparatorStyle,
+    UITableViewDataSource, UITableViewDelegate, UITableViewRowAnimation, UITableViewScrollPosition,
+    UITableViewStyle, UITextView, UITextViewDelegate, UITraitEnvironment, UIView, UIViewController,
 };
 
 use crate::app;
@@ -43,6 +43,9 @@ use crate::screen::{self, Place};
 pub const TARGET: f64 = 44.;
 /// The field grows to this many lines, then scrolls.
 const LINES: f64 = 5.;
+/// How much of the height between the title and the keyboard it takes at most, so that very large
+/// letters leave some for the messages.
+const SHARE: f64 = 0.4;
 const ALSO: &str = "Also send to channel";
 /// Rows from the start of the list at which older ones are loaded.
 const NEAR: usize = 10;
@@ -109,6 +112,8 @@ struct Parts {
     add: Retained<UIButton>,
     /// The field and its buttons.
     bar: Retained<UIStackView>,
+    /// Under the field, for the buttons while the letters are very large. Hidden otherwise.
+    foot: Retained<UIStackView>,
     field: Retained<Entry>,
     hint: Retained<UILabel>,
     height: Retained<NSLayoutConstraint>,
@@ -173,6 +178,14 @@ define_class!(
             self.leave();
             // SAFETY: matches UIViewController's declaration.
             let _: () = unsafe { msg_send![super(self), viewWillDisappear: animated] };
+        }
+
+        /// Also after the letters got another size, because UIKit notes what is asked here.
+        #[unsafe(method(viewWillLayoutSubviews))]
+        fn view_will_layout_subviews(&self) {
+            // SAFETY: matches UIViewController's declaration.
+            let _: () = unsafe { msg_send![super(self), viewWillLayoutSubviews] };
+            self.arrange();
         }
 
         /// The keyboard came or went, the phone was turned, or the field grew.
@@ -435,6 +448,11 @@ impl Talk {
         bar.addArrangedSubview(&add);
         bar.addArrangedSubview(&field);
         bar.addArrangedSubview(&send);
+        let foot = UIStackView::new(mtm);
+        // It takes the room between the two buttons.
+        foot.addArrangedSubview(&UIView::new(mtm));
+        foot.setHidden(true);
+        bar.addArrangedSubview(&foot);
 
         let cue = Line::new(|p| p.text, 2, mtm);
         let cancel = self.button("Cancel", false, |talk: &Self| {
@@ -477,6 +495,7 @@ impl Talk {
             jumps,
             add,
             bar,
+            foot,
             field,
             hint,
             height,
@@ -685,6 +704,32 @@ impl Talk {
         input::caret(field).filter(|_| field.isFirstResponder())
     }
 
+    /// Puts the buttons under the field while the letters are very large. Beside it they would
+    /// leave it no room for a single word.
+    fn arrange(&self) {
+        let Some(parts) = self.parts() else { return };
+        // SAFETY: a plain getter, on the main thread.
+        let size = unsafe { self.traitCollection().preferredContentSizeCategory() };
+        let is_large = UIContentSizeCategoryIsAccessibilityCategory(&size);
+        let (bar, foot) = (&parts.bar, &parts.foot);
+        if foot.isHidden() != is_large {
+            return;
+        }
+        // The field stays where it is, because it would lose the keyboard on the way.
+        if is_large {
+            foot.insertArrangedSubview_atIndex(&parts.add, 0);
+            foot.addArrangedSubview(&parts.send);
+            bar.setAxis(UILayoutConstraintAxis::Vertical);
+            bar.setAlignment(UIStackViewAlignment::Fill);
+        } else {
+            bar.insertArrangedSubview_atIndex(&parts.add, 0);
+            bar.insertArrangedSubview_atIndex(&parts.send, 2);
+            bar.setAxis(UILayoutConstraintAxis::Horizontal);
+            bar.setAlignment(UIStackViewAlignment::Bottom);
+        }
+        foot.setHidden(!is_large);
+    }
+
     /// Makes the field as high as its text, within bounds.
     fn fit(&self) {
         let Some(parts) = self.parts() else { return };
@@ -698,7 +743,10 @@ impl Talk {
         // SAFETY: a plain getter.
         let line = field.font().map_or(0., |font| unsafe { font.lineHeight() });
         let inset = field.textContainerInset();
-        let most = (line * LINES + inset.top + inset.bottom).max(TARGET);
+        let high = |lines: f64| line * lines + inset.top + inset.bottom;
+        let column = parts.bar.superview();
+        let share = column.map_or(0., |column| column.bounds().size.height * SHARE);
+        let most = high(LINES).min(share).max(high(1.)).max(TARGET);
         let height = wanted.clamp(TARGET, most).ceil();
         if parts.height.constant() != height {
             parts.height.setConstant(height);
@@ -939,6 +987,8 @@ impl Talk {
                 | Hint::Choose(..)
                 | Hint::Microphone
                 | Hint::Camera
+                | Hint::Float
+                | Hint::Screen
                 | Hint::Cue(..)
                 | Hint::Tick
                 | Hint::KeepCalls(_)

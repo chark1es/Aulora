@@ -2,14 +2,13 @@
 //! somebody, versions that are missing or in doubt, and where a copy came from.
 
 use aulora_api::files::{DriveLink, Gap, LinkStep};
-use aulora_client_files::link::{Offer, Standing, gap_offers, offers, standing, waits_for_holder};
+use aulora_client_files::link::{
+    Offer, Standing, asks_holder, depth, gap_offers, offers, standing, turn,
+};
 use aulora_feature::UploadState;
 use aulora_workspace::Route;
 
 use super::*;
-
-const HOLDER: &str = "Other people can use this file now. The person whose Google account it is linked with has to \
-                      agree to them first.";
 
 /// Somebody has the bytes of a version that couldn't be fetched, and they are on their way.
 pub(super) struct Supplying {
@@ -115,12 +114,15 @@ impl FileView {
         let all = offers(link, file.can_edit);
         let approves = |offer: &Offer| matches!(offer, Offer::Step(LinkStep::Approve { .. }));
         let people = all.iter().any(approves).then(|| readers(file, account));
-        let holder = waits_for_holder(link).then_some(HOLDER);
-        let purge = link.early_purge.then(|| {
-            "The next upload can make Google Drive delete old versions of this file earlier than \
-             usual."
-                .to_owned()
+        let holder = asks_holder(link).map(|why| match &link.holder {
+            Some(holder) => format!("{why} Ask {}.", account.lists.called(holder)),
+            None => why.to_owned(),
         });
+        // An ended link says nothing true about Drive any more.
+        let history = (standing(link) != Standing::Stopped).then(|| depth(&link.history));
+        let now = self.files.read(cx).server_time(cx);
+        let waits = link.waiting_since;
+        let waits = waits.map(|since| turn(&moment(since, now, &self.zone)));
         let copy = link.copy.as_ref().map(|copy| {
             format!(
                 "Your version is in Google Drive as “{}”, beside the other one.",
@@ -140,6 +142,7 @@ impl FileView {
                 words,
                 problem,
             ))
+            .children(waits.map(|it| kit::note(colors, self.id(&format!("link.{at}.waits")), it)))
             .children(link.reasons.iter().enumerate().map(|(nth, words)| {
                 kit::paragraph(self.id(&format!("link.{at}.reason.{nth}")), words.clone())
             }))
@@ -149,7 +152,9 @@ impl FileView {
             }))
             .children(people.map(|it| kit::paragraph(self.id(&format!("link.{at}.people")), it)))
             .children(holder.map(|it| kit::note(colors, self.id(&format!("link.{at}.holder")), it)))
-            .children(purge.map(|it| kit::note(colors, self.id(&format!("link.{at}.purge")), it)))
+            .children(
+                history.map(|it| kit::note(colors, self.id(&format!("link.{at}.history")), it)),
+            )
             .children(copy.map(|it| kit::note(colors, self.id(&format!("link.{at}.copy")), it)))
             .child(self.offered(&format!("link.{at}"), id, all, cx))
             .children(gaps)

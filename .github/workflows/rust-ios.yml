@@ -27,7 +27,7 @@ jobs:
   simulator:
     # For now it proves what the checks stand on, and that the app opens.
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       # One that knows both the oldest iOS that is checked and the newest on this machine.
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
@@ -38,11 +38,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-ios-sim
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy --target aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
           key: ios-v1
+      # First, because it takes the least time to fail. rust-shell.yml does the same, but late: its
+      # Mac waits for everything else, and one remark there keeps every test on a Mac from running.
+      - name: Lint the app and what it draws with
+        run: |
+          cargo clippy --locked -p aulora-ui-uikit --target aarch64-apple-ios-sim -- -D warnings
+          cargo clippy --locked -p aulora-mobile-ios --lib --bins --examples --target aarch64-apple-ios-sim -- -D warnings
       - name: Check the keychain, the test runner and the app
         run: apps/mobile-ios/device/prove.sh 18.5 26.2
         env:
