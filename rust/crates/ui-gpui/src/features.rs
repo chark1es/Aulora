@@ -47,6 +47,14 @@ pub trait Feature: 'static {
     /// Someone looks for a phrase with the window's own field. [`Self::results`] opens next.
     fn search(&self, _server: &str, _phrase: &str, _cx: &mut App) {}
 
+    /// What is still on its way to this server, and is lost if the app ends now or someone
+    /// signs out: one whole sentence for the question that comes before that, such as "A card
+    /// is still being moved." Leave out what goes on after a restart, and what belongs to one
+    /// screen: see [`Screen::unsaved`].
+    fn busy(&self, _server: &str, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
     /// Opens a view of its own for one tab. Two tabs on one route call this
     /// twice and should share a model. The shell is being updated, so use
     /// `host` only from events and rendering.
@@ -64,6 +72,12 @@ pub trait Screen: 'static {
     /// to disk, so it must be an ID and never content.
     fn anchor(&self, _cx: &App) -> Option<String> {
         None
+    }
+    /// What of its object someone sees right now beside the object itself, such as the ID of an
+    /// open thread. `None` while something else is in its place, like a picture over a
+    /// conversation. It decides what [`Shell::in_front`] says, and so what needs no notice.
+    fn within(&self, _cx: &App) -> Option<Vec<String>> {
+        Some(vec![])
     }
     /// Shows a place from [`Self::anchor`] or a link. It may no longer exist.
     fn show(&self, _anchor: &str, _cx: &mut App) {}
@@ -100,6 +114,49 @@ pub trait Screen: 'static {
     /// Opens the screen's own Find. False leaves Mod+F without an effect.
     fn find(&self, _w: &mut Window, _cx: &mut App) -> bool {
         false
+    }
+}
+
+/// Something that is in front of whoever looks at a window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    /// The ID of the server.
+    pub server: SharedString,
+    pub route: Route,
+    /// From [`Screen::within`].
+    pub within: Vec<String>,
+}
+
+impl Shell {
+    /// What someone sees in this window now, one for each pane that is drawn. Empty unless they
+    /// work in it.
+    /// Ask when something arrives: the shell doesn't hear of changes inside a screen.
+    pub fn in_front(&self, w: &Window, cx: &App) -> Vec<Seen> {
+        if !w.is_window_active() || self.has_cover() || self.detached {
+            return vec![];
+        }
+        let Some(server) = self.profile.read(cx).at(self.server) else {
+            return vec![];
+        };
+        let width = self.width(w);
+        // A window that is too narrow for all panes draws only this one.
+        let only = self.columns(width).collapsed(width);
+        let only = only.then(|| self.workspace.focused());
+        let mut leaves = self.workspace.root().leaves();
+        leaves.retain(|leaf| only.is_none_or(|only| leaf.id == only));
+        let seen = leaves.iter().filter_map(|leaf| {
+            let tab = leaf.active();
+            let within = match self.views.screens.get(&tab) {
+                Some(screen) => screen.within(cx)?,
+                None => vec![],
+            };
+            Some(Seen {
+                server: server.id.clone(),
+                route: route_of(*self.views.routes.get(&tab)?)?,
+                within,
+            })
+        });
+        seen.collect()
     }
 }
 
@@ -442,6 +499,13 @@ pub(super) fn search(page: Tab, server: &str, phrase: &str, cx: &mut App) {
     if let Some(feature) = typed(page).and_then(|route| feature_for(&route)) {
         feature.search(server, phrase, cx);
     }
+}
+
+/// What all features still have on its way to this server. See [`Feature::busy`].
+pub fn busy(server: &str, cx: &App) -> Vec<SharedString> {
+    let features = with(|registry| registry.features.clone());
+    let busy = features.iter().filter_map(|it| it.busy(server, cx));
+    busy.collect()
 }
 
 /// The homes of registered features, and the destinations they add to Jump on this server.
