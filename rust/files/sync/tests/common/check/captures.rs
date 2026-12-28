@@ -1,7 +1,7 @@
 //! Step 4, judged: what was recovered is what Drive had, hangs where the evidence
 //! puts it, cost no pin that was not needed, and every gap is true.
 
-use super::{Check, Records, digest, ids, state};
+use super::{Check, Records, ids, keyed, state};
 use crate::common::{World, Writer};
 use std::collections::HashMap;
 
@@ -85,7 +85,7 @@ pub(super) async fn judged(world: &World, records: &Records) -> Check {
         let digest = &records.revisions[aulora].0;
         let bytes = world.fake.bytes_of(&world.drive_file, revision);
         ensure!(
-            digest(world, &bytes) == *digest,
+            keyed(world, &bytes) == *digest,
             "{revision} is said to be revision {aulora}"
         );
     }
@@ -98,7 +98,7 @@ fn bytes_are_drives(world: &World, records: &Records, row: &Row) -> Check {
     let bytes = world.fake.bytes_of(&world.drive_file, &row.revision);
     let kept = &records.revisions[&row.captured].0;
     ensure!(
-        digest(world, &bytes) == *kept,
+        keyed(world, &bytes) == *kept,
         "the capture of {} has other bytes than Drive",
         row.revision
     );

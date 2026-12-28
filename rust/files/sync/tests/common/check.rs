@@ -245,7 +245,7 @@ impl Records {
     }
 }
 
-fn digest(world: &World, bytes: &[u8]) -> Vec<u8> {
+fn keyed(world: &World, bytes: &[u8]) -> Vec<u8> {
     world.base.files.digests().content(bytes)
 }
 
@@ -258,7 +258,7 @@ async fn revisions_kept(world: &World, records: &Records) -> Check {
     for id in records.revisions.keys() {
         let bytes = world.bytes(*id).await;
         let digest = &records.revisions[id].0;
-        ensure!(digest(world, &bytes) == *digest, "revision {id} changed");
+        ensure!(keyed(world, &bytes) == *digest, "revision {id} changed");
     }
     Ok(())
 }
@@ -351,7 +351,7 @@ fn pair_and_imports(world: &World, records: &Records) -> Check {
         let bytes = world.fake.bytes_of(&world.drive_file, &drive);
         let digest = &records.revisions[&aulora].0;
         ensure!(
-            digest(world, &bytes) == *digest,
+            keyed(world, &bytes) == *digest,
             "{drive} is not revision {aulora}"
         );
     }
