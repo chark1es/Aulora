@@ -435,18 +435,19 @@ fn missing_letters_of_the_far_east_come_from_one_font() {
             /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>"
             .to_owned(),
     ];
-    // The first letter of the hiragana, which has the number 843 there.
+    // Two letters of the hiragana, which have the numbers 843 and 845 there. PDFium leaves a
+    // letter without a shape out of the text if it is all that a piece of text has.
     let file = page_with(
         "",
         "/Resources << /Font << /F1 5 0 R >> >>",
-        "BT /F1 80 Tf 10 20 Td <034B> Tj ET",
+        "BT /F1 40 Tf 10 20 Td <034B034D> Tj ET",
         &more,
     );
     let dark = |setup: &Setup| {
         let mut pages = Pages::open(setup, &file, None).unwrap();
         let tile = pages.tile(0, 1.0, all(pages.sizes()[0], 1.0)).unwrap();
         let text = pages.text(0).unwrap();
-        assert_eq!(text.text.trim(), "\u{3042}");
+        assert_eq!(text.text.trim(), "\u{3042}\u{3044}");
         let (pixels, _) = tile.pixels.as_chunks::<4>();
         let dark = pixels.iter().filter(|it| it[0] < 128).count();
         assert_eq!(text.missing, dark == 0, "it is said if there is a hole");
