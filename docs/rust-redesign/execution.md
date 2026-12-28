@@ -79,9 +79,10 @@ migration versions, so that packages don't edit each other's files.
 ## Merging and review
 
 - A package opens a pull request early and reports it. The lead watches CI and merges.
-- The M0b benchmark is a check of its own. It goes stale with any app, crate or server
-  change and is recorded once per milestone, after that milestone's changes have merged.
-  Every other Rust check must pass before a merge.
+- `benchmark` (M0b) and `identity-archive` (M0c) compare recordings with the current code.
+  They go stale with any app, crate, server or lockfile change and are recorded once per
+  milestone, after that milestone's changes have merged. Every other Rust check must pass
+  before a merge, including `identity`, which runs the real import comparison each time.
 - When a milestone is complete, the two reviewers read its whole diff independently. Their
   findings are fixed and checked again before the milestone is marked complete.
 
