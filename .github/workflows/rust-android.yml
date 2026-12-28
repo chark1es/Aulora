@@ -236,8 +236,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 36.1 is what the app targets.
-        api: ["29", "36.1", "37.0"]
+        # 36 is what the app targets.
+        api: ["29", "36", "37.0"]
         # The trial of M7, and the app itself with the real server. Apart, because both
         # take a while.
         suite: [trial, server]
@@ -303,10 +303,13 @@ jobs:
           echo 'disk.dataPartition.size=12G' >>"$config"
           mkdir -p target/device
           options=()
-          # Android 17's graphics code ends the whole system when something reads the screen,
-          # such as the navigation bar for its color, if the emulator announces
+          # From 36.1 on, Android's graphics code ends the whole system when something reads
+          # the screen, such as the navigation bar for its color, if the emulator announces
           # ANDROID_EMU_read_color_buffer_dma. The emulator does that only with this feature.
-          [[ $IMAGE != *android-37* ]] || options+=(-feature -HasSharedSlotsHostMemoryAllocator)
+          case $IMAGE in
+          *"android-29;"* | *"android-36;"*) ;;
+          *) options+=(-feature -HasSharedSlotsHostMemoryAllocator) ;;
+          esac
           nohup "$ANDROID_HOME/emulator/emulator" -avd spike -no-window -no-snapshot -no-boot-anim \
             -gpu swiftshader -camera-back none -camera-front none \
             -memory 4096 -cores 4 -allow-host-audio "${options[@]}" >target/device/emulator.txt 2>&1 &

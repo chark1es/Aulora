@@ -107,8 +107,8 @@ M7 criterion that an emulator can show, on the signed and shrunk release APK tha
 builds. No criterion needs the fallback. The milestone still needs two phones, for what is
 [listed below](#what-the-two-phones-still-have-to-show).
 
-CI runs the checks on two emulators whenever this code changes: Android 10, the
-[oldest version](#the-oldest-android) that the app runs on, on Android 16, which it targets, and on Android 17. They drive
+CI runs the checks on three emulators whenever this code changes: Android 10, the
+[oldest version](#the-oldest-android) that the app runs on, Android 16, which it targets, and Android 17. They drive
 the app from an APK of their own, in another process. One thing in the app is built differently
 for them: it can fill a conversation with synthetic messages. The phones' APK can't.
 

@@ -28,8 +28,14 @@ const BEFORE: usize = 40;
 pub(crate) struct Ahead {
     /// When that was last begun, or when it became possible.
     since: u64,
-    /// Whether it is slow, and the channels that it was given.
-    ran: Option<(bool, Vec<(Id, Option<i64>)>)>,
+    ran: Option<Round>,
+}
+
+/// What an index was last told to do.
+struct Round {
+    slow: bool,
+    /// Each with the time of its last message.
+    channels: Vec<(Id, Option<i64>)>,
 }
 
 #[derive(Default)]
@@ -159,8 +165,8 @@ impl Client {
             let due = match &ahead.ran {
                 // What someone looks at comes first after a start.
                 None if slow => ahead.since + SETTLE,
-                Some((was_slow, given)) if *was_slow == slow => {
-                    if *given == channels {
+                Some(last) if last.slow == slow => {
+                    if last.channels == channels {
                         continue;
                     }
                     ahead.since + AGAIN
@@ -173,7 +179,11 @@ impl Client {
                 continue;
             }
             ahead.since = now.ticks;
-            ahead.ran = Some((slow, channels.clone()));
+            let given = channels.clone();
+            ahead.ran = Some(Round {
+                slow,
+                channels: given,
+            });
             let accounts = &mut self.accounts;
             let run = |talks: &mut Talks| talks.read_ahead(accounts, channels, slow, now);
             out.extend(self.rooms.act(account, now, run));

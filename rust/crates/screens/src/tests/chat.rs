@@ -406,11 +406,14 @@ fn the_index_is_filled_only_with_what_the_phone_can_spare() {
     phone.pass(60_000);
     assert!(phone.client.ahead.is_empty() && phone.client.finding_wake().is_none());
 
-    // Someone who searches doesn't wait, also where data costs something.
+    // The server was silent for so long that the app connects anew. Someone who searches then
+    // doesn't wait, also where data costs something.
     phone.call(|client, now| client.shown(true, now));
     limits(&mut phone, true, true);
-    assert!(phone.client.ahead.is_empty());
     phone.act(&Action::OpenSearch(account));
+    assert!(phone.client.ahead.is_empty());
+    phone.socket = socket(&phone.out);
+    phone.hear(welcome());
     assert!(phone.client.ahead.contains_key(&account));
     phone.act(&Action::Back);
     assert!(phone.client.ahead.is_empty());
