@@ -195,6 +195,7 @@ impl Helper {
             &self.copies
         };
         let (copies, desk) = (copies.clone(), self.desk.clone());
+        let clears = copies.clears(&owner);
         let started = thread::Builder::new().name("copy".into()).spawn(move || {
             let copy = match source {
                 Source::Stream(stream) => {
@@ -215,10 +216,18 @@ impl Helper {
                         Ok(kept)
                     }),
             };
+            let copy = copy.map_err(|error| lost(&error)).and_then(|kept| {
+                if copies.clears(&owner) == clears {
+                    return Ok(kept);
+                }
+                // Someone signed out while it was being copied.
+                copies.free(&owner, &kept.source);
+                Err(Lost::Unreadable)
+            });
             desk.tell(Done::Taken {
                 account,
                 file,
-                copy: copy.map_err(|error| lost(&error)),
+                copy,
             });
         });
         if started.is_err() {
@@ -604,6 +613,45 @@ mod tests {
                 copy,
             };
             assert_eq!(wait(&helper), taken);
+        }
+    }
+
+    #[test]
+    fn a_copy_that_is_done_after_signing_out_goes_too() {
+        /// Another app that takes its time.
+        struct Slow(Receiver<()>);
+        impl Stream for Slow {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                let _ = self.0.recv();
+                Ok(0)
+            }
+        }
+        let phone = Phone::new("late");
+        let helper = phone.helper();
+        // The number of a file for a message, and that of one for Drive.
+        for file in [2, 1 << 62] {
+            let (go_on, waits) = channel();
+            let slow = Source::Stream(Box::new(Slow(waits)));
+            helper.take((1, file), MIRA.into(), slow, None, [1; 16]);
+            helper.carry_out(Chore::Clear { owner: MIRA.into() });
+            // Answered in order, so the account is gone by then.
+            helper.collect((1, 5), MIRA.into(), Goal::Memory);
+            helper.carry_out(part(0, b"", true));
+            assert!(matches!(wait(&helper), Done::Loaded { .. }));
+            go_on.send(()).unwrap();
+            let copy = Err(Lost::Unreadable);
+            assert_eq!(
+                wait(&helper),
+                Done::Taken {
+                    account: 1,
+                    file,
+                    copy
+                }
+            );
+            for copies in [&helper.copies, &helper.originals] {
+                let source = "01".repeat(16);
+                assert_eq!(copies.read(MIRA, &source, false, 0..0), None);
+            }
         }
     }
 

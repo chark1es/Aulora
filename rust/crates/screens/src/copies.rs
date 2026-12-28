@@ -9,7 +9,7 @@
 //! All of this waits for the disk. Never call it on the main thread.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read as _, Seek as _, SeekFrom, Write as _},
     ops::Range,
@@ -45,6 +45,8 @@ pub struct Copies {
     cleans: bool,
     /// Those that this run of the app has made. They may not be known to anyone yet.
     fresh: Mutex<BTreeSet<String>>,
+    /// How often someone has signed out of each account.
+    clears: Mutex<BTreeMap<String, u64>>,
 }
 
 /// Names come back from a file on the disk, and never lead out of the folder.
@@ -145,6 +147,7 @@ impl Copies {
             root,
             cleans: true,
             fresh: Mutex::default(),
+            clears: Mutex::default(),
         }
     }
 
@@ -313,8 +316,19 @@ impl Copies {
         }
     }
 
+    /// How often someone has signed out of this account. A copy that began before the last time
+    /// belongs to nobody any more, and has to go.
+    pub fn clears(&self, owner: &str) -> u64 {
+        let clears = self.clears.lock().unwrap_or_else(PoisonError::into_inner);
+        clears.get(owner).copied().unwrap_or_default()
+    }
+
     /// Someone signed out. False if something may still be there.
     pub fn clear(&self, owner: &str) -> bool {
+        // Before anything is deleted: a copy that is done later than this sees it.
+        let mut clears = self.clears.lock().unwrap_or_else(PoisonError::into_inner);
+        *clears.entry(owner.to_owned()).or_default() += 1;
+        drop(clears);
         let folder = self.folder(owner);
         folder.is_some_and(|folder| gone(fs::remove_dir_all(folder)))
     }
