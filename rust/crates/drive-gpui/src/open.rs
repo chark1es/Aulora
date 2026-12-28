@@ -1009,7 +1009,8 @@ impl FileView {
                 Some(Picture::Failed) => {
                     kit::paragraph(self.id(&format!("page.{page}.why")), BROKEN).into_any_element()
                 }
-                _ => kit::text("Loading…").into_any_element(),
+                _ => kit::paragraph(self.id(&format!("page.{page}.why")), "Loading…")
+                    .into_any_element(),
             };
             div()
                 .flex()
