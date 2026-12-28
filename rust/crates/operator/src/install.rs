@@ -446,6 +446,8 @@ impl Installer<'_> {
         if !old.is_empty() {
             machine.say("Using the settings that are already here");
             self.must_be_whole(&old)?;
+            // Starting what is half changed would let people in too early.
+            self.updater().undisturbed()?;
         }
         let mut env = old.clone();
         for name in options.answers.names() {
@@ -660,11 +662,7 @@ impl Installer<'_> {
             download(self.machine, &["compose", "pull", "--quiet"])?;
         }
         self.machine.say("Starting. The first time takes a minute");
-        let updater = Updater {
-            machine: self.machine,
-            folder: self.folder,
-            progress: &|_| {},
-        };
+        let updater = self.updater();
         let started = self.machine.show(&["compose", "up", "-d"]);
         started.map_err(|e| updater.explained(e))?;
         updater.gate()
@@ -771,13 +769,16 @@ impl Installer<'_> {
         ));
     }
 
-    fn gate(&self) -> anyhow::Result<()> {
+    fn updater(&self) -> Updater<'_> {
         Updater {
             machine: self.machine,
             folder: self.folder,
             progress: &|_| {},
         }
-        .gate()
+    }
+
+    fn gate(&self) -> anyhow::Result<()> {
+        self.updater().gate()
     }
 }
 
