@@ -41,7 +41,7 @@ const TARGET: f64 = 44.;
 /// The fields and the buttons are one cell, which the table never takes away. The rows follow.
 const FIELDS: NSInteger = 0;
 const ROWS: NSInteger = 1;
-/// A text with more UTF-16 units than this scrolls by itself, in the room that there is. UIKit
+/// A text with more UTF-16 units than this always scrolls by itself, in the room there is. UIKit
 /// then only lays out what is in view. Otherwise it would lay out all of it with every letter,
 /// which takes a quarter of a second in a note of 500 paragraphs.
 const LONG: usize = 2_000;
@@ -316,10 +316,14 @@ impl Field {
         self.text.sizeThatFits(NSSize::new(width, f64::MAX)).height
     }
 
-    /// How high it is now, if there is so much `room` for a long text.
+    /// How high it is now. A long text that doesn't fit into the `room` scrolls there by itself,
+    /// so that the line below it stays in view, which says whether it is saved.
     fn measure(&self, room: f64) -> f64 {
         let most = if self.scrolls.get() { SHORT } else { LONG };
-        let scrolls = self.is_long && self.text.text().len_utf16() > most;
+        // Laying out one with more than that would take too long.
+        let is_long = self.is_long && self.text.text().len_utf16() > most;
+        let wanted = if is_long { f64::MAX } else { self.wanted() };
+        let scrolls = self.is_long && wanted > room;
         if scrolls && self.room.constant() != room {
             self.room.setConstant(room);
         }
@@ -327,7 +331,7 @@ impl Field {
             self.text.setScrollEnabled(scrolls);
             self.room.setActive(scrolls);
         }
-        if scrolls { room } else { self.wanted() }
+        if scrolls { room } else { wanted }
     }
 
     /// Nobody takes back what somebody else wrote. False if UIKit is still too busy for that.
@@ -792,7 +796,7 @@ impl PageScreen {
         };
         let seen = self.seen();
         self.ivars().seen.set(seen);
-        // A strip of the page stays beside it, where a finger scrolls that.
+        // The line below a long text stays in view, and a finger scrolls the page there.
         let room = (seen - TARGET).max(3. * TARGET);
         let mut is_other = false;
         for field in &parts.fields {
@@ -814,8 +818,18 @@ impl PageScreen {
 
     /// Keeps the caret in view, above the keyboard.
     fn follow(&self, text: &UITextView) {
-        if let Some(chosen) = input::chosen(text).filter(|_| text.isScrollEnabled()) {
-            text.scrollRangeToVisible(NSRange::new(chosen.start, chosen.len()));
+        if text.isScrollEnabled() {
+            if let Some(chosen) = input::chosen(text) {
+                text.scrollRangeToVisible(NSRange::new(chosen.start, chosen.len()));
+            }
+            // The caret is in view then. So is the line below, if the page shows it with the text.
+            let parts = self.parts().zip(self.at(text));
+            if let Some(((parts, at), table)) = parts.zip(self.tableView()) {
+                let state = &parts.fields[at].state;
+                let place = state.convertRect_toView(state.bounds(), Some(&table));
+                table.scrollRectToVisible_animated(place, false);
+            }
+            return;
         }
         if let Some((table, caret)) = self.tableView().zip(input::caret_place(text)) {
             let place = text.convertRect_toView(caret, Some(&table));

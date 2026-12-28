@@ -156,6 +156,12 @@ pub fn grows() {
     app.types(" and back");
     let field = app.element(Kind::Area, TEXT);
     holds(&field, &format!("{body}and down to the lake and back"));
+    let saved = app.element(Kind::Text, "Saved");
+    saved.wait();
+    assert!(
+        saved.is_in_view(),
+        "nobody sees whether a long text is saved"
+    );
 }
 
 /// Somebody takes the right to see notes away while Theo writes. Only Theo's own words are

@@ -327,6 +327,28 @@ fn a_note_is_read_first_and_saved_after_a_pause_in_typing() {
 }
 
 #[test]
+fn a_long_note_is_kept_and_saved_as_soon_as_a_short_one() {
+    let body = ["From the hut along the ridge, and down to the lake."; 500].join("\n\n");
+    let a = note("a", 1, &body);
+    let mut phone = Phone::with_notes(&[&a]);
+    phone.begin(&a);
+    let paper = paper("a");
+    let typed = format!("{body} Then home.");
+    phone.typed(&paper, 1, &typed);
+    assert!(phone.client.sections.is_busy());
+    // The phone has it within a second, whatever happens to the app then.
+    phone.pass(1_000);
+    assert!(!phone.client.sections.is_busy());
+    assert!(phone.left("notes.update").is_empty());
+    phone.pass(500);
+    let call = phone.left("notes.update").remove(0);
+    assert_eq!(call["args"]["body"], typed);
+    phone.done(&call, json!(2));
+    let state = phone.page(&paper).fields[1].state.clone();
+    assert_eq!(state, Some(("Saved".into(), false)));
+}
+
+#[test]
 fn leaving_the_fields_saves_at_once_also_with_a_swipe() {
     let a = note("a", 1, "one");
     for swipes in [false, true] {
