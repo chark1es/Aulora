@@ -248,7 +248,11 @@ pub struct Windows<V: 'static> {
 }
 
 impl<V: 'static> Windows<V> {
-    pub fn new(file: Option<WindowFile>, snapshot: fn(&V, &App) -> Option<String>, cx: &App) -> Rc<Self> {
+    pub fn new(
+        file: Option<WindowFile>,
+        snapshot: fn(&V, &App) -> Option<String>,
+        cx: &App,
+    ) -> Rc<Self> {
         let windows = Rc::new(Self {
             entries: RefCell::default(),
             file,
@@ -424,7 +428,9 @@ mod tests {
             WindowFile::in_dir(self.0.clone())
         }
         fn windows(&self, cx: &mut TestAppContext) -> Rc<Windows<View>> {
-            cx.update(|cx| Windows::new(Some(self.file()), |view: &View, _| Some(view.0.into()), cx))
+            cx.update(|cx| {
+                Windows::new(Some(self.file()), |view: &View, _| Some(view.0.into()), cx)
+            })
         }
     }
     impl Drop for Scratch {
