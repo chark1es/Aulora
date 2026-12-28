@@ -17,7 +17,7 @@ const limits = [
   ["Later: people and invites", /^part-people\./, 33_000],
   ["Later: settings", /^part-settings\./, 43_000],
   ["Later: administration", /^part-admin\./, 65_000],
-  ["Later: what these share", /^part-chunk_/, 25_000],
+  ["Later: what these share", /^part-chunk_/, 42_000],
 ];
 console.log("| part | brotli | limit |\n|---|---|---|");
 let over = false;

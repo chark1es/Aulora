@@ -42,6 +42,10 @@ part!(
     PREFERENCES,
     feature!(aulora_web_identity::Preferences)
 );
+part!(settings, end_visit, VISIT, |shell, _| {
+    aulora_web_identity::finish_visit(shell);
+    ().into_any()
+});
 part!(
     people,
     draw_people,
