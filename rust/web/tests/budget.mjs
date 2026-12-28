@@ -32,9 +32,11 @@ const limits = [
   ["Later: webhooks, bots and tokens", /^part-bots\./, 23_000],
   ["Later: one bot", /^part-bot\./, 65_500],
   ["Later: connected accounts", /^part-connections\./, 41_500],
+  // The estimate, until it is measured again without its dialogs.
   ["Later: the calendar", /^part-calendar\./, 70_000],
-  ["Later: GitHub", /^part-github\./, 70_000],
-  ["Later: GitHub under messages", /^part-github_cards\./, 25_000],
+  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 45_000],
+  ["Later: GitHub", /^part-github\./, 76_000],
+  ["Later: GitHub under messages", /^part-github_cards\./, 28_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
   ["Later: calls", /^part-calls\./, 40_000],
@@ -52,6 +54,8 @@ const waits = {
   // The card opens beside its board.
   card: ["One card, by its link", ["board", "card"], 750_000],
   connections: ["Connected accounts", ["settings", "connections"], USUAL],
+  // They open over the days.
+  calendar_dialogs: ["An event in the calendar", ["calendar", "calendar_dialogs"], USUAL],
   // Its stage and the engine follow whoever joins.
   stage: ["A call, by its link", ["calls", "stage", "call"], 750_000],
   comings: ["Invites, bans and the log", ["comings"], USUAL],

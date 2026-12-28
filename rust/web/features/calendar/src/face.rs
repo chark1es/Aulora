@@ -9,13 +9,13 @@ use aulora_api::{
     meetings::{ListMeetings, Meeting},
 };
 use aulora_client_connections::{
-    calendar::{Entry, Key, Plan, View, entries, plan},
+    calendar::{Entry, Key, Plan, View, entries, plan, writable},
     day::{DAY, Date, local},
     meeting::{Planned, STREAM},
 };
 use aulora_web_client::StreamUpdate;
 use aulora_web_connections::{links, offset, page_owner};
-use aulora_web_shell::{Place, Route, Shell};
+use aulora_web_shell::{Draft, Place, Route, Shell};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::Cell, collections::BTreeMap, time::Duration};
@@ -71,6 +71,16 @@ struct Known {
     list: EventList,
 }
 
+/// What somebody wants from the dialogs. They are in a part of their own, which is loaded with
+/// the first of these.
+#[derive(Clone)]
+pub enum Wish {
+    Entry(Key),
+    /// A new event, at this time or at the next good one.
+    New(Option<(Date, u16)>),
+    Calendars,
+}
+
 #[derive(Clone, Copy)]
 pub struct Face {
     pub shell: Shell,
@@ -91,9 +101,9 @@ pub struct Face {
     grant: Memo<Option<Id>>,
     pub entries: Memo<Vec<Entry>>,
     pub plans: Memo<Vec<Plan>>,
-    /// What the details are about.
-    pub chosen: RwSignal<Option<Key>>,
-    pub shows: RwSignal<bool>,
+    pub wish: RwSignal<Option<Wish>>,
+    /// The event that someone writes. Empty without one.
+    pub draft: Draft,
 }
 
 impl Face {
@@ -128,6 +138,8 @@ impl Face {
             let days = view.get().days(on.get(), FIRST);
             shown.with(|entries| plan(entries, days, &offset))
         });
+        let user = shell.user().get_untracked();
+        let stream = format!("user:{}", user.as_ref().map(Id::as_str).unwrap_or_default());
         let face = Self {
             shell,
             on,
@@ -145,8 +157,8 @@ impl Face {
             grant: Memo::new(move |_| links().grant(Service::GoogleCalendar)),
             entries: shown,
             plans,
-            chosen: RwSignal::new(None),
-            shows: RwSignal::new(false),
+            wish: RwSignal::new(None),
+            draft: Draft::new(shell, stream, "calendar.event".into()),
         };
         face.follow(place);
         face
@@ -350,8 +362,20 @@ impl Face {
         links().active(Service::GoogleCalendar)?.access
     }
 
-    pub fn open(self, key: Key) {
-        self.chosen.set(Some(key));
-        self.shows.set(true);
+    /// Whether someone can add an event. Tracks it.
+    pub fn can_write(self) -> bool {
+        let some = self.calendars.with(|all| {
+            let all = all.as_deref().unwrap_or_default();
+            !writable(all).is_empty()
+        });
+        some && self.access() == Some(Access::Write)
+    }
+
+    pub fn can_write_untracked(self) -> bool {
+        untrack(|| self.can_write())
+    }
+
+    pub fn wants(self, wish: Wish) {
+        self.wish.set(Some(wish));
     }
 }

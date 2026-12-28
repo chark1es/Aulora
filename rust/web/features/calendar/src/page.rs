@@ -1,22 +1,26 @@
-//! One view of the calendar: what is above the days, and the dialogs.
+//! One view of the calendar: what is above the days.
 use crate::{
     days::days,
-    details::{accounts, details},
-    face::{FIRST, Face},
-    form::{Desk, dialog, kept},
+    face::{FIRST, Face, Wish},
 };
-use aulora_api::calendar::{Calendar, Refresh, Role, Select};
+use aulora_api::calendar::Refresh;
 use aulora_client_connections::{calendar::View, day::local, words::as_of};
+use aulora_web_client::Section;
 use aulora_web_connections::{links, offset};
 use aulora_web_identity::run;
-use aulora_web_shell::{Place, Shell};
-use aulora_web_ui::{Dialog, For, IconButton, Show, Toggle, icon, icons};
+use aulora_web_shell::{Part, Place, Route, Shell, piece};
+use aulora_web_ui::{IconButton, Show, icon, icons};
 use leptos::prelude::*;
 
-pub fn page(shell: Shell, place: Place) -> AnyView {
+/// `dialogs` is the part that draws [`dialogs`](crate::dialogs).
+pub fn page(shell: Shell, place: Place, dialogs: Part) -> AnyView {
     let face = Face::new(shell, place);
-    let desk = Desk::new(face);
-    let calendars = RwSignal::new(false);
+    provide_context(face);
+    // It stays once it is here. What someone wrote before needs it at once.
+    let used = Memo::new(move |before: Option<&bool>| {
+        let wanted = face.wish.with(Option::is_some);
+        before == Some(&true) || wanted || !face.draft.text.with(String::is_empty)
+    });
     let title = move || face.view.get().title(face.on.get(), FIRST);
     let step = move |by: i32| {
         let to = face.view.get_untracked().step(face.on.get_untracked(), by);
@@ -39,12 +43,12 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
         <div class="calendar">
             <header>
                 <h1>"Calendar"</h1>
-                <Show when=move || desk.can_write()>
+                <Show when=move || face.can_write()>
                     <button
                         class="button primary"
                         type="button"
                         aria-haspopup="dialog"
-                        on:click=move |_| desk.write(None)
+                        on:click=move |_| face.wants(Wish::New(None))
                     >
                         {icon(icons::PLUS)} "New event"
                     </button>
@@ -54,7 +58,7 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
                         class="button"
                         type="button"
                         aria-haspopup="dialog"
-                        on:click=move |_| calendars.set(true)
+                        on:click=move |_| face.wants(Wish::Calendars)
                     >
                         "Calendars"
                     </button>
@@ -92,17 +96,12 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
                     <p class="hint">
                         "Connect Google Calendar to see your events beside the meetings."
                     </p>
-                    {accounts(face, "Connected accounts")}
+                    {accounts("Connected accounts")}
                 </div>
             </Show>
             <Show when=move || face.is_connected()>{standing(face)}</Show>
-            {kept(desk)}
-            {days(face, Callback::new(move |at| desk.write(Some(at))))}
-            {details(face, desk)}
-            {dialog(desk)}
-            <Dialog open=calendars title="Calendars">
-                {settings(face, calendars)}
-            </Dialog>
+            <Show when=move || used.get()>{piece(shell, dialogs, "row")}</Show>
+            {days(face)}
         </div>
     }
     .into_any()
@@ -165,53 +164,13 @@ fn standing(face: Face) -> AnyView {
     .into_any()
 }
 
-/// Which calendars are shown.
-fn settings(face: Face, open: RwSignal<bool>) -> AnyView {
-    let one = move |one: Calendar| {
-        let id = one.id.clone();
-        let own = one.id.clone();
-        let find = move |read: fn(&Calendar) -> bool| {
-            face.calendars.with(|all| {
-                let mut all = all.iter().flatten();
-                all.find(|one| one.id == own).is_some_and(read)
-            })
-        };
-        let find = StoredValue::new(find);
-        let on = Signal::derive(move || find.with_value(|find| find(|one| one.selected)));
-        let new =
-            move || find.with_value(|find| find(|one| one.selected && one.synced_at.is_none()));
-        view! {
-            <li>
-                <Toggle
-                    label=one.name.clone()
-                    checked=on
-                    on_change=Callback::new(move |selected: bool| {
-                        let calendar = id.clone();
-                        run(face.shell, Select { calendar, selected }, move |()| face.refresh());
-                    })
-                />
-                {(one.role == Role::FreeBusy)
-                    .then(|| {
-                        view! {
-                            <p class="hint">
-                                "It only says when someone is busy, which Aulora can’t show yet."
-                            </p>
-                        }
-                    })}
-                <Show when=new>
-                    <p class="hint">"It is being read from Google for the first time."</p>
-                </Show>
-            </li>
-        }
-    };
-    let all = move || face.calendars.get().unwrap_or_default();
+/// The page where someone connects an account, or allows more.
+pub fn accounts(words: &'static str) -> AnyView {
+    let to = Route::Settings(Section::new("connections")).to_string();
     view! {
-        <ul role="list" class="stack" aria-label="Calendars">
-            <For each=all key=|one| (one.id.clone(), one.name.clone()) let(calendar)>
-                {one(calendar)}
-            </For>
-        </ul>
-        <p on:click=move |_| open.set(false)>{accounts(face, "Connected accounts")}</p>
+        <a class="button" href=to>
+            {words}
+        </a>
     }
     .into_any()
 }

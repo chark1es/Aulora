@@ -4,7 +4,6 @@ use crate::face::Face;
 use aulora_api::{
     Code, Id,
     calendar::{Create, Delete, Event, GetWrite, Update as Rewrite, Write, Written},
-    connections::Access,
 };
 use aulora_client_connections::{
     calendar::{title, writable},
@@ -13,7 +12,6 @@ use aulora_client_connections::{
 };
 use aulora_web_connections::offset;
 use aulora_web_identity::act;
-use aulora_web_shell::Draft;
 use aulora_web_ui::{Choice, Dialog, Show, TextArea, TextField, Toggle, fresh_id};
 use js_sys::{Array, Intl::DateTimeFormat, Object, Reflect};
 use leptos::{prelude::*, task::spawn_local};
@@ -44,7 +42,6 @@ impl Rough {
 #[derive(Clone, Copy)]
 pub struct Desk {
     face: Face,
-    draft: Draft,
     rough: RwSignal<Option<Rough>>,
     open: RwSignal<bool>,
     problem: RwSignal<Option<String>>,
@@ -64,14 +61,11 @@ fn zone() -> String {
 
 impl Desk {
     pub fn new(face: Face) -> Self {
-        let user = face.shell.user().get_untracked();
-        let stream = format!("user:{}", user.as_ref().map(Id::as_str).unwrap_or_default());
-        let draft = Draft::new(face.shell, stream, "calendar.event".into());
+        let draft = face.draft.text;
         // One from another version can't be read, and is of no use.
-        let kept = draft.text.with_untracked(|text| serde_json::from_str(text));
+        let kept = draft.with_untracked(|text| serde_json::from_str(text));
         let desk = Self {
             face,
-            draft,
             rough: RwSignal::new(kept.ok()),
             open: RwSignal::new(false),
             problem: RwSignal::new(None),
@@ -84,8 +78,8 @@ impl Desk {
                 worth.and_then(|rough| serde_json::to_string(rough).ok())
             });
             let text = text.unwrap_or_default();
-            if desk.draft.text.with_untracked(|there| *there != text) {
-                desk.draft.text.set(text);
+            if draft.with_untracked(|there| *there != text) {
+                draft.set(text);
             }
         });
         // Also at the start: the page can have been closed while something was on its way.
@@ -106,15 +100,6 @@ impl Desk {
             .with_untracked(|rough| rough.as_ref().is_some_and(Rough::is_worth))
     }
 
-    /// Whether someone can add an event. Tracks it.
-    pub fn can_write(self) -> bool {
-        let some = self.face.calendars.with(|all| {
-            let all = all.as_deref().unwrap_or_default();
-            !writable(all).is_empty()
-        });
-        some && self.face.access() == Some(Access::Write)
-    }
-
     /// Shows what someone began. Another one must not take its place.
     fn go_on(self) -> bool {
         let there = self.is_worth_untracked();
@@ -127,7 +112,7 @@ impl Desk {
 
     /// A new event, at this time or at the next good one.
     pub fn write(self, at: Option<(Date, u16)>) {
-        if !untrack(|| self.can_write()) || self.go_on() {
+        if !self.face.can_write_untracked() || self.go_on() {
             return;
         }
         let calendar = self.face.calendars.with_untracked(|all| {

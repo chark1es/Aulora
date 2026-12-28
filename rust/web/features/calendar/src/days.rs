@@ -1,5 +1,5 @@
 //! The days themselves: hours beside each other, a month, or a list.
-use crate::face::{FIRST, Face};
+use crate::face::{FIRST, Face, Wish};
 use aulora_client_connections::{
     calendar::{Key, SHORTEST, View},
     day::{Date, FULL, clock, local},
@@ -103,7 +103,7 @@ fn button(face: Face, one: Shown) -> AnyView {
             aria-label=one.words.clone()
             title=one.words
             style=("--label", one.color)
-            on:click=move |_| face.open(key.clone())
+            on:click=move |_| face.wants(Wish::Entry(key.clone()))
         >
             {one.before.then(|| icon(icons::LEFT))} {one.text}
         </button>
@@ -170,8 +170,7 @@ fn part(minutes: u16) -> String {
     format!("calc(100% * {minutes} / {FULL})")
 }
 
-/// `begin` writes a new event at a time that somebody clicked, if they may.
-fn hours(face: Face, begin: Callback<(Date, u16)>) -> AnyView {
+fn hours(face: Face) -> AnyView {
     let labels = (1..24).map(|hour| {
         view! { <span style:top=part(hour * 60)>{clock(hour * 60)}</span> }
     });
@@ -204,7 +203,9 @@ fn hours(face: Face, begin: Callback<(Date, u16)>) -> AnyView {
                 return;
             }
             let half = event.offset_y().max(0) * 48 / there.client_height();
-            begin.run((date, half.min(47) as u16 * 30));
+            if face.can_write_untracked() {
+                face.wants(Wish::New(Some((date, half.min(47) as u16 * 30))));
+            }
         };
         let (_, _, day) = date.parts();
         let name: String = date.weekday_name().chars().take(3).collect();
@@ -322,7 +323,7 @@ enum Kind {
     Agenda,
 }
 
-pub fn days(face: Face, begin: Callback<(Date, u16)>) -> AnyView {
+pub fn days(face: Face) -> AnyView {
     let node = NodeRef::<html::Div>::new();
     let keys = move |event: KeyboardEvent| {
         let other = event.ctrl_key() || event.alt_key() || event.meta_key() || event.shift_key();
@@ -371,7 +372,7 @@ pub fn days(face: Face, begin: Callback<(Date, u16)>) -> AnyView {
             {move || {
                 let kind = kind.get();
                 untrack(|| match kind {
-                    Kind::Hours => hours(face, begin),
+                    Kind::Hours => hours(face),
                     Kind::Month => month(face),
                     Kind::Agenda => agenda(face),
                 })

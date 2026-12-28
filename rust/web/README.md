@@ -237,9 +237,10 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: webhooks, bots and tokens | 23 kB (now 22 kB) |
 | Later: one bot | 65.5 kB (now 62 kB) |
 | Later: connected accounts | 41.5 kB (39.4 kB when measured) |
-| Later: the calendar | 70 kB (not measured yet) |
-| Later: GitHub | 70 kB (not measured yet) |
-| Later: GitHub under messages | 25 kB (not measured yet) |
+| Later: the calendar | 70 kB (was 95 kB with its dialogs) |
+| Later: dialogs of the calendar | 45 kB (not measured yet) |
+| Later: GitHub | 76 kB (was 74 kB) |
+| Later: GitHub under messages | 28 kB (now 27 kB) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
 | Later: settings of a board | 40 kB (not measured yet) |

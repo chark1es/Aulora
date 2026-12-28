@@ -1,26 +1,32 @@
 //! Everything about one entry, and what someone can do with it.
-use crate::{face::Face, form::Desk};
+use crate::{face::Face, form::Desk, page::accounts};
 use aulora_api::{calendar::Event, meetings::Meeting};
 use aulora_client_connections::{
     calendar::{Change, Entry, Key, Span, answer},
     words::length,
 };
-use aulora_web_client::Section;
 use aulora_web_connections::offset;
 use aulora_web_shell::Route;
 use aulora_web_ui::{Dialog, Show, once_drawn};
 use leptos::{html, prelude::*};
 
-pub fn details(face: Face, desk: Desk) -> AnyView {
+/// Which entry they are about, and whether they are open.
+#[derive(Clone, Copy)]
+pub struct About {
+    pub chosen: RwSignal<Option<Key>>,
+    pub open: RwSignal<bool>,
+}
+
+pub fn details(face: Face, desk: Desk, about: About) -> AnyView {
     let found = Memo::new(move |_| {
-        let key: Key = face.chosen.get()?;
+        let key = about.chosen.get()?;
         face.entries
             .with(|all| all.iter().find(|entry| entry.key == key).cloned())
     });
     let asks = RwSignal::new(false);
     Effect::new(move |_| {
-        face.chosen.track();
-        if face.shows.get() {
+        about.chosen.track();
+        if about.open.get() {
             asks.set(false);
         }
     });
@@ -31,9 +37,9 @@ pub fn details(face: Face, desk: Desk) -> AnyView {
         })
     });
     view! {
-        <Dialog open=face.shows title>
+        <Dialog open=about.open title>
             {move || match found.get() {
-                Some(entry) => about(face, desk, &entry, asks),
+                Some(entry) => entry_of(face, desk, &entry, asks, about.open),
                 None => {
                     view! { <p>"This isn’t in the calendar on these days any more."</p> }.into_any()
                 }
@@ -43,7 +49,13 @@ pub fn details(face: Face, desk: Desk) -> AnyView {
     .into_any()
 }
 
-fn about(face: Face, desk: Desk, entry: &Entry, asks: RwSignal<bool>) -> AnyView {
+fn entry_of(
+    face: Face,
+    desk: Desk,
+    entry: &Entry,
+    asks: RwSignal<bool>,
+    open: RwSignal<bool>,
+) -> AnyView {
     let event = entry.event.clone().filter(|_| entry.meeting.is_none());
     let mut about = vec![entry.span.words(face.today.get(), &offset)];
     if let Span::Time(from, to) = entry.span {
@@ -84,8 +96,8 @@ fn about(face: Face, desk: Desk, entry: &Entry, asks: RwSignal<bool>) -> AnyView
         }
     });
     let actions = match (&entry.meeting, event) {
-        (Some(meeting), _) => of_meeting(face, meeting),
-        (None, Some(event)) => of_event(face, desk, event, asks),
+        (Some(meeting), _) => of_meeting(face, meeting, open),
+        (None, Some(event)) => of_event(face, desk, event, asks, open),
         (None, None) => ().into_any(),
     };
     view! {
@@ -99,7 +111,7 @@ fn about(face: Face, desk: Desk, entry: &Entry, asks: RwSignal<bool>) -> AnyView
     .into_any()
 }
 
-fn of_meeting(face: Face, meeting: &Meeting) -> AnyView {
+fn of_meeting(face: Face, meeting: &Meeting, open: RwSignal<bool>) -> AnyView {
     let own = meeting.clone();
     // It changes with the time, and the rest has to stay for whoever is at the link.
     let door = move || face.door(&own).map(|words| view! { <p>{words}</p> });
@@ -109,7 +121,7 @@ fn of_meeting(face: Face, meeting: &Meeting) -> AnyView {
             <a
                 class="button primary"
                 href=Route::Meeting(meeting.id.clone()).to_string()
-                on:click=move |_| face.shows.set(false)
+                on:click=move |_| open.set(false)
             >
                 "Open the meeting"
             </a>
@@ -118,28 +130,23 @@ fn of_meeting(face: Face, meeting: &Meeting) -> AnyView {
     .into_any()
 }
 
-/// The page where someone connects an account, or allows more.
-pub fn accounts(face: Face, words: &'static str) -> AnyView {
-    let to = Route::Settings(Section::new("connections")).to_string();
-    view! {
-        <a class="button" href=to on:click=move |_| face.shows.set(false)>
-            {words}
-        </a>
-    }
-    .into_any()
-}
-
-fn of_event(face: Face, desk: Desk, event: Event, asks: RwSignal<bool>) -> AnyView {
+fn of_event(
+    face: Face,
+    desk: Desk,
+    event: Event,
+    asks: RwSignal<bool>,
+    open: RwSignal<bool>,
+) -> AnyView {
     let change = Change::of(&event, face.access());
     let there = event.url.clone().filter(|url| url.starts_with("https://"));
     let others = event.guests.iter().any(|guest| !guest.own);
     let event = StoredValue::new(event);
     let edit = move |_| {
-        face.shows.set(false);
+        open.set(false);
         event.with_value(|event| desk.change(event));
     };
     let delete = move |notify: bool| {
-        face.shows.set(false);
+        open.set(false);
         event.with_value(|event| desk.delete(event, notify));
     };
     // The button that was pressed goes, so the focus needs another place.
@@ -189,7 +196,14 @@ fn of_event(face: Face, desk: Desk, event: Event, asks: RwSignal<bool>) -> AnyVi
                         "Delete"
                     </button>
                 </Show>
-                {(change == Change::Allow).then(|| accounts(face, "Allow changes"))}
+                {(change == Change::Allow)
+                    .then(|| {
+                        view! {
+                            <span on:click=move |_| open.set(false)>
+                                {accounts("Allow changes")}
+                            </span>
+                        }
+                    })}
                 {there}
             </div>
         }

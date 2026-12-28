@@ -2,18 +2,24 @@
 //! in Aulora. The rules are in `aulora-client-connections`, for every client. Everything at
 //! Google is read and written by the server with the reader's own account.
 #![cfg(target_family = "wasm")]
+mod calendars;
 mod days;
 mod details;
+mod dialogs;
 mod face;
 mod form;
 mod page;
+pub use dialogs::dialogs;
 
 use aulora_api::access::Addon;
-use aulora_web_shell::{Feature, Place, Route, Shell, View};
+use aulora_web_shell::{Feature, Part, Place, Route, Shell, View};
 use aulora_web_workspace::{for_members, workspace};
 use leptos::prelude::*;
 
-pub struct Calendar;
+/// `dialogs` is the part that draws [`dialogs`].
+pub struct Calendar {
+    pub dialogs: Part,
+}
 
 impl Feature for Calendar {
     fn name(&self) -> &'static str {
@@ -33,7 +39,8 @@ impl View for Calendar {
     }
 
     fn view(&self, shell: Shell, place: Place) -> AnyView {
-        for_members(shell, move || page::page(shell, place))
+        let dialogs = self.dialogs;
+        for_members(shell, move || page::page(shell, place, dialogs))
     }
 }
 

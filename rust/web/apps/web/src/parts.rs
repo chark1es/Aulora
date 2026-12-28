@@ -151,9 +151,13 @@ part!(github, draw_github_list, GITHUB_LIST, |shell, _| {
 part!(github_cards, draw_github_cards, GITHUB_CARDS, |shell, _| {
     aulora_web_github::cards(shell)
 });
+pub const DAYS: aulora_web_calendar::Calendar = aulora_web_calendar::Calendar {
+    dialogs: CALENDAR_DIALOGS,
+};
+part!(calendar, draw_calendar, CALENDAR, feature!(DAYS));
 part!(
-    calendar,
-    draw_calendar,
-    CALENDAR,
-    feature!(aulora_web_calendar::Calendar)
+    calendar_dialogs,
+    draw_calendar_dialogs,
+    CALENDAR_DIALOGS,
+    |_, _| { aulora_web_calendar::dialogs() }
 );

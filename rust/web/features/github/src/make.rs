@@ -3,7 +3,7 @@
 use crate::list::get;
 use aulora_api::{
     Id,
-    board::{BoardSnapshot, BoardSummary, Column, CreateCard},
+    board::CreateCard,
     github::{GetPreview, Preview},
 };
 use aulora_client_connections::card::question;
@@ -12,7 +12,7 @@ use aulora_web_identity::act;
 use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Choice, Dialog, Show, TextField};
 use leptos::{prelude::*, task::spawn_local};
-use serde::Deserialize;
+use serde_json::Value;
 
 #[component]
 pub fn MakeCard(
@@ -29,9 +29,18 @@ pub fn MakeCard(
 
 type Options = Vec<(String, String)>;
 
+/// The ID and the name of each. Everything else of a board and its cards is of no use here,
+/// and the code to read it would be a good part of what GitHub weighs.
+fn named(all: &Value) -> impl Iterator<Item = (&Value, (String, String))> {
+    all.as_array().into_iter().flatten().filter_map(|one| {
+        let text = |key: &str| one[key].as_str().map(str::to_owned);
+        Some((one, (text("id")?, text("name")?)))
+    })
+}
+
 fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
-    let boards = RwSignal::new(None::<Vec<BoardSummary>>);
-    let columns = RwSignal::new(Vec::<Column>::new());
+    let boards = RwSignal::new(None::<Options>);
+    let columns = RwSignal::new(Options::new());
     let (board, column) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
     let title = RwSignal::new(String::new());
     let preview = RwSignal::new(None::<Preview>);
@@ -60,13 +69,18 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
         }
         match update {
             StreamUpdate::Snapshot { data, .. } => {
-                let mut found = Vec::<BoardSummary>::deserialize(data).unwrap_or_default();
-                found.retain(|board| !board.archived);
-                found.sort_by_key(|board| board.name.to_lowercase());
+                let found = named(data).filter(|(one, _)| one["archived"] != true);
+                let mut found: Options = found.map(|(_, board)| board).collect();
+                found.sort_by_key(|(_, name)| name.to_lowercase());
                 if board.with_untracked(String::is_empty)
-                    && let Some(first) = found.first()
+                    && let Some((first, _)) = found.first()
                 {
-                    board.set(first.id.to_string());
+                    board.set(first.clone());
+                }
+                for (_, name) in &mut found {
+                    if name.is_empty() {
+                        "Without a name".clone_into(name);
+                    }
                 }
                 boards.set(Some(found));
             }
@@ -89,12 +103,11 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
             if columns.is_disposed() {
                 return;
             }
-            if let StreamUpdate::Snapshot { data, .. } = update
-                && let Ok(found) = BoardSnapshot::deserialize(data)
-            {
-                let all = found.board.columns;
-                if let Some(first) = all.first() {
-                    column.set(first.id.clone());
+            if let StreamUpdate::Snapshot { data, .. } = update {
+                let all = named(&data["board"]["columns"]);
+                let all: Options = all.map(|(_, column)| column).collect();
+                if let Some((first, _)) = all.first() {
+                    column.set(first.clone());
                 }
                 columns.set(all);
             }
@@ -128,22 +141,7 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
             }
         });
     };
-    let names = Signal::derive(move || -> Options {
-        let boards = boards.get().unwrap_or_default();
-        let name = |board: BoardSummary| {
-            let name = if board.name.is_empty() {
-                "Without a name".into()
-            } else {
-                board.name
-            };
-            (board.id.to_string(), name)
-        };
-        boards.into_iter().map(name).collect()
-    });
-    let places = Signal::derive(move || -> Options {
-        let columns = columns.get().into_iter();
-        columns.map(|column| (column.id, column.name)).collect()
-    });
+    let names = Signal::derive(move || boards.get().unwrap_or_default());
     let sees = move || {
         let preview = preview.get()?;
         Some(question(&preview, "Everyone who can see the board"))
@@ -171,7 +169,7 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
             />
             <Choice
                 label="Column"
-                options=places
+                options=columns
                 value=column
                 on_change=Callback::new(move |id| column.set(id))
             />
