@@ -45,15 +45,25 @@ async function signIn(page, email, secret = PASSWORD) {
   await press(page, "Sign in");
 }
 
-test("a new server gets an owner and a mail relay", async ({ page, context }) => {
+/**
+ * WebKit sets an inline style inside each `<select>` that it creates, and then
+ * refuses it. The policy is right, and nothing is lost by it.
+ */
+const REFUSED =
+  "Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline' does not appear " +
+  "in the style-src directive of the Content Security Policy.";
+
+test("a new server gets an owner and a mail relay", async ({ page, context, browserName }) => {
   const errors = [];
+  let refused = 0;
   let signedIn = false;
   page.on("console", (line) => {
     // The client asks who is signed in, and browsers report the answer
     // "nobody" as an error. Only that answer, and only before the sign-in.
     const { url } = line.location();
     const nobody = !signedIn && url.endsWith("/v2/query/identity.me") && / 401 /.test(line.text());
-    if (line.type() === "error" && !nobody) errors.push(`${line.text()} ${url}`);
+    if (browserName === "webkit" && line.text() === REFUSED) refused++;
+    else if (line.type() === "error" && !nobody) errors.push(`${line.text()} ${url}`);
   });
   page.on("pageerror", (error) => errors.push(`${error}`));
   await start(page);
@@ -88,6 +98,13 @@ test("a new server gets an owner and a mail relay", async ({ page, context }) =>
   await press(page, "Confirm");
   await expect(page.getByRole("button", { name: "Confirm this address" })).toHaveCount(0);
   expect(errors).toEqual([]);
+  if (browserName === "webkit") {
+    // Two on the mail page and one in the settings. One more would be ours.
+    expect(refused).toBe(3);
+    // The proof: a bare one, without anything of the client.
+    await page.evaluate(() => document.body.append(document.createElement("select")));
+    await expect.poll(() => refused).toBe(4);
+  }
 });
 
 withPeople("someone signs up, and a wrong code doesn't let them in", async ({ owner, page, context }) => {
@@ -197,16 +214,41 @@ withPeople("a provider signs someone in, and can be connected and taken away", a
   await stage(context, "person", { ...visitor, sub: fresh("sso"), email: nora.email });
   const own = await nora.open("/settings");
   await own.getByRole("button", { name: "Connect Trail SSO" }).click();
-  await expect(own.getByText(/The provider is connected/)).toBeVisible({ timeout: 30_000 });
+  const told = own.getByText(/The provider is connected/);
+  await expect(told).toBeVisible({ timeout: 30_000 });
+  // What the client says stays until it is dismissed, and is in nobody's way.
+  const rail = own.getByRole("navigation", { name: "Aulora" });
+  await rail.getByRole("link", { name: "People" }).click();
+  await expect(heading(own)).toHaveText("People");
+  await expect(told).toBeVisible();
+  await press(own, "Dismiss");
+  await expect(told).toHaveCount(0);
   await own.goto("/settings");
   await own.getByRole("button", { name: "Disconnect Trail SSO" }).click();
   await expect(own.getByRole("button", { name: "Connect Trail SSO", exact: true })).toBeVisible();
 });
 
-withPeople("an address with someone else's answer signs nobody in", async ({ owner, page }) => {
+withPeople("an address with someone else's answer signs nobody in", async ({
+  owner,
+  page,
+  context,
+}) => {
   expect(owner.user).toBeTruthy();
   const forged = new URLSearchParams({ code: "stolen", server: SITE, tx: "a".repeat(64) });
+  const asked = [];
+  page.on("request", (one) => one.method() === "POST" && asked.push(new URL(one.url()).pathname));
   await start(page, `/#${forged}`);
+  // The last answer that the page waits for.
+  await expect(page.getByRole("button", { name: "Continue with Trail SSO" })).toBeVisible();
+  await expect(title(page)).toHaveText("Sign in to Aulora");
+  // The code went nowhere, and there is no session.
+  expect(asked.filter((path) => path !== "/v2/query/identity.me")).toEqual([]);
+  expect((await context.cookies()).filter((one) => one.name.includes("aulora"))).toEqual([]);
+  const me = await context.request.post(`${SITE}/v2/query/identity.me`, {
+    data: {},
+    headers: { origin: SITE },
+  });
+  expect(me.status()).toBe(401);
   await expect(page.getByText("The sign-in didn't work. Try again.")).toBeVisible();
   await expect(page).toHaveURL(`${SITE}/`);
 });
