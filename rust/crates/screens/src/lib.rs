@@ -6,6 +6,7 @@
 //! screen is made of, and `panes` what is open.
 
 pub mod account;
+pub mod aim;
 pub mod alerts;
 pub mod apart;
 pub mod arriving;

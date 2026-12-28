@@ -16,6 +16,7 @@ desktop has its own screens.
 | [`notes`](src/notes/mod.rs) | The library of notes, a note to read and to write in, its history, and what others change meanwhile |
 | [`paper`](src/paper.rs) | A screen on which someone writes a text that stays: its fields and its buttons |
 | [`input`](src/input.rs) | A field for a text that others may change at the same time |
+| [`aim`](src/aim.rs) | Which row a finger meant, if the rows of a list have just moved |
 | [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
 | [`board`](src/board/mod.rs) | The boards: their list, one with its columns, a card, and what someone can change there |
 | [`asking`](src/asking.rs) | A question before something happens, and one out of several |

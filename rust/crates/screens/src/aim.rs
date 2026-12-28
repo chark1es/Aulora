@@ -1,0 +1,238 @@
+//! Which row a finger meant, if the rows have just moved. A line about the connection comes or
+//! goes above them, or a new row comes in, and whoever taps right then would open the neighbour
+//! of what they aimed at.
+
+use std::time::{Duration, Instant};
+
+use crate::view::Row;
+
+/// Nobody sees that rows have moved and stops their finger faster than this.
+const REACTION: Duration = Duration::from_millis(400);
+
+/// Where a row is on the screen, from its top to its bottom, in whatever the app measures with.
+/// Zero is a place that doesn't move with the rows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub id: i64,
+    pub top: f64,
+    pub bottom: f64,
+}
+
+/// What a touch counts for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Meant {
+    /// What lies there now.
+    #[default]
+    Now,
+    /// The row with this name, wherever it is now.
+    Row(i64),
+}
+
+impl Meant {
+    /// The row that a touch on `hit` counts for, also one on the button at its end. Nothing if
+    /// the one that somebody meant is gone, because no other one takes its place.
+    pub fn row(self, hit: Option<&Row>, rows: &[Row]) -> Option<Row> {
+        match self {
+            Self::Now => hit.cloned(),
+            Self::Row(id) => rows.iter().find(|row| row.id == id).cloned(),
+        }
+    }
+}
+
+/// How the rows were before they moved, the oldest first, each with the moment when that ended.
+#[derive(Debug, Default)]
+pub struct Moves(Vec<(Instant, Vec<Place>)>);
+
+impl Moves {
+    /// The rows move now, and this is how they were. Nobody aims at rows that aren't there yet.
+    pub fn moved(&mut self, were: Vec<Place>, now: Instant) {
+        self.0.retain(|(until, _)| *until + REACTION > now);
+        if !were.is_empty() {
+            self.0.push((now, were));
+        }
+    }
+
+    /// Somebody scrolls, so they have seen the rows where they are now.
+    pub fn forget(&mut self) {
+        self.0.clear();
+    }
+
+    /// For a touch at this height, which began at that moment.
+    pub fn meant(&self, height: f64, began: Instant) -> Meant {
+        let seen = self.0.iter().find(|(until, _)| *until + REACTION > began);
+        let there = seen.and_then(|(_, rows)| {
+            let mut rows = rows.iter();
+            rows.find(|row| (row.top..row.bottom).contains(&height))
+        });
+        there.map_or(Meant::Now, |row| Meant::Row(row.id))
+    }
+}
+
+/// The same for a system that only says where the rows are once it has moved them.
+#[derive(Debug, Default)]
+pub struct Aim {
+    moves: Moves,
+    /// Where they were last.
+    stand: Vec<Place>,
+    meant: Meant,
+}
+
+impl Aim {
+    /// The system has laid out the rows, and they are here now.
+    pub fn laid_out(&mut self, places: Vec<Place>, now: Instant) {
+        if places != self.stand {
+            let were = std::mem::replace(&mut self.stand, places);
+            self.moves.moved(were, now);
+        }
+    }
+
+    /// They are here now, without any layout: a mouse or a screen reader went there.
+    pub fn went(&mut self, places: Vec<Place>) {
+        self.stand = places;
+    }
+
+    /// A finger has scrolled them here, and whoever did that has seen it.
+    pub fn settled(&mut self, places: Vec<Place>) {
+        self.moves.forget();
+        self.went(places);
+    }
+
+    /// Somebody begins to scroll, so this touch is for no row.
+    pub fn scrolls(&mut self) {
+        self.moves.forget();
+        self.meant = Meant::Now;
+    }
+
+    /// A finger comes down at this height.
+    pub fn touched(&mut self, height: f64, now: Instant) {
+        self.meant = self.moves.meant(height, now);
+    }
+
+    /// What the last touch counts for. A long press that does nothing goes on as a tap.
+    pub fn meant(&self) -> Meant {
+        self.meant
+    }
+
+    /// The same, once it has done something. A screen reader chooses a row without any touch.
+    pub fn take(&mut self) -> Meant {
+        std::mem::take(&mut self.meant)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::Action;
+
+    /// Rows of 50 points each, from this height on.
+    fn stand(ids: &[i64], from: f64) -> Vec<Place> {
+        let each = ids.iter().enumerate();
+        let each = each.map(|(at, id)| {
+            let top = from + at as f64 * 50.;
+            Place {
+                id: *id,
+                top,
+                bottom: top + 50.,
+            }
+        });
+        each.collect()
+    }
+
+    #[test]
+    fn a_touch_counts_for_the_row_that_was_there_when_somebody_aimed() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let mut moves = Moves::default();
+        assert_eq!(moves.meant(120., after(0)), Meant::Now);
+        // A line about the connection stood above them, and goes. So all of them move up.
+        moves.moved(stand(&[1, 2, 3], 50.), after(1_000));
+        assert_eq!(moves.meant(120., after(1_100)), Meant::Row(2));
+        assert_eq!(moves.meant(120., after(1_399)), Meant::Row(2));
+        assert_eq!(moves.meant(120., after(1_400)), Meant::Now);
+        // Where the line was, there was no row.
+        assert_eq!(moves.meant(20., after(1_100)), Meant::Now);
+        assert_eq!(moves.meant(200., after(1_100)), Meant::Now);
+        moves.forget();
+        assert_eq!(moves.meant(120., after(1_100)), Meant::Now);
+    }
+
+    #[test]
+    fn of_two_moves_the_first_counts_for_as_long_as_nobody_can_know_of_it() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let mut moves = Moves::default();
+        moves.moved(stand(&[1, 2], 0.), after(0));
+        moves.moved(stand(&[9, 1, 2], 0.), after(200));
+        assert_eq!(moves.meant(60., after(300)), Meant::Row(2));
+        assert_eq!(moves.meant(60., after(500)), Meant::Row(1));
+        assert_eq!(moves.meant(60., after(600)), Meant::Now);
+        // What is over isn't kept.
+        moves.moved(stand(&[1], 0.), after(5_000));
+        assert_eq!(moves.0.len(), 1);
+    }
+
+    /// Android's list: it says where the rows are after each layout, moved or not.
+    #[test]
+    fn only_a_layout_that_moves_rows_counts() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let mut aim = Aim::default();
+        // The list has just opened. There was nothing to aim at before.
+        aim.laid_out(stand(&[1, 2, 3], 0.), after(0));
+        aim.touched(60., after(100));
+        assert_eq!(aim.take(), Meant::Now);
+        // “Offline” comes above them.
+        aim.laid_out(stand(&[1, 2, 3], 50.), after(1_000));
+        aim.laid_out(stand(&[1, 2, 3], 50.), after(1_050));
+        aim.touched(60., after(1_100));
+        // A long press finds nothing to do, and the finger goes.
+        assert_eq!(aim.meant(), Meant::Row(2));
+        assert_eq!(aim.take(), Meant::Row(2));
+        // It was for that touch only.
+        assert_eq!(aim.take(), Meant::Now);
+        aim.touched(60., after(1_400));
+        assert_eq!(aim.take(), Meant::Now);
+    }
+
+    #[test]
+    fn whoever_scrolls_has_seen_the_rows() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let mut aim = Aim::default();
+        aim.laid_out(stand(&[1, 2, 3], 0.), after(0));
+        aim.laid_out(stand(&[1, 2, 3], 50.), after(1_000));
+        aim.touched(60., after(1_100));
+        aim.scrolls();
+        assert_eq!(aim.take(), Meant::Now);
+        aim.settled(stand(&[2, 3, 4], 0.));
+        aim.touched(60., after(1_200));
+        assert_eq!(aim.take(), Meant::Now);
+        // The next layout begins from where they went, and moves nothing.
+        aim.laid_out(stand(&[2, 3, 4], 0.), after(1_300));
+        aim.touched(60., after(1_350));
+        assert_eq!(aim.take(), Meant::Now);
+        // The same with the wheel of a mouse, of which only the places tell.
+        aim.went(stand(&[3, 4, 5], 0.));
+        aim.laid_out(stand(&[3, 4, 5], 0.), after(1_400));
+        aim.touched(60., after(1_450));
+        assert_eq!(aim.take(), Meant::Now);
+    }
+
+    #[test]
+    fn a_tap_and_the_button_of_a_row_are_for_the_same_one_and_no_neighbour() {
+        let row = |id| Row {
+            id,
+            tap: Some((Action::OpenWorkspace(id.cast_unsigned()), "Open")),
+            more: Some(Action::SignOut(id.cast_unsigned())),
+            ..Row::default()
+        };
+        let rows = [row(1), row(2), row(3)];
+        let hit = rows.first();
+        assert_eq!(Meant::Now.row(hit, &rows), Some(row(1)));
+        let meant = Meant::Row(2).row(hit, &rows).unwrap();
+        assert_eq!((meant.tap, meant.more), (row(2).tap, row(2).more));
+        // It has gone meanwhile, and nothing else opens in its place.
+        assert_eq!(Meant::Row(7).row(hit, &rows), None);
+        assert_eq!(Meant::Now.row(None, &rows), None);
+    }
+}

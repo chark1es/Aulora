@@ -538,6 +538,10 @@ write the function that the build then asks for.
 - Rows have ids that stay theirs. Older messages go in above without moving the page. If a
   row with keyboard focus scrolls away, the list holds the focus and gives it back when the
   row returns.
+- A tap in a list counts for the row that somebody aimed at. If rows moved in the 0.4 seconds before the finger came
+  down, such as when the line about the connection comes or goes, it is the row that lay there before, and none if that
+  one is gone. The button of a row and a long press do the same. `aulora-screens` decides it
+  ([aim.rs](../../crates/screens/src/aim.rs)) and has the tests. Conversations and boards don't do that yet.
 - The screen keeps clear of the system bars, the cutout and the keyboard. A keyboard can
   claim any height, so each screen says how much it needs at least: 56 dp for a field, and more
   for a bar above it. When there is no room for the title as well, it goes until the keyboard closes.
