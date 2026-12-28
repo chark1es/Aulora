@@ -634,6 +634,8 @@ impl Part for Desks {
                 Some((text.to_owned(), page.is_writing()))
             }
             Paper::NoteName(_) => Some((desk.naming.as_ref()?.text.clone(), true)),
+            // They belong to other sections.
+            Paper::Setting(..) | Paper::People(_) => None,
         });
         let (Some((known, writes)), Some(held)) = (known, self.held(at)) else {
             return Outcome::default();
@@ -667,6 +669,7 @@ impl Part for Desks {
                 }
                 Outcome::default()
             }
+            Paper::Setting(..) | Paper::People(_) => Outcome::default(),
         }
     }
 }

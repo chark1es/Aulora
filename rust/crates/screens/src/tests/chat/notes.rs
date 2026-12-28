@@ -12,7 +12,7 @@ use serde::Serialize;
 use super::*;
 use crate::{
     notes::{Act, Name, Pane as Screen},
-    paper::{Format, Page, Paper, Typing},
+    paper::{Format, Paper, Typing},
     prose::Kind as Look,
 };
 
@@ -127,10 +127,6 @@ impl Phone {
         self.read(note);
         self.notes(Act::Write(note.summary.id.clone()));
         self.fills(&Paper::Note(note.summary.id.clone()));
-    }
-
-    fn sheet(&self, paper: &Paper) -> Page {
-        self.client.page(self.account, paper, self.now()).unwrap()
     }
 
     fn reports(&mut self, paper: &Paper, field: usize, typing: Typing) {

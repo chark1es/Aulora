@@ -187,6 +187,8 @@ impl Desks {
         match paper {
             Paper::Note(note) => seen.note_page(note),
             Paper::NoteName(name) => Some(seen.name_page(desk.naming_of(name)?)),
+            // They belong to other sections.
+            Paper::Setting(..) | Paper::People(_) => None,
         }
     }
 }

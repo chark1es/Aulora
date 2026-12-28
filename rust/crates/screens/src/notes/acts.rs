@@ -204,7 +204,7 @@ impl Client {
                 }
                 vec![]
             }
-            Act::Make => self.make(account, now),
+            Act::Make => self.finish_name(account, now),
             Act::Done(note) => {
                 self.close_notes(account, &Pane::Write(note.clone()));
                 vec![]
@@ -294,7 +294,7 @@ impl Client {
     }
 
     /// Someone is done with a name.
-    fn make(&mut self, account: u64, now: Clock) -> Vec<Do> {
+    fn finish_name(&mut self, account: u64, now: Clock) -> Vec<Do> {
         let Some(desk) = self.sections.notes.get_mut(account) else {
             return vec![];
         };
