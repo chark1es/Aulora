@@ -37,6 +37,7 @@ use crate::{
     loads::{self, Loads},
     saves::{Came, Save, Saves},
     search::Searches,
+    telling::others_read_file,
     uploads::{self, Uploads},
     words::refusal,
 };
@@ -454,6 +455,13 @@ impl Drive {
             .uploads
             .add(&mut self.hub, folder, files, place, people);
         (batch, self.finish(now))
+    }
+
+    /// Whether anybody else can read a file, so that a [`Telling`](crate::Telling) is needed
+    /// before anything new gets into it. Also if nobody knows.
+    pub fn others_read(&self, file: &Id) -> bool {
+        let file = self.known(file);
+        file.is_none_or(|file| others_read_file(file, &self.hub.me))
     }
 
     /// Uploads a new version of a file, over the one that is shown.

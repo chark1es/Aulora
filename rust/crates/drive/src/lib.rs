@@ -20,6 +20,7 @@ mod loads;
 mod runner;
 mod saves;
 mod search;
+mod telling;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -35,6 +36,7 @@ use aulora_api::{
     files::{Saved, Shelf},
 };
 
+pub use aulora_client_clean::Doing;
 pub use aulora_conversation::{Asker, Changer, Now};
 
 pub use self::{
@@ -49,6 +51,7 @@ pub use self::{
     loads::{Going as Leaving, To},
     runner::{Disk, Runner, Step},
     search::Search,
+    telling::{Ask, Finding, Take, Telling, others_read},
     uploads::{Batch, Goal, Going, Source, Stage},
     words::{refusal, typed},
 };

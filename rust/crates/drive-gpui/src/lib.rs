@@ -1,6 +1,7 @@
 //! The files of an account in the desktop app: a first page to find them, and a screen for an
 //! open one. `aulora-drive` decides what is there and what may be done. See the README.
 
+mod adding;
 mod browser;
 mod look;
 mod model;

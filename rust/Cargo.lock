@@ -783,6 +783,7 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-clean",
  "aulora-client-files",
  "aulora-conversation",
  "aulora-storage",

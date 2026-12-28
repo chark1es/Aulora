@@ -15,6 +15,7 @@ The rules for a single file are in [`aulora-client-files`](../client-files/READM
 | [`Sheet`](src/file.rs) | An open file: content, pages, versions, conflicts, links, and what isn't saved |
 | [`Change`](src/changes.rs), [`saves`](src/saves.rs) | A new name, place or reader; and new content, which has to arrive exactly once |
 | [`uploads`](src/uploads.rs), [`loads`](src/loads.rs) | Files on their way, in either direction |
+| [`Telling`](src/telling.rs) | Which question comes before others can read a picture that says where it was taken |
 | [`Google`](src/google.rs), [`Doc`](src/docs.rs) | Picks, links and notices; and open Google Docs, Sheets and Slides |
 | [`keeps`](src/keeps.rs) | What can be read without a connection |
 

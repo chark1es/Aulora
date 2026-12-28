@@ -15,14 +15,13 @@ use aulora_api::{
     attachments::Variant,
     files::{FilePlace, Person},
 };
-use aulora_client_files::{
-    making,
-    viewer::{Can, Pdf},
-};
-use aulora_drive::{Disk, Drive, Keeper, Now, Out, Part, Runner, Say, Source, Step, To};
+use aulora_client_files::viewer::{Can, Pdf};
+use aulora_drive::{Disk, Drive, Keeper, Now, Out, Part, Runner, Say, Step, To, others_read};
 use aulora_feature::Access;
-use aulora_local_files::{disk, download, folder, picture};
+use aulora_local_files::{disk, download, picture};
 use gpui::{App, Context, Entity, EventEmitter, RenderImage, Subscription, Task};
+
+use crate::adding::{Adding, Batch, Chosen, Goal, gather};
 
 /// This app has editors, and the server draws pages of a PDF for it.
 const CAN: Can = Can {
@@ -36,8 +35,6 @@ pub const MOST_SHOWN: i64 = 60 * 1024 * 1024;
 /// Of a picture of a page. Hardly one is larger.
 const MOST_PAGE: u64 = 16 * 1024 * 1024;
 const NOT_WRITTEN: &str = "This file couldn’t be saved here. Is there enough space?";
-const TOO_MANY: &str = "Only the first 2,000 files of this folder were added.";
-const NOTHING: &str = "There is no file in it that can be added.";
 
 /// Something that a view may have to follow.
 #[derive(Clone, Debug)]
@@ -429,52 +426,87 @@ impl Files {
 
     // What someone adds.
 
-    /// Adds files and whole folders that someone chose or dropped.
+    /// Adds files and whole folders that someone chose or dropped. If others will read them and
+    /// one says where it was taken, nothing leaves, and all of them come back for the question.
     pub fn add(
         &mut self,
         paths: Vec<PathBuf>,
         place: FilePlace,
         people: Vec<Person>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Task<Option<Adding>> {
+        let into = self
+            .drive(cx)
+            .is_none_or(|drive| others_read(&place, &people, drive.me()));
+        let goal = Goal::New(place, people);
+        self.bring(move || gather(&paths, into), goal, cx)
+    }
+
+    /// Uploads a new version of a file, or gives it back in the same way.
+    pub fn replace(
+        &mut self,
+        file: Id,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<Adding>> {
+        let into = self.drive(cx).is_none_or(|drive| drive.others_read(&file));
+        let look = move || match Chosen::look(&path, into) {
+            Ok(own) => {
+                let batch = Batch {
+                    folder: None,
+                    files: vec![own],
+                };
+                (vec![batch], None)
+            }
+            Err(why) => (vec![], Some(why)),
+        };
+        self.bring(look, Goal::Over(file), cx)
+    }
+
+    fn bring(
+        &mut self,
+        look: impl FnOnce() -> (Vec<Batch>, Option<String>) + Send + 'static,
+        goal: Goal,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<Adding>> {
         let executor = cx.background_executor();
-        let found = executor.spawn(async move { gather(&paths) });
+        let found = executor.spawn(async move { look() });
         cx.spawn(async move |this, cx| {
             let (batches, problem) = found.await;
-            let _ = this.update(cx, |this, cx| {
-                for (folder, files) in batches {
-                    this.with(cx, |drive, now| {
-                        drive.upload(folder, files, &place, &people, now)
-                    });
-                }
+            let asks = this.update(cx, |this, cx| {
                 if let Some(problem) = problem {
                     cx.emit(Heard(Say::Tell(problem)));
                 }
+                this.send(Adding::new(batches, goal), cx)
             });
+            asks.ok().flatten()
         })
-        .detach();
     }
 
-    /// Uploads a new version of a file.
-    pub fn replace(&mut self, file: Id, path: PathBuf, cx: &mut Context<Self>) {
-        let executor = cx.background_executor();
-        let picked = executor.spawn(async move { disk::look(&path).map(source) });
-        cx.spawn(async move |this, cx| {
-            let picked = picked.await;
-            let _ = this.update(cx, |this, cx| {
-                let result = match picked {
-                    Ok(source) => {
-                        let begun = this.with(cx, |drive, now| drive.replace(&file, source, now));
-                        begun.unwrap_or(Ok(0)).map(drop)
-                    }
-                    Err(why) => Err(why),
-                };
-                if let Err(why) = result {
-                    cx.emit(Heard(Say::Tell(why)));
+    /// Lets these files go, unless there is still something to ask.
+    pub fn send(&mut self, adding: Adding, cx: &mut Context<Self>) -> Option<Adding> {
+        let (goal, going) = match adding.settle() {
+            Ok(settled) => settled,
+            Err(adding) => return Some(adding),
+        };
+        for (folder, files) in going {
+            match &goal {
+                Goal::New(place, people) => {
+                    self.with(cx, |drive, now| {
+                        drive.upload(folder, files, place, people, now)
+                    });
                 }
-            });
-        })
-        .detach();
+                Goal::Over(file) => {
+                    for (source, _) in files {
+                        let begun = self.with(cx, |drive, now| drive.replace(file, source, now));
+                        if let Some(Err(why)) = begun {
+                            cx.emit(Heard(Say::Tell(why)));
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 }
 
@@ -529,61 +561,6 @@ fn put(targets: &Mutex<HashMap<u64, PathBuf>>, part: &Part) -> std::io::Result<O
     // Others may write meanwhile.
     drop(targets);
     download::write(&target, part.from, &part.bytes.0, part.is_last)
-}
-
-fn source(picked: aulora_conversation::Picked) -> Source {
-    Source {
-        source: picked.source,
-        name: picked.name,
-        mime: picked.mime,
-        size: picked.size,
-        modified: picked.modified,
-    }
-}
-
-/// The name of a folder that was added, or nothing for single files, and what is in it. Each
-/// file comes with the folder that it lies in.
-type Found = (Option<String>, Vec<(Source, String)>);
-
-/// Looks at everything that someone chose, and into folders.
-fn gather(paths: &[PathBuf]) -> (Vec<Found>, Option<String>) {
-    let mut problem = None;
-    let (mut single, mut batches) = (vec![], vec![]);
-    for path in paths {
-        if !path.is_dir() {
-            match disk::look(path) {
-                Ok(picked) => single.push((source(picked), String::new())),
-                Err(why) => problem = Some(why),
-            }
-            continue;
-        }
-        let walked = folder::walk(path).unwrap_or_default();
-        if walked.is_cut {
-            problem = Some(TOO_MANY.into());
-        } else if !walked.unread.is_empty() {
-            problem = Some(format!(
-                "These can’t be read: {}.",
-                walked.unread.join(", ")
-            ));
-        }
-        // What the server takes no file of isn't worth a line for each.
-        let files = walked.files.into_iter();
-        let files = files.map(|(picked, within)| (source(picked), within));
-        let files: Vec<_> = files
-            .filter(|(own, _)| making::format(&own.name, &own.mime).is_some())
-            .collect();
-        if files.is_empty() {
-            problem = Some(NOTHING.into());
-        } else {
-            let name = path.file_name().map(|name| name.to_string_lossy());
-            let name = name.unwrap_or_default().into_owned();
-            batches.push((Some(name), files));
-        }
-    }
-    if !single.is_empty() {
-        batches.push((None, single));
-    }
-    (batches, problem)
 }
 
 /// Where a download is offered to go.

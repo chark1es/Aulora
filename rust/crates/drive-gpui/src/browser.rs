@@ -1,7 +1,10 @@
 //! The first page of the files: search, what was used last, what others shared, the channels,
 //! and the files of whatever is chosen there, with everything that can be done with each.
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+};
 
 use aulora_account::Account;
 use aulora_api::{
@@ -14,7 +17,7 @@ use aulora_client_files::{
     shelf::{Badge, badge},
     words::clean,
 };
-use aulora_drive::{Batch, Change, Drive, Fresh, Say, Stage, To};
+use aulora_drive::{Batch, Change, Drive, Fresh, Say, Stage, Take, To};
 use aulora_ui_gpui::{
     Field,
     features::{Host, Place},
@@ -28,12 +31,14 @@ use gpui::{
 use jiff::tz::TimeZone;
 
 use crate::{
+    adding::{Adding, LEFT},
     model::{Files, Heard, downloads},
     route_to,
     section::{Section, age, detail},
 };
 
 const NO_DIALOG: &str = "The window for choosing a file couldn’t be opened.";
+const LOOKING: &str = "Looking at the files…";
 const SEARCH: &str = "Search files by name";
 /// People that are offered at once.
 const OFFERED: usize = 8;
@@ -78,6 +83,12 @@ pub struct Browser {
     /// The file whose options are open.
     chosen: Option<Id>,
     form: Option<Form>,
+    /// Files that wait for an answer, the first ones first.
+    asking: VecDeque<Adding>,
+    /// Where the question is.
+    asks: FocusHandle,
+    /// What gets the keyboard once it is drawn.
+    next: Option<FocusHandle>,
     /// What came of the last thing, and whether it is a problem.
     said: Option<(SharedString, bool)>,
     /// A file that was just deleted, to bring it back.
@@ -128,6 +139,9 @@ impl Browser {
             looked: SharedString::default(),
             chosen: None,
             form: None,
+            asking: VecDeque::new(),
+            asks: cx.focus_handle(),
+            next: None,
             said: None,
             deleted: None,
             making: None,
@@ -256,8 +270,54 @@ impl Browser {
     fn add(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let place = self.section.place();
         self.said = None;
-        self.files
-            .update(cx, |files, cx| files.add(paths, place, vec![], cx));
+        if place != FilePlace::Private {
+            self.say(LOOKING, false);
+        }
+        let files = self.files.clone();
+        let adds = files.update(cx, |files, cx| files.add(paths, place, vec![], cx));
+        cx.spawn(async move |this, cx| {
+            let asks = adds.await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .said
+                    .as_ref()
+                    .is_some_and(|(words, _)| **words == *LOOKING)
+                {
+                    this.said = None;
+                }
+                if let Some(asks) = asks {
+                    this.asking.push_back(asks);
+                    this.next = Some(this.asks.clone());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Someone answers the question about files that say where they were taken.
+    fn answer(&mut self, take: Option<Take>, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut adding) = self.asking.pop_front() else {
+            return;
+        };
+        match take {
+            Some(take) => {
+                adding.answer(take);
+                let files = self.files.clone();
+                let asks = files.update(cx, |files, cx| files.send(adding, cx));
+                if let Some(asks) = asks {
+                    self.asking.push_front(asks);
+                }
+            }
+            None => self.say(LEFT, false),
+        }
+        // The button that was pressed is gone.
+        self.next = Some(if self.asking.is_empty() {
+            self.focus.clone()
+        } else {
+            self.asks.clone()
+        });
         cx.notify();
     }
 
@@ -387,6 +447,7 @@ impl Browser {
                 }
                 self.send(cx);
             }
+            "escape" if self.asks.contains_focused(w, cx) => self.answer(None, w, cx),
             "escape" if self.form.is_some() || self.chosen.is_some() => {
                 if self.form.take().is_none() {
                     self.chosen = None;
@@ -1033,6 +1094,14 @@ impl Focusable for Browser {
 
 impl Render for Browser {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Whoever types elsewhere meanwhile goes on there.
+        if let Some(next) = self
+            .next
+            .take()
+            .filter(|_| self.focus.contains_focused(w, cx))
+        {
+            w.focus(&next, cx);
+        }
         let cx = &*cx;
         let colors = self.host.colors(cx);
         let page = div()
@@ -1117,6 +1186,9 @@ impl Render for Browser {
                             .children(moving),
                     )
                 })
+                .children(self.asking.front().and_then(|asking| {
+                    asking.draw(colors, |name| self.id(name), &self.asks, cx, Self::answer)
+                }))
                 .children(self.form(account, w, cx))
                 .children(words.map(|words| {
                     let status = kit::status(colors, self.id("standing"), words, gone);

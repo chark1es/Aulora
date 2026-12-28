@@ -15,7 +15,7 @@ use aulora_client_files::{
     viewer::{Pdf, Shown, Viewer},
     words::{clean, size},
 };
-use aulora_drive::{Drive, Fresh, Say, Sheet, typed};
+use aulora_drive::{Drive, Fresh, Say, Sheet, Take, typed};
 use aulora_ui_gpui::{
     Field,
     features::Host,
@@ -29,6 +29,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 
 use crate::{
+    adding::{Adding, LEFT},
     browser::save_as,
     look::{
         Line, Look, Spot, Table, cell_change, letters, line_change, lines, name_of, tables,
@@ -105,6 +106,12 @@ pub struct FileView {
     page: usize,
     /// Pages whose text was asked for, and of which version.
     texts: (Option<i64>, HashSet<u32>),
+    /// A new version that waits for an answer.
+    asking: Option<Adding>,
+    /// Where the question is.
+    asks: FocusHandle,
+    /// What gets the keyboard once it is drawn.
+    next: Option<FocusHandle>,
     said: Option<(SharedString, bool)>,
     acts: Vec<u64>,
     zone: TimeZone,
@@ -154,6 +161,9 @@ impl FileView {
             picture: None,
             page: 0,
             texts: (None, HashSet::new()),
+            asking: None,
+            asks: cx.focus_handle(),
+            next: None,
             said: None,
             acts: vec![],
             zone: TimeZone::system(),
@@ -443,6 +453,11 @@ impl FileView {
         if stroke.modifiers != Modifiers::default() || event.is_held {
             return;
         }
+        if stroke.key == "escape" && self.asks.contains_focused(w, cx) {
+            self.answer(None, w, cx);
+            cx.stop_propagation();
+            return;
+        }
         let field = match &self.editing {
             Some(Editing::Line(_, field) | Editing::Cell(_, _, field)) => field.clone(),
             None => return,
@@ -519,15 +534,42 @@ impl FileView {
             let Ok(Ok(Some(paths))) = chosen.await else {
                 return;
             };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let begun = this.update(cx, |this, cx| {
+                let id = this.id.clone();
+                this.files
+                    .update(cx, |files, cx| files.replace(id, path, cx))
+            });
+            let Ok(begun) = begun else { return };
+            let asks = begun.await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(path) = paths.into_iter().next() {
-                    let id = this.id.clone();
-                    this.files
-                        .update(cx, |files, cx| files.replace(id, path, cx));
+                if asks.is_some() {
+                    this.asking = asks;
+                    this.next = Some(this.asks.clone());
+                    cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    /// Someone answers the question about a new version that says where it was taken.
+    fn answer(&mut self, take: Option<Take>, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut adding) = self.asking.take() else {
+            return;
+        };
+        match take {
+            Some(take) => {
+                adding.answer(take);
+                let files = self.files.clone();
+                self.asking = files.update(cx, |files, cx| files.send(adding, cx));
+            }
+            None => self.said = Some((LEFT.into(), false)),
+        }
+        self.next = Some(self.focus.clone());
+        cx.notify();
     }
 
     fn open_side(&mut self, side: Beside, cx: &mut Context<Self>) {
@@ -1354,6 +1396,14 @@ impl Focusable for FileView {
 
 impl Render for FileView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Whoever types elsewhere meanwhile goes on there.
+        if let Some(next) = self
+            .next
+            .take()
+            .filter(|_| self.focus.contains_focused(w, cx))
+        {
+            w.focus(&next, cx);
+        }
         let cx = &*cx;
         let colors = self.host.colors(cx);
         let page = div()
@@ -1379,6 +1429,9 @@ impl Render for FileView {
         let stop = sheet.stop().and_then(|stop| self.stopped(stop, sheet, cx));
         page.child(self.head(sheet, account, cx))
             .children(said)
+            .children(self.asking.as_ref().and_then(|asking| {
+                asking.draw(colors, |name| self.id(name), &self.asks, cx, Self::answer)
+            }))
             .children(stop)
             .child(
                 div()

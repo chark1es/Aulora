@@ -369,6 +369,25 @@ fn a_list_follows_its_stream_and_two_views_share_it() {
 }
 
 #[test]
+fn it_knows_which_files_others_can_read() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    let mut shared = file("shared", 1);
+    shared["people"] = json!([{"user": "theo", "edit": false}]);
+    let mut open = file("open", 1);
+    open["place"] = json!({"kind": "channel", "id": "trail"});
+    let mut theirs = file("theirs", 1);
+    theirs["owner"] = json!("theo");
+    let page = json!({"files": [file("own", 1), shared, open, theirs], "next": null});
+    app.snapshot("files:user:mira", page);
+    assert!(!app.drive.others_read(&id("own")));
+    // Also one that nobody knows here.
+    for name in ["shared", "open", "theirs", "elsewhere"] {
+        assert!(app.drive.others_read(&id(name)), "{name}");
+    }
+}
+
+#[test]
 fn a_list_says_how_old_it_is_after_a_restart_and_goes_with_the_access() {
     let shelf = Shelf::Channel(id("trail"));
     let mut app = App::online();
