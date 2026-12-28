@@ -641,8 +641,8 @@ fn paragraph_at(tab: &Tab, at: usize) -> Done<Paragraph> {
 fn ends(tab: &Tab, value: &Value) -> Done<Vec<usize>> {
     let (start, end) = range(tab, value)?;
     let mut found = Vec::new();
-    for at in start..tab.units.len() {
-        if matches!(tab.units[at].what, What::End(_)) {
+    for (at, unit) in tab.units.iter().enumerate().skip(start) {
+        if matches!(unit.what, What::End(_)) {
             found.push(at);
             if at + 1 >= end {
                 break;
