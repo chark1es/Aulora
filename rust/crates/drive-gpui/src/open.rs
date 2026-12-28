@@ -8,6 +8,10 @@ use aulora_api::{
     documents::{Content, Edits},
     files::{Decision, Side},
 };
+use aulora_client_edit::{
+    look::{text_change, with_steps},
+    told::{did, fits_anywhere},
+};
 use aulora_client_files::{
     history,
     rights::Rights,
@@ -28,17 +32,17 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 
-use self::link::Supplying;
+use self::{frame::Frame, link::Supplying};
 use crate::{
     adding::{Adding, LEFT},
     browser::save_as,
-    look::{text_change, with_steps},
     model::{Files, Heard, MOST_SHOWN, Picture},
     paper::{Held, Paper, Shows, Works},
     route_to,
     section::{age, moment},
 };
 
+mod frame;
 mod link;
 
 /// Longer texts are shown, and changed elsewhere.
@@ -48,6 +52,7 @@ const LINES: usize = 40;
 /// So many pages are drawn at once.
 const PAGES: usize = 3;
 
+const SIGNED_OUT: &str = "You aren’t signed in here any more.";
 const ON_ITS_WAY: &str = "The new version is on its way. It is shown here once it is saved.";
 const TOO_LONG: &str = "This text is too long to be changed here.";
 const ODD_LINES: &str = "This text has line ends that can’t be changed here yet.";
@@ -86,6 +91,9 @@ pub struct FileView {
     looking: Option<i64>,
     paper: Paper,
     writing: Option<Writing>,
+    /// The version of a picture that somebody wants to turn, until its size is here.
+    framing: Option<i64>,
+    frame: Option<Frame>,
     /// The picture's version, and its number in the model.
     picture: Option<(i64, u64)>,
     /// The first page of a PDF that is shown.
@@ -121,12 +129,13 @@ impl FileView {
             }),
             cx.subscribe(&files, |this, _, heard: &Heard, cx| this.hear(&heard.0, cx)),
             cx.on_release(|this, cx| {
+                this.forget_frame(cx);
                 let (id, picture) = (this.id.clone(), this.picture);
                 this.files.update(cx, |files, cx| {
                     if let Some((_, view)) = picture {
                         files.close_picture(view, cx);
                     }
-                    files.close_pages(&id);
+                    files.close_pages(&id, cx);
                     files.call(cx, |drive, now| drive.close_file(&id, now));
                 });
             }),
@@ -145,6 +154,8 @@ impl FileView {
             looking: None,
             paper: Paper::new(),
             writing: None,
+            framing: None,
+            frame: None,
             picture: None,
             page: 0,
             texts: (None, HashSet::new()),
@@ -211,7 +222,7 @@ impl FileView {
                 self.said = Some((why.clone().into(), true));
             }
             // Others' changes are in it. What is on screen is no longer what is saved.
-            Say::Reread(file) if *file == self.id => self.paper.grows_old(),
+            Say::Reread(file) if *file == self.id => self.paper.grows_old(cx),
             // The words are nowhere else any more. They stay on screen until someone took them.
             Say::Rescue(all) => {
                 let own = all.iter().find(|one| one.file == self.id);
@@ -236,6 +247,7 @@ impl FileView {
             // Nobody is signed in there any more.
             self.paper.clear();
             self.writing = None;
+            self.forget_frame(cx);
             return;
         };
         if sheet.fresh().is_gone() {
@@ -243,6 +255,7 @@ impl FileView {
             let typed = self.paper.typed(cx);
             self.paper.clear();
             self.writing = None;
+            self.forget_frame(cx);
             if let Some(typed) = typed {
                 cx.write_to_clipboard(ClipboardItem::new_string(typed));
                 self.said = Some((RESCUED.into(), true));
@@ -256,12 +269,14 @@ impl FileView {
         let content = revision.and_then(|revision| {
             let (there, all) = sheet.progress(revision);
             let whole = all == Some(there);
-            Some((revision, sheet.content_of(revision).filter(|_| whole)?))
+            // A picture has nothing to be read. Its bytes are what is shown.
+            let read = |content: &&Content| whole && !matches!(content, Content::Picture(_));
+            Some((revision, sheet.content_of(revision).filter(read)?))
         });
         let known = self.paper.held.as_ref().map(|held| held.version.clone());
         // Whoever types has more on screen than the server. That comes with a later version.
         let types = sheet.unsaved().is_some() && sheet.stop().is_none() && known.is_some();
-        let types = types || self.paper.is_changing();
+        let types = types || self.paper.is_changing(cx);
         let new = content.map(|(revision, content)| (revision.to_string(), content));
         let new = new.filter(|(version, _)| known.as_ref() != Some(version) && !types);
         let unsaved = sheet.unsaved();
@@ -288,6 +303,7 @@ impl FileView {
             });
             self.picture = Some((revision, view));
         }
+        self.follow_frame(cx);
         self.show_pages(cx);
         let name: SharedString = self.name(cx).into();
         if name != self.named {
@@ -298,12 +314,15 @@ impl FileView {
 
     /// The version whose picture has to be loaded, if it is another one than before.
     fn wanted_picture(&self, sheet: &Sheet) -> Option<i64> {
+        // Whoever turns a picture goes on with the one that they see.
+        if self.frame.is_some() || self.framing.is_some() {
+            return None;
+        }
         let (file, shown) = (sheet.file()?, sheet.shown()?);
-        let is_new = self
-            .picture
-            .is_none_or(|(revision, _)| revision != file.revision);
+        let wanted = self.looking.unwrap_or(file.revision);
+        let is_new = self.picture.is_none_or(|(revision, _)| revision != wanted);
         let fits = file.size <= MOST_SHOWN;
-        (shown.viewer == Viewer::Picture && shown.bytes && is_new && fits).then_some(file.revision)
+        (shown.viewer == Viewer::Picture && shown.bytes && is_new && fits).then_some(wanted)
     }
 
     // Typing into a text.
@@ -368,7 +387,7 @@ impl FileView {
         let result = self.files.update(cx, |files, cx| {
             files.with(cx, |drive, now| drive.edit(&id, edits, now))
         });
-        result.unwrap_or_else(|| Err("You aren’t signed in here any more.".into()))
+        result.unwrap_or_else(|| Err(SIGNED_OUT.into()))
     }
 
     // Pages of a PDF.
@@ -493,7 +512,10 @@ impl FileView {
             return;
         }
         self.looking = revision;
-        if let Some(revision) = revision {
+        let shown = self.sheet(cx).and_then(Sheet::shown);
+        let is_picture = shown.is_some_and(|it| it.viewer == Viewer::Picture);
+        // The bytes of a picture are loaded as soon as another version is wanted.
+        if let Some(revision) = revision.filter(|_| !is_picture) {
             let id = self.id.clone();
             self.call(cx, |drive, now| drive.read_version(&id, revision, now));
         }
@@ -635,6 +657,9 @@ impl FileView {
                 this.open_side(Beside::Conflicts, cx);
             })
         });
+        let turns = self
+            .can_frame(sheet, online)
+            .then(|| self.button("frame-begin", "Turn or crop", true, cx, Self::begin_frame));
         let back = self.looking.map(|_| {
             self.button(
                 "current",
@@ -693,6 +718,7 @@ impl FileView {
                             this.open_side(Beside::History, cx);
                         }),
                     )
+                    .children(turns)
                     .children(conflicts),
             )
             .children(self.links(sheet, account, cx))
@@ -719,11 +745,28 @@ impl FileView {
             .unwrap_or_default();
         let is_text = self.writing.is_some();
         let conflict = matches!(stop, Stop::Conflict(_));
+        let unsaved = sheet.unsaved();
+        // Everything that isn't there is named, also what isn't a word, such as a turn.
+        let done = unsaved.as_ref().map(did).unwrap_or_default();
+        let again = unsaved.filter(|edits| !conflict && fits_anywhere(edits));
         let ways = [
             (is_text && !conflict).then(|| {
                 self.button("mine", "Put my text over it", true, cx, |this, cx| {
                     this.settle(true, cx);
                 })
+            }),
+            again.map(|edits| {
+                self.button(
+                    "again",
+                    "Do it on this version",
+                    true,
+                    cx,
+                    move |this, cx| {
+                        let (id, edits) = (this.id.clone(), edits.clone());
+                        this.call(cx, |drive, now| drive.go_on(&id, Some(edits), now));
+                        cx.notify();
+                    },
+                )
             }),
             matches!(stop, Stop::Moved { .. }).then(|| {
                 self.button("beside", "Save mine beside it", true, cx, |this, cx| {
@@ -758,12 +801,9 @@ impl FileView {
                 .px_6()
                 .py_3()
                 .child(kit::status(colors, self.id("stop"), words, true))
-                .when(!own.is_empty(), |x| {
-                    x.child(
-                        kit::note(colors, self.id("typed"), format!("You typed: {own}"))
-                            .line_clamp(4),
-                    )
-                })
+                .children(done.into_iter().enumerate().map(|(at, words)| {
+                    kit::note(colors, self.id(&format!("did.{at}")), words).line_clamp(4)
+                }))
                 .child(
                     div()
                         .flex()
@@ -812,7 +852,8 @@ impl FileView {
         };
         let now = self.files.read(cx).server_time(cx);
         let user = &account.kept.user;
-        let has_content = sheet.content().is_some() || self.paper.held.is_some();
+        let is_picture = sheet.shown().is_some_and(|it| it.viewer == Viewer::Picture);
+        let has_content = is_picture || sheet.content().is_some() || self.paper.held.is_some();
         let row = |version: &aulora_api::files::Version| {
             let rights = Rights { file, user };
             let read = history::read(version, rights);
@@ -929,11 +970,15 @@ impl FileView {
             return say("Loading…".into(), false);
         };
         let revision = self.looking.or(sheet.file().map(|file| file.revision));
-        if let Some(why) = revision.and_then(|revision| sheet.problem(revision)) {
+        let problem = revision.and_then(|revision| sheet.problem(revision));
+        if let Some(why) = problem.filter(|_| shown.viewer != Viewer::Picture) {
             return say(why.to_owned().into(), true);
         }
         match shown.viewer {
-            Viewer::Picture => self.drawn_picture(sheet, say, cx),
+            Viewer::Picture => match &self.frame {
+                Some(frame) => self.drawn_frame(frame, sheet, cx),
+                None => self.drawn_picture(sheet, say, cx),
+            },
             Viewer::Pages(Pdf::Server) => self.drawn_pages(sheet, colors, cx),
             Viewer::Pages(_) | Viewer::Nothing => say(BROKEN.into(), false),
             Viewer::Text(_) | Viewer::Grid | Viewer::Word | Viewer::Workbook | Viewer::Deck => {
@@ -1134,8 +1179,27 @@ impl Shows for FileView {
         self.looking.is_none() && shown.is_some_and(|shown| shown.edit)
     }
 
+    fn may_restructure(&self, cx: &App) -> bool {
+        let online = self.files.read(cx).drive(cx).is_some_and(Drive::is_online);
+        let held = self.paper.held.as_ref().map(|held| held.version.as_str());
+        let newest = self.sheet(cx).is_some_and(|sheet| {
+            let now = sheet.file().map(|file| file.revision.to_string());
+            sheet.saving() == State::Saved && now.as_deref() == held
+        });
+        online && newest && self.may_change(cx)
+    }
+
     fn send(&mut self, edits: Edits, cx: &mut Context<Self>) -> Result<(), String> {
-        self.edit(edits, cx)
+        // The places in it are those of the version on screen, which others can have replaced.
+        let held = self.paper.held.as_ref();
+        let Some(seen) = held.and_then(|held| held.version.parse().ok()) else {
+            return self.edit(edits, cx);
+        };
+        let id = self.id.clone();
+        let result = self.files.update(cx, |files, cx| {
+            files.with(cx, |drive, now| drive.edit_seen(&id, seen, edits, now))
+        });
+        result.unwrap_or_else(|| Err(SIGNED_OUT.into()))
     }
 
     fn complain(&mut self, why: String) {
@@ -1154,7 +1218,8 @@ impl Shows for FileView {
 impl Works for FileView {
     fn revision(&self, cx: &App) -> u64 {
         // A new version that waits for an answer is nowhere else either.
-        self.paper.revision(cx) + u64::from(self.asking.is_some())
+        let waits = self.asking.is_some() || self.frame.as_ref().is_some_and(Frame::is_changed);
+        self.paper.revision(cx) + u64::from(waits)
     }
 }
 

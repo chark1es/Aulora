@@ -796,6 +796,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-edit"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+]
+
+[[package]]
 name = "aulora-client-emoji"
 version = "0.1.0"
 
@@ -1026,6 +1033,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-clean",
+ "aulora-client-edit",
  "aulora-client-files",
  "aulora-conversation",
  "aulora-storage",
@@ -1039,6 +1047,7 @@ version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
+ "aulora-client-edit",
  "aulora-client-files",
  "aulora-conversation",
  "aulora-drive",
