@@ -8,6 +8,8 @@ mod canvas;
 mod cells;
 mod doc;
 mod find;
+#[cfg(feature = "fixtures")]
+pub mod fixtures;
 mod grid;
 mod half;
 mod managing;
@@ -27,7 +29,7 @@ use aulora_api::{
 };
 use aulora_client_edit::region::Region;
 use aulora_client_files::words::clean;
-use aulora_feature::{Access, HostAccount as _, account};
+use aulora_feature::{Access, HostAccount as _, account, numbered};
 use aulora_ui_gpui::{
     features::{Feature, Host, Manifest, Screen},
     kit,
@@ -82,6 +84,18 @@ pub struct DriveFeature;
 /// in it, because its tab says so by itself, and neither is what [`Feature::busy`] names.
 pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
     known(account, cx)?.read(cx).drive(cx)?.unsaved_mark()
+}
+
+/// The account isn't in the workspace any more. Erases what this computer keeps of its files, also
+/// if nobody has looked at any since the start. It can be called again and again.
+pub fn left(account: u64, cx: &mut App) {
+    if known(account, cx).is_some() {
+        // They follow the account themselves.
+        return;
+    }
+    if let Some(access) = numbered(account, cx) {
+        files(&access, cx);
+    }
 }
 
 impl Feature for DriveFeature {

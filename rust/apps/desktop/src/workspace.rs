@@ -135,11 +135,19 @@ impl Screen for WorkspaceScreen {
     }
     fn part(&self, focus: Option<&FocusHandle>, cx: &App) -> Option<String> {
         let view = self.0.read(cx);
-        view.chat.as_ref()?.read(cx).part(focus, cx)
+        let chat = view.chat.as_ref();
+        let part = chat.and_then(|chat| chat.read(cx).part(focus, cx));
+        if focus == Some(&view.filter.focus_handle(cx)) {
+            return Some(format!("{FILTER} {}", part.unwrap_or_default()));
+        }
+        part
     }
     fn come_back(&self, part: &str, cx: &mut App) {
         self.0.update(cx, |view, cx| {
-            view.part = Some(part.to_owned());
+            let rest = part.strip_prefix(FILTER);
+            view.enters_filter = rest.is_some();
+            let part = rest.unwrap_or(part).trim();
+            view.part = Some(part.to_owned()).filter(|part| !part.is_empty());
             view.go_back(cx);
         });
     }
@@ -175,6 +183,7 @@ struct WorkspaceView {
     menu: Option<menu::Shown>,
     /// Where someone was before the window closed, until that is there again.
     part: Option<String>,
+    enters_filter: bool,
     moves: moves::Moves,
     acting: Acting,
     _follows: Vec<Subscription>,
@@ -186,6 +195,9 @@ enum Of {
     Channel(Id),
     Group(GroupKind),
 }
+
+/// The field over the list, for [`Screen::part`].
+const FILTER: &str = "filter";
 
 /// Where a click opens something.
 pub fn place_of(event: &ClickEvent, cx: &App) -> Place {
@@ -328,6 +340,7 @@ impl WorkspaceView {
             there: None,
             menu: None,
             part: None,
+            enters_filter: false,
             moves: moves::Moves::default(),
             acting: Acting::default(),
         }
@@ -376,6 +389,7 @@ impl WorkspaceView {
         self.go_back(cx);
     }
 
+    /// The next frame does the rest for the field over the list.
     fn go_back(&mut self, cx: &mut Context<Self>) {
         if let Some(chat) = &self.chat
             && let Some(part) = self.part.take()
@@ -776,6 +790,11 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_member = |account: &Account| account.lists.standing() == Standing::Member;
+        if self.enters_filter && self.account(cx).is_some_and(is_member) {
+            self.enters_filter = false;
+            w.focus(&self.filter.focus_handle(cx), cx);
+        }
         // The tab was chosen before its conversation was here.
         if self.focus.is_focused(w)
             && let Some(chat) = &self.chat

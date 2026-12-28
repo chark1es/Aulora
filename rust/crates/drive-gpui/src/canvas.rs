@@ -933,6 +933,8 @@ pub trait Slides: Shows {
             [colors.rule, colors.focus, colors.border].map(|color| Hsla::from(kit::color(color)));
         let picture = canvas(
             move |bounds, _, _| {
+                #[cfg(feature = "fixtures")]
+                crate::fixtures::drawn(bounds);
                 let own = View::fit(bounds, size);
                 view.set(own);
                 own

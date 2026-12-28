@@ -24,7 +24,7 @@ type Colors = &'static aulora_tokens::Palette;
 
 /// People that are offered at once.
 const OFFERED: usize = 8;
-const LOOKING: &str = "Looking at the picture first…";
+const LOOKING: &str = "Looking at the file first…";
 const COPYING: &str = "Making a copy for the others…";
 const COPIED: &str = "The others have a copy now. Your own file stays as it is, so there are two.";
 const DELETED: &str = "Deleted. You can bring it back for 30 days.";

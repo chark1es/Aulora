@@ -545,6 +545,21 @@ impl CallsView {
                 .child(div().flex().child(stay));
             all.push(notice.into_any_element());
         }
+        if let Some(words) = self.calling.read(cx).reduced() {
+            let undo = Command::UndoReduction;
+            let undo = self.tells("reduced.undo", "Undo", Kind::Other, undo, cx);
+            let read = self.act("reduced.read", "Dismiss", Kind::Other, cx, |this, _, cx| {
+                this.calling
+                    .update(cx, |calling, cx| calling.accept_reduction(cx));
+            });
+            let notice = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(kit::status(colors, self.id("reduced"), words, true))
+                .child(div().flex().gap_2().child(undo).child(read));
+            all.push(notice.into_any_element());
+        }
         let waits = self.calling.read(cx).guests_wait(cx);
         // The panel says it too, with the answers.
         if let Some(words) = waits.filter(|_| self.beside != Some(Beside::Guests)) {
@@ -566,6 +581,7 @@ impl CallsView {
             all.push(notice.into_any_element());
         }
         all.extend(self.background_question(view, cx));
+        all.extend(self.background_offer(view, cx));
         let said = view.problems.iter();
         let said = said.filter(|one| **one != Problem::BackgroundUnavailable);
         let said = said.map(words::problem);
@@ -1165,7 +1181,7 @@ impl CallsView {
             (None, Some(Beside::Devices)) => {
                 let panel = self.panel("Devices", cx).child(self.level(cx));
                 let panel = panel.children(self.devices(view, cx));
-                Some(panel.children(self.tuning(cx)).into_any_element())
+                Some(panel.children(self.tuning(true, cx)).into_any_element())
             }
             (None, None) => None,
         };

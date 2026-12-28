@@ -72,7 +72,8 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
 - **Not everything is taken.** Another app can name any address. Paths, and addresses of this app itself, are
   refused, so that nobody can have it send its own files away.
 - **Saving.** A file is loaded into the private folder and then put into Android's Downloads. Other apps see it once
-  it is complete.
+  it is complete. "Open" then hands a film, a sound or a PDF to an app that shows it, by what the server found in the
+  file and never by its name.
 
 - **Pictures.** The first one of a message stands in its row, in a place that has the right size before it has come. A
   file has a screen of its own, with the picture in large. Android's `ImageDecoder` reads them in the size in which they

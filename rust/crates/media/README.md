@@ -129,10 +129,13 @@ only draws `transcriber`, and offers these:
   meanwhile, others see the person as muted, and what they chose stays. Don't use `Mute`
   for that: someone who was muted before would be heard afterwards.
 - **On phones** libwebrtc records by itself. The engine opens the microphone only once
-  someone can be heard: not muted, no notice pending, and the key down for push-to-talk.
+  someone wants to be heard: not muted, and no notice pending. With push-to-talk it is open and
+  silent until the key is down, or the first press would lose words. The system's dot shows it.
   So whoever joins muted is never asked for it, and can listen without it. Ask the system
   before the first `Mute(false)`, and don't send that if the person refuses. Once open it
   stays open for the call, and muting stops the track.
+  It plays by itself too, and LiveKit's SDK has no way to make one person louder or quieter. So there `Volume` 0 stops
+  the sound of a person, and any other number lets it through as it is.
 - **Pictures on phones.** `Engine::draw(tile, sink)` gives each new picture of a visible tile to the app, as three
   planes in memory that is only there for that call. Copy them once: with `Planes::write_nv12` into a `CVPixelBuffer`,
   or into three textures on Android. Turn by `rotation` first, and mirror after that. Set the sink again in each call.
@@ -142,6 +145,8 @@ only draws `transcriber`, and offers these:
 - **Microphones and speakers** are in `devices` during a call, or while
   `TestMicrophone(true)` runs a meter for the settings page, and `TestCamera(true)` shows people
   themselves before a call.
+- **The camera is off when someone joins,** in a video call too. It goes on once they turn it on, or if they have set
+  `join_with_camera`, which is off at first and counts for every call. `Camera` right after `Join` says it for one call.
 - **Backgrounds** run on computers. The app keeps a person's own picture, and gives it to `video::covers::Own`. One that can't keep up, at more than 100 ms for a picture, turns the camera off with
   `Problem::BackgroundTooSlow`. No picture leaves without its cover, not even then, and turning the camera on tries again.
 - **Whoever hid their background in 1.x** must not show their room without a word, and phones have no effects yet. The

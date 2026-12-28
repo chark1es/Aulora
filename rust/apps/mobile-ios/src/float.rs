@@ -11,9 +11,10 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
 use objc2_core_foundation::CGSize;
-use objc2_foundation::NSError;
+use objc2_foundation::{NSArray, NSError};
 use objc2_ui_kit::{
-    NSTextAlignment, UIFontTextStyleHeadline, UILabel, UIView, UIViewAutoresizing, UIViewController,
+    NSLayoutConstraint, NSTextAlignment, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel,
+    UIView, UIViewAutoresizing, UIViewController,
 };
 
 /// What this window tells, each in the main thread.
@@ -96,6 +97,8 @@ pub struct Small {
     holder: Retained<Holder>,
     /// Behind the picture, for whoever turns their camera off meanwhile.
     name: Retained<UILabel>,
+    /// Over the picture, at its lower edge.
+    words: Retained<UILabel>,
     /// The controller doesn't keep it.
     _delegate: Retained<Delegate>,
 }
@@ -137,6 +140,27 @@ impl Small {
         name.setFrame(holder.bounds());
         name.setAutoresizingMask(whole);
         holder.addSubview(&name);
+        // SAFETY: as above.
+        let small = unsafe { UIFontTextStyleFootnote };
+        let words = label(&string(""), small, 3, |p| p.text, mtm);
+        words.setBackgroundColor(Some(&color(|p| p.accent_soft)));
+        words.setHidden(true);
+        words.setTranslatesAutoresizingMaskIntoConstraints(false);
+        // Pictures come and go below it.
+        words.layer().setZPosition(1.);
+        holder.addSubview(&words);
+        let limits = [
+            words
+                .leadingAnchor()
+                .constraintEqualToAnchor(&holder.leadingAnchor()),
+            words
+                .trailingAnchor()
+                .constraintEqualToAnchor(&holder.trailingAnchor()),
+            words
+                .bottomAnchor()
+                .constraintEqualToAnchor(&holder.bottomAnchor()),
+        ];
+        NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
         under.addSubview(&holder);
 
         let delegate = Delegate::alloc(mtm).set_ivars(tells);
@@ -164,6 +188,7 @@ impl Small {
             content,
             holder,
             name,
+            words,
             _delegate: delegate,
         })
     }
@@ -197,6 +222,12 @@ impl Small {
 
     pub fn name(&self, words: &str) {
         self.name.setText(Some(&string(words)));
+    }
+
+    /// Something that they have to know, such as that nobody sees them any more.
+    pub fn says(&self, words: Option<&str>) {
+        self.words.setText(words.map(string).as_deref());
+        self.words.setHidden(words.is_none());
     }
 
     /// The window has the shape of the picture. iOS decides how large it is.
