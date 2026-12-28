@@ -1,4 +1,5 @@
 //! The boards that someone may open.
+use crate::search::Search;
 use aulora_api::{
     Id,
     access::Permission,
@@ -117,6 +118,7 @@ pub fn boards(shell: Shell) -> AnyView {
                 </Show>
             </div>
             <NewBoard open=making shell />
+            <Search shell boards=list />
         </div>
     }
     .into_any()

@@ -1,7 +1,7 @@
 //! One open board: its stream, and what someone does with it.
 use aulora_api::{
     Id,
-    board::{Board, BoardSnapshot, CardChange, CardSummary, ColumnOrder},
+    board::{Board, BoardSnapshot, CardChange, CardSummary, ColumnOrder, UpdateBoard},
 };
 use aulora_client_board::{Live, Rights, Slot, Step};
 use aulora_web_client::{StreamUpdate, Subscription};
@@ -146,6 +146,41 @@ impl Open {
                     live.answered(&sent, done);
                 }
             });
+        });
+    }
+
+    /// Changes the settings over what they are now. `done` hears whether it
+    /// worked. If not, the page says why.
+    pub fn set(
+        &self,
+        fill: impl FnOnce(&Board, &mut UpdateBoard),
+        done: impl FnOnce(bool) + 'static,
+    ) {
+        let command = self.live.with_untracked(|live| {
+            let board = live.as_ref()?.board();
+            let mut command = UpdateBoard {
+                board: board.id.clone(),
+                revision: board.revision,
+                name: None,
+                description: None,
+                columns: None,
+                labels: None,
+            };
+            fill(board, &mut command);
+            Some(command)
+        });
+        let Some(command) = command else { return };
+        let open = *self;
+        spawn_local(async move {
+            let revision = act(open.shell, &command).await;
+            if let Some(revision) = revision {
+                open.live.try_update(|live| {
+                    if let Some(live) = live {
+                        live.board_saved(&command, revision);
+                    }
+                });
+            }
+            done(revision.is_some());
         });
     }
 

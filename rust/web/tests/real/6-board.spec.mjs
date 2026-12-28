@@ -300,3 +300,69 @@ withBoard("comments call people, and are changed and deleted", async ({ owner, m
   await expect(view(theirs).getByText(/^This card was deleted/)).toBeVisible();
   await expect(card(theirs, "Paint the signs")).toHaveCount(0);
 });
+
+withBoard("a board gets its columns, labels and members", async ({ owner, member, trail }) => {
+  const theo = await worker(owner, member);
+  const [page, theirs] = [
+    await owner.open(`/board/${trail.id}`),
+    await theo.open(`/board/${trail.id}`),
+  ];
+  await expect(view(theirs).getByRole("button", { name: "Board settings" })).toHaveCount(0);
+  await press(view(page), "Board settings");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Name of the board" }).fill("Winter trails");
+  await press(dialog, "Save");
+  await expect(heading(theirs)).toHaveText("Winter trails");
+  // One after the other, faster than the page can hear of each.
+  const added = dialog.getByRole("textbox", { name: "New column" });
+  await added.fill("Waiting");
+  await added.press("Enter");
+  await expect(added).toHaveValue("");
+  const label = dialog.getByRole("textbox", { name: "New label" });
+  await label.fill("wet");
+  await label.press("Enter");
+  await expect(label).toHaveValue("");
+  await expect(column(theirs, "Waiting")).toBeVisible();
+  const own = dialog.getByRole("listitem").filter({ hasText: "To do" });
+  await own.locator("summary").click();
+  await own.getByRole("spinbutton", { name: /^Cards at most/ }).fill("3");
+  await press(own, "Save column");
+  await expect(column(theirs, "To do")).toContainText("3 of at most 3");
+  await dialog.getByRole("checkbox", { name: /^Private/ }).check();
+  await press(dialog, "Save who can see it");
+  await expect(heading(theirs)).toHaveText("Not available");
+  await expect(theirs.getByText("Buy tar")).toHaveCount(0);
+  await press(dialog, "Close");
+
+  await card(page, "Buy tar").getByRole("link").click();
+  await press(sheet(page, "Buy tar"), "Choose labels");
+  await page.getByRole("dialog").getByRole("checkbox", { name: "wet" }).check();
+  await press(page.getByRole("dialog"), "Close");
+  await expect(sheet(page, "Buy tar").getByRole("list", { name: "Labels" })).toContainText("wet");
+});
+
+withBoard("cards are found on every board, also archived ones", async ({ owner, trail }) => {
+  const id = trail.cards["Buy tar"];
+  await owner.run("board.update_card", { card: id, revision: 0, notes: "From the harbor" });
+  await owner.run("board.archive_card", { card: trail.cards["Paint the signs"], archived: true });
+  const page = await owner.open("/board");
+  const found = view(page).getByRole("list", { name: "Cards that were found" });
+  const words = view(page).getByRole("textbox", { name: "In titles and descriptions" });
+  await words.fill("HARBOR");
+  await words.press("Enter");
+  await expect(found.getByRole("link")).toHaveText(["Buy tar"]);
+  await expect(found).toContainText("Trail work");
+  await words.fill("signs");
+  await words.press("Enter");
+  await expect(view(page).getByText(/^No card was found|haven't been searched/)).toBeVisible();
+  await expect(found.getByRole("link")).toHaveCount(0);
+  await view(page).getByRole("checkbox", { name: "Archived ones" }).check();
+  await press(view(page), "Search all boards");
+  await found.getByRole("link", { name: "Paint the signs" }).click();
+  const own = sheet(page, "Paint the signs");
+  await expect(own.getByText("Archived")).toBeVisible();
+  await expect(own.getByRole("button", { name: "Rename" })).toHaveCount(0);
+  await press(own, "Restore");
+  await expect(own.getByRole("button", { name: "Rename" })).toBeVisible();
+  await expect(card(page, "Paint the signs")).toHaveCount(1);
+});

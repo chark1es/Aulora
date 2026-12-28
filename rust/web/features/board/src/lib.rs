@@ -12,6 +12,8 @@ mod facts;
 mod filter;
 mod model;
 mod panel;
+mod search;
+mod settings;
 mod tile;
 mod words;
 

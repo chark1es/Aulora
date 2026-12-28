@@ -4,6 +4,7 @@ use crate::{
     filter::FilterBar,
     model::Open,
     panel::CardPanel,
+    settings::SettingsButton,
     tile::{Tile, focus_card, focus_move},
 };
 use aulora_api::{
@@ -95,6 +96,7 @@ pub fn board(shell: Shell, place: Place, id: Id) -> AnyView {
                         <span class="tag">"Archived"</span>
                     </Show>
                     <FilterBar open filter />
+                    <SettingsButton open />
                 </header>
                 <Show when=move || title.with(Option::is_none)>
                     <p class="hint" role="status">

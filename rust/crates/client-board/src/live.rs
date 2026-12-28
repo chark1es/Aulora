@@ -5,7 +5,9 @@
 //! shows through.
 use aulora_api::{
     Id,
-    board::{Board, BoardSnapshot, CardChange, CardSummary, Column, ColumnOrder, MoveCard},
+    board::{
+        Board, BoardSnapshot, CardChange, CardSummary, Column, ColumnOrder, MoveCard, UpdateBoard,
+    },
 };
 use std::collections::BTreeMap;
 
@@ -88,7 +90,27 @@ impl Live {
     }
 
     pub fn board_changed(&mut self, board: Board) {
-        self.board = board;
+        // An event can come after the answer to a later change.
+        if board.revision >= self.board.revision {
+            self.board = board;
+        }
+    }
+
+    /// The server carried out this change of the settings and made this
+    /// revision. Its event can come later, and the next change goes over this.
+    pub fn board_saved(&mut self, change: &UpdateBoard, revision: i64) {
+        if self.board.revision != change.revision {
+            return;
+        }
+        let change = change.clone();
+        let board = &mut self.board;
+        board.name = change.name.unwrap_or(std::mem::take(&mut board.name));
+        board.description = change
+            .description
+            .unwrap_or(std::mem::take(&mut board.description));
+        board.columns = change.columns.unwrap_or(std::mem::take(&mut board.columns));
+        board.labels = change.labels.unwrap_or(std::mem::take(&mut board.labels));
+        board.revision = revision;
     }
 
     pub fn card_changed(&mut self, change: CardChange) {
@@ -538,5 +560,31 @@ pub(crate) mod tests {
             (on(&live, "todo"), on(&live, "done")),
             ("c".into(), "ab".into())
         );
+    }
+
+    #[test]
+    fn two_changes_of_the_settings_follow_each_other() {
+        let mut live = Live::new(BoardSnapshot {
+            board: board(),
+            cards: vec![],
+        });
+        let before = live.board().clone();
+        let mut change = UpdateBoard {
+            board: before.id.clone(),
+            revision: before.revision,
+            name: Some("Winter trails".into()),
+            description: None,
+            columns: None,
+            labels: None,
+        };
+        live.board_saved(&change, before.revision + 1);
+        assert_eq!(live.board().name, "Winter trails");
+        assert_eq!(live.board().columns, before.columns);
+        assert_eq!(live.board().revision, before.revision + 1);
+        // The answer to an older one, and an older event.
+        change.name = Some("Late".into());
+        live.board_saved(&change, before.revision + 1);
+        live.board_changed(before);
+        assert_eq!(live.board().name, "Winter trails");
     }
 }
