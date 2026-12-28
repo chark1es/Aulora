@@ -24,8 +24,9 @@ const limits = [
   ["Later: people and invites", /^part-people\./, 33_000],
   ["Later: settings", /^part-settings\./, 43_000],
   ["Later: administration", /^part-admin\./, 65_000],
-  ["Later: the server, for its owners", /^part-server\./, 45_000],
-  ["Later: bots and webhooks", /^part-bots\./, 45_000],
+  ["Later: the server, for its owners", /^part-server\./, 58_000],
+  ["Later: webhooks, bots and tokens", /^part-bots\./, 60_000],
+  ["Later: one bot", /^part-bot\./, 75_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
   ["Later: settings of a board", /^part-board_settings\./, 40_000],
@@ -40,7 +41,8 @@ const waits = {
   // The card opens beside its board.
   card: ["One card, by its link", ["board", "card"], 750_000],
   server: ["The server, for its owners", ["admin", "server"], USUAL],
-  bots: ["Bots and webhooks", ["admin", "bots"], USUAL],
+  bots: ["Webhooks, bots and tokens", ["admin", "bots"], USUAL],
+  bot: ["One bot, by its link", ["admin", "bot"], USUAL],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
 };
 

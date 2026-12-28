@@ -3,11 +3,13 @@
 //! stands, to ask again, and to leave alone what is being typed.
 use aulora_api::{Code, Command, Failure, Query};
 use aulora_web_client::{Link, StreamUpdate, Subscription};
-use aulora_web_identity::{act, moment};
+use aulora_web_identity::{moment, run};
 use aulora_web_shell::{Shell, pause};
 use aulora_web_ui::{Choice, Dialog, Show, TextField};
 use leptos::{prelude::*, task::spawn_local};
-use std::{pin::Pin, rc::Rc, time::Duration};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{rc::Rc, time::Duration};
 
 /// How long a server that couldn't answer is left alone, and how often work at
 /// the server is looked at that no stream announces.
@@ -15,14 +17,22 @@ const AGAIN: Duration = Duration::from_secs(5);
 
 const GONE: &str = "You can't see this any more.";
 
-/// Whether the server is still at it, so that it has to be asked again.
-type Round = Pin<Box<dyn Future<Output = Result<bool, Failure>>>>;
+const UNREADABLE: &str = "The answer couldn't be read. Try again.";
 
-/// The part that is the same for every question.
+/// Reads a new answer into its page, and says whether the server is still at
+/// it, so that it has to be asked again. Nothing takes the old one away.
+type Take = Rc<dyn Fn(Option<&Value>) -> Result<bool, Failure>>;
+
+/// The part that is the same for every question. It knows no types, so that the
+/// client has it once, however many pages there are.
 #[derive(Clone, Copy)]
 struct Core {
     shell: Shell,
-    round: StoredValue<Rc<dyn Fn() -> Round>, LocalStorage>,
+    /// Its name and its arguments.
+    question: StoredValue<(&'static str, String)>,
+    take: StoredValue<Take, LocalStorage>,
+    /// The last answer, and what [`Take`] said about it.
+    last: StoredValue<Option<(Value, bool)>>,
     /// One question at a time. What happens meanwhile is asked for once more.
     asking: StoredValue<bool>,
     again: StoredValue<bool>,
@@ -36,6 +46,69 @@ struct Core {
 }
 
 impl Core {
+    fn new(shell: Shell, question: (&'static str, String), take: Take) -> Self {
+        let core = Self {
+            shell,
+            question: StoredValue::new(question),
+            take: StoredValue::new_local(take),
+            last: StoredValue::new(None),
+            asking: StoredValue::new(false),
+            again: StoredValue::new(false),
+            turn: StoredValue::new(0),
+            seen: StoredValue::new(None),
+            problem: RwSignal::new(None),
+            at: RwSignal::new(None),
+        };
+        let online = core.online();
+        Effect::new(move |_| {
+            if online.get() {
+                core.load();
+            }
+        });
+        core
+    }
+
+    fn tell(self, answer: Option<&Value>) -> Result<bool, Failure> {
+        let take = self.take.try_get_value();
+        take.map_or(Ok(false), |take| take(answer))
+    }
+
+    /// An answer that says the same leaves the page as it is.
+    fn found(self, answer: Value) -> Result<bool, Failure> {
+        let known = self.last.try_with_value(|last| {
+            let (last, goes_on) = last.as_ref()?;
+            (*last == answer).then_some(*goes_on)
+        });
+        if let Some(goes_on) = known.flatten() {
+            return Ok(goes_on);
+        }
+        let goes_on = self.tell(Some(&answer))?;
+        self.last.try_set_value(Some((answer, goes_on)));
+        Ok(goes_on)
+    }
+
+    /// This person can't see it any more.
+    fn close(self) {
+        self.last.try_set_value(None);
+        self.at.try_set(None);
+        self.problem.try_set(Some(GONE.to_owned()));
+        let _ = self.tell(None);
+    }
+
+    fn follow(self, stream: &'static str, kinds: &'static [&'static str]) {
+        let live = self.shell.live();
+        hold(live.subscribe(stream, move |update| match update {
+            StreamUpdate::Snapshot { .. } => self.load(),
+            StreamUpdate::Event { kind, .. } => {
+                if kinds.is_empty() || kinds.contains(&&**kind) {
+                    self.load();
+                }
+            }
+            StreamUpdate::Closed(_) => self.close(),
+            StreamUpdate::Ready | StreamUpdate::Signal { .. } | StreamUpdate::Delayed => {}
+        }));
+    }
+
     fn load(self) {
         // A stream can say something once more after its view is gone.
         let Some(busy) = self.asking.try_get_value() else {
@@ -58,15 +131,15 @@ impl Core {
         let turn = self.turn.try_get_value().unwrap_or(0).wrapping_add(1);
         self.turn.try_set_value(turn);
         loop {
-            let Some(round) = self.round.try_with_value(|round| round()) else {
+            let Some((name, args)) = self.question.try_get_value() else {
                 return;
             };
-            let answer = round.await;
+            let answer = self.shell.http().ask_as(name, args).await;
             // Nobody looks at it any more.
             if self.asking.try_get_value().is_none() {
                 return;
             }
-            let goes_on = match answer {
+            let goes_on = match answer.and_then(|answer| self.found(answer)) {
                 Ok(goes_on) => {
                     self.problem.try_set(None);
                     self.at.try_set(Some(js_sys::Date::now() as i64));
@@ -136,7 +209,7 @@ impl<T> Clone for Asked<T> {
 }
 impl<T> Copy for Asked<T> {}
 
-impl<T: Clone + PartialEq + Send + Sync + 'static> Asked<T> {
+impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Asked<T> {
     pub fn new<Q>(shell: Shell, question: Q) -> Self
     where
         Q: Query<Output = T>,
@@ -150,61 +223,31 @@ impl<T: Clone + PartialEq + Send + Sync + 'static> Asked<T> {
     where
         Q: Query<Output = T>,
     {
+        let args = serde_json::to_string(&question).unwrap_or_default();
+        Self::asking(shell, (Q::NAME, args), goes_on)
+    }
+
+    fn asking(shell: Shell, question: (&'static str, String), goes_on: fn(&T) -> bool) -> Self {
         let found = RwSignal::new(None::<T>);
-        let question = Rc::new(question);
-        let round: Rc<dyn Fn() -> Round> = Rc::new(move || {
-            let question = question.clone();
-            Box::pin(async move {
-                let answer = shell.http().ask(&*question).await?;
-                let more = goes_on(&answer);
-                // An answer that says the same leaves the page as it is.
-                if found.try_with_untracked(|found| found.as_ref() != Some(&answer)) == Some(true) {
-                    found.try_set(Some(answer));
-                }
-                Ok(more)
-            })
+        let take: Take = Rc::new(move |answer: Option<&Value>| {
+            let new = answer.map(<T as Deserialize>::deserialize).transpose();
+            let new = new.map_err(|_| Failure {
+                code: Code::Unavailable,
+                message: UNREADABLE.into(),
+                retry_after_ms: None,
+            })?;
+            let more = new.as_ref().is_some_and(goes_on);
+            found.try_set(new);
+            Ok(more)
         });
-        let core = Core {
-            shell,
-            round: StoredValue::new_local(round),
-            asking: StoredValue::new(false),
-            again: StoredValue::new(false),
-            turn: StoredValue::new(0),
-            seen: StoredValue::new(None),
-            problem: RwSignal::new(None),
-            at: RwSignal::new(None),
-        };
-        let online = core.online();
-        Effect::new(move |_| {
-            if online.get() {
-                core.load();
-            }
-        });
+        let core = Core::new(shell, question, take);
         Self { core, found }
     }
 
     /// Asks again whenever something of this kind happens on the stream. No
     /// kinds are all of them.
     pub fn follow(self, stream: &'static str, kinds: &'static [&'static str]) -> Self {
-        let (core, found) = (self.core, self.found);
-        let subscription = core
-            .shell
-            .live()
-            .subscribe(stream, move |update| match update {
-                StreamUpdate::Snapshot { .. } => core.load(),
-                StreamUpdate::Event { kind, .. } => {
-                    if kinds.is_empty() || kinds.contains(&&**kind) {
-                        core.load();
-                    }
-                }
-                StreamUpdate::Closed(_) => {
-                    core.at.try_set(None);
-                    core.problem.try_set(Some(GONE.to_owned()));
-                    found.try_set(None);
-                }
-                StreamUpdate::Ready | StreamUpdate::Signal { .. } | StreamUpdate::Delayed => {}
-            });
-        hold(subscription);
+        self.core.follow(stream, kinds);
         self
     }
 
@@ -252,11 +295,9 @@ impl<T: Clone + PartialEq + Send + Sync + 'static> Asked<T> {
     /// The same, with something to do once it has worked.
     pub fn then<C: Command>(self, command: C, done: impl FnOnce(C::Output) + 'static) {
         let core = self.core;
-        spawn_local(async move {
-            if let Some(output) = act(core.shell, &command).await {
-                done(output);
-                core.load();
-            }
+        run(core.shell, command, move |output| {
+            done(output);
+            core.load();
         });
     }
 }

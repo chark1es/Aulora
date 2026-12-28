@@ -179,12 +179,13 @@ the message that quotes it.
 ## Administration
 
 [`features/workspace`](features/workspace/src/admin.rs) has the list of the pages, who may see each, and those
-about the workspace. Two more parts are loaded only when somebody opens a page of theirs:
+about the workspace. Three more parts are loaded only when somebody opens a page of theirs:
 
 - [`features/server`](features/server/src/lib.rs), for owners: how the server is, storage limits, variables,
   backups, updates and the license.
 - [`features/bots`](features/bots/src/lib.rs): webhooks, bots with their code, variables, rights and logs, and
-  tokens for AI clients. An AI client can write a revision and never deploy it, so
+  tokens for AI clients. One bot is a part of its own, because its editor and logs weigh more than all the
+  lists. An AI client can write a revision and never deploy it, so
   [one dialog](features/bots/src/approve.rs) shows a person every line that differs from what runs now, and
   what the bot may do.
 
@@ -209,8 +210,9 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: people and invites | 33 kB (now 22 kB) |
 | Later: settings | 43 kB (now 38 kB) |
 | Later: administration | 65 kB (was 52 kB without the server and bots) |
-| Later: the server, for its owners | 45 kB (not measured yet) |
-| Later: bots and webhooks | 45 kB (not measured yet) |
+| Later: the server, for its owners | 58 kB (was 55 kB) |
+| Later: webhooks, bots and tokens | 60 kB (not measured yet) |
+| Later: one bot | 75 kB (not measured yet) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
 | Later: settings of a board | 40 kB (not measured yet) |

@@ -61,6 +61,7 @@ part!(
 pub const ADMINISTRATION: aulora_web_workspace::Admin = aulora_web_workspace::Admin {
     server: SERVER,
     bots: BOTS,
+    bot: BOT,
 };
 part!(admin, draw_admin, ADMIN, feature!(ADMINISTRATION));
 part!(server, draw_server, SERVER, |shell, place| {
@@ -74,6 +75,9 @@ part!(bots, draw_bots, BOTS, |shell, place| {
         || ().into_any(),
         |place| aulora_web_bots::page(shell, place),
     )
+});
+part!(bot, draw_bot, BOT, |shell, place| {
+    place.map_or_else(|| ().into_any(), |place| aulora_web_bots::one(shell, place))
 });
 pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards {
     card: CARD,

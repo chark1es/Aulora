@@ -17,15 +17,23 @@ use aulora_web_shell::{Place, Route, Shell};
 use aulora_web_workspace::{administration, workspace};
 use leptos::prelude::*;
 
-/// Draws the page at this address.
+/// Draws the webhooks, the list of bots, or the tokens for AI clients.
 pub fn page(shell: Shell, place: Place) -> AnyView {
     administration(shell, place, |shell, name, place| match name {
         "webhooks" => webhooks::page(shell, place),
         "bot-tokens" => tokens::page(shell, place),
-        _ => match place.route.get_untracked() {
+        _ => overview::page(shell),
+    })
+}
+
+/// Draws one bot. Its editor, its logs and the comparison before a deployment
+/// weigh more than all of the above, so this is a part of its own.
+pub fn one(shell: Shell, place: Place) -> AnyView {
+    administration(shell, place, |shell, _, place| {
+        match place.route.get_untracked() {
             Route::Bot(id) => bot::page(shell, place, id),
-            _ => overview::page(shell),
-        },
+            _ => ().into_any(),
+        }
     })
 }
 

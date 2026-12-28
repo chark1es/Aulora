@@ -235,6 +235,24 @@ test("an AI client gets a token that works until it is revoked", async ({ owner 
   expect(await call()).toBe(401);
 });
 
+// Otherwise the service worker has every part.
+test.describe("without a service worker", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("a bot's page comes only when a bot is opened", async ({ owner }) => {
+    const bot = await newBot(owner, "Late");
+    const { name } = (await owner.ask("bots.list")).find((one) => one.id === bot);
+    await stage(owner.context, "lose", { file: "part-bot." });
+    const page = await owner.open("/admin/bots");
+    await view(page).getByRole("link", { name, exact: true }).click();
+    await expect(page.getByText(/^This part of Aulora couldn't be loaded/)).toBeVisible();
+    await stage(owner.context, "lose");
+    await view(page).getByRole("button", { name: "Try again" }).click();
+    await expect(code(page)).toHaveValue(/new Bot/);
+    await owner.run("bots.delete", { bot });
+  });
+});
+
 test("a phone shows the code without scrolling the page sideways", async ({ owner }) => {
   test.skip(!phone(), "about small screens");
   const bot = await newBot(owner, "Narrow");

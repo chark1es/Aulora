@@ -22,11 +22,12 @@ use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
 use aulora_web_ui::{Choice, Confirm, Dialog, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 
-/// Two more parts of the client draw pages here: what owners see of the server,
-/// and bots with webhooks.
+/// More parts of the client draw pages here: what owners see of the server,
+/// webhooks with the list of bots, and one bot with its code.
 pub struct Admin {
     pub server: Part,
     pub bots: Part,
+    pub bot: Part,
 }
 
 /// Which part draws a page.
@@ -159,10 +160,12 @@ impl View for Admin {
     }
 
     fn view(&self, shell: Shell, place: Place) -> AnyView {
-        let name = named(&place.route.get_untracked());
+        let route = place.route.get_untracked();
+        let name = named(&route);
         let page = PAGES.iter().find(|page| page.name == name);
         let part = match page.map(|page| page.from) {
             Some(Drawn::Server) => self.server,
+            Some(Drawn::Bots) if matches!(route, Route::Bot(_)) => self.bot,
             Some(Drawn::Bots) => self.bots,
             _ => {
                 return for_members(shell, move || {
