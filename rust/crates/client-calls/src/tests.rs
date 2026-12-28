@@ -2,7 +2,10 @@ use super::{
     stage::{Kind, Place, Stage, Tile},
     *,
 };
-use aulora_api::calls::{Grant, Participant, PutOut, VideoCodec};
+use aulora_api::{
+    calls::{Grant, Participant, PutOut, VideoCodec},
+    meetings::{Asked, Waiting, WaitingKind, WaitingState},
+};
 
 fn id(text: &str) -> Id {
     Id::new(text).unwrap()
@@ -782,6 +785,22 @@ fn answers_are_read_as_the_server_writes_them() {
         let written = serde_json::to_value(&answer).unwrap();
         assert_eq!(entry(&written), Some(answer));
     }
+    let waiting = Waiting {
+        meeting: id("meeting"),
+        user: id("me"),
+        kind: WaitingKind::Knock,
+        state: WaitingState::Waiting,
+        requested_at: 1,
+        expires_at: 2,
+    };
+    for answer in [
+        Asked::Join,
+        Asked::Waiting { waiting },
+        Asked::Declined { retry_at: 5 },
+    ] {
+        let written = serde_json::to_value(&answer).unwrap();
+        assert_eq!(asked(&written), Some(answer));
+    }
     // What a newer server may say, and what isn't whole.
     for text in [
         r#"{"type":"later"}"#,
@@ -792,6 +811,7 @@ fn answers_are_read_as_the_server_writes_them() {
     ] {
         let odd = serde_json::from_str(text).unwrap();
         assert_eq!((entry(&odd), granted(&odd)), (None, None), "{text}");
+        assert_eq!(asked(&odd), None, "{text}");
     }
 }
 

@@ -1,5 +1,6 @@
 //! What transcripts need: the program that listens, a service that writes summaries, and
 //! for how long they are kept. For whoever manages transcripts.
+use crate::Listener;
 use aulora_api::transcripts::{
     ChangeTranscription, GetTranscriptionSettings, InstallModel, MODELS, Provider, Service,
     TestSummaries, TranscriptionSettings, path,
@@ -7,21 +8,16 @@ use aulora_api::transcripts::{
 use aulora_client_calls::transcript::{retention, speech};
 use aulora_web_identity::{run, with_proof};
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Choice, Dialog, Show, TextField, Toggle};
+use aulora_web_ui::{Choice, Show, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 
 const OPENROUTER: &str = "https://openrouter.ai/api/v1";
 
-pub fn settings(shell: Shell, service: Memo<Option<Service>>) -> AnyView {
-    let open = RwSignal::new(false);
+/// Inside their dialog. They are a part of their own.
+pub fn settings(shell: Shell, Listener { service, open }: Listener) -> AnyView {
     view! {
-        <button class="button" type="button" on:click=move |_| open.set(true)>
-            "Settings for transcripts"
-        </button>
-        <Dialog open title="Settings for transcripts">
-            {listener(shell, service)}
-            {loaded(shell, open)}
-        </Dialog>
+        {listener(shell, service)}
+        {loaded(shell, open)}
     }
     .into_any()
 }
