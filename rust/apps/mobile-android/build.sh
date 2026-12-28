@@ -128,8 +128,20 @@ if [[ ! -f $app/packaging/gradle/verification-metadata.xml ]]; then
     echo "build.sh: writing down the checksums of what Gradle downloads, for review"
     options+=(--write-verification-metadata sha256)
 fi
-bash "$root"/gradle/*/bin/gradle --project-dir "$app/packaging" --no-daemon --console plain \
-    --project-cache-dir "$made/gradle/cache" "${options[@]}" "${tasks[@]}"
+log=$made/gradle.txt
+package() {
+    bash "$root"/gradle/*/bin/gradle --project-dir "$app/packaging" --no-daemon --console plain \
+        --project-cache-dir "$made/gradle/cache" "${options[@]}" "${tasks[@]}" 2>&1 | tee "$log"
+}
+# A repository can be busy, or turn away a machine that shares its address with many others.
+# Only then is it worth another try.
+for wait in 45 120 none; do
+    package && break
+    [[ $wait != none ]] && grep -qE 'Received status code (429|5[0-9][0-9]) from server' "$log" ||
+        fail "Gradle couldn't make the packages"
+    echo "build.sh: a repository is busy. Trying again in $wait seconds."
+    sleep "$wait"
+done
 
 cp "$made/gradle/app/outputs/apk/release/app-release.apk" "$out/aulora-spike.apk"
 if [[ $tests ]]; then
