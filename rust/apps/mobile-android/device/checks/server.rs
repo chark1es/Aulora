@@ -1,7 +1,10 @@
 //! The app itself with the real server, which `device/server/start.sh` starts and fills.
 //! `device/server/people.mjs` has the same names.
 
-use std::{thread::sleep, time::Duration};
+use std::{
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 use super::{
     accessibility::{BUTTON, audit},
@@ -242,6 +245,7 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
     );
     phone.shell(&format!("rm -f {SAVED}"))?;
 
+    is_listed(phone)?;
     signed_in(phone)?;
     open_channel(phone)?;
     phone.press("Add files")?;
@@ -303,25 +307,60 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
     ))
 }
 
+/// Android's list of the photos on the phone has this one. `start.sh` waited for that, but only
+/// the list as it is now helps.
+fn is_listed(phone: &Phone) -> Outcome {
+    const KEPT: &str = "/sdcard/Pictures/aulora-photo.jpg";
+    phone.until("the photo in Android’s list", 30, || {
+        let query = "content query --uri content://media/external/images/media \
+                     --projection _display_name";
+        if phone.shell(query)?.contains(PHOTO) {
+            return Ok(Some(()));
+        }
+        // The first is for newer versions, and the second for older ones.
+        phone.shell(&format!(
+            "content call --method scan_file --uri content://media --arg {KEPT}"
+        ))?;
+        phone.shell(&format!(
+            "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{KEPT}"
+        ))?;
+        sleep(Duration::from_secs(1));
+        Ok(None)
+    })
+}
+
 /// Picks the photo as a person does. Which app offers the files, and what stands before it,
-/// differs between versions of Android.
+/// differs between versions. Their first page has the newest files, but it can stay empty
+/// although there are some. Then it goes on to all images, and into their folder.
 fn pick(phone: &Phone) -> Outcome {
+    const PATIENCE: Duration = Duration::from_secs(8);
     let is_files = |node: &Node| node.package.contains("documentsui");
-    let photo = phone.until("the photo in Android’s own files", 40, || {
+    // A kind of file has a button of the same name on the first page, which only filters it.
+    let is_entry = |node: &Node, name: &str| {
+        is_files(node) && node.id.ends_with("/title") && node.label() == name
+    };
+    let mut opened = None;
+    let photo = phone.until("the photo in Android’s own files", 60, || {
         let nodes = phone.nodes(None)?;
-        if let Some(photo) = nodes
-            .iter()
-            .find(|node| is_files(node) && node.label() == PHOTO)
-        {
+        let find = |wanted: &dyn Fn(&Node) -> bool| nodes.iter().find(|node| wanted(node));
+        if let Some(photo) = find(&|node| is_files(node) && node.label() == PHOTO) {
             return Ok(Some(photo.clone()));
         }
         // The question whether to open the files or the camera. Without a camera there can be
         // only one answer, and then some versions don't ask.
-        let answer = nodes
-            .iter()
-            .find(|node| node.package != APP && !is_files(node) && node.label() == "Files");
-        if let Some(answer) = answer {
-            phone.tap(answer)?;
+        let answer =
+            find(&|node| node.package != APP && !is_files(node) && node.label() == "Files");
+        let is_open = find(&is_files).is_some();
+        let waits = is_open && opened.get_or_insert_with(Instant::now).elapsed() < PATIENCE;
+        let step = match answer {
+            Some(answer) => Some(answer),
+            None if waits || !is_open => None,
+            None => find(&|node| is_entry(node, "Pictures"))
+                .or_else(|| find(&|node| is_entry(node, "Images")))
+                .or_else(|| find(&|node| is_files(node) && node.label() == "Show roots")),
+        };
+        if let Some(step) = step {
+            phone.tap(step)?;
             sleep(Duration::from_secs(1));
         }
         Ok(None)
