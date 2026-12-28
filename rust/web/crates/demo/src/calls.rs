@@ -21,6 +21,8 @@ thread_local! {
     static LINES: RefCell<Vec<Played>> = const { RefCell::new(vec![]) };
     /// The error that the browser gives instead of a microphone.
     static MICROPHONE: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The same for a camera or a screen.
+    static PICTURE: RefCell<String> = const { RefCell::new(String::new()) };
     static MISSING: Cell<bool> = const { Cell::new(false) };
     /// Whether the workspace wants calls.
     static SWITCHED_ON: Cell<bool> = const { Cell::new(true) };
@@ -32,6 +34,18 @@ impl Fake {
     fn note(&self, what: Value) {
         self.0.borrow_mut().push(what);
     }
+}
+
+/// `name` is the error that the browser gives, and nothing if it agrees.
+fn answer(name: String) -> Opening {
+    Box::pin(async move {
+        if name.is_empty() {
+            return Ok(true);
+        }
+        let error = js_sys::Error::new("The test says no.");
+        error.set_name(&name);
+        Err(error.into())
+    })
 }
 
 impl Line for Fake {
@@ -52,15 +66,15 @@ impl Line for Fake {
     }
     fn microphone(&self, _: JsValue) -> Opening {
         self.note(json!(["microphone"]));
-        let name = MICROPHONE.with_borrow(Clone::clone);
-        Box::pin(async move {
-            if name.is_empty() {
-                return Ok(true);
-            }
-            let error = js_sys::Error::new("The test says no.");
-            error.set_name(&name);
-            Err(error.into())
-        })
+        answer(MICROPHONE.with_borrow(Clone::clone))
+    }
+    fn camera(&self, _: JsValue, width: u32, height: u32, _: u32) -> Opening {
+        self.note(json!(["camera", width, height]));
+        answer(PICTURE.with_borrow(Clone::clone))
+    }
+    fn share(&self, _: JsValue, rate: u32) -> Opening {
+        self.note(json!(["share", rate]));
+        answer(PICTURE.with_borrow(Clone::clone))
     }
     fn stop(&self, source: Source) {
         self.note(json!(["stop", source.name()]));
@@ -141,6 +155,12 @@ pub fn engine_microphone(error: String) {
     MICROPHONE.set(error);
 }
 
+/// The same for the next cameras and screens.
+#[wasm_bindgen]
+pub fn engine_picture(error: String) {
+    PICTURE.set(error);
+}
+
 /// Whether loading the engine fails.
 #[wasm_bindgen]
 pub fn engine_missing(missing: bool) {
@@ -169,6 +189,10 @@ pub fn engine_says(line: usize, what: &str, who: &str) {
         "nothing" => page.sound(Sound::Nothing),
         "plays" => page.sound(Sound::Plays),
         "unplugged" => page.mine(Source::Microphone, Mine::Lost),
+        "camera still" => page.mine(Source::Camera, Mine::Still),
+        "camera on" => page.mine(Source::Camera, Mine::On),
+        "camera unplugged" => page.mine(Source::Camera, Mine::Lost),
+        "share ended" => page.mine(Source::Share, Mine::Lost),
         _ => unreachable!("the test says something else: {what}"),
     }
 }

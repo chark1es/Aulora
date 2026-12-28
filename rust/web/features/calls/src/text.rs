@@ -108,5 +108,51 @@ pub fn trouble(trouble: Trouble) -> (&'static str, &'static str) {
             "You hear nothing, because this browser doesn't start the sound. Check that speakers or headphones are connected, and try again.",
             "Try again",
         ),
+        // Only pictures have these.
+        Trouble::Still | Trouble::ShareRefused | Trouble::ShareFailed | Trouble::ShareEnded => {
+            picture(trouble)
+        }
+    }
+}
+
+/// The same for the camera and the shared screen.
+pub fn picture(trouble: Trouble) -> (&'static str, &'static str) {
+    match trouble {
+        Trouble::Refused => (
+            "Nobody sees you, because this browser doesn't let Aulora use the camera. Allow it in this site's settings, beside the address, and try again.",
+            "Try again",
+        ),
+        Trouble::Missing => (
+            "Nobody sees you, because no camera was found. Connect one and try again.",
+            "Try again",
+        ),
+        Trouble::Busy => (
+            "Nobody sees you, because the camera can't be used. Another program may have it.",
+            "Try again",
+        ),
+        Trouble::Lost => (
+            "Nobody sees you, because the camera was disconnected.",
+            "Use another one",
+        ),
+        Trouble::Still => (
+            "Your camera sends no picture. Choose another one or turn it off and on.",
+            "Turn it off and on",
+        ),
+        Trouble::ShareRefused => (
+            "Your screen isn't shared, because the computer doesn't let this browser record it. Allow it in the computer's settings and try again.",
+            "Try again",
+        ),
+        Trouble::ShareFailed => (
+            "Your screen isn't shared, because this browser couldn't start it.",
+            "Try again",
+        ),
+        Trouble::ShareEnded => (
+            "Your screen isn't shared any more, because the call had to connect again.",
+            "Share again",
+        ),
+        Trouble::Unknown | Trouble::Blocked | Trouble::Silent => (
+            "Nobody sees you, because the camera didn't start.",
+            "Try again",
+        ),
     }
 }

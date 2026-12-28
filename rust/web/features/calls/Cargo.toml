@@ -31,6 +31,7 @@ features = [
     "GainNode",
     "HtmlElement",
     "MediaStream",
+    "Navigator",
     "OscillatorNode",
     "Storage",
     "Window",

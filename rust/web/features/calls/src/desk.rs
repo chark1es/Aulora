@@ -1,5 +1,8 @@
 //! The one place that knows about calls on this page. It outlives every view,
 //! because a call belongs to the page and not to what is on screen.
+mod pictures;
+pub use pictures::can_share;
+
 use crate::line::{Engine, Line, Open};
 use aulora_api::{
     Code, Command, Id, Query,
@@ -56,7 +59,7 @@ pub struct Facts {
     pub owner: fn() -> bool,
 }
 
-/// Why nobody hears this person, or this person nobody.
+/// Why nobody hears or sees this person, or this person hears nobody.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
     /// The browser or the reader said no.
@@ -71,6 +74,13 @@ pub enum Trouble {
     Blocked,
     /// It doesn't play, and doesn't say why.
     Silent,
+    /// The camera is on and sends no picture.
+    Still,
+    /// The computer doesn't let the browser record the screen.
+    ShareRefused,
+    ShareFailed,
+    /// The call went on over a new connection, which has no share.
+    ShareEnded,
 }
 
 struct Connection {
@@ -90,6 +100,8 @@ pub struct Desk {
     connections: StoredValue<Vec<Connection>, LocalStorage>,
     /// Which line the microphone was opened for.
     microphone: StoredValue<Option<Number>>,
+    /// The camera that this person changed to. Otherwise the browser chooses.
+    camera: StoredValue<Option<String>>,
     stream: StoredValue<Option<Subscription>, LocalStorage>,
     tab: StoredValue<Option<Turn>, LocalStorage>,
     /// Changes with the account, so that a late answer isn't used for another.
@@ -100,6 +112,8 @@ pub struct Desk {
     /// How loud each identity is. Whoever is silent isn't in it.
     pub voices: RwSignal<BTreeMap<String, f32>>,
     pub trouble: RwSignal<Option<Trouble>>,
+    /// The same for the camera and the shared screen.
+    pub picture: RwSignal<Option<Trouble>>,
     /// The engine is being loaded for a click that waits.
     pub loading: RwSignal<bool>,
     /// It couldn't be loaded.
@@ -218,6 +232,7 @@ impl Desk {
             session: StoredValue::new_local(None),
             connections: StoredValue::new_local(vec![]),
             microphone: StoredValue::new(None),
+            camera: StoredValue::new(None),
             stream: StoredValue::new_local(None),
             tab: StoredValue::new_local(None),
             round: StoredValue::new(0),
@@ -225,6 +240,7 @@ impl Desk {
             clock: RwSignal::new(shell.live().clock()),
             voices: RwSignal::new(BTreeMap::new()),
             trouble: RwSignal::new(None),
+            picture: RwSignal::new(None),
             loading: RwSignal::new(false),
             missing: RwSignal::new(false),
         };
@@ -271,6 +287,7 @@ impl Desk {
         self.microphone.set_value(None);
         self.voices.set(BTreeMap::new());
         self.trouble.set(None);
+        self.picture.set(None);
         self.seen.update(|seen| *seen += 1);
     }
 
@@ -535,6 +552,7 @@ impl Desk {
                     self.microphone.set_value(None);
                     self.voices.set(BTreeMap::new());
                     self.trouble.set(None);
+                    self.picture.set(None);
                 }
             }
             Step::Allow { line, identities } => {
@@ -542,7 +560,10 @@ impl Desk {
             }
             Step::Hold(_) => self.follow_media(),
             Step::StopCamera => self.each(|line| line.stop(Source::Camera)),
-            Step::StopShare => self.each(|line| line.stop(Source::Share)),
+            Step::StopShare => {
+                self.each(|line| line.stop(Source::Share));
+                self.shell.say("Your screen isn't shared any more.");
+            }
             Step::SetMedia {
                 call,
                 generation,
@@ -628,6 +649,7 @@ impl Desk {
         self.connections.update_value(|all| all.push(connection));
         self.voices.set(BTreeMap::new());
         self.follow_media();
+        self.carry_pictures();
     }
 
     /// Every connection gets a grant of its own, so the server decides each time.
@@ -746,13 +768,18 @@ impl Page for Listener {
     fn connection(&self, _: &str, _: u8) {}
 
     fn mine(&self, source: Source, state: Mine) {
-        if source == Source::Microphone && self.desk.is_present(self.number) {
+        if !self.desk.is_present(self.number) {
+            return;
+        }
+        if source == Source::Microphone {
             match state {
                 Mine::Lost => self.desk.trouble.set(Some(Trouble::Lost)),
                 // It may be sent again later, and is opened again then.
                 Mine::Refused => self.desk.microphone.set_value(None),
                 Mine::On | Mine::Muted | Mine::Off | Mine::Still => {}
             }
+        } else {
+            self.desk.picture_is(source, state);
         }
     }
 

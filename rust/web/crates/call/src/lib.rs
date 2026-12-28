@@ -30,7 +30,7 @@ mod sending;
 mod socket;
 
 #[cfg(target_family = "wasm")]
-pub use call::{Call, Mine, Page, Status, Track};
+pub use call::{Call, Mine, Page, Status, Track, cameras};
 pub use {
     hearing::Sound,
     plan::{Over, State},

@@ -90,6 +90,24 @@ pub async fn opened(options: &MediaStreamConstraints) -> Result<MediaStreamTrack
     first(&stream.get_tracks()).ok_or(JsValue::UNDEFINED)
 }
 
+/// The cameras of this computer, by the names that a browser takes as `deviceId`.
+/// Before the first camera is allowed, it names none.
+pub async fn cameras() -> Vec<String> {
+    let Ok(asked) = devices().and_then(|devices| devices.enumerate_devices()) else {
+        return Vec::new();
+    };
+    let Ok(found) = JsFuture::from(asked).await else {
+        return Vec::new();
+    };
+    let found: Array = found.unchecked_into();
+    found
+        .iter()
+        .filter(|device| js::text(device, "kind") == "videoinput")
+        .map(|device| js::text(&device, "deviceId"))
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
 fn first(tracks: &Array) -> Option<MediaStreamTrack> {
     let track = tracks.get(0);
     (!track.is_undefined()).then(|| track.unchecked_into())
