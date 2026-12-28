@@ -115,6 +115,16 @@ impl Node {
             }
         }
     }
+    /// Visits every leaf, from left to right.
+    fn each(&mut self, visit: &mut impl FnMut(&mut Leaf)) {
+        match self {
+            Self::Leaf(leaf) => visit(leaf),
+            Self::Split { first, second, .. } => {
+                first.each(visit);
+                second.each(visit);
+            }
+        }
+    }
     fn slot(&mut self, id: LeafId) -> Option<&mut Node> {
         match self {
             Self::Leaf(l) if l.id != id => None,
