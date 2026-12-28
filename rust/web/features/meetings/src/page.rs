@@ -5,7 +5,7 @@ use crate::{
     form, guests, has,
     list::place as takes_place,
     model::{Book, book, on_change},
-    time::{moment, times, zone},
+    time::{moment, zone},
 };
 use aulora_api::{
     Id,

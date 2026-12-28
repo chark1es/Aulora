@@ -863,7 +863,8 @@ impl Clerk for Desk {
                 if choice_now != Some(choice) {
                     return;
                 }
-                let sent = http.call_as::<()>(&token, path::OPT_OUT, &GuestOptOut { out });
+                let body = GuestOptOut { out };
+                let sent = http.call_as::<()>(&token, path::OPT_OUT, &body);
                 match sent.await {
                     Ok(()) => break true,
                     Err(failure) if failure.code != Code::Unavailable => break false,
