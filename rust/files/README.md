@@ -630,8 +630,6 @@ The other 40 were refused:
 ### Not covered
 
 - Word, Excel and PowerPoint have not opened any output.
-- Adding or removing rows, columns or sheets, and formatting cells.
-  [Word and PowerPoint structure and formatting](documents/README.md) are.
 - Text boxes, headers, footers, notes, comments, slide notes, layouts, masters.
 - Excel's data validation is not enforced, and ranges a protected sheet lets
   some users edit are treated as locked.

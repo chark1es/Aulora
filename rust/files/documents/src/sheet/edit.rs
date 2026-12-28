@@ -50,7 +50,7 @@ fn normal(content: &CellContent) -> CellContent {
 }
 
 /// The style a cell that doesn't exist yet shows: its row's, else its column's.
-fn inherited(xml: &Xml, grid: &Grid, row: u32, col: u32) -> u32 {
+pub(crate) fn inherited(xml: &Xml, grid: &Grid, row: u32, col: u32) -> u32 {
     let number = |node, name: &str| {
         xml.attribute(node, name)
             .and_then(|v| v.parse::<u32>().ok())

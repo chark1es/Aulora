@@ -102,6 +102,43 @@ Slides are named by their number, shapes by their ID, and text by the shape's
   whatever a shape's locks forbid.
 - Formatting a field, or a slide where two shapes share an ID.
 
+## Excel
+
+`Document::workbook` gives what is around the cells: each sheet's name, whether
+it is hidden, its columns and rows that have a size of their own, merged cells and
+frozen panes, and the formats. The cells are in `Document::outline`, where `style`
+is a format's number. A colour from the theme isn't told as a colour.
+
+| `SheetEdit` | Does |
+| --- | --- |
+| `FormatCells` | Number format, font, size, colours, bold and the like, alignment and wrapping, for up to 100,000 cells, blank ones too |
+| `SetColumnWidth`, `SetRowHeight` | A size, or back to the default |
+| `InsertRows`, `RemoveRows`, `InsertColumns`, `RemoveColumns` | Everything that names the cells moves along |
+| `MergeCells`, `UnmergeCells` | |
+| `AddSheet`, `RenameSheet`, `MoveSheet`, `RemoveSheet` | |
+
+**When cells move, so does everything that names them:** formulas on every
+sheet, defined names, charts, pictures, merged cells, conditional formats,
+validations, links, filters and page breaks. A reference to what was taken out
+becomes `#REF!`. Shared formulas in the sheet are written out one by one.
+
+A stored result is kept if its formula reads the same cells as before. It is
+dropped if a range it reads grew, shrank or went, if it asks where a cell is, or
+if its inputs can't be named, and so is whatever depends on it. The calculation
+chain goes, and Excel makes it again. Charts whose cells changed in number are
+listed in `stale_caches`.
+
+### What Excel edits refuse
+
+- A protected sheet, or a workbook with a reservation password.
+- Moving rows or columns of a sheet with a table, pivot table, comments, a data
+  table, a saved sort, sparklines or newer conditional formats; or that a pivot
+  table reads; or where it would cut an array formula or change what one reads.
+- Any formula that can't be read well enough to know what in it is a reference.
+- Merging over a table, or cells of which any but the first holds something.
+- Changing the order of sheets while a formula reads a span of them.
+- Removing a sheet that anything else names, or the only one in sight.
+
 ## Checks
 
 As for [the other edits](../README.md#independent-checks), in the same run.

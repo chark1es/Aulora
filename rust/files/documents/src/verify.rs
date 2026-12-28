@@ -3,7 +3,7 @@
 //! and read back as the edits meant.
 
 use crate::{
-    Document, Expected, Plan, Refusal,
+    Document, Expected, Outline, Plan, Refusal,
     package::Entry,
     write::{Change, Changes, moved},
     xml::Xml,
@@ -71,6 +71,11 @@ pub(crate) fn check(
         Expected::Deck(model, fresh) => {
             let found = again.deck().map_err(|_| FAILED)?;
             model.matches(found, *fresh)
+        }
+        Expected::Book(shape) => {
+            let model = again.workbook().map_err(|_| FAILED)?;
+            let cells = again.outline().map_err(|_| FAILED)?;
+            model == shape.model && cells == Outline::Sheets(shape.cells.clone())
         }
     };
     same.then_some(()).ok_or(FAILED)

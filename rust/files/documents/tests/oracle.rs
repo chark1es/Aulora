@@ -5,8 +5,8 @@ mod common;
 mod fixtures;
 
 use aulora_documents::{
-    Align, Applied, CellContent, Edit, Format, Geometry, Line, ListItem, ListKind, Paint,
-    SlideEdit, TextFormat, WordEdit,
+    Align, Applied, CellContent, CellFormat, Edit, Format, Geometry, Horizontal, Line, ListItem,
+    ListKind, Paint, SheetEdit, SlideEdit, TextFormat, WordEdit,
 };
 use common::*;
 use fixtures::{cases, deck, memo, part, show, stale, unzip, workbook, zip};
@@ -61,6 +61,7 @@ fn write_cases() {
     smoke(&root);
     structure(&root);
     slides(&root);
+    forms(&root);
 }
 
 fn spreadsheets(root: &std::path::Path) {
@@ -390,6 +391,94 @@ fn slides(root: &std::path::Path) {
             &done,
             json!({ "expect": expect }),
         );
+        bytes = done.bytes;
+    }
+}
+
+/// Edits of a workbook's form, each made on what the last one left. LibreOffice
+/// works every formula out again: a stored result that was kept must be right.
+fn forms(root: &std::path::Path) {
+    let costs = || "Costs".to_owned();
+    let steps = [
+        (
+            "rows",
+            SheetEdit::InsertRows {
+                sheet: costs(),
+                rows: "3:4".into(),
+            },
+            json!([{"sheet": "Costs", "cell": "B5", "value": 200},
+                   {"sheet": "Summary", "cell": "B2", "value": 50},
+                   {"sheet": "Summary", "cell": "B3", "value": 600}]),
+        ),
+        (
+            "format",
+            SheetEdit::FormatCells {
+                sheet: costs(),
+                range: "B5:B6".into(),
+                format: CellFormat {
+                    number: Some("0.00".into()),
+                    bold: Some(true),
+                    fill: Some("FFEE00".into()),
+                    align: Some(Horizontal::Center),
+                    ..CellFormat::default()
+                },
+            },
+            json!([{"sheet": "Costs", "cell": "B5", "shown": "200.00", "bold": true,
+                    "fill": 0xFFEE00, "align": "CENTER"},
+                   {"sheet": "Costs", "cell": "B2", "shown": "100", "bold": false}]),
+        ),
+        (
+            "columns",
+            SheetEdit::InsertColumns {
+                sheet: costs(),
+                columns: "A".into(),
+            },
+            json!([{"sheet": "Costs", "cell": "C5", "value": 200},
+                   {"sheet": "Summary", "cell": "B3", "value": 600}]),
+        ),
+        (
+            "rename",
+            SheetEdit::RenameSheet {
+                sheet: costs(),
+                name: "Year's costs".into(),
+            },
+            json!([{"sheet": "Year's costs", "cell": "C5", "value": 200},
+                   {"sheet": "Summary", "cell": "B2", "value": 50}]),
+        ),
+        (
+            "remove",
+            SheetEdit::RemoveRows {
+                sheet: "Year's costs".into(),
+                rows: "5".into(),
+            },
+            json!([{"sheet": "Summary", "cell": "B3", "value": 400},
+                   {"sheet": "Summary", "cell": "B2", "value": 50}]),
+        ),
+        (
+            "add",
+            SheetEdit::AddSheet {
+                name: "New".into(),
+                at: 0,
+            },
+            json!([{"sheets": ["New", "Year's costs", "Summary"]},
+                   {"sheet": "Summary", "cell": "B2", "value": 50}]),
+        ),
+        (
+            "move",
+            SheetEdit::MoveSheet {
+                sheet: "Summary".into(),
+                to: 0,
+            },
+            json!([{"sheets": ["Summary", "New", "Year's costs"]},
+                   {"sheet": "Summary", "cell": "B2", "value": 50}]),
+        ),
+    ];
+    let mut bytes = workbook::budget();
+    for (name, edit, looks) in steps {
+        let done = apply(Format::Xlsx, &bytes, &[Edit::SheetStructure(edit)]).unwrap();
+        let name = format!("form-{name}");
+        let said = json!({"expect": {"looks": looks}});
+        put(root, &name, "xlsx", &bytes, &done, said);
         bytes = done.bytes;
     }
 }

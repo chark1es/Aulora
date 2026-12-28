@@ -16,6 +16,7 @@ fuzz_target!(|data: &[u8]| {
             let _ = document.outline();
             let _ = document.word();
             let _ = document.deck();
+            let _ = document.workbook();
         }
     }
 });

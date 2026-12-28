@@ -129,7 +129,33 @@ def slides(document, asked):
             yield written(list(worded(page)), rest)
 
 
+def celled(document, wanted):
+    cell = document.Sheets.getByName(wanted["sheet"]).getCellRangeByName(wanted["cell"])
+    looks = {
+        "value": cell.getValue(),
+        "shown": cell.getString(),
+        "bold": cell.CharWeight > 100,
+        "fill": cell.CellBackColor,
+        "align": cell.HoriJustify.value,
+    }
+    for key in wanted.keys() - {"sheet", "cell"}:
+        if looks[key] != wanted[key]:
+            return f"{wanted['sheet']}!{wanted['cell']} has {key} {looks[key]!r}, not {wanted[key]!r}"
+    return None
+
+
+def cells(document, asked):
+    for wanted in asked:
+        if "sheets" in wanted:
+            names = list(document.Sheets.ElementNames)
+            yield None if names == wanted["sheets"] else f"the sheets are {names}"
+        else:
+            yield celled(document, wanted)
+
+
 def problems(document, kind, asked):
+    if kind == "xlsx":
+        return [said for said in cells(document, asked) if said]
     if kind == "pptx":
         return [said for said in slides(document, asked) if said]
     found = list(paragraphs(document.Text))

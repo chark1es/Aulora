@@ -28,7 +28,12 @@ pub use deck::{
     SlideParagraph,
 };
 pub use session::{Done, Session};
-pub use sheet::{Cell, CellContent, CellEdit, Sheet};
+/// A row that says something of itself. Word's table rows are [`RowModel`].
+pub use sheet::RowModel as SheetRow;
+pub use sheet::{
+    BookModel, Cell, CellContent, CellEdit, CellFormat, ColumnModel, Horizontal, Sheet, SheetEdit,
+    SheetModel,
+};
 pub use slides::{Shape, Slide};
 pub use text::{Locked, Paragraph, TextChange};
 pub use wordml::{
@@ -100,6 +105,8 @@ pub enum Edit {
     WordStructure(WordEdit),
     /// The same for a presentation.
     SlideStructure(SlideEdit),
+    /// The same for a workbook.
+    SheetStructure(SheetEdit),
 }
 
 /// What a file holds that an edit can address.
@@ -143,6 +150,7 @@ pub(crate) enum Expected {
     Word(WordModel),
     /// The model, and the slide of it that a layout filled in.
     Deck(DeckModel, Option<usize>),
+    Book(sheet::Shape),
 }
 
 pub struct Document<'a> {
@@ -191,6 +199,16 @@ impl<'a> Document<'a> {
         deck::read(&self.parts, self.main)
     }
 
+    /// A workbook's sheets, rows, columns and formats, for a client to show
+    /// around the cells of the [`Outline`].
+    pub fn workbook(&self) -> Result<BookModel, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Xlsx {
+            return Err(Refusal("not a workbook"));
+        }
+        sheet::read(&self.parts, self.main)
+    }
+
     fn read_outline(&self) -> Result<Outline, Refusal> {
         match self.format {
             Format::Docx => word::outline(&self.parts, self.main),
@@ -225,6 +243,12 @@ impl<'a> Document<'a> {
                 deck::plan(&self.parts, self.main, edit)?
             }
             Format::Pptx => slides::plan(&self.parts, self.main, edits)?,
+            _ if edits.iter().any(|e| matches!(e, Edit::SheetStructure(_))) => {
+                let [Edit::SheetStructure(edit)] = edits else {
+                    return Err(ALONE);
+                };
+                sheet::reshape(&self.parts, self.main, edit)?
+            }
             _ => sheet::plan(&self.parts, self.main, edits)?,
         };
         let Some(plan) = plan else {

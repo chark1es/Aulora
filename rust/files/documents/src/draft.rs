@@ -5,6 +5,7 @@
 use crate::{
     Expected, Plan, Refusal,
     parts::{self, Link, Parts},
+    write::{self, Change, Changes},
     xml::{Splices, Xml, escape},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -185,6 +186,18 @@ impl<'p, 'a> Draft<'p, 'a> {
         let slash = if folder.is_empty() { "" } else { "/" };
         let mut names = (1..).map(|n: u32| format!("{folder}{slash}{stem}{n}.xml"));
         names.find(|name| !self.has(name)).unwrap_or_default()
+    }
+
+    /// The package as it would be written now.
+    pub fn preview(&self) -> Result<Vec<u8>, Refusal> {
+        let mut changes = Changes::new();
+        for (part, text) in &self.replaced {
+            changes.insert(*part, Change::Replace(text.clone().into_bytes()));
+        }
+        for part in &self.removed {
+            changes.insert(*part, Change::Remove);
+        }
+        write::rewrite(self.parts.bytes, &self.parts.archive, &changes, &self.added)
     }
 
     pub fn plan(self, stale_caches: Vec<String>, expected: Expected) -> Result<Plan, Refusal> {
