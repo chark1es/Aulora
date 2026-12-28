@@ -6,10 +6,10 @@ use crate::{
     facts::{Clock, Facts, Files, Labels, Links, People},
     menu::{AskToDelete, archive, delete, share},
     model::Open,
-    words::{Description, LineForm},
+    tools::{Tool, form},
+    words::Description,
 };
 use aulora_api::Id;
-use aulora_client_board::Change;
 use aulora_web_shell::Route;
 use aulora_web_ui::{Show, fresh_id};
 use leptos::{html, prelude::*};
@@ -101,13 +101,14 @@ fn CardPanel(open: Open, board: Id, card: Id, moving: RwSignal<Option<Id>>) -> i
             </Show>
             <Show when=move || here.get()>
                 <Show when=move || naming.get() && may.get()>
-                    <LineForm
-                        whole
-                        label="Title"
-                        now=title
-                        change=Callback::new(Change::Title)
-                        close=Callback::new(move |()| naming.set(false))
-                    />
+                    {form(
+                        open,
+                        Tool::Title {
+                            whole,
+                            now: title,
+                            close: Callback::new(move |()| naming.set(false)),
+                        },
+                    )}
                 </Show>
                 <Standing whole moving />
                 <Description whole />

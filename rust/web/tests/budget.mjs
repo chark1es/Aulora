@@ -38,7 +38,11 @@ const limits = [
   ["Later: the server, for its owners", /^part-server\./, 51_500],
   ["Later: webhooks, bots and tokens", /^part-bots\./, 23_000],
   ["Later: one bot", /^part-bot\./, 65_500],
+  // All boards with the search in them. The board had them, and so did a link to a card.
+  ["Later: the list of boards", /^part-boards\./, 30_000],
   ["Later: board", /^part-board\./, 80_000],
+  // Forms and dialogs that a card had, and the choices of the filter.
+  ["Later: changing a card", /^part-board_tools\./, 40_000],
   ["Later: one card", /^part-card\./, 85_000],
   // Of the list of channels, a channel's header and a message, which the first screen had
   // before, and what a search for messages finds. The search for people is in it too.

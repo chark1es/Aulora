@@ -257,6 +257,31 @@ test.describe("without a service worker", () => {
     await owner.run("board.delete", { board });
   });
 
+  test("a card is read without what changes it, which can be loaded later", async ({ owner }) => {
+    await owner.run("access.set_addon", { addon: "kanban", enabled: true });
+    const board = await owner.run("board.create", { name: "Tools" });
+    const title = "Oil the hinges";
+    const card = await owner.run("board.create_card", { board, column: "todo", title });
+    await owner.run("board.update_card", { card, revision: 0, notes: "With the thin oil" });
+    await stage(owner.context, "lose", { file: "part-board_tools" });
+    const page = await owner.open(`/board/${board}/card/${card}`);
+    const sheet = view(page).getByRole("region", { name: title });
+    await expect(sheet.getByText("With the thin oil")).toBeVisible();
+    await expect(sheet.getByRole("textbox", { name: "Comment on this card" })).toBeVisible();
+    await sheet.getByRole("button", { name: "Edit the description" }).click();
+    await expect(failed(page)).toBeVisible();
+    await stage(owner.context, "lose");
+    await sheet.getByRole("button", { name: "Try again" }).click();
+    const words = sheet.getByRole("textbox", { name: "Description, with Markdown" });
+    await expect(words).toHaveValue("With the thin oil");
+    await expect(words).toBeFocused();
+    await sheet.getByRole("button", { name: "Discard my changes" }).click();
+    await sheet.getByRole("button", { name: "Choose people" }).click();
+    const dialog = page.getByRole("dialog", { name: "Who works on this card?" });
+    await expect(dialog.getByRole("textbox", { name: "Find by name" })).toBeVisible();
+    await owner.run("board.delete", { board });
+  });
+
   test("the page for signing in is a part too", async ({ owner, page }) => {
     await stage(owner.context, "lose", { file: "part-sign_in" });
     await page.goto(SITE);
