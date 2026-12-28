@@ -9,10 +9,10 @@ mod style;
 
 pub use back::Back;
 pub(crate) use frame::fit;
-pub use frame::{BACK_BUTTON, Frame, Heading};
+pub use frame::{BACK_BUTTON, Frame, Heading, LINE_BUTTON};
 pub use list::{List, Place};
 pub use rich::{Look, Mark, set_rich_text};
-pub use rows::{describe, empty_row, full_width, hide, put};
+pub use rows::{Role, describe, describe_as, empty_row, full_width, hide, put};
 pub use style::{Style, TARGET};
 
 use aulora_tokens::Color;
