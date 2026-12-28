@@ -90,6 +90,7 @@ pub(crate) const CONNECTED: &str = "Connected accounts";
 const BOTS: &str = "Bots";
 const BACKUPS: &str = "Backups";
 const UPDATES: &str = "Versions and updates";
+const LIMITS: &str = "Memory and processor";
 pub(crate) const LICENSE: &str = "Commercial license";
 
 /// What the installer makes up if it isn't set.
@@ -1130,6 +1131,132 @@ pub const SETTINGS: &[Setting] = &[
         "",
         SERVER,
         "A token that may change and deploy it.",
+    ),
+    set(
+        LIMITS,
+        "POSTGRES_MEMORY_LIMIT",
+        "1g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. Postgres. Its buffers take 128 MB, and each connection some.",
+    ),
+    set(
+        LIMITS,
+        "POSTGRES_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "MINIO_MEMORY_LIMIT",
+        "1g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The file storage.",
+    ),
+    set(
+        LIMITS,
+        "MINIO_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_SERVER_MEMORY_LIMIT",
+        "2g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The server. Reading documents gets half of its memory. Give it `4g` if people often work on files of 100 MB at the same time.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_SERVER_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_PROXY_MEMORY_LIMIT",
+        "256m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The proxy, and the service that copies its certificate.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_PROXY_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "BACKUP_MEMORY_LIMIT",
+        "512m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The backups.",
+    ),
+    set(
+        LIMITS,
+        "BACKUP_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_OPERATOR_MEMORY_LIMIT",
+        "2g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. `setup`, and single commands such as a restore or the import from 1.x.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_OPERATOR_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "LIVEKIT_MEMORY_LIMIT",
+        "1g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. LiveKit.",
+    ),
+    set(
+        LIMITS,
+        "LIVEKIT_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "TURN_MEMORY_LIMIT",
+        "256m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The call relay.",
+    ),
+    set(
+        LIMITS,
+        "TURN_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "VAULT_MEMORY_LIMIT",
+        "512m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The bundled Vault.",
+    ),
+    set(
+        LIMITS,
+        "VAULT_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
     ),
     set(
         LICENSE,
