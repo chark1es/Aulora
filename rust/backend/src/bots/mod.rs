@@ -15,8 +15,9 @@ pub(crate) use import::token as imported_token;
 pub(crate) use manage::name;
 
 use crate::{
-    Cleanup, Ctx, Error, Event, Job, Module, Result, Run, Stream, View,
+    Cleanup, Ctx, Error, Event, Job, Module, Result, Run, State, Stream, View,
     access::{Member, Permission, Scope, allowed, audit_as, change, effective, require},
+    seats::{Broken, Sent, collect},
 };
 use aulora_api::{
     Id,
@@ -25,7 +26,7 @@ use aulora_api::{
 use aulora_crypto::scope;
 use axum::{
     Json, Router,
-    body::{Body, Bytes, to_bytes},
+    body::Body,
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -213,10 +214,18 @@ pub(crate) fn refusal(status: StatusCode, name: &str) -> Response {
     answer(status, json!({"error": name}))
 }
 
-/// The whole body, or `None` if it is longer than that. Call it once the request
-/// is known to come from someone, so that nobody else can fill the memory.
-pub(crate) async fn read(body: Body, max: usize) -> Option<Bytes> {
-    to_bytes(body, max).await.ok()
+/// The whole body, or `None` if it is longer than that or broke off. Hold on to it until
+/// everything is done, because its place goes with it. `who` is a name for the sender.
+///
+/// # Errors
+///
+/// There was no place for it.
+pub(crate) async fn read(state: &State, who: &str, body: Body, max: usize) -> Result<Option<Sent>> {
+    match collect(body, max, state.bodies(), who).await {
+        Ok(sent) => Ok(Some(sent)),
+        Err(Broken::Busy) => Err(Error::busy()),
+        Err(Broken::TooLarge | Broken::Gone) => Ok(None),
+    }
 }
 
 /// The list of bots, live, for those who manage them.

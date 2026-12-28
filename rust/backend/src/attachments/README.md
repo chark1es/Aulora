@@ -35,6 +35,9 @@ too). Whoever takes nothing for 30 seconds loses the place, and the connection e
 itself. A request waits up to 30 seconds for a place, and then hears `unavailable` with a pause, after which every
 client tries again. The logo is in memory once for everybody, because visitors without an account load it.
 
+Parts that come in have places of their own, 24 in all and 6 for each person, so uploads and downloads never wait for
+each other. Nothing of a part is read before it has one. Whoever sends nothing for 30 seconds loses it.
+
 The server serves one range per request. Only pictures, sound and video whose bytes are what they say
 are shown in a page. Everything else, SVG and HTML included, is sent as bytes to save, and no response
 may run a script.

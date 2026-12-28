@@ -1,9 +1,9 @@
-//! Places for what costs the server much memory, such as a part of a file that goes out, and
-//! giving its bytes out. Memory is only bounded if nobody keeps what they don't read, so whoever
-//! stops reading loses the place, and the connection ends.
+//! Places for what costs the server much memory, such as a part of a file. Giving bytes out and
+//! taking a request in both go through here, because both last as long as the other side likes.
+//! So whoever stops loses the place, and the connection ends.
 use crate::{Error, Result};
-use axum::body::{Body, Bytes};
-use futures_util::stream;
+use axum::body::{Body, BodyDataStream, Bytes};
+use futures_util::{StreamExt as _, stream};
 use std::{
     collections::HashMap,
     io,
@@ -17,13 +17,15 @@ use tokio::{
 
 /// How long a request waits for its place. Then the client hears when to come back.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
-/// Whoever takes no piece for so long is gone, or keeps others waiting.
+/// Whoever takes or sends nothing for so long is gone, or keeps others waiting.
 pub(crate) const STALLED: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
 /// Bytes go out in pieces of this size.
 const PIECE: usize = 64 * 1024;
 /// So many of them are on their way to one reader. It has to be less than what the HTTP layer
 /// takes before it waits for the network: only then does it hear that the answer has ended.
 const AHEAD: usize = 2;
+/// So much of a request is taken without a place. Nearly every one is shorter.
+const SMALL: usize = 64 * 1024;
 
 /// Places for what costs the server much. One person never has all of them, so that somebody who
 /// is slow, or means harm, doesn't stand in everybody's way.
@@ -76,6 +78,88 @@ impl Seats {
             })
         };
         timeout(PATIENCE, wait).await.map_err(|_| Error::busy())?
+    }
+}
+
+/// What somebody sent, and the place for it if it isn't small. Keep that for as long as anything
+/// made of the bytes is there.
+pub(crate) struct Sent {
+    pub bytes: Vec<u8>,
+    pub place: Option<Seat>,
+}
+
+/// Why a request isn't here as a whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Broken {
+    TooLarge,
+    /// The connection ended, or nothing came for a while.
+    Gone,
+    /// There was no place for it in time.
+    Busy,
+}
+
+impl From<Broken> for Error {
+    fn from(broken: Broken) -> Self {
+        match broken {
+            Broken::Busy => Self::busy(),
+            Broken::TooLarge | Broken::Gone => {
+                Self::invalid("The request is too large, or it broke off.")
+            }
+        }
+    }
+}
+
+async fn next(from: &mut BodyDataStream) -> Result<Option<Bytes>, Broken> {
+    match timeout(STALLED, from.next()).await {
+        Ok(None) => Ok(None),
+        Ok(Some(Ok(bytes))) => Ok(Some(bytes)),
+        Ok(Some(Err(_))) | Err(_) => Err(Broken::Gone),
+    }
+}
+
+/// Takes a request in, up to `most` bytes. What isn't small waits for a place, and then nothing
+/// more of it is read.
+pub(crate) async fn collect(
+    body: Body,
+    most: usize,
+    seats: &Seats,
+    who: &str,
+) -> Result<Sent, Broken> {
+    let mut from = body.into_data_stream();
+    let (mut bytes, mut place) = (Vec::new(), None);
+    while let Some(more) = next(&mut from).await? {
+        let size = bytes.len() + more.len();
+        if size > most {
+            return Err(Broken::TooLarge);
+        }
+        if size > SMALL && place.is_none() {
+            place = Some(seats.take(who).await.map_err(|_| Broken::Busy)?);
+        }
+        bytes.extend_from_slice(&more);
+    }
+    Ok(Sent { bytes, place })
+}
+
+/// The rest of a request whose length is known, for whoever has a place already.
+pub(crate) async fn fill(from: &mut BodyDataStream, size: usize) -> Result<Vec<u8>, Broken> {
+    let mut bytes = Vec::with_capacity(size);
+    while let Some(more) = next(from).await? {
+        if bytes.len() + more.len() > size {
+            return Err(Broken::TooLarge);
+        }
+        bytes.extend_from_slice(&more);
+    }
+    Ok(bytes)
+}
+
+/// Reads up to so many bytes and throws them away. An answer can get lost if the connection
+/// ends before the request was read.
+pub(crate) async fn drain(from: &mut BodyDataStream, most: usize) {
+    let mut read = 0;
+    while read <= most
+        && let Ok(Some(bytes)) = next(from).await
+    {
+        read += bytes.len();
     }
 }
 
@@ -151,7 +235,6 @@ impl Tap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::StreamExt as _;
     use std::time::Instant;
 
     #[tokio::test]
@@ -164,6 +247,43 @@ mod tests {
         assert!(soon("theo").await.is_ok());
         drop(first);
         assert!(soon("mira").await.is_ok());
+    }
+
+    /// Sends these pieces, and then nothing more, without an end.
+    fn stops_after(pieces: usize) -> Body {
+        let sent = stream::iter((0..pieces).map(|_| Ok::<_, io::Error>(vec![7_u8; PIECE])));
+        Body::from_stream(sent.chain(stream::pending()))
+    }
+
+    #[tokio::test]
+    async fn only_what_is_large_waits_for_a_place() {
+        let seats = Seats::new(1, 1);
+        let taken = seats.take("theo").await.unwrap();
+        let send = |size: usize| collect(Body::from(vec![7; size]), 3 * SMALL, &seats, "mira");
+        let small = send(SMALL).await.unwrap();
+        assert_eq!((small.bytes.len(), small.place.is_none()), (SMALL, true));
+        let soon = timeout(Duration::from_millis(50), send(SMALL + 1)).await;
+        assert!(soon.is_err(), "it has no place yet");
+        drop(taken);
+        let large = send(3 * SMALL).await.unwrap();
+        assert_eq!(large.bytes.len(), 3 * SMALL);
+        // The place is taken for as long as the bytes are there.
+        assert!(large.place.is_some());
+        let soon = timeout(Duration::from_millis(50), seats.take("theo")).await;
+        assert!(soon.is_err());
+        drop(large);
+        assert_eq!(send(3 * SMALL + 1).await.err(), Some(Broken::TooLarge));
+        assert!(seats.take("theo").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn whoever_stops_sending_loses_the_place() {
+        let seats = Seats::new(1, 1);
+        let begun = Instant::now();
+        let sent = collect(stops_after(3), 10 * PIECE, &seats, "mira").await;
+        assert_eq!(sent.err(), Some(Broken::Gone));
+        assert!(begun.elapsed() >= STALLED);
+        assert!(seats.take("theo").await.is_ok());
     }
 
     #[tokio::test]

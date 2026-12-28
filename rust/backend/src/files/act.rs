@@ -30,7 +30,6 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use serde_json::Value;
 
 /// A long list of edits fits. Content comes as an upload.
 const MOST_JSON: usize = 4 * 1024 * 1024;
@@ -46,12 +45,11 @@ pub(super) trait Act: Action {
 async fn run<A: Act>(
     Shared(state): Shared<State>,
     caller: Caller,
-    http::Body(args): http::Body<Value>,
+    sent: http::Kept<A>,
 ) -> Result<Json<A::Output>> {
-    // Serde's message can quote the input, which may be private.
-    let action: A = serde_json::from_value(args)
-        .map_err(|_| Error::invalid("The request has missing or malformed fields."))?;
-    action.act(&state, &caller).await.map(Json)
+    // A long list of edits can wait for others with all of it in memory.
+    let _place = sent.place;
+    sent.value.act(&state, &caller).await.map(Json)
 }
 
 fn route<A: Act>(router: Router<State>) -> Router<State> {

@@ -22,6 +22,8 @@ use tower_http::{cors::CorsLayer, set_header::SetResponseHeaderLayer};
 pub const REFUSED: &str = "This workspace now runs Aulora 2.0. Update Aulora to continue.";
 /// Convex's status for a function that failed. 1.x HTTP clients read its JSON body.
 const FUNCTION_FAILED: u16 = 560;
+/// Bytes in one HTTP request. The only function that is still there takes no arguments.
+const MAX_REQUEST: usize = 64 * 1024;
 
 /// Supplies the public configuration. [`router`] subscribes once and drops its
 /// reference, so the adapter only ever holds already public values.
@@ -39,7 +41,7 @@ impl ConfigSource for watch::Receiver<Arc<PublicConfig>> {
 pub struct Limits {
     /// Open sync sockets. Further upgrades get HTTP 503 and the client backs off.
     pub connections: usize,
-    /// Bytes in one WebSocket message or HTTP body. A reconnecting 1.x client
+    /// Bytes in one WebSocket message. A reconnecting 1.x client
     /// sends its whole query set in one message.
     pub message: usize,
     /// Configuration subscriptions per socket. Refused queries are not stored.
@@ -95,7 +97,7 @@ pub fn router(source: &impl ConfigSource, limits: Limits) -> Router {
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
         ))
-        .route_layer(DefaultBodyLimit::max(limits.message))
+        .route_layer(DefaultBodyLimit::max(limits.message.min(MAX_REQUEST)))
         .with_state(Adapter {
             config: source.subscribe(),
             slots: Arc::new(Semaphore::new(limits.connections)),

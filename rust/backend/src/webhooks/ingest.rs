@@ -38,10 +38,11 @@ pub(super) async fn post(
     Path((id, token)): Path<(String, String)>,
     body: Body,
 ) -> Result<Response> {
-    let Some(body) = read(body, MAX_BODY_BYTES).await else {
+    // It is so small that it needs no place, whoever sends it.
+    let Some(sent) = read(&state, "webhooks", body, MAX_BODY_BYTES).await? else {
         return Ok(refusal(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"));
     };
-    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(body) = serde_json::from_slice::<Value>(&sent.bytes) else {
         return Ok(refusal(StatusCode::BAD_REQUEST, "invalid_json"));
     };
     let text = match text(&body) {

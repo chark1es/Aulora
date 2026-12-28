@@ -651,6 +651,7 @@ impl Settings {
         if let Some((page, name, _)) = self.typed.take_if(|(.., at)| *at <= now.ticks) {
             self.filters.entry(page).or_default().name = name;
         }
+        self.send_again(accounts, now, &mut step);
         let Some(account) = accounts.account(self.number) else {
             return self.rest(now, step);
         };
@@ -734,6 +735,7 @@ impl Settings {
     fn rest(&self, now: Now, mut step: Step) -> Step {
         let again = self.slots.values().filter(|slot| slot.dirty);
         let again = again.filter_map(|slot| slot.again).filter(|_| self.online);
+        let again = again.chain(self.next_again());
         let next = again.chain(self.typed.as_ref().map(|(.., at)| *at)).min();
         step.wake = next.map(|at| at.saturating_sub(now.ticks).max(1));
         step

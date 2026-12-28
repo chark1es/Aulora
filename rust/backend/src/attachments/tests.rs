@@ -395,6 +395,67 @@ async fn a_connection_that_nobody_reads_ends_and_a_film_goes_on_elsewhere() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn whoever_stops_in_a_part_keeps_nobody_from_uploading() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let Some(world) = world().await else { return };
+    let bytes = long(PART as usize);
+    let open = world.start("mira", Place::Own, "image/png", &bytes).await;
+    let path = part(&open.unwrap().id, Variant::Original, 0);
+    let (_, token) = world.server.sign_in("mira").await;
+    let photo = world.upload("mira", Place::Own, "image/png", PNG).await;
+    let stop = async || {
+        let address = world.server.address.to_string();
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let head = format!(
+            "PUT {path} HTTP/1.1\r\nhost: aulora\r\nauthorization: Bearer {token}\r\n\
+             content-length: {PART}\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&bytes[..1000]).await.unwrap();
+        stream
+    };
+    let begun = Instant::now();
+    let mut stopped = vec![];
+    for _ in 0..3 * UPLOADS_EACH {
+        stopped.push(stop().await);
+    }
+    tokio::time::sleep(STALLED / 3).await;
+    // Neither somebody else nor her own downloads wait for them.
+    let asked = Instant::now();
+    world.upload("theo", Place::Own, "image/png", PNG).await;
+    let url = world.see("mira", &photo).await.unwrap().url;
+    assert_eq!(world.get(&url, None).await.body, PNG);
+    assert!(asked.elapsed() < STALLED, "they waited for those");
+    // Whoever sends nothing loses the place, so her own next part has its turn.
+    assert_eq!(world.put(&token, &path, &bytes).await, 204);
+    assert!(begun.elapsed() >= STALLED);
+    let mut answer = vec![0; 12];
+    stopped[0].read_exact(&mut answer).await.unwrap();
+    assert_eq!(answer, b"HTTP/1.1 503");
+    world.server.close().await;
+}
+
+/// The whole part is on its way, and an answer that comes before its end can get lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_nobody_takes_is_refused_so_that_the_client_hears_it() {
+    let Some(world) = world().await else { return };
+    let bytes = long(PART as usize);
+    let open = world.start("mira", Place::Own, "image/png", &bytes).await;
+    let id = open.unwrap().id;
+    let (_, mira) = world.server.sign_in("mira").await;
+    let (_, theo) = world.server.sign_in("theo").await;
+    let first = part(&id, Variant::Original, 0);
+    for _ in 0..5 {
+        assert_eq!(world.put(&theo, &first, &bytes).await, 404);
+        let other = part(&id, Variant::Original, 1);
+        assert_eq!(world.put(&mira, &other, &bytes).await, 404);
+        assert_eq!(world.put(&mira, &first, &bytes[1..]).await, 400);
+    }
+    assert_eq!(world.put(&mira, &first, &bytes).await, 204);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_channel_full_of_pictures_loads_all_of_them() {
     let Some(world) = world_with(&[("UPLOAD_RATE_LIMIT", "1000")]).await else {
         return;

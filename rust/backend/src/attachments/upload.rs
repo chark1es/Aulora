@@ -8,7 +8,9 @@ use super::{
     store::{self, BLURHASH, DIMENSIONS, MIME, NAME, Row, lock, seal},
 };
 use crate::{
-    Address, Answer, Caller, Ctx, Error, Handle, Result, State, View, administration, limit, new_id,
+    Address, Answer, Caller, Ctx, Error, Handle, Result, State, View, administration, limit,
+    new_id,
+    seats::{Broken, drain, fill},
 };
 use aulora_api::{
     Code, Id,
@@ -19,7 +21,7 @@ use aulora_api::{
 };
 use aulora_crypto::Context;
 use axum::{
-    body::Bytes,
+    body::{Body, BodyDataStream, HttpBody as _},
     extract::{Path, State as Shared},
     http::StatusCode,
 };
@@ -159,32 +161,67 @@ pub(super) async fn receive(
     Shared(state): Shared<State>,
     caller: Caller,
     address: Address,
-    Path((id, variant, index)): Path<(String, String, u32)>,
-    body: Bytes,
+    Path(which): Path<(String, String, u32)>,
+    body: Body,
+) -> Result<StatusCode> {
+    let told = body.size_hint().exact();
+    let mut from = body.into_data_stream();
+    let done = take_in(&state, &caller, &address, which, (told, &mut from)).await;
+    // An answer can get lost if the connection ends with something unread. Whoever is refused
+    // for good has to hear that, or they send the part again and again. And whoever hears nothing
+    // takes that for "later", which is right if the server is only busy.
+    if done.as_ref().is_err_and(|e| e.code() != Code::Unavailable) {
+        drain(&mut from, PART as usize).await;
+    }
+    done
+}
+
+/// `told` is how many bytes there will be, if the client says so.
+async fn take_in(
+    state: &State,
+    caller: &Caller,
+    address: &Address,
+    (id, variant, index): (String, String, u32),
+    (told, from): (Option<u64>, &mut BodyDataStream),
 ) -> Result<StatusCode> {
     let id = Id::new(id).ok_or_else(Error::not_found)?;
     let variant = Variant::parse(&variant).ok_or_else(Error::not_found)?;
-    let now = state.now();
     let mut db = state.pool().acquire().await?;
     let row = store::find(&mut db, std::slice::from_ref(&id)).await?.pop();
+    drop(db);
     let row = row.ok_or_else(Error::not_found)?;
     open_upload(&row, &caller.user)?;
     let size = expected(&row, variant, index).ok_or_else(Error::not_found)?;
-    if body.len() as u64 != size {
-        return Err(Error::invalid(format!(
-            "This part has to have {size} bytes, and {} arrived.",
-            body.len()
-        )));
+    let other = |arrived: u64| {
+        let words = format!("This part has to have {size} bytes, and {arrived} arrived.");
+        Error::invalid(words)
+    };
+    if let Some(told) = told.filter(|told| *told != size) {
+        return Err(other(told));
     }
+    // Before anything of it is in memory, and until it is stored.
+    let _seat = state.attachments().uploads.take(&caller.places()).await?;
+    let body = match fill(from, size as usize).await {
+        Ok(body) if body.len() as u64 == size => body,
+        Ok(body) => return Err(other(body.len() as u64)),
+        Err(Broken::TooLarge) => return Err(other(size + 1)),
+        Err(Broken::Gone | Broken::Busy) => {
+            let why = "This part broke off. Send it again.";
+            return Err(Error::new(Code::Unavailable, why));
+        }
+    };
+    // That can have taken a while.
+    let now = state.now();
+    let mut db = state.pool().acquire().await?;
     if index == 0 && variant == Variant::Original {
         let key = format!("upload.address:{}", address.as_str());
-        throttle(&state, &mut db, &key, 5, now).await?;
+        throttle(state, &mut db, &key, 5, now).await?;
     }
     let user = &caller.user;
     places::check(&mut db, user, user, &row.place, Want::Add, now).await?;
     let record = format!("{id}:{}:{index}", variant.as_str());
     if !is_first(&mut db, &record, now).await? {
-        throttle(&state, &mut db, &format!("upload.again:{user}"), 1, now).await?;
+        throttle(state, &mut db, &format!("upload.again:{user}"), 1, now).await?;
         // Its own bytes are promised since the start. Only what is deleted grows.
         if let Some(why) = room::refusal(&mut db, 0, now).await? {
             return Err(Error::conflict(why));
@@ -221,7 +258,7 @@ pub(super) async fn receive(
         .map_err(anyhow::Error::from)?;
     let (sha256, bytes) = (Sha256::digest(&sealed).to_vec(), sealed.len() as i64);
     let version = reseal::version(&sealed);
-    Storage::of(&state)?.put(&key, sealed).await?;
+    Storage::of(state)?.put(&key, sealed).await?;
     let stored = Stored {
         id,
         variant,
@@ -232,7 +269,7 @@ pub(super) async fn receive(
         version,
         detected,
     };
-    record_part(&state, &caller, stored).await?;
+    record_part(state, caller, stored).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

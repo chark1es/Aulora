@@ -5,15 +5,19 @@ use super::{
     service_changed, settings,
     settings::STALE_MS,
 };
-use crate::{Ctx, Error, Handle, Job, Outbound, Result, Run, State, access, meetings::one_line};
+use crate::{
+    Ctx, Error, Handle, Job, Outbound, Result, Run, State, access,
+    meetings::one_line,
+    seats::{Broken, collect},
+};
 use aulora_api::{
     access::Addon,
     transcripts::{InstallModel, MODELS, ModelStatus},
 };
 use axum::{
     Json, Router,
-    body::Bytes,
-    extract::{DefaultBodyLimit, State as Shared, rejection::BytesRejection},
+    body::Body,
+    extract::State as Shared,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
@@ -35,7 +39,6 @@ pub(super) fn routes() -> Router<State> {
         .route("/transcription/hello", post(hello))
         .route("/transcription/model", post(model))
         .route("/transcription/ingest", post(ingest))
-        .layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
 fn answer(status: StatusCode, body: Value) -> Response {
@@ -63,10 +66,10 @@ fn unavailable(e: Error) -> Response {
 }
 
 /// The body, if the transcriber sent it.
-fn body<T: serde::de::DeserializeOwned>(
+async fn body<T: serde::de::DeserializeOwned>(
     state: &State,
     headers: &HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    body: Body,
 ) -> Result<T, StatusCode> {
     let runtime = Runtime::of(state.env()).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let given = headers
@@ -76,8 +79,12 @@ fn body<T: serde::de::DeserializeOwned>(
     if !runtime.sent(given) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let body = body.map_err(|_| StatusCode::BAD_REQUEST)?;
-    serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)
+    let sent = collect(body, MAX_BODY, state.bodies(), "transcriber").await;
+    let sent = sent.map_err(|broken| match broken {
+        Broken::Busy => StatusCode::SERVICE_UNAVAILABLE,
+        Broken::TooLarge | Broken::Gone => StatusCode::BAD_REQUEST,
+    })?;
+    serde_json::from_slice(&sent.bytes).map_err(|_| StatusCode::BAD_REQUEST)
 }
 
 fn wrong(status: StatusCode) -> Response {
@@ -91,12 +98,8 @@ fn wrong(status: StatusCode) -> Response {
     )
 }
 
-async fn ingest(
-    Shared(state): Shared<State>,
-    headers: HeaderMap,
-    sent: Result<Bytes, BytesRejection>,
-) -> Response {
-    let batch: Batch = match body(&state, &headers, sent) {
+async fn ingest(Shared(state): Shared<State>, headers: HeaderMap, sent: Body) -> Response {
+    let batch: Batch = match body(&state, &headers, sent).await {
         Ok(batch) => batch,
         Err(status) => return wrong(status),
     };
@@ -140,12 +143,8 @@ fn read_hello(body: &Value) -> Hello {
     }
 }
 
-async fn hello(
-    Shared(state): Shared<State>,
-    headers: HeaderMap,
-    sent: Result<Bytes, BytesRejection>,
-) -> Response {
-    match body::<Value>(&state, &headers, sent) {
+async fn hello(Shared(state): Shared<State>, headers: HeaderMap, sent: Body) -> Response {
+    match body::<Value>(&state, &headers, sent).await {
         Ok(wire) if wire.is_object() => done(greet(&state, &read_hello(&wire)).await),
         Ok(_) => wrong(StatusCode::BAD_REQUEST),
         Err(status) => wrong(status),
@@ -239,12 +238,8 @@ struct Progress {
     error: Option<String>,
 }
 
-async fn model(
-    Shared(state): Shared<State>,
-    headers: HeaderMap,
-    sent: Result<Bytes, BytesRejection>,
-) -> Response {
-    let wire: Progress = match body(&state, &headers, sent) {
+async fn model(Shared(state): Shared<State>, headers: HeaderMap, sent: Body) -> Response {
+    let wire: Progress = match body(&state, &headers, sent).await {
         Ok(wire) => wire,
         Err(status) => return wrong(status),
     };
