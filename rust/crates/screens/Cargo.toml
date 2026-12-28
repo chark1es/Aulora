@@ -8,6 +8,8 @@ publish.workspace = true
 aulora-account = { path = "../account" }
 aulora-api = { path = "../api" }
 aulora-api-client = { path = "../api-client" }
+aulora-boards = { path = "../boards" }
+aulora-client-board = { path = "../client-board" }
 aulora-calls = { path = "../calls" }
 aulora-client-calls = { path = "../client-calls" }
 aulora-client-avatars = { path = "../client-avatars" }
@@ -15,8 +17,12 @@ aulora-client-chat = { path = "../client-chat" }
 aulora-client-clean = { path = "../client-clean" }
 aulora-client-emoji = { path = "../client-emoji" }
 aulora-client-files = { path = "../client-files" }
+aulora-client-notes = { path = "../client-notes" }
 aulora-client-notices = { path = "../notices" }
 aulora-conversation = { path = "../conversation" }
+aulora-from-1x = { path = "../from-1x" }
+aulora-from-1x-phone = { path = "../from-1x-phone" }
+aulora-notebook = { path = "../notebook" }
 # Without its features it is plain Rust. The apps add LiveKit.
 aulora-media = { path = "../media", default-features = false }
 aulora-notices = { path = "../../licenses/notices" }
@@ -29,3 +35,4 @@ serde_json = "1"
 
 [dev-dependencies]
 aulora-account = { path = "../account", features = ["fixtures"] }
+aulora-calls = { path = "../calls", features = ["fixtures"] }

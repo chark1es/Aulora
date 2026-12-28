@@ -3,7 +3,7 @@ use crate::{
     profile::{Address, ProfileForm},
     security::{LeaveForGood, PasswordForm, SecondFactor},
     sessions::SessionList,
-    sign_in::Providers,
+    sign_in::{Providers, licences},
 };
 use aulora_web_shell::{Feature, Part, Place, Route, Shell, ThemePicker, View, piece};
 use leptos::prelude::*;
@@ -87,7 +87,7 @@ impl View for Preferences {
                 // The page is called Settings where it begins.
                 <h1>{if section.is_empty() { "Settings" } else { title }}</h1>
                 <nav class="groups" aria-label="Settings">
-                    <ul role="list">{links}</ul>
+                    <ul role="list">{links} <li>{licences()}</li></ul>
                 </nav>
                 <div class="group">{content}</div>
             </div>

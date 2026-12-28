@@ -28,18 +28,6 @@ use crate::{
     moment, named, route_to,
 };
 
-/// The colors on offer for tags, with names for those who can't see them.
-const COLORS: [(&str, &str); 8] = [
-    ("Orange", "#c2410c"),
-    ("Red", "#be123c"),
-    ("Pink", "#a21caf"),
-    ("Violet", "#6d28d9"),
-    ("Blue", "#1d4ed8"),
-    ("Teal", "#0f766e"),
-    ("Green", "#15803d"),
-    ("Brown", "#854d0e"),
-];
-
 /// What the bar above the list asks for.
 #[derive(Clone, PartialEq)]
 enum Form {
@@ -96,7 +84,7 @@ impl Library {
             known: SharedString::default(),
             form: None,
             name,
-            color: COLORS[0].1.into(),
+            color: words::COLORS[0].1.into(),
             act: None,
             problem: None,
             made: None,
@@ -498,21 +486,7 @@ impl Library {
         if !book.search().text().is_empty() {
             return "Search".into();
         }
-        let shelves = book.shelves();
-        match &self.which {
-            Which::All => "All notes".into(),
-            Which::Unfiled => "Without a folder".into(),
-            Which::Archived => "Archive".into(),
-            Which::Folder(id) => {
-                let folder = shelves.and_then(|it| it.folder(id));
-                named(folder.map_or("", |folder| &folder.name), "folder")
-            }
-            Which::Tag(id) => {
-                let tags = shelves.map(|it| it.tags()).unwrap_or_default();
-                let tag = tags.into_iter().find(|tag| tag.id == *id);
-                named(tag.map_or("", |tag| &tag.name), "tag")
-            }
-        }
+        words::place(book, &self.which)
     }
 
     /// What can be done with the folder or the tag that is shown.
@@ -648,21 +622,13 @@ impl Library {
         match form {
             Form::Rename(seen) => {
                 let other = shelves.folder_since(seen).renamed?;
-                let name = named(other, "folder");
-                (*other != *mine.trim())
-                    .then(|| format!("Someone else has renamed this folder to “{name}” meanwhile."))
+                (*other != *mine.trim()).then(|| words::renamed(other))
             }
             Form::EditTag(seen) => {
                 let Retag::Contested(now, _) = shelves.retag(seen, &mine, &self.color) else {
                     return None;
                 };
-                let name = named(&now.name, "tag");
-                let known = COLORS.iter().find(|(_, code)| *code == now.color);
-                let color = known.map_or(now.color.as_str(), |(color, _)| *color);
-                Some(format!(
-                    "Someone else has changed this tag meanwhile. Its name is “{name}” now, and \
-                     its color is {color}."
-                ))
+                Some(words::retagged(&now))
             }
             _ => None,
         }
@@ -680,8 +646,9 @@ impl Library {
                     .flex()
                     .flex_wrap()
                     .gap_2()
+                    // None of them stands out: either way, somebody's change goes.
                     .child(
-                        self.button("form.mine", "Replace it with mine", Kind::Main, cx)
+                        self.button("form.mine", "Replace it with mine", Kind::Other, cx)
                             .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
                     )
                     .child(
@@ -704,10 +671,8 @@ impl Library {
         let folder = &seen.id;
         // Whoever chooses now does it with this in view.
         let since = shelves.folder_since(seen);
-        let moved = (since.moved && self.act.is_none()).then(|| {
-            let words = "Someone else has moved this folder meanwhile. The list shows where it is.";
-            kit::status(colors, self.id("form.other"), words, true)
-        });
+        let moved = (since.moved && self.act.is_none())
+            .then(|| kit::status(colors, self.id("form.other"), words::MOVED, true));
         let revision = since.revision;
         let own = shelves.folder(folder).and_then(|own| own.parent.clone());
         let top = (None, "The top level".to_owned(), 0);
@@ -738,6 +703,10 @@ impl Library {
                 kit::row(colors, id, name, spoken, look)
                     .pl(kit::space(2 + depth * 3))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        // The second of two quick clicks would only be a conflict.
+                        if this.act.is_some() {
+                            return;
+                        }
                         let (folder, parent) = (folder.clone(), parent.clone());
                         this.act(
                             MoveFolder {
@@ -766,9 +735,9 @@ impl Library {
     fn colors(&self, cx: &Context<Self>) -> AnyElement {
         let colors = self.host.colors(cx);
         // One from another client can be any color.
-        let own = COLORS.iter().all(|(_, code)| *code != self.color);
+        let own = words::COLORS.iter().all(|(_, code)| *code != self.color);
         let own = own.then_some(("As it is", self.color.as_str()));
-        let all = own.into_iter().chain(COLORS);
+        let all = own.into_iter().chain(words::COLORS);
         let all = all.map(|(name, code)| {
             let chosen = code == self.color;
             let id = self.id(&format!("color.{}", code.trim_start_matches('#')));

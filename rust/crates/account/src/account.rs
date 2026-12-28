@@ -7,7 +7,7 @@ use aulora_api::{
     access::{Channels, Directs, GetJoining, Joining},
     bots::BotNames,
     chat::{MAX_CHANNELS, ReadMark, Unread, UnreadCounts},
-    identity::{self, Sessions},
+    identity::{self, GetMe, Sessions},
     people::PeopleById,
     webhooks::WebhookNames,
 };
@@ -22,7 +22,7 @@ use aulora_client_chat::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    Ask, Asked, Do, Refusal, Tickets, Timer,
+    Ask, Asked, Do, Gone, Refusal, Tickets, Timer,
     counts::{self, Counts},
     lists::{Lists, Need, PEOPLE, Standing, WORKSPACE},
 };
@@ -37,6 +37,20 @@ pub struct Kept {
     pub user: Id,
     pub session: Id,
     pub token: Secret,
+    /// Someone deletes the account, and the server hasn't said how that went. It is written
+    /// down, so that the app still knows after a restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleting: bool,
+}
+
+impl Kept {
+    /// Whether both are the same sign-in, also if one of them is marked as `deleting`.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.origin == other.origin
+            && self.user == other.user
+            && self.session == other.session
+            && self.token == other.token
+    }
 }
 
 pub(crate) enum Work {
@@ -92,6 +106,15 @@ pub struct Account {
     pub problem: Option<String>,
     /// The server ended this session.
     pub(crate) over: bool,
+    /// The operation that deletes the account, until it has an answer.
+    deletion: Option<Id>,
+    /// Nobody knows how that went, and the session goes on. So somebody has to ask.
+    unclear: bool,
+    /// That question is on its way. What comes before its answer can be from before the
+    /// deletion, and proves nothing.
+    asking: bool,
+    /// The server has deleted the account.
+    deleted: bool,
     live: Connection,
     /// The one socket that counts.
     socket: Option<u64>,
@@ -119,6 +142,10 @@ impl Account {
             joining: None,
             problem: None,
             over: false,
+            deletion: None,
+            unclear: false,
+            asking: false,
+            deleted: false,
             live: Connection::native(random),
             socket: None,
             refused: None,
@@ -632,8 +659,76 @@ impl Account {
         stream == WORKSPACE || stream == PEOPLE || stream == self.own_stream()
     }
 
+    /// The next operation deletes the account.
+    pub(crate) fn deletes(&mut self, op: Id) {
+        self.deletion = Some(op);
+        self.kept.deleting = true;
+    }
+
+    /// Why it is gone, once it is [`Self::over`].
+    pub(crate) fn why(&self) -> Gone {
+        if self.deleted {
+            Gone::Deleted
+        } else if self.kept.deleting {
+            Gone::PerhapsDeleted
+        } else {
+            Gone::ByServer
+        }
+    }
+
+    /// Follows what becomes of a deletion.
+    fn hear_of_deletion(&mut self, news: &News) {
+        let own = |op: &Id| self.deletion.as_ref() == Some(op);
+        match news {
+            News::Done { op, .. } if own(op) => {
+                self.deleted = true;
+                self.over = true;
+            }
+            News::Failed { op, error } if own(op) => {
+                self.deletion = None;
+                // These say that nobody knows. Everything else is a refusal, also the question
+                // for a password, after which it is another operation.
+                self.kept.deleting = matches!(
+                    error.code,
+                    Code::SignInRequired | Code::Unavailable | Code::Expired
+                );
+                self.unclear = self.kept.deleting && error.code != Code::SignInRequired;
+            }
+            // The server says such things only to a session that is good. An answer to a request
+            // isn't enough, since that can have been on its way before.
+            News::Welcome { .. }
+            | News::Done { .. }
+            | News::Snapshot { .. }
+            | News::Event { .. }
+            | News::Ready { .. } => self.is_there(),
+            _ => {}
+        }
+    }
+
+    /// The server has just taken this session. Without an operation on its way, nothing is
+    /// deleted any more.
+    pub(crate) fn is_there(&mut self) {
+        if self.deletion.is_none() && !self.asking {
+            self.kept.deleting = false;
+        }
+    }
+
+    /// Asks whether the account is still there, if nobody knows. Something else can say so too,
+    /// but that can be hours later, and the session could end before for another reason.
+    pub(crate) fn clear_up(&mut self, tickets: &mut Tickets) -> Option<Do> {
+        let asks = std::mem::take(&mut self.unclear) && !self.over;
+        self.asking |= asks;
+        asks.then(|| self.send(query(&GetMe {}), Asked::StillThere(self.number), tickets))
+    }
+
+    /// That question has an answer, or will never have one.
+    pub(crate) fn has_asked(&mut self) {
+        self.asking = false;
+    }
+
     /// Everything but the answers to this account's own work goes to the app too.
     fn hear(&mut self, news: News) -> Vec<Need> {
+        self.hear_of_deletion(&news);
         let own =
             matches!(&news, News::Done { op, .. } | News::Failed { op, .. } if self.works_on(op));
         let needs = self.take(&news);
@@ -716,6 +811,7 @@ impl From<Session> for Kept {
             session: session.id,
             // `SignIn` never finishes without one in an app.
             token: session.token.unwrap_or_else(|| Secret::new("")),
+            deleting: false,
         }
     }
 }

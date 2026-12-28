@@ -137,6 +137,8 @@ pub struct Drive {
     write_at: Option<u64>,
     /// The files and Google documents in it with something that isn't saved.
     edited: (Vec<Id>, Vec<Id>),
+    /// Files that are gone, and why, before the device has said what is kept of them.
+    late: BTreeMap<Id, String>,
 }
 
 impl Drive {
@@ -166,6 +168,7 @@ impl Drive {
             missing: 2,
             write_at: None,
             edited: (vec![], vec![]),
+            late: BTreeMap::new(),
         };
         (this, out)
     }
@@ -1002,6 +1005,11 @@ impl Drive {
                 if !self.lists.loaded(&mut self.hub, &slot, &text) {
                     self.sheets.loaded(&mut self.hub, &slot, &text, now);
                     self.docs.loaded(&mut self.hub, &slot, &text, now);
+                    let file = file_of(&slot.stream);
+                    let file = file.filter(|file| !self.sheets.is_loading(file));
+                    if let Some((file, why)) = file.and_then(|file| self.late.remove_entry(&file)) {
+                        self.ended(&file, &why, now);
+                    }
                 }
             }
         }
@@ -1082,8 +1090,9 @@ impl Drive {
             }
             self.soon(now);
         } else if let Some(file) = file_of(stream) {
-            let news = self.sheets.gone(&mut self.hub, &file, why);
-            self.learn(&file, news, now);
+            if self.sheets.get(&file).is_some() {
+                self.ended(&file, why, now);
+            }
         }
     }
 
@@ -1301,6 +1310,17 @@ impl Drive {
         }
     }
 
+    /// The server says so. What this person typed into it and nobody has saved is offered to them.
+    /// So nothing is erased before the device has said whether there is any.
+    fn ended(&mut self, file: &Id, why: &str, now: Now) {
+        if self.sheets.is_loading(file) {
+            self.late.insert(file.clone(), why.to_owned());
+            return;
+        }
+        self.sheets.gone(&mut self.hub, file, why);
+        self.lose(file, now);
+    }
+
     /// One file as it is now, or not at all.
     fn seen(
         &mut self,
@@ -1310,10 +1330,7 @@ impl Drive {
     ) -> Result<File, Failure> {
         match &answer {
             Ok(opened) => self.know(&opened.file, now),
-            Err(why) if crate::hub::is_gone(why) => {
-                self.sheets.gone(&mut self.hub, id, GONE);
-                self.lose(id, now);
-            }
+            Err(why) if crate::hub::is_gone(why) => self.ended(id, GONE, now),
             Err(_) => {}
         }
         answer.map(|opened| opened.file)
@@ -1430,6 +1447,13 @@ impl Drive {
             // Those come by another way.
             Asked::Bytes { .. } => {}
             Asked::Sweep(batch) => self.loads.swept(hub, batch, parsed(answer)),
+            Asked::Readable(asked) => {
+                // If nobody answers, the next connection asks again.
+                let left = parsed::<Vec<Id>>(answer).unwrap_or_else(|_| asked.clone());
+                for file in asked.iter().filter(|file| !left.contains(file)) {
+                    self.ended(file, GONE, now);
+                }
+            }
             Asked::Check(file) => self.checked(&file, parsed(answer), now),
             Asked::KeepView(file) => match parsed::<aulora_api::files::Viewed>(answer) {
                 Ok(view) => {
