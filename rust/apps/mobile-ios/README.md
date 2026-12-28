@@ -119,6 +119,14 @@ The app is signed ad hoc, so it needs no Apple account, certificate or profile. 
 bundle ID is `dev.spwnd.aulora.rust-preview`, so it installs beside the released
 app and never replaces it.
 
+## Notices
+
+[`notices.rs`](src/notices.rs) shows what the shared client wants to say. For a push, iOS starts a process of its own
+beside the app: [`push.rs`](src/push.rs), packaged as [`AuloraPush.appex`](ios/Push.plist). It asks the server what the push is about and
+hands iOS the text. It reads the sign-ins from the group `group.dev.spwnd.aulora` in the keychain and gets no key of a
+store, so it can't read any message that the phone has. The app and it leave each other files with IDs and times in the
+folder of the same group. A simulator has no group, so there each push shows its text without content.
+
 [package.sh](package.sh) builds the app for real phones, as it replaces 1.x. [The packages for
 phones](../../../docs/rust-redesign/phone-packages.md) says how, and who signs it.
 

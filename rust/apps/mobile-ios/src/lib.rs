@@ -3,7 +3,8 @@
 //! `paper`, `talk` and `look` draw what it describes on the stacks of `aulora-ui-uikit`. `face`
 //! is a person or a workspace in a row. `files`, `pick`,
 //! `image`, `going` and `tile` are for files in messages. `vault`, `keychain` and
-//! `trust` are what iOS adds to the network's thread of `aulora-account`.
+//! `trust` are what iOS adds to the network's thread of `aulora-account`. `notices` shows what there
+//! is to say while nobody looks at the app, and `push` is a process of its own for that.
 
 #[cfg(target_os = "ios")]
 pub mod app;
@@ -36,13 +37,19 @@ mod message;
 #[cfg(target_os = "ios")]
 mod network;
 #[cfg(target_os = "ios")]
+mod notices;
+#[cfg(target_os = "ios")]
 mod paper;
 #[cfg(target_os = "ios")]
 mod pick;
 #[cfg(target_os = "ios")]
+pub mod push;
+#[cfg(target_os = "ios")]
 mod scene;
 #[cfg(target_os = "ios")]
 mod screen;
+#[cfg(target_os = "ios")]
+mod shared;
 #[cfg(target_os = "ios")]
 mod sound;
 #[cfg(target_os = "ios")]

@@ -94,7 +94,7 @@ impl Phone {
 
     fn allow(&mut self) {
         self.call(|client, now| client.allowed(Allowed::Yes, now));
-        self.call(|client, now| client.found(Some(target()), now));
+        self.call(|client, now| client.reachable_at(Some(target()), now));
         self.serve(true);
         self.client.alerts();
     }
@@ -150,7 +150,7 @@ fn someone_turns_notices_on_and_off_again() {
     phone.call(|client, now| client.allowed(Allowed::Yes, now));
     assert_eq!(phone.above(), ["For you"]);
     assert_eq!(phone.client.alerts(), [Alert::FindAddress]);
-    phone.call(|client, now| client.found(Some(target()), now));
+    phone.call(|client, now| client.reachable_at(Some(target()), now));
     let asked = phone.serve(true);
     let body = json!({"platform": "android", "target": {"type": "ios", "token": "made-up"}});
     assert_eq!(asked, [("/v2/push/device".to_owned(), body)]);
@@ -177,7 +177,7 @@ fn a_phone_that_nobody_can_find_is_looked_for_again_later() {
         asks.count()
     };
     assert_eq!(count(&phone.client.alerts()), 1);
-    phone.call(|client, now| client.found(None, now));
+    phone.call(|client, now| client.reachable_at(None, now));
     assert_eq!(count(&phone.client.alerts()), 0);
     phone.pass(29_000);
     assert_eq!(count(&phone.client.alerts()), 0);

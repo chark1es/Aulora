@@ -207,7 +207,7 @@ anything else, and hands in what `Alert::Keep` had last. After every call it doe
 | Tell it | When |
 | --- | --- |
 | `allowed` | At every start, whenever the app comes to the front, and after the system's question |
-| `found` | Apple or Google said where they find this phone, or another place |
+| `reachable_at` | Apple or Google said where they find this phone, or another place |
 | `woken` | A push came, with its `serverId` and `messageId`. `Alert::Done` is its end |
 | `tapped` | Someone touched a notice. Hand back the `id` and the `place` that `Alert::Show` had, so that it works before the store is open |
 | `tapped_push` | They touched a text that the system showed for a push by itself |

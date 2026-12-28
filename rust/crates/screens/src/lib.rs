@@ -129,6 +129,7 @@ impl Pane {
             | Self::File(..)
             | Self::Rescued
             | Self::Search
+            | Self::ForYou
             | Self::Licences
             | Self::Licence(_)
             | Self::Ask(_)

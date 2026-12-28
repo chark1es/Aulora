@@ -1010,7 +1010,7 @@ impl App {
                 match heard {
                     Heard::Address(token) => {
                         let address = token.map(|token| PushTarget::Android { token });
-                        todo.extend(client.found(address, now));
+                        todo.extend(client.reachable_at(address, now));
                     }
                     Heard::Push { server, wake, done } => {
                         let wake = wake.and_then(Id::new);
@@ -1068,7 +1068,7 @@ impl App {
     /// Where Google finds this phone, or nothing if it couldn't say.
     pub fn found(self: &Rc<Self>, env: &mut Env, token: Option<String>) -> Result<()> {
         let address = token.map(|token| PushTarget::Android { token });
-        self.run(env, |client, now| client.found(address, now))
+        self.run(env, |client, now| client.reachable_at(address, now))
     }
 
     /// Someone touched a notice.

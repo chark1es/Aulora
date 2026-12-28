@@ -67,7 +67,7 @@ Someone who updates from 1.9.1 or older has no such files. 2.0 then finds only 1
 
 **1.x's session stays on the phone as plain text**, in its store: `databases/RKStorage` on Android, and
 `RCTAsyncLocalStorage_V1` on iOS. While a server still runs 1.x, it is worth something. So 2.0 deletes the tokens, the
-cookies and what is cached, but only after it has taken over the workspaces, drafts and unsent messages. What it couldn't
+cookies, but only after it has taken over the workspaces, drafts and unsent messages. What it couldn't
 take over stays until the person has seen or copied it. Nobody has built that yet.
 
 ## Calls
@@ -89,7 +89,8 @@ By name only. Never send a value to anybody.
       `ANDROID_KEY_PASSWORD`, `ANDROID_GOOGLE_SERVICES_JSON`, `IOS_CERTIFICATE_BASE64`, `IOS_CERTIFICATE_PASSWORD`,
       `IOS_PROVISIONING_PROFILE_BASE64`, `IOS_SIGNING_IDENTITY`, `APPLE_TEAM_ID`
 
-**At Apple, for encrypted notices.** Not needed for the package as it is now
+**At Apple, for notices that say what they are about.** Until all three are there, a release goes without the process that
+iOS starts for a push, and iPhones show "New Aulora message" for each one
 
 - [ ] An app group, `group.dev.spwnd.aulora`. Sharing the screen in calls will use the same one
 - [ ] That group on the ID `dev.spwnd.aulora`, and then a new App Store profile for `IOS_PROVISIONING_PROFILE_BASE64`
@@ -110,6 +111,9 @@ By name only. Never send a value to anybody.
 - [ ] Apple, privacy: 1.x says that the app collects nothing, because everything goes to a server that somebody else
       runs. If you run servers for other people, look at it again
 - [ ] iOS 18 and Android 10 as the oldest systems
+- [ ] Apple, a question of its own: may Aulora leave out a push that has nothing new
+      (`com.apple.developer.usernotifications.filtering`)? Apple gives that to apps for messages who ask. Without it,
+      an iPhone shows a silent "Open Aulora to see what is new." for something that was read already, and during a pause
 - [ ] Google: the data safety form below, and the address where people ask for their account to be deleted
 
 ## Google's data safety form

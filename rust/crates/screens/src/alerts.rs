@@ -40,7 +40,7 @@ pub enum Alert {
     AskPermission,
     /// Open the system's settings for the notices of this app.
     OpenSettings,
-    /// Ask Apple or Google where they find this phone, and tell it with [`Client::found`].
+    /// Ask Apple or Google where they find this phone, and tell it with [`Client::reachable_at`].
     FindAddress,
     /// Tell them that nothing should come any more.
     DropAddress,
@@ -148,7 +148,7 @@ impl Client {
 
     /// Where Apple or Google find this phone. Also tell another one that comes by itself.
     /// Nothing if it couldn't be found out: then it is asked for again later.
-    pub fn found(&mut self, address: Option<PushTarget>, now: Now) -> Vec<Do> {
+    pub fn reachable_at(&mut self, address: Option<PushTarget>, now: Now) -> Vec<Do> {
         if let Some(alerts) = &mut self.alerts {
             alerts.reach.found(address, now);
         }
@@ -216,6 +216,14 @@ impl Client {
             }));
         }
         self.after(out, now)
+    }
+
+    /// The names of everyone who is signed in, as in [`Alert::Ledger`]. Nothing until they are
+    /// here.
+    pub fn owners(&self) -> Option<Vec<String>> {
+        let numbers = self.rooms.accounts().into_iter();
+        let names = numbers.filter_map(|number| self.rooms.owner(number).map(str::to_owned));
+        self.accounts.is_ready().then(|| names.collect())
     }
 
     // What someone does.

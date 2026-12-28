@@ -27,6 +27,8 @@ on:
       IOS_CERTIFICATE_PASSWORD: { required: true }
       IOS_PROVISIONING_PROFILE_BASE64: { required: true }
       IOS_SIGNING_IDENTITY: { required: true }
+      # Empty until the owner has a profile for the process for pushes.
+      IOS_NOTICES_PROFILE_BASE64: { required: true }
   pull_request:
     paths:
       - "rust/apps/mobile-ios/*"
@@ -84,7 +86,7 @@ jobs:
           # An artifact forgets which files are programs, and an archive doesn't.
           tar -cf "$RUNNER_TEMP/app.tar" Aulora.app
           echo "sum=$(shasum -a 256 < "$RUNNER_TEMP/app.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
-          zip -qr "$RUNNER_TEMP/ios-symbols.zip" Aulora.app.dSYM
+          zip -qr "$RUNNER_TEMP/ios-symbols.zip" ./*.dSYM
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-unsigned
@@ -135,6 +137,8 @@ jobs:
           team: ${{ secrets.APPLE_TEAM_ID }}
           identity: ${{ secrets.IOS_SIGNING_IDENTITY }}
       - name: Make the .ipa
+        env:
+          IOS_NOTICES_PROFILE_BASE64: ${{ inputs.signed && secrets.IOS_NOTICES_PROFILE_BASE64 || '' }}
         run: |
           rust/apps/mobile-ios/sign.py "$RUNNER_TEMP/app/Aulora.app" \
             "$RUNNER_TEMP/part/Aulora_${RELEASE_VERSION}_ios.ipa"
