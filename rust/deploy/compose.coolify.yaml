@@ -455,8 +455,11 @@ services:
       - --stale-nonce=600
       - --listening-port=3478
       - --no-tls
-      - --min-port=49160
-      - --max-port=49200
+      # One for each address that an app asks for: for both of its connections, in each of
+      # its networks and for each entry of TURN_URLS, also if the call then goes another way.
+      # They stay in this container. Nothing has to be opened for them.
+      - --min-port=49152
+      - --max-port=65535
       - --no-tcp-relay
       - --no-multicast-peers
       - --no-software-attribute

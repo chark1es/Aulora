@@ -5,7 +5,7 @@ use aulora_api::{
     identity::{BackupCodes, ChangePassword, DeleteAccount, Enrollment, FactorCode, path},
 };
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Confirm, TextField};
+use aulora_web_ui::{Confirm, Show, TextField};
 use leptos::{prelude::*, task::spawn_local};
 use qrcodegen::{QrCode, QrCodeEcc};
 

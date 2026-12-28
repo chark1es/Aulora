@@ -448,6 +448,12 @@ fn referred(tokens: &[Token], at: usize, defined: Defined) -> Option<Option<Corn
         return Some(None);
     };
     let text = |i: usize| tokens.get(i).map_or("", |t| t.text);
+    // `Tax` could be a column, but one stands in a formula only as an end of a range.
+    // Alone it is a name, a number, a table, a function or a sheet.
+    let ranged = text(at + 1) == ":" || (at > 0 && text(at - 1) == ":");
+    if !corner.is_cell() && !ranged {
+        return Some(None);
+    }
     match tokens.get(at + 1) {
         // `LOG10(`; with a blank it could be a cell before a bracketed one.
         Some(next) if next.text == "(" => {
@@ -484,9 +490,8 @@ fn reference(
     if corner.is_cell() {
         return Some((vec![(at, corner)], at + 1));
     }
-    // A lone column or row is a name or a number, unless a range takes it.
-    let ranged = colon(at + 1) || (at > 0 && colon(at - 1));
-    (!ranged).then_some((Vec::new(), at + 1))
+    // A range takes this column or row, but not to another one.
+    None
 }
 
 /// Whether every `:` touches what is on both sides; a blank there could also be
@@ -519,7 +524,9 @@ pub(crate) fn recast(
     defined: Defined,
 ) -> Option<Recasted> {
     let tokens = tokens(formula)?;
-    if !tight_ranges(&tokens) {
+    // A new name for a sheet moves no cells, so it doesn't matter which there are.
+    let moves = matches!(change, Recast::Shift(..));
+    if moves && !tight_ranges(&tokens) {
         return None;
     }
     let text = |i: usize| tokens.get(i).map_or("", |t| t.text);
@@ -557,16 +564,19 @@ pub(crate) fn recast(
             at += 2;
             continue;
         }
-        // A span of sheets, whose ends may be the one that changes.
-        if token.kind == Kind::Word && text(at + 1) == ":" && text(at + 3) == "!" {
+        // A span of sheets, whose ends may be the one that changes. In `Data!A1:Data!B2`
+        // the first sheet is said already, so that is a range.
+        let spans = token.kind == Kind::Word && text(at + 1) == ":" && text(at + 3) == "!";
+        if spans && (moves || on.is_none()) {
             return None;
         }
+        let Recast::Shift(target, shift) = change else {
+            (on, at) = (None, at + 1);
+            continue;
+        };
         let (corners, after) = reference(&tokens, at, defined)?;
         let sheet = on.take();
         at = after;
-        let Recast::Shift(target, shift) = change else {
-            continue;
-        };
         let here = match &sheet {
             None => own.is_some_and(|own| same(own, target)),
             Some(None) => false,
@@ -645,7 +655,7 @@ mod tests {
     use super::*;
 
     fn shifted(formula: &str, shift: Shift) -> Option<(String, bool)> {
-        let none = |name: &str| name.eq_ignore_ascii_case("tax2024");
+        let none = |name: &str| ["tax", "tax2024"].contains(&&*name.to_lowercase());
         let change = Recast::Shift("Data", shift);
         let found = recast(formula, Some("Data"), change, &none)?;
         Some((found.text, found.resized))
@@ -675,11 +685,20 @@ mod tests {
             ("[1]Data!A9&\"A9\"", "[1]Data!A9&\"A9\"", false),
             ("Tax_24+LOG10(A9)", "Tax_24+LOG10(A11)", false),
             ("A1048576", "#REF!", true),
+            // Names, a table, a function and a sheet that could each be a column.
+            ("Tax*A9+Jan[Net]+N(A9)", "Tax*A11+Jan[Net]+N(A11)", false),
+            ("Tax!A9+A9", "Tax!A9+A11", false),
         ] {
             let found = shifted(formula, IN).unwrap_or_else(|| panic!("{formula}"));
             assert_eq!(found, (wanted.to_owned(), resized), "{formula}");
         }
-        for doubtful in ["Data:Other!A9", "A1 :B2", "A1(1)", "tax2024+1"] {
+        for doubtful in [
+            "Data:Other!A9",
+            "A1 :B2",
+            "A1(1)",
+            "tax2024+1",
+            "SUM(Tax:Tax)",
+        ] {
             assert_eq!(shifted(doubtful, IN), None, "{doubtful}");
         }
     }
@@ -718,6 +737,26 @@ mod tests {
         let found = recast("Data!A1+'data'!B2+Other!A1&\"Data!\"", None, change, &none);
         let wanted = "'It''s 5'!A1+'It''s 5'!B2+Other!A1&\"Data!\"";
         assert_eq!(found.unwrap().text, wanted);
+        // Whatever could be a cell or a name, the sheets are plain to see.
+        let every = |_: &str| true;
+        for (formula, wanted) in [
+            ("Tax+tax2024*A1", "Tax+tax2024*A1"),
+            ("SUM(Data!A1 : B2)", "SUM('It''s 5'!A1 : B2)"),
+            ("SUM(Data!A1:Data!B2)", "SUM('It''s 5'!A1:'It''s 5'!B2)"),
+            ("SUM(Data!A:A)+Jan[Net]", "SUM('It''s 5'!A:A)+Jan[Net]"),
+        ] {
+            let found = recast(formula, None, change, &every);
+            assert_eq!(found.map(|f| f.text).as_deref(), Some(wanted), "{formula}");
+        }
+        for spans in [
+            "Data:Other!A1",
+            "Jan:Feb!A1",
+            "Jan : Feb!A1",
+            "'A b:Data'!A1",
+            "Data!A1+Jan:Feb!A1",
+        ] {
+            assert!(recast(spans, None, change, &every).is_none(), "{spans}");
+        }
         for (name, written) in [
             ("Costs", "Costs"),
             ("A1", "'A1'"),

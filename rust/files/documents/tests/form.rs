@@ -477,6 +477,51 @@ fn sheets_are_added_moved_and_removed() {
     assert_eq!(done(&spanned.build(), shift("One", 2)), Err(why));
 }
 
+/// `TAX` and `N` are columns too, and `TAX2024` is a cell, but none of them is a sheet.
+#[test]
+fn a_name_that_could_be_a_column_is_no_span_of_sheets() {
+    for name in ["Tax", "N", "Tax2024"] {
+        let rows = row(1, &[number("A1", 2.0), computed("B1", name, 2.0)]);
+        let mut book = Book::new(vec![
+            ("Data", sheet("", &rows, "")),
+            ("Other", sheet("", "", "")),
+        ]);
+        book.workbook = format!(
+            "<definedNames><definedName name=\"{name}\">Data!$A$1</definedName></definedNames>"
+        );
+        let before = book.build();
+        let add = SheetEdit::AddSheet {
+            name: "New".into(),
+            at: 1,
+        };
+        let shift = SheetEdit::MoveSheet {
+            sheet: "Data".into(),
+            to: 1,
+        };
+        let remove = SheetEdit::RemoveSheet {
+            sheet: "Other".into(),
+        };
+        let rename = SheetEdit::RenameSheet {
+            sheet: "Data".into(),
+            name: "Costs".into(),
+        };
+        for edit in [add, shift, remove] {
+            assert!(done(&before, edit).is_ok(), "{name}");
+        }
+        let after = done(&before, rename).unwrap();
+        assert!(part(&after, BOOK).contains(">Costs!$A$1<"), "{name}");
+    }
+    // Rows move as well, as long as the name can't be a cell.
+    let rows = row(3, &[number("A3", 2.0), computed("B3", "Tax*A3", 4.0)]);
+    let mut book = Book::new(vec![("Data", sheet("", &rows, ""))]);
+    book.workbook =
+        "<definedNames><definedName name=\"Tax\">Data!$A$3</definedName></definedNames>".into();
+    let after = done(&book.build(), insert_rows("Data", "1")).unwrap();
+    let moved = CellContent::Formula("Tax*A4".into());
+    assert_eq!(content(&after, "Data", "B4"), moved);
+    assert!(part(&after, BOOK).contains("Data!$A$4"));
+}
+
 #[test]
 fn a_form_edit_stands_alone_and_a_reserved_workbook_is_left() {
     let before = budget();

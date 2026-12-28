@@ -5,7 +5,9 @@
 
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
     rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -20,17 +22,21 @@ use aulora_screens::{
     stores::Stores,
     view::{Action, Kind, Shape, Spot, Typed, View as Described},
 };
-use aulora_ui_android::{Host, widgets::say};
+use aulora_ui_android::{
+    Host,
+    widgets::{say, to_string},
+};
 use jni::{
     Env,
-    errors::Result,
+    errors::{Error, Result},
+    objects::JObjectArray,
     refs::{Global, Reference as _},
     sys::{jint, jlong},
 };
 
 use crate::{
     android::*,
-    files::{Chosen, Done, Files, Saving},
+    files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
     ui,
 };
@@ -50,11 +56,15 @@ pub const PICK: jint = 1;
 const ACTION_OPEN_DOCUMENT: &str = "android.intent.action.OPEN_DOCUMENT";
 const CATEGORY_OPENABLE: &str = "android.intent.category.OPENABLE";
 const EXTRA_ALLOW_MULTIPLE: &str = "android.intent.extra.ALLOW_MULTIPLE";
+const EXTRA_INITIAL_INTENTS: &str = "android.intent.extra.INITIAL_INTENTS";
+const ACTION_IMAGE_CAPTURE: &str = "android.media.action.IMAGE_CAPTURE";
+const EXTRA_OUTPUT: &str = "output";
 const ACTION_VIEW: &str = "android.intent.action.VIEW";
 const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 
 const COPIED: &str = "Copied";
 const NOT_COPIED: &str = "Couldn’t copy the text";
+const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NO_PICKER: &str = "No app on this phone can offer files.";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
@@ -71,8 +81,13 @@ pub struct App {
     stores: RefCell<Stores<PhoneKeys>>,
     files: Files,
     pictures: RefCell<Pictures<Global<Bitmap<'static>>>>,
-    /// Where someone picks files for, while they are in another app.
-    picking: RefCell<Option<Room>>,
+    /// Where someone picks files for, while they are in another app, and where the camera app
+    /// writes a photo if they take one instead.
+    picking: RefCell<Option<(Room, Option<PathBuf>)>>,
+    /// What another app shares, until someone has chosen where it goes.
+    shared: RefCell<Vec<Held>>,
+    /// For photos that are being taken. Empty after a start.
+    photos: Option<PathBuf>,
     /// Calls [`App::news`] when something wants to happen later, and when that is.
     timer: Timer,
     /// One for each activity that is there. A replacement can start before the old one
@@ -190,6 +205,8 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         files,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
+        shared: RefCell::default(),
+        photos: photo_folder(env, context),
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
         moves: RefCell::default(),
@@ -242,6 +259,20 @@ fn emojis(env: &mut Env) -> Result<Support> {
 fn draws(env: &mut Env, paint: &Paint, text: &str, width: f32) -> Result<bool> {
     let text = env.new_string(text)?;
     Ok(paint.has_glyph(env, &text)? && paint.measure_text(env, &text)? < width * 1.5)
+}
+
+/// For photos while they are being taken. What an earlier run left goes.
+fn photo_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
+    let path = context
+        .get_cache_dir(env)
+        .and_then(|folder| folder.get_absolute_path(env))
+        .and_then(|path| path.try_to_string(env));
+    if path.is_err() {
+        env.exception_clear();
+    }
+    let folder = PathBuf::from(path.ok()?).join("photos");
+    let _ = fs::remove_dir_all(&folder);
+    Some(folder)
 }
 
 /// Without it, a lost network is noticed a little later.
@@ -392,7 +423,11 @@ impl App {
         let mut after = Vec::new();
         for hint in hints {
             match hint {
-                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } => {
+                Hint::Say(_)
+                | Hint::Copy(_)
+                | Hint::Open(_)
+                | Hint::Save { .. }
+                | Hint::Shared(_) => {
                     after.push(hint);
                 }
                 Hint::Rested => {}
@@ -434,10 +469,19 @@ impl App {
                     self.save(env, account, &file, (name, mime))?;
                     continue;
                 }
+                Hint::Shared(room) => {
+                    let files = self.shared.take();
+                    self.add(env, &room, files)?;
+                    continue;
+                }
                 _ => continue,
             };
             let view = activity.get_window(env)?.get_decor_view(env)?;
             say(env, &view, &text)?;
+        }
+        if !self.client.borrow().is_sharing() {
+            // They have gone where they should, or someone went back.
+            self.shared.borrow_mut().clear();
         }
         Ok(())
     }
@@ -446,7 +490,11 @@ impl App {
     pub fn moves(&self, room: &Room) -> Vec<Hint> {
         let mut all = self.moves.take();
         all.retain(|hint| {
-            matches!(hint, Hint::Show(own, _) | Hint::End(own) | Hint::Write(own) if own == room)
+            matches!(
+                hint,
+                Hint::Show(own, _) | Hint::End(own) | Hint::Write(own) | Hint::Ask(own, _)
+                    if own == room
+            )
         });
         all
     }
@@ -476,8 +524,13 @@ impl App {
             return Ok(());
         };
         let activity = &window.host.activity;
-        if pick(env, activity).is_ok() {
-            self.picking.replace(Some(room.clone()));
+        // Without a place for a photo there are still the files.
+        let photo = self.photos.as_ref().and_then(|folder| {
+            let name = random::<16>()?.map(|byte| format!("{byte:02x}")).concat();
+            Some(folder.join(name))
+        });
+        if pick(env, activity, photo.as_deref()).is_ok() {
+            self.picking.replace(Some((room.clone(), photo)));
             // The server says how large a file can be, while someone chooses.
             return self.run(env, |client, now| client.choosing(room.account, now));
         }
@@ -488,27 +541,32 @@ impl App {
         })
     }
 
-    /// The other app names what someone picked there.
-    pub fn picked(self: &Rc<Self>, env: &mut Env, intent: &Intent) -> Result<()> {
+    /// The other app names what someone picked there. The camera app names nothing, and has
+    /// written the photo. `is_done` is false if they came back without anything.
+    pub fn picked(self: &Rc<Self>, env: &mut Env, intent: &Intent, is_done: bool) -> Result<()> {
         // Nobody waits for it if the process ended meanwhile.
-        let Some(room) = self.picking.take() else {
+        let (Some(window), Some((room, photo))) = (self.newest(), self.picking.take()) else {
             return Ok(());
         };
-        let mut found = Vec::new();
-        let several = intent.get_clip_data(env)?;
-        if several.is_null() {
-            let one = intent.get_data(env)?;
-            if !one.is_null() {
-                found.push(env.new_global_ref(&one)?);
-            }
+        let mut found = if is_done && !intent.is_null() {
+            named(env, window.host.activity.as_ref(), intent)?
         } else {
-            for at in 0..several.get_item_count(env)? {
-                let one = several.get_item_at(env, at)?.get_uri(env)?;
-                if !one.is_null() {
-                    found.push(env.new_global_ref(&one)?);
-                }
+            Vec::new()
+        };
+        if let Some(photo) = photo {
+            let is_there = photo.metadata().is_ok_and(|file| file.len() > 0);
+            if is_done && found.is_empty() && is_there {
+                found.push(Held::Camera(photo));
+            } else {
+                // It isn't there either if nobody opened the camera.
+                let _ = fs::remove_file(photo);
             }
         }
+        self.add(env, &room, found)
+    }
+
+    /// Adds these files to what someone writes in this room.
+    fn add(self: &Rc<Self>, env: &mut Env, room: &Room, found: Vec<Held>) -> Result<()> {
         let mut chosen = Vec::new();
         self.run(env, |client, now| {
             let mut todo = Vec::new();
@@ -519,7 +577,7 @@ impl App {
                     break;
                 };
                 // Only the other thread asks what it is called.
-                let (file, out) = client.attach(&room, "File".into(), now);
+                let (file, out) = client.attach(room, "File".into(), now);
                 todo.extend(out);
                 let Some(file) = file else { break };
                 chosen.push(Chosen {
@@ -539,8 +597,37 @@ impl App {
         Ok(())
     }
 
+    /// Another app shares text or files. Someone chooses where they go, and meanwhile the files
+    /// stay where they are: Android lets the app read them as long as this activity is there.
+    pub fn share(self: &Rc<Self>, env: &mut Env, intent: &Intent) -> Result<()> {
+        let Some(window) = self.newest() else {
+            return Ok(());
+        };
+        let name = env.new_string(EXTRA_TEXT)?;
+        let text = intent.get_char_sequence_extra(env, &name)?;
+        let text = if text.is_null() {
+            None
+        } else {
+            Some(to_string(env, &text)?).filter(|text| !text.trim().is_empty())
+        };
+        let files = named(env, window.host.activity.as_ref(), intent)?;
+        if text.is_none() && files.is_empty() {
+            return Ok(());
+        }
+        let count = files.len();
+        self.shared.replace(files);
+        self.run(env, |client, now| client.share(text, count, now))
+    }
+
     pub fn take_out(self: &Rc<Self>, env: &mut Env, room: &Room, file: u64) -> Result<()> {
         self.run(env, |client, now| client.take_out(room.account, file, now))
+    }
+
+    /// Someone sends a file although it says where it was taken.
+    pub fn send_anyway(self: &Rc<Self>, env: &mut Env, room: &Room, file: u64) -> Result<()> {
+        self.run(env, |client, now| {
+            client.send_anyway(room.account, file, now)
+        })
     }
 
     pub fn try_again(self: &Rc<Self>, env: &mut Env, room: &Room, file: u64) -> Result<()> {
@@ -797,6 +884,7 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
     match done {
         Done::Fetching(account, file, fetched) => client.fetching(account, file, fetched),
         Done::Picked(account, file, picked) => return client.picked(account, file, picked, now),
+        Done::Asks(account, file, picked) => client.ask_about(account, file, picked),
         Done::Lost(account, file, lost) => return client.lost(account, file, lost, now),
         Done::Read(account, read, bytes) => return client.read(account, &read, bytes, now),
         Done::Wrote(account, load) => return client.wrote(account, load, now),
@@ -811,19 +899,90 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
     Vec::new()
 }
 
-/// Opens the phone's own app for picking files. This one needs no permission, and can read
-/// only what someone picks.
-fn pick(env: &mut Env, activity: &Activity) -> Result<()> {
+/// The files that another app names. Some camera apps name the photo that they were asked for,
+/// which isn't another app's.
+fn named(env: &mut Env, context: &Context, intent: &Intent) -> Result<Vec<Held>> {
+    let own = photo_authority(env, context)?;
+    let mut all = Vec::new();
+    let several = intent.get_clip_data(env)?;
+    if several.is_null() {
+        all.push(intent.get_data(env)?);
+    } else {
+        for at in 0..several.get_item_count(env)? {
+            all.push(several.get_item_at(env, at)?.get_uri(env)?);
+        }
+    }
+    let mut found = Vec::new();
+    for one in all {
+        if one.is_null() {
+            continue;
+        }
+        let authority = one.get_authority(env)?;
+        if authority.is_null() || authority.try_to_string(env)? != own {
+            found.push(Held::App(env.new_global_ref(&one)?));
+        }
+    }
+    Ok(found)
+}
+
+/// What the manifest calls the folder for photos.
+fn photo_authority(env: &mut Env, context: &Context) -> Result<String> {
+    let package = context.get_package_name(env)?.try_to_string(env)?;
+    Ok(format!("{package}.photos"))
+}
+
+/// Offers the phone's own app for picking files, and beside it the camera if there is a place
+/// for a `photo`. Neither needs a permission. This app can read only what someone picks, and
+/// the camera app can write only this one file.
+fn pick(env: &mut Env, activity: &Activity, photo: Option<&Path>) -> Result<()> {
     let action = env.new_string(ACTION_OPEN_DOCUMENT)?;
     let category = env.new_string(CATEGORY_OPENABLE)?;
     let several = env.new_string(EXTRA_ALLOW_MULTIPLE)?;
     let any = env.new_string("*/*")?;
-    let intent = Intent::new(env)?
+    let files = Intent::new(env)?
         .set_action(env, &action)?
         .add_category(env, &category)?
         .put_flag(env, &several, true)?
         .set_type(env, &any)?;
+    let camera = photo.map(|photo| camera(env, activity.as_ref(), photo));
+    let intent = if let Some(Ok(camera)) = camera {
+        let title = env.new_string("Add to the message")?;
+        let more = env.new_string(EXTRA_INITIAL_INTENTS)?;
+        let cameras = JObjectArray::<Parcelable>::new(env, 1, &camera)?;
+        Intent::create_chooser(env, &files, &title)?.put_items(env, &more, &cameras)?
+    } else {
+        env.exception_clear();
+        files
+    };
     activity.start_activity_for_result(env, &intent, PICK)
+}
+
+/// `FileProvider` in the manifest knows the folder under this name.
+fn camera<'local>(
+    env: &mut Env<'local>,
+    context: &Context,
+    photo: &Path,
+) -> Result<Intent<'local>> {
+    // Values of `Intent`: the other app may read and write the address that comes along.
+    const GRANTS: jint = 0x1 | 0x2;
+    let missing = || Error::NullPtr("a place for a photo");
+    let name = photo.file_name().and_then(OsStr::to_str);
+    let name = name.ok_or_else(missing)?;
+    fs::create_dir_all(photo.parent().ok_or_else(missing)?).map_err(|_| missing())?;
+    let authority = photo_authority(env, context)?;
+    let address = env.new_string(format!("content://{authority}/photos/{name}"))?;
+    let address = Uri::parse(env, &address)?;
+    let action = env.new_string(ACTION_IMAGE_CAPTURE)?;
+    let output = env.new_string(EXTRA_OUTPUT)?;
+    let label = env.new_string("Photo")?;
+    // The grant is for whatever is in the clip.
+    let clip = ClipData::new_raw_uri(env, &label, &address)?;
+    let intent = Intent::new(env)?
+        .set_action(env, &action)?
+        .put_item(env, &output, &address)?
+        .add_flags(env, GRANTS)?;
+    intent.set_clip_data(env, &clip)?;
+    Ok(intent)
 }
 
 fn limits(env: &mut Env, context: &Context) -> Result<(bool, bool)> {

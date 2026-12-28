@@ -667,6 +667,15 @@ name = "aulora-chat"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-board"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-client-chat"
 version = "0.1.0"
 dependencies = [
@@ -676,6 +685,10 @@ dependencies = [
  "serde_json",
  "zeroize",
 ]
+
+[[package]]
+name = "aulora-client-clean"
+version = "0.1.0"
 
 [[package]]
 name = "aulora-client-emoji"
@@ -803,6 +816,7 @@ dependencies = [
  "aulora-conversation",
  "aulora-storage",
  "aulora-ui-gpui",
+ "aulora-workspace",
  "gpui",
  "serde_json",
 ]
@@ -1017,6 +1031,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-clean",
  "aulora-client-emoji",
  "aulora-client-files",
  "aulora-conversation",

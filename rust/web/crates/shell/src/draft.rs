@@ -1,6 +1,6 @@
-//! What someone is writing in one composer. It is stored with every change.
+//! What someone is writing in one place. It is stored with every change.
+use crate::Shell;
 use aulora_storage::DraftSave;
-use aulora_web_shell::Shell;
 use leptos::prelude::*;
 
 #[derive(Clone, Copy)]
@@ -8,7 +8,8 @@ pub struct Draft {
     shell: Shell,
     pub text: RwSignal<String>,
     stream: StoredValue<String>,
-    /// Which composer of the channel: empty, or the thread's first message.
+    /// Which place in the stream, such as one thread of a channel. It can be
+    /// empty.
     slot: StoredValue<String>,
     revision: StoredValue<u64>,
 }

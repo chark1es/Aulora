@@ -35,6 +35,7 @@ bind! { View => "android.view.View",
         fn set_foreground(foreground: Drawable),
         fn set_id(id: jint),
         fn set_important_for_accessibility(mode: jint),
+        fn set_focusable_in_touch_mode(focusable: jboolean),
         fn set_layout_params(layout: LayoutParams),
         fn set_minimum_height(height: jint),
         fn set_minimum_width(width: jint),
@@ -98,7 +99,10 @@ bind! { LengthFilter => "android.text.InputFilter$LengthFilter",
     constructors { fn new(max: jint) },
 }
 bind! { TruncateAt => "android.text.TextUtils$TruncateAt",
-    fields { static end { name = "END", sig = TruncateAt, get = end } },
+    fields {
+        static end { name = "END", sig = TruncateAt, get = end },
+        static middle { name = "MIDDLE", sig = TruncateAt, get = middle },
+    },
 }
 bind! { TextWatcher => "android.text.TextWatcher", }
 bind! { TextView => "android.widget.TextView",

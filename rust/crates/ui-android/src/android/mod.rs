@@ -50,6 +50,7 @@ macro_rules! bind {
                 OnLongClickListener => "android.view.View$OnLongClickListener",
                 Paint => "android.graphics.Paint",
                 ParcelFileDescriptor => "android.os.ParcelFileDescriptor",
+                Parcelable => "android.os.Parcelable",
                 Rect => "android.graphics.Rect",
                 Resources => "android.content.res.Resources",
                 Runnable => "java.lang.Runnable",

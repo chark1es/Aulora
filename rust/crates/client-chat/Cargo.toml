@@ -6,9 +6,10 @@ publish.workspace = true
 
 [dependencies]
 aulora-api = { path = "../api" }
-aulora-storage = { path = "../storage" }
+aulora-storage = { path = "../storage", default-features = false }
 serde = "1"
 serde_json = "1"
 
 [dev-dependencies]
+aulora-storage = { path = "../storage" }
 zeroize = "1"

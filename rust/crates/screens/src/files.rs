@@ -13,6 +13,7 @@ use aulora_api::{
     attachments::{PART, Variant},
     chat::Message,
 };
+pub use aulora_client_clean::{REMOVE, SEND, WARNING};
 pub use aulora_client_files::words::{clean, fit, size};
 use aulora_client_files::{pages::Column, words::shape};
 use aulora_conversation::{About, Added, Going as Way, Slot, Step, Talks, too_large};
@@ -133,8 +134,26 @@ pub struct Fetched {
     pub done: Option<u8>,
 }
 
-/// What is known of the files that apps are still fetching, by account and file.
-pub(crate) type Fetching = BTreeMap<(u64, u64), Fetched>;
+/// What is known of files that the conversation still waits for, by account and file.
+#[derive(Default)]
+pub(crate) struct Coming {
+    /// Those that apps are still fetching.
+    pub fetched: BTreeMap<(u64, u64), Fetched>,
+    /// Those that may say where they were taken, until someone has decided.
+    pub asking: BTreeMap<(u64, u64), Picked>,
+}
+
+impl Coming {
+    pub fn forget(&mut self, account: u64, file: u64) {
+        self.fetched.remove(&(account, file));
+        self.asking.remove(&(account, file));
+    }
+
+    pub fn retain(&mut self, is_there: impl Fn(u64) -> bool) {
+        self.fetched.retain(|(account, _), _| is_there(*account));
+        self.asking.retain(|(account, _), _| is_there(*account));
+    }
+}
 
 /// Why an app couldn't get a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,10 +197,13 @@ pub struct Going {
     pub is_stuck: bool,
     /// Another try can help. Otherwise it has to be chosen again, or taken out.
     pub can_retry: bool,
+    /// Nothing of it leaves before someone has answered this, with [`SEND`] for
+    /// [`Client::send_anyway`], or [`REMOVE`] for [`Client::take_out`].
+    pub question: Option<&'static str>,
 }
 
 impl Going {
-    fn new(added: &Added, fetched: Fetched) -> Self {
+    fn new(added: &Added, fetched: Fetched, asks: Option<&Picked>) -> Self {
         // It is only complete when the app or the server says so.
         let share = |done: u64, all: u64| {
             let share = u128::from(done) * 100 / u128::from(all.max(1));
@@ -206,6 +228,11 @@ impl Going {
             Way::There => (added.size.map(size).unwrap_or_default(), None),
             Way::Failed(why) => (why.clone(), None),
         };
+        let asks = asks.filter(|_| added.going == Way::Preparing);
+        let (detail, done) = match asks {
+            Some(picked) => (size(picked.size), None),
+            None => (detail, done),
+        };
         let is_stuck = matches!(added.going, Way::Failed(_));
         Self {
             file: added.file,
@@ -214,19 +241,28 @@ impl Going {
             done,
             is_stuck,
             can_retry: is_stuck && added.size.is_some(),
+            question: asks.map(|_| WARNING),
         }
     }
 
     /// What a screen reader says for it.
     pub fn spoken(&self) -> String {
-        format!("{}, {}", self.name, self.detail)
+        match self.question {
+            Some(question) => format!("{}, {}. {question}", self.name, self.detail),
+            None => format!("{}, {}", self.name, self.detail),
+        }
     }
 }
 
-pub(crate) fn going(fetching: &Fetching, account: u64, added: &[Added]) -> Vec<Going> {
+pub(crate) fn going(coming: &Coming, account: u64, added: &[Added]) -> Vec<Going> {
     let each = added.iter().map(|added| {
-        let fetched = fetching.get(&(account, added.file)).copied();
-        Going::new(added, fetched.unwrap_or_default())
+        let number = (account, added.file);
+        let fetched = coming.fetched.get(&number).copied();
+        Going::new(
+            added,
+            fetched.unwrap_or_default(),
+            coming.asking.get(&number),
+        )
     });
     each.collect()
 }
@@ -278,6 +314,17 @@ pub enum Chore {
 impl Client {
     /// What to do for files. Ask after every call that returns something to do.
     pub fn chores(&mut self) -> Vec<Chore> {
+        let rooms = &mut self.rooms;
+        // A copy that someone was asked about, and that no message has any more. The
+        // conversation doesn't know of it yet.
+        self.coming.asking.retain(|(account, file), picked| {
+            let is_wanted = rooms.talks(*account).is_some_and(|talks| talks.has(*file));
+            if !is_wanted && let Some(owner) = rooms.owner(*account).map(str::to_owned) {
+                let source = std::mem::take(&mut picked.source);
+                rooms.chores.push(Chore::Free { owner, source });
+            }
+            is_wanted
+        });
         std::mem::take(&mut self.rooms.chores)
     }
 
@@ -321,6 +368,7 @@ impl Client {
         if matches!(slot, Slot::Edit(_)) {
             return (None, vec![]);
         }
+        self.sending.remove(room);
         let mut file = None;
         let out = self.files(room.account, now, |talks, accounts| {
             let (added, step) = talks.add(accounts, &room.channel, &slot, name, now);
@@ -333,20 +381,67 @@ impl Client {
     /// How far the app is with a file. There is nothing to do about it but to draw.
     pub fn fetching(&mut self, account: u64, file: u64, fetched: Fetched) {
         if self.has(account) {
-            self.fetching.insert((account, file), fetched);
+            self.coming.fetched.insert((account, file), fetched);
         }
     }
 
     /// The app has a copy, from which it can read whenever a [`Chore::Read`] comes.
     pub fn picked(&mut self, account: u64, file: u64, picked: Picked, now: Now) -> Vec<Do> {
-        self.fetching.remove(&(account, file));
+        self.coming.forget(account, file);
         self.files(account, now, |talks, accounts| {
             talks.picked(accounts, file, picked, now)
         })
     }
 
+    /// The app has a copy of a photo or a film that may say where it was taken, and that couldn't
+    /// be taken out. [`Going::question`] asks what to do. Until then it stays on the phone, and
+    /// goes if the app ends.
+    pub fn ask_about(&mut self, account: u64, file: u64, picked: Picked) {
+        if !self.has(account) {
+            return;
+        }
+        self.coming.fetched.remove(&(account, file));
+        let name = clean(&picked.name);
+        self.coming.asking.insert((account, file), picked);
+        self.hints.push(Hint::Say(format!("{name}. {WARNING}")));
+    }
+
+    /// Someone sends the file all the same.
+    pub fn send_anyway(&mut self, account: u64, file: u64, now: Now) -> Vec<Do> {
+        let Some(picked) = self.coming.asking.remove(&(account, file)) else {
+            return vec![];
+        };
+        let mut out = self.picked(account, file, picked, now);
+        out.extend(self.send_answered(account, now));
+        out
+    }
+
+    /// The first file in the field of a room that someone has to decide about.
+    pub(crate) fn question(&self, room: &Room) -> Option<u64> {
+        let added = self.rooms.talks(room.account)?;
+        let added = added.added(&room.channel, &self.slot(room));
+        let mut files = added.into_iter().map(|added| added.file);
+        files.find(|file| self.coming.asking.contains_key(&(room.account, *file)))
+    }
+
+    /// Someone wanted to send these messages before they had answered everything.
+    fn send_answered(&mut self, account: u64, now: Now) -> Vec<Do> {
+        let mut out = vec![];
+        for room in self.sending.clone() {
+            if room.account != account || self.question(&room).is_some() {
+                continue;
+            }
+            self.sending.remove(&room);
+            // Nothing can be left of it, without the file.
+            if self.can_send(&room) {
+                out.extend(self.send(&room, now));
+            }
+        }
+        out
+    }
+
     pub fn lost(&mut self, account: u64, file: u64, lost: Lost, now: Now) -> Vec<Do> {
-        self.fetching.remove(&(account, file));
+        self.coming.forget(account, file);
         self.files(account, now, |talks, accounts| {
             let why = lost.why(talks.largest());
             talks.lost(accounts, file, why, now)
@@ -362,10 +457,12 @@ impl Client {
 
     /// Someone doesn't want this file in the message, whatever its state is.
     pub fn take_out(&mut self, account: u64, file: u64, now: Now) -> Vec<Do> {
-        self.fetching.remove(&(account, file));
-        self.files(account, now, |talks, accounts| {
+        self.coming.fetched.remove(&(account, file));
+        let mut out = self.files(account, now, |talks, accounts| {
             talks.remove(accounts, file, now)
-        })
+        });
+        out.extend(self.send_answered(account, now));
+        out
     }
 
     /// What a [`Chore::Read`] found. Nothing if it can't be read any more.
@@ -585,7 +682,10 @@ mod tests {
 
     #[test]
     fn a_file_on_its_way_is_complete_only_when_the_server_says_so() {
-        let going = |going| Going::new(&on_its_way(going, Some(2_000_000)), Fetched::default());
+        let going = |going| {
+            let added = on_its_way(going, Some(2_000_000));
+            Going::new(&added, Fetched::default(), None)
+        };
         let sending = |done, waits| {
             let all = 2_000_000;
             going(Way::Sending { done, all, waits })
@@ -604,8 +704,10 @@ mod tests {
 
     #[test]
     fn a_file_can_be_prepared_before_its_size_is_known() {
-        let preparing =
-            |size, done| Going::new(&on_its_way(Way::Preparing, None), Fetched { size, done });
+        let preparing = |size, done| {
+            let added = on_its_way(Way::Preparing, None);
+            Going::new(&added, Fetched { size, done }, None)
+        };
         let early = preparing(None, None);
         assert_eq!(early.spoken(), "a.pdf, Preparing");
         assert!(!early.is_stuck);
@@ -617,7 +719,7 @@ mod tests {
         assert_eq!(fetched.done, Some(99));
         // Nobody has it, so it can only be chosen again.
         let lost = on_its_way(Way::Failed(Lost::Unreadable.why(None)), None);
-        assert!(!Going::new(&lost, Fetched::default()).can_retry);
+        assert!(!Going::new(&lost, Fetched::default(), None).can_retry);
     }
 
     #[test]

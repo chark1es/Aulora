@@ -5,7 +5,7 @@ use aulora_api::attachments::Variant;
 use aulora_conversation::{Picked, Read};
 
 use super::*;
-use crate::files::{Chore, Fetched, Kind as Of, Lost};
+use crate::files::{Chore, Fetched, Kind as Of, Lost, WARNING};
 
 /// Smaller than one part.
 const CONTENT: &[u8] = b"sound";
@@ -172,6 +172,112 @@ fn a_file_that_nobody_can_read_is_said_and_can_be_left_out() {
     let file = phone.attach("song.mp3");
     phone.call(|client, now| client.take_out(account, file, now));
     assert!(phone.board().field.files.is_empty());
+}
+
+/// A photo from which the place couldn't be taken out.
+fn raw() -> Picked {
+    Picked {
+        source: "copy1".into(),
+        name: "Lake.dng".into(),
+        mime: "image/x-adobe-dng".into(),
+        size: CONTENT.len() as u64,
+        modified: None,
+        dimensions: None,
+        thumbnail_size: None,
+    }
+}
+
+impl Phone {
+    /// A photo with a question, and that nothing of it has left.
+    fn asks(&mut self) -> u64 {
+        let file = self.attach("Lake.dng");
+        self.client.ask_about(self.account, file, raw());
+        let own = self.board().field.files.pop().unwrap();
+        assert_eq!(own.question, Some(WARNING));
+        assert!(!own.is_stuck && own.spoken().ends_with(WARNING));
+        self.client.hints();
+        file
+    }
+
+    fn frees_the_copy(&mut self) -> bool {
+        let frees =
+            |chore: &Chore| matches!(chore, Chore::Free { source, .. } if source == "copy1");
+        self.client.chores().iter().any(frees)
+    }
+}
+
+#[test]
+fn a_photo_that_may_give_a_place_away_waits_for_an_answer() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let (account, file) = (phone.account, phone.asks());
+    phone.write("the lake");
+    phone.send();
+    // It is still in the field, and the question gets the focus.
+    assert_eq!(phone.client.hints(), [Hint::Ask(phone.room(), file)]);
+    assert_eq!(phone.board().field.files.len(), 1);
+    assert!(phone.left("attachments.start").is_empty());
+    phone.call(|client, now| client.send_anyway(account, file, now));
+    // Now both go, without another tap.
+    assert!(phone.board().field.files.is_empty());
+    phone.upload("a1");
+    let call = phone.left("chat.send").pop().unwrap();
+    assert_eq!(call["args"]["attachments"], json!(["a1"]));
+    assert_eq!(call["args"]["body"], "the lake");
+}
+
+#[test]
+fn without_the_photo_the_message_goes_if_something_is_left() {
+    for (text, sent) in [("the lake", 1), ("", 0)] {
+        let mut phone = Phone::with(vec![message(1, "theo")]);
+        let (account, file) = (phone.account, phone.asks());
+        phone.write(text);
+        phone.send();
+        assert!(!phone.frees_the_copy());
+        phone.call(|client, now| client.take_out(account, file, now));
+        assert_eq!(phone.left("chat.send").len(), sent, "{text:?}");
+        assert!(phone.frees_the_copy());
+        assert!(phone.left("attachments.start").is_empty());
+    }
+}
+
+#[test]
+fn whoever_goes_on_writing_sends_again_themselves() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let (account, file) = (phone.account, phone.asks());
+    phone.write("the lake");
+    phone.send();
+    phone.write("the lake at");
+    phone.call(|client, now| client.send_anyway(account, file, now));
+    assert_eq!(phone.board().field.files.len(), 1);
+    assert_eq!(phone.board().field.files[0].question, None);
+    assert!(phone.left("chat.send").is_empty());
+}
+
+#[test]
+fn a_question_that_comes_after_the_message_is_answered_there() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let (account, file) = (phone.account, phone.attach("Lake.dng"));
+    phone.write("the lake");
+    phone.send();
+    phone.client.ask_about(account, file, raw());
+    let waiting = phone.rows().pop().unwrap();
+    assert_eq!(waiting.going[0].question, Some(WARNING));
+    let message = waiting.message.as_str().to_owned();
+    phone.does(&message, Does::Choose);
+    let shown = titles(&mut phone.client);
+    for title in ["Send Lake.dng anyway", "Send without Lake.dng"] {
+        assert!(shown.contains(&title.to_owned()), "{shown:?}");
+    }
+    assert_eq!(status(&mut phone.client), WARNING);
+    phone.does(&message, Does::Anyway(file));
+    phone.upload("a1");
+    assert_eq!(phone.left("chat.send").len(), 1);
+    // Someone took this one out before the app was done with it.
+    let file = phone.attach("Lake.dng");
+    phone.call(|client, now| client.take_out(account, file, now));
+    phone.client.chores();
+    phone.client.ask_about(account, file, raw());
+    assert!(phone.frees_the_copy());
 }
 
 #[test]

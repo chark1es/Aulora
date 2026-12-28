@@ -1,4 +1,4 @@
-use crate::{Kept, View, worker::Worker};
+use crate::{Kept, Shared, View, worker::Worker};
 use aulora_api::{Config, Id};
 use aulora_storage::{Account, Purged, Store, Window};
 use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
@@ -57,7 +57,7 @@ pub struct Shell {
     features: StoredValue<Rc<[Box<dyn View>]>, LocalStorage>,
     local: StoredValue<Option<Local>, LocalStorage>,
     checking: StoredValue<bool>,
-    pub(crate) phase: RwSignal<Phase>,
+    pub(crate) phase: Shared<Phase>,
     pub(crate) leaving: StoredValue<bool>,
     /// The server can't be told yet that someone has signed out.
     pub(crate) stuck: RwSignal<bool>,
@@ -65,18 +65,19 @@ pub struct Shell {
     /// whether the last account's unsent work is stored.
     pub(crate) newcomer: RwSignal<Option<String>>,
     pub(crate) stays: RwSignal<bool>,
-    config: RwSignal<Option<Config>>,
-    link: RwSignal<Link>,
-    user: RwSignal<Option<Id>>,
-    storage: RwSignal<Storage>,
+    config: Shared<Option<Config>>,
+    link: Shared<Link>,
+    user: Shared<Option<Id>>,
+    storage: Shared<Storage>,
     /// `None` when the address means nothing here.
-    route: RwSignal<Option<Route>>,
-    kept: RwSignal<Kept>,
+    route: Shared<Option<Route>>,
+    kept: Shared<Kept>,
     unsaved: RwSignal<BTreeSet<u64>>,
     next_hold: StoredValue<u64>,
-    announcement: RwSignal<String>,
-    saving: RwSignal<Saving>,
+    announcement: Shared<String>,
+    saving: Shared<Saving>,
     told: RwSignal<Option<String>>,
+    account: Signal<Option<Id>>,
     start: StoredValue<Option<Route>>,
     worker: Worker,
 }
@@ -89,27 +90,31 @@ fn here() -> Option<Route> {
 
 impl Shell {
     pub(crate) fn new(features: Vec<Box<dyn View>>, start: Option<Route>) -> Self {
+        let (user, storage) = (Shared::new(None::<Id>), Shared::new(Storage::Opening));
+        let account =
+            Signal::derive(move || user.get().filter(|_| storage.get() != Storage::Opening));
         Self {
             live: StoredValue::new_local(Live::new()),
             features: StoredValue::new_local(features.into()),
             local: StoredValue::new_local(None),
             checking: StoredValue::new(false),
-            phase: RwSignal::new(Phase::Starting),
+            phase: Shared::new(Phase::Starting),
             leaving: StoredValue::new(false),
             stuck: RwSignal::new(false),
             newcomer: RwSignal::new(None),
             stays: RwSignal::new(true),
-            config: RwSignal::new(None),
-            link: RwSignal::new(Link::Offline),
-            user: RwSignal::new(None),
-            storage: RwSignal::new(Storage::Opening),
-            route: RwSignal::new(None),
-            kept: RwSignal::new(Kept::default()),
+            config: Shared::new(None),
+            link: Shared::new(Link::Offline),
+            user,
+            storage,
+            route: Shared::new(None),
+            kept: Shared::new(Kept::default()),
             unsaved: RwSignal::new(BTreeSet::new()),
             next_hold: StoredValue::new(0),
-            announcement: RwSignal::new(String::new()),
-            saving: RwSignal::new(Saving::Saved),
+            announcement: Shared::new(String::new()),
+            saving: Shared::new(Saving::Saved),
             told: RwSignal::new(None),
+            account,
             start: StoredValue::new(start),
             worker: Worker::new(),
         }
@@ -133,11 +138,11 @@ impl Shell {
     }
 
     pub fn storage(&self) -> Signal<Storage> {
-        self.storage.into()
+        self.storage.signal()
     }
 
     pub fn config(&self) -> Signal<Option<Config>> {
-        self.config.into()
+        self.config.signal()
     }
 
     /// What the server says that it offers, such as `calls`.
@@ -149,29 +154,28 @@ impl Shell {
     }
 
     pub fn user(&self) -> Signal<Option<Id>> {
-        self.user.into()
+        self.user.signal()
     }
 
     /// The account whose data can be used: someone is signed in, and the store
     /// is open or known not to work. State that isn't part of a view starts
     /// and ends with this.
     pub fn account(&self) -> Signal<Option<Id>> {
-        let (user, storage) = (self.user, self.storage);
-        Signal::derive(move || user.get().filter(|_| storage.get() != Storage::Opening))
+        self.account
     }
 
     /// Whether what the reader wrote is safe. After `Saved`, ask the outbox
     /// again what is due.
     pub fn saving(&self) -> Signal<Saving> {
-        self.saving.into()
+        self.saving.signal()
     }
 
     pub fn link(&self) -> Signal<Link> {
-        self.link.into()
+        self.link.signal()
     }
 
     pub fn route(&self) -> Signal<Option<Route>> {
-        self.route.into()
+        self.route.signal()
     }
 
     /// Opens an address of this client. Plain links do this by themselves.
@@ -184,6 +188,14 @@ impl Shell {
             let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&path));
         }
         self.show(Some(route.clone()));
+    }
+
+    /// Opens what an answer brought, unless the reader has gone elsewhere since
+    /// they were at `from`.
+    pub fn follow(&self, from: Option<&Route>, to: &Route) {
+        if self.route.with_untracked(|now| now.as_ref() == from) {
+            self.go(to);
+        }
     }
 
     /// Changes the address of the present view without a new history entry.
@@ -199,6 +211,11 @@ impl Shell {
     /// view on screen changes.
     pub fn retitle(&self) {
         request_animation_frame(entitle);
+    }
+
+    /// The heading of the present view is another one now, or has just come.
+    pub(crate) fn arrive(&self) {
+        request_animation_frame(arrive);
     }
 
     /// Has a screen reader say something that has no other element. Don't put
@@ -237,15 +254,15 @@ impl Shell {
     // What the frame uses.
 
     pub(crate) fn phase(&self) -> Signal<Phase> {
-        self.phase.into()
+        self.phase.signal()
     }
 
     pub(crate) fn kept(&self) -> Signal<Kept> {
-        self.kept.into()
+        self.kept.signal()
     }
 
     pub(crate) fn announcement(&self) -> Signal<String> {
-        self.announcement.into()
+        self.announcement.signal()
     }
 
     pub(crate) fn told(&self) -> RwSignal<Option<String>> {
@@ -341,11 +358,11 @@ impl Shell {
         self.lost(&local.with(|store| store.purge(streams)));
     }
 
-    /// Deletes every stored stream that isn't in this list of all that this
-    /// account may read.
-    pub fn retain(&self, streams: &BTreeSet<&str>) {
+    /// Deletes every stored stream of this kind, such as `chat:`, that isn't in
+    /// the list of all that this account may read.
+    pub fn retain(&self, kind: &str, streams: &BTreeSet<&str>) {
         let Some(local) = self.local() else { return };
-        self.lost(&local.with(|store| store.retain(streams)));
+        self.lost(&local.with(|store| store.retain(kind, streams)));
     }
 
     fn lost(&self, purged: &Purged) {
@@ -610,6 +627,11 @@ fn heading() -> Option<HtmlElement> {
         .ok()??
         .dyn_into()
         .ok()
+}
+
+pub(crate) fn heading_focused() -> bool {
+    let focused = document().active_element();
+    focused.is_some() && focused == heading().map(Into::into)
 }
 
 /// Names the page after its heading.

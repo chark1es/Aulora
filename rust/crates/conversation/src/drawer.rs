@@ -216,7 +216,7 @@ impl Drawer {
                 vec![waiting(post)]
             }
             Work::Leave(own) => {
-                let _ = store.retain(&BTreeSet::from([own.as_str()]));
+                let _ = store.retain("", &BTreeSet::from([own.as_str()]));
                 post.refresh(store);
                 vec![waiting(post)]
             }

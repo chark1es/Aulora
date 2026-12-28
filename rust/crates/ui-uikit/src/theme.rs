@@ -12,10 +12,10 @@ use objc2_foundation::{
     NSAttributedStringKey, NSDictionary, NSInteger, NSMutableDictionary, NSString, ns_string,
 };
 use objc2_ui_kit::{
-    NSFontAttributeName, UIButtonConfiguration, UIColor, UIContentSizeCategoryAdjusting,
-    UIContentSizeCategoryLarge, UIFont, UIFontMetrics, UIFontTextStyle, UIFontTextStyleHeadline,
-    UILabel, UIListContentTextProperties, UINavigationBar, UINavigationBarAppearance,
-    UITraitCollection, UIUserInterfaceStyle,
+    NSFontAttributeName, NSStringDrawing, UIButtonConfiguration, UIColor,
+    UIContentSizeCategoryAdjusting, UIContentSizeCategoryLarge, UIFont, UIFontMetrics,
+    UIFontTextStyle, UIFontTextStyleHeadline, UILabel, UIListContentTextProperties,
+    UINavigationBar, UINavigationBarAppearance, UITraitCollection, UIUserInterfaceStyle,
 };
 
 /// Picks one color role, such as `|p| p.text`.
