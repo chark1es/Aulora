@@ -139,7 +139,8 @@ they are.
 The tests use stand-ins for [Docs](../../../../files/sync/google/tests/google/docs.rs),
 [Sheets](../../../../files/sync/google/tests/google/sheets.rs) and
 [Slides](../../../../files/sync/google/tests/google/slides.rs) that were written from Google's published
-description of 17 December 2026. To be checked with a real account:
+description of 17 December 2026. The order to try things in is in
+[To try with real Google accounts](../../../../../docs/rust-redesign/google-account-checks.md). To be checked:
 
 - how two changes to the same words come out, and how old a target revision may be;
 - which style a paragraph has after two were joined;
