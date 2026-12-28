@@ -10,6 +10,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+aulora-api = { path = "../crates/api" }
 aulora-chat = { path = "../crates/chat" }
 aulora-tokens = { path = "../crates/tokens" }
 aulora-web-trial = { path = "trial/state" }

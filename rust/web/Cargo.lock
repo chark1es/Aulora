@@ -374,6 +374,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-chat"
 version = "0.1.0"
 
@@ -405,6 +413,25 @@ dependencies = [
  "js-sys",
  "leptos",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "aulora-web-client"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aulora-web-storage"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
