@@ -47,6 +47,8 @@ pub(crate) fn controls(tree: &Value) -> BTreeMap<&str, &Value> {
                                 | "CheckBox"
                                 | "Splitter"
                                 | "TextInput"
+                                | "MultilineTextInput"
+                                | "PasswordInput"
                                 | "ListItem"
                                 | "EditableComboBox"
                                 | "Dialog"

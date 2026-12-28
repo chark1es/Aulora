@@ -22,7 +22,7 @@ const LOST: &str = "somebody changed what would be removed";
 
 /// For each old item, where it is among the new ones. Only equal items match, in order.
 /// Among several alike, one matches if what is around it does.
-pub(super) fn align<T: Eq + Hash>(old: &[T], new: &[T]) -> Vec<Option<usize>> {
+pub(in crate::files) fn align<T: Eq + Hash>(old: &[T], new: &[T]) -> Vec<Option<usize>> {
     let mut found = vec![None; old.len()];
     let mut open = vec![(0..old.len(), 0..new.len())];
     while let Some((mut a, mut b)) = open.pop() {
@@ -97,7 +97,7 @@ fn anchors<T: Eq + Hash>(
 }
 
 /// The same, and what was changed where it stands: as many items between two that match.
-fn nearly(exact: &[Option<usize>], new: usize) -> Vec<Option<usize>> {
+pub(in crate::files) fn nearly(exact: &[Option<usize>], new: usize) -> Vec<Option<usize>> {
     let mut found = exact.to_vec();
     let (mut start, mut from) = (0, 0);
     for end in 0..=exact.len() {

@@ -5,12 +5,17 @@ use crate::{
     chat::small,
     world::{World, rehearsal},
 };
-use aulora_backend::import::{Interrupted, Options};
+use aulora_backend::import::{Interrupted, LARGE_SETS, Options};
+use sqlx::Row;
 use std::time::{Duration, Instant};
 
 const MIB: i64 = 1024 * 1024;
 /// For a million messages, in a history of any size.
 const LIMIT: Duration = Duration::from_secs(120);
+/// A statement that runs for so long shows its plan.
+const SLOW: Duration = Duration::from_secs(60);
+/// Without any progress for so long, the measurement gives up.
+const STUCK: Duration = Duration::from_secs(300);
 /// How much longer each message may take in the largest history than in the smallest.
 const GROWTH: f64 = 1.5;
 
@@ -107,6 +112,166 @@ async fn a_long_history_goes_on_with_the_channel_where_it_stopped() {
     world.close().await;
 }
 
+/// The statement that has been running longest, as another connection sees it.
+struct Running {
+    pid: i32,
+    started: String,
+    seconds: f64,
+    text: String,
+}
+
+async fn running(world: &World) -> Option<Running> {
+    let row: Option<(i32, String, f64, String)> = sqlx::query_as(
+        "SELECT pid, query_start::text,
+            extract(epoch FROM clock_timestamp() - query_start)::float8, query
+         FROM pg_stat_activity WHERE datname = current_database() AND state = 'active'
+            AND backend_type = 'client backend' AND pid <> pg_backend_pid()
+         ORDER BY query_start LIMIT 1",
+    )
+    .fetch_optional(&world.pool)
+    .await
+    .unwrap();
+    row.map(|(pid, started, seconds, text)| Running {
+        pid,
+        started,
+        seconds,
+        text,
+    })
+}
+
+/// How Postgres would run this statement, for the channels that come next. It isn't run.
+/// The tables are those that the running one sees, because Postgres looks at their size
+/// and not at what is committed.
+async fn plan(world: &World, text: &str, settings: &[&str]) -> Result<String, sqlx::Error> {
+    // The first part as the import cuts it: one large channel, or several up to 20,000.
+    let channels: Option<String> = sqlx::query_scalar(
+        "SELECT quote_literal(array_agg(channel_id)::text) || '::text[]' FROM (
+            SELECT channel_id, row_number() OVER o AS n, sum(count(*)) OVER o AS upto
+            FROM message_imports GROUP BY channel_id
+            WINDOW o AS (ORDER BY count(*) DESC, channel_id)) x
+         WHERE n = 1 OR upto <= 20000",
+    )
+    .fetch_one(&world.pool)
+    .await?;
+    let sql = match channels {
+        Some(channels) if !text.contains("$2") => {
+            format!("EXPLAIN {}", text.replace("$1", &channels))
+        }
+        _ => format!("EXPLAIN (GENERIC_PLAN) {text}"),
+    };
+    let mut tx = world.pool.begin().await?;
+    for setting in settings {
+        sqlx::query(setting).execute(&mut *tx).await?;
+    }
+    let rows = sqlx::raw_sql(&sql).fetch_all(&mut *tx).await?;
+    let lines: Result<Vec<String>, _> = rows.iter().map(|row| row.try_get(0)).collect();
+    Ok(lines?.join("\nscale: "))
+}
+
+/// Which plan it has depends on the settings of its connection, and nobody else can see
+/// those. So this shows both if they differ.
+async fn explained(world: &World, text: &str) -> String {
+    let short: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = short.chars().take(200).collect();
+    let show = |plan: Result<String, sqlx::Error>| plan.unwrap_or_else(|e| format!("no plan: {e}"));
+    let large = show(plan(world, text, &LARGE_SETS).await);
+    let plain = show(plan(world, text, &[]).await);
+    let mut said =
+        format!("scale: statement: {short}\nscale: plan for large sets:\nscale: {large}");
+    if plain != large {
+        said += &format!("\nscale: plan with the defaults:\nscale: {plain}");
+    }
+    said
+}
+
+/// Returns only if nothing has moved for a while: no other statement and not one more
+/// message written. It says then which statement it was, and which connection has it.
+async fn stuck(world: &World, slow: Duration, limit: Duration) -> (String, Option<i32>) {
+    let written = "SELECT last_value FROM message_imports_written";
+    let mut last = (0, String::new());
+    let mut since = Instant::now();
+    let mut told = (String::new(), String::new());
+    loop {
+        tokio::time::sleep((limit / 10).min(Duration::from_secs(5))).await;
+        let now = running(world).await;
+        let started = now.as_ref().map(|now| now.started.clone());
+        let mark = (number(world, written).await, started.unwrap_or_default());
+        if mark != last {
+            last = mark;
+            since = Instant::now();
+        }
+        if let Some(now) = &now
+            && now.seconds >= slow.as_secs_f64()
+            && told.0 != now.started
+        {
+            let plan = explained(world, &now.text).await;
+            println!("scale: running for {:.0} s already\n{plan}", now.seconds);
+            told = (now.started.clone(), plan);
+        }
+        if since.elapsed() >= limit {
+            let Some(now) = now else {
+                return (format!("no statement ran for {limit:?}"), None);
+            };
+            let why = format!(
+                "no progress for {limit:?}. This has been running for {:.0} s\n{}",
+                now.seconds, told.1
+            );
+            return (why, Some(now.pid));
+        }
+    }
+}
+
+/// Only once nobody waits for the statement any more. Its error could otherwise be heard
+/// before the reason, and look like a fault of the import.
+async fn cancel(world: &World, pid: Option<i32>) {
+    sqlx::query("SELECT pg_cancel_backend($1)")
+        .bind(pid)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+}
+
+/// Waits for a part of the import, but not for one that hangs.
+async fn guarded<T>(world: &World, work: impl Future<Output = T>) -> T {
+    let (why, pid) = tokio::select! {
+        done = work => return done,
+        why = stuck(world, SLOW, STUCK) => why,
+    };
+    println!("scale: stopped, {why}");
+    cancel(world, pid).await;
+    panic!("{why}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_statement_that_hangs_is_stopped_and_shows_its_plan() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    waiting(&world, 2_000).await;
+    let hangs =
+        sqlx::query("SELECT pg_sleep(600) FROM message_imports WHERE channel_id = ANY($1) LIMIT 1")
+            .bind(vec!["c0".to_owned()])
+            .execute(&world.pool);
+    let (why, pid) = tokio::select! {
+        done = hangs => panic!("{done:?}"),
+        why = stuck(&world, Duration::ZERO, Duration::from_secs(2)) => why,
+    };
+    cancel(&world, pid).await;
+    assert!(why.contains("no progress for 2s"), "{why}");
+    assert!(why.contains("pg_sleep"), "{why}");
+    // With the first part's channel instead of the parameter.
+    assert!(why.contains("on message_imports"), "{why}");
+    assert!(why.contains("'{c0"), "{why}");
+    for _ in 0..50 {
+        if running(&world).await.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(running(&world).await.is_none(), "it still runs");
+    world.close().await;
+}
+
 async fn number(world: &World, sql: &str) -> i64 {
     sqlx::query_scalar(sql)
         .fetch_one(&world.pool)
@@ -130,7 +295,8 @@ async fn measure(messages: u32) -> Duration {
     let old_log = number(&world, log).await;
     let old_spilled = number(&world, spilled).await;
     let start = Instant::now();
-    world.import(&rehearsal(&digest)).await.unwrap();
+    let done = guarded(&world, world.import(&rehearsal(&digest))).await;
+    done.unwrap();
     let time = start.elapsed();
     println!(
         "scale: {messages} messages connected in {time:.1?}, {:.1} s for each million",
@@ -148,7 +314,7 @@ async fn measure(messages: u32) -> Duration {
         println!("scale: {} rows in {table}", world.count(table).await);
     }
     let start = Instant::now();
-    fits(&world, messages).await;
+    guarded(&world, fits(&world, messages)).await;
     println!("scale: checked as a whole in {:.1?}", start.elapsed());
     world.close().await;
     time

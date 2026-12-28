@@ -16,6 +16,7 @@ use aulora_api::Id;
 use aulora_crypto::{Context, Keyring, is_sealed};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::types::Json;
 use std::collections::{HashMap, HashSet};
 
 const FEATURE: &str = "chat";
@@ -65,6 +66,10 @@ fn parts(channels: Vec<(String, u64)>) -> Vec<Part> {
 /// Numbers the messages of these channels, connects them and writes them. Returns each
 /// one that named something that is gone, and whether that was its thread or its quote.
 ///
+/// **Messages are joined by their ID alone,** and the channel is compared afterwards.
+/// Postgres knows that `mine` is sorted by channel. If the channel were part of the join,
+/// it could merge by that, and compare each message of a channel with each other one.
+///
 /// A message without a thread or quote looks for itself there. With nothing to look for,
 /// all of them would be alike, and a join that hashes them couldn't put any on disk.
 /// `nextval` only counts, once for each row that comes out of the sort.
@@ -74,14 +79,14 @@ const PLACE: &str = "WITH mine AS MATERIALIZED (
         FROM message_imports WHERE channel_id = ANY($1)
     ), linked AS MATERIALIZED (
         SELECT m.id, m.channel_id, m.author_id, m.created_at, m.deleted_at, m.seq,
-            CASE WHEN m.thread IS NOT NULL THEN t.id END AS thread_id,
-            CASE WHEN m.quote IS NOT NULL THEN q.id END AS reply_to,
-            m.thread IS NOT NULL AND t.id IS NULL AS no_thread,
-            m.quote IS NOT NULL AND q.id IS NULL AS no_quote
+            m.thread IS NOT NULL AS in_thread, m.quote IS NOT NULL AS quotes,
+            CASE WHEN m.thread IS NOT NULL AND t.channel_id = m.channel_id
+                AND t.thread IS NULL THEN t.id END AS thread_id,
+            CASE WHEN m.quote IS NOT NULL AND q.channel_id = m.channel_id
+                THEN q.id END AS reply_to
         FROM mine m
-        LEFT JOIN mine t ON t.id = coalesce(m.thread, m.id) AND t.channel_id = m.channel_id
-            AND t.thread IS NULL
-        LEFT JOIN mine q ON q.id = coalesce(m.quote, m.id) AND q.channel_id = m.channel_id
+        LEFT JOIN mine t ON t.id = coalesce(m.thread, m.id)
+        LEFT JOIN mine q ON q.id = coalesce(m.quote, m.id)
     ), repliers AS (
         -- 1.x also counted replies that were deleted later.
         SELECT thread_id, author_id, count(*) AS count, max(created_at) AS last, max(seq) AS seq
@@ -97,16 +102,17 @@ const PLACE: &str = "WITH mine AS MATERIALIZED (
             mention_everyone, mention_here, edited_at, deleted_at, pinned_at, system_kind,
             system_target, reply_count, last_reply_at, repliers)
         SELECT i.id, i.channel_id, l.seq + 0 * nextval('message_imports_written'),
-            i.author_id, i.created_at, i.body, l.thread_id, l.reply_to, i.attachments, i.mention_users, i.mention_channels,
-            i.mention_categories, i.mention_everyone, i.mention_here, i.edited_at,
-            i.deleted_at, i.pinned_at, i.system_kind, i.system_target, coalesce(t.count, 0),
-            t.last, coalesce(t.people, '{}')
+            i.author_id, i.created_at, i.body, l.thread_id, l.reply_to, i.attachments,
+            i.mention_users, i.mention_channels, i.mention_categories, i.mention_everyone,
+            i.mention_here, i.edited_at, i.deleted_at, i.pinned_at, i.system_kind,
+            i.system_target, coalesce(t.count, 0), t.last, coalesce(t.people, '{}')
         FROM message_imports i JOIN linked l ON l.id = i.id
         LEFT JOIN threads t ON t.thread_id = i.id
         WHERE i.channel_id = ANY($1)
         ORDER BY i.channel_id, l.seq
     )
-    SELECT id, no_thread, no_quote FROM linked WHERE no_thread OR no_quote";
+    SELECT id, in_thread AND thread_id IS NULL, quotes AND reply_to IS NULL FROM linked
+    WHERE (in_thread AND thread_id IS NULL) OR (quotes AND reply_to IS NULL)";
 
 /// The IDs that 2.0 can read, each once and in their order.
 fn ids(list: &[String]) -> Vec<&str> {
@@ -268,12 +274,7 @@ impl Import for Messages {
     }
 
     async fn part(to: &mut Target, part: Part) -> Result<()> {
-        // Every join here is between sets of about the same size. If Postgres takes one
-        // of them for tiny, it compares each row with each other one, for hours.
-        // Compiling a plan never pays off either, and wrong costs could ask for it.
-        for setting in ["SET LOCAL enable_nestloop = off", "SET LOCAL jit = off"] {
-            sqlx::query(setting).execute(to.db()).await?;
-        }
+        to.large_sets().await?;
         // Each statement is planned anew: a plan from when the tables were small would
         // read all of `messages` for each part.
         let lost: Vec<(String, bool, bool)> = sqlx::query_as(PLACE)
@@ -450,27 +451,25 @@ impl Import for Participants {
     async fn compare(to: &mut Target, rows: Vec<Old<ParticipantRow>>) -> Result<()> {
         let threads: Vec<&str> = rows.iter().map(|r| r.row.thread_root_id.as_str()).collect();
         let users: Vec<&str> = rows.iter().map(|r| r.row.user_id.as_str()).collect();
-        let stored: Vec<(String, String, bool, bool, i64)> = sqlx::query_as(
-            "SELECT thread_id, user_id, following, replied, seen_seq FROM thread_participants
-             WHERE thread_id = ANY($1) AND user_id = ANY($2)",
+        // Each pair is looked up by itself. The people and the threads of a batch as two
+        // lists would find every pair of them, and someone can be in very many threads.
+        type Stored = Json<(bool, bool, i64)>;
+        let stored: Vec<Option<Stored>> = sqlx::query_scalar(
+            "SELECT (SELECT jsonb_build_array(p.following, p.replied, p.seen_seq)
+                FROM thread_participants p
+                WHERE p.thread_id = w.thread_id AND p.user_id = w.user_id)
+             FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w(thread_id, user_id, place)
+             ORDER BY w.place",
         )
         .bind(threads)
         .bind(users)
         .fetch_all(to.db())
         .await?;
-        let stored: HashMap<(String, String), _> = stored
-            .into_iter()
-            .map(|(thread, user, following, replied, seen)| {
-                ((thread, user), (following, replied, seen))
-            })
-            .collect();
-        for Old { id, row, .. } in rows {
+        for (Old { id, row, .. }, stored) in rows.into_iter().zip(stored) {
             let replied = row.participated == Some(true);
-            let same = stored.get(&(row.thread_root_id, row.user_id)).is_some_and(
-                |(following, by_reply, seen)| {
-                    *following && (*by_reply || !replied) && (*seen == 0 || !row.mentioned)
-                },
-            );
+            let same = stored.is_some_and(|Json((following, by_reply, seen))| {
+                following && (by_reply || !replied) && (seen == 0 || !row.mentioned)
+            });
             if !same {
                 to.differs(&id, "the thread isn't followed as before");
             }
@@ -687,21 +686,20 @@ impl Import for ReadStates {
     async fn compare(to: &mut Target, rows: Vec<Old<ReadRow>>) -> Result<()> {
         let users: Vec<&str> = rows.iter().map(|r| r.row.user_id.as_str()).collect();
         let channels: Vec<&str> = rows.iter().map(|r| r.row.channel_id.as_str()).collect();
-        let stored: Vec<(String, String, String)> = sqlx::query_as(
-            "SELECT s.user_id, s.channel_id, m.id FROM read_states s
-             JOIN messages m ON m.channel_id = s.channel_id AND m.seq = s.seq
-             WHERE s.user_id = ANY($1) AND s.channel_id = ANY($2)",
+        // Looked up one by one, and not as a join of marks with messages: Postgres could
+        // merge that by channel alone, and read a whole channel for each mark in it.
+        let stored: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT (SELECT m.id FROM messages m WHERE m.channel_id = w.channel_id AND m.seq =
+                (SELECT s.seq FROM read_states s
+                    WHERE s.user_id = w.user_id AND s.channel_id = w.channel_id))
+             FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w(user_id, channel_id, place)
+             ORDER BY w.place",
         )
         .bind(users)
         .bind(channels)
         .fetch_all(to.db())
         .await?;
-        let mut stored: HashMap<(String, String), String> = stored
-            .into_iter()
-            .map(|(user, channel, message)| ((user, channel), message))
-            .collect();
-        for Old { id, row, .. } in rows {
-            let found = stored.remove(&(row.user_id, row.channel_id));
+        for (Old { id, row, .. }, found) in rows.into_iter().zip(stored) {
             if found != row.last_read_message_id {
                 to.differs(&id, "the mark isn't at the same message");
             }
@@ -717,6 +715,7 @@ impl Check for Places {
     const FEATURE: &'static str = FEATURE;
 
     async fn run(_: &State, to: &mut Target) -> Result<String> {
+        to.large_sets().await?;
         let named = named("");
         let named = format!(
             "SELECT DISTINCT message_id FROM (
@@ -779,6 +778,41 @@ impl Check for Places {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{import::LARGE_SETS, modules, support::server};
+
+    /// Every join of [`PLACE`] has to find one message by its ID. With the channel in it,
+    /// Postgres could merge by that alone, and need hours for one large channel.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn messages_are_only_joined_by_their_id() {
+        let Some(server) = server(modules()).await else {
+            return;
+        };
+        for forced in ["enable_hashjoin", "enable_mergejoin"] {
+            let mut tx = server.state.pool().begin().await.unwrap();
+            for setting in LARGE_SETS {
+                sqlx::query(setting).execute(&mut *tx).await.unwrap();
+            }
+            sqlx::query(&format!("SET LOCAL {forced} = off"))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let plan: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN {PLACE}"))
+                .bind(vec!["c1".to_owned()])
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+            let conditions = ["Hash Cond:", "Merge Cond:", "Join Filter:"];
+            let joins: Vec<&String> = plan
+                .iter()
+                .filter(|line| conditions.iter().any(|name| line.contains(name)))
+                .collect();
+            assert_eq!(joins.len(), 4, "{plan:#?}");
+            for join in joins {
+                assert!(!join.contains("channel_id"), "{join}\n{plan:#?}");
+            }
+        }
+        server.close().await;
+    }
 
     #[test]
     fn small_channels_share_a_part_and_none_is_split() {

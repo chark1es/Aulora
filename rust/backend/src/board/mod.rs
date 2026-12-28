@@ -40,6 +40,10 @@ pub fn module() -> Module {
             "board",
             include_str!("../../migrations/0900_board.sql"),
         )
+        .sealed("boards", "content", scope::BOARD, "id")
+        .sealed("cards", "content", scope::BOARD_CARD, "id")
+        .sealed("card_comments", "body", scope::BOARD_COMMENT, "id")
+        .sealed("card_activity", "body", scope::BOARD_ACTIVITY, "id")
         .stream::<stream::Boards>()
         .stream::<stream::Board>()
         .stream::<stream::Card>()

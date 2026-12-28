@@ -20,7 +20,7 @@ use serde_json::json;
 use sqlx::PgConnection;
 use std::collections::HashMap;
 
-const CARD: &str = "github.card";
+pub(super) const CARD: &str = "github.card";
 
 /// Readers ask for the cards of this message again.
 fn changed(ctx: &mut Ctx, channel: &Id, message: &Id) {

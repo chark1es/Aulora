@@ -6,7 +6,7 @@ use crate::{
 };
 use aulora_api::{
     Code, Id,
-    calls::{Granted, Relay, SeatState, Silence},
+    calls::{Granted, Relay, SeatState, Silence, VideoCodec},
     guests::*,
     meetings::{CancelMeeting, JoinMeeting, MeetingEntry, Meetings},
 };
@@ -435,6 +435,60 @@ async fn a_removed_guest_is_out_at_once_and_stays_out() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_a_guest_can_show_counts_once_they_are_in() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+    let meeting = hall.plan(&mira, |_| {}).await;
+    hall.server.advance(6 * MINUTE);
+    hall.jobs().await;
+    // Through the door of a meeting, which also hands the list on.
+    let join = |person: &crate::world::Person, decodes| JoinMeeting {
+        meeting: meeting.clone(),
+        client: person.client.clone(),
+        takeover: false,
+        decodes,
+        claim: None,
+    };
+    let all = vec![VideoCodec::Vp9, VideoCodec::Av1];
+    let first = hall.run(&theo, &join(&theo, all.clone())).await;
+    let (call, _) = Hall::entered(first.unwrap());
+    assert_eq!(call.codecs, VideoCodec::USED);
+    let second = hall.run(&mira, &join(&mira, all)).await;
+    assert_eq!(Hall::entered(second.unwrap()).0.codecs, VideoCodec::USED);
+
+    let link = hall
+        .link(&mira, |link| {
+            (link.channel, link.meeting) = (None, Some(meeting.clone()));
+        })
+        .await;
+    let guest = Guest::new("Ada");
+    let knock = json!({
+        "code": link, "name": guest.name, "client": guest.client,
+        "decodes": ["vp9", "h264", "vp8"],
+    });
+    let (status, _) = hall.post(path::KNOCK, &guest.token, &knock).await;
+    assert_eq!(status, 200);
+    // Nobody has to give up a sharper picture for someone in the lobby.
+    assert_eq!(hall.see(&mira, &call.id).await.codecs, VideoCodec::USED);
+    let waiting = hall.lobby(&mira, &call.id).await.remove(0).guest;
+    hall.run(&mira, &AdmitGuest { guest: waiting })
+        .await
+        .unwrap();
+    let common = [VideoCodec::Vp8, VideoCodec::Vp9];
+    assert_eq!(hall.see(&mira, &call.id).await.codecs, common);
+    guest.send::<Value>(&hall, path::LEAVE, json!({})).await;
+    assert_eq!(hall.see(&mira, &call.id).await.codecs, VideoCodec::USED);
+
+    // An older page doesn't say anything.
+    let older = Guest::new("Grace");
+    hall.receive(&mira, &call.id, &link, &older).await;
+    assert_eq!(hall.see(&mira, &call.id).await.codecs, [VideoCodec::Vp8]);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn moderators_can_silence_a_guest() {
     let Some(hall) = Hall::new().await else {
         return;
@@ -611,6 +665,7 @@ async fn a_visitor_of_the_channel_is_no_guest_of_the_meeting() {
         meeting,
         client: mira.client.clone(),
         takeover: false,
+        decodes: vec![],
         claim: Some(claim),
     };
     Hall::entered(hall.run(&mira, &yes).await.unwrap());

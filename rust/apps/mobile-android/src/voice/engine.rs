@@ -5,7 +5,7 @@ use std::{
     cell::RefCell,
     sync::{
         Arc,
-        atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed},
     },
     thread,
     time::Duration,
@@ -19,7 +19,7 @@ use jni::{
     sys::{jint, jshort},
 };
 
-use super::attributes;
+use super::{attributes, tidy};
 use crate::{
     android::*,
     model::{
@@ -34,19 +34,21 @@ const CHANNEL_IN_MONO: jint = 16;
 const CHANNEL_OUT_MONO: jint = 4;
 const ENCODING_PCM_16BIT: jint = 2;
 const STATE_INITIALIZED: jint = 1;
-const WRITE_BLOCKING: jint = 0;
+const WRITE_NON_BLOCKING: jint = 1;
 const READ_NON_BLOCKING: jint = 1;
 
 const RUN: u8 = 0;
 const PAUSE: u8 = 1;
 const STOP: u8 = 2;
 
-/// Threads that haven't finished.
+/// Threads that still have a stream.
 static ENGINES: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
 struct Shared {
     order: AtomicU8,
+    /// Whether it ended for a reason of its own.
+    failed: AtomicBool,
     /// Samples that Android took from the output stream, and gave to the input.
     played: AtomicU64,
     recorded: AtomicU64,
@@ -63,7 +65,8 @@ thread_local! {
 pub struct Engine(Arc<Shared>);
 
 impl Engine {
-    /// Posts `notice` to `handler` if the thread can't go on.
+    /// Posts `notice` to `handler` once the thread has ended and released both
+    /// streams, whatever the reason.
     pub fn start(env: &mut Env, handler: &Handler, notice: &EngineNotice) -> Result<Self> {
         let handler = env.new_global_ref(handler)?;
         let notice = env.new_global_ref(notice)?;
@@ -75,7 +78,6 @@ impl Engine {
             run(&shared, &handler, &notice);
             // While the thread is still attached to the VM.
             drop((handler, notice));
-            ENGINES.fetch_sub(1, Relaxed);
         });
         if spawned.is_err() {
             ENGINES.fetch_sub(1, Relaxed);
@@ -94,6 +96,13 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// After its notice: whether it couldn't go on, or was told to stop.
+    pub fn failed(&self) -> bool {
+        self.0.failed.load(Relaxed)
+    }
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         self.order(Order::Stop);
@@ -105,23 +114,29 @@ fn run(
     handler: &Global<Handler<'static>>,
     notice: &Global<EngineNotice<'static>>,
 ) {
+    let vm = JavaVM::singleton();
+    let ran = match &vm {
+        Ok(vm) => vm.attach_current_thread(|env| stream(env, shared)),
+        Err(_) => Err(Error::UninitializedJavaVM),
+    };
+    // Both streams are gone by now. The main thread says that audio is off only once
+    // it has heard this.
+    shared.failed.store(ran.is_err(), Relaxed);
+    ENGINES.fetch_sub(1, Relaxed);
     // Without a VM there is no Android to tell either.
-    let Ok(vm) = JavaVM::singleton() else { return };
-    let ran = vm.attach_current_thread(|env| stream(env, shared));
-    if ran.is_err() && shared.order.load(Relaxed) != STOP {
+    if let Ok(vm) = vm {
         let _ = vm.attach_current_thread(|env| handler.post(env, notice));
     }
 }
 
 fn stream(env: &mut Env, shared: &Shared) -> Result<()> {
     let track = output(env)?;
-    let record = input(env)?;
-    let result = pump(env, shared, &track, &record);
-    if result.is_err() {
-        env.exception_clear();
-    }
-    record.release(env)?;
-    track.release(env)?;
+    let result = input(env).and_then(|record| {
+        let result = pump(env, shared, &track, &record);
+        tidy(env, |env| record.release(env));
+        result
+    });
+    tidy(env, |env| track.release(env));
     result
 }
 
@@ -153,21 +168,21 @@ fn input<'local>(env: &mut Env<'local>) -> Result<AudioRecord<'local>> {
         least.max(BLOCK as jint * 8),
     )?;
     if record.get_state(env)? == STATE_INITIALIZED {
-        Ok(record)
-    } else {
-        Err(Error::NullPtr("microphone"))
+        return Ok(record);
     }
+    tidy(env, |env| record.release(env));
+    Err(Error::NullPtr("microphone"))
 }
 
-/// Moves 20 ms at a time until told to stop. Writing waits for room, which sets
-/// the pace.
+/// Moves up to 20 ms at a time until told to stop. No call here waits for Android, so
+/// that an order is followed within a few milliseconds, even if a stream is stuck.
 fn pump(env: &mut Env, shared: &Shared, track: &AudioTrack, record: &AudioRecord) -> Result<()> {
     let mut samples = [0; BLOCK];
     tone::fill(&mut samples);
     let playing = JShortArray::new(env, BLOCK)?;
     playing.set_region(env, 0, &samples)?;
     let recording = JShortArray::new(env, BLOCK)?;
-    let mut filled = 0;
+    let (mut filled, mut written) = (0, 0);
     let mut running = false;
     loop {
         match shared.order.load(Relaxed) {
@@ -188,8 +203,10 @@ fn pump(env: &mut Env, shared: &Shared, track: &AudioTrack, record: &AudioRecord
             }
             _ => {}
         }
-        // Android may take less when it pauses, so this isn't checked for size.
-        moved(track.write(env, &playing, 0, BLOCK as jint, WRITE_BLOCKING)?)?;
+        let left = (BLOCK - written) as jint;
+        let taken = track.write(env, &playing, written as jint, left, WRITE_NON_BLOCKING)?;
+        let taken = moved(taken)?;
+        written = (written + taken) % BLOCK;
         let head = track.get_playback_head_position(env)?;
         shared.played.store(head.cast_unsigned().into(), Relaxed);
         loop {
@@ -207,6 +224,10 @@ fn pump(env: &mut Env, shared: &Shared, track: &AudioTrack, record: &AudioRecord
                 recording.get_region(env, 0, &mut heard)?;
                 shared.tone.fetch_max(tone::share(&heard).into(), Relaxed);
             }
+        }
+        if taken == 0 {
+            // The track is full, which sets the pace.
+            thread::sleep(Duration::from_millis(5));
         }
     }
     if running {

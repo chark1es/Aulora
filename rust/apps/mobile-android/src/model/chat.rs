@@ -13,8 +13,17 @@ use super::{
 const ARCHIVED: usize = 0;
 
 /// Names a message for as long as its conversation is open. A message in the
-/// chat has its index there. An archived one counts back from -1.
+/// chat has its index there. An archived one counts back from -2, because Android takes
+/// -1 for a row without an id.
 pub type RowId = i64;
+
+/// Where someone was typing, for an activity that takes over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Typing {
+    /// The start and end of the selection.
+    pub cursor: (i32, i32),
+    pub keyboard: bool,
+}
 
 #[derive(Default)]
 pub struct ChatModel {
@@ -22,8 +31,11 @@ pub struct ChatModel {
     pub edit: Option<Edit>,
     pub search: Search,
     archive: Archive,
-    /// The oldest message in view when the reader isn't at the end.
-    pub reading: Option<RowId>,
+    /// The oldest message in view when the reader isn't at the end, and how much of it is
+    /// above the list, from 0 to 1.
+    pub reading: Option<(RowId, f32)>,
+    /// In the field that is shown, if it had the focus.
+    pub typing: Option<Typing>,
 }
 
 /// One message as a row shows it.
@@ -88,18 +100,25 @@ impl ChatModel {
 
     /// Doesn't check that the row exists.
     pub fn id(&self, position: usize) -> RowId {
-        position as RowId - self.archived() as RowId
+        let archived = self.archived() as RowId;
+        let own = position as RowId - archived;
+        if own < 0 { own - 1 } else { own }
     }
 
     pub fn position(&self, id: RowId) -> Option<usize> {
-        let position = usize::try_from(id + self.archived() as RowId).ok()?;
+        let own = match id {
+            -1 => return None,
+            ..-1 => id + 1,
+            _ => id,
+        };
+        let position = usize::try_from(own + self.archived() as RowId).ok()?;
         (position < self.rows()).then_some(position)
     }
 
     fn message(&self, id: RowId) -> Option<&Message> {
         match usize::try_from(id) {
             Ok(index) => self.chat.messages().get(index),
-            Err(_) if self.archived() > 0 => self.archive.get(usize::try_from(-(id + 1)).ok()?),
+            Err(_) if self.archived() > 0 => self.archive.get(usize::try_from(-(id + 2)).ok()?),
             Err(_) => None,
         }
     }
@@ -158,6 +177,7 @@ impl ChatModel {
             self.search.refresh(&self.chat);
         }
         self.reading = None;
+        self.typing = None;
         self.search.open(&mut self.chat, position)
     }
 
@@ -165,6 +185,7 @@ impl ChatModel {
     pub fn leave(&mut self) -> bool {
         self.edit = None;
         self.reading = None;
+        self.typing = None;
         self.search.forget();
         self.chat.back()
     }
@@ -263,6 +284,7 @@ impl ChatModel {
         let edited = self.edit.as_ref().map(|edit| edit.message as RowId);
         // Someone who scrolled away from an edit or a match stays where they went.
         self.reading
+            .map(|(id, _)| id)
             .or(edited)
             .or(self.search.found().map(|index| index as RowId))
     }
@@ -284,7 +306,7 @@ mod tests {
         let mut model = archived(300);
         let own = model.chat.messages().len();
         assert_eq!(model.rows(), 300 + own);
-        assert_eq!(model.id(0), -300);
+        assert_eq!((model.id(0), model.id(299)), (-301, -2));
         assert_eq!(model.id(300), 0);
         let read: Vec<_> = [0, 299, 300, 300 + own - 1]
             .map(|position| (model.id(position), model.row(position).unwrap()))
@@ -295,8 +317,10 @@ mod tests {
             let position = model.position(id).unwrap();
             assert_eq!(model.row(position).unwrap(), row);
         }
-        assert_eq!(model.position(-301 - added as RowId), None);
+        assert_eq!(model.position(-302 - added as RowId), None);
         assert_eq!(model.position(own as RowId), None);
+        // What Android gives a row that has none.
+        assert_eq!((model.position(-1), model.message(-1)), (None, None));
     }
 
     #[test]
@@ -307,7 +331,7 @@ mod tests {
         assert_eq!(model.rows(), model.chat.messages().len());
         assert!(!model.has_older());
         assert_eq!(model.load_older(), 0);
-        assert_eq!(model.message(-1), None);
+        assert_eq!(model.message(-2), None);
         // So a reply can't reach it from here either.
         assert_eq!(model.row(model.rows()), None);
     }
@@ -378,7 +402,7 @@ mod tests {
         assert!(model.open(0));
         let found = model.start_at();
         assert!(found.is_some() && found != Some(3));
-        model.reading = Some(3);
+        model.reading = Some((3, 0.5));
         assert_eq!(model.start_at(), Some(3));
     }
 
@@ -391,7 +415,7 @@ mod tests {
         model.typed("sent".into(), None);
         model.send();
         model.start_edit(model.rows() - 1);
-        model.reading = Some(1);
+        model.reading = Some((1, 0.));
         assert!(model.leave());
         assert_eq!(model.start_at(), None);
         assert!(model.edit.is_none());

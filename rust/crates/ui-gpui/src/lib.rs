@@ -5,6 +5,8 @@ mod assets;
 mod board;
 mod chat;
 mod commands;
+mod cover;
+pub use cover::AccountRequest;
 pub mod diagnostics;
 mod dialog;
 #[cfg(target_os = "linux")]
@@ -13,12 +15,17 @@ pub use dialog::use_own_dialogs;
 mod document;
 mod drafts;
 pub mod features;
+mod fields;
+pub use fields::Field;
 mod fixture;
 mod input;
+pub mod kit;
 mod layout;
 mod lookup;
 mod menus;
-pub use menus::{CallState, MenuState, RunCommand, bind_menu_keys, dock_menu, menu_bar};
+pub use menus::{
+    Call, CallRequest, CallState, MenuState, RunCommand, bind_menu_keys, dock_menu, menu_bar,
+};
 mod navigation;
 mod notes;
 mod overlay;
@@ -31,7 +38,7 @@ pub mod profile;
 mod replay;
 mod restore;
 pub use restore::{MAX_LAYOUT, MoveToWindow};
-mod rows;
+pub mod rows;
 use rows::{ListState, list};
 mod scale;
 pub use scale::{MAX_TEXT, MIN_TEXT, TEXT_SIZES, set_text_size};
@@ -266,6 +273,14 @@ pub struct Shell {
     arrow_pane: bool,
     /// The next frame moves focus to the active tab, whose place was taken.
     refocus: bool,
+    /// Another server took the place of one that has gone, which the window's
+    /// title and focus don't know yet.
+    arrived: bool,
+    /// Covers everything that this window shows.
+    cover: Option<cover::Cover>,
+    /// The server that was on screen when the app ended, until someone is signed
+    /// in to it again.
+    wanted: Option<SharedString>,
     /// The key is being held down, so this is a repeat of it.
     held: bool,
     /// The system draws the window's buttons, as macOS does.
@@ -279,7 +294,7 @@ pub struct Shell {
     absent: Vec<String>,
     directory_overlay: Option<Tab>,
     /// Shared by every window, like the profile. There is one call at a time.
-    call: Entity<CallState>,
+    call: Entity<menus::CallNow>,
     feedback: Feedback,
     divider: FocusHandle,
     tick: thread::Endpoint,
@@ -411,6 +426,9 @@ impl Shell {
             let_go: Vec::new(),
             arrow_pane: false,
             refocus: false,
+            arrived: false,
+            cover: None,
+            wanted: None,
             held: false,
             system_buttons: false,
             openers: Self::menu_handles(cx),
@@ -420,9 +438,12 @@ impl Shell {
             absent: Vec::new(),
             directory_overlay: None,
             // The sample starts in one.
-            call: cx.new(|_| CallState {
-                active: true,
-                ..Default::default()
+            call: cx.new(|_| menus::CallNow {
+                state: CallState {
+                    active: true,
+                    ..Default::default()
+                },
+                real: None,
             }),
             feedback: Feedback::default(),
             input,

@@ -21,7 +21,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-const DRAFT: &str = "calendar.draft";
+pub(super) const DRAFT: &str = "calendar.draft";
 const MAX_TITLE: usize = 1024;
 const MAX_TEXT: usize = 8192;
 

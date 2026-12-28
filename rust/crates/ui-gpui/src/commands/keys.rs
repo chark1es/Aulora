@@ -14,7 +14,7 @@ impl EventEmitter<CloseRequested> for Shell {}
 
 /// The keys as the registry writes them. macOS sets the function modifier for
 /// the arrow, page and F keys by itself, and only for them is it ignored.
-fn chord(key: &str, m: Modifiers) -> Option<Chord> {
+pub(crate) fn chord(key: &str, m: Modifiers) -> Option<Chord> {
     if m.function && key.chars().count() == 1 {
         return None;
     }
@@ -29,18 +29,17 @@ fn chord(key: &str, m: Modifiers) -> Option<Chord> {
 
 impl Shell {
     pub(crate) fn call_key(&mut self, mute: bool, cx: &mut Context<Self>) {
-        self.change_call(
-            |call| {
-                let switch = if mute {
-                    &mut call.muted
-                } else {
-                    &mut call.deafened
-                };
-                *switch = !*switch;
-            },
-            cx,
-        );
-        let call = self.call_state(cx);
+        let mut call = self.call_state(cx);
+        let (switch, request): (_, fn(bool) -> CallRequest) = if mute {
+            (&mut call.muted, CallRequest::Mute)
+        } else {
+            (&mut call.deafened, CallRequest::Deafen)
+        };
+        *switch = !*switch;
+        let request = request(*switch);
+        if !self.ask_call(request, cx) {
+            self.change_call(|now| *now = call, cx);
+        }
         let message = match (mute, call.muted, call.deafened) {
             (true, true, _) => "Microphone muted",
             (true, false, _) => "Microphone on",
@@ -80,7 +79,7 @@ impl Shell {
     }
     /// Runs a command whose key was pressed. False if it does nothing here, so
     /// that the key goes on to what has focus.
-    fn run(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn run(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let number = |prefix: &str| -> Option<usize> { id.strip_prefix(prefix)?.parse().ok() };
         if let Some(n) = number("tab-") {
             self.select_visible(Some(n - 1), w, cx);
@@ -91,10 +90,11 @@ impl Shell {
             return true;
         }
         if let Some(n) = number("server-") {
-            if n > self.profile.read(cx).servers.len() {
+            let nth = self.profile.read(cx).shown().nth(n - 1);
+            let Some((slot, _)) = nth else {
                 return false;
-            }
-            self.switch_server(n - 1, w, cx);
+            };
+            self.switch_server(slot, w, cx);
             return true;
         }
         match id {
@@ -167,6 +167,13 @@ impl Shell {
     /// open menu closes first (I-4). A question holds everything but Quit,
     /// which brings that question to the front.
     pub fn run_command(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.has_cover() {
+            // The question holds everything but Quit here as well.
+            if !w.has_active_prompt() || id == "quit" {
+                self.run_covered(id, w, cx);
+            }
+            return;
+        }
         // The microphone can't wait for an answer.
         if matches!(id, "mute" | "deafen") {
             if self.call_state(cx).active {
@@ -286,6 +293,9 @@ impl Shell {
         // Before anything else that Escape closes.
         if key == "escape" && transfer::cancel(w, cx) {
             return cx.stop_propagation();
+        }
+        if self.has_cover() {
+            return self.cover_key(key, m, w, cx);
         }
         let active = self.workspace.current().active();
         if (cfg!(windows) && m.control && m.alt)

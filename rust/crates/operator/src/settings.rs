@@ -79,7 +79,7 @@ pub(crate) const WORKSPACE: &str = "Workspace and first owner";
 pub(crate) const NETWORK: &str = "Addresses and TLS";
 pub(crate) const MAIL: &str = "Mail";
 pub(crate) const SIGN_IN: &str = "Sign-in";
-const CHAT: &str = "Chat";
+pub(crate) const CHAT: &str = "Chat";
 pub(crate) const MOVE: &str = "Moving from 1.x";
 pub(crate) const ENCRYPTION: &str = "Encryption keys";
 const DATABASE: &str = "Database";
@@ -91,6 +91,7 @@ pub(crate) const CONNECTED: &str = "Connected accounts";
 const BOTS: &str = "Bots";
 const BACKUPS: &str = "Backups";
 const UPDATES: &str = "Versions and updates";
+const LIMITS: &str = "Memory and processor";
 pub(crate) const LICENSE: &str = "Commercial license";
 
 /// What the installer makes up if it isn't set.
@@ -697,6 +698,20 @@ pub const SETTINGS: &[Setting] = &[
         "The program that reads documents. Only for tests and special builds.",
     ),
     set(
+        OBJECTS,
+        "PDF_PREVIEWS",
+        "true",
+        SERVER,
+        "`false` draws no pages of a PDF for the web and phones. They then offer to save the file.",
+    ),
+    set(
+        OBJECTS,
+        "PDFIUM_LIBRARY",
+        "the one in the image",
+        SERVER,
+        "PDFium, which draws pages for the web and phones. Without the file no pages are drawn.",
+    ),
+    set(
         CALLS,
         "LIVEKIT_URL",
         "the site's `/livekit`",
@@ -733,10 +748,24 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         CALLS,
+        "LIVEKIT_VIDEO_CODECS",
+        "mime: video/vp8, mime: video/vp9, mime: video/av1",
+        &[To::Server, To::LiveKit],
+        "The codecs for cameras and shares, as LiveKit's configuration names them. Every camera uses VP8, so it comes first. Not every app can show H.264, so it isn't there. `auloractl install --set LIVEKIT_VIDEO_CODECS=vp8,vp9` writes this form itself.",
+    ),
+    set(
+        CALLS,
         "NODE_IP",
-        "found by LiveKit",
-        &[To::LiveKit, To::Turn],
-        "The one IPv4 address that apps send media to. Set it if LiveKit can't find it by itself, or if the server is in a private network. The relay then lets packets through to a private one, and to no other private address.",
+        "found by the installer",
+        &[To::Server, To::LiveKit, To::Turn],
+        "The one IPv4 address that apps send sound and pictures to. From there, 7881/tcp and 7882/udp have to lead to this machine. Behind a router or the NAT of a cloud it is the public address, and in a private network this machine's own. The relay then lets packets through to a private one, and to no other private address. The installer sets it where it can tell without asking anyone outside. Without it and without `LIVEKIT_STUN_SERVERS` there are no calls.",
+    ),
+    set(
+        CALLS,
+        "LIVEKIT_STUN_SERVERS",
+        "",
+        &[To::Server, To::LiveKit],
+        "STUN servers for calls, such as `stun.example.com:3478`, with commas between them. By default there is none, so nobody outside is asked. If you name one, every app in a call asks it for its own address. Without `NODE_IP`, LiveKit asks it too: behind NAT it then finds the public address, and in a private network the wrong one. Whoever runs the server learns these addresses.",
     ),
     set(
         CALLS,
@@ -1133,6 +1162,132 @@ pub const SETTINGS: &[Setting] = &[
         "A token that may change and deploy it.",
     ),
     set(
+        LIMITS,
+        "POSTGRES_MEMORY_LIMIT",
+        "1g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. Postgres. Its buffers take 128 MB, and each connection some.",
+    ),
+    set(
+        LIMITS,
+        "POSTGRES_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "MINIO_MEMORY_LIMIT",
+        "1g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The file storage.",
+    ),
+    set(
+        LIMITS,
+        "MINIO_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_SERVER_MEMORY_LIMIT",
+        "2g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The server. Reading documents gets half of its memory. Give it `4g` if people often work on files of 100 MB at the same time.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_SERVER_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_PROXY_MEMORY_LIMIT",
+        "256m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The proxy, and the service that copies its certificate.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_PROXY_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "BACKUP_MEMORY_LIMIT",
+        "512m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The backups.",
+    ),
+    set(
+        LIMITS,
+        "BACKUP_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_OPERATOR_MEMORY_LIMIT",
+        "2g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. `setup`, and single commands such as a restore or the import from 1.x.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_OPERATOR_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "LIVEKIT_MEMORY_LIMIT",
+        "1g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. LiveKit.",
+    ),
+    set(
+        LIMITS,
+        "LIVEKIT_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "TURN_MEMORY_LIMIT",
+        "256m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The call relay.",
+    ),
+    set(
+        LIMITS,
+        "TURN_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "VAULT_MEMORY_LIMIT",
+        "512m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The bundled Vault.",
+    ),
+    set(
+        LIMITS,
+        "VAULT_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
         LICENSE,
         "AULORA_LICENSE_SERVER_URL",
         "the Aulora licensing server",
@@ -1210,11 +1365,12 @@ mod tests {
     const COMPOSE: &str = include_str!("../../../deploy/compose.yaml");
     const COOLIFY: &str = include_str!("../../../deploy/compose.coolify.yaml");
 
-    /// The names after `${` in a text.
+    /// The names after `${` in a text. Compose leaves `$${` to the container's shell.
     fn used(text: &str) -> BTreeSet<&str> {
-        text.split("${")
-            .skip(1)
-            .filter_map(|rest| {
+        text.match_indices("${")
+            .filter(|(at, _)| !text[..*at].ends_with('$'))
+            .filter_map(|(at, start)| {
+                let rest = &text[at + start.len()..];
                 let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
                 (end > 0).then(|| &rest[..end])
             })
@@ -1299,6 +1455,12 @@ mod tests {
     }
 
     #[test]
+    fn a_variable_of_the_containers_shell_is_no_setting() {
+        let text = "a: ${ONE:-${TWO}} $${THREE}$$FOUR$${FIVE:-x}\nb: ${SIX}\n";
+        assert_eq!(used(text), BTreeSet::from(["ONE", "SIX", "TWO"]));
+    }
+
+    #[test]
     fn compose_uses_only_listed_settings_and_passes_them_on() {
         for file in [COMPOSE, COOLIFY] {
             for name in used(file) {
@@ -1348,14 +1510,38 @@ mod tests {
     fn livekit_revokes_tokens_and_offers_no_h264() {
         for file in [COMPOSE, COOLIFY] {
             let livekit = &services(file)["livekit"];
-            let codecs: Vec<&str> = livekit
-                .lines()
-                .filter_map(|line| line.trim().strip_prefix("- mime: "))
-                .collect();
-            let first = codecs.iter().find(|codec| codec.starts_with("video/"));
-            assert_eq!(first, Some(&"video/vp8"));
-            assert!(codecs.contains(&"video/rtx"));
+            // What `auloractl` writes there, and what stays around it.
+            let default = find("LIVEKIT_VIDEO_CODECS").unwrap().default;
+            assert_eq!(crate::check::video_codecs(default).as_deref(), Ok(default));
+            let list = format!(
+                "enabled_codecs: [mime: audio/opus, mime: audio/red, \
+                 ${{LIVEKIT_VIDEO_CODECS:-{default}}}, mime: video/rtx]\n"
+            );
+            assert!(livekit.contains(&list), "{list}");
+            // The server tells the apps what LiveKit lets through.
+            let server = &services(file)["server"];
+            assert!(server.contains("LIVEKIT_VIDEO_CODECS: ${LIVEKIT_VIDEO_CODECS:-}\n"));
             assert!(!livekit.to_lowercase().contains("mime: video/h26"));
+            // Without a list, LiveKit names servers of Twilio and Google to every app.
+            for line in [
+                "use_external_ip: ${NODE_IP:+false #}${LIVEKIT_STUN_SERVERS:+true #}false\n",
+                "stun_servers: [${LIVEKIT_STUN_SERVERS:-127.0.0.1:9}]\n",
+            ] {
+                assert!(livekit.contains(line), "{line}");
+            }
+            // Without an address it says what to add, and waits. Ended, Docker would start
+            // it again and again.
+            for line in [
+                "if [ -n \"$$NODE_IP$$STUN_SERVERS\" ]; then\n",
+                "          exec /livekit-server\n",
+                "interfaces: { includes: [THE_WAY_OUT] }\n",
+                "while :; do sleep 86400 & wait; done\n",
+            ] {
+                assert!(livekit.contains(line), "{line}");
+            }
+            // Its image would ask OpenDNS and others, if our command didn't replace its own.
+            let relay = &services(file)["coturn"];
+            assert!(relay.contains("    command:\n") && !relay.contains("$(detect"));
             let revocation = livekit.split("token_revocation:").nth(1).unwrap();
             let next: Vec<&str> = revocation.lines().skip(1).take(2).map(str::trim).collect();
             assert_eq!(next, ["enabled: true", "ttl: 11m10s"]);
@@ -1403,6 +1589,22 @@ mod tests {
     }
 
     #[test]
+    fn every_service_has_limits_with_a_setting_each() {
+        for file in [COMPOSE, COOLIFY] {
+            for (service, block) in services(file) {
+                let setting = crate::limits::setting(service).unwrap();
+                for (key, end) in [("mem_limit", "MEMORY_LIMIT"), ("cpus", "CPUS")] {
+                    let name = format!("{setting}_{end}");
+                    let default = find(&name).unwrap().default;
+                    let line = format!("    {key}: ${{{name}:-{default}}}\n");
+                    assert!(block.contains(&line), "{service} lacks {line}");
+                }
+                assert!(block.contains("    cpu_shares: "), "{service}");
+            }
+        }
+    }
+
+    #[test]
     fn every_foreign_image_is_pinned() {
         for file in [COMPOSE, COOLIFY] {
             for line in file.lines() {
@@ -1419,7 +1621,56 @@ mod tests {
         }
     }
 
-    /// The relay's image expands each argument with `eval "echo …"`.
+    /// Its image makes one argument of each with `eval "echo …"`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_value_becomes_an_option_or_a_command_of_the_relay() {
+        for file in [COMPOSE, COOLIFY] {
+            let relay = &services(file)["coturn"];
+            let list = relay.split("    command:\n").nth(1).unwrap();
+            let lines = list.lines().take_while(|line| line.starts_with("      "));
+            let given: Vec<String> = lines
+                .filter_map(|line| line.trim().strip_prefix("- "))
+                .map(|line| line.trim_matches('\'').replace("$$", "$"))
+                .collect();
+            assert!(given.len() > 25, "{given:?}");
+            for text in &given {
+                assert!(!text.contains("${"), "Compose fills in {text}");
+            }
+            for value in [
+                "--synthetic",
+                "a --no-auth",
+                "$(echo b)",
+                "`echo c`",
+                "d; echo e",
+                "\"f",
+            ] {
+                let script = r#"for i in "$@"; do printf '%s\0' "$(eval "echo $i")"; done"#;
+                let run = std::process::Command::new("bash")
+                    .args(["-c", script, "bash"])
+                    .args(&given)
+                    .env("TURN_SECRET", value)
+                    .env("TURN_REALM", value)
+                    .env("NODE_IP", value)
+                    .env("AULORA_TLS", value)
+                    .output()
+                    .unwrap();
+                assert!(run.stderr.is_empty(), "{run:?}");
+                let made = String::from_utf8(run.stdout).unwrap();
+                let made: Vec<&str> = made.trim_end_matches('\0').split('\0').collect();
+                assert_eq!(made.len(), given.len(), "{value}");
+                for name in ["static-auth-secret", "realm", "server-name"] {
+                    assert!(
+                        made.contains(&format!("--{name}={value}").as_str()),
+                        "{made:?}"
+                    );
+                }
+                let own = made.iter().filter(|text| text.contains(value)).count();
+                assert_eq!(own, 3, "{value} is somewhere else too: {made:?}");
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn the_relay_reaches_one_private_address_and_never_a_range() {
@@ -1589,6 +1840,8 @@ mod tests {
         while let Some(folder) = folders.pop() {
             // These also run in the containers of `setup`, `backup` and the import.
             let operations = folder.ends_with("operations") || folder.ends_with("import");
+            // Full of words of Google's that look like names. So nothing there may read a setting.
+            let google = folder.ends_with("files/live");
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
@@ -1602,7 +1855,13 @@ mod tests {
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
                 let text = text.replace("\r\n", "\n");
-                let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+                if google {
+                    if text.to_lowercase().contains("env") {
+                        wrong.insert(format!("{} reads a setting", path.display()));
+                    }
+                    continue;
+                }
                 for name in text.split('"') {
                     // One that ends in `_` is only the beginning of a name.
                     let shouted = name.contains('_')

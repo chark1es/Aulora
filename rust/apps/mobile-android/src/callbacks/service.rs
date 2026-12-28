@@ -72,7 +72,16 @@ pub fn on_audio_devices_removed<'local>(
     voice::outputs_changed(env, id)
 }
 
-/// The audio thread can't go on.
+pub fn on_communication_device_changed<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: jint,
+) -> Result<()> {
+    voice::output_confirmed(env, id)
+}
+
+/// The audio thread has ended.
 pub fn run<'local>(env: &mut Env<'local>, _: JClass<'local>, id: jlong, _: jint) -> Result<()> {
-    voice::failed(env, id)
+    voice::engine_ended(env, id)
 }

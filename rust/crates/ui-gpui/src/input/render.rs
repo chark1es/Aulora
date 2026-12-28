@@ -3,8 +3,29 @@
 //! caret scrolling and composer-specific key bindings.
 use super::*;
 // The parent callback runs immediately after its child prepaints. Use the
-// current shaped line, including the scroll offset, never the previous paint.
-type RunLayout = Rc<RefCell<Option<(VisualLine, Bounds<Pixels>)>>>;
+// current lines, including the scroll offset, never the previous paint.
+type RunLayout = Rc<RefCell<Option<Drawn>>>;
+
+/// The lines, and where on screen they are.
+struct Drawn {
+    lines: Rc<Lines>,
+    origin: Point<Pixels>,
+    height: Pixels,
+}
+
+impl Drawn {
+    fn line(&self, i: usize) -> Bounds<Pixels> {
+        let top = self.origin.y + self.height * i as f32;
+        Bounds::new(point(self.origin.x, top), size(px(0.), self.height))
+    }
+    fn part(&self, i: usize, part: &Range<Pixels>) -> Bounds<Pixels> {
+        let line = self.line(i);
+        Bounds::from_corners(
+            point(line.left() + part.start, line.top()),
+            point(line.left() + part.end, line.bottom()),
+        )
+    }
+}
 
 fn boundaries(text: &str) -> Vec<usize> {
     let mut bytes = vec![];
@@ -23,15 +44,18 @@ fn boundaries(text: &str) -> Vec<usize> {
 
 /// One run of `text` that reads in a single direction. `bytes` holds the
 /// boundaries of its characters. AccessKit measures from the run's reading edge.
+/// `breaks` if it ends with a line break, which has no width.
 fn text_run(
     text: &str,
     line: &VisualLine,
     bounds: Bounds<Pixels>,
     scale: f32,
     bytes: &[usize],
+    breaks: bool,
 ) -> accesskit::Node {
     let run = bytes[0]..bytes[bytes.len() - 1];
-    let (extent, rtl) = line.extent(&run);
+    let shown = &bytes[..bytes.len() - usize::from(breaks)];
+    let (extent, rtl) = line.extent(&(shown[0]..shown[shown.len() - 1]));
     let mut node = accesskit::Node::new(accesskit::Role::TextRun);
     node.set_value(&text[run]);
     node.set_text_direction(if rtl {
@@ -39,7 +63,7 @@ fn text_run(
     } else {
         accesskit::TextDirection::LeftToRight
     });
-    let (positions, widths): (Vec<_>, Vec<_>) = bytes[..bytes.len() - 1]
+    let (mut positions, mut widths): (Vec<_>, Vec<_>) = shown[..shown.len() - 1]
         .iter()
         .map(|&i| {
             let character = line.character(i);
@@ -54,6 +78,10 @@ fn text_run(
             )
         })
         .unzip();
+    if breaks {
+        positions.push((extent.end - extent.start).as_f32() * scale);
+        widths.push(0.);
+    }
     node.set_character_lengths(
         bytes
             .windows(2)
@@ -87,82 +115,44 @@ fn run_boundaries(text: &str, runs: Vec<Range<usize>>) -> Vec<Vec<usize>> {
 struct TextElement {
     layout: RunLayout,
     input: Entity<TextInput>,
+    /// What the last measurement made of the text, and for which width.
+    measured: Rc<RefCell<Option<(Pixels, Shaped)>>>,
 }
 
 struct PrepaintState {
-    bounds: Bounds<Pixels>,
-    line: Option<ShapedLine>,
+    origin: Point<Pixels>,
+    scroll: Pixels,
+    shaped: Shaped,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
-    /// Where the text being composed draws.
-    marked: Vec<Range<Pixels>>,
+    /// Where the text being composed draws, by line.
+    marked: Vec<(usize, Vec<Range<Pixels>>)>,
 }
 
-pub(super) fn shape(input: &TextInput, window: &Window) -> ShapedLine {
-    let content = input.content.clone();
-    let style = window.text_style();
-
-    let (display_text, text_color) = if content.is_empty() {
-        (
-            if input.id == "search" {
-                "Search".into()
-            } else {
-                input.placeholder.clone()
-            },
-            crate::c(input.colors.get().text_muted).into(),
-        )
-    } else {
-        (content, style.color)
-    };
-
-    let run = TextRun {
-        len: display_text.len(),
-        font: style.font(),
-        color: text_color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let font_size = style.font_size.to_pixels(window.rem_size());
-    window
-        .text_system()
-        .shape_line(display_text, font_size, &[run], None)
+/// How far the lines have to be scrolled so that the caret's line is in view.
+fn scroll_to(caret: Range<Pixels>, scroll: Pixels, view: Pixels) -> Pixels {
+    scroll.min(caret.start).max(caret.end - view)
 }
-fn selection_quads(
-    colors: crate::Colors,
-    line: &VisualLine,
-    bounds: Bounds<Pixels>,
-    cursor_pos: Pixels,
-    selected_range: Range<usize>,
-) -> (Vec<PaintQuad>, Option<PaintQuad>) {
-    if selected_range.is_empty() {
-        (
-            vec![],
-            Some(fill(
-                Bounds::new(
-                    point(bounds.left() + cursor_pos, bounds.top()),
-                    size(px(2.), bounds.bottom() - bounds.top()),
-                ),
-                crate::c(colors.accent),
-            )),
-        )
-    } else {
-        // One selection can cover separate places in mixed-direction text.
-        let quads = line
-            .spans(&selected_range)
-            .into_iter()
-            .map(|span| {
-                fill(
-                    Bounds::from_corners(
-                        point(bounds.left() + span.start, bounds.top()),
-                        point(bounds.left() + span.end, bounds.bottom()),
-                    ),
-                    crate::ca(colors.field_selection),
-                )
-            })
-            .collect();
-        (quads, None)
+
+fn selection_quads(input: &TextInput, drawn: &Drawn) -> Vec<PaintQuad> {
+    /// A line without text shows that it is selected with this.
+    const EMPTY: Pixels = px(4.);
+    let range = &input.selected_range;
+    if range.is_empty() {
+        return vec![];
     }
+    let color = crate::ca(input.colors.get().field_selection);
+    // One selection can cover separate places in mixed-direction text.
+    let spans = drawn.lines.spans(range).into_iter();
+    let spans = spans.flat_map(|(i, spans)| spans.into_iter().map(move |span| (i, span)));
+    let empty = drawn.lines.iter().enumerate().filter_map(|(i, line)| {
+        let at = line.bytes();
+        (at.is_empty() && range.contains(&at.start)).then_some((i, px(0.)..EMPTY))
+    });
+    let parts = spans.chain(empty);
+    parts
+        .map(|(i, part)| fill(drawn.part(i, &part), color))
+        .collect()
 }
 /// GPUI's own underline walks glyphs in source order and paints the wrong text
 /// when they run right to left. Its position and style are otherwise the same.
@@ -207,8 +197,28 @@ impl Element for TextElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
-        (window.request_layout(style, [], cx), ())
+        let height = window.line_height();
+        let input = self.input.read(cx);
+        if input.rows == 1 || input.hidden {
+            style.size.height = height.into();
+            return (window.request_layout(style, [], cx), ());
+        }
+        let (rows, input, measured) = (input.rows, self.input.clone(), self.measured.clone());
+        let text = window.text_style();
+        let layout = window.request_measured_layout(style, move |known, available, window, cx| {
+            let available = match available.width {
+                AvailableSpace::Definite(width) => Some(width),
+                _ => None,
+            };
+            let width = known.width.or(available);
+            let shaped = Shaped::new(input.read(cx), &text, width, window, cx);
+            let lines = shaped.lines.len().min(rows);
+            if let Some(width) = width {
+                measured.replace(Some((width, shaped)));
+            }
+            size(width.unwrap_or_default(), height * lines as f32)
+        });
+        (layout, ())
     }
 
     fn prepaint(
@@ -221,32 +231,47 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let selected_range = input.selected_range.clone();
-        let line = shape(input, window);
-        // An empty field shapes its placeholder, which has no caret stops.
-        let visual = if input.content.is_empty() {
-            VisualLine::default()
+        let height = window.line_height();
+        let view = bounds.size;
+        // Layout rounds, and the same text shouldn't break differently for that.
+        let measured = self.measured.take();
+        let measured = measured.filter(|(width, _)| (*width - view.width).abs() < px(1.));
+        let shaped = measured.map(|(_, shaped)| shaped).unwrap_or_else(|| {
+            Shaped::new(input, &window.text_style(), Some(view.width), window, cx)
+        });
+        let lines = shaped.visual();
+        let caret = input.caret();
+        let (line, x) = (lines.at(caret), lines.x(caret));
+        let most = (height * lines.count() as f32 - view.height).max(px(0.));
+        let mut scroll = input.scroll;
+        if input.follow {
+            let top = height * line as f32;
+            scroll = scroll_to(top..top + height, scroll, view.height);
+        }
+        let scroll = scroll.clamp(px(0.), most);
+        let aside = if input.rows == 1 || input.hidden {
+            (x + shape::CARET - view.width).max(px(0.))
         } else {
-            VisualLine::new(&line)
+            px(0.)
         };
-        let cursor_pos = visual.x(input.caret());
-        let marked = input
-            .marked_range
-            .as_ref()
-            .map_or_else(Vec::new, |range| visual.spans(range));
-        let mut bounds = bounds;
-        bounds.origin.x -= (cursor_pos + px(2.) - bounds.size.width).max(px(0.));
-        let (selection, cursor) = selection_quads(
-            input.colors.get(),
-            &visual,
-            bounds,
-            cursor_pos,
-            selected_range,
-        );
-        self.layout.replace(Some((visual, bounds)));
+        let drawn = Drawn {
+            lines,
+            origin: point(bounds.left() - aside, bounds.top() - scroll),
+            height,
+        };
+        let marked = input.marked_range.as_ref();
+        let marked = marked.map_or_else(Vec::new, |range| drawn.lines.spans(range));
+        let cursor = input.selected_range.is_empty().then(|| {
+            let accent = crate::c(input.colors.get().accent);
+            fill(drawn.part(line, &(x..x + shape::CARET)), accent)
+        });
+        let selection = selection_quads(input, &drawn);
+        let origin = drawn.origin;
+        self.layout.replace(Some(drawn));
         PrepaintState {
-            bounds,
-            line: Some(line),
+            origin,
+            scroll,
+            shaped,
             cursor,
             selection,
             marked,
@@ -263,7 +288,8 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let bounds = prepaint.bounds;
+        let origin = prepaint.origin;
+        let height = window.line_height();
         let focus_handle = self.input.read(cx).focus_handle.clone();
         window.handle_input(
             &focus_handle,
@@ -273,22 +299,18 @@ impl Element for TextElement {
         for selection in prepaint.selection.drain(..) {
             window.paint_quad(selection)
         }
-        let line = prepaint.line.take().unwrap();
-        line.paint(
-            bounds.origin,
-            window.line_height(),
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
-        )
-        .unwrap();
-        paint_marked(
-            std::mem::take(&mut prepaint.marked),
-            &line,
-            bounds.origin,
-            window,
-        );
+        let at = |i: usize| point(origin.x, origin.y + height * i as f32);
+        for (i, (_, line)) in prepaint.shaped.lines.iter().enumerate() {
+            let top = at(i).y;
+            // A long draft has many more lines than are in view.
+            if top < viewport.bottom() && top + height > viewport.top() {
+                line.paint(at(i), height, gpui::TextAlign::Left, None, window, cx)
+                    .unwrap();
+            }
+        }
+        for (i, spans) in prepaint.marked.drain(..) {
+            paint_marked(spans, &prepaint.shaped.lines[i].1, at(i), window);
+        }
 
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
@@ -296,19 +318,37 @@ impl Element for TextElement {
             window.paint_quad(cursor);
         }
 
+        let (shaped, scroll) = (prepaint.shaped.clone(), prepaint.scroll);
+        let style = window.text_style();
         self.input.update(cx, |input, _cx| {
-            input.last_layout = Some(line);
+            input.last_layout = Some(shaped);
+            input.style = Some(style);
+            input.line_height = height;
             input.viewport = Some(viewport);
-            input.text_x = bounds.left();
+            input.text_x = origin.x;
+            input.text_y = origin.y;
+            input.scroll = scroll;
         });
     }
 }
 
 impl TextInput {
+    /// Whether it can have more than one line.
+    fn is_area(&self) -> bool {
+        self.rows > 1 && !self.hidden
+    }
     fn editor(&self, cx: &Context<Self>) -> crate::Control {
         div()
             .flex()
-            .when(self.marked_range.is_none(), |x| x.key_context("TextInput"))
+            .when(self.marked_range.is_none(), |x| {
+                x.key_context(if self.is_area() && self.enters {
+                    "TextInput TextArea TextPage"
+                } else if self.is_area() {
+                    "TextInput TextArea"
+                } else {
+                    "TextInput"
+                })
+            })
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
@@ -335,19 +375,33 @@ impl TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::top))
+            .on_action(cx.listener(Self::bottom))
+            .on_action(cx.listener(Self::new_line))
+            .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .id("composer-input")
             .stable(self.id.clone())
-            .role(gpui::Role::TextInput)
+            .role(if self.hidden {
+                gpui::Role::PasswordInput
+            } else if self.is_area() {
+                gpui::Role::MultilineTextInput
+            } else {
+                gpui::Role::TextInput
+            })
             .when(self.id == "query", |x| {
                 x.role(gpui::Role::EditableComboBox).aria_expanded(true)
             })
             .aria_label(self.label.as_ref().unwrap_or(&self.placeholder).clone())
             .aria_placeholder(self.placeholder.clone())
-            .aria_value(self.content.clone())
+            .aria_value(self.shown())
     }
     #[cfg(test)]
     fn describe_selection(parent: &mut accesskit::Node) {
@@ -377,6 +431,7 @@ impl TextInput {
         cx: &Context<Self>,
     ) -> crate::Control {
         let text = self.content.clone();
+        let hidden = self.hidden;
         let focus = self.caret();
         let anchor = self.selection_anchor();
         let entity = cx.weak_entity();
@@ -385,37 +440,48 @@ impl TextInput {
         let current_text = text.clone();
         self.editor(cx)
             .a11y_synthetic_children(move |builder| {
-                let Some((line, bounds)) = current.take() else {
+                let Some(drawn) = current.take().filter(|_| !hidden) else {
+                    // A password has no text to read out or to move in.
+                    #[cfg(test)]
+                    crate::mirror_id(builder.parent_node());
                     return;
                 };
                 // Assistive technology reads runs in source order. Each run has
-                // one direction, so mixed text needs several.
-                let shown: Vec<_> = run_boundaries(&text, line.runs())
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, bytes)| {
-                        let id = if i == 0 {
-                            builder.synthetic_node_id("draft")
-                        } else {
-                            builder.synthetic_node_id(("draft", i))
-                        };
-                        (id, bytes)
-                    })
-                    .collect();
-                for (i, (id, bytes)) in shown.iter().enumerate() {
-                    let mut run = text_run(&text, &line, bounds, scale, bytes);
-                    if let Some(previous) = i.checked_sub(1) {
-                        run.set_previous_on_line(shown[previous].0);
+                // one direction, so mixed text needs several. A line break
+                // belongs to the last run of its line.
+                let mut shown: Vec<AccessibleRun> = vec![];
+                for (i, line) in drawn.lines.iter().enumerate() {
+                    let end = line.bytes().end;
+                    let breaks = text[end..].starts_with('\n');
+                    let mut runs = run_boundaries(&text, line.runs());
+                    if breaks && let Some(last) = runs.last_mut() {
+                        last.push(end + 1);
                     }
-                    if let Some((next, _)) = shown.get(i + 1) {
-                        run.set_next_on_line(*next);
+                    let first = shown.len();
+                    let ids = first..first + runs.len();
+                    let id = |i: usize| match i {
+                        0 => builder.synthetic_node_id("draft"),
+                        _ => builder.synthetic_node_id(("draft", i)),
+                    };
+                    let ids: Vec<_> = ids.map(id).collect();
+                    let last = ids.len() - 1;
+                    for (at, bytes) in runs.into_iter().enumerate() {
+                        let breaks = breaks && at == last;
+                        let mut run = text_run(&text, &line, drawn.line(i), scale, &bytes, breaks);
+                        if at > 0 {
+                            run.set_previous_on_line(ids[at - 1]);
+                        }
+                        if at < last {
+                            run.set_next_on_line(ids[at + 1]);
+                        }
+                        builder.push_child(ids[at], run);
+                        shown.push((ids[at], bytes));
                     }
-                    builder.push_child(*id, run);
                 }
                 let parent = builder.parent_node();
                 parent.set_text_selection(TextSelection {
-                    anchor: text_position(&shown, anchor),
-                    focus: text_position(&shown, focus),
+                    anchor: text_position(&text, &shown, anchor),
+                    focus: text_position(&text, &shown, focus),
                 });
                 #[cfg(test)]
                 Self::describe_selection(parent);
@@ -445,12 +511,14 @@ impl TextInput {
 type AccessibleRun = (accesskit::NodeId, Vec<usize>);
 
 /// Where runs meet, `leading` picks the later one, as it does for the caret.
-fn text_position(runs: &[AccessibleRun], caret: Caret) -> TextPosition {
+/// After a line break it is always the later one.
+fn text_position(text: &str, runs: &[AccessibleRun], caret: Caret) -> TextPosition {
+    let leading = caret.leading || text[..caret.offset].ends_with('\n');
     let i = runs
         .iter()
         .position(|(_, bytes)| {
             let end = bytes[bytes.len() - 1];
-            caret.offset < end || (caret.offset == end && !caret.leading)
+            caret.offset < end || (caret.offset == end && !leading)
         })
         .unwrap_or(runs.len() - 1);
     let (node, bytes) = &runs[i];
@@ -473,7 +541,13 @@ impl Render for TextInput {
         self.accessible_editor(layout.clone(), window.scale_factor(), cx)
             .overflow_hidden()
             .w_full()
-            .h(crate::d(24.))
+            .map(|x| {
+                if self.is_area() {
+                    x.min_h(crate::d(24.))
+                } else {
+                    x.h(crate::d(24.))
+                }
+            })
             .line_height(crate::d(22.))
             .text_size(super::super::fs(if self.id.starts_with("composer") {
                 super::super::FontSize::Copy
@@ -483,6 +557,7 @@ impl Render for TextInput {
             .child(TextElement {
                 input: cx.entity(),
                 layout,
+                measured: Rc::default(),
             })
     }
 }
@@ -490,6 +565,15 @@ impl Render for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lines of the last frame.
+    fn drawn(field: &TextInput) -> Rc<Lines> {
+        field.last_layout.as_ref().unwrap().visual()
+    }
+    fn width(field: &TextInput) -> Pixels {
+        field.last_layout.as_ref().unwrap().lines[0].1.width()
+    }
+
     #[test]
     fn a_field_made_after_a_theme_change_draws_with_it() {
         let (mut view, shell) = crate::tests::shell();
@@ -516,6 +600,7 @@ mod tests {
         let input = view.update(|w, cx| {
             let input = shell.read(cx).input.clone();
             input.update(cx, |field, cx| {
+                field.rows = 1;
                 field.replace_text_in_range(
                     None,
                     &format!("{}Map", "🌲e\u{301}".repeat(100)),
@@ -530,14 +615,16 @@ mod tests {
             input.update(cx, |field, cx| {
                 let viewport = field.viewport.unwrap();
                 assert!(field.text_x < viewport.left() - viewport.size.width);
-                let line = field.last_layout.as_ref().unwrap();
+                let line = &field.last_layout.as_ref().unwrap().lines[0].1;
+                let lines = drawn(field);
                 let bytes = boundaries(&field.content);
                 let run = text_run(
                     &field.content,
-                    &VisualLine::new(line),
+                    &lines.iter().next().unwrap(),
                     Bounds::new(point(field.text_x, viewport.top()), viewport.size),
                     2.,
                     &bytes,
+                    false,
                 );
                 assert_eq!(run.character_lengths().len(), 203);
                 assert_eq!(&run.character_lengths()[..2], &[4, 3]);
@@ -595,7 +682,7 @@ mod tests {
             });
         }
         input.read_with(&view, |field, _| {
-            let line = VisualLine::new(field.last_layout.as_ref().unwrap());
+            let line = drawn(field);
             let x = |offset: usize| line.x(offset.into());
             assert!(x(0) > x(2) && x(2) > x(4) && x(4) > x(6));
         });
@@ -627,7 +714,8 @@ mod tests {
         view.update(|w, cx| {
             input.update(cx, |field, cx| {
                 let viewport = field.viewport.unwrap();
-                let line = VisualLine::new(field.last_layout.as_ref().unwrap());
+                let lines = drawn(field);
+                let line = lines.iter().next().unwrap();
                 for (byte, letter) in field.content.clone().char_indices() {
                     let drawn = line.character(byte);
                     let width = drawn.end - drawn.start;
@@ -636,8 +724,8 @@ mod tests {
                         (drawn.end - width * 0.25, drawn.end),
                     ] {
                         let at = point(field.text_x + x, viewport.center().y);
-                        let caret = field.caret_at(at, w);
-                        assert!((line.x(caret) - edge).abs() < px(0.01), "{letter}");
+                        let caret = field.caret_at(at, w, cx);
+                        assert!((lines.x(caret) - edge).abs() < px(0.01), "{letter}");
                         field.move_to(caret, w, cx);
                         assert_eq!(field.caret(), caret);
                     }
@@ -652,13 +740,13 @@ mod tests {
         view.update(|w, cx| {
             input.update(cx, |field, cx| {
                 let viewport = field.viewport.unwrap();
-                let end = field.last_layout.as_ref().unwrap().width();
+                let end = width(field);
                 for text in ["🏔️é山", "地図"] {
                     field.replace_text_in_range(Some(0..field.content.len()), text, w, cx);
                     // Nothing is painted in between.
                     for part in 0..=20 {
                         let x = field.text_x + end * (part as f32 / 20.);
-                        let caret = field.caret_at(point(x, viewport.center().y), w);
+                        let caret = field.caret_at(point(x, viewport.center().y), w, cx);
                         assert!(
                             field.content.is_char_boundary(caret.offset),
                             "{text} {part}"
@@ -694,8 +782,9 @@ mod tests {
             view.run_until_parked();
             view.update(|w, cx| {
                 input.update(cx, |field, cx| {
-                    let line = VisualLine::new(field.last_layout.as_ref().unwrap());
-                    let width = field.last_layout.as_ref().unwrap().width();
+                    let lines = drawn(field);
+                    let line = lines.iter().next().unwrap();
+                    let width = width(field);
                     assert!(width > last, "{text_size}% is no wider");
                     last = width;
                     let viewport = field.viewport.unwrap();
@@ -703,8 +792,8 @@ mod tests {
                         let drawn = line.character(byte);
                         let middle = drawn.start + (drawn.end - drawn.start) * 0.25;
                         let at = point(field.text_x + middle, viewport.center().y);
-                        let caret = field.caret_at(at, w);
-                        let x = line.x(caret);
+                        let caret = field.caret_at(at, w, cx);
+                        let x = lines.x(caret);
                         assert!(
                             (x - drawn.start).abs() < px(0.02),
                             "{letter:?} at {text_size}%"
@@ -763,7 +852,7 @@ mod tests {
         view.update(|w, cx| {
             input.update(cx, |field, cx| {
                 let viewport = field.viewport.unwrap();
-                let width = field.last_layout.as_ref().unwrap().width();
+                let width = width(field);
                 let marked = field.bounds_for_range(2..4, viewport, w, cx).unwrap();
                 let near = |a: Pixels, b: Pixels| (a - b).abs() < px(0.01);
                 assert!(near(marked.left(), field.text_x));
@@ -804,11 +893,12 @@ mod tests {
         let (mut view, input) = draft("abc אבג");
         view.update(|_, cx| {
             let field = input.read(cx);
-            let line = VisualLine::new(field.last_layout.as_ref().unwrap());
+            let lines = drawn(field);
+            let line = lines.iter().next().unwrap();
             let runs = run_boundaries(&field.content, line.runs());
             assert_eq!(runs, [vec![0, 1, 2, 3, 4], vec![4, 6, 8, 10]]);
             let bounds = Bounds::new(point(px(5.), px(0.)), size(px(300.), px(22.)));
-            let run = text_run(&field.content, &line, bounds, 2., &runs[1]);
+            let run = text_run(&field.content, &line, bounds, 2., &runs[1], false);
             assert_eq!(
                 run.text_direction(),
                 Some(accesskit::TextDirection::RightToLeft)
@@ -823,7 +913,7 @@ mod tests {
                 offset: 4,
                 leading: true,
             };
-            let right = (px(5.) + line.x(start)).as_f32() * 2.;
+            let right = (px(5.) + lines.x(start)).as_f32() * 2.;
             assert!((rect.x1 as f32 - right).abs() < 0.01);
             assert!((rect.width() as f32 - positions[2] - widths[2]).abs() < 0.01);
 
@@ -835,11 +925,51 @@ mod tests {
                 (4, true, 2, 0),
                 (10, true, 2, 3),
             ] {
-                let position = text_position(&runs, Caret { offset, leading });
+                let position = text_position(&field.content, &runs, Caret { offset, leading });
                 assert_eq!(position.node, accesskit::NodeId(node));
                 assert_eq!(position.character_index, character_index);
                 assert_eq!(text_caret(&runs, &position).unwrap().offset, offset);
             }
         });
+    }
+
+    #[test]
+    fn a_line_break_belongs_to_the_run_before_it() {
+        let (mut view, input) = draft("ab\n\nc");
+        view.update(|_, cx| {
+            let field = input.read(cx);
+            let lines = drawn(field);
+            let first = lines.iter().next().unwrap();
+            let run = text_run(
+                &field.content,
+                &first,
+                Bounds::default(),
+                1.,
+                &[0, 1, 2, 3],
+                true,
+            );
+            assert_eq!(run.value(), Some("ab\n"));
+            assert_eq!(run.character_lengths(), [1, 1, 1]);
+            assert_eq!(run.character_widths().unwrap()[2], 0.);
+        });
+        let snapshot = crate::tests::tree(&mut view);
+        let nodes = &snapshot["nodes"];
+        let composer = &nodes[snapshot["gpui_focus"].as_str().unwrap()];
+        assert_eq!(composer["aria"]["role"], "MultilineTextInput");
+        let children = composer["children"].as_array().unwrap().iter();
+        let values: Vec<_> = children
+            .map(|id| nodes[id.as_str().unwrap()]["aria"]["value"].clone())
+            .collect();
+        assert_eq!(values, ["ab\n", "\n", "c"]);
+        // Behind a break is the start of the next line.
+        let ids = [1, 2, 3].map(accesskit::NodeId);
+        let runs: Vec<_> = ids
+            .into_iter()
+            .zip([vec![0, 1, 2, 3], vec![3, 4], vec![4, 5]])
+            .collect();
+        for (offset, node, index) in [(2, 1, 2), (3, 2, 0), (4, 3, 0), (5, 3, 1)] {
+            let at = text_position("ab\n\nc", &runs, offset.into());
+            assert_eq!((at.node.0, at.character_index), (node, index), "{offset}");
+        }
     }
 }

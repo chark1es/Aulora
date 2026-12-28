@@ -209,7 +209,8 @@ impl Handle for AdmitGuest {
         let client = found.client.clone().and_then(Id::new);
         let client = client.unwrap_or_else(|| ctx.new_id());
         let name = open(&state, &found.id, &found.name);
-        match calls::seat_guest(ctx, &call, &found.id, &client, &name).await? {
+        let decodes = calls::codecs(&found.decodes);
+        match calls::seat_guest(ctx, &call, &found.id, &client, &name, decodes).await? {
             Seating::Seated => {}
             Seating::Full => return Err(Error::conflict("This call is full.")),
             Seating::Ended => return Err(no_longer()),

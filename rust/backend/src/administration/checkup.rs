@@ -189,6 +189,8 @@ struct Tried {
 }
 
 const RELAY: &str = "call relay";
+/// What only a real try can tell. A regular look repeats what came of the last one.
+const TRIED: [&str; 3] = [RELAY, "call codecs", "call address"];
 
 /// A digest of what decides whether a try of the call relay still counts.
 fn relay_setup(env: &Env) -> String {
@@ -199,6 +201,9 @@ fn relay_setup(env: &Env) -> String {
         "LIVEKIT_API_URL",
         "LIVEKIT_API_KEY",
         "LIVEKIT_API_SECRET",
+        "LIVEKIT_VIDEO_CODECS",
+        "LIVEKIT_STUN_SERVERS",
+        "NODE_IP",
     ] {
         digest.update(env.get(name).unwrap_or_default());
         digest.update([0u8]);
@@ -235,8 +240,10 @@ fn sign_in_due(last: Option<i64>, same: bool, now: i64) -> bool {
     !same || last.is_none_or(|at| now - at >= DAY_MS)
 }
 
+pub(super) const MAIL: &str = "checkup.mail";
+
 fn mail_context() -> Context {
-    Context::new("checkup.mail")
+    Context::new(MAIL)
 }
 
 struct Before {
@@ -295,20 +302,23 @@ async fn look(run: &Run, asked: bool) -> Result<()> {
 
     let mut ctx = run.begin().await?;
     let now = ctx.now;
-    let relays: Vec<Check> = checks.iter().filter(|c| c.what == RELAY).cloned().collect();
+    let told = checks.iter().filter(|c| TRIED.contains(&c.what.as_str()));
+    let told: Vec<Check> = told.cloned().collect();
     if asked {
         let tried = Tried {
             at: now,
             setup: relay_setup(&before.env),
-            checks: relays,
+            checks: told,
         };
         sqlx::query("UPDATE checkup SET call_relay = $1")
             .bind(serde_json::to_value(tried)?)
             .execute(ctx.db())
             .await?;
-    } else if relays.is_empty() {
+    } else {
         let setup = relay_setup(&before.env);
-        checks.extend(untried(before.tried.as_ref(), &setup, now));
+        let again = untried(before.tried.as_ref(), &setup, now).into_iter();
+        // Some faults of a relay show without a try, and that there is none.
+        checks.extend(again.filter(|c| !told.iter().any(|known| known.what == c.what)));
     }
 
     let works = checks

@@ -23,11 +23,13 @@ aulora-google-drive = { path = "../files/sync/google" }
 aulora-legacy = { path = "../crates/legacy" }
 aulora-operator = { path = "../crates/operator" }
 aulora-pdf = { path = "../files/pdf" }
+aulora-pdf-pages = { path = "../pdf-pages" }
 aulora-plain = { path = "../files/plain" }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 futures-util = { version = "0.3", features = ["sink"] }
 httpdate = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "webp"] }
 jiff = { version = "0.2.46", default-features = false, features = ["std", "tzdb-bundle-always"] }
 lettre = { version = "0.11", default-features = false, features = ["ring", "rustls-native-certs", "smtp-transport", "tokio1-rustls"] }
 md-5 = "0.10"
@@ -61,4 +63,5 @@ seccompiler = "0.5"
 
 [dev-dependencies]
 aulora-bot = { path = "../crates/bot" }
+aulora-client-emoji = { path = "../crates/client-emoji" }
 http-body = "1"

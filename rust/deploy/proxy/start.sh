@@ -19,7 +19,7 @@ echo "client_max_body_size $size;" > /tmp/aulora/size.inc
 # As nginx compares names.
 plain() {
   name=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  echo "${name%.}"
+  printf '%s\n' "${name%.}"
 }
 
 # The name of the public address, without its port.

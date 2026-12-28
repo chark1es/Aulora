@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# Shows on simulators what the real checks stand on:
+#   1. An app that is only signed ad hoc has a keychain, with entitlements in the program.
+#   2. Apple's test runner runs a check that is written in Rust, and the check can fail.
+#   3. The app itself opens, and passes every check.
+#   ./prove.sh <iOS version>...     such as 18.5 26.2
+# Every log and a picture of the app go to $AULORA_EVIDENCE, if that is set.
+set -euo pipefail
+
+if [[ "$(uname -s)/$(uname -m)" != Darwin/arm64 ]]; then
+  echo "This needs an Apple silicon Mac with Xcode." >&2
+  exit 1
+fi
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+cd "$here/../../.."
+triple=aarch64-apple-ios-sim
+probe_id=dev.spwnd.aulora.probe
+IPHONEOS_DEPLOYMENT_TARGET=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$here/../ios/Info.plist")
+export IPHONEOS_DEPLOYMENT_TARGET
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
+export CARGO_TARGET_DIR
+built=$CARGO_TARGET_DIR/$triple/debug/examples
+platform=$(xcrun --sdk iphonesimulator --show-sdk-platform-path)
+work=$(mktemp -d)
+evidence=${AULORA_EVIDENCE:-$work/evidence}
+mkdir -p "$evidence"
+runs=0
+said=()
+
+# The keys of an Info.plist: <file> <type> <identifier> <executable>
+plist() {
+  cat > "$1" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundlePackageType</key><string>$2</string>
+	<key>CFBundleIdentifier</key><string>$3</string>
+	<key>CFBundleExecutable</key><string>$4</string>
+	<key>CFBundleName</key><string>$4</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
+	<key>MinimumOSVersion</key><string>$IPHONEOS_DEPLOYMENT_TARGET</string>
+	<key>LSRequiresIPhoneOS</key><true/>
+	<key>UIDeviceFamily</key><array><integer>1</integer></array>
+	<key>UILaunchScreen</key><dict/>
+</dict>
+</plist>
+PLIST
+  plutil -lint -s "$1"
+}
+
+# <folder>, with the probe that was built last
+package_probe() {
+  mkdir -p "$1/Probe.app"
+  cp "$built/probe" "$1/Probe.app/Probe"
+  plist "$1/Probe.app/Info.plist" APPL "$probe_id" Probe
+  codesign --force --sign - "$1/Probe.app"
+}
+
+# <folder> <library with the checks>
+package_checks() {
+  local runner=$1/Checks-Runner.app
+  local bundle=$runner/PlugIns/Checks.xctest
+  mkdir -p "$1"
+  cp -R "$platform/Developer/Library/Xcode/Agents/XCTRunner.app" "$runner"
+  chmod -R u+w "$runner"
+  plutil -replace CFBundleIdentifier -string dev.spwnd.aulora.checks.xctrunner "$runner/Info.plist"
+  plutil -replace CFBundleName -string Checks-Runner "$runner/Info.plist"
+  plutil -replace CFBundleExecutable -string XCTRunner "$runner/Info.plist"
+  mkdir -p "$bundle"
+  cp "$2" "$bundle/Checks"
+  plist "$bundle/Info.plist" BNDL dev.spwnd.aulora.checks Checks
+  codesign --force --sign - "$bundle"
+  codesign --force --sign - "$runner"
+}
+
+# <folder> <app> <text to look for>
+describe_run() {
+  cat > "$1/checks.xctestrun" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>__xctestrun_metadata__</key>
+	<dict><key>FormatVersion</key><integer>1</integer></dict>
+	<key>Checks</key>
+	<dict>
+		<key>IsUITestBundle</key><true/>
+		<key>IsXCTRunnerHostedTestBundle</key><true/>
+		<key>ProductModuleName</key><string>Checks</string>
+		<key>TestHostPath</key><string>__TESTROOT__/Checks-Runner.app</string>
+		<key>TestHostBundleIdentifier</key><string>dev.spwnd.aulora.checks.xctrunner</string>
+		<key>TestBundlePath</key><string>__TESTHOST__/PlugIns/Checks.xctest</string>
+		<key>UITargetAppPath</key><string>$2</string>
+		<key>PreferredScreenCaptureFormat</key><string>screenshots</string>
+		<key>SystemAttachmentLifetime</key><string>deleteOnSuccess</string>
+		<key>UserAttachmentLifetime</key><string>deleteOnSuccess</string>
+		<key>EnvironmentVariables</key>
+		<dict>
+			<key>AULORA_APP</key><string>$(plutil -extract CFBundleIdentifier raw -o - "$2/Info.plist")</string>
+			<key>AULORA_LOOK_FOR</key><string>$3</string>
+		</dict>
+		<key>TestingEnvironmentVariables</key>
+		<dict>
+			<key>DYLD_FRAMEWORK_PATH</key>
+			<string>$platform/Developer/Library/Frameworks:$platform/Developer/Library/PrivateFrameworks</string>
+			<key>DYLD_LIBRARY_PATH</key>
+			<string>$platform/Developer/usr/lib</string>
+		</dict>
+	</dict>
+</dict>
+</plist>
+PLIST
+  plutil -lint -s "$1/checks.xctestrun"
+}
+
+# <folder> <simulator> <app> <text to look for> [<check>]. Leaves how many passed and failed.
+run_checks() {
+  local only=()
+  [[ -z "${5:-}" ]] || only=("-only-testing:Checks/AuloraChecks/$5")
+  local result=$1/result.xcresult summary=$1/summary.json
+  runs=$((runs + 1))
+  local log=$evidence/$version-run-$runs.log
+  rm -rf "$result" "$summary"
+  passed=0 failed=0
+  describe_run "$1" "$3" "$4"
+  xcodebuild test-without-building -xctestrun "$1/checks.xctestrun" \
+    -destination "platform=iOS Simulator,id=$2" -resultBundlePath "$result" \
+    ${only[@]+"${only[@]}"} > "$log" 2>&1 || echo "xcodebuild ended with $?"
+  # Without the frames of a crash of xcodebuild itself, which hide the reason for it.
+  grep -vE '^[[:space:]]*[0-9]+[[:space:]]+' "$log" | tail -n 150 || true
+  if xcrun xcresulttool get test-results summary --path "$result" > "$summary"; then
+    cat "$summary"
+    passed=$(plutil -extract passedTests raw -o - "$summary" || echo 0)
+    failed=$(plutil -extract failedTests raw -o - "$summary" || echo 0)
+  fi
+}
+
+# What the simulator's system and the Mac know about a failed step.
+explain() {
+  local log=$evidence/$version-system-$runs.log
+  xcrun simctl spawn "$phone" log show --last 4m --style compact --predicate \
+    'process == "aulora-mobile-ios" OR process == "Probe" OR process == "XCTRunner" OR eventMessage CONTAINS "dev.spwnd.aulora"' \
+    > "$log" 2>&1 || true
+  echo "--- the last lines of the simulator's log"
+  tail -n 60 "$log" | cut -c 1-300
+  echo "--- crash reports"
+  find ~/Library/Logs/DiagnosticReports \( -name 'aulora-mobile-ios*' -o -name 'Probe*' \
+    -o -name 'XCTRunner*' -o -name 'xcodebuild*' \) -mmin -6 -print -exec cp {} "$evidence" \; || true
+}
+
+# <name> <command>...
+step() {
+  local name=$1 works="works"
+  shift
+  echo "::group::iOS $version: $name"
+  "$@" || { works="DOESN'T WORK"; worked=1; explain; }
+  echo "::endgroup::"
+  said+=("iOS $version: $name: $works")
+  [[ "$works" == works ]]
+}
+
+# <folder> <simulator> <app>. The check passes, and fails when it should.
+can_fail() {
+  run_checks "$1" "$2" "$3" Ready testShows
+  [[ "$passed/$failed" == 1/0 ]] || return 1
+  run_checks "$1" "$2" "$3" "Not there" testShows
+  [[ "$passed/$failed" == 0/1 ]] && grep -q "doesn't show" "$1/summary.json"
+}
+
+# <folder> <simulator> <app> <text>. One that isn't found must not go unnoticed.
+passes() {
+  local count
+  count=$(grep -c '^        test[A-Z][A-Za-z]*: ' "$here/check.rs")
+  run_checks "$@"
+  [[ "$passed/$failed" == "$count/0" ]]
+}
+
+# <simulator> <app>. Without the test runner, to tell the app's faults from the runner's.
+opens() {
+  local id program pid alive=1 name=$evidence/$version-app
+  id=$(plutil -extract CFBundleIdentifier raw -o - "$2/Info.plist")
+  program=$(plutil -extract CFBundleExecutable raw -o - "$2/Info.plist")
+  xcrun simctl install "$1" "$2" || return 1
+  pid=$(xcrun simctl launch --stdout="$name.out" --stderr="$name.err" "$1" "$id") || return 1
+  pid=${pid##* }
+  sleep 10
+  # The simulator's programs are the Mac's own.
+  if kill -0 "$pid"; then alive=0; fi
+  xcrun simctl io "$1" screenshot "$name.png" || true
+  cat "$name.out" "$name.err" || true
+  if [[ "$alive" != 0 ]]; then
+    echo "The app has ended by itself."
+    # macOS takes a moment to write it.
+    sleep 10
+    find ~/Library/Logs/DiagnosticReports -name "$program*" -mmin -5 -exec cp {} "$evidence" \; || true
+    head -c 6000 "$evidence/$program"* || true
+  fi
+  xcrun simctl terminate "$1" "$id" || true
+  return "$alive"
+}
+
+# <simulator> <log>. Starts the probe for a moment, and waits until it has said something. Its
+# words go to a file, because a terminal can lose them when the program ends at once.
+start_once() {
+  rm -f "$2"
+  # It can have ended before simctl has seen it, which simctl calls an error.
+  SIMCTL_CHILD_AULORA_ONCE=1 xcrun simctl launch --terminate-running-process \
+    --stdout="$2" --stderr="$2.err" "$1" "$probe_id" || true
+  for _ in {1..40}; do
+    if grep -q "wrote" "$2" 2>/dev/null; then break; fi
+    sleep 0.5
+  done
+  cat "$2" "$2.err" || true
+}
+
+# <simulator> <app>. A second start reads what the first one wrote.
+keeps() {
+  xcrun simctl install "$1" "$2"
+  start_once "$1" "$evidence/$version-keychain-1.out"
+  sleep 2
+  start_once "$1" "$evidence/$version-keychain-2.out"
+  grep -q "was nothing, wrote true" "$evidence/$version-keychain-1.out" &&
+    grep -q "was proof, wrote true" "$evidence/$version-keychain-2.out"
+}
+
+app=$("$here/../simulator.sh" --package | tail -n 1)
+test -d "$app"
+cargo build --locked -p aulora-mobile-ios --target "$triple" --example checks
+entitlements=$work/entitlements.plist
+sed "s/dev\.spwnd\.aulora\.rust-preview/$probe_id/g" \
+  "$CARGO_TARGET_DIR/dev.spwnd.aulora.rust-preview.entitlements" > "$entitlements"
+grep -q "$probe_id" "$entitlements"
+cargo rustc --locked -p aulora-mobile-ios --target "$triple" --example probe -- \
+  -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$entitlements"
+package_probe "$work"
+package_checks "$work/checks" "$built/libchecks.dylib"
+
+worked=0
+for version in "$@"; do
+  runtime=com.apple.CoreSimulator.SimRuntime.iOS-${version//./-}
+  phone=$(xcrun simctl create "Proof $version" "iPhone 16" "$runtime")
+  xcrun simctl bootstatus "$phone" -b
+  # Without these, no key can be found: a Mac's keyboard hides the phone's own, and iOS first
+  # explains how to swipe over it.
+  defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+  xcrun simctl spawn "$phone" defaults write com.apple.keyboard.preferences \
+    DidShowContinuousPathIntroduction -bool true
+  step "the keychain keeps a sign-in" keeps "$phone" "$work/Probe.app" || true
+  # Each of the others takes minutes, and none can pass without this.
+  if step "the app opens and goes on" opens "$phone" "$app"; then
+    step "the runner runs a Rust check, which can fail" \
+      can_fail "$work/checks" "$phone" "$work/Probe.app" || true
+    step "the app passes every check" passes "$work/checks" "$phone" "$app" \
+      "Enter the address of your workspace’s server." || true
+  fi
+  xcrun simctl shutdown "$phone"
+done
+printf '%s\n' "${said[@]}"
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf -- '- %s\n' "${said[@]}" >> "$GITHUB_STEP_SUMMARY"; fi
+exit "$worked"

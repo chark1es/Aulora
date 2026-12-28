@@ -1,6 +1,17 @@
 //! Bindings for the classes that only the tests use.
 
+use std::sync::OnceLock;
+
 use crate::callbacks;
+
+/// Android's API level, from [`BuildVersion`]. The first thing that `Phone` does is to set
+/// it, because bindings ask for it while they are being set up.
+pub static LEVEL: OnceLock<u32> = OnceLock::new();
+
+/// Whether this Android is at least that new.
+pub fn since(api: u32) -> bool {
+    LEVEL.get().is_some_and(|level| *level >= api)
+}
 
 macro_rules! bind {
     ($rust:ident => $java:literal, $($rest:tt)*) => {
@@ -35,6 +46,9 @@ macro_rules! bind {
     };
 }
 
+bind! { BuildVersion => "android.os.Build$VERSION",
+    fields { static level { sig = jint, name = "SDK_INT", get = level } },
+}
 bind! { Context => "android.content.Context",
     methods {
         fn get_resources() -> Resources,
@@ -53,6 +67,7 @@ bind! { DisplayMetrics => "android.util.DisplayMetrics",
 bind! { Bundle => "android.os.Bundle",
     constructors { fn new() },
     methods {
+        fn get_string(key: JString) -> JString,
         fn put_char_sequence(key: JString, value: JCharSequence),
         fn put_int(key: JString, value: jint),
         fn put_string(key: JString, value: JString),
@@ -99,6 +114,7 @@ bind! { AccessibilityNodeInfo => "android.view.accessibility.AccessibilityNodeIn
         fn get_content_description() -> JCharSequence,
         fn get_hint_text() -> JCharSequence,
         fn get_package_name() -> JCharSequence,
+        #[jni(requires = since(30))]
         fn get_state_description() -> JCharSequence,
         fn get_text() -> JCharSequence,
         fn get_view_id_resource_name() -> JString,
@@ -112,6 +128,7 @@ bind! { AccessibilityNodeInfo => "android.view.accessibility.AccessibilityNodeIn
         fn is_showing_hint_text() -> jboolean,
         fn is_visible_to_user() -> jboolean,
         fn perform_action(action: jint, arguments: Bundle) -> jboolean,
+        fn refresh() -> jboolean,
     },
 }
 bind! { AccessibilityAction => "android.view.accessibility.AccessibilityNodeInfo$AccessibilityAction",
@@ -194,6 +211,7 @@ bind! { InputConnection => "android.view.inputmethod.InputConnection",
         fn get_text_before_cursor(units: jint, flags: jint) -> JCharSequence,
         fn set_composing_region(start: jint, end: jint) -> jboolean,
         fn set_composing_text(text: JCharSequence, cursor: jint) -> jboolean,
+        fn set_selection(start: jint, end: jint) -> jboolean,
     },
 }
 
@@ -210,4 +228,4 @@ bind! { AudioManager => "android.media.AudioManager",
     },
 }
 
-include!(concat!(env!("OUT_DIR"), "/device_bridge.rs"));
+include!(concat!(env!("OUT_DIR"), "/device.rs"));

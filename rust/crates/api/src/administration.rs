@@ -121,11 +121,42 @@ pub enum KeyHealth {
 
 /// An encryption key, without anything of the key itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EncryptionKey {
     pub version: String,
     pub provider: String,
     pub active: bool,
     pub health: KeyHealth,
+    /// For an older key: since when nothing on this server needs it. Backups from
+    /// before that still do.
+    pub unused_since: Option<i64>,
+    /// What the last look still found, for an older key.
+    pub used_by: Vec<KeyUse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyUse {
+    /// `table.column`, or `attachments` for uploaded files.
+    pub place: String,
+    pub values: i64,
+    /// They end by themselves, after a month at the latest.
+    pub ends: bool,
+}
+
+/// Everything is sealed again with the active key, after a change of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Resealing {
+    /// The active version.
+    pub version: String,
+    /// Columns of the database, and the uploaded files as one more.
+    pub places: i64,
+    pub finished: i64,
+    /// Values that have the active key now.
+    pub moved: i64,
+    /// Values that couldn't be opened, and so keep the older key in use.
+    pub failed: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -145,6 +176,8 @@ pub struct Overview {
     pub jobs: Jobs,
     pub license: License,
     pub keys: Vec<EncryptionKey>,
+    /// `None` once no older key is in use here, and before the first change of the key.
+    pub resealing: Option<Resealing>,
     /// The worst first.
     pub checks: Vec<Check>,
     /// When mail, storage, calls and push were last tried.

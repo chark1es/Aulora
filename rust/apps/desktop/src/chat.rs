@@ -1,0 +1,476 @@
+//! One conversation in a tab: its name, its messages, and beside them a thread or what is
+//! pinned. `aulora-conversation` decides what is there and what was read.
+mod emoji;
+mod find;
+mod lane;
+mod naming;
+#[cfg(test)]
+pub(crate) mod tests;
+mod viewer;
+
+pub use self::find::FindView;
+use crate::{
+    body,
+    people::{Heard, People},
+};
+use aulora_api::{Id, chat::Message};
+use aulora_conversation::{Conversation, Now, Out, Place, Say, Thread};
+use aulora_ui_gpui::{
+    features::Host,
+    kit::{self, Kind},
+};
+use gpui::{
+    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
+    SharedString, Subscription, Window, div, prelude::*,
+};
+use lane::{Lane, OpenPicture, OpenThread};
+use viewer::{Closed, Viewer};
+
+/// What is beside the messages.
+enum Side {
+    Thread(Id, Entity<Lane>),
+    Pins(FocusHandle),
+}
+
+/// A picture in place of everything else, and where it came from.
+struct Viewing {
+    viewer: Entity<Viewer>,
+    from: Entity<Lane>,
+    message: Id,
+    _closed: Subscription,
+}
+
+pub struct ChatView {
+    people: Entity<People>,
+    host: Host,
+    pub number: u64,
+    pub channel: Id,
+    main: Entity<Lane>,
+    side: Option<Side>,
+    viewing: Option<Viewing>,
+    /// The next frame gives the keyboard to the side, or to the picture.
+    enters: bool,
+    /// The message that this tab goes to, which can be in a thread.
+    wanted: Option<Id>,
+    _follows: [Subscription; 5],
+}
+
+impl ChatView {
+    pub fn new(
+        people: Entity<People>,
+        host: Host,
+        number: u64,
+        channel: Id,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        people.update(cx, |people, cx| people.open(number, &channel, cx));
+        let main = {
+            let (people, host, channel) = (people.clone(), host.clone(), channel.clone());
+            cx.new(|cx| Lane::new(people, host, number, channel, Place::Channel, cx))
+        };
+        let closing = people.clone();
+        let follows = [
+            cx.observe(&people, |_, _, cx| cx.notify()),
+            cx.subscribe(&people, |this, _, heard: &Heard, cx| this.hear(heard, cx)),
+            cx.subscribe(&main, |this, _, open: &OpenThread, cx| {
+                this.open_thread(open.0.clone(), cx);
+            }),
+            cx.subscribe(&main, |this, lane, open: &OpenPicture, cx| {
+                this.open_picture(lane, open, cx);
+            }),
+            cx.on_release(move |this, cx| {
+                closing.update(cx, |people, cx| {
+                    people.close(this.number, &this.channel, cx);
+                });
+            }),
+        ];
+        Self {
+            people,
+            host,
+            number,
+            channel,
+            main,
+            side: None,
+            viewing: None,
+            enters: false,
+            wanted: None,
+            _follows: follows,
+        }
+    }
+
+    fn talk<'a>(&self, cx: &'a App) -> Option<&'a Conversation> {
+        let people = self.people.read(cx);
+        people.conversation(self.number, &self.channel)
+    }
+
+    fn with(&mut self, cx: &mut Context<Self>, call: impl FnOnce(&mut Conversation, Now) -> Out) {
+        let (number, channel) = (self.number, self.channel.clone());
+        self.people
+            .update(cx, |people, cx| people.with(number, &channel, cx, call));
+    }
+
+    fn hear(&mut self, heard: &Heard, cx: &mut Context<Self>) {
+        if heard.number != self.number {
+            return;
+        }
+        match &heard.say {
+            // What is pinned can be a reply. The other tabs stay where they are.
+            Say::Show {
+                channel,
+                place: Place::Thread(root),
+                message,
+            } if *channel == self.channel && self.wanted.as_ref() == Some(message) => {
+                self.open_thread(root.clone(), cx);
+                self.wanted = None;
+                if let Some(Side::Thread(_, lane)) = &self.side {
+                    lane.update(cx, |lane, cx| lane.show(message, cx));
+                }
+            }
+            // For a reply, the first message of its thread comes before it.
+            Say::Show {
+                channel, message, ..
+            } if *channel == self.channel && self.wanted.as_ref() == Some(message) => {
+                self.wanted = None;
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn open_thread(&mut self, root: Id, cx: &mut Context<Self>) {
+        self.enters = true;
+        let open = matches!(&self.side, Some(Side::Thread(shown, _)) if *shown == root);
+        if !open {
+            let (people, host) = (self.people.clone(), self.host.clone());
+            let (number, channel) = (self.number, self.channel.clone());
+            let place = Place::Thread(root.clone());
+            let lane = cx.new(|cx| Lane::new(people, host, number, channel, place, cx));
+            // It ends with the thread.
+            cx.subscribe(&lane, |this, lane, open: &OpenPicture, cx| {
+                this.open_picture(lane, open, cx);
+            })
+            .detach();
+            self.side = Some(Side::Thread(root, lane));
+        }
+        cx.notify();
+    }
+
+    fn open_picture(&mut self, from: Entity<Lane>, open: &OpenPicture, cx: &mut Context<Self>) {
+        let (people, host, number) = (self.people.clone(), self.host.clone(), self.number);
+        let (files, at) = (open.files.clone(), open.at);
+        let viewer = cx.new(|cx| Viewer::new(people, host, number, files, at, cx));
+        // Nobody sees the messages meanwhile, so nothing of them counts as read.
+        self.main.update(cx, |lane, cx| lane.look_away(cx));
+        if let Some(Side::Thread(_, lane)) = &self.side {
+            lane.update(cx, |lane, cx| lane.look_away(cx));
+        }
+        let closed = cx.subscribe(&viewer, |this, _, _: &Closed, cx| this.close_picture(cx));
+        self.viewing = Some(Viewing {
+            viewer,
+            from,
+            message: open.message.clone(),
+            _closed: closed,
+        });
+        self.enters = true;
+        cx.notify();
+    }
+
+    /// Back to the message that the picture is in.
+    fn close_picture(&mut self, cx: &mut Context<Self>) {
+        if let Some(Viewing { from, message, .. }) = self.viewing.take() {
+            from.update(cx, |lane, cx| lane.come_back(message, cx));
+            cx.notify();
+        }
+    }
+
+    fn open_pins(&mut self, cx: &mut Context<Self>) {
+        self.side = Some(Side::Pins(cx.focus_handle()));
+        self.enters = true;
+        self.with(cx, |talk, now| talk.pins(false, now));
+        cx.notify();
+    }
+
+    fn close_side(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.side = None;
+        w.focus(&self.main.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Shows a message, also one in a thread or from long ago.
+    pub fn go_to(&mut self, message: Id, cx: &mut Context<Self>) {
+        self.viewing = None;
+        self.wanted = Some(message.clone());
+        self.main.update(cx, |lane, cx| lane.go_to(message, cx));
+    }
+
+    fn name(&self, user: &Id, cx: &App) -> SharedString {
+        let account = self.people.read(cx).accounts().account(self.number);
+        let name = account.map_or("…", |account| account.lists.called(user));
+        name.to_owned().into()
+    }
+
+    fn id(&self, name: &str) -> SharedString {
+        self.host.control_id(&format!("chat.{name}"))
+    }
+
+    /// The first message of a thread, over its replies.
+    fn root(&self, thread: &Thread, cx: &App) -> Option<Div> {
+        let colors = self.host.colors(cx);
+        let message = thread.root.as_ref()?;
+        let shown = self.quoted(message, cx);
+        let name = self.name(&message.author, cx);
+        Some(
+            div()
+                .flex_none()
+                .px_6()
+                .py_3()
+                .border_b_1()
+                .border_color(kit::color(colors.border))
+                .child(kit::note(colors, self.id("root.name"), name))
+                .child(
+                    div()
+                        .id(self.id("root"))
+                        .max_h(kit::space(40))
+                        .overflow_y_scroll()
+                        .child(kit::paragraph(self.id("root.text"), shown)),
+                ),
+        )
+    }
+
+    /// The words of a message outside of a list.
+    fn quoted(&self, message: &Message, cx: &App) -> String {
+        let account = self.people.read(cx).accounts().account(self.number);
+        body::words(message, account.map(|account| &account.lists))
+    }
+
+    fn side(&self, side: &Side, cx: &Context<Self>) -> AnyElement {
+        let colors = self.host.colors(cx);
+        let close = kit::button(colors, self.id("side.close"), "Close", Kind::Quiet, true)
+            .on_click(cx.listener(|this, _, w, cx| this.close_side(w, cx)));
+        let head = |title: &'static str| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px_6()
+                .py_3()
+                .border_b_1()
+                .border_color(kit::color(colors.border))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(kit::section(self.id("side.title"), title)),
+                )
+        };
+        let panel = div()
+            .id(self.id("side"))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .border_l_1()
+            .border_color(kit::color(colors.border))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    this.close_side(w, cx);
+                    cx.stop_propagation();
+                }
+            }));
+        match side {
+            Side::Thread(root, lane) => {
+                let thread = self.talk(cx).and_then(|talk| talk.thread(root));
+                let follow = thread.map(|thread| {
+                    let words = if thread.following {
+                        "Unfollow"
+                    } else {
+                        "Follow"
+                    };
+                    let (root, follows) = (root.clone(), thread.following);
+                    kit::button(colors, self.id("side.follow"), words, Kind::Quiet, true)
+                        .aria_label(format!("{words} this thread"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let root = root.clone();
+                            this.with(cx, |talk, now| talk.follow_thread(root, !follows, now));
+                        }))
+                });
+                let problem = thread.and_then(|thread| thread.problem.clone());
+                panel
+                    .child(head("Thread").children(follow).child(close))
+                    .children(thread.and_then(|thread| self.root(thread, cx)))
+                    .children(
+                        problem
+                            .map(|words| kit::status(colors, self.id("side.problem"), words, true)),
+                    )
+                    .child(lane.clone())
+                    .into_any_element()
+            }
+            Side::Pins(focus) => panel
+                .track_focus(focus)
+                .child(head("Pinned messages").child(close))
+                .child(self.pins(cx))
+                .into_any_element(),
+        }
+    }
+
+    fn pins(&self, cx: &Context<Self>) -> AnyElement {
+        let colors = self.host.colors(cx);
+        let Some(pinned) = self.talk(cx).map(Conversation::pinned) else {
+            return div().into_any_element();
+        };
+        let rows = pinned.messages.iter().map(|message| {
+            let name = self.name(&message.author, cx);
+            let words = self.quoted(message, cx);
+            let own = message.id.clone();
+            let id = self.id(&format!("pin.{}", message.id));
+            let go = kit::button(colors, id, "Go to message", Kind::Quiet, true)
+                .aria_label(format!("Go to the message of {name}: {words}"))
+                .on_click(cx.listener(move |this, _, _, cx| this.go_to(own.clone(), cx)));
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .w_full()
+                .px_6()
+                .py_2()
+                .child(kit::muted(colors, name))
+                .child(kit::text(words))
+                .child(go)
+        });
+        let rows: Vec<_> = rows.collect();
+        let nothing = rows.is_empty().then(|| {
+            let words = if pinned.is_loaded {
+                "Nothing is pinned here."
+            } else {
+                "Loading…"
+            };
+            div()
+                .p_6()
+                .child(kit::status(colors, self.id("pins.status"), words, false))
+        });
+        let more = pinned.next.is_some().then(|| {
+            kit::button(colors, self.id("pins.more"), "Show more", Kind::Other, true).on_click(
+                cx.listener(|this, _, _, cx| this.with(cx, |talk, now| talk.pins(true, now))),
+            )
+        });
+        div()
+            .id(self.id("pins"))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .children(nothing)
+            .children(rows)
+            .children(more)
+            .into_any_element()
+    }
+
+    fn head(&self, cx: &Context<Self>) -> Div {
+        let colors = self.host.colors(cx);
+        let account = self.people.read(cx).accounts().account(self.number);
+        let lists = account.map(|account| &account.lists);
+        let channel = lists.and_then(|lists| lists.channel(&self.channel));
+        let title = lists.zip(channel).map(|(lists, it)| lists.title(it));
+        let topic = channel.and_then(|channel| channel.topic.clone());
+        let topic = topic.filter(|topic| !topic.trim().is_empty());
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .px_6()
+            .py_3()
+            .border_b_1()
+            .border_color(kit::color(colors.border))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(kit::title(self.id("title"), title.unwrap_or_default()))
+                    .children(
+                        topic.map(|topic| kit::note(colors, self.id("topic"), topic).truncate()),
+                    ),
+            )
+            .child(
+                kit::button(colors, self.id("pinned"), "Pinned", Kind::Other, true)
+                    .aria_label("Pinned messages")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_pins(cx))),
+            )
+    }
+
+    /// Whether newer messages can be missing, in words.
+    fn note(&self, cx: &App) -> Option<&'static str> {
+        let account = self.people.read(cx).accounts().account(self.number)?;
+        if !account.is_online() {
+            return Some("Offline. Newer messages may be missing.");
+        }
+        let delayed = self.talk(cx).is_some_and(Conversation::is_delayed);
+        delayed.then_some("The server is slow to answer. Newer messages may be missing.")
+    }
+}
+
+impl Focusable for ChatView {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match &self.viewing {
+            Some(viewing) => viewing.viewer.focus_handle(cx),
+            None => self.main.focus_handle(cx),
+        }
+    }
+}
+
+impl Render for ChatView {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = self.host.colors(cx);
+        if std::mem::take(&mut self.enters) {
+            match (&self.viewing, &self.side) {
+                (Some(viewing), _) => w.focus(&viewing.viewer.focus_handle(cx), cx),
+                (None, Some(Side::Thread(_, lane))) => w.focus(&lane.focus_handle(cx), cx),
+                (None, Some(Side::Pins(focus))) => w.focus(focus, cx),
+                (None, None) => {}
+            }
+        }
+        if self.talk(cx).is_none_or(Conversation::is_closed) {
+            // The list of channels says so too, a moment later.
+            let words = "You can’t see this conversation any more.";
+            return kit::page(self.id("closed"), words).child(kit::text(words));
+        }
+        if let Some(viewing) = &self.viewing {
+            return div()
+                .id(self.id("viewing"))
+                .size_full()
+                .child(viewing.viewer.clone());
+        }
+        let note = self.note(cx).map(|note| {
+            div()
+                .flex_none()
+                .px_6()
+                .py_1()
+                .child(kit::status(colors, self.id("note"), note, false))
+        });
+        div()
+            .id(self.id("chat"))
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(kit::color(colors.chat))
+            .child(self.head(cx))
+            .children(note)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.main.clone()),
+                    )
+                    .children(self.side.as_ref().map(|side| self.side(side, cx))),
+            )
+    }
+}

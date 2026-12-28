@@ -106,6 +106,19 @@ impl<S: ObjectStore> Files<S> {
             .await
     }
 
+    /// Save, and write the caller's own rows in the same transaction.
+    pub async fn save_with(
+        &self,
+        actor: &Actor,
+        command: Save,
+        bytes: &[u8],
+        attach: &dyn Attach,
+    ) -> Result<Receipt, Error> {
+        let command = Command::Save(command);
+        self.submit_with(actor, &command, Some(bytes), Some(attach))
+            .await
+    }
+
     pub(crate) async fn submit(
         &self,
         actor: &Actor,
