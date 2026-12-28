@@ -86,12 +86,16 @@ pub(crate) enum Asked {
         round: u32,
     },
     EditDoc(Id),
+    /// What a picture says, before others can read it.
+    Tells(u64),
 }
 
 /// What a command was for.
 #[derive(Clone, Debug)]
 pub(crate) enum Acted {
     Change {
+        /// The number that somebody knows it by.
+        own: u64,
         file: Id,
         change: Change,
     },

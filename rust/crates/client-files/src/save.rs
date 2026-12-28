@@ -5,7 +5,10 @@
 use crate::trouble::{Trouble, again};
 use aulora_api::{
     Failure,
-    files::{CopyGoogle, Create, Import, New, Once, RefreshCopy, Resolve, Restore, Save, Saved},
+    files::{
+        CopyClean, CopyGoogle, Create, Import, New, Once, RefreshCopy, Resolve, Restore, Save,
+        Saved,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +23,7 @@ pub enum Work {
     Resolve(Resolve),
     Import(Import),
     CopyGoogle(CopyGoogle),
+    CopyClean(CopyClean),
     RefreshCopy(RefreshCopy),
 }
 
@@ -33,6 +37,7 @@ impl Work {
             Self::Resolve(it) => &mut it.once,
             Self::Import(it) => &mut it.once,
             Self::CopyGoogle(it) => &mut it.once,
+            Self::CopyClean(it) => &mut it.once,
             Self::RefreshCopy(it) => &mut it.once,
         }
     }

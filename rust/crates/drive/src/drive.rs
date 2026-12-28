@@ -35,9 +35,10 @@ use crate::{
     keeps::{self, Keeps},
     lists::Lists,
     loads::{self, Loads},
+    passing::{Passing, Passings},
     saves::{Came, Save, Saves},
     search::Searches,
-    telling::others_read_file,
+    telling::{Ask, Take, others_read_file},
     uploads::{self, Uploads},
     words::refusal,
 };
@@ -75,6 +76,8 @@ pub struct Drive {
     docs: Docs,
     searches: Searches,
     changes: Changes,
+    /// Changes that wait for a look at the picture, or for an answer.
+    passings: Passings,
     saves: Saves,
     uploads: Uploads,
     loads: Loads,
@@ -105,6 +108,7 @@ impl Drive {
             docs: Docs::default(),
             searches: Searches::default(),
             changes: Changes::default(),
+            passings: Passings::default(),
             saves: Saves::default(),
             uploads: Uploads::default(),
             loads: Loads::default(),
@@ -156,13 +160,13 @@ impl Drive {
 
     /// What is on its way for a file, such as another name. Say so beside it.
     pub fn changing<'a>(&'a self, file: &'a Id) -> impl Iterator<Item = &'a Change> + 'a {
-        self.changes.of(file)
+        self.changes.of(file).chain(self.passings.of(file))
     }
 
     /// Whether a new name, place or the like is on its way. It is lost if the app ends now.
     /// Everything else goes on after a restart.
     pub fn has_changes(&self) -> bool {
-        !self.changes.is_empty()
+        !(self.changes.is_empty() && self.passings.is_empty())
     }
 
     /// New content for this file is on its way.
@@ -275,12 +279,61 @@ impl Drive {
 
     /// Changes what a file is called, where it is, or who may use it. [`Say::Acted`] says what
     /// came of it, under this number.
+    ///
+    /// Before anybody new can read a picture, the server looks at it. If it says something,
+    /// there is [`Say::Asks`] with the same number, and nothing changes before
+    /// [`answer`](Self::answer).
     pub fn change(&mut self, file: &Id, change: Change, now: Now) -> (u64, Out) {
         let known = self.known(file).cloned();
-        let act = self
-            .changes
-            .start(&mut self.hub, file, known.as_ref(), change);
+        let (act, known) = (self.hub.number(), known.as_ref());
+        let refused = Changes::refusal(&self.hub, known, &change).is_some();
+        if change.opens(known) && !refused {
+            self.passings.look(&mut self.hub, act, file, change);
+        } else {
+            self.changes.start(&mut self.hub, act, file, known, change);
+        }
         (act, self.finish(now))
+    }
+
+    /// The question after [`Say::Asks`], for as long as it waits.
+    pub fn asks(&self, act: u64) -> Option<Ask> {
+        self.passings.asks(act)
+    }
+
+    /// Whether the server still looks at the picture of this change.
+    pub fn is_looking(&self, act: u64) -> bool {
+        self.passings.is_looking(act)
+    }
+
+    /// The answer to [`asks`](Self::asks). [`Take::Leave`] gives the change up, also while it is
+    /// still looked at, and then nothing more is said about it. With [`Take::Clean`] the file
+    /// stays where it is, and [`Say::Saved`] names the copy that others can read.
+    pub fn answer(&mut self, act: u64, take: Take, now: Now) -> Out {
+        let file = self.passings.file(act).cloned();
+        let newest = file.and_then(|file| self.known(&file).map(|file| file.revision));
+        if let Some(passing) = self.passings.answer(&mut self.hub, act, take, newest) {
+            self.pass(act, passing, take);
+        }
+        self.finish(now)
+    }
+
+    /// Nothing is left to ask.
+    fn pass(&mut self, act: u64, passing: Passing, take: Take) {
+        let known = self.known(&passing.file).cloned();
+        if take != Take::Clean {
+            let (file, change) = (&passing.file, passing.change);
+            return self
+                .changes
+                .start(&mut self.hub, act, file, known.as_ref(), change);
+        }
+        let work = known.as_ref().ok_or(NOT_KNOWN.to_owned());
+        match work.and_then(|file| passing.copy(&self.hub, file)) {
+            Ok(work) => {
+                self.saves.start_as(act, work);
+                self.fresh_saves = true;
+            }
+            Err(why) => Saves::refused(&mut self.hub, act, why),
+        }
     }
 
     // What someone does with an open file.
@@ -747,10 +800,10 @@ impl Drive {
             return self.finish(now);
         };
         match acted {
-            Acted::Change { file, change } => {
+            Acted::Change { own, file, change } => {
                 let failed = result.as_ref().err();
                 self.changes
-                    .done(&mut self.hub, act, failed.map_or(Ok(()), Err));
+                    .done(&mut self.hub, own, failed.map_or(Ok(()), Err));
                 if result.is_ok() {
                     if change == Change::Undelete {
                         self.sheets.back(&mut self.hub, &file, now);
@@ -871,6 +924,7 @@ impl Drive {
         self.loads.all_gone(&mut self.hub);
         self.google.all_gone(&mut self.hub);
         self.saves.all.clear();
+        self.passings.all_gone();
         let me = &self.hub.me;
         let mut streams = vec![format!("files:user:{me}")];
         let channels = std::mem::take(&mut self.channels);
@@ -977,6 +1031,7 @@ impl Drive {
         self.lists.lose(&mut self.hub, file, now);
         self.searches.learn(&mut self.hub, file, None);
         self.loads.lose(&mut self.hub, file);
+        self.passings.lose(&mut self.hub, file, GONE);
         if self.keeps.forget(&mut self.hub, file) {
             self.hub.purge(vec![keeps::stream(file)]);
             self.hub.say(Say::Kept);
@@ -1137,6 +1192,14 @@ impl Drive {
             }
             Asked::Cells { doc, round } => {
                 self.docs.cells(hub, &doc, round, parsed(answer), now);
+            }
+            Asked::Tells(act) => {
+                let file = self.passings.file(act).cloned();
+                let newest = file.and_then(|file| self.known(&file).map(|file| file.revision));
+                let hub = &mut self.hub;
+                if let Some(passing) = self.passings.told(hub, act, parsed(answer), newest) {
+                    self.pass(act, passing, Take::AsItIs);
+                }
             }
             Asked::EditDoc(doc) => {
                 self.docs.edited_answer(hub, &doc, parsed(answer), now);

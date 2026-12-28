@@ -14,6 +14,7 @@ The caller passes in the time and new IDs, sends the requests, and gives back ev
 | [`upload`](src/upload.rs) | An upload in parts, with its pauses. Also for messages, cards and profiles |
 | [`making`](src/making.rs) | Which format a chosen file has, what "New" offers, and names for the files of a whole folder |
 | [`words`](src/words.rs) | The name, the size and the shape of a file, as they are shown. None of them is believed |
+| [`sharing`](src/sharing.rs) | Whether somebody new could read a picture after a change, and what to ask before that |
 | [`history`](src/history.rs) | Versions, and what can be done with each |
 | [`conflict`](src/conflict.rs) | Two versions that wait for a decision |
 | [`link`](src/link.rs) | How a link to Google Drive stands, and what somebody can do about it |
@@ -51,6 +52,16 @@ No module uses `save` or `session`, so a client that only reads doesn't carry th
 
 **When others' changes are in the document**, the places of the waiting steps are no longer right. Nobody but the editor
 knows where they are now. If it can't tell for a step, it shows the step to the person. It never guesses.
+
+## Before others can read a picture
+
+A picture can say where it was taken. For one that is here already, the server looks at it:
+
+1. If `sharing::is_looked_at` and `sharing::opens` say so for the change, send `GetTells` first, and change nothing yet.
+2. Give the answer to `sharing::ask`. `None` means that the change can go. Else ask the person.
+3. `Take::AsItIs` is the change itself. `Take::Clean` is `CopyClean` instead of it: a second file, and the first one stays
+   where it is. Say so. If the file has a newer version than `Told::revision` by then, begin again.
+4. If nobody could look, change nothing and say why.
 
 ## Rules that are written twice
 

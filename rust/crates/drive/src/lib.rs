@@ -17,6 +17,7 @@ mod keeper;
 mod keeps;
 mod lists;
 mod loads;
+mod passing;
 mod runner;
 mod saves;
 mod search;
@@ -175,6 +176,9 @@ pub enum Say {
         act: u64,
         result: Result<(), String>,
     },
+    /// [`Drive::change`] with this number would show a picture to others that can say where it was
+    /// taken. Nothing happens until somebody has answered [`Drive::asks`].
+    Asks(u64),
     /// New content is on the server. `file` is the one that it is in.
     Saved { act: u64, file: Id, saved: Saved },
     /// Say why something didn't work.
