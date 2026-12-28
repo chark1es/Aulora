@@ -63,7 +63,8 @@ pub enum Saved {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transmission {
     Send(Operation),
-    /// Ask the server's history about this operation.
+    /// Ask the server's history about this operation. Its epoch is the one that it was sent
+    /// under. Ask with that of the present connection, because the server takes no other.
     Check(Operation),
 }
 
@@ -101,6 +102,24 @@ struct Entry {
 }
 
 impl Entry {
+    fn new(submission: &Submission<'_>, ordinal: i64) -> Self {
+        Self {
+            operation: Operation {
+                id: submission.id.into(),
+                stream: submission.stream.into(),
+                payload: submission.payload.into(),
+                // Zero is local only. A server epoch is bound durably before
+                // the first transmission.
+                epoch: 0,
+                state: OperationState::Queued,
+            },
+            ordinal,
+            retries: 0,
+            retry_at: None,
+            sent_here: false,
+        }
+    }
+
     fn delay_retry(&mut self, now: Duration) {
         let base = 600_u64 << (self.retries - 1);
         self.retry_at = Some(now + Duration::from_millis(base + jitter(base / 3)));
@@ -356,21 +375,7 @@ impl Store {
         }
         let ordinal = self.outbox.entries.last().map_or(1, |e| e.ordinal + 1);
         self.outbox.unsaved.insert(id.into());
-        self.outbox.entries.push(Entry {
-            operation: Operation {
-                id: id.into(),
-                stream: stream.into(),
-                payload: payload.into(),
-                // Zero is local only. A server epoch is bound durably before
-                // the first transmission.
-                epoch: 0,
-                state: OperationState::Queued,
-            },
-            ordinal,
-            retries: 0,
-            retry_at: None,
-            sent_here: false,
-        });
+        self.outbox.entries.push(Entry::new(submission, ordinal));
         let writes: Vec<_> = cleared.into_iter().collect();
         match self.commit(writes.clone()) {
             Ok(()) if !self.backend.durable() => Ok(Saved::MemoryOnly),
@@ -495,6 +500,27 @@ impl Store {
         self.outbox.unsaved.insert(id.into());
         let _ = self.commit(vec![]);
         Some(Outcome::Changed(state))
+    }
+
+    /// Like [`Self::resolve`] with `Acknowledged`, and puts `next` in its place in the same
+    /// step, so that a restart finds one of the two. An operation that can't be one is left out.
+    pub fn succeed(&mut self, id: &str, sequence: i64, next: &Submission<'_>) -> Option<Outcome> {
+        let index = self.outbox.find(id)?;
+        let new = !self
+            .outbox
+            .entries
+            .iter()
+            .any(|e| e.operation.id == next.id);
+        let sized = (1..=MAX_PAYLOAD).contains(&next.payload.len());
+        let old = self.outbox.remove(index);
+        if valid_id(next.id) && new && sized && next.stream == old.operation.stream {
+            self.outbox.unsaved.insert(next.id.into());
+            self.outbox
+                .entries
+                .insert(index, Entry::new(next, old.ordinal));
+        }
+        let _ = self.commit(vec![]);
+        Some(Outcome::Acknowledged(sequence))
     }
 
     /// Removes a failed operation that the user gave up on.

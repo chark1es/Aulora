@@ -243,7 +243,14 @@ impl Browser {
         let name = one.name.clone().unwrap_or_else(|| "Unreadable name".into());
         let words = if one.connected {
             let changed = crate::section::moment(one.modified_at, now, &self.zone);
-            format!("Changed {changed}")
+            let doc = self.drive(cx).and_then(|drive| drive.doc(&one.id));
+            let waits = doc.is_some_and(|doc| doc.stop().is_some());
+            let waits = if waits {
+                ". Something that you wrote waits for you"
+            } else {
+                ""
+            };
+            format!("Changed {changed}{waits}")
         } else {
             "Pick it in Google Drive again to open it".into()
         };

@@ -209,9 +209,8 @@ async fn download(outbound: &Outbound, url: &str) -> Result<Vec<u8>> {
 }
 
 async fn newest(env: &Env, outbound: &Outbound) -> Result<Release> {
-    let url = env
-        .get("AULORA_UPDATE_MANIFEST_URL")
-        .unwrap_or(release::MANIFEST_URL);
+    let own = env.get("AULORA_UPDATE_MANIFEST_URL");
+    let url = release::address(own, env.get("AULORA_UPDATE_CHANNEL"));
     let manifest = download(outbound, url).await?;
     let signature = download(outbound, &format!("{url}.sig")).await?;
     let keys = release::keys(env.get("AULORA_RELEASE_PUBLIC_KEY"));
@@ -392,6 +391,7 @@ impl Step {
 
 impl Job for Step {
     const KIND: &'static str = "operations.coolify";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         let next = self.take(run).await;
@@ -495,6 +495,32 @@ mod tests {
                 })
             })
         }
+    }
+
+    /// Remembers where it was asked, and has nothing.
+    struct Empty(Mutex<Vec<String>>);
+    impl HttpClient for Empty {
+        fn send(&self, request: Request) -> Sending<'_> {
+            self.0.lock().unwrap().push(request.url);
+            Box::pin(async {
+                Ok(Reply {
+                    status: 404,
+                    location: None,
+                    body: Vec::new(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_channel_decides_where_it_looks() {
+        let pages = Arc::new(Empty(Mutex::default()));
+        let outbound = Outbound::new(pages.clone());
+        let beta = Env::default().with("AULORA_UPDATE_CHANNEL", "beta");
+        assert!(newest(&Env::default(), &outbound).await.is_err());
+        assert!(newest(&beta, &outbound).await.is_err());
+        let asked = pages.0.lock().unwrap().clone();
+        assert_eq!(asked, [release::MANIFEST_URL, release::BETA_URL]);
     }
 
     #[tokio::test]

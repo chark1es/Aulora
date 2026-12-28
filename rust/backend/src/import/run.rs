@@ -752,6 +752,9 @@ async fn finish(pool: &PgPool, settings: &Settings) -> anyhow::Result<()> {
     Ok(())
 }
 
+const OPENED: &str = "the server has been opened with this import, so people may have written \
+    since. The export can't be compared any more";
+
 /// Reads the export again and compares it with the database. Rejected rows stop
 /// it unless `accepted` is exactly their number.
 pub async fn verify(
@@ -776,11 +779,7 @@ pub async fn verify(
         finished,
         "the import isn't finished. Run \"aulora import\" again with the same export first"
     );
-    ensure!(
-        !opened,
-        "the server has been opened with this import, so people may have written since. The \
-         export can't be compared any more"
-    );
+    ensure!(!opened, OPENED);
     ensure!(
         rehearsal || plan.missing.is_empty(),
         "this version of Aulora can't import everything. Use the version that started the import"
@@ -799,9 +798,11 @@ pub async fn verify(
         // The keys as the server will load them.
         let ring = keys::load(pool, settings).await?;
         let source = Arc::new(checked.source.replace_keys(Arc::new(ring)));
-        sqlx::query("UPDATE imports SET verified_at = NULL")
+        // A server can have started since the look above. Only one of the two gets this row.
+        let ours = sqlx::query("UPDATE imports SET verified_at = NULL WHERE opened_at IS NULL")
             .execute(pool)
             .await?;
+        ensure!(ours.rows_affected() == 1, OPENED);
         sqlx::query("DELETE FROM import_notes WHERE kind IN ('difference', 'changed', 'expected')")
             .execute(pool)
             .await?;

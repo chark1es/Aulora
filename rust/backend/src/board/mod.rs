@@ -40,6 +40,11 @@ pub fn module() -> Module {
             "board",
             include_str!("../../migrations/0900_board.sql"),
         )
+        .migration(
+            901,
+            "comment revisions",
+            include_str!("../../migrations/0901_comment_revisions.sql"),
+        )
         .sealed("boards", "content", scope::BOARD, "id")
         .sealed("cards", "content", scope::BOARD_CARD, "id")
         .sealed("card_comments", "body", scope::BOARD_COMMENT, "id")
@@ -74,6 +79,7 @@ pub fn module() -> Module {
         .command::<api::EditComment>()
         .command::<api::DeleteComment>()
         .query::<api::GetCard>()
+        .query::<api::CardTitles>()
         .query::<api::Comments>()
         .query::<api::SearchCards>()
 }

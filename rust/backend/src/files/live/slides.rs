@@ -173,13 +173,6 @@ struct Decks<'a> {
     theirs: &'a Deck,
 }
 
-/// Everything that can be told of a slide, to see whether anybody changed it.
-fn whole(deck: &Deck, slide: &Slide) -> String {
-    let at = deck.slides.iter().position(|it| it.id == slide.id);
-    let shown = at.and_then(|at| deck.shown().into_iter().nth(at));
-    format!("{shown:?}")
-}
-
 impl Decks<'_> {
     fn slide(&self, at: usize) -> Result<usize, Refusal> {
         let own = self.own.slides.get(at);
@@ -255,8 +248,7 @@ impl Decks<'_> {
             // Only as it was seen, or somebody's change would go with it.
             SlideEdit::RemoveSlide { seen, slide } => {
                 let there = self.slide(*slide)?;
-                let own = whole(self.own, &self.own.slides[*slide]);
-                if own != whole(self.theirs, &self.theirs.slides[there]) {
+                if self.own.slides[*slide].whole != self.theirs.slides[there].whole {
                     return moved("somebody changed what would be removed");
                 }
                 (*seen, *slide) = (count, there);

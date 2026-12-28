@@ -136,6 +136,12 @@ pub(super) fn ago(ms: i64) -> String {
 /// when this server began to look, so that a new one isn't alarmed at once.
 pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
     let mut checks = Vec::new();
+    // Whoever has turned the nightly ones off gets no mail about backups.
+    let broken = if facts.nightly() {
+        Level::Broken
+    } else {
+        Level::Warning
+    };
     let mut say = |level, detail: String| {
         checks.push(Check {
             what: "backups".into(),
@@ -150,13 +156,13 @@ pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
     if let Some(last) = failed {
         let reason = last.message.as_deref().unwrap_or("It didn't say why.");
         say(
-            Level::Broken,
+            broken,
             format!("The last backup failed ({}): {reason}", ago(now - last.at)),
         );
     }
     if facts.ignored_since.is_some_and(|at| now - at >= IGNORED_MS) {
         say(
-            Level::Broken,
+            broken,
             "A backup was asked for and nothing makes it. Start the backup service.".into(),
         );
     }
@@ -192,7 +198,7 @@ pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
             }
             if good.passed == Some(false) {
                 say(
-                    Level::Broken,
+                    broken,
                     "The last backup failed its trial restore, so it may be useless. Make a new \
                      one."
                         .into(),

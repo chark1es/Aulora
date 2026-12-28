@@ -221,6 +221,7 @@ type Row = (
 
 impl Job for Mirror {
     const KIND: &'static str = "calendar.meeting";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const ATTEMPTS: i32 = 12;
 
     async fn run(self, run: &Run) -> Result<()> {

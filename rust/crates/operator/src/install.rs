@@ -691,10 +691,10 @@ impl Installer<'_> {
 
     fn release(&self, env: &EnvFile) -> anyhow::Result<Release> {
         let own = env.get("AULORA_UPDATE_MANIFEST_URL");
-        let url = self.options.release.as_deref().or(own);
+        let own = self.options.release.as_deref().or(own);
         update::fetch(
             self.machine,
-            url.unwrap_or(release::MANIFEST_URL),
+            release::address(own, env.get("AULORA_UPDATE_CHANNEL")),
             env.get("AULORA_RELEASE_PUBLIC_KEY"),
         )
     }

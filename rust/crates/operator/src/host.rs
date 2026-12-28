@@ -438,6 +438,8 @@ pub mod fake {
 
     pub struct Fake {
         pub calls: RefCell<Vec<String>>,
+        /// What calls were given to read.
+        pub told: RefCell<Vec<String>>,
         pub said: RefCell<Vec<String>>,
         pub clock: Cell<i64>,
         answer: Answer,
@@ -453,6 +455,7 @@ pub mod fake {
         pub fn new(answer: impl Fn(&str) -> anyhow::Result<String> + 'static) -> Self {
             Self {
                 calls: RefCell::default(),
+                told: RefCell::default(),
                 said: RefCell::default(),
                 clock: Cell::new(1_800_000_000_000),
                 answer: Box::new(answer),
@@ -481,9 +484,10 @@ pub mod fake {
     }
 
     impl Machine for Fake {
-        fn docker(&self, args: &[&str], _: Option<&str>) -> anyhow::Result<String> {
+        fn docker(&self, args: &[&str], input: Option<&str>) -> anyhow::Result<String> {
             let call = args.join(" ");
             self.calls.borrow_mut().push(call.clone());
+            self.told.borrow_mut().extend(input.map(str::to_owned));
             (self.answer)(&call)
         }
         fn show(&self, args: &[&str]) -> anyhow::Result<()> {

@@ -1192,10 +1192,17 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         UPDATES,
+        "AULORA_UPDATE_CHANNEL",
+        "stable",
+        SERVER,
+        "`beta` offers previews of the next version too. They can have faults. After going back to `stable`, the server stays on its preview until a finished version is newer.",
+    ),
+    set(
+        UPDATES,
         "AULORA_UPDATE_MANIFEST_URL",
         "the newest release",
         SERVER,
-        "Where signed releases are announced. The signature is at the same address with `.sig`.",
+        "Where signed releases are announced, whatever the channel. The signature is at the same address with `.sig`.",
     ),
     set(
         UPDATES,

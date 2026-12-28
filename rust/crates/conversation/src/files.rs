@@ -29,7 +29,7 @@ use aulora_client_files::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Slot,
+    Rescued, Slot,
     drawer::{Job, Said, Work},
     talks::{Say, Step},
 };
@@ -182,19 +182,21 @@ struct Held {
     message: SendMessage,
     /// Where it was written.
     slot: String,
-    /// It has the same files as this one, such as a reply that goes to the channel too.
-    with: Option<Id>,
+    /// The ID that it gets in the channel, if this is a reply that goes there too.
+    #[serde(default)]
+    copy: Option<Id>,
     count: usize,
     failed: Option<String>,
     /// The store has been asked to put it into the outbox.
     #[serde(skip)]
     leaving: bool,
-}
-
-impl Held {
-    fn key(&self) -> &Id {
-        self.with.as_ref().unwrap_or(&self.id)
-    }
+    /// The outbox has it, and shows it from now on. Its files stay here until the server has
+    /// it, because the server gives up a file that no message has used for a day.
+    #[serde(default)]
+    out: bool,
+    /// The server refused it, because something that it needs is gone.
+    #[serde(default)]
+    missing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -361,6 +363,10 @@ pub(crate) struct Files {
     paused: bool,
     /// What the store had is in here.
     loaded: bool,
+    /// The store couldn't be read. Nothing may take the place of what is in there.
+    unread: bool,
+    /// Messages that couldn't be stored for that reason, and whether somebody waits for that.
+    refused: Option<(Vec<Fresh>, bool)>,
     /// Something is different from what the store has.
     changed: bool,
     /// Somebody waits for the store after [`Files::pause`].
@@ -388,6 +394,8 @@ impl Files {
             online: false,
             paused: false,
             loaded: false,
+            unread: false,
+            refused: None,
             changed: false,
             rests: false,
             fresh: vec![],
@@ -420,10 +428,9 @@ impl Files {
 
     /// The files of a message that waits for them.
     pub(crate) fn with(&self, message: &Id) -> Vec<Added> {
-        let held = self.held.iter().find(|held| held.id == *message);
-        let key = held.map(Held::key);
+        let holds = self.holds(message);
         let files = self.files.iter();
-        let own = files.filter(|file| matches!(&file.of, Of::Message(id) if Some(id) == key));
+        let own = files.filter(|file| holds && file.of == Of::Message(message.clone()));
         let rests = self.rests();
         own.map(|file| file.added(rests)).collect()
     }
@@ -611,12 +618,12 @@ impl Files {
         if let Some(Of::Message(key)) = of {
             // The message goes without it, unless nothing is left of it.
             for held in &mut self.held {
-                if *held.key() == key {
+                if held.id == key {
                     held.count = held.count.saturating_sub(1);
                 }
             }
             let blank = |held: &Held| held.count == 0 && check(&held.message.body).is_err();
-            self.held.retain(|held| *held.key() != key || !blank(held));
+            self.held.retain(|held| held.id != key || !blank(held));
         }
         step.says.push(Say::Added);
     }
@@ -666,7 +673,7 @@ impl Files {
     }
 
     /// This message takes the files of its slot, and waits for them.
-    pub(crate) fn hold(&mut self, id: Id, message: SendMessage, slot: &Slot) {
+    pub(crate) fn hold(&mut self, id: Id, message: SendMessage, copy: Option<Id>, slot: &Slot) {
         let channel = message.channel.clone();
         let mut count = 0;
         for file in &mut self.files {
@@ -680,35 +687,40 @@ impl Files {
             id,
             message,
             slot: slot.name(),
-            with: None,
+            copy,
             count,
             failed: None,
             leaving: false,
+            out: false,
+            missing: false,
         });
         self.changed = true;
     }
 
-    /// Another message with the files of the one that was held last.
-    pub(crate) fn hold_copy(&mut self, id: Id, message: SendMessage) {
-        let Some(first) = self.held.last() else {
-            return;
-        };
-        let copy = Held {
-            id,
-            with: Some(first.key().clone()),
-            message,
-            ..first.clone()
-        };
-        self.held.push(copy);
+    pub(crate) fn holds(&self, message: &Id) -> bool {
+        self.held
+            .iter()
+            .any(|held| held.id == *message && !held.out)
     }
 
-    pub(crate) fn holds(&self, message: &Id) -> bool {
-        self.held.iter().any(|held| held.id == *message)
+    /// What someone wrote in this channel to go with files that aren't there yet.
+    pub(crate) fn words(&self, channel: &Id) -> Vec<Rescued> {
+        let own = self.held.iter().map(|held| &held.message);
+        let own = own.filter(|message| message.channel == *channel);
+        own.map(Rescued::from).collect()
+    }
+
+    /// The channels of all that waits in here.
+    pub(crate) fn channels(&self) -> impl Iterator<Item = &Id> {
+        let files = self.files.iter().map(|file| &file.channel);
+        let messages = self.held.iter().map(|held| &held.message.channel);
+        files.chain(messages)
     }
 
     /// As the views show them, beside those in the outbox.
     pub(crate) fn unsent(&self) -> impl Iterator<Item = Unsent> + '_ {
-        self.held.iter().map(move |held| {
+        let held = self.held.iter().filter(|held| !held.out);
+        held.map(move |held| {
             let failed = || {
                 let mut files = self.with(&held.id).into_iter();
                 files.find_map(|file| match file.going {
@@ -719,6 +731,7 @@ impl Files {
             Unsent {
                 id: held.id.clone(),
                 message: held.message.clone(),
+                copy: held.copy.clone(),
                 stream: format!("chat:{}", held.message.channel),
                 failed: held.failed.clone().or_else(failed),
             }
@@ -730,7 +743,7 @@ impl Files {
             return;
         };
         held.failed = None;
-        let key = held.key().clone();
+        let key = held.id.clone();
         let failed = self.files.iter().filter(|file| {
             file.of == Of::Message(key.clone()) && matches!(file.stage, Stage::Failed(_))
         });
@@ -752,21 +765,14 @@ impl Files {
         let Some(at) = self.held.iter().position(|held| held.id == *message) else {
             return;
         };
-        let key = self.held.remove(at).key().clone();
+        let key = self.held.remove(at).id;
         self.changed = true;
-        self.let_go(accounts, &key, now, step);
-    }
-
-    /// The files of a message go once no message waits for them.
-    fn let_go(&mut self, accounts: &mut Accounts, key: &Id, now: Clock, step: &mut Step) {
-        if !self.held.iter().any(|held| held.key() == key) {
-            let own = |file: &File| file.of == Of::Message(key.clone());
-            self.drop_files(accounts, own, now, step);
-        }
+        let own = |file: &File| file.of == Of::Message(key.clone());
+        self.drop_files(accounts, own, now, step);
     }
 
     /// The outbox has a message, or says why it doesn't take it.
-    pub(crate) fn saved(&mut self, message: &Id, result: Result<(), &str>, step: &mut Step) {
+    pub(crate) fn saved(&mut self, message: &Id, result: Result<(), &str>) {
         let Some(at) = self.held.iter().position(|held| held.id == *message) else {
             return;
         };
@@ -779,16 +785,76 @@ impl Files {
             self.held[at].failed = Some(why.to_owned());
             return;
         }
-        let key = self.held.remove(at).key().clone();
-        if self.held.iter().any(|held| *held.key() == key) {
-            return;
+        let held = &mut self.held[at];
+        (held.leaving, held.out, held.missing) = (false, true, false);
+    }
+
+    /// The outbox has these messages now. The server has every other one that was in there, or
+    /// somebody gave it up, so its files can go from here. The server keeps its own.
+    pub(crate) fn settle(&mut self, outbox: &[Unsent], step: &mut Step) {
+        let waits = |held: &Held| !held.out || outbox.iter().any(|unsent| unsent.id == held.id);
+        let held = std::mem::take(&mut self.held).into_iter();
+        let (held, done): (Vec<Held>, Vec<Held>) = held.partition(waits);
+        self.held = held;
+        for done in done {
+            self.changed = true;
+            let own = |file: &File| file.of == Of::Message(done.id.clone());
+            let sources = self.files.iter().filter(|file| own(file));
+            let sources = sources.filter_map(|file| Some(file.picked.as_ref()?.source.clone()));
+            step.frees.extend(sources);
+            self.files.retain(|file| !own(file));
         }
-        // The server keeps them for the message, so only the app's own go.
-        let own = |file: &File| file.of == Of::Message(key.clone());
-        let sources = self.files.iter().filter(|file| own(file));
-        let sources = sources.filter_map(|file| Some(file.picked.as_ref()?.source.clone()));
-        step.frees.extend(sources);
-        self.files.retain(|file| !own(file));
+    }
+
+    /// The server doesn't have something that this message needs. Only an answer to the
+    /// message itself says so, and then it certainly didn't arrive.
+    pub(crate) fn refused(&mut self, message: &Id) {
+        let mut held = self.held.iter_mut();
+        if let Some(held) = held.find(|held| held.out && held.id == *message) {
+            held.missing = true;
+            self.changed = true;
+        }
+    }
+
+    /// Those of them that can go again by themselves: the server gave their files up while
+    /// they waited.
+    pub(crate) fn stale<'a>(&self, outbox: &'a [Unsent], now: Clock) -> Vec<&'a Id> {
+        let is_old = |held: &Held| {
+            let of = Of::Message(held.id.clone());
+            let mut own = self.files.iter().filter(|file| file.of == of);
+            own.any(
+                |file| matches!(file.stage, Stage::There { since, .. } if now.unix - since > FRESH),
+            )
+        };
+        let failed = outbox.iter().filter(|unsent| unsent.failed.is_some());
+        let stale = failed.filter(|unsent| {
+            let mut held = self.held.iter();
+            let held = held.find(|held| held.out && held.id == unsent.id);
+            held.is_some_and(|held| held.missing && is_old(held))
+        });
+        stale.map(|unsent| &unsent.id).collect()
+    }
+
+    /// A message that the server refused waits here again, as a new one. If the server doesn't
+    /// have its files any more, they go up once more. False if it isn't one of these.
+    pub(crate) fn renew(&mut self, old: &Id, new: &Id) -> bool {
+        let mut held = self.held.iter_mut();
+        let Some(held) = held.find(|held| held.out && held.id == *old) else {
+            return false;
+        };
+        let missing = held.missing;
+        held.id = new.clone();
+        (held.out, held.missing, held.failed) = (false, false, None);
+        for file in &mut self.files {
+            if file.of == Of::Message(old.clone()) {
+                file.of = Of::Message(new.clone());
+                if missing {
+                    (file.stage, file.tries) = (Stage::Due(0), 0);
+                }
+            }
+        }
+        self.changed = true;
+        true
     }
 
     /// The store couldn't write a message down, so it is no message yet.
@@ -798,7 +864,7 @@ impl Files {
         };
         let held = self.held.remove(at);
         let slot = Slot::named(&held.slot);
-        if let (None, Some(slot)) = (&held.with, slot) {
+        if let Some(slot) = slot {
             for file in &mut self.files {
                 if file.of == Of::Message(held.id.clone()) {
                     file.of = Of::Slot(slot.clone());
@@ -816,10 +882,10 @@ impl Files {
         }
         let mut stale = vec![];
         for held in &mut self.held {
-            if held.leaving || held.failed.is_some() {
+            if held.leaving || held.out || held.failed.is_some() {
                 continue;
             }
-            let of = Of::Message(held.key().clone());
+            let of = Of::Message(held.id.clone());
             let own: Vec<&File> = self.files.iter().filter(|file| file.of == of).collect();
             if own.len() < held.count {
                 held.failed = Some(MISSING.into());
@@ -849,6 +915,7 @@ impl Files {
             step.jobs.push(Job(Work::Send {
                 id: held.id.clone(),
                 message: Box::new(message),
+                copy: held.copy.clone(),
                 slot: None,
             }));
         }
@@ -1148,6 +1215,10 @@ impl Files {
     // The store.
 
     fn keep(&mut self, step: &mut Step) {
+        if self.unread && (self.rests || !self.fresh.is_empty()) {
+            let fresh = std::mem::take(&mut self.fresh);
+            self.refused = Some((fresh, std::mem::take(&mut self.rests)));
+        }
         // Before that it would take the place of what is there.
         if !self.loaded || !(self.changed || self.rests) {
             return;
@@ -1192,9 +1263,22 @@ impl Files {
         }));
     }
 
+    /// The store can't be read now, so nobody knows what waits.
+    pub(crate) fn unreadable(&mut self) {
+        self.unread = !self.loaded;
+    }
+
+    /// Takes what [`Files::keep`] couldn't hand to the store.
+    pub(crate) fn take_refused(&mut self) -> Option<(Vec<Fresh>, bool)> {
+        self.refused.take()
+    }
+
     /// What the store had from before a restart.
     pub(crate) fn found(&mut self, waiting: Waiting, step: &mut Step) {
-        self.loaded = true;
+        if self.loaded {
+            return;
+        }
+        (self.loaded, self.unread) = (true, false);
         for waits in waiting.files {
             let of = match (waits.message, waits.slot.as_deref().and_then(Slot::named)) {
                 (Some(message), _) => Of::Message(message),

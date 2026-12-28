@@ -260,6 +260,21 @@ auloractl go-live
 - **If the database is gone and one from before a restore is still there,** the server doesn't start with an
   empty one. `auloractl restore --undo` brings it back.
 
+## One server process, or several
+
+The Compose files run one `server`, and one is enough for what has been measured. Whoever runs several on one database,
+with a load balancer of their own in front, has to know what is counted where:
+
+| What | Where it is counted | With several |
+| --- | --- | --- |
+| Tries to sign in, guesses of codes, how fast somebody sends messages, uploads or rings | In the database | The same as with one |
+| What one account may use at once: 6 database connections, 64 open connections, 5,000 subscriptions, and 1,000 changes with 10 more each second | In each process | As many times as there are processes. With three, one account can use 18 database connections |
+| Workers for background jobs: 19 | In each process | As many times. No job runs twice |
+| Database connections: 32, of which two always listen for news, and one more at times for the health check | In each process | As many times. Postgres has to allow the sum, and some more for backups and `auloractl`. The bundled one allows 100, which is enough for two |
+
+So a limit gets looser with each process and never stricter. If one account must not use more than now, give the load
+balancer a rule that always sends the same person to the same process.
+
 ## When something is wrong
 
 `auloractl check` looks at this machine, the settings and the public address, names services that still run

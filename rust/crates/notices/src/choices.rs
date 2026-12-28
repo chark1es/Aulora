@@ -2,7 +2,7 @@
 //! channel and conversation, and for Do Not Disturb. `aulora_api::notifications` has the
 //! rules, so the server decides about wakes in the same way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_api::{
     Id,
@@ -167,6 +167,14 @@ impl Choices {
         held
     }
 
+    /// The channels and conversations that are muted now, each by itself. Nothing in it follows
+    /// from the workspace.
+    pub fn muted(&self, now: i64) -> BTreeSet<Id> {
+        let channels = self.current().channels.into_iter();
+        let muted = channels.filter(|(_, own)| own.mute.is_some_and(|mute| mute.applies(now)));
+        muted.map(|(channel, _)| channel).collect()
+    }
+
     /// What the person chose as their status.
     pub fn status(&self) -> Option<Choice> {
         let edits = self.edits.iter().rev();
@@ -203,6 +211,14 @@ impl Choices {
     /// What applies in a channel, or without one in the workspace.
     pub fn effective(&self, channel: Option<&Id>, now: i64) -> Effective {
         self.current().effective(channel, now)
+    }
+
+    /// The channels that someone chose to hear everything of, each by itself.
+    pub(crate) fn whole(&self) -> Vec<Id> {
+        let all = self.current().channels.into_iter();
+        all.filter(|(_, own)| own.level == Some(Level::All))
+            .map(|(channel, _)| channel)
+            .collect()
     }
 
     /// Whether Do Not Disturb keeps this silent.

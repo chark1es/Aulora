@@ -134,7 +134,16 @@ impl<'a> Watcher<'a> {
     }
 
     fn handle(&self, request: &str) {
-        self.tell(|report| report.error = None);
+        self.tell(|report| {
+            report.error = None;
+            // From the first word on, because the page stops asking once nothing goes on.
+            report.phase = match request {
+                "check" => Phase::Checking,
+                "download" => Phase::Downloading,
+                "install" => Phase::Installing,
+                _ => report.phase,
+            };
+        });
         let result = self.act(request);
         let phase = if self.waiting() {
             Phase::Ready
@@ -283,6 +292,23 @@ mod tests {
         let report = watcher.report.borrow().clone();
         assert_eq!((report.phase, report.error), (Phase::Idle, None));
         assert_eq!(place.0.load().unwrap().get("AULORA_VERSION"), Some("2.1.0"));
+    }
+
+    #[test]
+    fn the_first_word_about_a_request_says_that_it_is_under_way() {
+        for (request, phase) in [
+            ("check", "checking"),
+            ("download", "downloading"),
+            ("install", "installing"),
+        ] {
+            let fake = world(Rc::new(RefCell::new(vec![request])));
+            let (place, private) = installed(false);
+            publish(&fake, &private);
+            Watcher::new(&fake, &place.0).turn();
+            let told = fake.told.borrow();
+            let first: Report = serde_json::from_str(&told[0]).unwrap();
+            assert_eq!(first.phase.name(), phase);
+        }
     }
 
     #[test]

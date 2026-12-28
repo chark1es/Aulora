@@ -212,6 +212,15 @@ row!(UpdateRow {
     started_at: Option<i64>,
 });
 
+/// What the host is doing about a request.
+fn working(request: &str) -> &'static str {
+    match request {
+        "download" => "downloading",
+        "install" => "installing",
+        _ => "checking",
+    }
+}
+
 impl UpdateRow {
     async fn read(db: &mut PgConnection, lock: bool) -> Result<Self> {
         let sql = format!(
@@ -246,12 +255,18 @@ impl Answer for GetUpdates {
             Some(Ok(_)) => (UpdateProvider::Coolify, true, None),
             Some(Err(problem)) => (UpdateProvider::Coolify, false, Some(problem)),
         };
+        // One that the host hasn't taken yet is under way too. Whoever waits for the answer
+        // would stop looking otherwise.
+        let phase = match &row.request {
+            Some(request) => working(request),
+            None => row.phase.as_str(),
+        };
         Ok(Updates {
             provider,
             current_version: view.state.settings().version.clone(),
             latest_version: row.latest_version,
             notes: row.notes,
-            phase: match row.phase.as_str() {
+            phase: match phase {
                 "checking" => UpdatePhase::Checking,
                 "downloading" => UpdatePhase::Downloading,
                 "ready" => UpdatePhase::Ready,
