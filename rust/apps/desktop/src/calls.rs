@@ -3,11 +3,10 @@
 use crate::people::{CallsMoved, People, id_of};
 use aulora_account::Account;
 use aulora_api::{Id, calls::Call};
-use aulora_calls::Unsent;
+use aulora_calls::{Unsent, words};
 use aulora_media::{
-    control::{JoinTarget, PutOutBecause, Refusal},
-    engine::{CallView, Command, Phase},
-    session::Notice,
+    control::JoinTarget,
+    engine::{CallView, Command},
 };
 use aulora_ui_gpui::{
     CallRequest, CallState,
@@ -172,58 +171,6 @@ struct CallsView {
     _follows: [Subscription; 2],
 }
 
-fn phase(phase: Phase) -> Option<&'static str> {
-    match phase {
-        Phase::Idle => None,
-        Phase::Joining | Phase::Connecting => Some("Joining…"),
-        Phase::Connected => Some("You’re in this call."),
-        Phase::Resuming | Phase::Restarting => Some("Reconnecting…"),
-    }
-}
-
-fn refusal(refusal: &Refusal) -> &'static str {
-    match refusal {
-        Refusal::Elsewhere { .. } | Refusal::SeatTaken => "You joined on another device.",
-        Refusal::Forbidden => "You can’t join this call.",
-        Refusal::Ended => "This call has ended.",
-        Refusal::Full => "This call is full.",
-        Refusal::Unavailable => "This server has no calls at the moment.",
-        Refusal::Unreachable => "The server doesn’t answer. Try again.",
-    }
-}
-
-fn notice(view: &CallView) -> Option<&'static str> {
-    let meeting = view
-        .put_out
-        .as_ref()
-        .is_some_and(|out| out.because == PutOutBecause::Meeting);
-    Some(match view.notice? {
-        Notice::Alone { .. } => "The call ended because you were alone in it.",
-        Notice::Closed => "The call has ended.",
-        Notice::Unanswered => "Nobody answered.",
-        Notice::Removed if meeting => "A meeting for invited people began in this call.",
-        Notice::Removed => "You were removed from the call.",
-        Notice::Displaced => "You joined on another device.",
-        Notice::Lost => "The connection to the call was lost.",
-        Notice::Unavailable => "The server has stopped its calls.",
-    })
-}
-
-fn unsent(why: Unsent) -> &'static str {
-    match why {
-        Unsent::NoEngine => "This version of Aulora can’t make calls.",
-        Unsent::NoAccount => "Nobody is signed in here.",
-        Unsent::Busy(_) => "You’re in a call on another server. Leave it first.",
-    }
-}
-
-fn people_in(count: usize) -> String {
-    match count {
-        1 => "1 person".into(),
-        many => format!("{many} people"),
-    }
-}
-
 impl CallsView {
     fn new(
         people: Entity<People>,
@@ -248,7 +195,7 @@ impl CallsView {
         let sent = self
             .calling
             .update(cx, |calling, cx| calling.send(number, command, cx));
-        self.unsent = sent.err().map(|why| unsent(why).into());
+        self.unsent = sent.err().map(|why| words::unsent(why).into());
         cx.notify();
     }
 
@@ -283,7 +230,7 @@ impl CallsView {
             row.into_any_element()
         };
         let mut all = vec![];
-        if let Some(words) = phase(view.phase) {
+        if let Some(words) = words::phase(view.phase) {
             all.push(status("phase", words, false));
         }
         if view.call.is_some() {
@@ -312,7 +259,11 @@ impl CallsView {
                 button("stay", "Leave it there", Kind::Other, Command::Dismiss),
             ]));
         }
-        let ended = view.refusal.as_ref().map(refusal).or(notice(view));
+        let ended = view
+            .refusal
+            .as_ref()
+            .map(words::refusal)
+            .or(words::notice(view));
         if let Some(words) = ended {
             all.push(status("ended", words, true));
             all.push(row(vec![button(
@@ -334,7 +285,7 @@ impl CallsView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let colors = self.host.colors(cx);
-        let words = people_in(call.participants.len());
+        let words = words::people_in(call.participants.len());
         let target = JoinTarget::Call(call.id.as_str().into());
         let id = self.host.control_id(&format!("calls.join.{}", call.id));
         div()
@@ -370,7 +321,7 @@ impl Render for CallsView {
         let people = self.people.read(cx);
         let server = self.host.server(cx);
         let Some(account) = server.and_then(|server| people.account(&server)) else {
-            return page.child(kit::text(unsent(Unsent::NoAccount)));
+            return page.child(kit::text(words::unsent(Unsent::NoAccount)));
         };
         let number = account.number;
         let view = self.calling.read(cx).of(number);
@@ -483,19 +434,5 @@ mod tests {
         cx.update(|cx| {
             calling.update(cx, |calling, cx| calling.asked(CallRequest::Leave, cx));
         });
-    }
-
-    #[test]
-    fn being_put_out_says_by_what() {
-        let mut view = CallView {
-            notice: Some(Notice::Removed),
-            ..CallView::default()
-        };
-        assert_eq!(notice(&view), Some("You were removed from the call."));
-        view.put_out = Some(aulora_media::control::PutOut {
-            because: PutOutBecause::Meeting,
-            ask: vec![],
-        });
-        assert!(notice(&view).unwrap().starts_with("A meeting"));
     }
 }
