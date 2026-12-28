@@ -274,14 +274,14 @@ test("a transcript is announced, and a voice can stay out of it", async ({ page,
   await ask(page, visit);
   await visit.admits([person("ana-1", "Mira Solen"), ada], { transcript: "t" });
   const notice = page.getByRole("status").filter({ hasText: "being transcribed" });
-  // No browser sends its voice to the transcriber yet.
-  await expect(notice).toContainText("what you say isn't written down");
+  await expect(notice).toContainText("What you say is written down");
   const out = button(page, "Keep my voice out");
   await expect(out).toHaveAttribute("aria-pressed", "false");
   await out.click();
   await expect(notice).toContainText("without your voice");
   await expect(out).toHaveAttribute("aria-pressed", "true");
-  expect((await visit.sent("opt-out")).map(({ args }) => args)).toEqual([{ out: true }]);
+  const told = async () => (await visit.sent("opt-out")).map(({ args }) => args);
+  await expect.poll(told).toEqual([{ out: true }]);
 });
 
 test("the devices are only opened when the guest asks for it", async ({ page, server }) => {

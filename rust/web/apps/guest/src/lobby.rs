@@ -165,7 +165,7 @@ pub async fn ask(http: Http, code: &str) -> Result<String, End> {
     let privacy = text(
         "p",
         "hint",
-        "People in the call see your name, and hear and see you if you turn that on. Calls can be transcribed. You are told if so.",
+        "People in the call see your name, and hear and see you if you turn that on. Calls can be transcribed. You are told if so, and can keep your voice out.",
     );
     put(
         &form,

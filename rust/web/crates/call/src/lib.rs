@@ -30,11 +30,14 @@ mod sending;
 mod socket;
 #[cfg(target_family = "wasm")]
 mod trouble;
+#[cfg(target_family = "wasm")]
+mod voice;
 
 #[cfg(target_family = "wasm")]
 pub use {
     call::{Call, Mine, Page, Status, Track, cameras, relays},
     trouble::Trouble,
+    voice::{Clerk, Voice, Writer},
 };
 pub use {
     hearing::Sound,

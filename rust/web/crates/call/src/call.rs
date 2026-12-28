@@ -61,6 +61,9 @@ pub trait Page {
     /// Our own camera or screen as it is sent, or that there is none now. There can
     /// be a new one while it is on.
     fn own(&self, _source: Source, _stream: Option<&MediaStream>) {}
+    /// Our microphone as it is sent, or that there is none now. It can come again with
+    /// the same track.
+    fn voice(&self, _stream: Option<&MediaStream>) {}
     /// 0 is silence. It is also told of ourselves.
     fn speaking(&self, who: &str, level: f32);
     /// 0 poor, 1 good, 2 excellent, 3 lost.

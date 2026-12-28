@@ -9,16 +9,19 @@ use crate::{
     part::{Entry, Running},
 };
 use aulora_api::{
-    Code,
+    Code, Id,
     calls::{Granted, Media, Relay, SeatState},
     guests::{GuestMedia, GuestOptOut, GuestPerson, GuestRoom, path},
+    transcripts::AudioTicket,
 };
 use aulora_client_calls::{
     Effect, Link, Session, guest,
+    scribe::{Refusal, Scribing},
     stage::{Kind, Stage, Tile},
 };
 use aulora_web_call::{
-    Call, Mine, Over, Page, Sound, Source, State, Status, Track, Trouble, cameras, relays,
+    Call, Clerk, Mine, Over, Page, Sound, Source, State, Status, Track, Trouble, Voice, Writer,
+    cameras, relays,
 };
 use aulora_web_client::Http;
 use js_sys::Array;
@@ -55,6 +58,7 @@ struct Ui {
     state: HtmlElement,
     notice: HtmlElement,
     out: HtmlElement,
+    again: HtmlElement,
     lost: HtmlElement,
     sound: HtmlElement,
     picture: HtmlElement,
@@ -76,6 +80,11 @@ pub struct Room {
     lines: RefCell<Vec<(u32, Rc<Call>)>>,
     /// Which line the microphone was opened for.
     microphone: Cell<Option<u32>>,
+    /// The guest's voice on its way into a transcript.
+    writer: Rc<Voice>,
+    /// What the server last said about it, and how often the guest has decided.
+    opted_out: Cell<bool>,
+    choice: Cell<u32>,
     stage: RefCell<Stage>,
     views: RefCell<BTreeMap<Tile, View>>,
     /// The tiles as they stand in the page.
@@ -131,7 +140,15 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
         let notice = node("p", "notice");
         attribute(&notice, "role", "status");
         let out = button("Keep my voice out", "button", act(Room::toggle_opt_out));
-        put(&notice, &[&node("span", ""), &out]);
+        let again = button(
+            "Try again",
+            "button",
+            act(|room| {
+                room.writer.again();
+                room.draw();
+            }),
+        );
+        put(&notice, &[&node("span", ""), &again, &out]);
         let stage = node("section", "stage");
         attribute(&stage, "aria-label", "Stage");
         // Always as high, so that the button moves nothing.
@@ -178,6 +195,9 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
             version: Cell::new(1),
             lines: RefCell::default(),
             microphone: Cell::new(None),
+            writer: Voice::new(Rc::new(Desk(me.clone()))),
+            opted_out: Cell::new(false),
+            choice: Cell::new(0),
             stage: RefCell::default(),
             views: RefCell::default(),
             order: RefCell::default(),
@@ -191,6 +211,7 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
                 state,
                 notice,
                 out,
+                again,
                 lost,
                 sound,
                 picture,
@@ -213,10 +234,14 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
         effects.extend(session.set_media(media));
         effects
     });
+    // Perhaps from before a reload.
+    let out = made.room.borrow().opted_out;
+    made.fit_opt_out(out);
     let ticks = Rc::downgrade(&made);
     *made.clock.borrow_mut() = Some(every(SECOND, move || {
         if let Some(room) = ticks.upgrade() {
             room.act(Session::tick);
+            room.writer.tick();
         }
     }));
     // The seat is free at once then, and not after a while. A reload comes back.
@@ -239,12 +264,15 @@ impl Running for Room {
         self.version.set(self.version.get() + 1);
         let version = self.version.get();
         self.act(|session, now| guest::follow(session, &room, version, now));
+        let out = room.opted_out;
         *self.room.borrow_mut() = room;
+        self.fit_opt_out(out);
         self.draw();
     }
 
     fn end(&self) {
         self.clock.take();
+        self.writer.look(None, false);
         self.each(Call::leave);
         self.lines.borrow_mut().clear();
     }
@@ -258,7 +286,23 @@ impl Room {
             self.carry_out(effect);
         }
         self.fit_microphone();
+        self.fit_writer();
         self.draw();
+    }
+
+    fn fit_writer(&self) {
+        let (transcript, heard) = {
+            let session = self.session.borrow();
+            (session.transcript().cloned(), session.is_heard())
+        };
+        self.writer.look(transcript.as_ref(), heard);
+    }
+
+    /// Only news count: an answer can be older than what the guest just chose.
+    fn fit_opt_out(&self, out: bool) {
+        if self.opted_out.replace(out) != out {
+            self.writer.decided(out);
+        }
     }
 
     fn change_media(&self, change: impl FnOnce(&mut Media)) {
@@ -439,18 +483,9 @@ impl Room {
     }
 
     fn toggle_opt_out(&self) {
-        let out = !self.room.borrow().opted_out;
-        let (http, token) = (self.http, self.token.clone());
-        let room = self.me.clone();
-        spawn_local(async move {
-            let done = http
-                .call_as::<()>(&token, path::OPT_OUT, &GuestOptOut { out })
-                .await;
-            if let Some(room) = room.upgrade().filter(|_| done.is_ok()) {
-                room.room.borrow_mut().opted_out = out;
-                room.draw();
-            }
-        });
+        let is_out = self.writer.state() == Scribing::KeptOut;
+        self.writer.keep_out(!is_out);
+        self.draw();
     }
 
     /// The session has given up. The seat is still there, or the lobby would know.
@@ -522,20 +557,15 @@ impl Room {
         pressed(&self.ui.camera, media.camera);
         self.ui.camera.set_hidden(!session.rights().camera);
 
+        let scribing = self.writer.state();
         self.ui.notice.set_hidden(room.transcript.is_none());
         if let Some(words) = self.ui.notice.first_element_child() {
             let words: &HtmlElement = words.unchecked_ref();
-            say(
-                words,
-                if room.opted_out {
-                    "This call is being transcribed, without your voice."
-                } else {
-                    // No browser sends its voice to the transcriber yet.
-                    "This call is being transcribed. Voices from a browser aren't in the transcript yet, so what you say isn't written down."
-                },
-            );
+            say(words, scribing.sentence().unwrap_or(scribing.tag()));
         }
-        pressed(&self.ui.out, room.opted_out);
+        pressed(&self.ui.out, scribing == Scribing::KeptOut);
+        let can_try_again = matches!(scribing, Scribing::Stopped(why) if why.can_try_again());
+        self.ui.again.set_hidden(!can_try_again);
 
         let lost = ("The connection to the call was lost.", "Join again");
         let lost = session.line().is_none().then_some(lost);
@@ -804,6 +834,59 @@ fn camera_wish(id: &str) -> JsValue {
     wish
 }
 
+/// Asks and tells the server about the guest's voice.
+struct Desk(Weak<Room>);
+
+impl Clerk for Desk {
+    fn ticket(&self, line: u32, _: Id) {
+        let Some(room) = self.0.upgrade() else { return };
+        spawn_local(async move {
+            // The server knows which transcript it is.
+            let asked = room.http.call_as(&room.token, path::TICKET, &());
+            let answer: Result<AudioTicket, _> = asked.await;
+            let answer = answer.map(|ticket| ticket.token);
+            let answer = answer.map_err(|failure| Refusal::of(failure.code));
+            room.writer.ticket(line, answer);
+        });
+    }
+
+    /// Again and again until the server has heard it, or the guest has changed their
+    /// mind.
+    fn tell(&self, transcript: Id, out: bool) {
+        let Some(room) = self.0.upgrade() else { return };
+        let choice = room.choice.get() + 1;
+        room.choice.set(choice);
+        let (me, http, token) = (self.0.clone(), room.http, room.token.clone());
+        spawn_local(async move {
+            let done = loop {
+                let choice_now = me.upgrade().map(|room| room.choice.get());
+                if choice_now != Some(choice) {
+                    return;
+                }
+                let sent = http.call_as::<()>(&token, path::OPT_OUT, &GuestOptOut { out });
+                match sent.await {
+                    Ok(()) => break true,
+                    Err(failure) if failure.code != Code::Unavailable => break false,
+                    Err(_) => pause(AGAIN[1]).await,
+                }
+            };
+            if let Some(room) = me.upgrade().filter(|_| !out) {
+                room.writer.told(&transcript, done);
+            }
+        });
+    }
+
+    fn changed(&self) {
+        // Not at once: this can come while the room is being drawn or changed.
+        let room = self.0.clone();
+        spawn_local(async move {
+            if let Some(room) = room.upgrade() {
+                room.draw();
+            }
+        });
+    }
+}
+
 /// Hears one line.
 struct Listener {
     room: Weak<Room>,
@@ -889,6 +972,13 @@ impl Page for Listener {
 
     fn own(&self, source: Source, stream: Option<&MediaStream>) {
         self.picture((String::new(), source == Source::Share), stream);
+    }
+
+    fn voice(&self, stream: Option<&MediaStream>) {
+        if let Some(room) = self.present() {
+            room.writer.microphone(stream);
+            room.fit_writer();
+        }
     }
 
     fn speaking(&self, who: &str, level: f32) {

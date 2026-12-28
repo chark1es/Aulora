@@ -10,6 +10,8 @@ use std::{
 
 const WORKER: &str = include_str!("sw.js");
 const BOOT: &str = include_str!("boot.js");
+/// Runs beside the page, so it can't be a part of a program.
+const VOICE: &str = include_str!("../../call/src/voice.js");
 const ICON: &[u8] = include_bytes!("../../../../crates/ui-gpui/assets/aulora.svg");
 /// What `wasm-split-cli` writes to load the parts.
 const LOADER: &str = "__wasm_split.js";
@@ -269,8 +271,13 @@ fn build(app: &Path, guest: &Path, fonts: &Path, root: &Path) -> io::Result<()> 
         style = style.replace(&format!("fonts/{file}"), &name);
     }
     let style = out.asset("style", "css", style.as_bytes())?;
+    // For members and guests, who find it by this name.
+    let voice = out.asset("voice", "js", VOICE.as_bytes())?;
+    let voice = format!("<meta name=\"voice\" content=\"/assets/{voice}\" />");
     let (boot, head) = out.entry("app", app)?;
-    let head = format!("{head}\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />");
+    let head = format!(
+        "{head}\n    {voice}\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />"
+    );
     let index = page("Aulora", &style, &boot, &head);
     fs::write(root.join("index.html"), &index)?;
     // The worker keeps only what the signed-in client needs.
@@ -281,6 +288,7 @@ fn build(app: &Path, guest: &Path, fonts: &Path, root: &Path) -> io::Result<()> 
         .replace("__ASSETS__", &serde_json::to_string(&kept)?);
     fs::write(root.join("sw.js"), worker)?;
     let (boot, head) = out.entry("guest", guest)?;
+    let head = format!("{head}\n    {voice}");
     let guest = page("Join a call · Aulora", &style, &boot, &head);
     fs::write(root.join("guest.html"), guest)?;
     fs::write(root.join("icon.svg"), ICON)?;
@@ -418,6 +426,18 @@ mod tests {
         let out = root.join("out");
         build(&app, &guest, &fonts, &out).unwrap();
         let read = |name: &str| fs::read_to_string(out.join(name)).unwrap();
+        let voice = read("index.html");
+        let voice = voice
+            .split("<meta name=\"voice\" content=\"/")
+            .nth(1)
+            .unwrap();
+        let voice = voice.split('"').next().unwrap();
+        assert!(read(voice).contains("registerProcessor"));
+        assert!(read("guest.html").contains(voice));
+        assert!(
+            read("sw.js").contains(voice),
+            "it works without a connection too"
+        );
         let kept = stripped(&wasm("in-app")).unwrap();
         let wasm = format!("/assets/app.{}.wasm", digest(&kept));
         assert!(read("index.html").contains(&wasm));

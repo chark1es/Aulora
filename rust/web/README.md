@@ -214,6 +214,11 @@ channels of 500, on CI machines (runs 52207788757 and 52209709123):
 
 Every run of `rust-web.yml` prints these for each browser. Phones still need measuring.
 
+Of a call with a transcript, the server never gets the sound. [`voice.rs`](crates/call/src/voice.rs) sends
+the person's own microphone to the transcriber, for members and guests alike. The browser runs
+[`voice.js`](crates/call/src/voice.js) beside the page for that. It is the only script that isn't written
+in Rust and takes part in a call, and the pages name it in `<meta name="voice">`.
+
 Views wait for the store to open. When a page is hidden or goes away, the writes that IndexedDB
 hasn't confirmed go to `localStorage`, still encrypted, and the next start applies them unless
 something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).

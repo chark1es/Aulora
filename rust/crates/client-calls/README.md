@@ -10,6 +10,9 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
 - **When the call moves to another room,** the new connection comes first and the old one goes after it.
 - **A guest's visit** is in [`guest`](src/guest.rs): the link, the name, each way in which it can end with its words,
   and what a guest sees of a call as a `Call`. The `Session` then does the rest, as for everybody else.
+- **A voice on its way into a transcript** is in [`scribe`](src/scribe.rs): when a client may send what the person
+  says, when it needs a connection, and when it comes back. It says what to do, and whoever runs it does it. The
+  desktop has the same [rules](../media/README.md#the-voice-for-the-transcript) in its engine.
 - **Whoever invites guests** finds the rest in [`invite`](src/invite.rs): the code and address of a link, how long it
   can last, whether it still works, and who waits to be let in.
 - **The stage** in [`stage`](src/stage.rs) keeps everyone in the order in which they came, with a share or whatever

@@ -17,7 +17,7 @@ mod text;
 mod tone;
 
 pub use desk::{Facts, Place as Room, begin};
-pub use line::{Engine, Line, Open, Opening, engine};
+pub use line::{Engine, Kit, Line, Opening, engine};
 pub use stage::stage;
 
 use aulora_api::Id;

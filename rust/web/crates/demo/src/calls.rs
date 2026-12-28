@@ -1,7 +1,7 @@
 //! Calls over the fake server, with an engine that a test plays. The functions
 //! here are what the test calls in the page.
-use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status};
-use aulora_web_calls::{Engine, Facts, Line, Open, Opening, Room, everywhere};
+use aulora_web_call::{Clerk, Mine, Over, Page, Sound, Source, State, Status, Voice, Writer};
+use aulora_web_calls::{Engine, Facts, Kit, Line, Opening, Room, everywhere};
 use aulora_web_shell::{Draw, Part, Shell};
 use js_sys::Array;
 use leptos::prelude::*;
@@ -11,7 +11,7 @@ use std::{
     rc::Rc,
 };
 use wasm_bindgen::prelude::*;
-use web_sys::MediaStream;
+use web_sys::{AudioContext, MediaStream, OscillatorNode};
 
 struct Played {
     page: Rc<dyn Page>,
@@ -24,6 +24,8 @@ thread_local! {
     static MICROPHONE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The same for a camera or a screen.
     static PICTURE: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Kept, or the browser would stop them.
+    static TONE: RefCell<Vec<(AudioContext, OscillatorNode)>> = const { RefCell::new(vec![]) };
     static MISSING: Cell<bool> = const { Cell::new(false) };
     /// Whether the workspace wants calls.
     static SWITCHED_ON: Cell<bool> = const { Cell::new(true) };
@@ -97,18 +99,41 @@ impl Line for Fake {
     }
 }
 
-const OPEN: Open = |page| {
-    let heard = Rc::new(RefCell::new(vec![]));
-    LINES.with_borrow_mut(|lines| {
-        lines.push(Played {
-            page,
-            heard: heard.clone(),
+fn writer(clerk: Rc<dyn Clerk>) -> Rc<dyn Writer> {
+    Voice::new(clerk)
+}
+
+const KIT: Kit = Kit {
+    line: |page| {
+        let heard = Rc::new(RefCell::new(vec![]));
+        LINES.with_borrow_mut(|lines| {
+            lines.push(Played {
+                page,
+                heard: heard.clone(),
+            });
         });
-    });
-    Rc::new(Fake(heard))
+        Rc::new(Fake(heard))
+    },
+    // The real one, which reads the tone and speaks to the fake server.
+    writer,
 };
 
-const ENGINE: Engine = || Box::pin(async { (!MISSING.get()).then_some(OPEN) });
+/// Stands for somebody who speaks without a pause.
+fn tone() -> Result<MediaStream, JsValue> {
+    let context = AudioContext::new()?;
+    let (voice, end) = (
+        context.create_oscillator()?,
+        context.create_media_stream_destination()?,
+    );
+    voice.connect_with_audio_node(&end)?;
+    voice.start()?;
+    let _ = context.resume();
+    let stream = end.stream();
+    TONE.with_borrow_mut(|tones| tones.push((context, voice)));
+    Ok(stream)
+}
+
+const ENGINE: Engine = || Box::pin(async { (!MISSING.get()).then_some(KIT) });
 const EVERYWHERE: Part = || {
     Box::pin(async {
         let draw: Draw = |shell, _| everywhere(shell);
@@ -204,6 +229,8 @@ pub fn engine_says(line: usize, what: &str, who: &str) {
         "silent" => page.speaking(who, 0.0),
         "poor" => page.connection(who, 0),
         "good" => page.connection(who, 1),
+        "voice" => page.voice(tone().ok().as_ref()),
+        "no voice" => page.voice(None),
         "blocked" => page.sound(Sound::Blocked),
         "nothing" => page.sound(Sound::Nothing),
         "plays" => page.sound(Sound::Plays),

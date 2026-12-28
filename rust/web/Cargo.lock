@@ -342,6 +342,8 @@ dependencies = [
 name = "aulora-web-call"
 version = "2.0.0"
 dependencies = [
+ "aulora-api",
+ "aulora-client-calls",
  "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",

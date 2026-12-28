@@ -4,7 +4,7 @@ use crate::{
     desk::{Desk, can_share, on_change},
     text,
 };
-use aulora_client_calls::{Link, Notice, Session, Target};
+use aulora_client_calls::{Link, Notice, Session, Target, scribe::Scribing};
 use aulora_web_call::Trouble;
 use aulora_web_shell::Route;
 use aulora_web_ui::Show;
@@ -87,6 +87,8 @@ fn present(desk: Desk) -> AnyView {
     let deaf = move || is(|session| session.media().deafened);
     let films = move || is(|session| session.media().camera);
     let shares = move || is(|session| session.media().sharing);
+    let written = move || is(|session| session.transcript().is_some());
+    let out = move || desk.scribing.get() == Scribing::KeptOut;
     let alone = move || {
         let now = desk.clock.get();
         desk.read(|session| session.alone_left(now)).flatten()
@@ -103,11 +105,8 @@ fn present(desk: Desk) -> AnyView {
                 </Show>
                 <span class="hint">{move || state(desk)}</span>
             </p>
-            <Show when=move || {
-                is(|session| session.call().is_some_and(|call| call.transcript.is_some()))
-            }>
-                // No browser sends its voice to the transcriber yet.
-                <span class="tag">"Being transcribed, without voices from a browser"</span>
+            <Show when=written>
+                <span class="tag">{move || desk.scribing.get().tag().to_owned()}</span>
             </Show>
             <Show
                 when=move || is(|session| session.rights().speak && !session.is_silenced())
@@ -144,6 +143,16 @@ fn present(desk: Desk) -> AnyView {
             >
                 "Deafen"
             </button>
+            <Show when=move || written() && desk.scribing.get() != Scribing::Off>
+                <button
+                    class="button"
+                    type="button"
+                    aria-pressed=move || out().to_string()
+                    on:click=move |_| desk.keep_out(!out())
+                >
+                    "Keep my voice out"
+                </button>
+            </Show>
             <Show when=move || is(|session| session.rights().camera)>
                 <button
                     class="button"
@@ -196,6 +205,20 @@ fn present(desk: Desk) -> AnyView {
                 })
         }}
         {move || desk.picture.get().map(|trouble| unseen(desk, trouble))}
+        <div role="status">{move || desk.scribing.get().sentence().map(|text| {
+            let again = matches!(desk.scribing.get(), Scribing::Stopped(why) if why.can_try_again());
+            view! {
+                <p class="notice">
+                    {text}
+                    {again.then(|| view! {
+                        " "
+                        <button class="button" type="button" on:click=move |_| desk.write_again()>
+                            "Try again"
+                        </button>
+                    })}
+                </p>
+            }
+        })}</div>
         <div role="status">
             // Said once and not every second.
             <Show when=move || alone().is_some()>

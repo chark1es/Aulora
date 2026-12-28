@@ -1,5 +1,5 @@
 //! One connection to a call, behind an interface that a test can fill too.
-use aulora_web_call::{Call, Page, Source};
+use aulora_web_call::{Call, Clerk, Page, Source, Voice, Writer};
 use js_sys::Array;
 use std::{pin::Pin, rc::Rc};
 use wasm_bindgen::JsValue;
@@ -25,10 +25,16 @@ pub trait Line {
     fn listen(&self);
 }
 
-/// Makes a connection for a listener.
-pub type Open = fn(Rc<dyn Page>) -> Rc<dyn Line>;
-/// Loads what makes them. `None` if that failed. Asking again tries again.
-pub type Engine = fn() -> Pin<Box<dyn Future<Output = Option<Open>>>>;
+/// What comes with the engine.
+#[derive(Clone, Copy)]
+pub struct Kit {
+    /// Makes a connection for a listener.
+    pub line: fn(Rc<dyn Page>) -> Rc<dyn Line>,
+    /// Makes the way of this person's voice into transcripts. A page needs one.
+    pub writer: fn(Rc<dyn Clerk>) -> Rc<dyn Writer>,
+}
+/// Loads it. `None` if that failed. Asking again tries again.
+pub type Engine = fn() -> Pin<Box<dyn Future<Output = Option<Kit>>>>;
 
 struct Real(Rc<Call>);
 
@@ -80,7 +86,14 @@ impl Line for Real {
     }
 }
 
+fn writer(clerk: Rc<dyn Clerk>) -> Rc<dyn Writer> {
+    Voice::new(clerk)
+}
+
 /// The real engine. It is a part of its own: reach it only from there.
-pub fn engine() -> Open {
-    |page| Rc::new(Real(Rc::new(Call::new(page, false))))
+pub fn engine() -> Kit {
+    Kit {
+        line: |page| Rc::new(Real(Rc::new(Call::new(page, false)))),
+        writer,
+    }
 }

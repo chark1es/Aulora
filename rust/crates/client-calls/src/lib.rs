@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 mod answer;
 pub mod guest;
 pub mod invite;
+pub mod scribe;
 mod service;
 pub mod stage;
 pub use answer::{entry, granted, meeting_entry};
@@ -331,6 +332,20 @@ impl Session {
             .as_ref()
             .is_some_and(|seat| seat.held_until.is_some());
         self.media.muted || self.media.deafened || held
+    }
+
+    /// Whether the others hear this person now, if they say something. Only then may
+    /// their voice go into a transcript.
+    #[must_use]
+    pub fn is_heard(&self) -> bool {
+        let speaks = self.rights().speak && !self.is_silenced() && !self.is_quiet();
+        speaks && self.link() == Some(Link::Up)
+    }
+
+    /// The transcript that is being written of this call.
+    #[must_use]
+    pub fn transcript(&self) -> Option<&Id> {
+        self.call()?.transcript.as_ref()
     }
 
     /// A moderator took the microphone away.

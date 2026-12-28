@@ -641,6 +641,8 @@ impl Engine {
         }
         if source.is_video() {
             self.page.own(source, sending.stream().as_ref());
+        } else if source == Source::Microphone {
+            self.page.voice(sending.stream().as_ref());
         }
         self.page.mine(
             source,

@@ -2,12 +2,13 @@
 //! because a call belongs to the page and not to what is on screen.
 mod pictures;
 mod views;
+mod writer;
 pub use {
     pictures::can_share,
     views::{Picture, Pictures, Size},
 };
 
-use crate::line::{Engine, Line, Open};
+use crate::line::{Engine, Kit, Line};
 use aulora_api::{
     Code, Command, Id, Query,
     calls::{
@@ -18,8 +19,11 @@ use aulora_api::{
 };
 use aulora_client_calls::{
     Effect as Step, Line as Number, Off, Service, Session, Target, entry, granted, meeting_entry,
+    scribe::Scribing,
 };
-use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble};
+use aulora_web_call::{
+    Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble, Writer,
+};
 use aulora_web_client::{Link, StreamUpdate, Subscription, new_id};
 use aulora_web_shell::{Shell, pause};
 use aulora_web_storage::Turn;
@@ -82,13 +86,18 @@ pub struct Desk {
     pub shell: Shell,
     pub facts: Facts,
     engine: Engine,
-    open: StoredValue<Option<Open>>,
+    kit: StoredValue<Option<Kit>>,
     session: StoredValue<Option<Session>, LocalStorage>,
     connections: StoredValue<Vec<Connection>, LocalStorage>,
     /// Which line the microphone was opened for.
     microphone: StoredValue<Option<Number>>,
     /// The camera that this person changed to. Otherwise the browser chooses.
     camera: StoredValue<Option<String>>,
+    /// This person's voice on its way into a transcript.
+    writer: StoredValue<Option<Rc<dyn Writer>>, LocalStorage>,
+    pub scribing: RwSignal<Scribing>,
+    /// The microphone as the call sends it.
+    own_voice: StoredValue<Option<MediaStream>, LocalStorage>,
     /// What the stage shows, and how large.
     shown: StoredValue<BTreeMap<Picture, Size>>,
     /// The identity of whoever shares, or nothing.
@@ -195,11 +204,14 @@ impl Desk {
             shell,
             facts,
             engine,
-            open: StoredValue::new(None),
+            kit: StoredValue::new(None),
             session: StoredValue::new_local(None),
             connections: StoredValue::new_local(vec![]),
             microphone: StoredValue::new(None),
             camera: StoredValue::new(None),
+            writer: StoredValue::new_local(None),
+            scribing: RwSignal::new(Scribing::Off),
+            own_voice: StoredValue::new_local(None),
             shown: StoredValue::new(BTreeMap::new()),
             sharer: StoredValue::new(String::new()),
             stream: StoredValue::new_local(None),
@@ -256,6 +268,7 @@ impl Desk {
         }
         self.tab.set_value(None);
         self.microphone.set_value(None);
+        self.stop_writing();
         self.quiet_down();
         self.trouble.set(None);
         self.picture.set(None);
@@ -346,6 +359,7 @@ impl Desk {
         }
         self.fit_microphone();
         self.fit_share();
+        self.fit_writer();
         self.seen.update(|seen| *seen += 1);
     }
 
@@ -359,6 +373,9 @@ impl Desk {
         if !effects.is_empty() {
             self.act(|_, _| effects);
         }
+        if let Some(writer) = self.writer.get_value() {
+            writer.tick();
+        }
     }
 
     // What a reader does.
@@ -371,11 +388,11 @@ impl Desk {
         self.missing.set(false);
         self.loading.set(true);
         spawn_local(async move {
-            if self.open.get_value().is_none() {
-                self.open.set_value((self.engine)().await);
+            if self.kit.get_value().is_none() {
+                self.kit.set_value((self.engine)().await);
             }
             self.loading.set(false);
-            if self.open.get_value().is_some() {
+            if self.kit.get_value().is_some() {
                 self.act(|session, _| session.join(target));
             } else {
                 self.missing.set(true);
@@ -645,14 +662,14 @@ impl Desk {
     }
 
     fn connect(self, number: Number) {
-        let open = self.open.get_value();
+        let kit = self.kit.get_value();
         let place = self
             .session
             .with_value(|session| session.as_ref().and_then(Session::line));
-        let (Some(open), Some((_, call, generation))) = (open, place) else {
+        let (Some(kit), Some((_, call, generation))) = (kit, place) else {
             return;
         };
-        let line = open(Rc::new(Listener { desk: self, number }));
+        let line = (kit.line)(Rc::new(Listener { desk: self, number }));
         line.join();
         let connection = Connection {
             number,
@@ -722,7 +739,7 @@ struct Listener {
 }
 
 impl Listener {
-    fn voice(&self, who: &str, level: f32) {
+    fn level(&self, who: &str, level: f32) {
         if !self.desk.is_present(self.number) {
             return;
         }
@@ -767,7 +784,7 @@ impl Page for Listener {
 
     fn person(&self, who: &str, here: bool) {
         if !here {
-            self.voice(who, 0.0);
+            self.level(who, 0.0);
         }
     }
 
@@ -784,8 +801,14 @@ impl Page for Listener {
         self.desk.picture_came(self.number, picture, stream);
     }
 
+    fn voice(&self, stream: Option<&MediaStream>) {
+        if self.desk.is_present(self.number) {
+            self.desk.write_from(stream);
+        }
+    }
+
     fn speaking(&self, who: &str, level: f32) {
-        self.voice(who, level);
+        self.level(who, level);
     }
 
     fn connection(&self, who: &str, quality: u8) {

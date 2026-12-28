@@ -435,3 +435,57 @@ test.describe("service worker", () => {
     }
   });
 });
+
+test("the microphone becomes 16 kHz in frames of 100 ms", async ({ page }) => {
+  await start(page);
+  const found = await page.evaluate(async () => {
+    // What a browser has around such a file.
+    let made;
+    window.AudioWorkletProcessor = class {
+      port = { sent: [], postMessage: (frame) => this.port.sent.push(new Int16Array(frame)) };
+    };
+    window.registerProcessor = (name, kind) => (made = { name, kind });
+    await import(document.querySelector("meta[name=voice]").content);
+    const run = (rate, seconds, sound, channels = 1) => {
+      window.sampleRate = rate;
+      const one = new made.kind();
+      const feed = (length) => {
+        for (let from = 0; from < length; from += 128) {
+          const block = Float32Array.from({ length: 128 }, (_, at) => sound((from + at) / rate));
+          one.process([Array(channels).fill(block)]);
+        }
+      };
+      feed(rate / 10);
+      const early = one.port.sent.length;
+      one.port.onmessage({ data: true });
+      feed(rate * seconds);
+      const samples = one.port.sent.flatMap((frame) => [...frame]);
+      const lengths = [...new Set(one.port.sent.map((frame) => frame.length))];
+      one.port.onmessage({ data: false });
+      const count = one.port.sent.length;
+      feed(rate);
+      const late = one.port.sent.length - count;
+      let crossings = 0;
+      samples.forEach((now, at) => (crossings += at > 0 && now >= 0 && samples[at - 1] < 0));
+      return { early, late, count, lengths, crossings, highest: Math.max(...samples) };
+    };
+    const hum = (at) => Math.sin(2 * Math.PI * 200 * at) / 2;
+    return {
+      name: made.name,
+      hum: [48_000, 44_100, 16_000, 8_000].map((rate) => run(rate, 1, hum)),
+      stereo: run(48_000, 1, () => 0.5, 2),
+      tooLoud: run(48_000, 1, () => 3).highest,
+    };
+  });
+  expect(found.name).toBe("voice");
+  for (const { early, late, count, lengths, crossings, highest } of found.hum) {
+    expect({ early, late, lengths }).toEqual({ early: 0, late: 0, lengths: [1_600] });
+    expect(count).toBeGreaterThanOrEqual(9);
+    expect(count).toBeLessThanOrEqual(10);
+    // As high as before: 200 waves in a second, or in the nine tenths that are whole.
+    expect(Math.abs(crossings - count * 20)).toBeLessThanOrEqual(1);
+    expect(Math.abs(highest - 16_384)).toBeLessThan(400);
+  }
+  expect(found.stereo.highest).toBe(16_384);
+  expect(found.tooLoud).toBe(32_767);
+});

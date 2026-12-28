@@ -669,6 +669,79 @@ test("a call goes on when a transcript starts in the middle", async ({ page, ser
   expect(await quiet(calls)).not.toContain(true);
 });
 
+/** In a call with a transcript, speaking without a pause. */
+async function dictate(page, server, rust) {
+  const calls = await arrive(page, server, rust);
+  await calls.answer("transcripts.ticket", { token: "fixture-voice", expiresAt: 0 });
+  await calls.answer("transcripts.opt_out", null);
+  await join(page, calls, 0, { transcript: "t" });
+  // Playwright's WebKit on Linux is built without streams.
+  const able = await page.evaluate(() => "MediaStream" in window && "AudioWorkletNode" in window);
+  test.skip(!able, "this browser has no sound to read");
+  await calls.says(0, "voice");
+  return calls;
+}
+const speech = (page) => page.getByRole("status").filter({ hasText: "What you say is written" });
+
+test("a voice goes to the transcriber once the notice has stood, and never while muted", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await dictate(page, server, rust);
+  await expect(speech(page)).toBeVisible();
+  expect(await server("transcriber")).toMatchObject({ tickets: [], frames: 0 });
+  await expect.poll(async () => (await server("transcriber")).loud).toBeGreaterThan(5);
+  await expect(speech(page)).toHaveCount(0);
+  await button(page, "Mute").click();
+  await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
+  // What was on its way is there by then.
+  await page.waitForTimeout(300);
+  const { frames } = await server("transcriber");
+  await page.waitForTimeout(700);
+  expect((await server("transcriber")).frames).toBe(frames);
+  await button(page, "Mute").click();
+  await expect.poll(async () => (await server("transcriber")).frames).toBeGreaterThan(frames + 3);
+  // Every frame was whole, and one connection was enough for all of it.
+  expect(await server("transcriber")).toMatchObject({ tickets: ["fixture-voice"], bad: 0 });
+});
+
+test("keeping one's voice out ends the stream, and coming back opens another", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await dictate(page, server, rust);
+  await expect.poll(async () => (await server("transcriber")).loud).toBeGreaterThan(0);
+  const out = button(page, "Keep my voice out");
+  await expect(out).toHaveAttribute("aria-pressed", "false");
+  await out.click();
+  await expect(out).toHaveAttribute("aria-pressed", "true");
+  await expect(bar(page)).toContainText("Being transcribed, without your voice");
+  await expect.poll(async () => (await server("transcriber")).ends).toBe(1);
+  const told = () => calls.sent("transcripts.opt_out");
+  await expect.poll(told).toEqual([{ transcript: "t", out: true }]);
+  await out.click();
+  await expect(out).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(async () => (await server("transcriber")).tickets.length).toBe(2);
+  expect((await told()).at(-1)).toEqual({ transcript: "t", out: false });
+});
+
+test("a transcriber without a model is named, and can be tried again", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await server("transcriber", { refuse: 4503 });
+  await dictate(page, server, rust);
+  const problem = page.getByRole("status").filter({ hasText: "the server has no speech model" });
+  await expect(problem).toBeVisible();
+  expect((await server("transcriber", { refuse: null })).frames).toBe(0);
+  await problem.getByRole("button", { name: "Try again" }).click();
+  await expect(problem).toHaveCount(0);
+  await expect.poll(async () => (await server("transcriber")).loud).toBeGreaterThan(0);
+});
+
 test("whoever is alone is warned and can stay", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);
