@@ -77,7 +77,7 @@ fn SignIn(trial: StoredValue<Trial>, screen: RwSignal<Screen>) -> impl IntoView 
                     label="Email"
                     kind="email"
                     autocomplete="username"
-                    problem=None::<String>
+                    problem={None::<String>}
                     node=email
                 />
                 <Field
