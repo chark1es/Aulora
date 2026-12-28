@@ -7,7 +7,7 @@ use objc2::{
     rc::{Allocated, Retained},
     runtime::AnyObject,
 };
-use objc2_foundation::{NSError, NSInteger, NSString};
+use objc2_foundation::{NSArray, NSError, NSInteger, NSString};
 
 /// How long something may take to appear, in seconds.
 const PATIENCE: f64 = 20.;
@@ -23,7 +23,13 @@ pub struct Element {
 pub enum Kind {
     Text,
     Field,
+    /// With several lines.
+    Area,
+    /// Whose text nobody sees.
+    Secret,
     Button,
+    /// Of a list.
+    Row,
     /// Of the keyboard on the screen.
     Key,
 }
@@ -48,18 +54,61 @@ impl App {
         }
     }
 
-    pub fn element(&self, kind: Kind, name: &str) -> Element {
+    fn all(&self, kind: Kind) -> Retained<AnyObject> {
         let app = &*self.0;
-        // SAFETY: queries that every app has, and one of them by a name.
-        let object = unsafe {
-            let all: Retained<AnyObject> = match kind {
+        // SAFETY: queries that every app has.
+        unsafe {
+            match kind {
                 Kind::Text => msg_send![app, staticTexts],
                 Kind::Field => msg_send![app, textFields],
+                Kind::Area => msg_send![app, textViews],
+                Kind::Secret => msg_send![app, secureTextFields],
                 Kind::Button => msg_send![app, buttons],
+                Kind::Row => msg_send![app, cells],
                 Kind::Key => msg_send![app, keys],
-            };
-            msg_send![&*all, objectForKeyedSubscript: &*NSString::from_str(name)]
+            }
+        }
+    }
+
+    /// The first whose name begins like this, for one that says more, such as how much is new
+    /// in it.
+    pub fn begins(&self, kind: Kind, name: &str) -> Element {
+        self.first(kind, "label BEGINSWITH %@", name)
+    }
+
+    pub fn contains(&self, kind: Kind, name: &str) -> Element {
+        self.first(kind, "label CONTAINS %@", name)
+    }
+
+    pub fn ends(&self, kind: Kind, name: &str) -> Element {
+        self.first(kind, "label ENDSWITH %@", name)
+    }
+
+    fn first(&self, kind: Kind, format: &str, name: &str) -> Element {
+        let all = self.all(kind);
+        let format = NSString::from_str(format);
+        let names = NSArray::from_retained_slice(&[NSString::from_str(name)]);
+        // SAFETY: a predicate with the one value that its format wants, and a query for it.
+        let object = unsafe {
+            let wanted: Retained<AnyObject> = msg_send![
+                class!(NSPredicate),
+                predicateWithFormat: &*format,
+                argumentArray: &*names
+            ];
+            let found: Retained<AnyObject> = msg_send![&*all, matchingPredicate: &*wanted];
+            msg_send![&*found, firstMatch]
         };
+        Element {
+            object,
+            name: name.into(),
+        }
+    }
+
+    pub fn element(&self, kind: Kind, name: &str) -> Element {
+        let all = self.all(kind);
+        // SAFETY: a query can be asked for one by its name.
+        let object =
+            unsafe { msg_send![&*all, objectForKeyedSubscript: &*NSString::from_str(name)] };
         Element {
             object,
             name: name.into(),
