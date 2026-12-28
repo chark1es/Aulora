@@ -1,0 +1,455 @@
+{
+  "envs": {
+    "key": {
+      "AULORA_ENCRYPTION_KEY": "ID9efZy72vkYN1Z1lLPS8RAvTm2Mq8rpCCdGZYSjwuE="
+    },
+    "urlKey": {
+      "AULORA_ENCRYPTION_KEY": " QF9-nbzb-hk4V3aVtNPyETBPbo2sy-oJKEdmhaTD4gE\n"
+    },
+    "version2": {
+      "AULORA_ENCRYPTION_KEY": "ID9efZy72vkYN1Z1lLPS8RAvTm2Mq8rpCCdGZYSjwuE=",
+      "AULORA_ENCRYPTION_KEY_VERSION": "2"
+    },
+    "version3": {
+      "AULORA_ENCRYPTION_KEY": "QF9+nbzb+hk4V3aVtNPyETBPbo2sy+oJKEdmhaTD4gE=",
+      "AULORA_ENCRYPTION_KEY_VERSION": "2026-12"
+    },
+    "instance": {
+      "INSTANCE_SECRET": "synthetic-instance-secret-é"
+    }
+  },
+  "roots": [
+    {
+      "env": "key",
+      "root": "97014b26b16b59023d151990e35dfede8da50ef42c995ce224af2d7b2f7b8afc"
+    },
+    {
+      "env": "urlKey",
+      "root": "f6e44c76182a13f78ff1e7ae3538b03987645977131220cb2041fa3b7a71d188"
+    },
+    {
+      "env": "version2",
+      "root": "97014b26b16b59023d151990e35dfede8da50ef42c995ce224af2d7b2f7b8afc"
+    },
+    {
+      "env": "version3",
+      "root": "f6e44c76182a13f78ff1e7ae3538b03987645977131220cb2041fa3b7a71d188"
+    },
+    {
+      "env": "instance",
+      "root": "c52f40d0f401ef54238efb2e715ca7788b2c77dc09f9fb1f213bb8bfd25e13bf"
+    }
+  ],
+  "strings": [
+    {
+      "name": "message under key",
+      "env": "key",
+      "context": {
+        "scope": "message",
+        "recordId": "k17channel"
+      },
+      "plaintext": "Ship it on Friday",
+      "sealed": "aulora-sse-v1.1.KJGCO_wFlu9Q-Soj.9ho9GkqLv36HNk1znS4itmDPPOZavn1BZLWldLrRwe_8",
+      "opened": "Ship it on Friday"
+    },
+    {
+      "name": "message under urlKey",
+      "env": "urlKey",
+      "context": {
+        "scope": "message",
+        "recordId": "k17channel"
+      },
+      "plaintext": "Ship it on Friday",
+      "sealed": "aulora-sse-v1.1.JG0-13hh0gtM1ea_.nC7utu6cd_YCsHIQ5enV-j9oAjv1q2C1ta3KLn4wynjZ",
+      "opened": "Ship it on Friday"
+    },
+    {
+      "name": "message under version2",
+      "env": "version2",
+      "context": {
+        "scope": "message",
+        "recordId": "k17channel"
+      },
+      "plaintext": "Ship it on Friday",
+      "sealed": "aulora-sse-v1.2.oMl683Q9jqfIMSLb.vpRs9jcNWr_sQIpb73-n1KostpO3y0Nx7-N2wEtltFaG",
+      "opened": "Ship it on Friday"
+    },
+    {
+      "name": "message under version3",
+      "env": "version3",
+      "context": {
+        "scope": "message",
+        "recordId": "k17channel"
+      },
+      "plaintext": "Ship it on Friday",
+      "sealed": "aulora-sse-v1.2026-12.nKU2j_CZysPEDd53.j6FJAQBrHbexAroUgmAdFheoQ6zyLs1q6-OiFS_FkmNK",
+      "opened": "Ship it on Friday"
+    },
+    {
+      "name": "message under instance",
+      "env": "instance",
+      "context": {
+        "scope": "message",
+        "recordId": "k17channel"
+      },
+      "plaintext": "Ship it on Friday",
+      "sealed": "aulora-sse-v1.1.GAFyq-x1hl9AaRqT.volSgv0TkadeQkPtoOz3SsmFCBaHCkJcHG9V36zi9W7-",
+      "opened": "Ship it on Friday"
+    },
+    {
+      "name": "empty",
+      "env": "key",
+      "context": {
+        "scope": "message",
+        "recordId": "k17channel"
+      },
+      "plaintext": "",
+      "sealed": "aulora-sse-v1.1.FN0uR2jRwns8RdYv.2_cIyoUJlwygl59L8E8AaQ",
+      "opened": ""
+    },
+    {
+      "name": "unicode",
+      "env": "key",
+      "context": {
+        "scope": "message",
+        "recordId": "k17channel"
+      },
+      "plaintext": "café 🦀 漢字\u0000\n",
+      "sealed": "aulora-sse-v1.1.kDlqY2Stfhe4oRJL.8e4vx-bgz2oCdLnrBke4oevIG3lqvhTKZyq1GUJK2tdOfLE",
+      "opened": "café 🦀 漢字\u0000\n"
+    },
+    {
+      "name": "byte order mark",
+      "env": "key",
+      "context": {
+        "scope": "message",
+        "recordId": "k17channel"
+      },
+      "plaintext": "﻿marked",
+      "sealed": "aulora-sse-v1.1.jBUm_-AJujO0fc7n.J2vriaMOBWzlHoT0E1pr6VuKQp9rRSFCZA",
+      "opened": "marked"
+    },
+    {
+      "name": "no record",
+      "env": "key",
+      "context": {
+        "scope": "channel.name"
+      },
+      "plaintext": "general",
+      "sealed": "aulora-sse-v1.1.CHFiG9zlds8w2QoD.oP93dDXLYCk4BhlX2sKrzxZEge1c3l4",
+      "opened": "general"
+    },
+    {
+      "name": "workspace salt",
+      "env": "key",
+      "context": {
+        "scope": "message",
+        "recordId": "k17channel",
+        "workspaceId": "ws-1"
+      },
+      "plaintext": "salted",
+      "sealed": "aulora-sse-v1.1.BE0et1hBsusstcaf.4mU6HAeb1A_eKFiFFu2MzL--dbyUog",
+      "opened": "salted"
+    },
+    {
+      "name": "file name",
+      "env": "key",
+      "context": {
+        "scope": "file.name"
+      },
+      "plaintext": "plan.pdf",
+      "sealed": "aulora-sse-v1.1.gKla01QdboeoEQK7.J63Ip9XN9U2V_wDKVv12kv_gT_lgrV-7",
+      "opened": "plan.pdf"
+    },
+    {
+      "name": "private note",
+      "env": "key",
+      "context": {
+        "scope": "userNote",
+        "recordId": "6:author:target"
+      },
+      "plaintext": "Met in Oslo",
+      "sealed": "aulora-sse-v1.1.fIUWb9B5qqOk7b5X.hg1m0YoL4KM4bRrP1Qtpk6HHc8GjQV2Q2G9f",
+      "opened": "Met in Oslo"
+    },
+    {
+      "name": "note title",
+      "env": "version2",
+      "context": {
+        "scope": "workspaceNote.page",
+        "recordId": "note1"
+      },
+      "plaintext": "Plan",
+      "sealed": "aulora-sse-v1.2.-OFSi8xVZj8gSfpz.i3p-2-qqRGJuBwhfHc5m0k_2n24",
+      "opened": "Plan"
+    },
+    {
+      "name": "note body",
+      "env": "version2",
+      "context": {
+        "scope": "workspaceNote.page",
+        "recordId": "note1"
+      },
+      "plaintext": "# Plan\n\n- one",
+      "sealed": "aulora-sse-v1.2.9L0OJ0ixolscJbYP.BbsAS27Hf2KiPmAWtlORHRbzy-dDMGwpbk8kAIA",
+      "opened": "# Plan\n\n- one"
+    },
+    {
+      "name": "bot environment",
+      "env": "key",
+      "context": {
+        "scope": "bot.env",
+        "recordId": "bot1"
+      },
+      "plaintext": "{\"API_TOKEN\":\"synthetic\"}",
+      "sealed": "aulora-sse-v1.1.cBlKQ0SNXveYgfIr.ZGxutmVgpFAJfqUiPrqR5SF3Lc-NwLpxTDaZVITR1wvR1wcGuoXYNK0",
+      "opened": "{\"API_TOKEN\":\"synthetic\"}"
+    },
+    {
+      "name": "bot source",
+      "env": "version3",
+      "context": {
+        "scope": "bot.file",
+        "recordId": "bot1"
+      },
+      "plaintext": "print('hi')\n",
+      "sealed": "aulora-sse-v1.2026-12.bPUG38DpmhOUXa7H.nCuiWmJ9oysCnq_knm1RHpWDBPAlhFmeuqTAgA",
+      "opened": "print('hi')\n"
+    }
+  ],
+  "blobs": [
+    {
+      "name": "file under key",
+      "env": "key",
+      "context": {
+        "scope": "file.bytes",
+        "recordId": "kg2upload"
+      },
+      "plaintext": "ZIOiweD/Hj1ce5q52PcWNVRzkrHQ7w4tTGuKqcjnBiVEY4KhwN/+HTxbepm41/YVNFNykbDP7g0sS2qJqMfmBSRDYoGgv979HDtaeZi31vUUM1JxkK/O7QwrSmmIp8blBCNCYQ==",
+      "sealed": "AAAAOXsidiI6MSwia3YiOiIxIiwiYSI6IkFFUy0yNTYtR0NNIiwiaSI6IjZGRkMtN3pGVnE4UXVlcmoifTowZfKpGLKqwLA55SwQgmvjmgWjLybYeVmtSWMDW0taj2JVgU3Akr1rJ9jDgZDB9y9j+kQ7xvUxc+1N2Yord553mDQg0b7JThGOKsRJrzPUYBN9mGEW0zNBmqt6ce2az8SuSmw2FAoZg1AsYYBpVci1BTGs"
+    },
+    {
+      "name": "file under urlKey",
+      "env": "urlKey",
+      "context": {
+        "scope": "file.bytes",
+        "recordId": "kg2upload"
+      },
+      "plaintext": "ZIOiweD/Hj1ce5q52PcWNVRzkrHQ7w4tTGuKqcjnBiVEY4KhwN/+HTxbepm41/YVNFNykbDP7g0sS2qJqMfmBSRDYoGgv979HDtaeZi31vUUM1JxkK/O7QwrSmmIp8blBCNCYQ==",
+      "sealed": "AAAAOXsidiI6MSwia3YiOiIxIiwiYSI6IkFFUy0yNTYtR0NNIiwiaSI6IjVDMy1semdoa3NzTWxhWl8ifbX8fjylT6RD1p4R2cmXqvOV5AoRGatapwwL1s7GB/CJMHW5Sb5Hd6C5Wtahl335FmKjuSe9fxi4T7jaHpDapYBJGqpqSExz6mslKdOPYygzClFDg2mKDzGHioRzepbFJQtiipiuAjxRcjdebsdEYPNCpfL7"
+    },
+    {
+      "name": "file under version2",
+      "env": "version2",
+      "context": {
+        "scope": "file.bytes",
+        "recordId": "kg2upload"
+      },
+      "plaintext": "ZIOiweD/Hj1ce5q52PcWNVRzkrHQ7w4tTGuKqcjnBiVEY4KhwN/+HTxbepm41/YVNFNykbDP7g0sS2qJqMfmBSRDYoGgv979HDtaeZi31vUUM1JxkK/O7QwrSmmIp8blBCNCYQ==",
+      "sealed": "AAAAOXsidiI6MSwia3YiOiIyIiwiYSI6IkFFUy0yNTYtR0NNIiwiaSI6IllJazZzelQ5VG1lSThlS2IifRQ/jONQsrTBR38cyX/3fAALxLPNljvG5YwZ1wz8qh1VMK9cVIDmvPfJ/B+h8HrLkorY3tV41Ltf83i4yJF+XK3L0GIWeAirNA+iNhq0WfYVe85xH9ficIuYXx8MNV7LXpZbQhdDRefNaeb9Udt9xgMQkviL"
+    },
+    {
+      "name": "file under version3",
+      "env": "version3",
+      "context": {
+        "scope": "file.bytes",
+        "recordId": "kg2upload"
+      },
+      "plaintext": "ZIOiweD/Hj1ce5q52PcWNVRzkrHQ7w4tTGuKqcjnBiVEY4KhwN/+HTxbepm41/YVNFNykbDP7g0sS2qJqMfmBSRDYoGgv979HDtaeZi31vUUM1JxkK/O7QwrSmmIp8blBCNCYQ==",
+      "sealed": "AAAAP3sidiI6MSwia3YiOiIyMDI2LTEyIiwiYSI6IkFFUy0yNTYtR0NNIiwiaSI6IlhHWDJUN0JaaW9PRXpaNDMifa/AHAuqeqn+XCgsfGPsfe7l+otYTE6AzIKnHxeVdL/Wfw0UXGT7uiiygRTAiHVRnZ7CVNqgSsYMLFnTmTWeGPr4Y7gKttJS2tdoy4fc8zEOoWM+ss9EVtGQNQWN9sU+8nztG2X/1V9Lyc15qbbW+hpUIc+3"
+    },
+    {
+      "name": "file under instance",
+      "env": "instance",
+      "context": {
+        "scope": "file.bytes",
+        "recordId": "kg2upload"
+      },
+      "plaintext": "ZIOiweD/Hj1ce5q52PcWNVRzkrHQ7w4tTGuKqcjnBiVEY4KhwN/+HTxbepm41/YVNFNykbDP7g0sS2qJqMfmBSRDYoGgv979HDtaeZi31vUUM1JxkK/O7QwrSmmIp8blBCNCYQ==",
+      "sealed": "AAAAOXsidiI6MSwia3YiOiIxIiwiYSI6IkFFUy0yNTYtR0NNIiwiaSI6IjJNRXlhNncxUmg4QUtkcFQife+gsmpy+pngBWHqi1GRYKg8DYo1aFRFSivVz/8yPMknntFdQ8qk9XLNCcKTJnb4eP/NbyVNN0o4tHX4pknoK8UaeYJbi8yYDByoCzWCOgApf1oj9qCwY/9kpazTYHMmeYr2KGge/Dq/P6LXjJ8DScm2LM4A"
+    },
+    {
+      "name": "empty file",
+      "env": "key",
+      "context": {
+        "scope": "file.bytes",
+        "recordId": "kg2upload"
+      },
+      "plaintext": "",
+      "sealed": "AAAAOXsidiI6MSwia3YiOiIxIiwiYSI6IkFFUy0yNTYtR0NNIiwiaSI6IjFKM3VCeWlSZ2p2OEJaYnYifdcy2oBTnsyP2exkG9XZKkQ="
+    },
+    {
+      "name": "block-aligned file",
+      "env": "key",
+      "context": {
+        "scope": "file.bytes",
+        "recordId": "kg2upload"
+      },
+      "plaintext": "QF9+nbzb+hk4V3aVtNPyETBPbo2sy+oJKEdmhaTD4gEgP159nLva+Rg3VnWUs9LxEC9ObYyryukIJ0ZlhKPC4Q==",
+      "sealed": "AAAAOXsidiI6MSwia3YiOiIxIiwiYSI6IkFFUy0yNTYtR0NNIiwiaSI6IlVQa3FJeVJ0UHRkNFlkSUwifTA/uAK6HMCcWeZOl3JCowi24wRX5lkPU65ju+1H/mCht2uEUoi8xKpLc5FVbMm8JXPIgK+kmZ6iMayRURvkoQZRJnAWAzNguhJVZrOdriDA"
+    },
+    {
+      "name": "thumbnail",
+      "env": "key",
+      "context": {
+        "scope": "file.bytes",
+        "recordId": "kg2upload:thumb"
+      },
+      "plaintext": "KUhnhqXE4wIhQF9+nbzb+hk4V3aVtNPyETBPbo2sy+oJKEdmhaTD4gE=",
+      "sealed": "AAAAOXsidiI6MSwia3YiOiIxIiwiYSI6IkFFUy0yNTYtR0NNIiwiaSI6IlROWG12NkRKZXZOMFBZNm4ifek9Kiq5RMvbCyMtE0131mBK+xke/hhhdS4xCUVgQE5jQW2Enm73bWwGMGI7z3IDTrH5pteh4cLcLQ=="
+    }
+  ],
+  "passwords": [
+    {
+      "password": "correct horse battery",
+      "hash": "4bea8f2b18ff7d8cbc9896467467ccff:6ab2ca6c6c2b40e0711f5a3c8bbb08284dc8feb8c3cfb569b646f116aca1847421d295c95d89a7f1ebab2f993bafb9563b415635cc4c91955e6efdb9baefbd18"
+    },
+    {
+      "password": "oﬃce café Ａ",
+      "hash": "d33cde6023fcf855457e833b5aed9f67:78c01ddc4a019e156f4dccd1ec7b148958e4468a54c7478ac085139ce9a137979113e6a90bc52ebb62bed973411ec3679f6e090df12e1dcfca372c0f1acae1ab"
+    },
+    {
+      "password": " spaces ",
+      "hash": "505d4cd62979522148e5d9d7e39ae7dc:baa249d6fac500640a220f3fc56570e6064f19f9c95cf9314b417eb46287e582a81069865a13603ff127dff3f4d6e27a786b71844cd00713fda69430362aa30b"
+    }
+  ],
+  "factor": {
+    "authSecret": "synthetic-better-auth-secret-0123456789",
+    "secret": "abcdefghijklmnopqrstuvwxyzABCDEF",
+    "codes": [
+      "aaaaa-bbbbb",
+      "ccccc-ddddd",
+      "eeeee-fffff"
+    ],
+    "sealedSecret": "c83122db9ca5368ff099cac3c40dde77180172abec75865f677dc43fa009213a9a694b0c1966f84273d4b7bca71c6518be3c0a6f7ae5f4f53254b8fa81b36e7a57236b7193711607",
+    "sealedCodes": "40691a9314dd2e4768d1c27b3c45d62f90396a6364ad7e1731f64d29562316ae5611e6260990e2270c7f571c598dc902c5b72cf3c521929c1ed5cde99e2557caeff2163b31159ba3fe89f365f2b6a2c9518f97"
+  },
+  "providers": [
+    {
+      "env": {
+        "AULORA_KEK_WRAPPED": "vault:v1:c3ludGhldGlj",
+        "AULORA_EKM_PROVIDER": "vault",
+        "VAULT_TOKEN": "synthetic-token",
+        "VAULT_ADDR": "http://vault:8200/"
+      },
+      "response": {
+        "data": {
+          "plaintext": "ID9efZy72vkYN1Z1lLPS8RAvTm2Mq8rpCCdGZYSjwuE="
+        }
+      },
+      "request": {
+        "url": "http://vault:8200/v1/transit/decrypt/aulora-kek",
+        "headers": {
+          "content-type": "application/json",
+          "x-vault-token": "synthetic-token"
+        },
+        "body": "{\"ciphertext\":\"vault:v1:c3ludGhldGlj\"}"
+      },
+      "root": "203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1"
+    },
+    {
+      "env": {
+        "AULORA_KEK_WRAPPED": "vault:v1:c3ludGhldGlj",
+        "AULORA_EKM_PROVIDER": "vault",
+        "VAULT_TOKEN": "synthetic-token",
+        "VAULT_ADDR": "https://vault.example.test/base//",
+        "VAULT_NAMESPACE": "team-a",
+        "VAULT_TRANSIT_MOUNT": "keys",
+        "AULORA_EKM_KEY_ID": "my-kek"
+      },
+      "response": {
+        "data": {
+          "plaintext": "QF9+nbzb+hk4V3aVtNPyETBPbo2sy+oJKEdmhaTD4gE="
+        }
+      },
+      "request": {
+        "url": "https://vault.example.test/base/v1/keys/decrypt/my-kek",
+        "headers": {
+          "content-type": "application/json",
+          "x-vault-token": "synthetic-token",
+          "x-vault-namespace": "team-a"
+        },
+        "body": "{\"ciphertext\":\"vault:v1:c3ludGhldGlj\"}"
+      },
+      "root": "405f7e9dbcdbfa1938577695b4d3f211304f6e8daccbea0928476685a4c3e201"
+    },
+    {
+      "env": {
+        "AULORA_KEK_WRAPPED": "vault:v1:c3ludGhldGlj",
+        "AULORA_EKM_PROVIDER": "http",
+        "EKM_PROXY_URL": "https://ekm.example.test/"
+      },
+      "response": {
+        "key": "ID9efZy72vkYN1Z1lLPS8RAvTm2Mq8rpCCdGZYSjwuE="
+      },
+      "request": {
+        "url": "https://ekm.example.test/v1/unwrap",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"wrappedKey\":\"vault:v1:c3ludGhldGlj\",\"kekId\":\"aulora-kek\"}"
+      },
+      "root": "203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1"
+    },
+    {
+      "env": {
+        "AULORA_KEK_WRAPPED": "vault:v1:c3ludGhldGlj",
+        "AULORA_EKM_PROVIDER": "http",
+        "EKM_PROXY_URL": "https://ekm.example.test/",
+        "EKM_PROXY_TOKEN": "synthetic-proxy"
+      },
+      "response": {
+        "key": "ID9efZy72vkYN1Z1lLPS8RAvTm2Mq8rpCCdGZYSjwuE"
+      },
+      "request": {
+        "url": "https://ekm.example.test/v1/unwrap",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer synthetic-proxy"
+        },
+        "body": "{\"wrappedKey\":\"vault:v1:c3ludGhldGlj\",\"kekId\":\"aulora-kek\"}"
+      },
+      "root": "203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1"
+    },
+    {
+      "env": {
+        "AULORA_KEK_WRAPPED": "vault:v1:c3ludGhldGlj",
+        "AULORA_EKM_PROVIDER": "gcp-kms",
+        "EKM_PROXY_TOKEN": "synthetic-access",
+        "GCP_KMS_KEY_NAME": "https://cloudkms.googleapis.com/v1/projects/p/locations/l/keyRings/r/cryptoKeys/k"
+      },
+      "response": {
+        "plaintext": "ID9efZy72vkYN1Z1lLPS8RAvTm2Mq8rpCCdGZYSjwuE="
+      },
+      "request": {
+        "url": "https://cloudkms.googleapis.com/v1/projects/p/locations/l/keyRings/r/cryptoKeys/k:decrypt",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer synthetic-access"
+        },
+        "body": "{\"ciphertext\":\"vault:v1:c3ludGhldGlj\"}"
+      },
+      "root": "203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1"
+    },
+    {
+      "env": {
+        "AULORA_KEK_WRAPPED": "vault:v1:c3ludGhldGlj",
+        "AULORA_EKM_PROVIDER": "aws-kms",
+        "AWS_REGION": "eu-west-1",
+        "AWS_KMS_KEY_ID": "arn:aws:kms:eu-west-1:000000000000:key/synthetic"
+      },
+      "response": {
+        "Plaintext": "ID9efZy72vkYN1Z1lLPS8RAvTm2Mq8rpCCdGZYSjwuE="
+      },
+      "request": {
+        "url": "https://kms.eu-west-1.amazonaws.com/",
+        "headers": {
+          "content-type": "application/x-amz-json-1.1",
+          "x-amz-target": "TrentService.Decrypt"
+        },
+        "body": "{\"CiphertextBlob\":\"vault:v1:c3ludGhldGlj\",\"KeyId\":\"arn:aws:kms:eu-west-1:000000000000:key/synthetic\"}"
+      },
+      "root": "203f5e7d9cbbdaf91837567594b3d2f1102f4e6d8cabcae90827466584a3c2e1"
+    }
+  ]
+}
