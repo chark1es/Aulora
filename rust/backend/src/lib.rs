@@ -55,7 +55,9 @@ pub use chat::{Happening, MessageHook, Posted};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
 pub use error::{Error, Result};
-pub use files::{PAGE_WORKER, WORKER, WorkerHealth, document_worker, examine_workers, page_worker};
+pub use files::{
+    PAGE_WORKER, WORKER, WorkerHealth, document_worker, examine_pages, examine_workers, page_worker,
+};
 pub use http::COOKIE;
 pub use identity::{issue_setup_token, recover_factor, seed_owner};
 pub use jobs::{Run, run_next, spawn_workers};

@@ -1,6 +1,7 @@
 # The three images of a 2.0 server. Build with `rust/` as the context:
 #   docker build -f rust/deploy/Dockerfile --target server -t aulora-server rust
-FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS build
+FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS rust
+FROM rust AS build
 # The image has exactly this toolchain, so nothing is downloaded for it.
 ENV RUSTUP_TOOLCHAIN=1.100.0
 WORKDIR /src
@@ -16,9 +17,26 @@ RUN --mount=type=cache,target=/src/target --mount=type=cache,target=/usr/local/c
     cargo build --release --locked -p aulora-backend --features "$FEATURES" \
   && cp target/release/aulora /aulora
 
+# PDFium draws pages for the web and phones, in a process that can reach nothing. The version
+# and both checksums are those of pdf-pages/fetch.sh and pdf-pages/pdfium.sha256.
+FROM scratch AS pdfium-amd64
+ADD --checksum=sha256:c6574db9540041abed514ec5ab51a764a281b9c36bee764b81397ac39ead63a8 \
+  https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-linux-x64.tgz /pdfium.tgz
+FROM scratch AS pdfium-arm64
+ADD --checksum=sha256:2aa7b6864f8640a3d529ccbb9658c57c43a95eb311e0e6eafcf663dd44ae5842 \
+  https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-linux-arm64.tgz /pdfium.tgz
+FROM pdfium-${TARGETARCH} AS pdfium-archive
+FROM rust AS pdfium
+COPY --from=pdfium-archive /pdfium.tgz /pdfium.tgz
+RUN mkdir /pdfium && tar -xzf /pdfium.tgz -C /pdfium --no-same-owner \
+  && install -Dm 0644 /pdfium/lib/libpdfium.so /out/usr/lib/aulora/libpdfium.so \
+  && mkdir -p /out/licenses && cp -R /pdfium/licenses /out/licenses/pdfium \
+  && cp /pdfium/LICENSE /out/licenses/pdfium/LICENSE && chmod -R a+rX /out
+
 # No shell, no package manager, and an account without rights.
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS server
 COPY --from=build /aulora /aulora
+COPY --from=pdfium /out/ /
 COPY crates/ui-gpui/assets/fonts/dmsans-OFL.txt /licenses/dmsans-OFL.txt
 USER 65532:65532
 EXPOSE 38200

@@ -6,7 +6,9 @@
 //! server believes nothing that comes back, and makes the pictures from bare pixels.
 use super::{
     act::{Act, version},
-    busy, engines, from_log, hold,
+    busy,
+    engines::{self, WorkerHealth},
+    from_log, hold,
     host::actor,
     log,
 };
@@ -210,6 +212,43 @@ fn rest<P: Send + 'static>(slot: &Arc<Turn<Slot<P>>>, used: u64, idle: Duration)
             let _ = tokio::task::spawn_blocking(move || drop(open)).await;
         }
     });
+}
+
+/// Draws an empty page and says how that went, for `aulora doctor`.
+pub async fn examine_pages(state: &State) -> (WorkerHealth, String) {
+    let desk = Desk::of(state);
+    if !desk.library.is_file() {
+        let why = "PDFium isn't there, so the web and phones can't show pages of a PDF. Check \
+                   PDFIUM_LIBRARY if it is set";
+        return (WorkerHealth::Warning, why.into());
+    }
+    let setup = desk.setup(0);
+    let drawn = tokio::task::spawn_blocking(move || {
+        let mut open = Open::open(&setup, &aulora_pdf::blank(), None)?;
+        draw(&mut open, 0, WIDTHS[0]).map(|_| open.guard())
+    });
+    match drawn.await {
+        Ok(Ok(guard)) if guard.closed && guard.ends => {
+            let held = "the process that draws pages works, and can open nothing";
+            (WorkerHealth::Ok, held.into())
+        }
+        Ok(Ok(guard)) if guard.closed => {
+            let held = "the process that draws pages works, but this system has only a part of \
+                        what keeps it in";
+            (WorkerHealth::Warning, held.into())
+        }
+        Ok(Ok(_)) => {
+            let why = "this system can't close the process that draws pages, so none are drawn. \
+                       Use Linux 6.7 or later, and a container runtime that allows both Landlock \
+                       and seccomp";
+            (WorkerHealth::Warning, why.into())
+        }
+        Ok(Err(fault)) => (
+            WorkerHealth::Broken,
+            format!("no page can be drawn: {fault}"),
+        ),
+        Err(_) => (WorkerHealth::Broken, "no page can be drawn".into()),
+    }
 }
 
 fn faulty(fault: &Fault) -> Error {

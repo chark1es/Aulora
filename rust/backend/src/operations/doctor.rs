@@ -8,7 +8,7 @@ use super::{
 use crate::{
     Env, Outbound, Reply, Request, State, WorkerHealth, administration,
     attachments::room,
-    connections, examine_workers,
+    connections, examine_pages, examine_workers,
     keys::{explain, may_pass},
     mail::{self, Seen},
 };
@@ -66,9 +66,10 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
         None => state.outbound().clone(),
     };
     let env = environment(state).await;
-    let (stored, documents, relayed, livekit, turn) = tokio::join!(
+    let (stored, documents, pages, relayed, livekit, turn) = tokio::join!(
         storage(state),
         documents(state),
+        pages(state),
         push(state, &env, &outbound),
         calls(state, &outbound),
         relays(state, &env, effort == Effort::Full),
@@ -80,6 +81,7 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.push(stored);
     findings.extend(deleted_files(state).await);
     findings.push(documents);
+    findings.push(pages);
     let sign_in = !matches!(effort, Effort::Regular { sign_in: false });
     findings.push(smtp(state, sign_in).await);
     findings.extend([relayed, livekit]);
@@ -267,12 +269,21 @@ async fn deleted_files(state: &State) -> Option<Finding> {
 /// Starts the process that reads documents once, and says what it could still open.
 async fn documents(state: &State) -> Finding {
     let (health, said) = examine_workers(state).await;
-    let level = match health {
+    finding("documents", level(health), said)
+}
+
+/// The same for the one that draws pages.
+async fn pages(state: &State) -> Finding {
+    let (health, said) = examine_pages(state).await;
+    finding("pages", level(health), said)
+}
+
+fn level(health: WorkerHealth) -> Level {
+    match health {
         WorkerHealth::Ok => Level::Ok,
         WorkerHealth::Warning => Level::Warning,
         WorkerHealth::Broken => Level::Broken,
-    };
-    finding("documents", level, said)
+    }
 }
 
 async fn smtp(state: &State, sign_in: bool) -> Finding {

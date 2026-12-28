@@ -1,6 +1,7 @@
 //! Pages that the server draws, with the real PDFium. `AULORA_PDFIUM` names its library.
 use super::{scripted::Gate, *};
 use aulora_api::files::{GetPageText, GetPages, Pages, Person, Share};
+use aulora_backend::examine_pages;
 use image::RgbImage;
 use reqwest::StatusCode;
 
@@ -58,6 +59,11 @@ async fn a_client_without_a_renderer_gets_pictures_and_text() {
     let Some(world) = drawing(&[]).await else {
         return;
     };
+    let (level, said) = examine_pages(&world.server.state).await;
+    // Only Linux has everything that keeps the process in.
+    #[cfg(target_os = "linux")]
+    assert_eq!(level, WorkerHealth::Ok, "{said}");
+    assert_ne!(level, WorkerHealth::Broken, "{said}");
     // A red square in the top left corner of a page of 200 by 100 points.
     let small = world.pdf(1, &simple("")).await;
     let pages = world.pages("theo", 1, small).await.unwrap();
@@ -208,5 +214,8 @@ async fn a_server_without_pdfium_says_so() {
     let head = world.pdf(1, &simple("")).await;
     let refused = world.pages("mira", 1, head).await.unwrap_err();
     assert_eq!(refused.code, Code::Unavailable);
+    let (level, said) = examine_pages(&world.server.state).await;
+    assert_eq!(level, WorkerHealth::Warning);
+    assert!(said.contains("PDFIUM_LIBRARY"));
     world.server.close().await;
 }
