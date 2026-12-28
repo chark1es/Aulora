@@ -1,4 +1,8 @@
 name: Rust Android spike
+# A release doesn't count a run of a part. release.py knows it by the beginning of this name.
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && inputs.faults &&
+  format('Only a part: faults {0}', inputs.faults) || '' }}
 
 on:
   # rust-tests.yml calls it, by a label or at night.

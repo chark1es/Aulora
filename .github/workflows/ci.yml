@@ -1,4 +1,8 @@
 name: CI
+# A release doesn't count a run of a part. release.py knows it by the beginning of this name.
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && !inputs.native &&
+  format('Only a part: native {0}', inputs.native) || '' }}
 
 on:
   pull_request:

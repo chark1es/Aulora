@@ -5,7 +5,7 @@
 
 Everything under the GPL or LGPL, in exactly the versions of the lists, as files for a release:
 aulora-sources-1.tar and so on, and aulora-sources.txt, which says what is where. If a source
-can't be found, --strict stops, and otherwise it is only said.
+can't be found, --strict stops, as for everything that becomes public. Otherwise it is only said.
 
   collect.py texts <folder with the files of an image of Alpine> <licenses/alpine>
 
@@ -246,7 +246,7 @@ def archive(folder, out, strict):
     if not archives.number:
         raise Missing("there is no source at all")
     if missing and strict:
-        raise Missing("a final version needs all of its sources")
+        raise Missing("whatever becomes public needs all of its sources")
 
 
 NAMED = re.compile(r"(?:LICEN[CS]E|COPYING|COPYRIGHT|PATENTS)(?:[.-][A-Za-z0-9-]+)*|README\.ijg", re.I)

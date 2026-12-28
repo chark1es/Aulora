@@ -65,7 +65,7 @@ gh workflow run rust-release.yml --ref aulora-2.0.0 -f publish=aulora-2.0.0 # th
 | `plan` | Decides whether this may go out, and says everything that stands against it |
 | `web` | The web client, once for both processors |
 | `images` | `server`, `tools`, `proxy`, `push` and `speech` for amd64 and arm64, on machines of that kind, with an SBOM each and [the list of their packages](../../rust/deploy/release/sources.py) with the place of each source |
-| `sources` | [Gets the sources](../../rust/deploy/release/collect.py) of everything in the images under the GPL or LGPL, about 900 MB. If one can't be found, a final version stops, and a preview only says so |
+| `sources` | [Gets the sources](../../rust/deploy/release/collect.py) of everything in the images under the GPL or LGPL, about 900 MB. If one can't be found, nothing becomes public, a preview neither. A dry run only says so |
 | `programs` | `auloractl` for Linux, macOS and Windows |
 | `inventory` | Compares the licence inventory, then writes the licence texts and an SBOM of our programs |
 | `desktop`, `android`, `ios` | [Their places](#the-other-platforms) |
@@ -94,7 +94,7 @@ It ends before `publish` and keeps `release-files` and `release-images` for 30 d
 1. somebody starts it on a **tag** `aulora-2.…` of a commit on `main`,
 2. and **types that tag**,
 3. **every workflow has passed on exactly that commit, by its own name**. Only `CI` runs there by itself, and the
-   nightly "Rust tests" don't count. `plan` prints the command for each. Start them all once the tag exists,
+   nightly "Rust tests" don't count, nor does a run with only a part of the tests, or one of a pull request. `plan` prints the command for each. Start them all once the tag exists,
 4. the environment `rust-release` **has a reviewer**. GitHub makes a missing environment by itself and lets
    everything pass, so `plan` asks for the reviewer first,
 5. that person **agrees**, after they have seen the files. Only then does a job see the signing key.
@@ -174,10 +174,9 @@ the channels of 1.x, people whose server hasn't moved are locked out. So these a
 | `AULORA_ANDROID_PAGE` | Where people join it. It goes onto the page |
 | `AULORA_IOS_GROUP` | The group in TestFlight that gets 2.x |
 | `AULORA_IOS_PAGE` | Its invitation. It goes onto the page |
-| `STORES_SERVE_2` | `true` says that the old channels are for 2.x now. 1.x then sends nothing there any more |
 
-A final version needs the first four, and the run shows them to whoever approves it. If one of them is a channel of
-1.x, it also needs `STORES_SERVE_2=true`.
+A final version needs all four, and the run shows them to whoever approves it. It refuses a channel of 1.x, and nothing
+changes that.
 
 The upload itself is part of the Android and iOS work: a job after `publish` that reads these variables. **Version
 codes and build numbers have to be above every one that 1.x will still use**, because Google Play gives a phone the highest
@@ -243,7 +242,8 @@ Everything begins at the repository, under **Settings**.
          `AULORA_RELEASE_PRIVATE_KEY` and the first private half. Never as a secret of the repository, where every workflow
          could read it.
       2. *Secrets and variables → Actions → Variables → New repository variable*, with the name `AULORA_RELEASE_KEYS` and
-         both public halves, with a comma between them and no space.
+         both public halves, with a comma between them and no space. `plan` refuses anything but different public keys, at
+         least two, because nobody would notice a mistake in the spare one before it is needed.
       3. Put both private halves somewhere offline. **Whoever loses them can't update any server again** except by hand.
 - [ ] **The tags of 2.x are yours.** *Rules → Rulesets → New ruleset → New tag ruleset*.
       1. Name it "Releases of 2.x", and set *Enforcement status* to **Active**.

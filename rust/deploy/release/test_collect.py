@@ -116,7 +116,10 @@ class Collect(unittest.TestCase):
         for line in names:
             self.assertIn(f"aulora-sources-1.tar  {line.removeprefix('aulora-sources/')}", text)
 
-    def test_a_missing_source_stops_only_a_final_version(self):
+    def test_a_missing_source_stops_whatever_becomes_public(self):
+        root = pathlib.Path(__file__).resolve().parents[3]
+        workflow = (root / ".github/workflows/rust-release.yml").read_text()
+        self.assertIn("STRICT: ${{ needs.plan.outputs.publish == 'true' && '--strict' || '' }}", workflow)
         self.debian()
         lists = self.lists(tools=[row("Debian", "tiny1", "tiny", "1:1.0-1"), row("Debian", "gone", "gone", "2")])
         self.assertIn("gone 2\n  for gone in aulora-tools\n  MISSING", self.collect(lists))

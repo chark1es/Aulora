@@ -68,7 +68,6 @@ jobs:
           AULORA_IOS_GROUP: ${{ vars.AULORA_IOS_GROUP }}
           AULORA_RELEASE_CALLS: ${{ vars.AULORA_RELEASE_CALLS }}
           PLAY_TRACK: ${{ vars.PLAY_TRACK }}
-          STORES_SERVE_2: ${{ vars.STORES_SERVE_2 }}
           TZ: UTC
         run: |
           git fetch -q origin main:refs/remotes/origin/main
@@ -193,8 +192,9 @@ jobs:
         with: { pattern: lists-*, merge-multiple: true, path: "${{ runner.temp }}/lists" }
       - name: Get them
         env:
-          # A final version needs all of them. A preview says which are missing.
-          STRICT: ${{ needs.plan.outputs.prerelease == 'false' && '--strict' || '' }}
+          # Whatever becomes public needs all of them, a preview too: the offer beside it says that
+          # they are there. A dry run says which are missing.
+          STRICT: ${{ needs.plan.outputs.publish == 'true' && '--strict' || '' }}
         run: |
           python3 -B rust/deploy/release/collect.py archive "$RUNNER_TEMP/lists" "$RUNNER_TEMP/sources" ${STRICT:+"$STRICT"}
           ls -lh "$RUNNER_TEMP/sources"

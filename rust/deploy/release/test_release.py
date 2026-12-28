@@ -1,4 +1,5 @@
 """Tests of release.py, without a network and without a build."""
+import base64
 import hashlib
 import io
 import json
@@ -20,15 +21,25 @@ DATE = "2026-12-28T00:00:00Z"
 STORES = {name: f"https://example.com/{name}" for both in release.STORES.values() for name in both}
 
 
+# Two public keys that nobody has the private halves of.
+KEYS = ",".join(base64.b64encode(bytes([number]) * 32).decode() for number in (1, 2))
+
+
+def parts_with(*ready):
+    """The parts as if these apps were ready. What parts.json says today has to change nothing
+    here: these tests run before every release."""
+    return {name: {**part, "ready": name in ready or not part["workflow"]}
+            for name, part in release.read_parts().items()}
+
+
 def facts(**changes):
-    parts = {name: {**part, "ready": True} for name, part in release.read_parts().items()}
     return {
         "version": "2.0.0", "tag": "aulora-2.0.0", "ref": "refs/tags/aulora-2.0.0",
         "confirmed": "aulora-2.0.0", "strays": [], "stores": STORES,
-        "old_track": "alpha", "stores_serve_2": False,
+        "old_track": "alpha",
         "on_main": True, "published": ["aulora-2.0.0-rc.1"], "notes": True, "offer": True,
-        "checks": dict.fromkeys(release.WORKFLOWS, "success"), "reviewers": [1], "keys": "key",
-        "parts": parts, **changes,
+        "checks": dict.fromkeys(release.WORKFLOWS, "success"), "reviewers": [1], "keys": KEYS,
+        "parts": parts_with(*release.APPS), **changes,
     }
 
 
@@ -55,7 +66,11 @@ class Plan(unittest.TestCase):
             ({"offer": False}, "source-offer.txt"),
             ({"reviewers": []}, "asks nobody"),
             ({"keys": ""}, "AULORA_RELEASE_KEYS"),
-            ({"parts": release.read_parts()}, "desktop isn't ready"),
+            ({"keys": KEYS.split(",")[0]}, "needs two different keys"),
+            ({"keys": f"{KEYS.split(',')[0]} {KEYS.split(',')[0]}"}, "needs two different keys"),
+            ({"keys": KEYS[:-6]}, "something else than a public key in place 2"),
+            ({"keys": f"{KEYS},c2hvcnQ="}, "something else than a public key in place 3"),
+            ({"parts": parts_with()}, "desktop isn't ready"),
         ]:
             with self.assertRaisesRegex(Refused, re.escape(word)):
                 release.decide(facts(**change))
@@ -64,17 +79,55 @@ class Plan(unittest.TestCase):
             self.assertFalse(plan["publish"])
             self.assertTrue(word == "typed out" or word in "\n".join(why), word)
 
-    def test_the_owner_may_give_2x_the_old_channels(self):
+    def test_nothing_gives_2x_the_old_channels(self):
         stores = {**STORES, "AULORA_ANDROID_TRACK": "alpha", "AULORA_IOS_PAGE": release.OLD_INVITATION}
-        plan, _ = release.decide(facts(stores=stores, stores_serve_2=True))
-        self.assertTrue(plan["publish"])
+        with self.assertRaisesRegex(Refused, "android, ios would get 2.x in the channel of 1.x"):
+            release.decide(facts(stores=stores, stores_serve_2=True))
+        workflow = (release.ROOT / ".github/workflows/rust-release.yml").read_text()
+        self.assertNotIn("STORES_SERVE_2", workflow + (release.HERE / "release.py").read_text())
 
-    def test_a_preview_may_lack_parts(self):
+    def test_a_preview_may_lack_parts_and_a_final_version_none(self):
         tag = "aulora-2.0.0-rc.2"
-        rc = {"version": "2.0.0-rc.2", "tag": tag, "ref": f"refs/tags/{tag}", "confirmed": tag,
-              "parts": release.read_parts(), "stores": {}}
-        plan, _ = release.decide(facts(**rc))
-        self.assertEqual((plan["publish"], plan["prerelease"], plan["parts"]), (True, True, []))
+        rc = {"version": "2.0.0-rc.2", "tag": tag, "ref": f"refs/tags/{tag}", "confirmed": tag, "stores": {}}
+        for ready in ((), ("desktop",), ("android",), ("ios",), tuple(release.APPS)):
+            with self.subTest(ready):
+                parts = parts_with(*ready)
+                plan, why = release.decide(facts(**rc, parts=parts))
+                self.assertEqual((plan["publish"], plan["prerelease"], why), (True, True, []))
+                self.assertEqual(plan["parts"], list(ready))
+                missing = [name for name in release.APPS if name not in ready]
+                if missing:
+                    with self.assertRaises(Refused) as refused:
+                        release.decide(facts(parts=parts))
+                    found = re.findall(r"(\w+) isn't ready", str(refused.exception))
+                    self.assertEqual(found, missing)
+                else:
+                    self.assertTrue(release.decide(facts(parts=parts))[0]["publish"])
+
+    def test_a_run_of_a_part_counts_for_nothing(self):
+        def run(title, conclusion, event="workflow_dispatch", status="completed"):
+            return {"display_title": title, "conclusion": conclusion, "event": event, "status": status}
+        part = run("Only a part: simulation, seed 7", "success")
+        self.assertEqual(release.newest([part, run("Rust files", "failure")]), "failure")
+        self.assertEqual(release.newest([part, run("Rust files", "success")]), "success")
+        waits = run("Rust files", None, status="queued")
+        self.assertEqual(release.newest([waits, run("Rust files", "success")]), "queued")
+        # It leaves out what the change didn't touch.
+        self.assertIsNone(release.newest([part, run("A change", "success", "pull_request")]))
+        self.assertIsNone(release.newest([]))
+
+    def test_every_choice_of_a_required_workflow_is_in_its_name(self):
+        chosen = 0
+        for name in release.WORKFLOWS:
+            text = (release.ROOT / ".github/workflows" / name).read_text()
+            by_hand = re.search(r"^  workflow_dispatch:\n((?:    .*\n|\n)*)", text, re.M)[1]
+            choices = re.findall(r"^      ([\w-]+):", by_hand, re.M)
+            title = re.search(r"^run-name: >-\n((?:  .*\n)+)", text, re.M)
+            for choice in choices:
+                chosen += 1
+                self.assertTrue(title and f"inputs.{choice}" in title[1], f"{name}: {choice}")
+                self.assertIn(f"format('{release.PART} ", title[1])
+        self.assertGreater(chosen, 4)
 
     def test_only_a_final_version_may_follow_a_newer_preview(self):
         plan, _ = release.decide(facts(published=["aulora-2.0.1-rc.1", "aulora-2.0.0-rc.1"]))
@@ -109,14 +162,13 @@ class Plan(unittest.TestCase):
                 release.parse(bad)
 
     def test_a_release_says_which_apps_have_no_calls(self):
-        ready = {name: {**part, "ready": True} for name, part in release.read_parts().items()}
+        ready = parts_with(*release.APPS)
         phones = release.silent(ready, {"AULORA_RELEASE_CALLS": "true"})
         self.assertNotIn("Android", phones)
         # As the desktop's workflow says it now.
         self.assertEqual(release.silent(ready, {}), [*phones, "Android", "iPhone and iPad"])
         # Nobody misses calls in an app that isn't there.
-        self.assertEqual(release.silent(release.read_parts() | {
-            name: {**ready[name], "ready": False} for name in release.APPS}, {}), [])
+        self.assertEqual(release.silent(parts_with(), {}), [])
         said = release.no_calls(["Android"])
         about = {"notes": "What is new", "silent": ["Android"], "version": "2.0.0", "repo": "o/r"}
         self.assertTrue(release.front(about, []).startswith(said))
@@ -553,7 +605,7 @@ class Files(unittest.TestCase):
         return given
 
     def assemble(self, version, ready):
-        parts = {n: {**p, "ready": ready} for n, p in release.read_parts().items()}
+        parts = parts_with(*release.APPS if ready else ())
         out = self.place / "out"
         about = {"version": version, "commit": "c" * 40, "date": DATE, "repo": "Me/Aulora",
                  "notes": "What is new", "stores": STORES, "silent": []}
