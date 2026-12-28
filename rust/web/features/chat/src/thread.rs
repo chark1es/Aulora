@@ -14,7 +14,7 @@ use aulora_api::{
 };
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::Timeline;
+use aulora_web_ui::{Show, Timeline};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
 
 #[component]

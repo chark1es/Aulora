@@ -9,7 +9,7 @@ use aulora_client_board::received;
 use aulora_web_client::StreamUpdate;
 use aulora_web_identity::run;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Dialog, TextField, Toggle};
+use aulora_web_ui::{Dialog, For, Show, TextField, Toggle};
 use aulora_web_workspace::{PeoplePicker, workspace};
 use leptos::prelude::*;
 use serde::Deserialize;

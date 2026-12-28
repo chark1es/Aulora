@@ -5,7 +5,7 @@ use aulora_api::{
     people::{Choice as Wanted, GetProfile, GetStatus, SetBio, SetName, SetStatus, SetStatusText},
 };
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Choice, TextArea, TextField};
+use aulora_web_ui::{Choice, Show, TextArea, TextField};
 use leptos::{prelude::*, task::spawn_local};
 
 const CHOICES: [(&str, &str, Wanted); 4] = [

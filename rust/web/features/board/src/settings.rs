@@ -8,7 +8,7 @@ use aulora_client_board::{reordered, rights::Refusal};
 use aulora_web_client::new_id;
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
-use aulora_web_ui::{Confirm, Dialog, TextArea, TextField, Toggle, fresh_id};
+use aulora_web_ui::{Confirm, Dialog, For, Show, TextArea, TextField, Toggle, fresh_id};
 use aulora_web_workspace::PeoplePicker;
 use leptos::prelude::*;
 use std::collections::BTreeSet;

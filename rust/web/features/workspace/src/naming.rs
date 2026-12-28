@@ -4,7 +4,7 @@ use aulora_client_chat::{
     mentions::{complete, suggest, token},
     text::{from_utf16, to_utf16},
 };
-use aulora_web_ui::{Assist, fresh_id};
+use aulora_web_ui::{Assist, Show, fresh_id};
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*};
 
 const SUGGESTIONS: usize = 8;

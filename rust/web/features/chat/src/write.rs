@@ -12,7 +12,7 @@ use aulora_client_chat::{
     typing::line,
 };
 use aulora_web_shell::Draft;
-use aulora_web_ui::Composer;
+use aulora_web_ui::{Composer, Show};
 use aulora_web_workspace::{Naming, Suggestions, chat_stream, workspace};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
 use std::time::Duration;

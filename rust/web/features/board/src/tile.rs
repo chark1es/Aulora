@@ -6,6 +6,7 @@ use aulora_api::{
 };
 use aulora_client_board::{Step, day::days_left};
 use aulora_web_shell::Route;
+use aulora_web_ui::Show;
 use aulora_web_workspace::workspace;
 use js_sys::{Date, Object, Reflect};
 use leptos::{ev::KeyboardEvent, prelude::*};

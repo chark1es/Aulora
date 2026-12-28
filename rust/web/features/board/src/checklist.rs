@@ -3,7 +3,7 @@ use crate::{card::Whole, words::LineForm};
 use aulora_api::board::ChecklistItem;
 use aulora_client_board::{Change, ItemChange, Writing};
 use aulora_web_client::new_id;
-use aulora_web_ui::{Dialog, TextField, Toggle};
+use aulora_web_ui::{Dialog, For, Show, TextField, Toggle};
 use leptos::prelude::*;
 
 #[component]
