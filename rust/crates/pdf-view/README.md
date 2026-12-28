@@ -29,7 +29,8 @@ without a mouse.
 
 **Drawing over a page:** `set_over` gets a `Leaf` for each page in view and returns an element, which is exactly as large
 as the page. `selection` has one area for each line. All places are in points from the page's upper left corner, and
-`Leaf::scale` turns them into points of the window.
+`Leaf::scale` turns them into points of the window. `Leaf::width` and `height` are
+those of the window already.
 
 **Screen readers** get each page in view as one element, with its number and what it says. "Next page" brings the next.
 

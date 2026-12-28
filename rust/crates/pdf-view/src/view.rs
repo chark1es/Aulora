@@ -37,12 +37,15 @@ const UNLOADED: &str = "This page couldn’t be loaded.";
 const EMPTY: &str = "This PDF has no pages.";
 const FIND: &str = "Find in this PDF";
 
-/// A page as it is drawn. `scale` turns points of the page into those of the window.
+/// A page as it is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Leaf {
     pub page: u32,
+    /// How large it is in the window, with `scale` already in it. Divided by that, both are
+    /// the page's own size in points.
     pub width: f32,
     pub height: f32,
+    /// Turns points of the page into those of the window.
     pub scale: f32,
 }
 

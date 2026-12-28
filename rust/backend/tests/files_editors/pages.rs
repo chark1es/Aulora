@@ -339,6 +339,10 @@ async fn only_a_pdf_has_pages_and_cards_carry_some_too() {
     let refused = world.attached("theo", &id("nowhere")).await.unwrap_err();
     assert_eq!(refused.code, Code::NotFound);
 
+    sqlx::query("UPDATE workspace SET settings = '{\"addons\":[\"kanban\"]}'")
+        .execute(world.server.state.pool())
+        .await
+        .unwrap();
     let board = CreateBoard {
         name: "Trail".into(),
         private: true,

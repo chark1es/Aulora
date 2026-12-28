@@ -23,6 +23,17 @@ The measurements above still decide whether it is enough.
 - **A film or a recording plays once all of it is here**, and its row shows how far that is. To play it while it loads,
   each system's player would need a source of its own that waits for the missing parts.
 
+- **Typing in a very long note with a screen reader on, before 2.0.** Every frame describes the whole text to the
+  screen reader again: up to 100,000 characters, each with its place. **Not measured yet.** This prints the time of
+  a key with a screen reader and without one:
+
+  ```sh
+  cargo test --release --locked -p aulora-ui-gpui --lib how_long_a_key_takes -- --ignored --nocapture
+  ```
+
+  If a key takes more than about 50 ms with one, keep the description of the lines that didn't change, as
+  `input/shape.rs` does for shaping.
+
 ## Desktop shell (M1)
 
 - **Menus from a right click** are drawn by the app, not by the system. GPUI 0.3

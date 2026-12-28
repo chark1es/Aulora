@@ -623,7 +623,10 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aulora_api::{attachments::Attachment, files::Pages};
+    use aulora_api::{
+        attachments::Attachment,
+        files::{PageSource, Pages},
+    };
 
     fn id() -> Id {
         Id::new("a1").unwrap()
@@ -738,7 +741,11 @@ mod tests {
             sizes: vec![(10., 10.), (0., 0.)],
             url: "/v2/files/content/t".into(),
         };
-        let column = Column::new(id(), 1, pages, 0);
+        let of = PageSource::File {
+            file: id(),
+            revision: 1,
+        };
+        let column = Column::new(of, pages, 0);
         let page = |at| Page::new(&column, at);
         assert_eq!(page(0).unwrap().label, "Page 1 of 2");
         assert_eq!(page(0).unwrap().problem, None);

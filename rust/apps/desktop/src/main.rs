@@ -6,7 +6,11 @@ mod desktop;
 mod drive_tests;
 mod instance;
 mod motion;
+#[cfg(test)]
+mod notes;
 mod people;
+#[cfg(test)]
+mod services;
 mod session;
 mod sign_in;
 mod spare;
