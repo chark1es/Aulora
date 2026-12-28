@@ -67,9 +67,11 @@ COPY --chown=aulora:aulora licenses /app/legal/third-party/
 COPY --chown=aulora:aulora --chmod=0755 infra/docker/setup /app/setup
 COPY --chown=aulora:aulora --chmod=0755 infra/docker/backup /app/backup
 
+# Compose grants root only to the bootstrap, which gives the volume to the runner
+# and drops all privileges. Direct image use is non-root.
 USER aulora
 
-ENTRYPOINT ["/app/backup/entrypoint.sh"]
+ENTRYPOINT ["/app/backup/bootstrap.sh", "/app/backup/entrypoint.sh"]
 
 # OCI metadata. The release workflow passes the version and commit; local
 # builds keep the defaults. Declared last so a new commit

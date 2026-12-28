@@ -23,7 +23,7 @@
 #   ./deploy.sh --build             # always build from source
 #   ./deploy.sh --pull-images       # always pull the published images
 #   ./deploy.sh --pull              # also refresh pinned upstream images
-#   ./deploy.sh --profile backups   # enable an optional compose profile
+#   ./deploy.sh --profile backups   # also start the backup runner (a running one is always updated)
 #   ./deploy.sh --rollback          # restore the web image pinned by the last deploy
 #
 set -euo pipefail
@@ -35,6 +35,7 @@ compose=(docker compose)
 pull=0
 rollback=0
 image_source=auto
+with_backups=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --rollback)
@@ -53,9 +54,11 @@ while [ $# -gt 0 ]; do
       shift
       [ $# -gt 0 ] || { echo "deploy.sh: --profile needs a name" >&2; exit 2; }
       compose+=(--profile "$1")
+      [ "$1" != backups ] || with_backups=1
       ;;
     --profile=*)
       compose+=(--profile "${1#*=}")
+      [ "${1#*=}" != backups ] || with_backups=1
       ;;
     -h | --help)
       sed -n '2,29p' "$self" | sed 's/^# \{0,1\}//'
@@ -99,6 +102,14 @@ fi
 
 version="$(sed -n 's/^export const AULORA_VERSION = "\([^"]*\)";.*/\1/p' ../../packages/convex/convex/lib/env.ts)"
 services=(web setup smtp-gateway bot-runner transcriber)
+# The backup runner is optional. Update it where it runs (also when it keeps
+# restarting), but don't start one that the operator stopped.
+if [ -n "$("${compose[@]}" --profile backups ps -q backup)" ]; then
+  with_backups=1
+fi
+if [ "${with_backups}" = 1 ]; then
+  services+=(backup)
+fi
 
 # Decide the image source before anything else so every later Compose call
 # (including the rollback pin) resolves the same image names.
@@ -136,7 +147,7 @@ if [ "${use_registry}" = 1 ]; then
   fi
 fi
 if [ "${use_registry}" = 0 ]; then
-  echo "==> Rebuilding local images (web, setup, smtp-gateway, bot-runner, transcriber)"
+  echo "==> Rebuilding local images (${services[*]})"
   "${compose[@]}" build "${services[@]}"
 fi
 
@@ -186,6 +197,11 @@ echo "==> Starting the bot runner"
 # Start the service with the token setup persisted; no model downloads at startup.
 echo "==> Starting the transcriber"
 "${compose[@]}" up -d --no-deps --force-recreate transcriber
+
+if [ "${with_backups}" = 1 ]; then
+  echo "==> Updating the backup runner"
+  "${compose[@]}" --profile backups up -d --no-deps --force-recreate backup
+fi
 
 # Never advertise a completed deployment until both healthchecks pass.
 "${compose[@]}" up -d --no-deps --no-build --no-recreate --wait --wait-timeout 120 convex-backend web

@@ -277,7 +277,19 @@ jobs:
           cache-from: type=gha,scope=aulora-backup-amd64
           provenance: false
       - name: Compare the published release with this image
-        run: infra/docker/backup/test/runner-image.sh localhost/aulora-ci ci
+        run: sudo infra/docker/backup/test/runner-image.sh localhost/aulora-ci ci
+      # Setup shares the runner's way of dropping root.
+      - name: Build the setup image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/setup.Dockerfile
+          load: true
+          tags: localhost/aulora-ci/aulora-setup:ci
+          cache-from: type=gha,scope=aulora-setup-amd64
+          provenance: false
+      - name: Check that setup still drops root
+        run: bash infra/docker/setup/test/volume-permissions.sh localhost/aulora-ci/aulora-setup:ci
 
   desktop:
     needs: changes

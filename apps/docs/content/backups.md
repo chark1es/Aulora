@@ -31,23 +31,26 @@ A one-off backup exits with an error when it fails.
 
 The workspace owner sees failed backups in **Instance admin → Backups**, with the reason. The panel also shows an error when a whole night passes without any result, for example because the runner is stopped or keeps restarting. For details, run `docker compose logs --tail=100 backup`.
 
-**"cannot write to /backup"** means that the `backup-data` volume belongs to another user. Releases 1.0.1 to 1.9.1 left new volumes to root, which the runner may not write to. Give the volume to the runner once, from `infra/docker`:
+**No result from the runner after an update.** Releases 1.1.0 to 1.9.1 can't make a backup on most Linux servers, because the runner can't read `.env`. Newer releases can, and they also take over a `backup-data` volume that an older release left to root or to another user. Update Aulora, then check that the runner was updated too:
 
-```sh
-docker compose --profile backups run --rm --no-deps --user 0 \
-  --entrypoint chown backup -R aulora:aulora /backup
-```
+- `./update.sh --apply` and `./deploy.sh` update a runner that is running. So does Coolify.
+- **Restart** in the instance settings, or `./update.sh --restart`, doesn't when it installs the first release with this fix, because the previous release's updater does the work. Run `docker compose --profile backups up -d --no-deps backup` once. Later updates include the runner.
 
-**The runner keeps restarting with "/host/.env: Permission denied"** on releases 1.1.0 to 1.9.1, because `setup` makes `.env` private to a user that the runner was not. Those releases can't make a backup on an installation like that. Update Aulora, then start the runner again with `docker compose --profile backups up -d`. Until you can update, make backups by hand as root, which also avoids the volume problem:
+Until you can update, make backups by hand as root:
 
 ```sh
 docker compose --profile backups run --rm --no-deps --user 0 \
   -e HOST_ENV_FILE=/dev/null -e BACKUP_RUN_ONCE=1 backup
 ```
 
-These files belong to root, so give the volume to the runner with the command above after the update.
+**"cannot write to /backup"** appears if the disk is full, or if you use your own Compose file without `user: "0:0"` in the `backup` service. Add that line as in the shipped file: the container then starts as root for a moment, gives the volume to the runner, and drops all privileges. Or give the volume to the runner by hand:
 
-After either fix, make a one-off backup and check that its files exist.
+```sh
+docker compose --profile backups run --rm --no-deps --user 0 \
+  --entrypoint chown backup -R aulora:aulora /backup
+```
+
+Afterwards, make a one-off backup and check that its files exist.
 
 ## Configuration
 

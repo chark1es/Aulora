@@ -43,6 +43,7 @@ async function deploy({
   noCompose = false,
   failPull = false,
   releaseTag = false,
+  backups = false,
   args = [],
 } = {}) {
   const { root, dockerDir, bin } = await scratchCheckout();
@@ -66,6 +67,7 @@ async function deploy({
       MISSING_ENGINE: String(missing),
       NO_COMPOSE: String(noCompose),
       FAIL_PULL: String(failPull),
+      BACKUPS: String(backups),
       ...(engineImages ? { ENGINE_IMAGES: engineImages } : {}),
       ...(composeVersion ? { COMPOSE_VERSION: composeVersion } : {}),
     },
@@ -205,4 +207,26 @@ it("falls back to a local build with a warning when the pull fails", async () =>
   expect(f.result.stderr).toContain("could not pull the published images");
   expect(f.tags).toContain(`compose build ${IMAGE_SERVICES} | local`);
   expect(f.stamp).toBe("0.2.0\n");
+});
+
+const RECREATE_BACKUP = "--profile backups up -d --no-deps --force-recreate backup";
+
+it("updates a backup runner that is running, after setup", async () => {
+  const f = await deploy({ releaseTag: true, backups: true });
+  expect(f.result.status).toBe(0);
+  expect(f.calls).toContain(`compose pull ${IMAGE_SERVICES} backup`);
+  expect(f.calls.indexOf(`compose ${RECREATE_BACKUP}`)).toBeGreaterThan(
+    f.calls.indexOf("compose run --rm setup"),
+  );
+});
+
+it("starts no backup runner unless one runs or the profile is given", async () => {
+  const without = await deploy();
+  expect(without.calls.some((call) => call.includes("up ") && call.endsWith("backup"))).toBe(false);
+  for (const args of [["--profile", "backups"], ["--profile=backups"]]) {
+    const f = await deploy({ args });
+    expect(f.result.status).toBe(0);
+    expect(f.calls).toContain(`compose --profile backups build ${IMAGE_SERVICES} backup`);
+    expect(f.calls).toContain(`compose --profile backups ${RECREATE_BACKUP}`);
+  }
 });

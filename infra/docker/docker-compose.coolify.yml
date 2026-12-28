@@ -607,6 +607,9 @@ services:
       context: ../..
       dockerfile: infra/docker/backup/backup.Dockerfile
     image: ${AULORA_IMAGE_REGISTRY:-ghcr.io/chark1es}/aulora-backup:${AULORA_IMAGE_TAG:-1.9.1}
+    # The bootstrap gives the volume to the runner, then drops to aulora without
+    # capabilities before any backup work.
+    user: "0:0"
     profiles: ["backups"]
     restart: unless-stopped
     env_file:
