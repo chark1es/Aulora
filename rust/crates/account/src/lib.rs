@@ -36,7 +36,7 @@ pub use self::{
     client::Accounts,
     desk::{Desk, Happened, Setup, Step, Trouble, now},
     enter::{Act, Enter, Problem, explain},
-    lists::{Entry, Group, GroupKind, Lists, Need, Standing},
+    lists::{Entry, Group, GroupKind, Lists, Machine, Need, Standing},
     refusal::Refusal,
 };
 

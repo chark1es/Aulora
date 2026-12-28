@@ -5,9 +5,11 @@ use std::collections::VecDeque;
 use aulora_api::{
     Code, Command, Failure, Id, Query, Server,
     access::{Channels, Directs, GetJoining, Joining},
+    bots::{Author, BotNames},
     chat::{MAX_CHANNELS, ReadMark, Unread, UnreadCounts},
     identity::{self, Sessions},
     people::PeopleById,
+    webhooks::WebhookNames,
 };
 use aulora_api_client::{
     Connection, Effect, Link, News, Origin, Reader, Secret,
@@ -19,7 +21,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{
     Ask, Asked, Do, Refusal, Tickets, Timer,
     counts::{self, Counts},
-    lists::{Lists, Need, PEOPLE, Standing, WORKSPACE},
+    lists::{Lists, Machine, Need, PEOPLE, Standing, WORKSPACE},
 };
 
 /// How long to wait before a question that the server couldn't answer is asked again.
@@ -473,6 +475,8 @@ impl Account {
             Need::Names(users) => query(&PeopleById {
                 users: users.clone(),
             }),
+            Need::Machines(Machine::Bot, _) => query(&BotNames {}),
+            Need::Machines(Machine::Webhook, _) => query(&WebhookNames {}),
             Need::Joining => query(&GetJoining {}),
             Need::Counts(channels) => query(&UnreadCounts {
                 channels: channels.clone(),
@@ -539,8 +543,9 @@ impl Account {
                 read(&text).map(|page| self.lists.more_channels(round, page))
             }
             Need::Directs(round, _) => read(&text).map(|page| self.lists.more_directs(round, page)),
-            Need::Names(wanted) => read(&text).map(|people| {
-                self.lists.found(&wanted, people);
+            Need::Names(wanted) => read(&text).map(|people| self.lists.found(&wanted, people)),
+            Need::Machines(kind, wanted) => read(&text).map(|found: Vec<Author>| {
+                self.lists.machines(kind, &wanted, &found);
                 vec![]
             }),
             Need::Joining => {

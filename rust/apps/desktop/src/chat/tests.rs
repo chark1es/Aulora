@@ -16,7 +16,7 @@ use aulora_api::{
     Code, Failure, Server,
     access::Permission,
     attachments::Discard,
-    chat::{ChannelSnapshot, Located, Mentions, Replies, ThreadView, Window as Messages},
+    chat::{ChannelSnapshot, Located, Mentions, Reaction, Replies, ThreadView, Window as Messages},
 };
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_client_chat::text::Unsendable;
@@ -570,6 +570,143 @@ fn a_thread_opens_beside_the_channel(cx: &mut TestAppContext) {
     stage.press("escape", cx);
     assert_eq!(stage.focused(cx), "Message");
     assert!(!stage.page(cx).contains("At the boat house"));
+}
+
+#[gpui::test]
+fn a_reply_goes_to_the_channel_too_if_someone_wants_that(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let root = message(1, "theo", "Where do we meet?");
+    stage.has(vec![root.clone()], 1, cx);
+    stage.name_everyone(cx);
+    assert!(!stage.page(cx).contains("Also send to the channel"));
+    stage.press("shift-tab", cx);
+    stage.tab_to("Open the thread", cx);
+    stage.press("enter", cx);
+    let thread = ThreadView {
+        root,
+        replies: Messages {
+            messages: vec![],
+            older: false,
+            newer: false,
+        },
+        following: false,
+    };
+    let thread = serde_json::to_value(thread).unwrap();
+    stage.answer("chat.thread", &thread, cx);
+    assert_eq!(stage.focused(cx), "Reply in the thread");
+    type_in(stage.window, "At the boat house", cx);
+    stage.tab_to("Also send to the channel", cx);
+    stage.press("enter", cx);
+    for _ in 0..10 {
+        if stage.focused(cx) == "Reply in the thread" {
+            break;
+        }
+        stage.press("shift-tab", cx);
+    }
+    stage.press("enter", cx);
+    // The server takes them one by one.
+    let take = |stage: &mut Stage, nth: usize, cx: &mut TestAppContext| {
+        stage.wait("a message", cx, |this, _| {
+            this.left("chat.send").len() > nth
+        });
+        let sent = stage.left("chat.send")[nth].clone();
+        let seq = 2 + nth as i64;
+        let output = json!({"id": format!("m{seq}"), "seq": seq, "at": seq});
+        let op = id(sent["op"].as_str().unwrap());
+        stage.hear(Server::Done { op, output }, cx);
+        sent
+    };
+    let reply = take(&mut stage, 0, cx);
+    let copy = take(&mut stage, 1, cx);
+    assert_eq!(reply["args"]["thread"], "m1");
+    assert!(copy["args"]["thread"].is_null(), "{copy}");
+    assert_eq!(copy["args"]["body"], "At the boat house");
+    assert_ne!(copy["op"], reply["op"]);
+
+    // It counts for one reply.
+    type_in(stage.window, "Fine", cx);
+    stage.press("enter", cx);
+    let next = take(&mut stage, 2, cx);
+    assert_eq!(next["args"]["body"], "Fine");
+    assert_eq!(next["args"]["thread"], "m1");
+    let limits = aulora_api::attachments::GetLimits {};
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    // What was asked after it is on its way, and no other message.
+    cx.update(|cx| access.ask(&limits, cx)).detach();
+    stage.wait("a later question", cx, |this, _| {
+        this.asked.iter().any(|(_, to)| to.ends_with("limits"))
+    });
+    assert_eq!(stage.left("chat.send").len(), 3);
+}
+
+#[gpui::test]
+fn a_bot_and_a_webhook_have_their_names_and_say_what_they_are(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let messages = vec![
+        message(1, "bot_b1", "Good morning"),
+        message(2, "webhook_w1", "Release 7 is out"),
+        message(3, "theo", "Nice"),
+    ];
+    stage.has(messages, 3, cx);
+    let known = json!([
+        fixtures::person("theo", "Theo Park", None),
+        fixtures::person("bot_b1", "Helper", None),
+    ]);
+    stage.answer("people.by_id", &known, cx);
+    let hooks = json!([{"user": "webhook_w1", "name": "Deploys"}]);
+    stage.answer("webhooks.names", &hooks, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Helper, Bot, "), "{page}");
+    assert!(page.contains("Deploys, Webhook, "), "{page}");
+    assert!(!page.contains("Theo Park, Bot") && !page.contains("Former member"));
+
+    stage.press("shift-tab", cx);
+    stage.press("up", cx);
+    stage.tab_to("Copy the text of this message", cx);
+    stage.press("enter", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("Release 7 is out"));
+    assert!(stage.focused(cx).starts_with("Deploys"), "back on the row");
+}
+
+#[gpui::test]
+fn everyone_who_reacted_can_be_seen(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let reaction = |emoji: &str, count, users: &[&str]| Reaction {
+        emoji: emoji.into(),
+        count,
+        mine: users.contains(&"mira"),
+        users: users.iter().map(|user| id(user)).collect(),
+    };
+    let own = Message {
+        reactions: vec![
+            reaction("🚀", 2, &["theo", "mira"]),
+            reaction("🎉", 3, &["theo"]),
+        ],
+        ..message(1, "theo", "Ready?")
+    };
+    stage.has(vec![own, message(2, "theo", "Yes")], 2, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.press("shift-tab", cx);
+    // Nobody has reacted to this one.
+    assert!(!stage.page(cx).contains("Show who reacted"));
+    stage.press("up", cx);
+    stage.tab_to("Show who reacted", cx);
+    stage.press("enter", cx);
+    assert!(stage.focused(cx).contains("Ready?"));
+    // The message has everyone for one emoji, and the first few for the other.
+    assert!(stage.reads("🚀 Theo Park and you", cx));
+    assert!(stage.reads("🎉 Theo Park and 2 others", cx));
+    let all = json!({"items": ["theo", "ana", "sam"], "next": null});
+    stage.answer("chat.reactors", &all, cx);
+    let more = json!([fixtures::person("ana", "Ana Holm", None)]);
+    stage.answer("people.by_id", &more, cx);
+    assert!(stage.reads("🎉 Theo Park, Ana Holm and Former member", cx));
+    stage.tab_to("Show who reacted", cx);
+    stage.press("enter", cx);
+    assert!(!stage.page(cx).contains("Ana Holm"));
 }
 
 #[gpui::test]
