@@ -4,11 +4,7 @@
 
 use std::{fmt, sync::Mutex};
 
-use jni::{
-    Env,
-    errors::Result,
-    objects::{JObjectArray, JString},
-};
+use jni::{Env, errors::Result, objects::JObjectArray};
 use rustls::{
     CertificateError, DigitallySignedStruct, Error, SignatureScheme,
     client::{

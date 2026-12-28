@@ -43,11 +43,9 @@ pub enum End {
 
 impl Server {
     pub fn new(origin: Origin) -> Option<Self> {
-        let provider = rustls::crypto::ring::default_provider();
-        let trust = Arc::new(AndroidTrust::new(&provider));
-        let tls = ClientConfig::builder_with_provider(Arc::new(provider))
-            .with_safe_default_protocol_versions()
-            .ok()?
+        let builder = ClientConfig::builder();
+        let trust = Arc::new(AndroidTrust::new(builder.crypto_provider()));
+        let tls = builder
             .dangerous()
             // Not less strict: Android decides, as for every other app.
             .with_custom_certificate_verifier(trust.clone())

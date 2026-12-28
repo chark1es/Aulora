@@ -197,7 +197,7 @@ impl Screen for Directory {
         rows::new_conversation(env, host, self.number, CONVERSATION_ROW)
     }
 
-    fn fill_row(&self, env: &mut Env, host: &Host, row: &View, at: usize) -> Result<()> {
+    fn fill_row(&self, env: &mut Env, _: &Host, row: &View, at: usize) -> Result<()> {
         let content = self.state.model.borrow().chat.conversation(at);
         match content {
             Some(content) => rows::fill_conversation(env, row, &content),
