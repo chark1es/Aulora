@@ -1010,6 +1010,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-settings"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-storage"
 version = "0.1.0"
 dependencies = [
