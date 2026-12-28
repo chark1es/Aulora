@@ -5,9 +5,13 @@ mod desktop;
 mod disk;
 mod instance;
 mod motion;
+#[cfg(test)]
+mod notes;
 mod past;
 mod people;
 mod picture;
+#[cfg(test)]
+mod services;
 mod session;
 mod sign_in;
 mod spare;

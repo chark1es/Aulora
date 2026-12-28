@@ -109,6 +109,22 @@ withBoard("two people move cards at the same time", async ({ owner, member, trai
   }
 });
 
+withBoard("quick keys lose nothing", async ({ owner, trail }) => {
+  const page = await owner.open(`/board/${trail.id}`);
+  // The focus goes along with the card, so the second key moves it on.
+  await move(page, "Buy tar").focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => titles(page, "Done")).toEqual(["Buy tar"]);
+  await expect(move(page, "Buy tar")).toBeFocused();
+  // A dialog takes the keys right after the click that opens it.
+  await page.goto("/board");
+  await view(page).getByRole("button", { name: "New board" }).click();
+  await page.keyboard.type("Spring");
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText("Spring");
+});
+
 withBoard("a card is dragged, and a click opens it", async ({ owner, trail }) => {
   test.skip(phone(), "One column fills the page there.");
   const page = await owner.open(`/board/${trail.id}`);

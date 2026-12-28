@@ -464,7 +464,7 @@ fn everything_about_a_message_works_with_the_keyboard(cx: &mut TestAppContext) {
         stage.focused(cx).contains("Ready?"),
         "Tab goes on from there"
     );
-    stage.tab_to("Heart", cx);
+    stage.tab_to("red heart", cx);
     stage.press("enter", cx);
     stage.wait("the reaction", cx, |this, _| {
         !this.left("chat.react").is_empty()
@@ -817,6 +817,59 @@ fn a_feature_that_does_nothing_wakes_nobody(cx: &mut TestAppContext) {
     cx.update(|cx| access.ask(&limits, cx)).detach();
     cx.run_until_parked();
     assert!(heard.get() > 0);
+}
+
+#[gpui::test]
+fn any_emoji_can_be_found_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Ready?")], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    // For a reaction.
+    stage.press("shift-tab", cx);
+    stage.tab_to("React with an emoji", cx);
+    stage.press("enter", cx);
+    stage.tab_to("More emojis", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Search emojis");
+    type_in(stage.window, "rocket", cx);
+    assert!(stage.page(cx).contains("found. rocket"));
+    stage.press("enter", cx);
+    stage.wait("the reaction", cx, |this, _| {
+        !this.left("chat.react").is_empty()
+    });
+    assert_eq!(stage.left("chat.react")[0]["args"]["emoji"], "🚀");
+    let there = stage.focused(cx);
+    assert!(there.contains("Ready?"), "{there}");
+    // It is among the few on a message now.
+    stage.tab_to("React with an emoji", cx);
+    stage.press("enter", cx);
+    stage.tab_to("rocket", cx);
+
+    // In the grid, for the composer. The one from before comes first.
+    stage.tab_to("Add an emoji", cx);
+    stage.press("enter", cx);
+    stage.press("down", cx);
+    assert_eq!(stage.focused(cx), "Emojis");
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Message");
+    // A code at its second colon, and one from the list.
+    type_in(stage.window, " :tada: :eye", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("🚀 🎉 :eye"), "{page}");
+    assert!(page.contains(":eye:, eye, 1 of "), "{page}");
+    stage.press("escape", cx);
+    stage.press("enter", cx);
+    stage.wait("the message", cx, |this, _| {
+        !this.left("chat.send").is_empty()
+    });
+    assert_eq!(stage.left("chat.send")[0]["args"]["body"], "🚀 🎉 :eye");
+
+    // Escape leads back without a choice.
+    stage.tab_to("Add an emoji", cx);
+    stage.press("enter", cx);
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "Message");
 }
 
 #[gpui::test]
