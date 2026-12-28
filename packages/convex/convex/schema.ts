@@ -129,6 +129,8 @@ export default defineSchema({
   bridgeFreeze: defineTable({
     phase: v.union(v.literal("draining"), v.literal("frozen")),
     drainingAt: v.number(),
+    /** Set shortly before the freeze: scheduled actions wait instead of starting. */
+    jobsPausedAt: v.optional(v.number()),
     frozenAt: v.optional(v.number()),
   }),
   /** Scheduled jobs taken out of the scheduler by the freeze; restored by a rollback. */
@@ -137,7 +139,7 @@ export default defineSchema({
     name: v.string(),
     scheduledTime: v.number(),
     argsCiphertext: v.string(),
-  }),
+  }).index("by_job", ["jobId"]),
   server: defineTable({
     name: v.string(),
     iconSeed: v.string(),

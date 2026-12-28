@@ -23,9 +23,11 @@ const env = process.env;
 const PROJECT = env.CONVEX_PROJECT_DIR ?? "/app/packages/convex";
 const POLL_MS = Number(env.BRIDGE_POLL_MS ?? 5000);
 const TIMEOUT_MS = Number(env.BRIDGE_DRAIN_TIMEOUT ?? 900) * 1000;
-/** Jobs due sooner than this must finish; later ones are held by the freeze. */
+/** Jobs due sooner than this may finish first; later ones are held by the freeze. */
 const DUE_SOON_MS = 5 * 60_000;
 const HOLD_BATCH = 100;
+/** Wakes and emails. 2.0 doesn't need them, and a busy server never runs out of them. */
+const DELIVERY = /^(notifications|email)(\.js)?:/;
 
 function log(message) {
   console.log(`[bridge] ${message}`);
@@ -77,11 +79,71 @@ async function waitFor(what, check) {
     const waiting = check();
     if (waiting.length === 0) return;
     if (Date.now() >= deadline) {
-      throw new Error(`${what} did not finish in time: ${[...new Set(waiting)].join(", ")}`);
+      throw new Error(
+        `${what} did not finish in time: ${[...new Set(waiting)].join(", ")}; ` +
+          "run the command again to go on waiting",
+      );
     }
     log(`waiting for ${what}: ${[...new Set(waiting)].join(", ")}`);
     await sleep(POLL_MS);
   }
+}
+
+function names(jobs) {
+  return [...new Set(jobs.map((job) => job.name))].join(", ");
+}
+
+/**
+ * Waits for the jobs that are due now, not for a moment without any: every
+ * message starts one. A deletion continues in further jobs, so those count too,
+ * but only until the time is up. New deliveries never count.
+ */
+async function finishDueJobs() {
+  const due = () =>
+    scanJobs().filter(
+      (job) =>
+        job.state === "inProgress" ||
+        (job.state === "pending" && job.scheduledTime < Date.now() + DUE_SOON_MS),
+    );
+  const first = new Set(due().map((job) => job.id));
+  const deadline = Date.now() + TIMEOUT_MS;
+  for (;;) {
+    const jobs = due().filter((job) => first.has(job.id) || !DELIVERY.test(job.name));
+    if (jobs.length === 0) return;
+    if (Date.now() >= deadline) {
+      const stuck = jobs.filter((job) => first.has(job.id));
+      if (stuck.length > 0) throw new Error(`jobs did not finish in time: ${names(stuck)}`);
+      log(`WARNING: new jobs keep coming, so these will be held unfinished: ${names(jobs)}`);
+      return;
+    }
+    log(`waiting for jobs: ${names(jobs)}`);
+    await sleep(POLL_MS);
+  }
+}
+
+/** Stops scheduled actions from starting, then waits for the ones already running. */
+async function finishRunningJobs() {
+  call("bridge:pauseJobs");
+  const inProgress = () => scanJobs().filter((job) => job.state === "inProgress");
+  const running = new Set(inProgress().map((job) => job.id));
+  await waitFor("running jobs", () =>
+    inProgress()
+      .filter((job) => running.has(job.id))
+      .map((job) => job.name),
+  );
+}
+
+/** Keeps every remaining job of a frozen server for a rollback. */
+async function holdJobs() {
+  await waitFor("jobs to hold", () => {
+    // A waiting job can move to a new entry behind one scan's back, not behind two.
+    const jobs = new Map([...scanJobs(), ...scanJobs()].map((job) => [job.id, job]));
+    const ids = [...jobs.values()].flatMap((job) => (job.state === "inProgress" ? [] : [job.id]));
+    for (let at = 0; at < ids.length; at += HOLD_BATCH) {
+      call("bridge:holdJobs", { ids: ids.slice(at, at + HOLD_BATCH) });
+    }
+    return [...jobs.values()].map((job) => job.name);
+  });
 }
 
 function status() {
@@ -114,23 +176,12 @@ async function freeze() {
   if (state.phase === "open") throw new Error('run "bridge drain" first');
   if (state.phase === "draining") {
     while (call("bridge:endCalls").remaining) log("ending calls");
-    await waitFor("jobs", () =>
-      scanJobs()
-        .filter((job) => job.state === "inProgress" || job.scheduledTime < Date.now() + DUE_SOON_MS)
-        .map((job) => job.name),
-    );
+    // After a pause that was cut short, due jobs are only waiting for the freeze.
+    if ((state.jobsPausedAt ?? null) === null) await finishDueJobs();
+    await finishRunningJobs();
     call("bridge:freeze");
   }
-  // From here on every write is refused. Take what is left out of the scheduler
-  // before it runs, is refused and is lost.
-  await waitFor("running jobs", () => {
-    const jobs = scanJobs();
-    const pending = jobs.filter((job) => job.state === "pending").map((job) => job.id);
-    for (let at = 0; at < pending.length; at += HOLD_BATCH) {
-      call("bridge:holdJobs", { ids: pending.slice(at, at + HOLD_BATCH) });
-    }
-    return jobs.filter((job) => job.state === "inProgress").map((job) => job.name);
-  });
+  await holdJobs();
   log("the server is frozen: reads continue, and changes are refused");
   log("this includes changes from requests that were already running");
 }
@@ -287,7 +338,9 @@ async function verify(directory) {
   log(`the export is complete; manifest SHA-256: ${sha256}`);
 }
 
-function unfreeze() {
+async function unfreeze() {
+  // Repeats the hold, in case `bridge freeze` stopped before it was done.
+  if (call("bridge:readiness").freeze.phase === "frozen") await holdJobs();
   let restored = 0;
   for (;;) {
     const result = call("bridge:unfreeze");
