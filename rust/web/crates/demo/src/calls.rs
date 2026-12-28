@@ -169,6 +169,7 @@ impl Line for Fake {
     }
 }
 
+/// The real one, which reads the tone and speaks to the fake server.
 fn writer(clerk: Rc<dyn Clerk>) -> Rc<dyn Writer> {
     Voice::new(clerk)
 }
@@ -184,8 +185,6 @@ const KIT: Kit = Kit {
         });
         Rc::new(Fake(heard))
     },
-    // The real one, which reads the tone and speaks to the fake server.
-    writer,
 };
 
 /// Stands for somebody who speaks without a pause.
@@ -212,6 +211,7 @@ const VOICE: Voices = || {
         VOICE_IS.with_borrow(|is| is.is_empty()).then_some(make)
     })
 };
+
 /// Notes what is put behind the person. The rest is tried with the engine's own trial.
 fn cover(behind: Behind, told: Told) -> Covering {
     let what = match behind {
