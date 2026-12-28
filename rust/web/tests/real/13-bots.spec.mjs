@@ -128,6 +128,28 @@ test("a bot is made, written, looked at and deployed", async ({ owner }) => {
   await expect(view(page).getByRole("link", { name })).toHaveCount(0);
 });
 
+test("a bot that stands still since the move says so and what to do", async ({ owner }) => {
+  const bot = await newBot(owner, "Tide");
+  await owner.run("bots.switch", { bot, enabled: true });
+  // Only the import from 1.x makes such a bot, so this one answer is changed on its way.
+  const answers = /\/v2\/query\/bots\.list$/;
+  await owner.context.route(answers, async (route) => {
+    const response = await route.fetch();
+    const all = await response.json();
+    for (const one of all) one.standsStill = one.id === bot;
+    await route.fulfill({ response, json: all });
+  });
+  const words = /^This bot has stood still since the move from 1\.x\. Deploy it here,/;
+  const page = await owner.open("/admin/bots");
+  const row = view(page).getByRole("listitem").filter({ hasText: words });
+  await expect(row).toHaveCount(1);
+  await expect(row.getByRole("link")).toHaveAttribute("href", `/admin/bots/${bot}`);
+  await row.getByRole("link").click();
+  await expect(view(page).getByText(words)).toBeVisible();
+  await owner.context.unroute(answers);
+  await owner.run("bots.delete", { bot });
+});
+
 test("two people write the same file", async ({ owner }) => {
   const bot = await newBot(owner, "Pair");
   const page = await owner.open(`/admin/bots/${bot}`);
