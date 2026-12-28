@@ -542,15 +542,18 @@ impl Store {
     /// reconnect with the server's current list. This also finds a stream
     /// whose revocation an earlier process couldn't store at all.
     pub fn retain(&mut self, kind: &str, authorized: &BTreeSet<&str>) -> Purged {
-        let revoked: BTreeSet<String> = self
-            .streams
-            .keys()
-            .map(String::as_str)
-            .chain(self.outbox.streams())
-            .filter(|stream| stream.starts_with(kind) && !authorized.contains(stream))
-            .map(str::to_owned)
-            .collect();
+        let revoked = self.unauthorized(kind, authorized);
         let revoked: Vec<_> = revoked.iter().map(String::as_str).collect();
         self.purge(&revoked)
+    }
+
+    /// What [`Store::retain`] would purge. Someone can still miss their drafts and unsent
+    /// operations in there.
+    pub fn unauthorized(&self, kind: &str, authorized: &BTreeSet<&str>) -> BTreeSet<String> {
+        let all = self.streams.keys().map(String::as_str);
+        all.chain(self.outbox.streams())
+            .filter(|stream| stream.starts_with(kind) && !authorized.contains(stream))
+            .map(str::to_owned)
+            .collect()
     }
 }

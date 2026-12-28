@@ -10,8 +10,8 @@ pub use self::{
 };
 use crate::{spare, trust::SystemTrust};
 use aulora_account::{
-    Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Standing, Status, Step, Told, Trouble,
-    explain, read,
+    Account, Accounts, Act, Desk, Do, Gone, Happened, Now, Setup, Standing, Status, Step, Told,
+    Trouble, explain, read,
 };
 use aulora_api::{
     Id,
@@ -25,7 +25,7 @@ use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Shelf, Slot, Talks,
 };
 use aulora_from_1x::{Part, Past, Places, Work};
-use aulora_media::{control::JoinTarget, engine::Command};
+use aulora_media::{control::JoinTarget, engine::Command, video::covers::Own};
 use aulora_preferences::ThemeFile;
 use aulora_storage::{
     Account as Owner, CLEAR_FAILED, KeyError, SecretVault, Store, SystemVault, VaultKeys,
@@ -47,7 +47,7 @@ use zeroize::Zeroizing;
 
 /// What a server's minimum is compared with. Packages name the version of their release when
 /// they are built. With a fixed one, an updated app would be told to update for ever.
-const VERSION: &str = match option_env!("AULORA_VERSION") {
+pub const VERSION: &str = match option_env!("AULORA_VERSION") {
     Some(version) => version,
     None => "2.0.0",
 };
@@ -114,6 +114,8 @@ pub struct People {
     talking: BTreeMap<u64, Talking>,
     /// The calls of everyone here, and the engine for the one that someone is in.
     calls: Calls,
+    /// The picture that the person has put behind themselves in calls.
+    cover: Own,
     /// Where this app keeps what belongs to no account. Nothing is kept without it.
     folder: Option<PathBuf>,
     /// What the 1.x app has left. Nothing until it is read, and without a folder of our own.
@@ -266,10 +268,11 @@ impl People {
             keys: || VaultKeys(KeyStore),
             vault: KeyStore,
         };
+        let cover = Own::default();
         let people = Self::with_desk(
             Desk::new(setup, tell)?,
             happened,
-            (client, crate::calls::engine()),
+            (client, crate::calls::engine(cover.clone()), cover),
             (own.clone(), copies),
             cx,
         );
@@ -298,7 +301,7 @@ impl People {
     /// A test plays the network, the key store and the server.
     #[cfg(test)]
     pub fn played(cx: &mut App) -> Entity<Self> {
-        Self::played_with(crate::calls::engine(), cx)
+        Self::played_with(crate::calls::engine(Own::default()), cx)
     }
 
     /// The same with these devices for calls.
@@ -307,7 +310,8 @@ impl People {
         let (sender, happened) = async_channel::unbounded();
         let desk = Desk::played(move |it| drop(sender.try_send(it)));
         let places = (None, std::env::temp_dir());
-        Self::with_desk(desk, happened, (client(None), hosts), places, cx)
+        let calls = (client(None), hosts, Own::default());
+        Self::with_desk(desk, happened, calls, places, cx)
     }
 
     /// What would have gone to the network and the key store.
@@ -332,7 +336,7 @@ impl People {
     fn with_desk(
         desk: Desk<VaultKeys<KeyStore>>,
         happened: async_channel::Receiver<Happened>,
-        (client, hosts): (Id, Option<aulora_calls::MakeHosts>),
+        (client, hosts, cover): (Id, Option<aulora_calls::MakeHosts>, Own),
         (folder, copies): (Option<PathBuf>, PathBuf),
         cx: &mut App,
     ) -> Entity<Self> {
@@ -353,6 +357,7 @@ impl People {
             spare: false,
             talking: BTreeMap::new(),
             calls,
+            cover,
             folder,
             past: None,
             moving: BTreeSet::new(),
@@ -647,6 +652,11 @@ impl People {
         &self.calls
     }
 
+    /// The picture behind the person in calls. All copies are the same one.
+    pub fn cover(&self) -> Own {
+        self.cover.clone()
+    }
+
     /// For what changes only the calls themselves, such as their settings.
     pub fn calls_mut(&mut self) -> &mut Calls {
         &mut self.calls
@@ -683,8 +693,8 @@ impl People {
         self.talking.get(&number)?.talks.get(channel)
     }
 
-    /// Stands for the messages and changes of an account that the server doesn't have. Nothing
-    /// if it has all of them.
+    /// Stands for the messages and changes of an account that the server doesn't have, and for
+    /// what is written in open conversations. Nothing if there is none.
     pub fn unsent_mark(&self, number: u64) -> Option<u64> {
         let talks = &self.talking.get(&number)?.talks;
         let (unsent, posted) = (talks.unsent(), talks.posted());
@@ -693,7 +703,36 @@ impl People {
         for id in ids.chain(posted.iter().map(|one| &one.id)) {
             id.hash(&mut mark);
         }
-        (!unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
+        let mut writes = false;
+        for text in talks.written() {
+            text.hash(&mut mark);
+            writes = true;
+        }
+        (writes || !unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
+    }
+
+    /// Whether the store has anything that someone wrote and didn't send, also in conversations
+    /// that nobody has open. The answer comes from the store's thread. None comes if nobody
+    /// knows: only the server names the channels, and one of those that are missing can have some.
+    pub fn has_unsent_words(&self, number: u64) -> async_channel::Receiver<bool> {
+        let (sender, answer) = async_channel::bounded(1);
+        if let Some(account) = self.accounts().account(number) {
+            let whole = account.lists.has_all_channels();
+            let own = format!("user:{}", account.kept.user);
+            let channels = account.lists.channels().map(|channel| channel.id.clone());
+            let channels: Vec<Id> = channels.collect();
+            self.desk.store(
+                number,
+                move |store| aulora_conversation::has_unsent_words(store, &own, &channels),
+                move |has| {
+                    // If the store can't be read, nobody knows either.
+                    if let Some(has) = has.ok().filter(|has| *has || whole) {
+                        let _ = sender.try_send(has);
+                    }
+                },
+            );
+        }
+        answer
     }
 
     /// Puts text below what is written in a slot, also of a conversation that no tab shows.
@@ -820,7 +859,8 @@ impl People {
                 let text = work.text.clone();
                 let look = move |store: &mut Store| {
                     let draft = Shelf::default().draft(store, &channel, &slot);
-                    draft.contains(&text)
+                    // If nobody can tell, it isn't there yet, and stays in the list.
+                    draft.is_ok_and(|draft| draft.contains(&text))
                 };
                 let asks = this.update(cx, |this, _| {
                     this.desk.store(number, look, move |found| {
@@ -1119,21 +1159,19 @@ impl People {
                     self.say(&removed, cx);
                 }
             }
-            Told::Left {
-                number,
-                name,
-                by_server,
-            } => {
+            Told::Left { number, name, why } => {
                 self.names.remove(number);
                 self.waiting.remove(number);
                 self.talking.remove(number);
                 self.follow_calls(cx, Calls::follow_accounts);
+                self.forget_plays(cx);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
                 }
-                if *by_server {
-                    let told = format!("You were signed out of {name}. Sign in again to go on.");
-                    self.say(&told, cx);
+                let ended = (*why == Gone::ByServer)
+                    .then(|| format!("You were signed out of {name}. Sign in again to go on."));
+                if let Some(words) = why.farewell(name).or(ended) {
+                    self.say(&words, cx);
                 }
             }
             // The server takes the account, so it can also say who that is.
@@ -1167,7 +1205,10 @@ impl People {
             Told::Unsaved => self.say(UNSAVED, cx),
             Told::Untold => self.say(UNTOLD, cx),
             // Features hear of these themselves.
-            Told::News { .. } | Told::Fetched { .. } | Told::Returned { .. } => {}
+            Told::News { .. }
+            | Told::Fetched { .. }
+            | Told::Returned { .. }
+            | Told::Version { .. } => {}
         }
     }
 

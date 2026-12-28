@@ -1077,6 +1077,9 @@ query!(GetNotices, "files.notices", Vec<Notice>);
 #[serde(rename_all = "camelCase")]
 pub struct Notice {
     pub id: String,
+    /// The `subject` of its entry in "For you". Nothing for an older one, which has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Id>,
     /// `push`, `gap`, `conflict`, `reminder` or `access`.
     pub kind: String,
     pub file: Id,

@@ -7,6 +7,7 @@ use std::fs;
 const MESSAGE_TABLE: i64 = 32;
 const SEGMENT_TABLE: i64 = 6;
 const OUTBOX_TABLE: i64 = 3;
+const DRAFT_TABLE: i64 = 4;
 
 fn database(device: &Device) -> Connection {
     Connection::open(device.store_dir().join("store.db")).unwrap()
@@ -102,6 +103,22 @@ fn a_moved_record_is_refused() -> Result<()> {
             assert!(matches!(messages, Err(Error::Damaged(_))));
         }
     }
+    Ok(())
+}
+
+/// Whoever is asked whether something unsent may go has to hear of both.
+#[test]
+fn a_damaged_draft_costs_no_other_and_is_told() -> Result<()> {
+    let device = Device::new();
+    drop(seeded(&device)?);
+    let sql = "UPDATE cells SET value = zeroblob(80) WHERE tbl = ?1";
+    assert!(database(&device).execute(sql, [DRAFT_TABLE]).unwrap() > 0);
+    let mut store = device.open()?;
+    let _ = store.save_draft("secret-stream", "thread", 0, "a reply")?;
+    drop(store);
+    let found = device.open()?.drafts("secret-stream")?;
+    assert_eq!(found.texts, ["a reply"]);
+    assert!(found.damaged);
     Ok(())
 }
 

@@ -20,9 +20,10 @@ use sqlx::PgConnection;
 
 const PAGE: i64 = 50;
 
-type CommentRow = (String, String, String, i64, i64);
+type CommentRow = (String, String, String, i64, i64, i64);
 
-fn comment(state: &State, (id, author, body, at, updated_at): CommentRow) -> Result<Comment> {
+fn comment(state: &State, row: CommentRow) -> Result<Comment> {
+    let (id, author, body, at, updated_at, revision) = row;
     let id = stored_id(id)?;
     Ok(Comment {
         body: content::open(state, scope::BOARD_COMMENT, &id, &body),
@@ -30,6 +31,7 @@ fn comment(state: &State, (id, author, body, at, updated_at): CommentRow) -> Res
         author: stored_id(author)?,
         at,
         updated_at,
+        revision,
     })
 }
 
@@ -42,7 +44,7 @@ pub(super) async fn page(
 ) -> Result<CommentPage> {
     let (at, id) = content::position(before);
     let mut rows: Vec<CommentRow> = sqlx::query_as(
-        "SELECT id, author, body, at, updated_at FROM card_comments WHERE card_id = $1
+        "SELECT id, author, body, at, updated_at, revision FROM card_comments WHERE card_id = $1
          AND ($2::bigint IS NULL OR (at, id) < ($2, $3)) ORDER BY at DESC, id DESC LIMIT $4",
     )
     .bind(card.as_str())
@@ -72,7 +74,7 @@ pub(super) async fn load(
     wanted: Vec<String>,
 ) -> Result<Vec<Comment>> {
     let rows: Vec<CommentRow> = sqlx::query_as(
-        "SELECT id, author, body, at, updated_at FROM card_comments
+        "SELECT id, author, body, at, updated_at, revision FROM card_comments
          WHERE card_id = $1 AND id = ANY($2)",
     )
     .bind(card.as_str())
@@ -201,28 +203,40 @@ async fn enter(ctx: &mut Ctx, comment: &Id) -> Result<cards::Card> {
 }
 
 impl Handle for EditComment {
-    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+    async fn run(self, ctx: &mut Ctx) -> Result<i64> {
         let card = enter(ctx, &self.comment).await?;
         check_body(&self.body)?;
+        let find = "SELECT revision FROM card_comments WHERE id = $1";
+        // Another manager may have deleted it during the wait for the board.
+        let revision: i64 = sqlx::query_scalar(find)
+            .bind(self.comment.as_str())
+            .fetch_optional(ctx.db())
+            .await?
+            .ok_or_else(Error::not_found)?;
+        if revision != self.revision {
+            return Err(Error::conflict(
+                "This comment was changed meanwhile. Compare it with yours before you save.",
+            ));
+        }
         let now = ctx.now;
         let sealed = content::seal(&ctx.state, scope::BOARD_COMMENT, &self.comment, &self.body)?;
-        // Another manager may have deleted it during the wait for the board.
-        let done = sqlx::query("UPDATE card_comments SET body = $2, updated_at = $3 WHERE id = $1")
-            .bind(self.comment.as_str())
-            .bind(sealed)
-            .bind(now)
-            .execute(ctx.db())
-            .await?;
-        if done.rows_affected() == 0 {
-            return Err(Error::not_found());
-        }
+        let revision: i64 = sqlx::query_scalar(
+            "UPDATE card_comments SET body = $2, updated_at = $3, revision = revision + 1
+             WHERE id = $1 RETURNING revision",
+        )
+        .bind(self.comment.as_str())
+        .bind(sealed)
+        .bind(now)
+        .fetch_one(ctx.db())
+        .await?;
         cards::touched(ctx, &card).await?;
         ctx.emit(
             card_stream(&card.id),
             "comment",
             json!({"id": self.comment}),
         );
-        activity(ctx, &card.id, "Edited a comment").await
+        activity(ctx, &card.id, "Edited a comment").await?;
+        Ok(revision)
     }
 }
 

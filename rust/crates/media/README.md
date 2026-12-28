@@ -39,7 +39,7 @@ let picture = engine.picture(&tile); // the newest BGRA frame, or None
 | `participants` | Sharers first, then cameras, then by when they came, with `speaking` |
 | `media`, `transmitting` | What we have on, and whether the microphone is really sent |
 | `problems` | What doesn't work while the call goes on. The engine clears them once they are solved |
-| `quality`, `reduction` | Our own connection, and whether the camera was reduced for it. `UndoReduction` restores it |
+| `quality`, `reduction` | Our own connection, and whether the camera was reduced for it. `UndoReduction` restores it, and `ReduceVideo(false)` keeps the engine from doing it |
 | `alone_seconds` | The last minute of a call that we are alone in. `Stay` restarts it |
 
 `Problem::NotPermitted(source)` also comes in the middle of a call, when a moderator
@@ -142,10 +142,12 @@ only draws `transcriber`, and offers these:
 - **Microphones and speakers** are in `devices` during a call, or while
   `TestMicrophone(true)` runs a meter for the settings page, and `TestCamera(true)` shows people
   themselves before a call.
-- **Whoever hid their background in 1.x** must not show their room without a word, and no build has effects yet. The
-  camera then never goes on by itself, whatever `join_with_camera` says. Turned on, it stays off with
+- **Backgrounds** run on computers. The app keeps a person's own picture, and gives it to `video::covers::Own`. One that can't keep up, at more than 100 ms for a picture, turns the camera off with
+  `Problem::BackgroundTooSlow`. No picture leaves without its cover, not even then, and turning the camera on tries again.
+- **Whoever hid their background in 1.x** must not show their room without a word, and phones have no effects yet. The
+  camera there never goes on by itself, whatever `join_with_camera` says. Turned on, it stays off with
   `Problem::BackgroundUnavailable`. Say what that means and ask. After a yes, set `background_shown`, keep it with the
-  other settings, and turn the camera on again. Leave `background_effect` as it is, for the day when effects arrive.
+  other settings, and turn the camera on again. Leave `background_effect` as it is, for the day when effects arrive there.
 - **What 1.9.2 left:** `Settings::from_1x` reads the choices for calls from `migration/v1/choices.json`, if that
   file is there. If it can't be read, that counts as a hidden background. `aulora-from-1x` reads the file on a
   computer, so there it is `Settings::from_1x_voice` with the part for calls.
@@ -208,6 +210,9 @@ the same between starts.
 - If the app's own crates bring rustls with another provider than `ring`, install one
   with `CryptoProvider::install_default` at the start. Otherwise rustls can't choose,
   and connecting to a call or the transcriber panics.
+- On Android and iOS, call [`livekit::trust::trust`](src/livekit/trust.rs) before the first call,
+  with the judge that the app's own connection has. LiveKit's SDK finds no certificate authorities
+  there, and refuses every `wss` address without it.
 - On Linux it needs clang 21 or later, in `CC` and `CXX`. Ubuntu 24.04 has 18.
 - [webrtc.py](webrtc.py) downloads libwebrtc and checks its digest. Set
   `LK_CUSTOM_WEBRTC` to the directory that it prints.

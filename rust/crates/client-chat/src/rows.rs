@@ -64,6 +64,15 @@ pub fn rows(text: &str) -> Vec<Row> {
     rows
 }
 
+/// Texts without any Markdown, each under its name.
+pub fn plain_rows<'a>(texts: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Row> {
+    let rows = texts.into_iter().flat_map(|(name, text)| {
+        let name = Row::Heading(4, vec![Span::Text(name.into())]);
+        std::iter::once(name).chain(code(text))
+    });
+    rows.collect()
+}
+
 /// Parts of a long paragraph, broken where it has a line break of its own.
 fn parts(spans: Vec<Span>) -> Vec<Vec<Span>> {
     let mut parts = vec![];
@@ -125,6 +134,20 @@ mod tests {
 
     fn text(text: &str) -> Vec<Span> {
         vec![Span::Text(text.into())]
+    }
+
+    #[test]
+    fn a_plain_text_keeps_what_looks_like_markdown() {
+        let own = "# One\n```\n  * two\n```\n\nthree";
+        assert_eq!(
+            plain_rows([("LICENSE", own), ("NOTICE", "four")]),
+            [
+                Row::Heading(4, text("LICENSE")),
+                Row::Code("# One\n```\n  * two\n```\n \nthree".into(), true, true),
+                Row::Heading(4, text("NOTICE")),
+                Row::Code("four".into(), true, true),
+            ]
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@
 use std::mem;
 
 use aulora_account::{Accounts, Do, Now, Told};
-use aulora_api::{Id, calls::DeclineCall, notifications::PushTarget};
+use aulora_api::{Id, access::Section, calls::DeclineCall, notifications::PushTarget};
 use aulora_api_client::News;
 use aulora_client_notices::{
     Badge, Choices, Cue, Edit, Inbox, Kind, Notice, Notices, Outcome, Place, Settings, Sounds,
@@ -18,12 +18,13 @@ use serde_json::Value;
 
 pub use crate::reach::Allowed;
 use crate::{
-    Client, Pane,
+    Client, Pane, board,
     calling::Act,
     chat::{Hint, Room},
     lasting,
     reach::{Known, Reach},
     rooms::Errand,
+    sections::is_there,
     view::{Action, Row},
 };
 
@@ -81,8 +82,18 @@ enum Touch {
     Decline(String, Option<Place>),
 }
 
+/// The notice for a call that rings.
+struct Rang {
+    call: Id,
+    /// As the rules want it, with its sound if it has one.
+    notice: Notice,
+    /// The system has it without the sound. See [`Client::silences_ring`].
+    is_silent: bool,
+}
+
 pub(crate) struct Alerts {
     notices: Notices,
+    rings: Vec<Rang>,
     reach: Reach,
     later: bool,
     /// As in [`Memory`].
@@ -116,6 +127,7 @@ impl Alerts {
         // What was never shown needs no flash.
         self.out
             .retain(|own| !matches!(own, Alert::Show(notice) if notice.id == id));
+        self.rings.retain(|rang| rang.notice.id != id);
         self.out.push(Alert::Hide(id));
     }
 }
@@ -130,6 +142,7 @@ impl Client {
             .unwrap_or_default();
         self.alerts = Some(Alerts {
             notices: Notices::new(kept.settings.clone(), zone),
+            rings: vec![],
             reach: Reach::new(kept.known.clone()),
             later: kept.later,
             has_sounds_of_1x: kept.has_sounds_of_1x,
@@ -358,7 +371,22 @@ impl Client {
                 self.notice = None;
                 self.panes.push(*number, Pane::ForYou);
             }
-            Action::GoTo(number, place) => return self.go_to(*number, place, now),
+            Action::GoTo(number, place, entry) => {
+                let mut out = self.go_to(*number, place, now);
+                // The chat marks its own as soon as they are read.
+                let own = ["message:", "channel:", "thread:"];
+                if !own.iter().any(|start| entry.starts_with(start)) {
+                    out.extend(self.drive(now, |notices, accounts| {
+                        notices.see(accounts, *number, entry, now)
+                    }));
+                }
+                return out;
+            }
+            Action::OlderThreads(number) => {
+                return self.drive(now, |notices, accounts| {
+                    notices.older(accounts, *number, now)
+                });
+            }
             Action::SeeAll(number) => {
                 return self.drive(now, |notices, accounts| {
                     notices.see_all(accounts, *number, now)
@@ -416,10 +444,17 @@ impl Client {
         for id in step.hides {
             alerts.hide(id);
         }
-        let shows = step.shows.into_iter();
-        alerts
-            .out
-            .extend(shows.map(|notice| Alert::Show(Box::new(notice))));
+        for notice in step.shows {
+            if let (Kind::Ring, Place::Call { call, .. }) = (notice.kind, &notice.place) {
+                alerts.rings.retain(|rang| rang.notice.id != notice.id);
+                alerts.rings.push(Rang {
+                    call: call.clone(),
+                    notice: notice.clone(),
+                    is_silent: false,
+                });
+            }
+            alerts.out.push(Alert::Show(Box::new(notice)));
+        }
         let mut arrived = None;
         for (wake, outcome) in step.woken {
             match outcome {
@@ -526,7 +561,45 @@ impl Client {
         out.extend(self.keep_in_reach(now));
         out.extend(self.enter_answered(now));
         out.extend(self.stop_lingering(now));
+        self.share_rings();
         out
+    }
+
+    /// A call rings once: in the app if that can, and otherwise in its notice. It never rings
+    /// into another call. Someone can leave the app, come back or end the other call while it
+    /// rings, and then the notice is shown again, with its sound or without.
+    fn share_rings(&mut self) {
+        let rings = self.alerts.iter().flat_map(|alerts| &alerts.rings);
+        let silent: Vec<_> = rings.map(|rang| self.silences_ring(&rang.call)).collect();
+        let is_iphone = self.is_iphone;
+        let Some(alerts) = &mut self.alerts else {
+            return;
+        };
+        for (rang, silent) in alerts.rings.iter_mut().zip(silent) {
+            // One that nobody knows any more is over in a moment, and must not begin again.
+            let Some(silent) = silent else { continue };
+            if rang.notice.cue.is_none() || rang.is_silent == silent {
+                continue;
+            }
+            rang.is_silent = silent;
+            let mut notice = rang.notice.clone();
+            notice.cue = notice.cue.filter(|_| !silent);
+            let waiting = alerts.out.iter_mut().find_map(|alert| match alert {
+                Alert::Show(waiting) if waiting.id == notice.id => Some(waiting),
+                _ => None,
+            });
+            // The system may not have it yet.
+            if let Some(waiting) = waiting {
+                **waiting = notice;
+                continue;
+            }
+            if silent && !is_iphone {
+                // Android repeats the ringtone, and may go on with it when only another notice
+                // takes its place. The ring itself isn't forgotten.
+                alerts.out.push(Alert::Hide(notice.id.clone()));
+            }
+            alerts.out.push(Alert::Show(Box::new(notice)));
+        }
     }
 
     /// Joins the call that someone answered, once this phone knows it.
@@ -651,13 +724,18 @@ impl Client {
 
     /// What someone sees now. No notice comes for that.
     fn in_front(&self) -> Vec<Front> {
-        let covered = self.accounts.enter().is_some() || self.is_sharing();
+        let covered =
+            self.accounts.enter().is_some() || self.is_sharing() || self.arriving.is_covering();
         let Some(account) = self.panes.here().copied().filter(|_| !covered) else {
             return vec![];
         };
         let place = match self.panes.top() {
             Some(Pane::ForYou) => Place::ForYou,
             Some(Pane::Room(room)) => place_of(room),
+            Some(Pane::Board(board::Pane::Card(card))) => Place::Card {
+                board: None,
+                card: card.clone(),
+            },
             _ => return vec![],
         };
         if self.is_shown {
@@ -688,6 +766,7 @@ impl Client {
                 let numbers = alerts.reach.whose(&self.accounts, &server);
                 // Until the server has said what it is about.
                 if let [only] = numbers[..] {
+                    self.arriving.uncover();
                     self.panes.go(Some(only));
                 }
                 alerts.going.clone_from(&wake);
@@ -720,10 +799,18 @@ impl Client {
         out
     }
 
+    /// Whether boards can be opened there. Right after a start nobody knows, and then the board
+    /// itself says it.
+    fn has_boards(&self, account: u64) -> bool {
+        let account = self.accounts.account(account);
+        account.is_some_and(|own| own.lists.me().is_none() || is_there(own, Section::Board))
+    }
+
     /// Opens a place. What has no screen on a phone yet is at least in For you.
     fn go_to(&mut self, account: u64, place: &Place, now: Now) -> Vec<Do> {
         self.notice = None;
         self.sharing = None;
+        self.arriving.uncover();
         if self.accounts.enter().is_some() {
             // Someone was adding a workspace, which would cover it.
             self.owed.extend(self.accounts.cancel());
@@ -751,6 +838,13 @@ impl Client {
             } => {
                 let room = room(channel, Some(thread));
                 self.panes.push(account, Pane::Room(room));
+            }
+            Place::Card { board, card } if self.has_boards(account) => {
+                // The way back leads to its board.
+                let board = board.clone().map(board::Pane::Board);
+                for pane in board.into_iter().chain([board::Pane::Card(card.clone())]) {
+                    self.panes.push(account, Pane::Board(pane));
+                }
             }
             Place::Review { repository, number } => {
                 // GitHub leads from here to an issue too.

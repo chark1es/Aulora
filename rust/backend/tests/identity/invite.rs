@@ -107,8 +107,8 @@ async fn the_list_follows_the_mail_of_an_invite() {
     world.drain().await;
     assert_eq!(mail(&mut open).await, waiting(Some(LATER)));
     // The same reason again is no news.
-    for _ in 0..7 {
-        world.server.advance(10 * MINUTE);
+    for _ in 0..13 {
+        world.server.advance(90 * MINUTE);
         world.drain().await;
     }
     let failed = InviteMail::Failed {

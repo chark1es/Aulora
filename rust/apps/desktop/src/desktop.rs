@@ -4,12 +4,14 @@ use crate::{
     Event,
     calls::{self, BackToCall, Calling, CallsFeature, Float},
     instance::Handed,
+    licences::LicencesFeature,
     motion, notices, open,
     people::{Heard, People, id_of},
     saving::Saving,
     session,
     sign_in::SignIn,
     tray,
+    update::{UpdatesFeature, Updating, Wish},
     window::Windows,
     workspace::WorkspaceFeature,
 };
@@ -17,6 +19,7 @@ use async_channel::Sender;
 use aulora_account::Accounts;
 use aulora_api::meetings::Meeting;
 use aulora_client_notices::Badge;
+use aulora_client_update::{Done, Phase};
 use aulora_conversation::Say;
 use aulora_desktop_board::BoardFeature;
 use aulora_desktop_people::Model as Known;
@@ -90,6 +93,12 @@ pub struct Desktop {
     asking: Cell<Option<AnyWindowHandle>>,
     /// Quit was chosen without a window, and the question needs one.
     quitting: Cell<bool>,
+    /// Newer versions of the app. Without it there are none, such as in a test.
+    updating: OnceCell<Entity<Updating>>,
+    /// The question is about restarting, and not about quitting.
+    restarting: Cell<bool>,
+    /// What somebody has agreed to lose for the new version.
+    agreed: RefCell<Stake>,
     /// The app only waits for the disk now, and then ends.
     leaving: Cell<bool>,
     /// The windows say that the app waits for the disk, and whether that is late.
@@ -161,6 +170,8 @@ enum Notice {
     Unasked,
     /// The saved windows can't be used, and stay as they are.
     Kept,
+    /// A newer version is ready, or can be loaded.
+    Update { version: String, ready: bool },
 }
 
 /// What the reader is about to close.
@@ -257,6 +268,7 @@ impl Desktop {
             desktop.clone().take_commands(cx);
             desktop.watch_session(cx);
             desktop.clone().sign_in(cx);
+            desktop.keep_updated(Updating::start(run_dir(), cx), cx);
             motion::watch(&desktop.events);
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             match tray::Tray::start(CallState::default(), desktop.events.clone()) {
@@ -314,6 +326,9 @@ impl Desktop {
             menu_keys: RefCell::default(),
             asking: Cell::default(),
             quitting: Cell::default(),
+            updating: OnceCell::new(),
+            restarting: Cell::default(),
+            agreed: RefCell::default(),
             leaving: Cell::default(),
             saving: Cell::default(),
             gives_up: RefCell::default(),
@@ -358,10 +373,14 @@ impl Desktop {
         let calling = self.calling.get();
         let in_call = calling.is_some_and(|calling| calling.read(cx).is_busy());
         if !goes_on && in_call && self.windows.count() == 0 {
+            self.restarting.set(false);
             self.end(cx);
             return true;
         }
         if !goes_on && !waits {
+            // Whoever closes the last window ends the app, also after a restart that they
+            // thought better of.
+            self.restarting.set(false);
             if self.saving.get() == Some(true) {
                 self.give_up_saving();
             }
@@ -516,6 +535,9 @@ impl Desktop {
                     return;
                 }
                 motion::watch(&desktop.events);
+                // Somebody comes back, and isn't in the middle of a sentence.
+                let told = desktop.clone();
+                cx.defer(move |cx| told.tell_of_update(cx));
                 if let Some(people) = desktop.people.get().cloned() {
                     // It can change the shell, which is busy now.
                     cx.defer(move |cx| people.update(cx, |people, cx| people.nudge(cx)));
@@ -578,6 +600,7 @@ impl Desktop {
 
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
         aulora_settings_desktop::register();
+        features::register(LicencesFeature);
         features::register(WorkspaceFeature(people.clone()));
         let calling = Calling::new(people.clone(), cx);
         features::register(CallsFeature(people.clone(), calling.clone()));
@@ -666,6 +689,90 @@ impl Desktop {
         let _ = self.alerts.set(alerts);
     }
 
+    /// Follows the newer versions of the app, and restarts for one when somebody agrees.
+    pub(crate) fn keep_updated(self: &Rc<Self>, updating: Entity<Updating>, cx: &mut App) {
+        features::register(UpdatesFeature(updating.clone()));
+        let desktop = Rc::downgrade(self);
+        cx.subscribe(&updating, move |_, wish: &Wish, cx| {
+            let Some(desktop) = desktop.upgrade() else {
+                return;
+            };
+            let wish = wish.clone();
+            // The window that asks is busy now.
+            cx.defer(move |cx| match wish {
+                Wish::Restart => desktop.request_restart(cx),
+                Wish::Finish(done) => desktop.finish_update(done, cx),
+            });
+        })
+        .detach();
+        let _ = self.updating.set(updating);
+    }
+
+    /// Says once that there is a newer version. During a call it can wait.
+    fn tell_of_update(self: &Rc<Self>, cx: &mut App) {
+        if self.in_call(cx) {
+            return;
+        }
+        let Some(updating) = self.updating.get().cloned() else {
+            return;
+        };
+        if let Some((phase, version)) = updating.update(cx, |it, _| it.take_news()) {
+            let ready = phase == Phase::Ready;
+            let update = Notice::Update { version, ready };
+            self.notices.borrow_mut().push_back(update);
+            self.go_on(cx);
+        }
+    }
+
+    /// Whether there is a call, or somebody is just joining one. The menus only know of it once
+    /// the server has let them in.
+    fn in_call(&self, cx: &App) -> bool {
+        let calling = self.calling.get();
+        self.call(cx).active || calling.is_some_and(|calling| calling.read(cx).is_busy())
+    }
+
+    /// Somebody agreed to the new version. Asks first if anything would be lost, and never
+    /// ends a call.
+    pub(crate) fn request_restart(self: &Rc<Self>, cx: &mut App) {
+        // One press is enough while it still waits for the disk.
+        let waits = self.gives_up.borrow().is_some();
+        if self.updating.get().is_some() && !waits && !self.in_call(cx) {
+            self.restarting.set(true);
+            self.leave(cx);
+        }
+    }
+
+    /// The new version is in its place, or its installer waits for this app to end.
+    fn finish_update(self: &Rc<Self>, done: Done, cx: &mut App) {
+        let path = match done {
+            // The installer closes the app in any case, and it has just been asked.
+            Done::Quit => {
+                let desktop = self.clone();
+                self.once_saved(cx, move |cx| {
+                    desktop.close_alerts(cx);
+                    session::agree();
+                    cx.quit();
+                });
+                return;
+            }
+            Done::Restart(path) => path,
+        };
+        if let Some(path) = path {
+            cx.set_restart_path(path);
+        }
+        // People can go on writing while the system asks for a password.
+        let desktop = self.clone();
+        self.once_saved(cx, move |cx| {
+            let now = desktop.losing(None, cx).1;
+            if !desktop.in_call(cx) && desktop.agreed.borrow().covers(&now) {
+                desktop.close_alerts(cx);
+                session::agree();
+                cx.restart();
+            }
+            // Otherwise the new version comes with the next start.
+        });
+    }
+
     /// Shows a new window what the others show. The first one leaves the sample.
     pub fn dress(&self, shell: &Entity<Shell>, first: bool, cx: &mut App) {
         let Some(people) = self.people.get().filter(|_| first) else {
@@ -700,7 +807,9 @@ impl Desktop {
                             }
                         });
                     }
-                    AccountRequest::SignOut => desktop.ask_to_sign_out(&shell, window, cx),
+                    leaves @ (AccountRequest::SignOut | AccountRequest::Delete) => {
+                        desktop.ask_to_leave(&shell, *leaves, window, cx);
+                    }
                 },
             )
             .detach();
@@ -712,6 +821,12 @@ impl Desktop {
         let Some(people) = self.people.get().cloned() else {
             return;
         };
+        if let Some(updating) = self.updating.get() {
+            let online = people.read(cx).accounts().all().iter();
+            let online = online.filter(|account| account.is_online());
+            let online = online.map(|account| account.kept.origin.clone()).collect();
+            updating.update(cx, |it, cx| it.follow(online, cx));
+        }
         let mut profile = people.read(cx).profile();
         self.add_pictures(&people, &mut profile, cx);
         for server in &profile.servers {
@@ -838,8 +953,15 @@ impl Desktop {
         stake
     }
 
-    /// Always asks, since the server's content goes from this computer.
-    fn ask_to_sign_out(self: &Rc<Self>, shell: &Entity<Shell>, window: &mut Window, cx: &mut App) {
+    /// Before signing out or deleting the account. It always asks, since the server's content
+    /// goes from this computer. Nobody asks again once the account is gone.
+    fn ask_to_leave(
+        self: &Rc<Self>,
+        shell: &Entity<Shell>,
+        leaves: AccountRequest,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let Some(people) = self.people.get().cloned() else {
             return;
         };
@@ -850,21 +972,81 @@ impl Desktop {
         let Some((number, name)) = account.map(|it| (it.number, it.name().to_owned())) else {
             return;
         };
+        // What is written in a conversation that nobody has open is only in the store.
+        let answer = people.read(cx).has_unsent_words(number);
+        let (desktop, shell) = (self.clone(), shell.downgrade());
+        let handle = window.window_handle();
+        cx.spawn(async move |cx| {
+            let writes = answer.recv().await.ok();
+            let _ = handle.update(cx, |_, window, cx| {
+                let Some(shell) = shell.upgrade() else {
+                    return;
+                };
+                // Someone can have gone to another server meanwhile.
+                if shell.read(cx).shown_server(cx).as_ref() == Some(&server) {
+                    let who = (server, number, name);
+                    desktop.put_question(&shell, leaves, who, writes, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The question itself. `writes` says whether the store has unsent words, if anybody knows.
+    fn put_question(
+        self: &Rc<Self>,
+        shell: &Entity<Shell>,
+        leaves: AccountRequest,
+        (server, number, name): (SharedString, u64, String),
+        writes: Option<bool>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(people) = self.people.get().cloned() else {
+            return;
+        };
         if window.has_active_prompt() || self.asking.get().is_some() {
             return;
         }
-        let asked = self.lost_with(&server, cx);
-        let detail = match asked.detail() {
-            Some(lost) => format!("{lost} What Aulora has kept of {name} here is deleted."),
-            None => format!("What Aulora has kept of {name} on this computer is deleted."),
+        let mut asked = self.lost_with(&server, cx);
+        asked.loss.drafts |= writes == Some(true);
+        let deletes = leaves == AccountRequest::Delete;
+        let kept = if deletes {
+            "Your account, its sessions and your personal settings are gone for good, also from \
+             this computer. Your messages stay in their channels."
+                .to_owned()
+        } else {
+            format!("What Aulora has kept of {name} on this computer is deleted.")
+        };
+        // Nobody knows, and nothing is found yet. The phones say the same.
+        let anything = "Whatever you haven’t sent or saved yet will be lost.";
+        let lost = if writes.is_none() && !asked.loss.drafts {
+            // What is still on its way is certain all the same.
+            let busy = asked.busy.iter().map(|words| &**words);
+            let all: Vec<&str> = [anything].into_iter().chain(busy).collect();
+            Some(all.join(" "))
+        } else {
+            asked.detail()
+        };
+        let detail = match lost {
+            Some(lost) => format!("{lost} {kept}"),
+            None => kept,
         };
         let handle = window.window_handle();
         self.asking.set(Some(handle));
         let answers = [
             PromptButton::cancel("Cancel"),
-            PromptButton::new("Sign out"),
+            PromptButton::new(if deletes {
+                "Delete account"
+            } else {
+                "Sign out"
+            }),
         ];
-        let question = format!("Sign out of {name}?");
+        let question = if deletes {
+            format!("Delete your account in {name}?")
+        } else {
+            format!("Sign out of {name}?")
+        };
         let answer = window.prompt(PromptLevel::Warning, &question, Some(&detail), &answers, cx);
         let (desktop, shell) = (self.clone(), shell.downgrade());
         cx.spawn(async move |cx| {
@@ -876,6 +1058,10 @@ impl Desktop {
             }
             cx.update(|cx| {
                 if asked.covers(&desktop.lost_with(&server, cx)) {
+                    if deletes {
+                        // The server can want a password first. Its page asks for that.
+                        return aulora_settings_desktop::delete_account(&server, cx);
+                    }
                     return people.update(cx, |people, cx| people.sign_out(number, cx));
                 }
                 // Someone went on writing meanwhile.
@@ -883,7 +1069,7 @@ impl Desktop {
                     if let Some(shell) = shell.upgrade()
                         && shell.read(cx).shown_server(cx).as_ref() == Some(&server)
                     {
-                        desktop.ask_to_sign_out(&shell, window, cx);
+                        desktop.ask_to_leave(&shell, leaves, window, cx);
                     }
                 });
             });
@@ -998,6 +1184,14 @@ impl Desktop {
     /// The reader knows what goes with the app. True if it still waits: for the call to end, and
     /// until the disk has what they wrote.
     fn end(self: &Rc<Self>, cx: &mut App) -> bool {
+        if self.restarting.take() {
+            if !self.in_call(cx) {
+                self.agreed.replace(self.losing(None, cx).1);
+                let desktop = self.clone();
+                self.once_saved(cx, move |cx| desktop.install_update(cx));
+            }
+            return false;
+        }
         let waits = self.people.get().is_some();
         if waits && self.leaving.replace(true) {
             return true;
@@ -1009,9 +1203,7 @@ impl Desktop {
         let ends = move |cx: &mut App| {
             let own = desktop.clone();
             desktop.once_saved(cx, move |cx| {
-                if let Some(alerts) = own.alerts() {
-                    alerts.update(cx, |alerts, cx| alerts.close(cx));
-                }
+                own.close_alerts(cx);
                 session::agree();
                 cx.quit();
             });
@@ -1026,6 +1218,17 @@ impl Desktop {
             None => ends(cx),
         }
         waits
+    }
+
+    /// Lets the new version take the place of this one, if that still costs no more than
+    /// somebody has agreed to. The installer for Windows closes the app by itself.
+    fn install_update(&self, cx: &mut App) {
+        if let Some(updating) = self.updating.get()
+            && !self.in_call(cx)
+            && self.agreed.borrow().covers(&self.losing(None, cx).1)
+        {
+            updating.update(cx, |updating, cx| updating.install(cx));
+        }
     }
 
     /// Calls `then` once the disk has everything that was written until now, or at once if
@@ -1127,6 +1330,7 @@ impl Desktop {
             if self.saving.get() == Some(true) {
                 self.give_up_saving();
             }
+            self.restarting.set(false);
             self.end(cx);
         }
         stays
@@ -1134,6 +1338,17 @@ impl Desktop {
 
     /// Quits, after asking if that would end a call or lose work.
     pub fn request_quit(self: &Rc<Self>, cx: &mut App) {
+        self.restarting.set(false);
+        self.leave(cx);
+    }
+
+    /// Quits, or restarts if that is what somebody wants.
+    fn leave(self: &Rc<Self>, cx: &mut App) {
+        if self.restarting.get() && self.in_call(cx) {
+            // It began while the question was open.
+            self.restarting.set(false);
+            return;
+        }
         if self.losing(None, cx).1.loss == Loss::default() {
             self.end(cx);
             return;
@@ -1170,9 +1385,24 @@ impl Desktop {
         cx: &mut App,
     ) -> bool {
         let (ending, asked) = self.losing(closing, cx);
-        let Some((question, leave)) = asked.loss.question(ending) else {
+        let Some((mut question, mut leave)) = asked.loss.question(ending) else {
             return false;
         };
+        if ending == Ending::App && self.restarting.get() {
+            // Only something that is still on its way has other words.
+            let only_busy = asked.loss.busy && !asked.loss.work && !asked.loss.drafts;
+            (question, leave) = if only_busy {
+                (
+                    "Restart Aulora before everything has arrived?",
+                    "Restart anyway",
+                )
+            } else {
+                (
+                    "Restart Aulora without saving your changes?",
+                    "Discard and restart",
+                )
+            };
+        }
         let handle = window.window_handle();
         if let Some(other) = self.asking.get() {
             // It can be behind this one.
@@ -1209,6 +1439,7 @@ impl Desktop {
             desktop.asking.set(None);
             session::settle();
             if !matches!(chosen, Ok(1)) {
+                desktop.restarting.set(false);
                 return cx.update(|cx| desktop.go_on(cx));
             }
             let Some(closing) = closing else {
@@ -1216,7 +1447,7 @@ impl Desktop {
                     if asked.covers(&desktop.losing(None, cx).1) {
                         desktop.end(cx);
                     } else {
-                        desktop.request_quit(cx);
+                        desktop.leave(cx);
                     }
                 });
             };
@@ -1312,7 +1543,25 @@ impl Desktop {
             let Some(notice) = desktop.notices.borrow_mut().pop_front() else {
                 return !desktop.later.get() && desktop.show_refused(None, window, cx);
             };
+            let ready;
             let (message, detail) = match &notice {
+                Notice::Update {
+                    version,
+                    ready: true,
+                } => {
+                    ready = format!(
+                        "Aulora {version} is here. It closes for a moment and opens again. Your \
+                         messages and drafts stay."
+                    );
+                    ("An update is ready", ready.as_str())
+                }
+                Notice::Update { version, .. } => {
+                    ready = format!(
+                        "Aulora {version} is out. This computer saves data or battery, so \
+                         Aulora hasn’t downloaded it yet."
+                    );
+                    ("There is an update", ready.as_str())
+                }
                 Notice::Account(text) => ("About your account", text.as_str()),
                 Notice::Beside => (
                     "Aulora is already running",
@@ -1330,15 +1579,33 @@ impl Desktop {
                      aside. It leaves the file alone until the next start.",
                 ),
             };
-            let answers = [PromptButton::cancel("Continue")];
-            let answer = window.prompt(PromptLevel::Warning, message, Some(detail), &answers, cx);
+            let (level, answers) = match &notice {
+                Notice::Update { ready, .. } => {
+                    let agree = if *ready { "Restart now" } else { "Download" };
+                    let answers = vec![PromptButton::cancel("Later"), PromptButton::new(agree)];
+                    (PromptLevel::Info, answers)
+                }
+                _ => (PromptLevel::Warning, vec![PromptButton::cancel("Continue")]),
+            };
+            let answer = window.prompt(level, message, Some(detail), &answers, cx);
             cx.spawn(async move |cx| {
+                let answer = answer.await;
                 // If its window closed, whatever was to come after this isn't
                 // wanted any more.
-                if answer.await.is_err() || !desktop.quitting.get() {
+                if answer.is_err() || !desktop.quitting.get() {
                     desktop.give_up();
                 }
-                cx.update(|cx| desktop.go_on(cx));
+                cx.update(|cx| {
+                    if let (Ok(1), Notice::Update { ready, .. }) = (answer, notice) {
+                        if ready {
+                            return desktop.request_restart(cx);
+                        }
+                        if let Some(updating) = desktop.updating.get() {
+                            updating.update(cx, |it, cx| it.load(cx));
+                        }
+                    }
+                    desktop.go_on(cx);
+                });
             })
             .detach();
             true
@@ -1436,13 +1703,14 @@ impl Desktop {
     /// The app doesn't quit after all.
     fn give_up(&self) {
         self.quitting.set(false);
+        self.restarting.set(false);
         session::settle();
     }
 
     /// Goes on with what waited for a window, once it has said what it has to.
     fn go_on(self: &Rc<Self>, cx: &mut App) {
         if !self.tell(cx) && self.front(cx).is_some() && self.quitting.take() {
-            self.request_quit(cx);
+            self.leave(cx);
         }
     }
 
@@ -1561,6 +1829,13 @@ impl Desktop {
         self.alerts.get().cloned()
     }
 
+    /// The notices of an app that ends would lead nowhere.
+    fn close_alerts(&self, cx: &mut App) {
+        if let Some(alerts) = self.alerts() {
+            alerts.update(cx, |alerts, cx| alerts.close(cx));
+        }
+    }
+
     /// The number on the app's icon. False if it is what it was.
     pub fn set_badge(&self, badge: Badge, cx: &App) -> bool {
         if self.badge.replace(badge) == badge {
@@ -1620,6 +1895,9 @@ impl Desktop {
         let before = self.menus.replace(Some(state));
         if before == Some(state) {
             return;
+        }
+        if let Some(updating) = self.updating.get() {
+            updating.update(cx, |it, cx| it.set_call(state.call.active, cx));
         }
         if state.call.active && !before.is_some_and(|it| it.call.active) {
             aulora_player::pause_all(cx);
@@ -1990,6 +2268,31 @@ pub(crate) mod tests {
             assert!(windows(&desktop, cx).is_empty());
         }
     }
+    /// Until the disk has everything that was asked for so far. The store has a thread of its own,
+    /// and the app waits for it before it ends or changes. Afterwards it has gone on, or it never
+    /// will: whoever waited before this hears it first.
+    pub(crate) fn settle(people: &Entity<People>, cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        let ended = Rc::new(Cell::new(false));
+        let ends = ended.clone();
+        cx.update(|cx| {
+            let saved = people.read(cx).saved();
+            cx.spawn(async move |_| {
+                saved.await;
+                ends.set(true);
+            })
+            .detach();
+        });
+        for _ in 0..2_000 {
+            cx.run_until_parked();
+            if ended.get() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the disk never had everything");
+    }
+
     pub(crate) fn start(cx: &mut TestAppContext) -> (Rc<Desktop>, async_channel::Receiver<Event>) {
         session::reset();
         MANNER.set(Manner::default());
@@ -2019,6 +2322,49 @@ pub(crate) mod tests {
     }
     fn unsent(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> bool {
         window.update(cx, |shell, _, _| shell.unsent()).unwrap()
+    }
+
+    #[gpui::test]
+    fn a_restart_asks_about_unsaved_work_and_never_ends_a_call(cx: &mut TestAppContext) {
+        let (desktop, _events) = start(cx);
+        let window = write(&desktop, "lamp", cx);
+        let updating = cx.update(crate::update::tests::played);
+        cx.update(|cx| {
+            desktop.keep_updated(updating.clone(), cx);
+            crate::update::tests::make_ready(&updating, cx);
+            let news = updating.update(cx, |it, _| it.take_news());
+            assert_eq!(news, Some((Phase::Ready, "2.0.1".to_owned())));
+        });
+        let phase = |cx: &mut TestAppContext| updating.read_with(cx, |it, _| it.phase());
+        let restart = |cx: &mut TestAppContext| {
+            cx.update(|cx| desktop.request_restart(cx));
+            cx.run_until_parked();
+        };
+        // The sample is in a call.
+        restart(cx);
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(phase(cx), Phase::Ready);
+        window.update(cx, leave_call).unwrap();
+        cx.run_until_parked();
+
+        restart(cx);
+        let (question, _) = cx.pending_prompt().unwrap();
+        assert_eq!(question, "Restart Aulora without saving your changes?");
+        answer("Cancel", cx);
+        assert_eq!(phase(cx), Phase::Ready);
+        // After that, to quit means to quit.
+        cx.update(|cx| desktop.request_quit(cx));
+        cx.run_until_parked();
+        let (question, _) = cx.pending_prompt().unwrap();
+        assert_eq!(question, "Quit Aulora without saving your changes?");
+        answer("Cancel", cx);
+
+        restart(cx);
+        answer("Discard and restart", cx);
+        assert_eq!(phase(cx), Phase::Installing);
+        // It ends only once the new version is in its place.
+        assert!(!session::has_agreed());
+        assert!(unsent(window, cx));
     }
 
     #[test]

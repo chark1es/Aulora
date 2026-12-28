@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "rust/crates/media/**"
+      - "rust/crates/person/**"
       - "rust/m0e/**"
       - "rust/deny.toml"
       - "rust/rust-toolchain.toml"
@@ -12,6 +13,7 @@ on:
   pull_request:
     paths:
       - "rust/crates/media/**"
+      - "rust/crates/person/**"
       - "rust/m0e/**"
       - "rust/deny.toml"
       - "rust/rust-toolchain.toml"
@@ -60,7 +62,7 @@ jobs:
           relevant=true
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
             files=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- \
-              rust/crates/media/ rust/m0e/ rust/deny.toml rust/rust-toolchain.toml \
+              rust/crates/media/ rust/crates/person/ rust/m0e/ rust/deny.toml rust/rust-toolchain.toml \
               .github/workflows/rust-media.yml)
             if [[ -z "$files" ]]; then relevant=false; fi
           fi

@@ -6,7 +6,7 @@ use aulora_api::{
     bots::{Deploy, GetSource, Source},
 };
 use aulora_client_settings::{
-    bot::{FileChange, changes},
+    bot::{FileChange, changes, variables},
     words::RIGHTS,
 };
 use aulora_web_notes::Changes;
@@ -63,15 +63,7 @@ impl Pair {
         };
         let languages = runs.filter(|runs| runs.revision.language != next.revision.language);
         let language = languages.map(|_| view! { <p>"It is written in another language."</p> });
-        let mut variables: Vec<String> = vec![];
-        for one in next.env.iter().filter(|one| one.changed) {
-            variables.push(format!("{} is new or has another value", one.name));
-        }
-        for one in runs.iter().flat_map(|runs| &runs.env) {
-            if next.env.iter().all(|other| other.name != one.name) {
-                variables.push(format!("{} is gone", one.name));
-            }
-        }
+        let variables = variables(runs, next);
         let variables = (!variables.is_empty())
             .then(|| view! { <p>{format!("Variables: {}.", variables.join(", "))}</p> });
         view! {

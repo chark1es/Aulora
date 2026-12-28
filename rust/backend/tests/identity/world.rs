@@ -4,7 +4,7 @@ use crate::{
     support::{Fixture, ORIGIN, server_with},
 };
 use aulora_api::{Command, Id, Query, identity::*};
-use aulora_backend::{Module, Outbound, modules, run_next, start};
+use aulora_backend::{Module, Outbound, Proxies, modules, run_next, start};
 use ring::hmac;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -89,6 +89,8 @@ impl World {
                 settings.env = settings.env.with(&name, &value);
             }
             settings.outbound = client;
+            // As behind the bundled proxy, for those who come from elsewhere.
+            settings.proxies = Proxies::parse("127.0.0.1").unwrap();
         })
         .await?;
         let http = reqwest::Client::builder()
