@@ -14,6 +14,13 @@ and drawn in one frame, the task that applies them runs at high priority, and a
 frame's work no longer grows with the conversation. None of this has been timed.
 The measurements above still decide whether it is enough.
 
+## Desktop client (slices 6 and later)
+
+- **Jump offers only people one has a conversation with.** For anyone else it would have to ask the server
+  who there is, and to begin a conversation.
+- **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
+  (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
+
 ## Desktop shell (M1)
 
 - **Menus from a right click** are drawn by the app, not by the system. GPUI 0.3

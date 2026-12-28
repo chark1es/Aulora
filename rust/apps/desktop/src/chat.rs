@@ -1,15 +1,17 @@
 //! One conversation in a tab: its name, its messages, and beside them a thread or what is
 //! pinned. `aulora-conversation` decides what is there and what was read.
+mod find;
 mod lane;
+mod naming;
 #[cfg(test)]
 mod tests;
 
+pub use self::find::FindView;
 use crate::{
     body,
     people::{Heard, People},
 };
 use aulora_api::{Id, chat::Message};
-use aulora_client_chat::Names;
 use aulora_conversation::{Conversation, Now, Out, Place, Say, Thread};
 use aulora_ui_gpui::{
     features::Host,
@@ -36,8 +38,8 @@ pub struct ChatView {
     side: Option<Side>,
     /// The next frame gives the keyboard to the side.
     enters: bool,
-    /// This tab goes to a message, which can be in a thread.
-    moves: bool,
+    /// The message that this tab goes to, which can be in a thread.
+    wanted: Option<Id>,
     _follows: [Subscription; 4],
 }
 
@@ -75,7 +77,7 @@ impl ChatView {
             main,
             side: None,
             enters: false,
-            moves: false,
+            wanted: None,
             _follows: follows,
         }
     }
@@ -101,14 +103,19 @@ impl ChatView {
                 channel,
                 place: Place::Thread(root),
                 message,
-            } if *channel == self.channel && self.moves => {
+            } if *channel == self.channel && self.wanted.as_ref() == Some(message) => {
                 self.open_thread(root.clone(), cx);
-                self.moves = false;
+                self.wanted = None;
                 if let Some(Side::Thread(_, lane)) = &self.side {
                     lane.update(cx, |lane, cx| lane.show(message, cx));
                 }
             }
-            Say::Show { channel, .. } if *channel == self.channel => self.moves = false,
+            // For a reply, the first message of its thread comes before it.
+            Say::Show {
+                channel, message, ..
+            } if *channel == self.channel && self.wanted.as_ref() == Some(message) => {
+                self.wanted = None;
+            }
             _ => return,
         }
         cx.notify();
@@ -140,8 +147,9 @@ impl ChatView {
         cx.notify();
     }
 
-    fn go_to(&mut self, message: Id, cx: &mut Context<Self>) {
-        self.moves = true;
+    /// Shows a message, also one in a thread or from long ago.
+    pub fn go_to(&mut self, message: Id, cx: &mut Context<Self>) {
+        self.wanted = Some(message.clone());
         self.main.update(cx, |lane, cx| lane.go_to(message, cx));
     }
 
@@ -181,22 +189,8 @@ impl ChatView {
 
     /// The words of a message outside of a list.
     fn quoted(&self, message: &Message, cx: &App) -> String {
-        match &message.body {
-            _ if message.deleted_at.is_some() => "This message was deleted.".into(),
-            Some(body) => {
-                let account = self.people.read(cx).accounts().account(self.number);
-                let people = message.mentions.users.iter().filter_map(|user| {
-                    let name = account?.lists.called(user);
-                    Some((user.clone(), name.to_owned()))
-                });
-                let names = Names {
-                    people: people.collect(),
-                    ..Names::default()
-                };
-                body::plain(body, &names)
-            }
-            None => "The server can’t open this message any more.".into(),
-        }
+        let account = self.people.read(cx).accounts().account(self.number);
+        body::words(message, account.map(|account| &account.lists))
     }
 
     fn side(&self, side: &Side, cx: &Context<Self>) -> AnyElement {

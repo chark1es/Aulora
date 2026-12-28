@@ -1,8 +1,11 @@
 //! The text of a message, with its marks drawn. `aulora-client-chat` says what they mean.
+use aulora_account::Lists;
+use aulora_api::chat::Message;
 use aulora_client_chat::{
     Names,
     markup::{self, Block, Span},
 };
+use aulora_conversation::named;
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{features::Host, kit};
 use gpui::{
@@ -19,6 +22,18 @@ pub struct Shown {
 
 pub fn plain(text: &str, names: &Names) -> String {
     markup::plain(&markup::parse(text, names))
+}
+
+/// The words of a message outside of its conversation. `lists` are those of the account.
+pub fn words(message: &Message, lists: Option<&Lists>) -> String {
+    if message.deleted_at.is_some() {
+        return "This message was deleted.".into();
+    }
+    let Some(body) = &message.body else {
+        return "The server can’t open this message any more.".into();
+    };
+    let names = lists.map(|lists| named(lists, &message.mentions));
+    plain(body, &names.unwrap_or_default())
 }
 
 /// A paragraph as one text, with what differs in it.

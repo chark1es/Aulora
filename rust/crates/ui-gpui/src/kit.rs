@@ -110,6 +110,77 @@ pub fn button(
     }
 }
 
+/// What someone can choose from while they write, above the field. The keyboard stays in the
+/// field, so say the choice with [`spoken`]. What it belongs to is `relative`.
+pub fn choices(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    name: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let id = id.into();
+    col()
+        .id(id.clone())
+        .stable(id)
+        .role(Role::ListBox)
+        .aria_label(name)
+        .absolute()
+        .left_0()
+        .bottom_full()
+        .mb_1()
+        .w(s(80))
+        .max_w_full()
+        .p_1()
+        .occlude()
+        .rounded(s(2))
+        .bg(c(colors.surface_1))
+        .border_1()
+        .border_color(c(colors.border))
+        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+}
+
+/// One of the [`choices`].
+pub fn choice(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    words: impl Into<SharedString>,
+    about: impl Into<SharedString>,
+    chosen: bool,
+) -> Stateful<Div> {
+    let (id, words, about) = (id.into(), words.into(), about.into());
+    super::row()
+        .id(id.clone())
+        .stable(id)
+        .role(Role::ListBoxOption)
+        .aria_label(format!("{words}, {about}"))
+        .aria_selected(chosen)
+        .cursor_pointer()
+        .h(s(8))
+        .px_2()
+        .gap_2()
+        .rounded(s(1))
+        .hover(|x| x.bg(c(colors.surface_2)))
+        .when(chosen, |x| x.bg(c(colors.surface_3)))
+        .child(label(words).flex_1().min_w_0().truncate())
+        .child(tiny(about).text_color(c(colors.text_muted)))
+}
+
+/// Something to open that takes more than one line. `spoken` is all that is in it.
+pub fn entry(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    spoken: impl Into<SharedString>,
+) -> Stateful<Div> {
+    control(colors, id, spoken)
+        .w_full()
+        .flex_col()
+        .items_start()
+        .justify_start()
+        .gap_1()
+        .px_2()
+        .py_2()
+        .hover(|x| x.bg(c(colors.surface_2)))
+}
+
 /// A heading that screen readers can jump to.
 pub fn title(id: impl Into<SharedString>, words: impl Into<SharedString>) -> Stateful<Div> {
     let (id, words) = (id.into(), words.into());

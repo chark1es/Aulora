@@ -458,7 +458,7 @@ impl ListState {
     }
 
     #[cfg(test)]
-    pub fn take_work(&self) -> Work {
+    pub(super) fn take_work(&self) -> Work {
         std::mem::take(&mut self.0.borrow_mut().work)
     }
 }

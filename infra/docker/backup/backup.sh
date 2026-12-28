@@ -121,7 +121,9 @@ if [ "${BACKUP_SKIP_UPLOAD:-0}" != "1" ]; then
   if [ -z "${S3_ENDPOINT_URL:-}" ] || [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
     fail "no S3 endpoint or credentials configured"
   fi
-  if ! mc alias set aulora "$S3_ENDPOINT_URL" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" >/dev/null 2>&1; then
+  # Through stdin: mc takes an argument that starts with "-" for an option.
+  if ! printf '%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" |
+    mc alias set aulora "$S3_ENDPOINT_URL" >/dev/null 2>&1; then
     fail "could not reach the S3 endpoint"
   fi
   mc mb --ignore-existing "aulora/$BACKUP_BUCKET" >/dev/null 2>&1 || true

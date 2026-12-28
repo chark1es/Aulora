@@ -45,6 +45,10 @@ register(Board { /* … */ });
   `notes`, `github`, `calendar` or `drive` takes over that rail tile. The sample
   and its records then disappear from Jump and search, and the feature's
   destinations take their place. Any other ID appears in Jump only.
+- **Jump and search.** `Feature::destinations` adds the objects of one server to Jump and
+  to the search field in the title bar. With `Feature::results` and `Feature::search` that
+  field also hands its phrase to the feature, on a real server, and then opens the page with
+  the results. `Host::open_at` opens an object at a place, such as a result.
 - **Restart.** `Feature::restore` says whether a tab reopens on the same object
   (the default), on the feature's home, or not at all. A tab that moves to
   another window keeps its object either way. Rights can change while

@@ -91,6 +91,8 @@ pub(super) struct TextInput {
     /// How many lines show at most. A field of one never holds a line break, and
     /// scrolls to the side.
     pub(super) rows: usize,
+    /// Up and Down belong to a list beside the field for now.
+    pub(super) lends_arrows: bool,
     /// Shows a dot for each character, and gives the text to nobody.
     hidden: bool,
     last_layout: Option<Shaped>,
@@ -210,9 +212,15 @@ impl TextInput {
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lends_arrows {
+            return cx.propagate();
+        }
         self.move_line(false, false, window, cx);
     }
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lends_arrows {
+            return cx.propagate();
+        }
         self.move_line(true, false, window, cx);
     }
     fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
@@ -734,6 +742,7 @@ pub(super) fn field(
         leading: false,
         marked_range: None,
         rows: 1,
+        lends_arrows: false,
         hidden: false,
         last_layout: None,
         style: None,
@@ -833,6 +842,28 @@ impl TextInput {
         self.restore(value, cx);
         self.selected_range = caret..caret;
         cx.notify();
+    }
+
+    pub(super) fn only_caret(&self) -> Option<usize> {
+        let alone = self.selected_range.is_empty() && self.marked_range.is_none();
+        alone.then(|| self.cursor_offset())
+    }
+
+    /// Replaces a part of the text as one change. A part that isn't there any more stays.
+    pub(super) fn put(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let there = self.content.get(range.clone()).is_some();
+        if there
+            && self.marked_range.is_none()
+            && let Some(text) = self.accepted(text)
+        {
+            self.replace(Some(range), &text, Kind::Whole, window, cx);
+        }
     }
 
     pub(super) fn is_hidden(&self) -> bool {

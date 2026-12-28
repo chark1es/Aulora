@@ -65,7 +65,7 @@ function gate(session: object) {
 }
 
 function config(clientVersion: object) {
-  return { setupRequired: false, clientVersion };
+  return { setupRequired: false, version: "1.9.2", clientVersion };
 }
 
 beforeEach(() => {
@@ -75,7 +75,14 @@ beforeEach(() => {
 describe("mobile session gate", () => {
   it.each(Object.entries(SESSIONS))("shows the update screen when %s", (_name, session) => {
     state.config = config({ minClientVersion: "2.0.0", recommendedClientVersion: null });
-    expect(gate(session).type).toBe("ClientVersionRequired");
+    const screen = gate(session);
+    expect(screen.type).toBe("ClientVersionRequired");
+    // The screen tells a server that is moving from one that has moved, and
+    // leads to other workspaces, which may still run 1.x.
+    expect(screen.props).toMatchObject({
+      serverVersion: "1.9.2",
+      onSwitchServer: expect.any(Function),
+    });
   });
 
   it("does not block on a recommendation", () => {
