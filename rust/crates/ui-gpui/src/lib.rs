@@ -21,6 +21,7 @@ pub mod settings;
 pub use commands::{CloseRequested, QuitRequested};
 use overlay::{Menu, Opener, Popup};
 mod preview;
+pub mod profile;
 mod replay;
 mod restore;
 pub use restore::MoveToWindow;
@@ -114,9 +115,10 @@ impl SemanticId for Control {
 fn mirror_id(node: &mut accesskit::Node) {
     node.set_tooltip(node.author_id().unwrap().to_owned());
 }
-fn control(colors: Colors, id: &'static str, name: impl Into<SharedString>) -> Control {
+fn control(colors: Colors, id: impl Into<SharedString>, name: impl Into<SharedString>) -> Control {
+    let id = id.into();
     row()
-        .id(id)
+        .id(id.clone())
         .stable(id)
         .role(Role::Button)
         .aria_label(name)
@@ -206,7 +208,7 @@ struct Views {
     edits: HashMap<(Tab, drafts::DraftKey), chat::Edit>,
     papers: HashMap<Tab, document::Paper>,
     history: HashMap<Tab, (Vec<Tab>, Vec<Tab>)>,
-    closed: [Vec<commands::ClosedTab>; SERVERS.len()],
+    closed: Vec<Vec<commands::ClosedTab>>,
     next_id: u64,
     toggles: HashMap<Tab, FocusHandle>,
     previews: HashMap<Tab, FocusHandle>,
@@ -239,9 +241,10 @@ pub struct Shell {
     lookup: lookup::Search,
     views: Views,
     shared_chat: Option<Entity<drafts::SharedChat>>,
-    boards: Entity<[aulora_board::Board; SERVERS.len()]>,
-    notes: Entity<[aulora_notes::Notes; SERVERS.len()]>,
-    schedules: Entity<[aulora_schedule::Schedule; SERVERS.len()]>,
+    profile: Entity<profile::Profile>,
+    boards: Entity<Vec<aulora_board::Board>>,
+    notes: Entity<Vec<aulora_notes::Notes>>,
+    schedules: Entity<Vec<aulora_schedule::Schedule>>,
     move_pending: bool,
     /// The pane command came from an arrow key, which stops at the edge.
     arrow_pane: bool,
@@ -267,7 +270,7 @@ pub struct Shell {
     messages: Vec<chat::Message>,
     // Session sends follow the common fixture, separately for each server.
     reactions: Entity<chat::Reactions>,
-    design_tail: [Vec<chat::Message>; SERVERS.len()],
+    design_tail: Vec<Vec<chat::Message>>,
     incoming: bool,
     prepended: bool,
     server_list: bool,
@@ -361,6 +364,7 @@ impl Shell {
             lookup: lookup::Search::default(),
             views: Views::default(),
             shared_chat: None,
+            profile: cx.new(|_| profile::Profile::default()),
             boards: cx.new(|_| Default::default()),
             notes: cx.new(|_| Default::default()),
             schedules: cx.new(|_| Default::default()),
@@ -397,6 +401,7 @@ impl Shell {
             trace: trace::Trace::from_env(),
             observer: None,
         };
+        shell.fit_servers(SERVERS.len(), cx);
         shell.observe_work(cx);
         for i in 0..=10 {
             shell.allocate(Tab(i), cx);
@@ -411,6 +416,12 @@ impl Shell {
     // keeps its own selection, filter, editor and scroll position.
     fn observe_work(&self, cx: &mut Context<Self>) {
         cx.observe(&self.reactions, |_, _, cx| cx.notify()).detach();
+        cx.observe(&self.profile, |shell, profile, cx| {
+            let count = profile.read(cx).servers.len();
+            shell.fit_servers(count, cx);
+            cx.notify();
+        })
+        .detach();
         cx.observe(&self.boards, Self::work_changed).detach();
         cx.observe(&self.notes, |shell, notes, cx| {
             shell.refresh_note_editors(cx);

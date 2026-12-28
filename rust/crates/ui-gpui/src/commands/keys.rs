@@ -88,7 +88,7 @@ impl Shell {
             return true;
         }
         if let Some(n) = number("server-") {
-            if n > SERVERS.len() {
+            if n > self.profile.read(cx).servers.len() {
                 return false;
             }
             self.switch_server(n - 1, w, cx);

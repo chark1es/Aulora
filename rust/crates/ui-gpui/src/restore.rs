@@ -126,6 +126,7 @@ impl Shell {
                 let peer = peer.read(cx);
                 self.theme = peer.theme;
                 self.reactions = peer.reactions.clone();
+                self.profile = peer.profile.clone();
                 self.boards = peer.boards.clone();
                 self.notes = peer.notes.clone();
                 self.schedules = peer.schedules.clone();
@@ -154,7 +155,7 @@ impl Shell {
         if self.composing_in(tab, cx) {
             return;
         }
-        let code = SERVERS[self.server].0;
+        let code = &self.server_info(cx).id;
         let layout = format!(
             "v1 {code} {}\n{code} {} 0 L 0 0 1 {}",
             self.server_list,
@@ -232,9 +233,11 @@ impl Shell {
         if self.live.is_some() || self.trace.is_some() {
             return None;
         }
-        let mut out = format!("v1 {} {}", SERVERS[self.server].0, self.server_list);
+        let servers = &self.profile.read(cx).servers;
+        let mut out = format!("v1 {} {}", servers[self.server].id, self.server_list);
         let mut count = 0;
-        for (index, (code, _)) in SERVERS.iter().enumerate() {
+        for (index, server) in servers.iter().enumerate() {
+            let code = &server.id;
             let (workspace, ratio, empty) = if index == self.server {
                 (&self.workspace, self.saved_ratio, self.detached)
             } else if let Some(saved) = self.sessions.get(&index) {
@@ -261,7 +264,8 @@ impl Shell {
         if self.live.is_some() || self.trace.is_some() {
             return false;
         }
-        let Some(mut saved) = WindowLayout::parse(data, self.views.next_id) else {
+        let server = |code: &str| self.server_index(code, cx);
+        let Some(mut saved) = WindowLayout::read(data, self.views.next_id, server) else {
             return false;
         };
         self.views.history.clear();
@@ -311,8 +315,12 @@ struct WindowLayout {
 }
 
 impl WindowLayout {
-    fn parse(data: &str, mut next: u64) -> Option<Self> {
-        let server = |code: &str| SERVERS.iter().position(|s| s.0 == code);
+    #[cfg(test)]
+    fn parse(data: &str, next: u64) -> Option<Self> {
+        Self::read(data, next, |code| SERVERS.iter().position(|s| s.0 == code))
+    }
+
+    fn read(data: &str, mut next: u64, server: impl Fn(&str) -> Option<usize>) -> Option<Self> {
         let mut lines = data.lines();
         let mut header = lines.next()?.split_whitespace();
         if header.next()? != "v1" {

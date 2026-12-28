@@ -59,7 +59,7 @@ fn modal(b: &mut A11ySubtreeBuilder) {
 }
 // 01g `.account .who`: 12px inside the popover's 4px, so a 16px inset; `b`
 // is semibold.
-fn account_header(colors: Colors, status: Control) -> Div {
+fn account_header(colors: Colors, name: SharedString, status: Control) -> Div {
     row()
         .debug_selector(|| "menu.header".into())
         .mx(-s(1))
@@ -71,7 +71,7 @@ fn account_header(colors: Colors, status: Control) -> Div {
         .child(navigation::presence(colors, "eli", 10))
         .child(
             col()
-                .child(label("Eli Rowan").font_weight(weight(Weight::Semibold)))
+                .child(label(name).font_weight(weight(Weight::Semibold)))
                 .child(
                     status
                         .ml(-s(1))
@@ -146,8 +146,7 @@ impl Shell {
         let row = row()
             .id(("menu-item", i))
             .aria_label(match action {
-                Action::Server(1) => "North Bay, 2 mentions".into(),
-                Action::Server(2) => "Open Trail, unread".into(),
+                Action::Server(i) => self.profile.read(cx).servers[i].label(),
                 _ => id,
             })
             .flex_none()
@@ -201,6 +200,10 @@ impl Shell {
     fn menu_label(&self, row: Control, item: Item, checked: Option<bool>, cx: &App) -> Control {
         let colors = self.colors();
         let id = item.label;
+        let server = match item.action {
+            Action::Server(i) => self.profile.read(cx).servers.get(i),
+            _ => None,
+        };
         row.when(&*id == "Set a status message", |x| {
             x.gap_1().child(icon(colors, "pen").size(s(3)))
         })
@@ -230,11 +233,14 @@ impl Shell {
                         .child(icon(colors, "check"))
                 })
         })
-        .when(matches!(item.action, Action::Server(1)), |x| {
-            x.child(navigation::badge(colors, "2"))
-        })
-        .when(matches!(item.action, Action::Server(2)), |x| {
-            x.child(navigation::dot(colors))
+        .when_some(server, |x, server| {
+            if server.for_you > 0 {
+                x.child(navigation::badge(colors, server.for_you))
+            } else if server.unread {
+                x.child(navigation::dot(colors))
+            } else {
+                x
+            }
         })
         .when(matches!(item.action, Action::Setting), |x| {
             x.child(if self.server_list { "On" } else { "Off" })
@@ -336,7 +342,8 @@ impl Shell {
             }
             let entry = self.menu_row(p, i, item, cx);
             entries.push(if menu == Menu::Account && i == 0 {
-                account_header(colors, entry).into_any_element()
+                account_header(colors, self.profile.read(cx).account.name.clone(), entry)
+                    .into_any_element()
             } else if let Action::Tab(_, Some(name)) = action
                 && group != Some(name)
             {

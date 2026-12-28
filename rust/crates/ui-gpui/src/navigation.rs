@@ -52,7 +52,13 @@ impl Render for Drag {
             .text_color(c(colors.on_accent))
     }
 }
-pub(super) fn badge(colors: Colors, count: &'static str) -> Div {
+/// Room for two digits, as in 01g.
+pub(super) fn badge(colors: Colors, count: u32) -> Div {
+    let count = if count > 99 {
+        "99+".into()
+    } else {
+        count.to_string()
+    };
     tiny(count)
         .bg(c(colors.accent))
         .text_color(c(colors.on_accent))
@@ -182,18 +188,9 @@ fn search(colors: Colors, field: &Entity<input::TextInput>, cx: &Context<Shell>)
 impl Shell {
     fn server_switch(&self, cx: &Context<Self>) -> Control {
         let colors = self.colors();
-        let (_, name) = SERVERS[self.server];
+        let name = self.server_info(cx).name.clone();
         self.opener(
-            control(
-                colors,
-                "server",
-                [
-                    "Ridgeline Studio, switch server",
-                    "North Bay, switch server",
-                    "Open Trail, switch server",
-                    "Fieldwork, switch server",
-                ][self.server],
-            ),
+            control(colors, "server", format!("{name}, switch server")),
             Menu::Servers,
             cx,
         )
@@ -305,13 +302,7 @@ impl Shell {
                     .children(self.window_buttons(w, cx)),
             )
     }
-    fn server_tile(
-        &self,
-        i: usize,
-        id: &'static str,
-        name: &'static str,
-        cx: &Context<Self>,
-    ) -> Control {
+    fn server_tile(&self, i: usize, server: &profile::Server, cx: &Context<Self>) -> Control {
         let colors = self.colors();
         // 01g: a 40px button around a 36px monogram.
         let tile = row()
@@ -321,28 +312,31 @@ impl Shell {
             .rounded(s(2))
             .bg(c(colors.surface_2))
             .text_color(c(colors.rail_text))
-            .child(bold(id).font_family(t::DISPLAY))
+            .child(bold(server.monogram.clone()).font_family(t::DISPLAY))
             .when(i == self.server, |x| {
                 x.bg(c(colors.surface_3)).text_color(c(colors.text))
             })
-            .when(i == 1, |x| {
-                x.child(badge(colors, "2").absolute().right(-s(2)).top(-s(2)))
+            .when(server.for_you > 0, |x| {
+                x.child(
+                    badge(colors, server.for_you)
+                        .absolute()
+                        .right(-s(2))
+                        .top(-s(2)),
+                )
             })
-            .when(i == 2, |x| {
+            .when(server.for_you == 0 && server.unread, |x| {
                 x.child(dot(colors).absolute().right_0().top_0())
             });
-        control(colors, id, name)
+        control(colors, server.id.clone(), server.label())
             .relative()
             .role(Role::Tab)
             .aria_selected(i == self.server)
             .aria_position_in_set(i + 1)
-            .aria_size_of_set(4)
+            .aria_size_of_set(self.profile.read(cx).servers.len())
             .size(s(10))
             .rounded(s(2))
             .child(tile)
             .when(i == self.server, |x| x.child(notch(colors)))
-            .when(i == 1, |x| x.aria_label("North Bay, 2 mentions"))
-            .when(i == 2, |x| x.aria_label("Open Trail, unread"))
             .on_click(cx.listener(move |this, _, w, cx| this.switch_server(i, w, cx)))
     }
     pub(super) fn servers(&self, cx: &Context<Self>) -> Control {
@@ -358,10 +352,12 @@ impl Shell {
             .border_r_1()
             .border_color(c(colors.border))
             .children(
-                SERVERS
-                    .into_iter()
+                self.profile
+                    .read(cx)
+                    .servers
+                    .iter()
                     .enumerate()
-                    .map(|(i, (id, name))| self.server_tile(i, id, name, cx)),
+                    .map(|(i, server)| self.server_tile(i, server, cx)),
             )
             .child(
                 control(colors, "Join or create a server", "Join or create a server")
@@ -376,7 +372,12 @@ impl Shell {
                     ),
             )
     }
-    fn feature_button(colors: Colors, i: usize, route: Tab) -> Control {
+    /// What waits in a feature. The sample's numbers are for its first server.
+    fn feature_badge<'a>(&self, route: Tab, cx: &'a App) -> Option<&'a profile::Badge> {
+        let route = features::route_of(route)?;
+        self.profile.read(cx).badges.get(route.feature())
+    }
+    fn feature_button(colors: Colors, i: usize, badge: Option<&profile::Badge>) -> Control {
         let name = [
             "Chat & Calls",
             "Meetings",
@@ -389,19 +390,16 @@ impl Shell {
         control(
             colors,
             name,
-            match route {
-                DESIGN => "Chat and Calls, 4 for you, more unread",
-                MEETINGS => "Meetings, Roadmap sync starts at 11:00",
-                GITHUB => "GitHub, 2 review requests",
-                _ => name,
-            },
+            badge.map_or_else(|| name.into(), |badge| badge.label.clone()),
         )
     }
     fn tile(&self, i: usize, route: Tab, cx: &Context<Self>) -> Control {
         let colors = self.colors();
         let current = !self.detached
             && feature(self.views.routes[&self.workspace.current().active()]) == feature(route);
-        Self::feature_button(colors, i, route)
+        let waiting = self.feature_badge(route, cx);
+        let count = waiting.map_or(0, |badge| badge.count);
+        Self::feature_button(colors, i, waiting)
             .role(Role::Tab)
             .aria_selected(current)
             .aria_size_of_set(7)
@@ -424,13 +422,8 @@ impl Shell {
                         .line_height(s(4)),
                 )
             })
-            .when(!current && matches!(route, DESIGN | GITHUB), |x| {
-                x.child(
-                    badge(colors, if route == DESIGN { "4" } else { "2" })
-                        .absolute()
-                        .right(-s(1))
-                        .top(-s(1)),
-                )
+            .when(!current && count > 0, |x| {
+                x.child(badge(colors, count).absolute().right(-s(1)).top(-s(1)))
             })
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 this.visit(
@@ -471,7 +464,11 @@ impl Shell {
             .when(self.call, |x| x.child(self.calls(cx)))
             .child(
                 self.opener(
-                    control(colors, "account", "Eli Rowan, Online. Account and status"),
+                    control(colors, "account", {
+                        let account = &self.profile.read(cx).account;
+                        let presence = account.presence.name();
+                        format!("{}, {presence}. Account and status", account.name)
+                    }),
                     Menu::Account,
                     cx,
                 )
@@ -481,7 +478,7 @@ impl Shell {
     }
     fn calls(&self, cx: &Context<Self>) -> Div {
         let colors = self.colors();
-        let call = |id, glyph| {
+        let call = |id: &'static str, glyph: &str| {
             control(colors, id, id).size(s(12)).child(
                 icon(colors, glyph)
                     .size(s(5))

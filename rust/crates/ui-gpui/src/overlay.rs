@@ -295,10 +295,13 @@ impl Shell {
     fn menu_items(&self, menu: Menu, w: &Window, cx: &App) -> Vec<Item> {
         use self::Action::*;
         match menu {
-            Menu::Servers => SERVERS
+            Menu::Servers => self
+                .profile
+                .read(cx)
+                .servers
                 .iter()
                 .enumerate()
-                .map(|(i, (_, n))| Item::new(*n, Server(i)))
+                .map(|(i, server)| Item::new(server.name.clone(), Server(i)))
                 .chain([
                     Item::new("Join or create a server", Fixture),
                     Item::new("Jump to any server or conversation", Jump),
@@ -384,11 +387,13 @@ impl Shell {
         }
         if !new {
             items.extend(
-                SERVERS
+                self.profile
+                    .read(cx)
+                    .servers
                     .iter()
                     .enumerate()
                     .filter(|(i, _)| *i != self.server)
-                    .map(|(i, (_, n))| Item::new(*n, Action::Server(i))),
+                    .map(|(i, server)| Item::new(server.name.clone(), Action::Server(i))),
             );
             if !q.is_empty() {
                 items.extend([

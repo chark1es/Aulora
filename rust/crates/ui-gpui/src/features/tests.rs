@@ -7,13 +7,14 @@ use std::cell::Cell;
 
 /// Stands in for a feature with live data. It replaces the sample Board.
 struct Boards {
+    id: &'static str,
     opened: Rc<Cell<usize>>,
     closable: Rc<Cell<bool>>,
 }
 impl Feature for Boards {
     fn manifest(&self) -> Manifest {
         Manifest {
-            id: "board",
+            id: self.id,
             name: "Live boards",
             glyph: "board",
         }
@@ -21,7 +22,7 @@ impl Feature for Boards {
     fn title(&self, route: &Route) -> Option<SharedString> {
         match route.kind() {
             None => Some("Live boards".into()),
-            Some("card" | "preview") => Some("Loading…".into()),
+            Some("card" | "preview" | "channel") => Some("Loading…".into()),
             Some(_) => None,
         }
     }
@@ -107,6 +108,7 @@ fn rig() -> Rig {
     let (v, s) = shell();
     let (opened, closable) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
     register(Boards {
+        id: "board",
         opened: opened.clone(),
         closable: closable.clone(),
     });
@@ -185,9 +187,9 @@ fn links_reuse_a_tab_and_open_the_place_they_name() {
     rig.v.update(|_, cx| {
         let s = s.read(cx);
         assert_eq!(s.screen_anchor(first, cx).as_deref(), Some("comment-5"));
-        assert!(s.shows(&"aulora://open/RS/board/card/7".parse().unwrap()));
-        assert!(!s.shows(&"aulora://open/RS/board/card/8".parse().unwrap()));
-        assert!(!s.shows(&"aulora://open/NB/board/card/7".parse().unwrap()));
+        assert!(s.shows(&"aulora://open/RS/board/card/7".parse().unwrap(), cx));
+        assert!(!s.shows(&"aulora://open/RS/board/card/8".parse().unwrap(), cx));
+        assert!(!s.shows(&"aulora://open/NB/board/card/7".parse().unwrap(), cx));
     });
     // On another server the same object is another destination.
     rig.follow("aulora://open/NB/board/card/7").unwrap();
@@ -283,9 +285,9 @@ fn a_screen_opens_other_destinations_and_renames_its_tab() {
             tab: s.read(cx).workspace.current().active(),
         };
         host.set_title("Print the maps", cx);
-        assert_eq!(host.server(), "RS");
+        assert_eq!(host.server(cx).as_deref(), Some("RS"));
         let route = "board/card/7".parse().unwrap();
-        let link = host.link(&route, None).unwrap().to_string();
+        let link = host.link(&route, None, cx).unwrap().to_string();
         assert_eq!(link, "aulora://open/RS/board/card/7");
     });
     rig.v.run_until_parked();
@@ -326,4 +328,45 @@ fn only_web_and_mail_links_leave_the_app() {
     ] {
         assert!(!external(url), "{url}");
     }
+}
+
+#[test]
+fn a_registered_chat_moves_between_conversations_in_one_tab() {
+    let mut rig = rig();
+    register(Boards {
+        id: "chat",
+        opened: rig.opened.clone(),
+        closable: rig.closable.clone(),
+    });
+    let s = rig.s.clone();
+    let name = |rig: &mut Rig| {
+        let page = tree(&mut rig.v);
+        let nodes = crate::tests::manifest::controls(&page);
+        nodes["live-board"]["label"].as_str().unwrap().to_owned()
+    };
+    // The first live conversation takes the sample's place in the tab.
+    rig.follow("aulora://open/RS/chat/channel/one").unwrap();
+    let tab = rig.active();
+    assert_eq!(name(&mut rig), "chat/channel/one");
+    rig.follow("aulora://open/RS/chat/channel/two").unwrap();
+    assert_eq!(
+        (rig.active(), name(&mut rig)),
+        (tab, "chat/channel/two".into())
+    );
+    let back = if cfg!(target_os = "macos") {
+        "cmd-["
+    } else {
+        "alt-left"
+    };
+    press(&mut rig.v, back);
+    assert_eq!(
+        (rig.active(), name(&mut rig)),
+        (tab, "chat/channel/one".into())
+    );
+    // Unsaved work stays where it is, and the next one gets its own tab.
+    rig.closable.set(false);
+    rig.follow("aulora://open/RS/chat/channel/three").unwrap();
+    assert_ne!(rig.active(), tab);
+    rig.v
+        .update(|_, cx| assert!(s.read(cx).workspace.root().owner(tab).is_some()));
 }

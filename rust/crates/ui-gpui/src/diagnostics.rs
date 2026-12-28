@@ -168,7 +168,7 @@ pub fn crash_report() -> String {
 
 impl Shell {
     /// Panes and sync, without a title, an ID or a server's name.
-    fn diagnostic_state(&self, w: &Window) -> String {
+    fn diagnostic_state(&self, w: &Window, cx: &App) -> String {
         let size = w.viewport_size();
         let width = self.width(w);
         let columns = self.columns(width);
@@ -183,7 +183,7 @@ impl Shell {
             w.gpu_specs()
                 .map_or("unknown".into(), |gpu| gpu.device_name),
             self.server + 1,
-            SERVERS.len(),
+            self.profile.read(cx).servers.len(),
             columns.count,
             if columns.collapsed(width) {
                 ", folded"
@@ -218,8 +218,8 @@ impl Shell {
     }
 
     /// What Copy and Export hand over, for this window.
-    pub(super) fn diagnostic_report(&self, w: &Window) -> String {
-        let state = self.diagnostic_state(w);
+    pub(super) fn diagnostic_report(&self, w: &Window, cx: &App) -> String {
+        let state = self.diagnostic_state(w, cx);
         log(|log| log.report(&state))
     }
 }

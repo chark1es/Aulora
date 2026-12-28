@@ -125,11 +125,11 @@ impl Shell {
                     badge(
                         colors,
                         if route == INBOX {
-                            "4"
+                            4
                         } else if route == THEO {
-                            "1"
+                            1
                         } else {
-                            "2"
+                            2
                         },
                     )
                     .mr(-s(1)),

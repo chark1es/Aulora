@@ -1,0 +1,115 @@
+use super::*;
+use crate::tests::{press, shell, tree};
+use core::prelude::v1::test;
+
+fn live(id: &'static str, name: &'static str) -> Server {
+    Server {
+        id: id.into(),
+        name: name.into(),
+        monogram: "HB".into(),
+        for_you: 0,
+        unread: false,
+        live: true,
+    }
+}
+fn label(v: &mut VisualTestContext, id: &str) -> String {
+    let page = tree(v);
+    let nodes = crate::tests::manifest::controls(&page);
+    nodes[id]["label"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_frame_shows_whatever_the_profile_says() {
+    let (mut v, s) = shell();
+    v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            let mut profile = Profile::default();
+            profile.account = Account {
+                name: "Ada Birch".into(),
+                presence: Presence::Away,
+            };
+            profile.servers[0].name = "Harbor Works".into();
+            profile.servers[3].for_you = 120;
+            profile.badges.insert(
+                "github".into(),
+                Badge {
+                    count: 7,
+                    label: "GitHub, 7 review requests".into(),
+                },
+            );
+            s.server_list = true;
+            s.set_profile(profile, cx).unwrap();
+        })
+    });
+    v.run_until_parked();
+    for (id, expected) in [
+        ("account", "Ada Birch, Away. Account and status"),
+        ("server", "Harbor Works, switch server"),
+        ("FW", "Fieldwork, 120 mentions"),
+        ("NB", "North Bay, 2 mentions"),
+        ("GitHub", "GitHub, 7 review requests"),
+        ("Board", "Board"),
+    ] {
+        assert_eq!(label(&mut v, id), expected);
+    }
+}
+
+#[test]
+fn a_live_server_never_shows_sample_screens() {
+    let (mut v, s) = shell();
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            let mut profile = Profile::default();
+            profile.servers.push(live("srv-5", "Harbor Works"));
+            s.set_profile(profile, cx).unwrap();
+            s.switch_server(4, w, cx);
+        })
+    });
+    v.run_until_parked();
+    for key in [1, 2, 3, 4, 5, 6, 7] {
+        let held = if cfg!(target_os = "macos") {
+            "alt-cmd"
+        } else {
+            "ctrl"
+        };
+        press(&mut v, &format!("{held}-{key}"));
+        v.update(|_, cx| {
+            let s = s.read(cx);
+            let tab = s.workspace.current().active();
+            assert!(s.views.screens.contains_key(&tab), "feature {key}");
+        });
+        let page = tree(&mut v).to_string();
+        assert!(page.contains("This isn’t available on this server yet."));
+        for sample in ["Theo Park", "Pack the maps", "Ridgeline field guide"] {
+            assert!(!page.contains(sample), "{sample} with feature {key}");
+        }
+    }
+    // Its tabs return after a restart, under the server's own ID.
+    let saved = v.update(|_, cx| s.read(cx).snapshot(cx).unwrap());
+    assert!(saved.starts_with("v1 srv-5 "), "{saved}");
+}
+
+#[test]
+fn a_profile_that_would_mix_up_servers_is_refused() {
+    let (mut v, s) = shell();
+    let set = |v: &mut VisualTestContext, change: &dyn Fn(&mut Vec<Server>)| {
+        v.update(|_, cx| {
+            s.update(cx, |s, cx| {
+                let mut profile = Profile::default();
+                change(&mut profile.servers);
+                let result = s.set_profile(profile, cx);
+                if result.is_err() {
+                    assert_eq!(*s.profile.read(cx), Profile::default());
+                }
+                result
+            })
+        })
+    };
+    let refused = Err(BadProfile::ServerId);
+    assert_eq!(set(&mut v, &|all| all.clear()), Err(BadProfile::NoServer));
+    assert_eq!(set(&mut v, &|all| all[1].id = "a b".into()), refused);
+    assert_eq!(set(&mut v, &|all| all[1].id = "RS".into()), refused);
+    assert_eq!(set(&mut v, &|all| all.swap(0, 1)), Err(BadProfile::Order));
+    assert_eq!(set(&mut v, &|all| drop(all.pop())), Err(BadProfile::Order));
+    assert_eq!(set(&mut v, &|all| all.push(live("x", "X"))), Ok(()));
+}

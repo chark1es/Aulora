@@ -280,7 +280,7 @@ impl Desktop {
             let shows = |window: &AnyWindowHandle| {
                 let window = window.downcast::<Shell>()?;
                 let shell = window.read(cx).ok()?;
-                shell.shows(&link).then_some(window)
+                shell.shows(&link, cx).then_some(window)
             };
             let first = Some(AnyWindowHandle::from(front)).into_iter();
             let window = first

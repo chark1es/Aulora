@@ -97,8 +97,11 @@ pub struct Host {
 
 impl Host {
     /// The ID of the server this tab belongs to. It never changes.
-    pub fn server(&self) -> &'static str {
-        SERVERS[self.server].0
+    pub fn server(&self, cx: &App) -> Option<SharedString> {
+        self.read(cx, |shell| {
+            let servers = &shell.profile.read(cx).servers;
+            Some(servers.get(self.server)?.id.clone())
+        })?
     }
 
     /// The palette of the tab's window.
@@ -169,8 +172,8 @@ impl Host {
     }
 
     /// The link that opens this route, for Copy link.
-    pub fn link(&self, route: &Route, at: Option<&str>) -> Option<Link> {
-        Link::new(self.server(), route.clone(), at).ok()
+    pub fn link(&self, route: &Route, at: Option<&str>, cx: &App) -> Option<Link> {
+        Link::new(&self.server(cx)?, route.clone(), at).ok()
     }
 }
 
@@ -376,6 +379,62 @@ pub(super) fn open(
     Some(feature.open(&entry, host, cx))
 }
 
+impl Shell {
+    /// The screen for a tab, or `None` for a sample screen. A live server has
+    /// no sample screens, so what isn't registered yet says so.
+    pub(super) fn open_screen(
+        &self,
+        route: Tab,
+        tab: Tab,
+        cx: &mut Context<Self>,
+    ) -> Option<Rc<dyn Screen>> {
+        if let Some(screen) = open(route, tab, self.server, cx) {
+            return Some(screen);
+        }
+        self.server_info(cx).live.then(|| {
+            let host = Host {
+                shell: cx.weak_entity(),
+                server: self.server,
+                tab,
+            };
+            let focus = cx.focus_handle().tab_stop(true);
+            Rc::new(Unavailable(cx.new(|_| UnavailableView { host, focus }))) as Rc<dyn Screen>
+        })
+    }
+}
+
+struct Unavailable(Entity<UnavailableView>);
+struct UnavailableView {
+    host: Host,
+    focus: FocusHandle,
+}
+impl Screen for Unavailable {
+    fn view(&self) -> AnyView {
+        self.0.clone().into()
+    }
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.0.read(cx).focus.clone()
+    }
+}
+impl Render for UnavailableView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        const MESSAGE: &str = "This isn’t available on this server yet.";
+        let colors = self.host.colors(cx);
+        col()
+            .id("unavailable")
+            .stable(format!("unavailable.{}", self.host.tab.0))
+            .track_focus(&self.focus)
+            .role(Role::Group)
+            .aria_label(MESSAGE)
+            .focus_visible(|x| x.shadow(ring(colors)))
+            .size_full()
+            .items_center()
+            .justify_center()
+            .text_color(c(colors.text_muted))
+            .child(MESSAGE)
+    }
+}
+
 /// Whether the browser or mail app may open this address.
 fn external(url: &str) -> bool {
     let scheme = url.split_once(':').map(|(scheme, _)| scheme);
@@ -398,16 +457,17 @@ pub enum LinkError {
 impl Shell {
     /// Whether a tab in this window already shows the link's destination, so
     /// that the app can raise the right window.
-    pub fn shows(&self, link: &Link) -> bool {
+    pub fn shows(&self, link: &Link, cx: &App) -> bool {
         let Some(route) = resolve(&link.route) else {
             return false;
         };
-        let workspace = match server_index(link) {
+        let index = self.server_index(&link.server, cx);
+        let workspace = match index {
             Some(server) if server == self.server => Some(&self.workspace),
             Some(server) => self.sessions.get(&server).map(|it| &it.workspace),
             None => None,
         };
-        let empty = server_index(link) == Some(self.server) && self.detached;
+        let empty = index == Some(self.server) && self.detached;
         workspace.filter(|_| !empty).is_some_and(|workspace| {
             self.views
                 .routes
@@ -424,7 +484,8 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), LinkError> {
-        let server = server_index(link).ok_or(LinkError::UnknownServer);
+        let index = self.server_index(&link.server, cx);
+        let server = index.ok_or(LinkError::UnknownServer);
         let route = resolve(&link.route).ok_or(LinkError::UnknownRoute);
         let (server, route) = match (server, route) {
             (Ok(server), Ok(route)) => (server, route),
@@ -472,17 +533,13 @@ impl Shell {
     /// Copies the link that opens the tab's destination.
     pub(super) fn copy_link(&mut self, tab: Tab, cx: &mut Context<Self>) {
         let route = self.views.routes.get(&tab).copied().and_then(route_of);
-        let code = SERVERS[self.server].0;
-        let Some(link) = route.and_then(|route| Link::new(code, route, None).ok()) else {
+        let code = self.server_info(cx).id.clone();
+        let Some(link) = route.and_then(|route| Link::new(&code, route, None).ok()) else {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
         self.announce("Link copied", cx);
     }
-}
-
-fn server_index(link: &Link) -> Option<usize> {
-    SERVERS.iter().position(|(code, _)| *code == &*link.server)
 }
 
 #[cfg(test)]

@@ -42,7 +42,7 @@ impl Shell {
             .previews
             .insert(tab, cx.focus_handle().tab_stop(true));
         self.views.routes.insert(tab, route);
-        if let Some(screen) = features::open(route, tab, self.server, cx) {
+        if let Some(screen) = self.open_screen(route, tab, cx) {
             self.views.screens.insert(tab, screen);
             return tab;
         }
@@ -274,8 +274,7 @@ impl Shell {
             history.0.push(old);
             history.1.clear();
             self.views.finds.remove(&tab);
-            self.prepare_editor(tab, route, cx);
-            self.views.routes.insert(tab, route);
+            self.set_route(tab, route, cx);
         }
         self.command(Command::Activate(tab), w, cx)
     }
@@ -289,10 +288,27 @@ impl Shell {
         if let Some(route) = from.pop() {
             to.push(self.views.routes[&tab]);
             self.views.finds.remove(&tab);
-            self.prepare_editor(tab, route, cx);
-            self.views.routes.insert(tab, route);
+            self.set_route(tab, route, cx);
             self.command(Command::Activate(tab), w, cx)
         }
+    }
+    /// Shows another destination of the same feature in a tab.
+    fn set_route(&mut self, tab: Tab, route: Tab, cx: &mut Context<Self>) {
+        self.views.routes.insert(tab, route);
+        match self.open_screen(route, tab, cx) {
+            Some(screen) => {
+                self.views.screens.insert(tab, screen);
+            }
+            None => {
+                self.views.screens.remove(&tab);
+                self.prepare_editor(tab, route, cx);
+            }
+        }
+    }
+    /// A screen with unsaved work keeps its tab when the reader goes on.
+    fn may_leave(&self, tab: Tab, w: &mut Window, cx: &mut App) -> bool {
+        let screen = self.views.screens.get(&tab).cloned();
+        screen.is_none_or(|screen| screen.may_close(w, cx))
     }
     fn matching(&self, p: Pane, route: Tab, rail: bool) -> Option<Tab> {
         let leaf = self.workspace.root().leaf(p)?;
@@ -347,6 +363,7 @@ impl Shell {
                 && !across
                 && feature(self.views.routes[&origin]) == feature(route)
                 && feature(route) == DESIGN
+                && self.may_leave(origin, w, cx)
             {
                 return self.navigate(route, w, cx);
             }
@@ -430,7 +447,7 @@ impl Shell {
         self.focus_server(w, cx)
     }
     pub(super) fn focus_server(&self, w: &mut Window, cx: &mut Context<Self>) {
-        let name = SERVERS[self.server].1;
+        let name = self.server_info(cx).name.clone();
         w.set_window_title(&format!("Aulora · {name}"));
         self.search.update(cx, |f, cx| {
             f.reset(w, cx);

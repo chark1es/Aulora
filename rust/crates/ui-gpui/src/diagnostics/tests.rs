@@ -66,7 +66,7 @@ fn a_report_describes_the_panes_without_naming_what_is_open() {
     let (mut v, s) = shell();
     v.update(|w, cx| {
         s.update(cx, |s, cx| s.navigate(GENERAL, w, cx));
-        let report = s.read(cx).diagnostic_report(w);
+        let report = s.read(cx).diagnostic_report(w, cx);
         for part in [
             "Panes 2",
             "1, focused:",

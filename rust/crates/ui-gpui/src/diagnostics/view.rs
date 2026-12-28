@@ -207,11 +207,11 @@ impl Render for DiagnosticsView {
 
 impl Host {
     fn state(&self, w: &Window, cx: &App) -> String {
-        self.read(cx, |shell| shell.diagnostic_state(w))
+        self.read(cx, |shell| shell.diagnostic_state(w, cx))
             .unwrap_or_default()
     }
     fn report(&self, w: &Window, cx: &App) -> String {
-        self.read(cx, |shell| shell.diagnostic_report(w))
+        self.read(cx, |shell| shell.diagnostic_report(w, cx))
             .unwrap_or_default()
     }
 }
