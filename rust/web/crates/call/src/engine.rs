@@ -638,6 +638,9 @@ impl Engine {
         if sending.is_known() {
             self.post(&signal::mute(&sending.sid, quiet));
         }
+        if source.is_video() {
+            self.page.own(source, sending.stream().as_ref());
+        }
         self.page.mine(
             source,
             match (sending.is_on(), quiet) {

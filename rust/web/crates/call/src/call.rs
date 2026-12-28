@@ -58,6 +58,9 @@ pub trait Page {
     fn track(&self, who: &str, source: Source, state: Track);
     /// A picture to show, or that there is none for now.
     fn picture(&self, who: &str, source: Source, stream: Option<&MediaStream>);
+    /// Our own camera or screen as it is sent, or that there is none now. There can
+    /// be a new one while it is on.
+    fn own(&self, _source: Source, _stream: Option<&MediaStream>) {}
     /// 0 is silence. It is also told of ourselves.
     fn speaking(&self, who: &str, level: f32);
     /// 0 poor, 1 good, 2 excellent, 3 lost.
@@ -88,6 +91,24 @@ pub async fn opened(options: &MediaStreamConstraints) -> Result<MediaStreamTrack
     let asked = devices()?.get_user_media_with_constraints(options)?;
     let stream: MediaStream = JsFuture::from(asked).await?.unchecked_into();
     first(&stream.get_tracks()).ok_or(JsValue::UNDEFINED)
+}
+
+/// The cameras of this computer, by the names that a browser takes as `deviceId`.
+/// Before the first camera is allowed, it names none.
+pub async fn cameras() -> Vec<String> {
+    let Ok(asked) = devices().and_then(|devices| devices.enumerate_devices()) else {
+        return Vec::new();
+    };
+    let Ok(found) = JsFuture::from(asked).await else {
+        return Vec::new();
+    };
+    let found: Array = found.unchecked_into();
+    found
+        .iter()
+        .filter(|device| js::text(device, "kind") == "videoinput")
+        .map(|device| js::text(&device, "deviceId"))
+        .filter(|id| !id.is_empty())
+        .collect()
 }
 
 fn first(tracks: &Array) -> Option<MediaStreamTrack> {
@@ -221,8 +242,6 @@ impl Call {
         let asked = devices()?.get_display_media_with_constraints(&options)?;
         let stream: MediaStream = JsFuture::from(asked).await?.unchecked_into();
         let track = first(&stream.get_video_tracks()).ok_or(JsValue::UNDEFINED)?;
-        // The encoder keeps letters sharp instead of movement smooth.
-        js::set(&track, "contentHint", &"detail".into());
         let settings = track.get_settings();
         let (width, height) = (
             js::number(&settings, "width"),

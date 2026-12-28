@@ -242,6 +242,7 @@ impl Peer {
         &self,
         track: &MediaStreamTrack,
         layers: &[Layer],
+        in_steps: bool,
     ) -> Result<RtcRtpTransceiver, JsValue> {
         let encodings = Array::new();
         for layer in layers {
@@ -253,6 +254,10 @@ impl Peer {
             ]);
             if layers.len() > 1 {
                 js::set(&encoding, "rid", &layer.rid.into());
+            }
+            if in_steps {
+                // One size, and pictures that can be left out on the way.
+                js::set(&encoding, "scalabilityMode", &"L1T3".into());
             }
             encodings.push(&encoding);
         }
