@@ -1,0 +1,453 @@
+//! What a board is called, its columns and labels, and who can see it.
+use crate::model::Open;
+use aulora_api::{
+    Id,
+    board::{ArchiveBoard, Board, Column, DeleteBoard, Label, MAX_COLUMNS, MAX_LABELS, ShareBoard},
+};
+use aulora_client_board::{reordered, rights::Refusal};
+use aulora_web_client::new_id;
+use aulora_web_identity::run;
+use aulora_web_shell::Route;
+use aulora_web_ui::{Confirm, Dialog, For, Show, TextArea, TextField, Toggle, fresh_id};
+use aulora_web_workspace::PeoplePicker;
+use leptos::prelude::*;
+use std::collections::BTreeSet;
+
+/// One part of the board, which changes only when that part does.
+fn part<T: PartialEq + Default + Send + Sync + 'static>(
+    open: Open,
+    read: fn(&Board) -> T,
+) -> Memo<T> {
+    Memo::new(move |_| open.read(|live| read(live.board())).unwrap_or_default())
+}
+
+#[component]
+pub fn SettingsButton(open: Open) -> impl IntoView {
+    let shown = RwSignal::new(false);
+    let manages = Memo::new(move |_| open.may(|rights| rights.manage().is_ok()));
+    view! {
+        <Show when=move || manages.get()>
+            <button
+                class="button"
+                type="button"
+                aria-haspopup="dialog"
+                on:click=move |_| shown.set(true)
+            >
+                "Board settings"
+            </button>
+        </Show>
+        <Dialog open=shown title="Board settings">
+            <Settings open />
+        </Dialog>
+    }
+}
+
+#[component]
+fn Settings(open: Open) -> impl IntoView {
+    let changes = Memo::new(move |_| open.may(|rights| rights.change_board().is_ok()));
+    let shares = Memo::new(move |_| open.may(|rights| rights.share().is_ok()));
+    let archived = part(open, |board| board.archived);
+    let damaged =
+        Memo::new(move |_| open.may(|rights| rights.change_board() == Err(Refusal::Damaged)));
+    view! {
+        <Show when=move || archived.get()>
+            <p>"This board is archived. Restore it to change it."</p>
+        </Show>
+        <Show when=move || damaged.get()>
+            <p class="problem">"This board can't be read, so nothing can be written over it."</p>
+        </Show>
+        <Show when=move || changes.get()>
+            <Naming open />
+            <Columns open />
+            <Labels open />
+        </Show>
+        <Show when=move || shares.get()>
+            <Sharing open />
+        </Show>
+        <Ending open archived />
+    }
+}
+
+#[component]
+fn Naming(open: Open) -> impl IntoView {
+    let now = part(open, |board| {
+        (board.name.clone(), board.description.clone())
+    });
+    let (name, description) = now.get_untracked();
+    let (name, description) = (RwSignal::new(name), RwSignal::new(description));
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let wanted = (name.get_untracked(), description.get_untracked());
+        open.set(
+            |board, change| {
+                // What someone else changed meanwhile stays.
+                change.name = Some(wanted.0).filter(|name| *name != board.name);
+                change.description = Some(wanted.1).filter(|text| *text != board.description);
+            },
+            move |done| {
+                if done {
+                    open.shell.say("Saved");
+                }
+            },
+        );
+    };
+    view! {
+        <form on:submit=save>
+            <TextField label="Name of the board" value=name />
+            <TextArea label="What it is for" value=description />
+            <button class="button primary" type="submit">
+                "Save"
+            </button>
+        </form>
+    }
+}
+
+#[component]
+fn Columns(open: Open) -> impl IntoView {
+    let columns = part(open, |board| board.columns.clone());
+    let added = RwSignal::new(String::new());
+    let add = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let name = added.get_untracked().trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        open.set(
+            move |board, change| {
+                let mut columns = board.columns.clone();
+                columns.push(Column {
+                    id: new_id().to_string(),
+                    name,
+                    wip_limit: None,
+                });
+                change.columns = Some(columns);
+            },
+            move |done| {
+                if done {
+                    added.try_set(String::new());
+                }
+            },
+        );
+    };
+    let heading = fresh_id("columns");
+    view! {
+        <section class="stack" aria-labelledby=heading.clone()>
+            <h3 id=heading.clone()>"Columns"</h3>
+            <ul role="list" class="rows" aria-labelledby=heading.clone()>
+                <For
+                    each=move || columns.get()
+                    key=|column| (column.id.clone(), column.name.clone(), column.wip_limit)
+                    let(column)
+                >
+                    <OneColumn open columns column />
+                </For>
+            </ul>
+            <Show when=move || { columns.with(Vec::len) < MAX_COLUMNS }>
+                <form class="inline" on:submit=add>
+                    <TextField label="New column" value=added required=false />
+                    <button class="button" type="submit">
+                        "Add column"
+                    </button>
+                </form>
+            </Show>
+        </section>
+    }
+}
+
+#[component]
+fn OneColumn(open: Open, columns: Memo<Vec<Column>>, column: Column) -> impl IntoView {
+    let id = StoredValue::new(column.id.clone());
+    let own = column.name.clone();
+    let name = RwSignal::new(column.name.clone());
+    let limit = RwSignal::new(column.wip_limit.map(|n| n.to_string()).unwrap_or_default());
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let (name, limit) = (name.get_untracked(), limit.get_untracked());
+        open.set(
+            |board, change| {
+                let mut columns = board.columns.clone();
+                let own = columns.iter_mut().find(|c| id.with_value(|id| c.id == *id));
+                if let Some(own) = own {
+                    own.name = name;
+                    own.wip_limit = limit.trim().parse().ok();
+                }
+                change.columns = Some(columns);
+            },
+            move |done| {
+                if done {
+                    open.shell.say("Saved");
+                }
+            },
+        );
+    };
+    let at = move || columns.with(|all| id.with_value(|id| all.iter().position(|c| c.id == *id)));
+    // The columns after a step to the left or to the right.
+    let step = move |left: bool| {
+        let at = at()?;
+        columns.with(|all| {
+            let before = if left {
+                Some(all.get(at.checked_sub(1)?)?.id.clone())
+            } else {
+                all.get(at + 1)?;
+                all.get(at + 2).map(|column| column.id.clone())
+            };
+            id.with_value(|id| reordered(all, id, before.as_deref()))
+        })
+    };
+    let mover = move |text: &'static str, left: bool| {
+        view! {
+            <button
+                class="button"
+                type="button"
+                aria-disabled=move || step(left).is_none().to_string()
+                on:click=move |_| {
+                    if let Some(next) = untrack(move || step(left)) {
+                        open.set(|_, change| change.columns = Some(next), |_| {});
+                    }
+                }
+            >
+                {text}
+            </button>
+        }
+    };
+    let remove = move |_| {
+        open.set(
+            |board, change| {
+                let mut columns = board.columns.clone();
+                columns.retain(|column| id.with_value(|id| column.id != *id));
+                change.columns = Some(columns);
+            },
+            |_| {},
+        );
+    };
+    view! {
+        <li>
+            <details>
+                <summary>{own}</summary>
+                <form on:submit=save>
+                    <TextField label="Name of the column" value=name />
+                    <TextField
+                        label="Cards at most (empty for any number)"
+                        kind="number"
+                        value=limit
+                        required=false
+                    />
+                    <div class="actions">
+                        <button class="button primary" type="submit">
+                            "Save column"
+                        </button>
+                        {mover("To the left", true)} {mover("To the right", false)}
+                        <button class="button danger" type="button" on:click=remove>
+                            "Remove column"
+                        </button>
+                    </div>
+                </form>
+            </details>
+        </li>
+    }
+}
+
+/// `#rrggbb`, as the server wants it and a color field gives it.
+const FIRST_COLOR: &str = "#c2410c";
+
+#[component]
+fn Labels(open: Open) -> impl IntoView {
+    let labels = part(open, |board| board.labels.clone());
+    let (name, color) = (
+        RwSignal::new(String::new()),
+        RwSignal::new(FIRST_COLOR.to_owned()),
+    );
+    let add = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let (wanted, color) = (
+            name.get_untracked().trim().to_owned(),
+            color.get_untracked(),
+        );
+        if wanted.is_empty() {
+            return;
+        }
+        open.set(
+            move |board, change| {
+                let mut labels = board.labels.clone();
+                labels.push(Label {
+                    id: new_id().to_string(),
+                    name: wanted,
+                    color,
+                });
+                change.labels = Some(labels);
+            },
+            move |done| {
+                if done {
+                    name.try_set(String::new());
+                }
+            },
+        );
+    };
+    let heading = fresh_id("labels");
+    view! {
+        <section class="stack" aria-labelledby=heading.clone()>
+            <h3 id=heading.clone()>"Labels"</h3>
+            <ul role="list" class="rows" aria-labelledby=heading.clone()>
+                <For
+                    each=move || labels.get()
+                    key=|label| (label.id.clone(), label.name.clone(), label.color.clone())
+                    let(label)
+                >
+                    <OneLabel open label />
+                </For>
+            </ul>
+            <Show when=move || { labels.with(Vec::len) < MAX_LABELS }>
+                <form on:submit=add>
+                    <TextField label="New label" value=name required=false />
+                    <TextField label="Color of the new label" kind="color" value=color />
+                    <button class="button" type="submit">
+                        "Add label"
+                    </button>
+                </form>
+            </Show>
+        </section>
+    }
+}
+
+#[component]
+fn OneLabel(open: Open, label: Label) -> impl IntoView {
+    let id = StoredValue::new(label.id.clone());
+    let own = label.name.clone();
+    let shown = label.color.clone();
+    let (name, color) = (RwSignal::new(label.name), RwSignal::new(label.color));
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let (name, color) = (name.get_untracked(), color.get_untracked());
+        open.set(
+            |board, change| {
+                let mut labels = board.labels.clone();
+                let own = labels.iter_mut().find(|l| id.with_value(|id| l.id == *id));
+                if let Some(own) = own {
+                    own.name = name;
+                    own.color = color;
+                }
+                change.labels = Some(labels);
+            },
+            move |done| {
+                if done {
+                    open.shell.say("Saved");
+                }
+            },
+        );
+    };
+    let remove = move |_| {
+        open.set(
+            |board, change| {
+                let mut labels = board.labels.clone();
+                labels.retain(|label| id.with_value(|id| label.id != *id));
+                change.labels = Some(labels);
+            },
+            |_| {},
+        );
+    };
+    view! {
+        <li>
+            <details>
+                <summary>
+                    <span class="tag label" style=("--label", shown)>
+                        {own}
+                    </span>
+                </summary>
+                <form on:submit=save>
+                    <TextField label="Name of the label" value=name />
+                    <TextField label="Color" kind="color" value=color />
+                    <div class="actions">
+                        <button class="button primary" type="submit">
+                            "Save label"
+                        </button>
+                        <button class="button danger" type="button" on:click=remove>
+                            "Remove label"
+                        </button>
+                    </div>
+                </form>
+            </details>
+        </li>
+    }
+}
+
+#[component]
+fn Sharing(open: Open) -> impl IntoView {
+    let now = part(open, |board| (board.private, board.members.clone()));
+    let (private, members) = now.get_untracked();
+    let private = RwSignal::new(private);
+    let members = RwSignal::new(members.into_iter().collect::<BTreeSet<Id>>());
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let about = open.read(|live| (live.board().id.clone(), live.board().revision));
+        let Some((board, revision)) = about else {
+            return;
+        };
+        let command = ShareBoard {
+            board,
+            revision,
+            private: private.get_untracked(),
+            members: members.get_untracked().into_iter().collect(),
+        };
+        run(open.shell, command, move |_| open.shell.say("Saved"));
+    };
+    let heading = fresh_id("sharing");
+    view! {
+        <section class="stack" aria-labelledby=heading.clone()>
+            <h3 id=heading.clone()>"Who can see it"</h3>
+            <form on:submit=save>
+                <Toggle
+                    label="Private: only people you add can see it"
+                    checked=private
+                    on_change=Callback::new(move |on| private.set(on))
+                />
+                <Show when=move || private.get()>
+                    <p class="hint">
+                        "Whoever you take off here is also taken off the board's cards."
+                    </p>
+                    <PeoplePicker chosen=members />
+                </Show>
+                <button class="button primary" type="submit">
+                    "Save who can see it"
+                </button>
+            </form>
+        </section>
+    }
+}
+
+#[component]
+fn Ending(open: Open, archived: Memo<bool>) -> impl IntoView {
+    let shell = open.shell;
+    let asking = RwSignal::new(false);
+    let board = StoredValue::new(open.read(|live| live.board().id.clone()));
+    let archive = move |_| {
+        if let Some(board) = board.get_value() {
+            let archived = !archived.get_untracked();
+            run(shell, ArchiveBoard { board, archived }, |()| {});
+        }
+    };
+    let delete = Callback::new(move |()| {
+        if let Some(board) = board.get_value() {
+            let from = shell.route().get_untracked();
+            run(shell, DeleteBoard { board }, move |()| {
+                shell.follow(from.as_ref(), &Route::Boards);
+            });
+        }
+    });
+    view! {
+        <div class="actions">
+            <button class="button" type="button" on:click=archive>
+                {move || if archived.get() { "Restore the board" } else { "Archive the board" }}
+            </button>
+            <button class="button danger" type="button" on:click=move |_| asking.set(true)>
+                "Delete the board"
+            </button>
+        </div>
+        <Confirm
+            open=asking
+            title="Delete this board?"
+            text="All its cards, comments and files go with it. It can't be brought back."
+            action="Delete everything"
+            on_yes=delete
+        />
+    }
+}

@@ -1,13 +1,13 @@
 //! What the server knows about the signed-in account itself.
 use aulora_api::identity::{GetMe, Me};
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Shared, Shell};
 use leptos::{prelude::*, task::spawn_local};
 use std::cell::Cell;
 
 #[derive(Clone, Copy)]
 pub struct Account {
     shell: Shell,
-    me: RwSignal<Option<Me>>,
+    me: Shared<Option<Me>>,
 }
 
 thread_local! {
@@ -17,7 +17,7 @@ thread_local! {
 pub(crate) fn begin(shell: Shell) {
     let account = Account {
         shell,
-        me: RwSignal::new(None),
+        me: Shared::new(None),
     };
     ACCOUNT.set(Some(account));
     let user = shell.account();
@@ -37,7 +37,7 @@ pub fn account() -> Account {
 
 impl Account {
     pub fn me(&self) -> Signal<Option<Me>> {
-        self.me.into()
+        self.me.signal()
     }
 
     /// Asks again, after a change.

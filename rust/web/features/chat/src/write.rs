@@ -1,23 +1,21 @@
 //! Writing: the composer with its draft, names to choose from, the message
 //! that is quoted, and what is still on its way.
-use crate::{actions::Actions, draft::Draft, outbox::outbox, room::Room, when};
+use crate::{actions::Actions, outbox::outbox, room::Room, when};
 use aulora_api::{
     Id,
     access::{EVERYONE, Readers},
     chat::SendMessage,
 };
 use aulora_client_chat::{
-    Announcer, Names, Refusal, Token, Unsent,
-    mentions::{complete, suggest, token},
-    text::{Unsendable, check, from_utf16, to_utf16},
+    Announcer, Names, Refusal, Unsent,
+    text::{Unsendable, check},
     typing::line,
 };
-use aulora_web_ui::{Assist, Composer, fresh_id};
-use aulora_web_workspace::{chat_stream, workspace};
-use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
+use aulora_web_shell::Draft;
+use aulora_web_ui::{Composer, Show};
+use aulora_web_workspace::{Naming, Suggestions, chat_stream, workspace};
+use leptos::{html::Textarea, prelude::*, task::spawn_local};
 use std::time::Duration;
-
-const SUGGESTIONS: usize = 8;
 
 /// Everyone and everything that can be named in this room. Tracks them.
 fn names(room: Room, readers: &[Id], in_thread: bool) -> Names {
@@ -49,26 +47,6 @@ fn names(room: Room, readers: &[Id], in_thread: bool) -> Names {
         everyone: mass,
         here: mass,
     }
-}
-
-/// What can stand after this mark, in the order of a list.
-fn choices(names: &Names, mark: char) -> Vec<(String, &'static str)> {
-    let list = |list: &[(Id, String)], kind| -> Vec<(String, &'static str)> {
-        list.iter().map(|(_, name)| (name.clone(), kind)).collect()
-    };
-    if mark == '#' {
-        return [
-            list(&names.channels, "channel"),
-            list(&names.categories, "category"),
-        ]
-        .concat();
-    }
-    let mut all = [list(&names.people, "person"), list(&names.roles, "role")].concat();
-    if names.everyone {
-        all.push(("everyone".into(), "all who can read this"));
-        all.push(("here".into(), "all who are online"));
-    }
-    all
 }
 
 #[component]
@@ -143,77 +121,12 @@ pub fn Writer(
         let readers = readers.get().unwrap_or_default();
         names(room, &readers, thread_id().is_some())
     });
-    let open = RwSignal::new(None::<(Token, usize)>);
-    let found = Memo::new(move |_| {
-        let Some((token, _)) = open.get() else {
-            return vec![];
-        };
-        let all = known.with(|names| choices(names, token.mark));
-        let best = suggest(&token.query, all.iter().map(|c| c.0.as_str()), SUGGESTIONS);
-        best.into_iter()
-            .map(|at| all[at].clone())
-            .collect::<Vec<_>>()
-    });
-    let chosen = RwSignal::new(0_usize);
-    let list = fresh_id("names");
-    let list = StoredValue::new(list);
-    let option_id = move |at: usize| list.with_value(|list| format!("{list}-{at}"));
-    let accept = move |at: usize| {
-        let Some((token, caret)) = open.get_untracked() else {
-            return;
-        };
-        let Some((name, _)) = found.with_untracked(|f| f.get(at).cloned()) else {
-            return;
-        };
-        let (text, caret) = draft
-            .text
-            .with_untracked(|text| complete(text, caret.min(text.len()), &token, &name));
-        let caret = u32::try_from(to_utf16(&text, caret)).unwrap_or(u32::MAX);
-        open.set(None);
-        if let Some(area) = node.get_untracked() {
-            area.set_value(&text);
-            let _ = area.focus();
-            let _ = area.set_selection_range(caret, caret);
-        }
-        draft.text.set(text);
-    };
-    let caret = move |units: u32| {
-        let next = draft.text.with_untracked(|text| {
-            let caret = from_utf16(text, units as usize);
-            token(text, caret).map(|token| (token, caret))
-        });
-        if next.is_some() {
-            ask_readers();
-        }
-        if open.with_untracked(|open| *open != next) {
-            chosen.set(0);
-            open.set(next);
-        }
-    };
-    let key = move |event: KeyboardEvent| {
-        let count = found.with_untracked(Vec::len);
-        if count == 0 || event.is_composing() {
-            return false;
-        }
-        match event.key().as_str() {
-            "ArrowDown" => chosen.update(|at| *at = (*at + 1) % count),
-            "ArrowUp" => chosen.update(|at| *at = (*at + count - 1) % count),
-            "Enter" | "Tab" if !event.shift_key() => accept(chosen.get_untracked()),
-            "Escape" => open.set(None),
-            _ => return false,
-        }
-        true
-    };
-    let assist = Assist {
-        key: Callback::new(key),
-        caret: Callback::new(caret),
-        list: Signal::derive(move || found.with(|f| !f.is_empty()).then(|| list.get_value())),
-        chosen: Signal::derive(move || {
-            found
-                .with(|f| !f.is_empty())
-                .then(|| option_id(chosen.get()))
-        }),
-    };
+    let naming = Naming::new(
+        draft.text,
+        node,
+        known.into(),
+        Callback::new(move |_| ask_readers()),
+    );
 
     // Typing.
     let announcer = StoredValue::new(Announcer::default());
@@ -270,7 +183,7 @@ pub fn Writer(
             return;
         }
         problem.set(None);
-        open.set(None);
+        naming.close();
         quoting.set(None);
         also.set(false);
         draft.text.set(String::new());
@@ -337,35 +250,7 @@ pub fn Writer(
                     },
                 )
             }}
-            <Show when=move || found.with(|f| !f.is_empty())>
-                <ul class="names" role="listbox" aria-label="Suggestions" id=list.get_value()>
-                    {move || {
-                        found
-                            .get()
-                            .into_iter()
-                            .enumerate()
-                            .map(|(at, (name, kind))| {
-                                view! {
-                                    <li
-                                        id=option_id(at)
-                                        role="option"
-                                        aria-selected=move || (chosen.get() == at).to_string()
-                                        on:mousedown=move |event| {
-                                            // The text keeps the focus.
-                                            event.prevent_default();
-                                            accept(at);
-                                        }
-                                    >
-                                        {name}
-                                        " "
-                                        <span class="hint">{kind}</span>
-                                    </li>
-                                }
-                            })
-                            .collect_view()
-                    }}
-                </ul>
-            </Show>
+            <Suggestions naming />
             {move || match refusal.get() {
                 Some(refusal) => {
                     view! { <p class="refused">{refusal.message()}</p> }.into_any()
@@ -377,7 +262,7 @@ pub fn Writer(
                             draft=draft.text
                             on_send=Callback::new(send)
                             node
-                            assist
+                            assist=naming.assist()
                         />
                         <Show when=move || thread_id().is_some()>
                             <label class="toggle">

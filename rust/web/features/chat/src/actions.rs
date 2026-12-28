@@ -8,7 +8,7 @@ use aulora_api::{
 use aulora_client_chat::text;
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Route;
-use aulora_web_ui::{Confirm, Dialog, TextArea, TextField};
+use aulora_web_ui::{Confirm, Dialog, Show, TextArea, TextField};
 use aulora_web_workspace::copy;
 use leptos::{prelude::*, task::spawn_local};
 

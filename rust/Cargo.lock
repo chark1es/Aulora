@@ -666,6 +666,15 @@ name = "aulora-chat"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-board"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-client-chat"
 version = "0.1.0"
 dependencies = [
@@ -678,6 +687,15 @@ dependencies = [
 
 [[package]]
 name = "aulora-client-files"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aulora-client-notes"
 version = "0.1.0"
 dependencies = [
  "aulora-api",
