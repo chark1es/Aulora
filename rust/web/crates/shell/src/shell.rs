@@ -4,9 +4,17 @@ use aulora_storage::{Account, Purged, Store, Window};
 use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
 use aulora_web_storage::{Local, Saving};
 use leptos::{prelude::*, task::spawn_local};
-use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    rc::Rc,
+    time::Duration,
+};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use web_sys::{Element, HtmlAnchorElement, HtmlElement, MouseEvent, VisibilityState};
+use web_sys::{
+    Element, HtmlAnchorElement, HtmlElement, MessageEvent, MouseEvent, ServiceWorkerRegistration,
+    VisibilityState,
+};
 
 /// The version that a server's minimum is compared with.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -235,6 +243,23 @@ impl Shell {
     /// refusal or a loss that nothing else on screen explains.
     pub fn tell(&self, text: impl Into<String>) {
         self.told.set(Some(text.into()));
+    }
+
+    /// What waits for this person, before the page's title. `None` takes it away.
+    pub fn mark(&self, waiting: Option<String>) {
+        if WAITING.replace(waiting.clone()) != waiting {
+            entitle();
+        }
+    }
+
+    /// Hears the service worker: the kind of what it says, and the message.
+    pub fn hear_worker(&self, listener: impl Fn(&str, &MessageEvent) + 'static) {
+        self.worker.hear(listener);
+    }
+
+    /// The service worker's registration, which also shows notifications.
+    pub fn registration(&self) -> Option<ServiceWorkerRegistration> {
+        self.worker.registration()
     }
 
     /// While `unsaved` is true, the browser asks before it closes the page,
@@ -641,10 +666,18 @@ pub(crate) fn heading_focused() -> bool {
     focused.is_some() && focused == heading().map(Into::into)
 }
 
+thread_local! {
+    static WAITING: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
 /// Names the page after its heading.
 fn entitle() {
     if let Some(text) = heading().and_then(|h| h.text_content()) {
-        document().set_title(&format!("{} · Aulora", text.trim()));
+        let waiting = WAITING.with_borrow(|waiting| {
+            let waiting = waiting.as_ref();
+            waiting.map_or_else(String::new, |waiting| format!("({waiting}) "))
+        });
+        document().set_title(&format!("{waiting}{} · Aulora", text.trim()));
     }
 }
 

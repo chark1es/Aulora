@@ -193,7 +193,7 @@ impl One {
     /// What waits in the channels and conversations.
     fn messages(&self, account: &dyn Known, now: i64) -> Vec<Entry> {
         let mut all = vec![];
-        for (channel, (seen, messages)) in &self.words {
+        for (channel, (seen, messages)) in self.words.iter() {
             let Some(own) = account.lists().channel(channel) else {
                 continue;
             };

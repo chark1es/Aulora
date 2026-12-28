@@ -22,7 +22,7 @@ impl One {
         cx: &mut Cx<'_>,
     ) {
         let found = match answer {
-            Ok(text) => read::<GetWake>(text).flatten(),
+            Ok(text) => read::<Option<Woken>>(text).flatten(),
             Err(failure) => {
                 cx.step.woken.push((wake, unreached(failure)));
                 return;
@@ -97,7 +97,7 @@ impl One {
         let reason = Reason::Mention;
         match woken.kind {
             NoticeKind::Message => {
-                let message = read::<MessagesById>(text)?.into_iter().next()?;
+                let message = read::<Vec<Message>>(text)?.into_iter().next()?;
                 if !is_news(&message, &self.me) {
                     return None;
                 }
@@ -138,7 +138,7 @@ impl One {
                 })
             }
             NoticeKind::Ring => {
-                let call = read::<GetCall>(text)?;
+                let call = read::<Call>(text)?;
                 let rings = call.status != CallStatus::Ended && call.ringing.contains(&self.me);
                 let place = Place::Call {
                     call: call.id.clone(),
@@ -155,7 +155,7 @@ impl One {
                 })
             }
             NoticeKind::MissedCall => {
-                let call = read::<GetCall>(text)?;
+                let call = read::<Call>(text)?;
                 let place = Place::Call {
                     call: call.id.clone(),
                     channel: call.channel.clone(),
@@ -167,7 +167,7 @@ impl One {
                 })
             }
             NoticeKind::Meeting => {
-                let meeting = Box::new(read::<GetMeeting>(text)?);
+                let meeting = Box::new(read::<Meeting>(text)?);
                 let decided = |key: &str| {
                     let id = format!("meeting:{subject}:{key}");
                     let book = self.book.as_ref();
@@ -193,7 +193,7 @@ impl One {
                 Some(self.say(id, Kind::Meeting, reason, place, what))
             }
             NoticeKind::Card => {
-                let card = read::<board::GetCard>(text)?;
+                let card = read::<Card>(text)?;
                 let place = Place::Card {
                     board: Some(card.board),
                     card: subject.clone(),
@@ -202,7 +202,7 @@ impl One {
                 Some(self.say(format!("card:{subject}"), Kind::Card, reason, place, what))
             }
             NoticeKind::Review => {
-                let one = read::<github::GetWaiting>(text)??;
+                let one = read::<Option<Queued>>(text)??;
                 let place = Place::Review {
                     repository: one.item.repository.clone(),
                     number: one.item.number,
@@ -212,7 +212,7 @@ impl One {
                 Some(self.say(id, Kind::Review, reason, place, what))
             }
             NoticeKind::Connection => {
-                let all = read::<Connections>(text)?;
+                let all = read::<Vec<Connection>>(text)?;
                 let one = all.iter().find(|one| one.id.as_ref() == Some(subject))?;
                 let what = What::Lost(one.service);
                 let place = Place::Connections;

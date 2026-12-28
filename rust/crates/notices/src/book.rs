@@ -5,7 +5,7 @@ use aulora_api::Id;
 use aulora_storage::{DraftSave, Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{Place, waits::Kept};
+use crate::{Place, short, waits::Kept};
 
 /// Under the person's own stream, so it goes away with everything else of the account.
 const SLOT: &str = ":notices";
@@ -121,7 +121,7 @@ impl Book {
 
     /// Nothing in it if this version can't read it.
     pub fn of_ledger(text: &str) -> Self {
-        serde_json::from_str(text).unwrap_or_default()
+        short::read(text).unwrap_or_default()
     }
 }
 
@@ -152,7 +152,7 @@ pub struct Back {
 fn read<T: Default + DeserializeOwned>(store: &Store, stream: &str, slot: &str) -> Option<T> {
     let draft = store.draft(stream, slot).ok()?;
     // Without an older one, or with one that this version can't read, it starts anew.
-    Some(serde_json::from_str(&draft.text).unwrap_or_default())
+    Some(short::read(&draft.text).unwrap_or_default())
 }
 
 /// If it can't be saved, everything still works until the app ends. Then something may be

@@ -14,6 +14,7 @@ use aulora_api::{
     chat::{Message, Pins},
 };
 use aulora_web_identity::run;
+use aulora_web_notices::ChannelNotices;
 use aulora_web_shell::{Place, Route, Shell};
 use aulora_web_ui::{Dialog, IconButton, Show, Timeline, icons};
 use aulora_web_workspace::{ChannelPeople, ChannelSettings, copy, workspace};
@@ -131,7 +132,8 @@ fn timeline(room: Room, actions: Actions) -> impl IntoView {
 
 fn header(room: Room, title: Memo<String>) -> impl IntoView {
     let shell = room.shell;
-    let (menu, pins, people, settings, searching) = (
+    let (menu, pins, people, settings, searching, notices) = (
+        RwSignal::new(false),
         RwSignal::new(false),
         RwSignal::new(false),
         RwSignal::new(false),
@@ -207,6 +209,14 @@ fn header(room: Room, title: Memo<String>) -> impl IntoView {
                     <button class="button" type="button" on:click=share>
                         "Copy link"
                     </button>
+                    <button
+                        class="button"
+                        type="button"
+                        aria-haspopup="dialog"
+                        on:click=move |_| { close(); notices.set(true) }
+                    >
+                        "Notifications"
+                    </button>
                     <Show when=direct>
                         <button
                             class="button"
@@ -259,6 +269,9 @@ fn header(room: Room, title: Memo<String>) -> impl IntoView {
             <PinList open=pins room />
             <ChannelPeople open=people channel=room.id() />
             <ChannelSettings open=settings channel=room.id() />
+            <Dialog open=notices title=Signal::derive(move || format!("Notifications of {}", title.get()))>
+                <ChannelNotices shell channel=room.id() />
+            </Dialog>
         </header>
     }
 }

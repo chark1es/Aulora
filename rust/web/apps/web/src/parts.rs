@@ -56,8 +56,13 @@ part!(
     feature!(aulora_web_workspace::Invitation)
 );
 /// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
-pub const SETTINGS: aulora_web_identity::Preferences =
-    aulora_web_identity::Preferences { groups: &[] };
+pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Preferences {
+    groups: &[aulora_web_identity::Group {
+        section: "notifications",
+        title: "Notifications",
+        part: NOTICE_SETTINGS,
+    }],
+};
 part!(calls, draw_calls, CALLS, |shell, _| {
     aulora_web_calls::everywhere(shell)
 });
@@ -129,6 +134,25 @@ part!(
 );
 pub const LIBRARY: aulora_web_notes::Notes = aulora_web_notes::Notes { note: NOTE };
 part!(notes, draw_notes, NOTES, feature!(LIBRARY));
+pub const NOTICES: aulora_web_notices::Parts = aulora_web_notices::Parts {
+    engine: NOTICE_ENGINE,
+    channel: NOTICE_CHANNEL,
+};
+part!(notices, run_notices, NOTICE_ENGINE, |shell, place| {
+    aulora_web_notices::engine(shell, place)
+});
+part!(
+    notice_settings,
+    draw_channel,
+    NOTICE_CHANNEL,
+    |shell, place| { aulora_web_notices::channel(shell, place) }
+);
+part!(
+    notice_settings,
+    draw_notices,
+    NOTICE_SETTINGS,
+    |shell, place| { aulora_web_notices::settings(shell, place) }
+);
 part!(note, draw_note, NOTE, |shell, place| {
     place.map_or_else(
         || ().into_any(),

@@ -28,6 +28,7 @@ fn features() -> Vec<Box<dyn View>> {
 fn begin(shell: Shell) {
     aulora_web_identity::begin(shell, parts::VISIT);
     aulora_web_workspace::begin(shell);
+    aulora_web_notices::begin(shell, parts::NOTICES);
     aulora_web_chat::begin(shell);
     aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE);
 }
@@ -60,6 +61,7 @@ fn above(shell: Shell) -> AnyView {
     view! {
         {aulora_web_identity::above(shell)}
         {aulora_web_workspace::above(shell)}
+        {aulora_web_notices::above(shell)}
         {aulora_web_calls::above(shell, parts::CALLS)}
     }
     .into_any()

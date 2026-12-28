@@ -12,6 +12,12 @@ use std::{
 const WORKER: &str = include_str!("sw.js");
 const BOOT: &str = include_str!("boot.js");
 const ICON: &[u8] = include_bytes!("../../../../crates/ui-gpui/assets/aulora.svg");
+/// Home screens take no drawing. These are store-assets/app-store/icon, smaller.
+const ICONS: [(&str, &[u8]); 3] = [
+    ("180", include_bytes!("icons/icon-180.png")),
+    ("192", include_bytes!("icons/icon-192.png")),
+    ("512", include_bytes!("icons/icon-512.png")),
+];
 /// What `wasm-split-cli` writes to load the parts.
 const LOADER: &str = "__wasm_split.js";
 const LOADER_PATH: &str = "./__wasm_split.js";
@@ -267,7 +273,21 @@ fn build(app: &Path, guest: &Path, fonts: &Path, root: &Path) -> io::Result<()> 
     }
     let style = out.asset("style", "css", style.as_bytes())?;
     let (boot, head) = out.entry("app", app)?;
-    let head = format!("{head}\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />");
+    // The worker doesn't keep these. Only an installation asks for them.
+    let mut icons = Output {
+        root: root.into(),
+        assets: vec![],
+    };
+    for (size, icon) in ICONS {
+        icons.asset(&format!("icon-{size}"), "png", icon)?;
+    }
+    let [touch, small, large] = &icons.assets[..] else {
+        return Err(io::Error::other("there are three icons"));
+    };
+    let head = format!(
+        "{head}\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />\n    \
+         <link rel=\"apple-touch-icon\" href=\"/assets/{touch}\" />"
+    );
     let index = page("Aulora", &style, &boot, &head, &sprite());
     fs::write(root.join("index.html"), &index)?;
     // The worker keeps only what the signed-in client needs.
@@ -284,7 +304,15 @@ fn build(app: &Path, guest: &Path, fonts: &Path, root: &Path) -> io::Result<()> 
     let manifest = serde_json::json!({
         "name": "Aulora", "short_name": "Aulora", "start_url": "/", "scope": "/",
         "display": "standalone", "background_color": "#17181a", "theme_color": "#17181a",
-        "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+        "icons": [
+            {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"},
+            {"src": format!("/assets/{small}"), "sizes": "192x192", "type": "image/png"},
+            {"src": format!("/assets/{large}"), "sizes": "512x512", "type": "image/png"},
+            {
+                "src": format!("/assets/{large}"), "sizes": "512x512", "type": "image/png",
+                "purpose": "maskable",
+            },
+        ],
     });
     fs::write(
         root.join("manifest.webmanifest"),
