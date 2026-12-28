@@ -630,6 +630,7 @@ takes them for a version.
 | --- | --- |
 | Desktop from 1.9.2 | **Update now** reads `releases/download/apps-stable/latest.json`, which is built in, and installs 2.0. If that fails, **Get Aulora 2** opens the page of `apps-stable` |
 | Phones from 1.9.2 | **Get Aulora 2** opens that page. It never leads to the store |
+| Any from 1.9.2, on a system that is too old for 2.0 | They stay as they are. The app says what 2.0 needs, and **Open in browser** opens the workspace |
 | Desktop and phones before 1.9.2 | Their button leads to the newest 1.x. After that update they get the row above. So 1.9.2 or newer has to stay the latest release and the store's app |
 | Browser | A reload brings 2.0 |
 
@@ -638,12 +639,30 @@ version. It does so only while the connected server requires 2.0.0 **and** repor
 server that requires 2.0.0 but still runs 1.x is moving. Its apps say so and offer nothing, so a move
 that is called off leaves nobody with the wrong app.
 
+If a server gives no answer, or stays "moving", an app from 1.9.2 reads
+`/.well-known/aulora.json` at the workspace's own address, after 5 seconds and then every minute. So it
+finds a server that has moved, also if the old Convex address is gone. Older apps don't. They need that
+address, or the workspace removed and added again.
+
 `apps-stable` needs these before the first server moves:
 
 - `latest.json` in Tauri's format with `version`, and the targets `darwin-aarch64`, `darwin-x86_64`,
   `windows-x86_64`, `linux-x86_64` (AppImage) and `linux-x86_64-deb`, all signed with the updater key
   of 1.x. A signature that names a version has to name the announced one.
 - Links for iOS and Android in its text, because phones open the page itself.
+- `needs` in `latest.json`, once a limit differs from what 1.9.2 has built in (macOS 12, Windows 10
+  version 1809, iOS 18, Android 10). The feed wins in both directions, and a damaged entry counts as none:
+
+  ```json
+  "needs": {
+    "macos": { "version": "12.0", "name": "macOS 12" },
+    "windows": { "version": "10.0.17763", "name": "Windows 10, version 1809" },
+    "ios": { "version": "18.0", "name": "iOS 18" },
+    "android": { "version": "10", "name": "Android 10" }
+  }
+  ```
+
+  `glibc` stands for Linux and has no built-in limit. The name is what people read, up to 60 characters.
 
 **What the 2.0 packages must keep, so that the 1.x updater can install them:**
 
@@ -655,6 +674,26 @@ that is called off leaves nobody with the wrong app.
 | Linux, Debian | The package name `aulora` and a program at `/usr/bin/aulora-desktop`, or the app doesn't come back after the update. `dpkg -i` installs no dependencies, so a new one makes it fail. The person then needs the page |
 
 1.x has no autostart entry to take over.
+
+### Before 1.9.2 is published
+
+It is the app that people have on the day of their move. A 1.9.3 only helps those who install it before.
+
+- [ ] The fix for freezing a large server is in it, and the large rehearsal has passed
+- [ ] The oldest iOS and Android of 2.0 are confirmed. The feed can still correct them
+- [ ] It is on Google Play and in TestFlight, not only on GitHub. Older phones reach 2.0 only through it
+- [ ] Fixes for phones without a store work ([mobile OTA](github-actions.md#faster-desktop-and-mobile-updates)):
+      `EAS_PROJECT_ID` is set when 1.9.2 is built, and one was tried. Desktop has nothing like it
+- [ ] Every desktop package of 2.0 has replaced a 1.x app once, with the updater that 1.9.2 contains
+
+Not solved by 1.9.2, and why:
+
+| What | Instead |
+| --- | --- |
+| A Linux computer without a driver for Vulkan or OpenGL | No question to the system answers that safely, and a wrong "no" would lock people out. 2.0 says so when it starts, and 1.x can be installed again |
+| Apps before 1.9.2 on a system that is too old | They can't get 2.0 directly, because their feed only has 1.x. They get 1.9.2 first, and that checks |
+| Somebody who installs 2.0 by hand on an old system | The page names the oldest systems. The Windows installer refuses, and macOS doesn't open the app |
+| Intel apps on a Mac with an Apple chip | They get the Intel app of 2.0. Its own updater can change that later, which isn't built yet |
 
 **Stores.** While 1.x servers exist, 2.0 must not replace the app on today's store listings: a store
 updates every phone, whatever its server runs. If it is published there later, set the Actions variable
