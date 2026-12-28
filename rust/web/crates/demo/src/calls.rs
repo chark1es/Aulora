@@ -126,6 +126,7 @@ impl Line for Fake {
     }
 }
 
+/// The real one, which reads the tone and speaks to the fake server.
 fn writer(clerk: Rc<dyn Clerk>) -> Rc<dyn Writer> {
     Voice::new(clerk)
 }
@@ -141,8 +142,6 @@ const KIT: Kit = Kit {
         });
         Rc::new(Fake(heard))
     },
-    // The real one, which reads the tone and speaks to the fake server.
-    writer,
 };
 
 /// Stands for somebody who speaks without a pause.
