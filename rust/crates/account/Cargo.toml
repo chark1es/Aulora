@@ -13,6 +13,9 @@ aulora-api = { path = "../api" }
 aulora-api-client = { path = "../api-client" }
 aulora-client-chat = { path = "../client-chat" }
 aulora-storage = { path = "../storage" }
+# Both only to see how far a part of a file has got. `reqwest` has them.
+bytes = "1"
+http-body = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 # Neither of these brings certificates of its own. The app says whom to trust.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"] }

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_api::{
     Failure, Id, Query,
@@ -106,6 +106,8 @@ pub struct Conversation {
     quoting: BTreeMap<Slot, Message>,
     /// The same from before a restart, until the messages themselves are here.
     awaited: BTreeMap<Slot, Id>,
+    /// Where files are attached. Then no words are needed.
+    attached: BTreeSet<Slot>,
     announcers: BTreeMap<Slot, Announcer>,
     /// On their way into the store, with what to give back if that fails.
     saving: BTreeMap<Id, (Slot, String, Option<Message>)>,
@@ -162,6 +164,7 @@ impl Conversation {
             drafts: BTreeMap::new(),
             quoting: BTreeMap::new(),
             awaited: BTreeMap::new(),
+            attached: BTreeSet::new(),
             announcers: BTreeMap::new(),
             saving: BTreeMap::new(),
             unsent: vec![],
@@ -1223,7 +1226,13 @@ impl Conversation {
         self.finish(out, now)
     }
 
-    /// Sends what is written in a slot, and empties it. `id` is a new one, and `copy`
+    /// Where files are attached now, from [`Talks`](crate::Talks), which has them.
+    pub(crate) fn attached(&mut self, slots: BTreeSet<Slot>) {
+        self.attached = slots;
+    }
+
+    /// Sends what is written in a slot, and empties it. Files that are attached there go with
+    /// it. `id` is a new one, and `copy`
     /// another if a reply goes to the channel too. `names` are those that can be named here.
     ///
     /// # Errors
@@ -1243,7 +1252,10 @@ impl Conversation {
             Slot::Edit(_) => return Err(Unsendable::Empty),
         };
         let body = self.draft(slot).to_owned();
-        check(&body)?;
+        match check(&body) {
+            Err(Unsendable::Empty) if self.attached.contains(slot) => {}
+            checked => checked?,
+        }
         if self.closed {
             return Err(Unsendable::Empty);
         }
@@ -1357,7 +1369,15 @@ impl Conversation {
     /// If it is empty or too long.
     pub fn save_edit(&mut self, message: &Id, now: Now) -> Result<Out, Unsendable> {
         let body = self.draft(&Slot::Edit(message.clone())).to_owned();
-        check(&body)?;
+        let mut lines = std::iter::once(&self.main).chain(self.threads.values().map(|t| &t.line));
+        let has_files = lines.any(|line| {
+            let row = line.position(message).and_then(|at| line.row(at));
+            row.is_some_and(|row| !row.message.attachments.is_empty())
+        });
+        match check(&body) {
+            Err(Unsendable::Empty) if has_files => {}
+            checked => checked?,
+        }
         let message = message.clone();
         Ok(self.change(Act::Edit(Edit { message, body }), now))
     }

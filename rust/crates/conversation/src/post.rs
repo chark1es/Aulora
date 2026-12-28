@@ -63,6 +63,10 @@ impl Post {
         message: &SendMessage,
         slot: Option<&Slot>,
     ) -> Result<(), &'static str> {
+        // It can be in here from right before the app ended.
+        if self.unsent.iter().any(|unsent| unsent.id == *id) {
+            return Ok(());
+        }
         let source = slot.map(|slot| shelf.source(&message.channel, slot));
         let draft = source.as_ref().map(|(name, at)| (name.as_str(), *at));
         let saved = outbox::save(store, id, message, draft);

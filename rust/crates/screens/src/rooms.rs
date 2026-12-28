@@ -52,7 +52,9 @@ impl Rooms {
 
     pub fn told(&mut self, accounts: &mut Accounts, told: &Told, now: Now) -> Vec<Do> {
         match told {
-            Told::News { number, .. } | Told::Answer { number, .. } => {
+            Told::News { number, .. }
+            | Told::Answer { number, .. }
+            | Told::Fetched { number, .. } => {
                 self.act(*number, now, |talks| talks.told(accounts, told, now))
             }
             Told::Ready { .. } | Told::SignedIn { .. } => {

@@ -14,7 +14,10 @@ use aulora_client_chat::{
 use aulora_storage::{Hit, Store};
 use serde_json::Value;
 
-use crate::{Archives, Edge, Found, Keep, Kept, Next, Post, Shelf, Slot, Unfinished};
+use crate::{
+    Archives, Edge, Found, Keep, Kept, Next, Post, Shelf, Slot, Unfinished,
+    files::{Fresh, Waiting},
+};
 
 /// Work for [`Drawer::run`]. Do it in the order in which it was handed out.
 #[derive(Debug, PartialEq)]
@@ -61,6 +64,15 @@ pub(crate) enum Work {
         id: Id,
     },
     Discard(Id),
+    /// Reads the files and messages that wait, from the person's own stream.
+    Files(String),
+    KeepFiles {
+        own: String,
+        waiting: Box<Waiting>,
+        /// These are new in it.
+        messages: Vec<Fresh>,
+        rests: bool,
+    },
     Due {
         epoch: i64,
         now: u64,
@@ -102,6 +114,12 @@ pub(crate) enum Came {
         result: Result<(), &'static str>,
     },
     Retried(Result<(), &'static str>),
+    Files(Box<Waiting>),
+    KeptFiles {
+        messages: Vec<Fresh>,
+        kept: bool,
+        rests: bool,
+    },
     Unsent(Vec<Unsent>),
     Leave {
         /// Of the connection that was asked for.
@@ -204,6 +222,23 @@ impl Drawer {
             Work::Discard(id) => {
                 post.discard(store, &id);
                 vec![Came::Unsent(post.unsent().to_vec())]
+            }
+            Work::Files(own) => {
+                let waiting = shelf.files(store, &own);
+                vec![Came::Files(Box::new(waiting))]
+            }
+            Work::KeepFiles {
+                own,
+                waiting,
+                messages,
+                rests,
+            } => {
+                let kept = shelf.keep_files(store, &own, &waiting).is_ok();
+                vec![Came::KeptFiles {
+                    messages,
+                    kept,
+                    rests,
+                }]
             }
             Work::Due { epoch, now } => {
                 let leave = post.due(store, epoch, now);
