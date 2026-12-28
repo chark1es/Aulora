@@ -103,6 +103,23 @@ async fn lock(name: &str) -> Result<Option<Function>> {
     run.await.map_err(|e: JsValue| failed(&e))
 }
 
+/// What only one tab of this browser does at a time. Dropping it lets the next
+/// one, and so does the end of the tab.
+pub struct Turn(Function);
+
+impl Turn {
+    /// `None` while another tab has it.
+    pub async fn take(name: &str) -> Result<Option<Self>> {
+        Ok(lock(name).await?.map(Self))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let _ = self.0.call0(&JsValue::NULL);
+    }
+}
+
 async fn patiently_lock(name: &str) -> Result<Function> {
     for _ in 0..LOCK_TRIES {
         if let Some(unlock) = lock(name).await? {

@@ -2,7 +2,7 @@
 # and server builds and their lockfile. See the README.
 [workspace]
 resolver = "3"
-members = ["apps/*", "crates/*", "trial/state", "trial/leptos"]
+members = ["apps/*", "crates/*", "features/*", "trial/state", "trial/leptos"]
 
 [workspace.package]
 # What the version gate compares with the server's minimum.
@@ -13,15 +13,19 @@ publish = false
 [workspace.dependencies]
 aulora-api = { path = "../crates/api" }
 aulora-api-client = { path = "../crates/api-client" }
+aulora-client-chat = { path = "../crates/client-chat" }
 aulora-chat = { path = "../crates/chat" }
 aulora-storage = { path = "../crates/storage" }
 aulora-tokens = { path = "../crates/tokens" }
+aulora-web-chat = { path = "features/chat" }
 aulora-web-client = { path = "crates/client" }
+aulora-web-identity = { path = "features/identity" }
 aulora-web-shell = { path = "crates/shell" }
 aulora-web-storage = { path = "crates/storage" }
 aulora-web-theme = { path = "crates/theme" }
 aulora-web-trial = { path = "trial/state" }
 aulora-web-ui = { path = "crates/ui" }
+aulora-web-workspace = { path = "features/workspace" }
 js-sys = "0.3"
 leptos = { version = "=0.8.23", features = ["csr"] }
 # The same version as the wasm-bindgen command in rust-web.yml.
