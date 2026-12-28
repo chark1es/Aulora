@@ -1,5 +1,6 @@
-//! The calls the plan allows on Drive, and nothing else: no `drives.list`, delete
-//! or permission call. Each carries its deadline and shared-drive context. `all_drives` is `supportsAllDrives` as it goes on the wire; the
+//! The calls the plan allows on Drive, and nothing else: no `drives.list`, and no
+//! delete of a file or a revision. Each carries its deadline and shared-drive
+//! context. `all_drives` is `supportsAllDrives` as it goes on the wire; the
 //! revision methods have no such parameter (fact T), so they take none.
 
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,65 @@ pub struct Metadata {
     pub can_modify: bool,
     /// A Docs, Sheets or Slides file, which is never pushed (U1).
     pub google_native: bool,
+    /// `capabilities.canShare`.
+    pub can_share: bool,
+}
+
+/// Whom a permission is for, by address or domain.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Grantee {
+    User(String),
+    Group(String),
+    Domain(String),
+    /// Whoever has the link.
+    Anyone,
+}
+
+/// Weakest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Role {
+    Reader,
+    Commenter,
+    Writer,
+    FileOrganizer,
+    Organizer,
+    Owner,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Permission {
+    pub id: String,
+    pub who: Grantee,
+    pub role: Role,
+    /// `expirationTime`, RFC 3339.
+    pub expires: Option<String>,
+    /// From a folder or the shared drive, not from the file itself.
+    pub inherited: bool,
+    /// `allowFileDiscovery`, for a domain or everybody.
+    pub discoverable: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PermissionPage {
+    pub permissions: Vec<Permission>,
+    pub next: Option<String>,
+}
+
+/// A permission to make. Drive sends nobody a mail about it.
+#[derive(Clone, Debug)]
+pub struct Grant<'a> {
+    pub who: &'a Grantee,
+    pub role: Role,
+    pub expires: Option<&'a str>,
+    pub discoverable: bool,
+}
+
+/// A file to make under an ID that `generate_id` gave. It has no parent, so it is
+/// the grant holder's alone in their own Drive.
+#[derive(Clone, Debug)]
+pub struct NewFile<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +197,9 @@ pub enum DriveError {
     /// Any other non-retryable 4xx.
     #[error("request refused ({0})")]
     Refused(u16),
+    /// 409: a file with this ID exists already.
+    #[error("it exists already")]
+    Exists,
 }
 
 impl DriveError {
@@ -150,9 +213,10 @@ impl DriveError {
 
 pub type Reply<T> = Result<T, DriveError>;
 
-/// An adapter to one Drive. It cannot delete a revision, and a pin can only be
-/// set: whatever Aulora does on a live grant, it takes nothing out of a file's
-/// history (D17 rule 3).
+/// An adapter to one Drive. It cannot delete a file or a revision, and a pin can
+/// only be set: whatever Aulora does on a live grant, it takes nothing out of a
+/// file's history (D17 rule 3). Permissions are read on a linked file, and made or
+/// removed only on a copy that Aulora made.
 ///
 /// ```compile_fail,E0599
 /// # use aulora_sync::{Call, Drive};
@@ -267,4 +331,51 @@ pub trait Drive: Send + Sync + 'static {
         uri: &SessionUri,
         total: u64,
     ) -> impl Future<Output = Reply<UploadReply>> + Send;
+
+    /// `files.generateIds` for one file.
+    fn generate_id(&self, call: &Call) -> impl Future<Output = Reply<String>> + Send;
+
+    /// Open a resumable `files.create` session. `Exists` if the ID is taken.
+    fn start_create(
+        &self,
+        call: &Call,
+        file: &NewFile<'_>,
+        length: u64,
+    ) -> impl Future<Output = Reply<SessionUri>> + Send;
+
+    /// `files.update` of the name alone.
+    fn rename(
+        &self,
+        call: &Call,
+        file: &str,
+        all_drives: bool,
+        name: &str,
+    ) -> impl Future<Output = Reply<()>> + Send;
+
+    /// `permissions.list`, inherited ones included.
+    fn list_permissions(
+        &self,
+        call: &Call,
+        file: &str,
+        all_drives: bool,
+        page: Option<&str>,
+    ) -> impl Future<Output = Reply<PermissionPage>> + Send;
+
+    /// `permissions.create` with `sendNotificationEmail=false`.
+    fn grant(
+        &self,
+        call: &Call,
+        file: &str,
+        all_drives: bool,
+        grant: &Grant<'_>,
+    ) -> impl Future<Output = Reply<Permission>> + Send;
+
+    /// `permissions.delete`. `NotFound` if it is gone already.
+    fn revoke(
+        &self,
+        call: &Call,
+        file: &str,
+        all_drives: bool,
+        permission: &str,
+    ) -> impl Future<Output = Reply<()>> + Send;
 }

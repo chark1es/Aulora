@@ -104,3 +104,15 @@ fn a_gap_closes_what_cannot_be_newer_and_what_is_gone() {
     }
     assert_eq!(standing(true, Some("G3"), true), Standing::Closed);
 }
+
+#[test]
+fn a_time_written_and_read_is_the_same() {
+    for at in [0, 951_782_400_123, 1_800_000_000_000, 4_102_444_799_999] {
+        assert_eq!(millis(&rfc3339(at)), Some(at));
+    }
+    assert_eq!(rfc3339(951_782_400_123), "2000-02-29T00:00:00.123Z");
+    assert!(same_time(
+        "2027-01-15T09:00:00+01:00",
+        "2027-01-15T08:00:00.000Z"
+    ));
+}

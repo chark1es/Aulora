@@ -9,6 +9,7 @@ pub mod place;
 pub mod proof;
 pub mod pull;
 pub mod session;
+pub mod sharing;
 pub mod watch;
 
 /// The margin on every deadline that another request could still be inside (R7, R8).

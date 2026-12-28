@@ -9,8 +9,9 @@ pub mod rules;
 mod store;
 
 pub use drive::{
-    Call, Change, ChangePage, ChangesQuery, Chunk, CompletedFile, Drive, DriveError, Head,
-    Metadata, Reply, RevisionMeta, RevisionPage, SessionUri, UploadReply,
+    Call, Change, ChangePage, ChangesQuery, Chunk, CompletedFile, Drive, DriveError, Grant,
+    Grantee, Head, Metadata, NewFile, Permission, PermissionPage, Reply, RevisionMeta,
+    RevisionPage, Role, SessionUri, UploadReply,
 };
 #[cfg(feature = "synthetic")]
 pub use engine::SyntheticDrive;

@@ -108,6 +108,38 @@ pub fn before(a: Option<&str>, b: Option<&str>) -> bool {
     matches!((a.and_then(instant), b.and_then(instant)), (Some(a), Some(b)) if a < b)
 }
 
+/// Whether two times are the same instant, however each is written.
+pub fn same_time(a: &str, b: &str) -> bool {
+    matches!((instant(a), instant(b)), (Some(a), Some(b)) if a == b)
+}
+
+/// Milliseconds since 1970.
+pub fn millis(text: &str) -> Option<i64> {
+    instant(text).map(|(seconds, nanos)| seconds * 1000 + i64::from(nanos / 1_000_000))
+}
+
+/// The other way, as Drive writes times.
+pub fn rfc3339(at: i64) -> String {
+    let (day, of_day) = (at.div_euclid(86_400_000), at.rem_euclid(86_400_000));
+    // Civil date from days, by eras of 400 years that start on 1 March.
+    let since = day + 719_468;
+    let era = since.div_euclid(146_097);
+    let of_era = since.rem_euclid(146_097);
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month + 2) / 5 + 1;
+    let (month, next) = if month < 10 {
+        (month + 3, 0)
+    } else {
+        (month - 9, 1)
+    };
+    let year = year_of_era + era * 400 + next;
+    let (seconds, ms) = (of_day / 1000, of_day % 1000);
+    let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}Z")
+}
+
 /// Whether a time can be compared at all.
 pub fn readable(text: &str) -> bool {
     instant(text).is_some()
