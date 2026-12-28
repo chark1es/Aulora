@@ -271,6 +271,7 @@ test("a call on another device moves here only after a question", async ({ page,
   await expect(dialog).toHaveCount(0);
   expect(await calls.sent("calls.start")).toHaveLength(1);
   await strip(page).getByRole("button", { name: "Join" }).click();
+  await expect(dialog).toBeVisible();
   await calls.answer("calls.start", {
     type: "joined",
     call: calls.call(seated()),
