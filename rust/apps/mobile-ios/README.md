@@ -56,6 +56,9 @@ The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's 
 - **Pasting.** The field takes a picture from the clipboard. What has words too is pasted as words.
 - **The camera** is asked for once, by iOS, when someone first takes a photo. A simulator has none.
 
+**Before a release:** PNG, WebP and documents still go out with the place where they were taken, if they have one.
+`aulora-client-clean` takes it out for every app, and asks if it can't. 2.0 isn't released without that.
+
 Not there yet: videos, PDFs in the app, and a stand-in for a picture
 that is still loading.
 
