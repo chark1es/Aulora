@@ -23,10 +23,7 @@ describe("findMovedServer", () => {
       policy: { minClientVersion: "2.0.0" },
       version: "2.1.3",
     });
-    expect(fetchImpl).toHaveBeenCalledWith(
-      `${ADDRESS}/.well-known/aulora.json`,
-      expect.anything(),
-    );
+    expect(fetchImpl).toHaveBeenCalledWith(`${ADDRESS}/.well-known/aulora.json`, expect.anything());
   });
 
   it("finds nothing at a server that this app can use", async () => {
