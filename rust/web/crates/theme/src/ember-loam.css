@@ -1,3 +1,7 @@
+/* A heading such as "== calls ==" says whose the classes below it are. A class may
+   stand under one feature only, because this sheet is for all of them. What several
+   use belongs under "shared". A test in lib.rs reads the headings. */
+/* == shared == */
 @font-face { font-family: "DM Sans"; font-weight: 400; font-display: swap; src: url("fonts/dmsans-400.ttf"); }
 @font-face { font-family: "DM Sans"; font-weight: 500; font-display: swap; src: url("fonts/dmsans-500.ttf"); }
 @font-face { font-family: "DM Sans"; font-weight: 600; font-display: swap; src: url("fonts/dmsans-600.ttf"); }
@@ -162,6 +166,7 @@ dialog::backdrop { background: var(--scrim); }
 .choices label { display: flex; align-items: center; gap: 0.5rem; min-height: 1.5rem; }
 .choices input { accent-color: var(--accent); }
 
+/* == chat == */
 .app { height: 100dvh; display: grid; grid-template-columns: 14rem minmax(0, 1fr); }
 .directory { overflow-y: auto; padding: 0.75rem 0.5rem; background: var(--surface-1); }
 .directory h2 { padding: 0.25rem 0.5rem; font-size: 0.875rem; }
@@ -280,6 +285,7 @@ dialog::backdrop { background: var(--scrim); }
   border-radius: 0.5rem; background: var(--surface-2);
 }
 
+/* == boards == */
 .board { height: 100%; display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
 .board > header {
   display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem 1rem; padding: 0.75rem 1rem;
@@ -338,6 +344,7 @@ dialog::backdrop { background: var(--scrim); }
 .item { position: relative; padding-right: 2.5rem; }
 .item.done .toggle > span { color: var(--text-muted); text-decoration: line-through; }
 .theirs { display: grid; gap: 0.5rem; padding: 0.75rem; border: 1px solid var(--control); border-radius: 0.375rem; }
+/* == shared == */
 .document-text { display: grid; gap: 0.5rem; min-width: 0; overflow-wrap: anywhere; }
 .document-text p { white-space: pre-wrap; }
 .document-text .heading { font-weight: 600; }
@@ -361,6 +368,7 @@ dialog::backdrop { background: var(--scrim); }
 .document h2 { margin-top: 2rem; font-size: 1.25rem; line-height: 1.75rem; }
 .document p { margin-top: 0.75rem; }
 
+/* == widths and settings == */
 @media (max-width: 44rem) {
   .shell { grid-template: "notices" auto "view" minmax(0, 1fr) "rail" auto / minmax(0, 1fr); }
   .pane { display: none; }
@@ -391,6 +399,7 @@ dialog::backdrop { background: var(--scrim); }
   .directory a[aria-current="page"] { border: 1px solid Highlight; }
 }
 
+/* == calls == */
 /* Calls: the bar and the way in, above every view. */
 .call-bar, .call-strip, .ringing {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
