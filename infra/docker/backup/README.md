@@ -41,3 +41,5 @@ Run planning and shell-invocation tests without Docker:
 ```sh
 node --test infra/docker/backup/test/*.test.mjs
 ```
+
+`test/runner-image.sh <registry> <tag>` checks a built image on real volumes, next to release 1.9.1. CI runs it on every pull request that changes an image.

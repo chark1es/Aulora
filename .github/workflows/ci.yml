@@ -255,6 +255,30 @@ jobs:
           version: pr-${{ github.event.pull_request.number }}
           revision: ${{ github.sha }}
 
+  backup-runner:
+    name: Backup runner on real volumes
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the runner image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/backup/backup.Dockerfile
+          load: true
+          tags: localhost/aulora-ci/aulora-backup:ci
+          # The image build job above fills this cache.
+          cache-from: type=gha,scope=aulora-backup-amd64
+          provenance: false
+      - name: Compare the published release with this image
+        run: infra/docker/backup/test/runner-image.sh localhost/aulora-ci ci
+
   desktop:
     needs: changes
     if: ${{ inputs.native || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'build-native') || needs.changes.outputs.desktop == 'true')) }}
@@ -350,7 +374,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [changes, quality, docs, release-tests, infra-tests, workflows, docker, desktop, android, ios, secrets]
+    needs: [changes, quality, docs, release-tests, infra-tests, workflows, docker, backup-runner, desktop, android, ios, secrets]
     runs-on: ubuntu-22.04
     steps:
       - name: Require every check to pass

@@ -25,6 +25,23 @@ docker compose --profile backups run --rm -e BACKUP_RUN_ONCE=1 backup
 
 Pass container settings with `-e`. Prefixing a Compose command with a shell variable does not automatically pass that variable to the container.
 
+A one-off backup exits with an error when it fails.
+
+## If a backup fails
+
+The workspace owner sees failed backups in **Instance admin → Backups**, with the reason. The panel also shows an error when a whole night passes without any result, for example because the runner is stopped or keeps restarting. For details, run `docker compose logs --tail=100 backup`.
+
+**"cannot write to /backup"** means that the `backup-data` volume belongs to another user. Releases 1.0.1 to 1.9.1 left new volumes to root, which the runner may not write to. Give the volume to the runner once, from `infra/docker`:
+
+```sh
+docker compose --profile backups run --rm --no-deps --user 0 \
+  --entrypoint chown backup -R aulora:aulora /backup
+```
+
+**The runner keeps restarting with "/host/.env: Permission denied"** on releases 1.1.0 to 1.9.1, because `setup` makes `.env` private to a user that the runner was not. Those releases can't make a backup on an installation like that. Update Aulora, then start the runner again with `docker compose --profile backups up -d`.
+
+After either fix, make a one-off backup and check that its files exist.
+
 ## Configuration
 
 | Variable | Default | Meaning |

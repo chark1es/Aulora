@@ -39,8 +39,6 @@ SIZE_BYTES=""
 STATUS="failed"
 MESSAGE=""
 
-mkdir -p "$RUN_DIR"
-
 convex() { ( cd "$CONVEX_PROJECT_DIR" && bunx convex "$@" ); }
 
 record() {
@@ -71,6 +69,11 @@ fail() {
 }
 
 log "starting ${TRIGGER} backup ${TS} (database ${DB})"
+
+if ! mkdir -p "$RUN_DIR"; then
+  LOCATION=""
+  fail "cannot write to ${BACKUP_DIR}; check who owns the volume and its free space (see \"If a backup fails\" in the backup guide)"
+fi
 
 # 1. Postgres logical dump (custom format, restorable with pg_restore).
 if ! PGPASSWORD="$POSTGRES_PASSWORD" pg_dump \

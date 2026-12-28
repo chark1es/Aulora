@@ -52,8 +52,7 @@ docker compose --profile backups run --rm --no-deps --user 0 --entrypoint chown 
 ```
 
 **A 1.x server restored from `convex.zip` starts frozen,** because the snapshot contains the
-freeze. Run `bridge unfreeze` on it before `setup` or any sign-in. The
-[rehearsal](bridge-rehearsal.md) shows the whole path.
+freeze. Run `bridge unfreeze` on it before `setup` or any sign-in.
 
 To go back before traffic has switched, run `bridge gate off`, `bridge unfreeze` and
 `docker compose up -d`. Writes reopen and held jobs return with their original time.
