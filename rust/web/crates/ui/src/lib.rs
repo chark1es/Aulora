@@ -14,7 +14,21 @@ pub use heights::Heights;
 pub use once::{For, Show};
 pub use rows::{Rows, Timeline};
 
+use leptos::task::{spawn_local, tick};
 use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Runs `then` once everything that has just changed is in the page, in the same
+/// turn of the browser, before the next key. Whatever takes the focus belongs
+/// here and not into an animation frame: keys that come before the frame are
+/// lost, or do something to what had the focus before.
+pub fn once_drawn(then: impl FnOnce() + 'static) {
+    spawn_local(async move {
+        // What changes something can draw something that changes more.
+        tick().await;
+        tick().await;
+        then();
+    });
+}
 
 /// An element ID that nothing else in the page has.
 pub fn fresh_id(stem: &str) -> String {
