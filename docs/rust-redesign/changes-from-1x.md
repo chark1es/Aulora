@@ -138,7 +138,7 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
-| `bot.call` in the SDKs reached every Convex function. | The bridge for 1.x has the eight functions behind the SDKs' own methods. Everything else is refused by name. | Bots that use `bot.call`, or speak to Convex without an SDK. | Search the bots' code for `call(` before the move. [The bots guide](../../rust/backend/src/bots/README.md#programs-written-for-1x) says what replaces it. |
+| `bot.call` in the SDKs reached every Convex function. | The bridge for 1.x has the eight functions behind the SDKs' own methods. Everything else is refused by name. | Bots that use `bot.call`, or speak to Convex without an SDK. | Search the bots' code for `call(` before the move. [The bots guide](../../rust/backend/src/bots/README.md#programs-with-the-old-sdks) says what replaces it. |
 | Bots called the address of Convex. | They call `/bots/v1` at the workspace's address. | Everyone who runs a bot elsewhere. | Set `AULORA_CONVEX_URL` and `AULORA_SITE_URL`. The token stays the same. |
 | The server ran every bot that was switched on. | It runs none until the operator sets `AULORA_HOSTED_BOTS` and a person deploys a revision. | Everyone with a hosted bot. It stands still after the move. | Decide whether this server runs bots, then deploy each of them once. |
 | A saved file ran within seconds. | Saving makes a revision. It runs after someone deploys it. | People who edit bots. | Nothing. |

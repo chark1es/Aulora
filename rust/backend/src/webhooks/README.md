@@ -28,7 +28,7 @@ channels. A webhook goes on when its creator leaves, because it belongs to the c
 **The secret** is made by the client, like an invite code, so a command that is sent twice gives one
 secret. It has 256 random bits. The server stores its SHA-256.
 
-## Moving from 1.x
+## Moving an old address
 
 **An address of 1.x goes on working.** It has the ID of the row and the secret, and 1.x stored the SHA-256
 of the secret in hexadecimal digits. The importer needs only
