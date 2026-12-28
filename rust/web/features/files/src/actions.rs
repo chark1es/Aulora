@@ -1,9 +1,12 @@
 //! What someone does with a whole file, wherever it is shown.
-use crate::{may, name};
+use crate::{
+    may, name,
+    passing::{Pass, Passing, Question},
+};
 use aulora_api::{
     Command, Id,
     access::Permission,
-    files::{Delete, File, FilePlace, Move, Person, Rename, Share, Undelete},
+    files::{Delete, File, FilePlace, Person, Rename, Undelete},
 };
 use aulora_client_files::rights::{Allowed, Rights};
 use aulora_web_identity::run;
@@ -88,27 +91,21 @@ pub fn FileDialog(
         all.extend(named);
         all
     });
+    let passing = Passing::new(shell, file, done);
     let go = Callback::new(move |to: String| {
-        let Some(file) = id() else { return };
         let place = Id::new(to).map_or(FilePlace::Private, FilePlace::Channel);
-        run(shell, Move { file, place }, move |()| {
-            done.try_run(());
-        });
+        passing.start(Pass::Move(place));
     });
 
     let people =
         Memo::new(move |_| file.with(|file| file.as_ref().map(others).unwrap_or_default()));
-    let share = move |people: Vec<Person>| {
-        if let Some(file) = id() {
-            run(shell, Share { file, people }, move |()| {
-                done.try_run(());
-            });
-        }
-    };
+    let share = move |people: Vec<Person>| passing.start(Pass::Share(people));
     let adding = RwSignal::new(false);
     let chosen = RwSignal::new(BTreeSet::<Id>::new());
     Effect::new(move |_| {
         if !open.get() {
+            // Whoever goes away hasn't said yes.
+            passing.drop_it();
             adding.set(false);
             chosen.set(BTreeSet::new());
         }
@@ -219,6 +216,11 @@ pub fn FileDialog(
                     </button>
                 </Show>
             </Show>
+            <Show when=move || passing.waits()>
+                <p class="hint" role="status">
+                    "Looking at what the picture says…"
+                </p>
+            </Show>
             <div class="actions">
                 <Show when=move || deletes.get()>
                     <button class="button" type="button" on:click=move |_| sure.set(true)>
@@ -232,6 +234,7 @@ pub fn FileDialog(
                 </Show>
             </div>
         </Dialog>
+        <Question passing />
         <Confirm
             open=sure
             title="Delete this file?"

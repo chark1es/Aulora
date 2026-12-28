@@ -4,7 +4,7 @@ use aulora_api::{
     attachments::{Discard, Finish, GetProgress, Start},
     connections::{Connections, Disconnect},
     files::{
-        Action, AddGoogle, Conflicts, Content, CopyGoogle, Create, Decide, Delete, Edit,
+        Action, AddGoogle, Conflicts, Content, CopyClean, CopyGoogle, Create, Decide, Delete, Edit,
         EditGoogle, GetGoogleFiles, GetLink, GetNotices, GetPageText, GetPages, GetPicked,
         GetTerms, History, Import, Link, List, Move, New, Open, OpenGoogle, PreviewDisconnect,
         ReadGoogle, RefreshCopy, RemoveGoogle, Rename, Resolve, Restore, Save, Search, Share,
@@ -96,7 +96,7 @@ macro_rules! orders {
 }
 
 orders! {
-    AddGoogle, CopyGoogle, Create, Decide, Edit, EditGoogle, GetLink, GetPageText, GetPages,
+    AddGoogle, CopyClean, CopyGoogle, Create, Decide, Edit, EditGoogle, GetLink, GetPageText, GetPages,
     GetPicked, Import, Link, New, OpenGoogle, ReadGoogle, RefreshCopy, Resolve, Restore, Save,
     View,
 }
@@ -111,6 +111,7 @@ impl From<&Work> for Order {
             Work::Resolve(it) => it.into(),
             Work::Import(it) => it.into(),
             Work::CopyGoogle(it) => it.into(),
+            Work::CopyClean(it) => it.into(),
             Work::RefreshCopy(it) => it.into(),
         }
     }

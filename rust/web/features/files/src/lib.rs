@@ -7,6 +7,7 @@ mod history;
 mod library;
 mod lists;
 mod paper;
+mod passing;
 mod saving;
 mod search;
 

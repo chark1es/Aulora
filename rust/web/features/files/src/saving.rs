@@ -2,7 +2,7 @@
 //! answer gets lost.
 use aulora_api::{
     Code, Failure, Id,
-    files::{Action, Create, Once, Restore, Save, Saved},
+    files::{Action, CopyClean, Create, Once, Restore, Save, Saved},
 };
 use aulora_client_files::save::{Outcome, Saving, Work};
 use aulora_web_client::new_id;
@@ -98,6 +98,7 @@ async fn send(shell: Shell, work: &Work) -> Result<Saved, Failure> {
         Work::Create(it) => (Create::PATH, serde_json::to_value(it)),
         Work::Save(it) => (Save::PATH, serde_json::to_value(it)),
         Work::Restore(it) => (Restore::PATH, serde_json::to_value(it)),
+        Work::CopyClean(it) => (CopyClean::PATH, serde_json::to_value(it)),
         // None of the others begins in this client.
         _ => ("", Ok(Value::Null)),
     };

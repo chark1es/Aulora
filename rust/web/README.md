@@ -225,7 +225,10 @@ the message that quotes it.
   [one request](features/files/src/saving.rs) makes a version of it. It is sent again under the same ID until there is
   an answer, and the browser asks before the page is left meanwhile. Nothing of it is kept over a reload. It names the
   version that was on screen when the button was pressed, so whoever saved since is never overwritten. If a file changes
-  on the disk while it is sent, the upload ends and says so. Only Chromium has been shown to notice that.
+  on the disk while it is sent, the upload ends and says so. That rests on the browser, which refuses to read such a
+  file. The test records what each one does.
+- **The place of a photo that is here.** Before somebody new can open a picture, by a move or by sharing it, the server
+  [looks at it](features/files/src/passing.rs) and at its older versions. The person can give the others a clean copy.
 - **The place of a photo.** One's own files stay as they are. Before others can open a new one, the tray
   [asks once](features/attachments/src/care.rs) about everything that was picked together.
 - **Pasting.** The tests paste a picture with the keys only in Chromium. In Firefox the test looks at what the
@@ -245,8 +248,7 @@ the message that quotes it.
 [`Grid`](crates/ui/src/grid.rs) from `aulora-web-ui` is a table of any size for all features. It has only the cells near its
 viewport in the page, one stop for Tab, and the arrow keys inside.
 
-Not there yet: the question about the place when a file is moved or shared, whole folders at once, and Google Drive. A date
-in a workbook still shows as the number that Excel keeps.
+Not there yet: whole folders at once, and Google Drive.
 
 ## Administration
 

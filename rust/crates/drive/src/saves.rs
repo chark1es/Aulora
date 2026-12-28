@@ -46,6 +46,7 @@ fn file(work: &Work) -> &Id {
         Work::Resolve(it) => &it.file,
         Work::Import(it) => &it.file,
         Work::CopyGoogle(it) => &it.file,
+        Work::CopyClean(it) => &it.copy,
         Work::RefreshCopy(it) => &it.file,
     }
 }

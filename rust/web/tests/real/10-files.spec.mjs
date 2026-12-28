@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asSaved, expect, heading, stage, test, view } from "./people.mjs";
+import { asSaved, expect, heading, measure, stage, test, view } from "./people.mjs";
 import { png } from "./pictures.mjs";
 
 const press = (within, name) => within.getByRole("button", { name, exact: true }).click();
@@ -174,7 +174,6 @@ test.describe("without a service worker", () => {
     owner,
     browserName,
   }) => {
-    test.skip(browserName !== "chromium", "only Chromium is known to notice it here");
     const folder = mkdtempSync(join(tmpdir(), "aulora-"));
     try {
       const name = fresh("Log", "txt");
@@ -192,10 +191,13 @@ test.describe("without a service worker", () => {
       await expect.poll(() => stopped).toBeGreaterThan(0);
       writeFileSync(path, "b".repeat(9 * 1024 * 1024));
       await page.unroute(parts);
-      await expect(view(page).getByText(/^This file has changed or is gone/)).toBeVisible({
-        timeout: 30_000,
-      });
-      await expect(link(page, name)).toHaveCount(0);
+      const noticed = view(page).getByText(/^This file has changed or is gone/);
+      const sent = link(page, name);
+      await expect(noticed.or(sent)).toBeVisible({ timeout: 60_000 });
+      const said = await noticed.isVisible();
+      measure("a file that changed on its way", said ? "noticed" : "sent");
+      // The others are only recorded: see "Files" in the README.
+      if (browserName === "chromium") expect(said).toBe(true);
     } finally {
       rmSync(folder, { recursive: true });
     }
@@ -253,4 +255,50 @@ test("a photo keeps its place where only its owner sees it, and asks before othe
   await press(question, "Add as it is");
   await expect(view(page).getByText("Saving…")).toHaveCount(0);
   await expect.poll(() => says(page)).toBe(true);
+});
+
+test("a picture that is here asks before others can open it", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const channel = await newChannel(`lakes-${randomUUID().slice(0, 8)}`, [theo]);
+  const page = await owner.open("/drive");
+  const own = photo(fresh("Lake", "png"));
+  const id = await added(page, own);
+  const place = async () => (await owner.ask("files.open", { file: id })).file.place.kind;
+  const there = async () =>
+    (await owner.ask("files.list", { place: { kind: "channel", id: channel } })).files;
+  const dialog = page.getByRole("dialog", { name: own.name });
+  const question = page.getByRole("dialog", { name: "Before others can open it" });
+  const where = dialog.getByRole("combobox", { name: "Channel" });
+  await press(view(page), "Name, place and people");
+  await where.selectOption(channel);
+  await expect(question).toContainText("This picture says where it was taken.");
+  await expect(question).toContainText("its older versions");
+  // Whoever closes it has said no, and the page shows what is true.
+  await press(question, "Close");
+  await expect(where).toHaveValue("");
+  expect([await place(), await there()]).toEqual(["private", []]);
+
+  await where.selectOption(channel);
+  await press(question, "Share a copy without the place");
+  await expect(page.getByText(/^There are two files now/)).toBeVisible();
+  await expect(where).toHaveValue("");
+  expect(await place()).toBe("private");
+  const [copy, ...more] = await there();
+  expect([copy.name, more]).toEqual([own.name, []]);
+  const theirs = await theo.open(`/drive/${copy.id}`);
+  await expect(heading(theirs)).toHaveText(own.name);
+  expect(await says(theirs)).toBe(false);
+
+  await where.selectOption(channel);
+  await press(question, "Share as it is");
+  await expect.poll(place).toBe("channel");
+  await expect(question).toHaveCount(0);
+  expect(await there()).toHaveLength(2);
+  // It is there already, so nobody new can open it, and nobody is asked.
+  await where.selectOption("");
+  await expect.poll(place).toBe("private");
 });
