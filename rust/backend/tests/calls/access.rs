@@ -227,7 +227,8 @@ async fn whoever_loses_the_channel_is_out_at_once() {
     world.run(&theo, &leave).await.unwrap();
     is_out(&world, &theo, &den, seat, &token).await;
 
-    // A role changes for everyone. Administrators still may.
+    // An owner changes what everyone may do. Administrators still may.
+    let owner = world.person("owner").await;
     let (call, _, _) = world.arrive(&boss, "voice").await;
     let sam = world.person("sam").await;
     let (_, seat, token) = world.arrive(&sam, "voice").await;
@@ -235,7 +236,7 @@ async fn whoever_loses_the_channel_is_out_at_once() {
         role: id("everyone"),
         permissions: Permissions::of(&[Permission::ViewChannel]),
     };
-    world.run(&boss, &role).await.unwrap();
+    world.run(&owner, &role).await.unwrap();
     is_out(&world, &sam, &call, seat, &token).await;
     assert_eq!(users(&world.see(&boss, &call).await), ["boss"]);
 

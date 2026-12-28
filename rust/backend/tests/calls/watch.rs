@@ -1,8 +1,12 @@
 //! What the packages for chat, notifications and meetings build on.
 use crate::world::{MINUTE, SECOND, World, code, enter, id, settings};
 use aulora_api::{Code, Id, calls::*};
-use aulora_backend::{CallInfo, CallMoment, CallWatch, Ctx, Error, Module, Result};
+use aulora_backend::{Admission, CallInfo, CallMoment, CallWatch, Ctx, Error, Module, Result};
 use sqlx::PgConnection;
+
+/// Has no opinion about anything, like the watch for notifications.
+struct Silent;
+impl CallWatch for Silent {}
 
 /// Notes every moment in a table, and follows a few switches there.
 struct Notes;
@@ -42,11 +46,14 @@ impl CallWatch for Notes {
         Ok(())
     }
 
-    async fn admit(db: &mut PgConnection, _: &CallInfo, user: &Id, _: i64) -> Result<()> {
-        match Self::is_set(db, &format!("no {user}")).await? {
-            true => Err(Error::denied()),
-            false => Ok(()),
+    async fn admit(db: &mut PgConnection, _: &CallInfo, user: &Id, _: i64) -> Result<Admission> {
+        if Self::is_set(db, &format!("no {user}")).await? {
+            return Err(Error::denied());
         }
+        Ok(match Self::is_set(db, &format!("yes {user}")).await? {
+            true => Admission::Admitted,
+            false => Admission::NoOpinion,
+        })
     }
 
     async fn holds_open(db: &mut PgConnection, _: &CallInfo, _: i64) -> Result<bool> {
@@ -59,7 +66,7 @@ async fn watched() -> Option<World> {
         let tables = "CREATE TABLE moments (at bigserial PRIMARY KEY, call text, what text);
             CREATE TABLE switches (name text PRIMARY KEY);";
         let module = Module::new().migration(90_700, "notes", tables);
-        vec![module.watch_calls::<Notes>()]
+        vec![module.watch_calls::<Notes>().watch_calls::<Silent>()]
     };
     World::with(notes, settings).await
 }
@@ -152,5 +159,68 @@ async fn a_watch_can_refuse_hold_open_and_undo() {
     let seen = world.see(&mira, &call).await;
     assert_eq!(seen.status, CallStatus::Active);
     assert_eq!(seen.initiator, id("mira"));
+    world.close().await;
+}
+
+/// A call with a room of its own, as meetings will create them.
+async fn meeting(world: &World) -> Id {
+    let now = world.server.now();
+    let sql = format!(
+        "INSERT INTO calls (id, kind, status, initiator, started_at, room, checked_at)
+         VALUES ('meeting', 'voice', 'active', 'owner', {now}, 'w_meeting_1', {now})"
+    );
+    world.sql(&sql).await;
+    id("meeting")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silence_admits_nobody_and_holds_nothing_open() {
+    let silent = || vec![Module::new().watch_calls::<Silent>()];
+    let Some(world) = World::with(silent, settings).await else {
+        return;
+    };
+    let call = meeting(&world).await;
+    // Not even the owner, who started it.
+    for name in ["owner", "mira"] {
+        let person = world.person(name).await;
+        let refused = world.run(&person, &enter(&person, &call)).await;
+        assert_eq!(code(refused), Code::NotFound, "{name}");
+        let hidden = GetCall { call: call.clone() };
+        assert_eq!(code(world.ask(&person, &hidden).await), Code::NotFound);
+    }
+    // A channel still decides for its own call, and the usual wait begins.
+    let mira = world.person("mira").await;
+    let (call, _) = world.start(&mira, "voice").await;
+    assert!(call.alone_deadline.is_some());
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_without_a_channel_is_for_whom_a_watch_admits() {
+    let Some(world) = watched().await else {
+        return;
+    };
+    let (mira, theo) = (world.person("mira").await, world.person("theo").await);
+    let call = meeting(&world).await;
+    world.sql("INSERT INTO switches VALUES ('yes mira')").await;
+    let (_, generation) = world.join(&mira, &call).await;
+    let token = world.connect(&mira, &call, generation).await;
+    let refused = world.run(&theo, &enter(&theo, &call)).await;
+    assert_eq!(code(refused), Code::NotFound);
+    // A refusal counts more than an admission.
+    world
+        .sql("INSERT INTO switches VALUES ('yes theo'), ('no theo')")
+        .await;
+    let refused = world.run(&theo, &enter(&theo, &call)).await;
+    assert_eq!(code(refused), Code::Denied);
+    // Whoever is no longer admitted is out, although nobody refuses them.
+    world.sql("DELETE FROM switches").await;
+    assert_eq!(
+        code(world.grant(&mira, &call, generation).await),
+        Code::NotFound
+    );
+    world.pass(30 * SECOND).await;
+    assert_eq!(world.count("SELECT count(*) FROM call_seats").await, 0);
+    assert!(!world.livekit.connect(&token));
     world.close().await;
 }

@@ -80,8 +80,8 @@ here changes.
 | Notifications: ring | `moment` with `Ringing(people)`. Queue the push in that transaction. `RingStopped(people)` takes it away again |
 | Notifications: missed calls | `Ended { missed, .. }`. Whoever declined isn't in it |
 | Chat: call messages | `Started` and `Ended`. `CallInfo` has the channel, who started it and when. Keep the call's ID as plain text, because the call is deleted after five minutes |
-| Meetings: who may enter | `admit`. It can only refuse more. It is also asked for grants and after every change of access |
-| Meetings: waiting alone | `holds_open` keeps a call with one person in it, as for a scheduled call inside its window |
+| Meetings: who may enter | `admit`. It is also asked for grants and after every change of access. An error refuses. `Admitted` is needed from at least one watch for a call without a channel. The default is `NoOpinion`, which admits nobody |
+| Meetings: waiting alone | `holds_open` keeps a call with one person in it, as for a scheduled call inside its window. By default nothing does |
 | Transcripts | `Started`, `Joined`, `Left` and `Ended`. A recorder joins with a token of a kind other than `STANDARD`, and is then left alone |
 
 Your code runs inside the transaction of the change, so an error undoes it. Queue a job for anything
@@ -94,7 +94,8 @@ enforced `Speak` changes nothing. Call it once members, roles, overrides and cha
 **Left for meetings.** These parts are prepared, and nothing uses them yet:
 
 - `calls.channel_id` can be null, for a meeting with a room of its own. Such a call needs `Connect` in
-  the workspace and every `admit`. Without any watch nobody can see it. The code that creates one is
+  the workspace and a watch that admits the person. Until one does, nobody can see it or enter it, also
+  if other features watch calls. The code that creates one is
   missing.
 - `call_seats` has no foreign key to accounts, and `session_id` can be null, so a guest's session ID can
   hold a seat. A name for guests in `Participant`, their own way to a grant, and `rights` for someone

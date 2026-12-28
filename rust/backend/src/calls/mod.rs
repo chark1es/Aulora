@@ -14,7 +14,7 @@ mod webhook;
 
 pub use unheard::{Silencer, Unheard, without_speak};
 pub(crate) use watch::WatchEntry;
-pub use watch::{CallInfo, CallMoment, CallWatch};
+pub use watch::{Admission, CallInfo, CallMoment, CallWatch};
 
 use crate::{Module, Result};
 use aulora_api::{Id, calls as api};
