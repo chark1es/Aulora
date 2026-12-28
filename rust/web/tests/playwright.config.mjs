@@ -9,8 +9,7 @@ const projects = (name, use) => [
 ];
 export default defineConfig({
   testDir: ".",
-  // speed.spec.mjs runs with builds that have names of their own.
-  testMatch: `${process.env.SPEC ?? process.env.CLIENT}.spec.mjs`,
+  testMatch: `${process.env.CLIENT}*.spec.mjs`,
   outputDir: `../results/files/${process.env.CLIENT}`,
   timeout: 60_000,
   expect: { timeout: 15_000 },

@@ -9,9 +9,13 @@ pub use kept::{KEPT_VIEWS, Kept};
 #[cfg(target_family = "wasm")]
 mod frame;
 #[cfg(target_family = "wasm")]
+mod part;
+#[cfg(target_family = "wasm")]
 pub mod push;
 #[cfg(target_family = "wasm")]
 mod session;
+#[cfg(target_family = "wasm")]
+mod shared;
 #[cfg(target_family = "wasm")]
 mod shell;
 #[cfg(target_family = "wasm")]
@@ -21,7 +25,9 @@ mod worker;
 #[cfg(target_family = "wasm")]
 pub use {
     frame::{Options, run},
+    part::{Draw, Later, Loading, Part, later, piece},
     session::pause,
+    shared::Shared,
     shell::{Phase, Shell, Storage},
     theme::ThemePicker,
 };

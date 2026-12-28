@@ -12,7 +12,7 @@ use aulora_api::{
 };
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::account;
-use aulora_web_shell::{Shell, pause};
+use aulora_web_shell::{Shared, Shell, pause};
 use leptos::{prelude::*, task::spawn_local};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -46,15 +46,15 @@ type Listener = Rc<dyn Fn(&str, &Value)>;
 #[derive(Clone, Copy)]
 pub struct Workspace {
     shell: Shell,
-    standing: RwSignal<Standing>,
-    about: RwSignal<Option<access::Workspace>>,
-    me: RwSignal<Option<access::Me>>,
-    roles: RwSignal<Vec<Role>>,
-    categories: RwSignal<Vec<Category>>,
-    channels: RwSignal<BTreeMap<Id, Channel>>,
-    preferences: RwSignal<BTreeMap<Id, Preference>>,
+    standing: Shared<Standing>,
+    about: Shared<Option<access::Workspace>>,
+    me: Shared<Option<access::Me>>,
+    roles: Shared<Vec<Role>>,
+    categories: Shared<Vec<Category>>,
+    channels: Shared<BTreeMap<Id, Channel>>,
+    preferences: Shared<BTreeMap<Id, Preference>>,
     /// `None` for someone who isn't a member any more.
-    members: RwSignal<BTreeMap<Id, Option<MemberView>>>,
+    members: Shared<BTreeMap<Id, Option<MemberView>>>,
     /// Names, pictures and presence. Whoever was asked for in vain is here
     /// with `None`.
     people: RwSignal<BTreeMap<Id, Option<Person>>>,
@@ -82,14 +82,14 @@ pub fn workspace() -> Workspace {
 pub(crate) fn begin(shell: Shell) {
     let workspace = Workspace {
         shell,
-        standing: RwSignal::new(Standing::Unknown),
-        about: RwSignal::new(None),
-        me: RwSignal::new(None),
-        roles: RwSignal::new(vec![]),
-        categories: RwSignal::new(vec![]),
-        channels: RwSignal::new(BTreeMap::new()),
-        preferences: RwSignal::new(BTreeMap::new()),
-        members: RwSignal::new(BTreeMap::new()),
+        standing: Shared::new(Standing::Unknown),
+        about: Shared::new(None),
+        me: Shared::new(None),
+        roles: Shared::new(vec![]),
+        categories: Shared::new(vec![]),
+        channels: Shared::new(BTreeMap::new()),
+        preferences: Shared::new(BTreeMap::new()),
+        members: Shared::new(BTreeMap::new()),
         people: RwSignal::new(BTreeMap::new()),
         wanted: StoredValue::new(BTreeSet::new()),
         asking: StoredValue::new(false),
@@ -128,36 +128,36 @@ impl Workspace {
     }
 
     pub fn standing(&self) -> Signal<Standing> {
-        self.standing.into()
+        self.standing.signal()
     }
 
     pub fn about(&self) -> Signal<Option<access::Workspace>> {
-        self.about.into()
+        self.about.signal()
     }
 
     pub fn me(&self) -> Signal<Option<access::Me>> {
-        self.me.into()
+        self.me.signal()
     }
 
     /// Highest first.
     pub fn roles(&self) -> Signal<Vec<Role>> {
-        self.roles.into()
+        self.roles.signal()
     }
 
     pub fn categories(&self) -> Signal<Vec<Category>> {
-        self.categories.into()
+        self.categories.signal()
     }
 
     pub fn channels(&self) -> Signal<BTreeMap<Id, Channel>> {
-        self.channels.into()
+        self.channels.signal()
     }
 
     pub fn preferences(&self) -> Signal<BTreeMap<Id, Preference>> {
-        self.preferences.into()
+        self.preferences.signal()
     }
 
     pub fn members(&self) -> Signal<BTreeMap<Id, Option<MemberView>>> {
-        self.members.into()
+        self.members.signal()
     }
 
     /// In the workspace, before any override. A channel has rights of its own.

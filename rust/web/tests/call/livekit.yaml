@@ -1,0 +1,27 @@
+# LiveKit as a deployment runs it, on ports of its own. The key is public test
+# material. stage.mjs fills in ADDRESS, the machine's own, also for `--node-ip`.
+port: 7880
+keys:
+  fixture: fixture-for-tests-only-0123456789
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+  # LiveKit opens a socket on every interface, names each one with `--node-ip`,
+  # and keeps one of them by chance. If that is Docker's, its packets come from
+  # another address than it says, and a relay drops them. In a deployment, LiveKit
+  # has only one interface in its container.
+  ips:
+    includes: [ADDRESS/32]
+room:
+  auto_create: true
+  empty_timeout: 60
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: video/vp8
+    - mime: video/vp9
+    - mime: video/av1
+    - mime: video/rtx
+logging:
+  # For whoever reads a failure. The log is kept with the results.
+  level: debug

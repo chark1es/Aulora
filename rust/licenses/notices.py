@@ -42,6 +42,8 @@ SYSTEMS = {
     "macos": ("aulora-desktop", ["aarch64-apple-darwin"]),
     "windows": ("aulora-desktop", ["x86_64-pc-windows-msvc"]),
 }
+# What people get has calls. The usual build leaves them out.
+FEATURES = {"aulora-desktop": ["--features", "calls"]}
 PHONES, DESKTOP = {"android", "ios"}, {"linux", "macos", "windows"}
 EVERYWHERE = PHONES | DESKTOP
 
@@ -95,7 +97,8 @@ def cargo(*arguments):
 
 class Crates:
     def __init__(self):
-        found = json.loads(cargo("metadata", "--locked", "--format-version=1"))["packages"]
+        found = json.loads(cargo("metadata", "--locked", "--all-features",
+                                 "--format-version=1"))["packages"]
         self.all = {(one["name"], one["version"]): one for one in found}
 
     def files(self, package):
@@ -120,8 +123,8 @@ class Crates:
     def of(self, app, targets):
         names = set()
         for target in targets:
-            tree = cargo("tree", "--locked", "-p", app, "--target", target, "-e",
-                         "normal,no-proc-macro", "--prefix", "none", "--format", "{p}")
+            tree = cargo("tree", "--locked", "-p", app, *FEATURES.get(app, []), "--target", target,
+                         "-e", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}")
             names |= set(re.findall(r"^(\S+) v(\S+)", tree, re.MULTILINE))
         # Without a source it is ours.
         return [self.all[name] for name in sorted(names) if self.all[name]["source"]]

@@ -3,6 +3,7 @@
 use crate::{
     Event,
     account::AccountFeature,
+    calls::{Calling, CallsFeature},
     instance::Handed,
     motion, open,
     people::{Heard, People},
@@ -16,8 +17,8 @@ use async_channel::Sender;
 use aulora_conversation::Say;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
-    AccountRequest, CallState, CloseRequested, MenuState, QuitRequested, RunCommand, Shell, Which,
-    Work, bind_menu_keys,
+    AccountRequest, CallRequest, CallState, CloseRequested, MenuState, QuitRequested, RunCommand,
+    Shell, Which, Work, bind_menu_keys,
     diagnostics::{Level, record},
     dock_menu, features, menu_bar,
     profile::Profile,
@@ -42,6 +43,8 @@ pub struct Desktop {
     diagnostic: bool,
     /// Who is signed in. Without it, windows show the sample.
     people: OnceCell<Entity<People>>,
+    /// The call that someone is in. The shells show it, and ask it for changes.
+    calling: OnceCell<Entity<Calling>>,
     /// The servers that the windows show.
     servers: RefCell<Option<Profile>>,
     /// The last window's shell after it closed to the background. It keeps
@@ -243,6 +246,7 @@ impl Desktop {
             windows,
             diagnostic,
             people: OnceCell::new(),
+            calling: OnceCell::new(),
             servers: RefCell::default(),
             parked: RefCell::default(),
             refused: RefCell::default(),
@@ -388,6 +392,14 @@ impl Desktop {
         })
         .detach();
         self.attach_account(shell, window, cx);
+        if let Some(calling) = self.calling.get().cloned() {
+            // Not of the window: the tray asks a shell that has none.
+            cx.subscribe(shell, move |_, request: &CallRequest, cx| {
+                let request = *request;
+                calling.update(cx, |calling, cx| calling.asked(request, cx));
+            })
+            .detach();
+        }
         let desktop = self.clone();
         window
             .subscribe(shell, cx, move |shell, _: &CloseRequested, window, cx| {
@@ -443,6 +455,18 @@ impl Desktop {
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
         features::register(AccountFeature(people.clone()));
         features::register(WorkspaceFeature(people.clone()));
+        let calling = cx.new(|cx| Calling::new(people.clone(), cx));
+        features::register(CallsFeature(people.clone(), calling.clone()));
+        let desktop = Rc::downgrade(self);
+        cx.observe(&calling, move |calling, cx| {
+            // One shell tells all the others.
+            if let Some(peer) = desktop.upgrade().and_then(|desktop| desktop.peer()) {
+                let call = calling.read(cx).shown(cx);
+                peer.update(cx, |shell, cx| shell.show_call(call, cx));
+            }
+        })
+        .detach();
+        let _ = self.calling.set(calling);
         let desktop = Rc::downgrade(self);
         cx.observe(&people, move |_, cx| {
             if let Some(desktop) = desktop.upgrade() {

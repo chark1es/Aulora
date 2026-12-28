@@ -129,6 +129,73 @@ fn live_messages_edits_and_deletions_stay_searchable_in_few_segments() -> Result
     Ok(())
 }
 
+/// Like a browser's own tables, which change with its updates.
+struct Letters {
+    version: &'static str,
+    lost: &'static str,
+}
+
+impl Unicode for Letters {
+    fn nfkc(&self, text: &str) -> String {
+        UnicodeTables.nfkc(text).replace(self.lost, "")
+    }
+    fn is_mark(&self, letter: char) -> bool {
+        UnicodeTables.is_mark(letter)
+    }
+    fn version(&self) -> String {
+        self.version.into()
+    }
+}
+
+#[test]
+fn other_letters_build_the_index_again_and_say_so() -> Result<()> {
+    let device = Device::new();
+    let open = |version, lost| {
+        Store::open_with(
+            device.backend()?,
+            VaultKeys(device.vault.clone()),
+            account("mira"),
+            Options::default(),
+            device.clock.clone(),
+            Letters { version, lost },
+        )
+    };
+    let design = &["design"][..];
+    let archive = |store: &mut Store| {
+        device.clock.advance(PAUSE);
+        let task = store.next_archive(design)?.expect("due");
+        assert_eq!(task.cursor, None);
+        let found = vec![document("m1".into(), 1, "ｃａｆé".into())];
+        store.save_archive(&task, page(found, None))
+    };
+    let mut store = open("one", "é")?;
+    store.snapshot("design", 0, &[])?;
+    archive(&mut store)?;
+    // This is what the earlier letters made of it.
+    assert_eq!(hits(&mut store, "caf", design), ["m1"]);
+    drop(store);
+
+    let mut store = open("one", "é")?;
+    assert_eq!(store.search_progress(design)?.complete, 1);
+    assert_eq!(hits(&mut store, "café", design), ["m1"]);
+    drop(store);
+
+    let mut store = open("two", "\0")?;
+    let progress = store.search_progress(design)?;
+    assert_eq!((progress.complete, progress.indexed), (0, 0));
+    assert!(hits(&mut store, "caf", design).is_empty());
+    // Everything else is still there, and the archive starts again.
+    assert_eq!(store.cursor("design")?, Some(0));
+    archive(&mut store)?;
+    assert_eq!(hits(&mut store, "café", design), ["m1"]);
+    drop(store);
+    // Once is enough.
+    assert_eq!(open("two", "\0")?.search_progress(design)?.complete, 1);
+    // The tables of the crate are other letters too.
+    assert_eq!(device.open()?.search_progress(design)?.complete, 0);
+    Ok(())
+}
+
 #[test]
 fn the_archive_fills_in_steps_and_resumes_after_a_restart() -> Result<()> {
     let device = Device::new();
