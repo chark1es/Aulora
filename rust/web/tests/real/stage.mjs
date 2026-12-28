@@ -64,6 +64,8 @@ function launch() {
       S3_ACCESS_KEY: "fixture",
       S3_SECRET_KEY: "fixture-secret",
       AUTH_RATE_LIMIT_MAX: "100000",
+      AULORA_HOSTED_BOTS: "true",
+      BOT_RUNNER_TOKEN: "fixture-runner-token",
       OIDC_DISPLAY_NAME: "Trail SSO",
       OIDC_ISSUER: PROVIDER,
       OIDC_DISCOVERY_URL: `${PROVIDER}/.well-known/openid-configuration`,
@@ -289,7 +291,7 @@ const kinds = {
   ".webmanifest": "application/manifest+json",
 };
 const served = (path) =>
-  ["/v2/", "/api/auth/", "/api/webhooks/", "/health/"].some((start) => path.startsWith(start)) ||
+  ["/v2/", "/api/auth/", "/api/webhooks/", "/api/mcp", "/bots/", "/health/"].some((start) => path.startsWith(start)) ||
   path === "/.well-known/aulora-v2.json";
 /** The server believes this only because the stage is a trusted proxy. Each
  * request seems to come from elsewhere, so that no test uses up a limit. */

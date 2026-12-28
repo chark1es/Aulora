@@ -1,3 +1,7 @@
+/* A heading such as "== calls ==" says whose the classes below it are. A class may
+   stand under one feature only, because this sheet is for all of them. What several
+   use belongs under "shared". A test in lib.rs reads the headings. */
+/* == shared == */
 @font-face { font-family: "DM Sans"; font-weight: 400; font-display: swap; src: url("fonts/dmsans-400.ttf"); }
 @font-face { font-family: "DM Sans"; font-weight: 500; font-display: swap; src: url("fonts/dmsans-500.ttf"); }
 @font-face { font-family: "DM Sans"; font-weight: 600; font-display: swap; src: url("fonts/dmsans-600.ttf"); }
@@ -41,7 +45,7 @@ a.button { display: inline-grid; place-items: center; color: var(--text); text-d
 .button.primary { border-color: transparent; background: var(--accent); color: var(--on-accent); }
 
 .button.danger { border-color: var(--danger); color: var(--danger); }
-.button:disabled { opacity: 0.6; cursor: default; }
+.button:disabled, .button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .button.jump { justify-self: center; margin: 0.25rem; }
 .link {
   padding: 0; border: 0; background: none; color: var(--accent-text);
@@ -54,6 +58,28 @@ a.button { display: inline-grid; place-items: center; color: var(--text); text-d
   padding: 0 0.375rem; border: 1px solid var(--border); border-radius: 0.375rem;
   color: var(--text-muted); font-size: 0.75rem;
 }
+
+/* The page's hidden drawing. Icons point into it, and take the color of the text. */
+.sprite { position: absolute; }
+.icon { flex: none; width: 1rem; height: 1rem; vertical-align: -0.125rem; }
+.icon-button {
+  flex: none; display: inline-grid; place-items: center; width: 2.25rem; height: 2.25rem; padding: 0;
+  border: 1px solid transparent; border-radius: 0.375rem; background: none; color: var(--text-muted); cursor: pointer;
+}
+.icon-button:hover, .icon-button[aria-pressed="true"], .icon-button[aria-expanded="true"] {
+  background: var(--surface-3); color: var(--text);
+}
+.icon-button .icon { width: 1.125rem; height: 1.125rem; }
+.button > .icon { margin-right: 0.375rem; }
+.tip {
+  position: fixed; margin: 0; z-index: 8; max-width: 16rem; padding: 0.25rem 0.5rem; line-height: 1.25rem;
+  border: 1px solid var(--control); border-radius: 0.375rem; background: var(--surface-3); color: var(--text);
+  font-size: 0.75rem; font-weight: 600;
+}
+.tip.beside { transform: translateY(-50%); }
+.tip:empty { display: none; }
+.empty { display: grid; justify-items: center; gap: 0.5rem; padding: 2rem 1rem; color: var(--text-muted); text-align: center; }
+.empty .icon { width: 2rem; height: 2rem; }
 
 .field { display: grid; gap: 0.25rem; }
 .field label { font-size: 0.875rem; font-weight: 500; }
@@ -69,6 +95,14 @@ form { display: grid; gap: 0.75rem; }
 form > .button { justify-self: start; }
 .inline { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
 .rights { display: grid; gap: 0.25rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.5rem; }
+.code {
+  margin: 0; padding: 0.5rem 0.75rem; overflow-x: auto; border: 1px solid var(--border); border-radius: 0.375rem;
+  background: var(--surface-2); color: var(--text); font-family: ui-monospace, "Cascadia Mono", Menlo, monospace;
+  font-size: 0.875rem;
+}
+pre.code { white-space: pre-wrap; overflow-wrap: anywhere; }
+textarea.code { width: 100%; resize: vertical; border-color: var(--control); white-space: pre; tab-size: 2; }
+.log { max-height: 24rem; overflow-y: auto; }
 
 dialog {
   width: min(32rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); padding: 0;
@@ -102,6 +136,8 @@ dialog::backdrop { background: var(--scrim); }
 }
 .problem { color: var(--danger); font-size: 0.875rem; }
 
+.workspace { display: flex; align-items: center; gap: 0.75rem; min-height: 3rem; overflow-wrap: anywhere; }
+.logo { flex: none; border-radius: 30%; object-fit: cover; background: var(--surface-3); }
 .starting { min-height: 100%; display: grid; place-content: center; gap: 0.5rem; padding: 1rem; text-align: center; }
 /* Shown by the page itself, because its scripts may be what is missing. */
 .late { visibility: hidden; animation: late 0s 10s forwards; }
@@ -123,22 +159,38 @@ dialog::backdrop { background: var(--scrim); }
   /* The shell sets this while an on-screen keyboard covers part of the page. */
   height: var(--viewport, 100dvh); display: grid;
   grid-template:
-    "rail notices notices" auto "rail pane view" minmax(0, 1fr) / 6rem auto minmax(0, 1fr);
+    "rail notices notices" auto "rail pane view" minmax(0, 1fr) / 4rem auto minmax(0, 1fr);
 }
 .pane {
   grid-area: pane; width: 16rem; min-height: 0; overflow-y: auto;
   border-right: 1px solid var(--border); background: var(--surface-1);
 }
 .pane[hidden], .rail li[hidden], .narrow { display: none; }
-.rail { grid-area: rail; overflow-y: auto; padding: 0.75rem 0.25rem; background: var(--rail); }
-.rail ul { display: flex; flex-direction: column; gap: 0.25rem; }
+.rail {
+  grid-area: rail; display: flex; flex-direction: column; gap: 0.5rem; overflow-y: auto;
+  padding: 0.75rem 0.625rem; background: var(--rail);
+}
+.rail ul { display: flex; flex-direction: column; gap: 0.5rem; }
+.rail .features { flex: 1 0 auto; }
+.rail .servers { padding-bottom: 0.5rem; border-bottom: 1px solid var(--border); }
+.rail-end:empty { display: none; }
+/* What is about oneself and the server stands at the end. */
+.rail .apart { margin-top: auto; }
 .rail a {
-  display: flex; align-items: center; justify-content: center; gap: 0.25rem;
-  min-height: 2.75rem; padding: 0.25rem; border-radius: 0.5rem;
-  color: var(--rail-text); font-size: 0.875rem; text-align: center; text-decoration: none;
+  position: relative; display: grid; place-items: center; align-content: center;
+  height: 2.75rem; border-radius: 0.5rem; color: var(--rail-text); text-decoration: none;
 }
 .rail a:hover, .rail a[aria-current="page"] { background: var(--surface-3); color: var(--text); }
-.rail a[aria-current="page"] { font-weight: 600; box-shadow: inset 0.125rem 0 var(--text); }
+.rail a[aria-current="page"] { box-shadow: inset 0.125rem 0 var(--text); }
+.rail a.server {
+  height: 2.25rem; margin: 0.25rem; border: 1px solid var(--border); background: var(--surface-2);
+  font-size: 0.75rem; font-weight: 700; overflow-wrap: normal;
+}
+.rail a.server[aria-current="true"] { background: var(--surface-3); color: var(--text); }
+.rail .icon { width: 1.25rem; height: 1.25rem; }
+.rail .label { display: none; }
+.rail .badge { position: absolute; top: 0; right: 0; box-shadow: 0 0 0 0.125rem var(--rail); }
+.rail .badge.dot { top: 0.375rem; right: 0.375rem; }
 .badge {
   min-width: 1.25rem; padding: 0 0.25rem; border-radius: 1rem;
   background: var(--accent); color: var(--on-accent); font-size: 0.75rem; font-weight: 700;
@@ -158,10 +210,15 @@ dialog::backdrop { background: var(--scrim); }
 .page { display: grid; align-content: start; gap: 1rem; padding: 1.5rem; }
 .page h1 { font-size: 1.25rem; line-height: 1.75rem; }
 .links { display: grid; gap: 0.25rem; }
+.groups ul { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.groups a { display: block; padding: 0.375rem 0.75rem; border-radius: 0.375rem; color: var(--text-muted); text-decoration: none; }
+.groups a:hover, .groups a[aria-current="page"] { background: var(--surface-3); color: var(--text); }
+.group { display: grid; gap: 1rem; }
 .choices { display: flex; flex-wrap: wrap; gap: 1rem; border: 1px solid var(--border); border-radius: 0.5rem; }
 .choices label { display: flex; align-items: center; gap: 0.5rem; min-height: 1.5rem; }
 .choices input { accent-color: var(--accent); }
 
+/* == chat == */
 .app { height: 100dvh; display: grid; grid-template-columns: 14rem minmax(0, 1fr); }
 .directory { overflow-y: auto; padding: 0.75rem 0.5rem; background: var(--surface-1); }
 .directory h2 { padding: 0.25rem 0.5rem; font-size: 0.875rem; }
@@ -280,6 +337,7 @@ dialog::backdrop { background: var(--scrim); }
   border-radius: 0.5rem; background: var(--surface-2);
 }
 
+/* == boards == */
 .board { height: 100%; display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
 .board > header {
   display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem 1rem; padding: 0.75rem 1rem;
@@ -338,6 +396,7 @@ dialog::backdrop { background: var(--scrim); }
 .item { position: relative; padding-right: 2.5rem; }
 .item.done .toggle > span { color: var(--text-muted); text-decoration: line-through; }
 .theirs { display: grid; gap: 0.5rem; padding: 0.75rem; border: 1px solid var(--control); border-radius: 0.375rem; }
+/* == shared == */
 .document-text { display: grid; gap: 0.5rem; min-width: 0; overflow-wrap: anywhere; }
 .document-text p { white-space: pre-wrap; }
 .document-text .heading { font-weight: 600; }
@@ -426,6 +485,7 @@ dialog::backdrop { background: var(--scrim); }
 .document h2 { margin-top: 2rem; font-size: 1.25rem; line-height: 1.75rem; }
 .document p { margin-top: 0.75rem; }
 
+/* == widths and settings == */
 @media (max-width: 44rem) {
   .shell { grid-template: "notices" auto "view" minmax(0, 1fr) "rail" auto / minmax(0, 1fr); }
   .pane { display: none; }
@@ -442,10 +502,16 @@ dialog::backdrop { background: var(--scrim); }
   .sheet { grid-column: 1; border-left: 0; }
   .shelves, .writing.split { grid-template-columns: minmax(0, 1fr); }
   .rail { padding: 0.25rem; }
+  /* The settings have the servers too, and whatever stands at the end is elsewhere as well. */
+  .rail .servers, .rail-end { display: none; }
   /* At the end it would cover the rail, and an on-screen keyboard would cover it. */
   .told { top: 0.5rem; bottom: auto; }
   .rail ul { flex-direction: row; overflow-x: auto; }
   .rail li { flex: 1 0 auto; }
+  .rail .apart { margin-top: 0; }
+  /* A finger brings no tips, so the names stand below. */
+  .rail a { height: 3.25rem; min-width: 3.5rem; gap: 0.125rem; padding: 0 0.25rem; }
+  .rail .label { display: block; font-size: 0.6875rem; line-height: 1rem; }
   .rail a[aria-current="page"] { box-shadow: inset 0 0.125rem var(--text); }
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .directory { max-height: 25dvh; border-bottom: 1px solid var(--border); }
@@ -455,4 +521,38 @@ dialog::backdrop { background: var(--scrim); }
 }
 @media (forced-colors: active) {
   .directory a[aria-current="page"] { border: 1px solid Highlight; }
+}
+
+/* == calls == */
+/* Calls: the bar and the way in, above every view. */
+.call-bar, .call-strip, .ringing {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
+  padding: 0.5rem 1rem; border-bottom: 1px solid var(--border); background: var(--surface-1);
+}
+.ringing { background: var(--accent-soft); }
+.call-place { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.call-place, .call-strip > p, .ringing > p { flex: 1; min-width: 10rem; }
+.call-bar .button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.stage { display: grid; gap: 0.5rem; }
+.stage-line { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-height: 2.75rem; }
+.seats { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr)); gap: 0.5rem; }
+.seats.has-front { grid-template-columns: repeat(auto-fill, minmax(min(10rem, 45%), 1fr)); }
+.seat {
+  position: relative; display: grid; place-items: center; overflow: hidden; aspect-ratio: 16 / 9;
+  border: 0.1875rem solid transparent; border-radius: 0.5rem; background: var(--surface-2);
+}
+.seat.speaking { border-color: var(--accent); }
+/* First to the eye. For a screen reader it stays where it is. */
+.seat.front { grid-column: 1 / -1; order: -1; width: min(100%, 120dvh); justify-self: center; }
+.seat video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.seat.screen video { object-fit: contain; }
+.seat video.mirror { transform: scaleX(-1); }
+.letter { font-size: 2rem; color: var(--text-muted); }
+.seat-name {
+  position: absolute; bottom: 0; left: 0; max-width: 100%; padding: 0.125rem 0.5rem;
+  border-top-right-radius: 0.5rem; background: var(--surface-1);
+}
+.seat .button { position: absolute; top: 0.25rem; right: 0.25rem; }
+@media (forced-colors: active) {
+  .seat.speaking { border-color: Highlight; }
 }

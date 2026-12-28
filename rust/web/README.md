@@ -121,6 +121,23 @@ The server's rights decide what is offered. When it takes a channel away, the op
 messages, search index, drafts and unsent messages leave the store at once. A stream that ends because
 the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
 
+## Other servers
+
+The rail and the settings have links to [other servers](crates/shell/src/servers.rs) that someone uses. They are names
+and addresses in this browser, taken over once from 1.x. The page never asks another server for anything. `Options`
+also has `rail_end`, a place at the end of the rail for something like the controls of a call.
+
+## Icons and tips
+
+[`aulora_web_ui::icons`](crates/theme/src/icons.rs) names every icon, and `icon(icons::HASH)` draws one in the size
+and color of the text beside it. Most are the desktop's files, and the rest are in [`crates/theme/icons`](crates/theme/icons/shield.svg).
+The page has all of them in one hidden drawing, so an icon costs a view only its name. A new one is a file and a line
+in that list.
+
+Screen readers skip icons. A button that shows only one is an `IconButton`, whose label is read out and is its tip. Any
+other control gets a tip with `data-tip`, besides its own label. `empty(icon, text)` stands in for a list without
+anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by the name of the feature.
+
 ## Signing in
 
 [`aulora-api-client`](../crates/api-client/README.md) decides each step.
@@ -195,11 +212,27 @@ Not there yet: search, tables, Office files, the pages of a PDF, and Google Driv
 
 ## Administration
 
-[`features/workspace`](features/workspace/src/admin.rs) has the pages for people with rights over the
-workspace, and [`server.rs`](features/workspace/src/server.rs) the one that shows owners whether the server
-works and what is on it. It asks again after every event of the stream `administration`, and says from when it
-is while there is no connection. Storage limits, variables, backups, updates and the license key can only be
-changed in the desktop app so far.
+[`features/workspace`](features/workspace/src/admin.rs) has the list of the pages, who may see each, and those
+about the workspace. [One of them](features/workspace/src/features.rs) switches boards, notes and the like on, and
+says what the server lacks for each. A new server leads there from the page about mail. Four more parts are
+loaded only when somebody opens a page of theirs. One has invites, bans and the audit log. The others are:
+
+- [`features/server`](features/server/src/lib.rs), for owners: how the server is, storage limits, variables,
+  backups, updates and the license.
+- [`features/bots`](features/bots/src/lib.rs): webhooks, bots with their code, variables, rights and logs, and
+  tokens for AI clients. One bot is a part of its own, because its editor and logs weigh more than all the
+  lists. An AI client can write a revision and never deploy it, so
+  [one dialog](features/bots/src/approve.rs) shows a person every line that differs from what runs now, and
+  what the bot may do.
+
+The [audit log](features/workspace/src/log.rs) says in words what happened and what changed. On a person's page
+[one dialog](features/workspace/src/why.rs) shows what they may do, and which role or exception decides it.
+
+The words, who may do what, and the checks before a request are in
+[`aulora-client-settings`](../crates/client-settings/README.md), which has nothing of the web in it.
+[`asked.rs`](features/workspace/src/asked.rs) is what the pages have in common: it asks again after an event,
+says from when an answer is while there is no connection, and leaves alone what somebody is typing. If someone
+else changes the same text meanwhile, both stand there, and the person chooses.
 
 ## Budget
 
@@ -213,9 +246,13 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Guest page, Wasm | 60 kB (now 52 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 30 kB (now 27 kB) |
-| Later: people and invites | 33 kB (now 22 kB) |
-| Later: settings | 43 kB (now 38 kB) |
-| Later: administration | 73 kB (now 69 kB) |
+| Later: people and invites | 37 kB (now 35 kB) |
+| Later: settings, with groups and other servers | 48 kB (now 46 kB) |
+| Later: administration | 47 kB (now 43 kB) |
+| Later: invites, bans and the audit log | 45 kB (now 36 kB) |
+| Later: the server, for its owners | 51.5 kB (now 49 kB) |
+| Later: webhooks, bots and tokens | 23 kB (now 22 kB) |
+| Later: one bot | 65.5 kB (now 62 kB) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
 | Later: settings of a board | 40 kB (not measured yet) |
@@ -223,6 +260,10 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: one note | 50 kB (now 41 kB) |
 | Later: lists of files | 60 kB (not measured yet) |
 | Later: one file | 60 kB (not measured yet) |
+| Later: calls | 40 kB (now 36 kB) |
+| With the first call: its engine | 38 kB (now 35 kB) |
+| With the first call: its stage | 18 kB (now 15 kB) |
+| Later: what calls and their stage share | 62 kB (now 60 kB) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
@@ -231,15 +272,17 @@ what someone waits for who opens a page first: the first screen, its part, and w
 | --- | --- |
 | Signing in | 660 kB (now 600 kB) |
 | One card, by its link, with its board | 750 kB (now 715 kB) |
+| A call, by its link, with its stage and engine | 750 kB |
 | Any other page | 700 kB (now at most 631 kB, for a board) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.
 
-[`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings, and
-administration. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+[`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings,
+administration, and more. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
 opened, or in the background three seconds after someone is connected, so that it also opens without a
-connection. If it can't be loaded, its page says so and offers another try.
+connection. The pages about the server and about bots only come when somebody opens them. If a part can't be
+loaded, its page says so and offers another try.
 
 Leptos uses one type for all views (`--cfg erase_components`). That saved 60 kB. On a processor slowed down
 four times, scrolling 14,400 pixels cost 1,194 instead of 1,143 ms of work. The start (576 and 578 ms), a
@@ -248,6 +291,23 @@ change of view (33 ms) and typing a letter (4 ms) stayed the same ([run
 
 The browser's own tables of letters serve the search. `url` has none for foreign letters in domain
 names, because the browser has written such a name in ASCII before the client sees it.
+
+## Browsers
+
+The client needs **Safari 16, Chrome or Edge 108, or Firefox 102**. [`boot.js`](crates/bundle/src/boot.js) looks before it
+loads anything, and says so in words. By MDN's compatibility data of 17 December 2026, these decide:
+
+| What | Safari | Chrome | Firefox |
+| --- | --- | --- | --- |
+| Wasm under a policy without `unsafe-eval` | 16 | 97 | 102 |
+| `AbortSignal.timeout` | 16 | 103, complete in 124 | 100 |
+| `dvh`, for the height of the page | 15.4 | 108 | 101 |
+| Web Locks, one tab at a time in the store | 15.4 | 69 | 96 |
+| `inert` | 15.5 | 102 | 112, but hidden views can't be reached before that either |
+| References in Wasm | 15.1 | 96 | 79 |
+
+Older ones than Safari 17, Chrome 114 and Firefox 125 draw tips below dialogs. CI runs only current engines, so nobody has
+tried the oldest ones.
 
 ## When the client fails
 
@@ -293,7 +353,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
-| [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens` |
+| [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens`. One sheet for all features, so a class stands under the heading of one of them, which a test checks |
 | [`crates/ui`](crates/ui/src/lib.rs) | The components, with the [timeline](crates/ui/src/rows.rs) |
 | [`crates/bundle`](crates/bundle/src/main.rs) | Assembles the pages, the service worker and `headers.json`, which says what a server sends with each file |
 | [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |

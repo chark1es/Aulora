@@ -1,0 +1,283 @@
+// Webhooks, bots, and the tokens with which AI clients work on bots.
+import { SITE, expect, heading, messages, phone, row, stage, test, view } from "./people.mjs";
+
+const part = (page, name) => view(page).getByRole("region", { name, exact: true });
+const field = (page, name) => view(page).getByRole("textbox", { name, exact: true });
+const press = (page, name) => view(page).getByRole("button", { name, exact: true }).click();
+/** Says yes in the dialog that asks once more. */
+const sure = (page, name) =>
+  page.getByRole("dialog").getByRole("button", { name, exact: true }).click();
+const close = (page) => page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+const unique = (name) => `${name}-${Date.now().toString(36)}`;
+
+/** The bot runner, as far as these tests need it. */
+const runner = (owner, path, data) => {
+  const headers = { authorization: "Bearer fixture-runner-token" };
+  const to = `${SITE}/bots/runner/${path}`;
+  return data
+    ? owner.context.request.post(to, { headers, data })
+    : owner.context.request.get(to, { headers });
+};
+
+test("a webhook posts until its address is replaced", async ({ owner, newChannel }) => {
+  const channel = await newChannel("weather");
+  const { name: called } = await owner.ask("access.channel", { channel });
+  const name = unique("Station");
+  const page = await owner.open("/admin/webhooks");
+  await field(page, "Name").fill(name);
+  await view(page).getByRole("combobox", { name: "Channel" }).selectOption({ label: called });
+  await press(page, "Make the webhook");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading")).toHaveText(`The address of ${name}`);
+  const first = await dialog.locator("pre").innerText();
+  expect(first.startsWith(`${SITE}/api/webhooks/`)).toBe(true);
+  const post = (to, content) => owner.context.request.post(to, { data: { content } });
+  expect((await post(first, "Wind from the west")).ok()).toBe(true);
+  await close(page);
+  // It was there once, and isn't in the page any more.
+  await expect(page.getByText(first)).toHaveCount(0);
+
+  await press(page, `New address: ${name}`);
+  await sure(page, "Make a new address");
+  await expect(dialog.getByRole("heading")).toHaveText(`The address of ${name}`);
+  const second = await dialog.locator("pre").innerText();
+  expect(second).not.toBe(first);
+  expect((await post(first, "Too late")).status()).toBe(404);
+  expect((await post(second, "Rain by noon")).ok()).toBe(true);
+  await close(page);
+
+  await press(page, `Delete: ${name}`);
+  await sure(page, "Delete");
+  await expect(view(page).getByText(name, { exact: true })).toHaveCount(0);
+  expect((await post(second, "Gone")).status()).toBe(404);
+  await page.goto(`/chat/${channel}`);
+  await expect(row(page, "Rain by noon")).toBeVisible();
+  await expect(messages(page).getByText("Too late")).toHaveCount(0);
+});
+
+/** Makes a bot without the client. */
+const newBot = (owner, name) =>
+  owner.run("bots.create", { name: unique(name), language: "typescript", template: "blank" });
+const code = (page) => view(page).getByRole("textbox", { name: "Code of main.ts" });
+
+test("a bot is made, written, looked at and deployed", async ({ owner }) => {
+  await runner(owner, "desired");
+  const page = await owner.open("/admin/bots");
+  const name = unique("Scout");
+  // With the keyboard alone.
+  await field(page, "Name").focus();
+  await page.keyboard.type(name);
+  await page.keyboard.press("Enter");
+  await expect(view(page).getByText("Switched off", { exact: true })).toBeVisible();
+  await expect(view(page).getByText(name, { exact: true })).toBeVisible();
+  const bot = new URL(page.url()).pathname.split("/").at(-1);
+
+  const running = part(page, "Running it here");
+  await running.getByRole("button", { name: "Look at it: Revision 1" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(/^Nothing of this bot is deployed/)).toBeVisible();
+  await expect(dialog.getByText("This bot has no rights yet.")).toBeVisible();
+  await expect(dialog.getByRole("list", { name: "Changes" })).toContainText("Added: ");
+  await dialog.getByRole("button", { name: "Deploy this revision" }).click();
+  await expect(running.getByText("Revision 1 is deployed")).toBeVisible();
+
+  // Two files, saved as one revision. It doesn't run by itself.
+  await code(page).fill("// quiet\n");
+  await field(page, "Path of a file, such as lib/words.ts").fill("../words.ts");
+  await press(page, "Add it");
+  await expect(view(page).getByText(/^A path is relative/)).toBeVisible();
+  await field(page, "Path of a file, such as lib/words.ts").fill("lib/words.ts");
+  await press(page, "Add it");
+  await view(page).getByRole("textbox", { name: "Code of lib/words.ts" }).fill("export {};\n");
+  await press(page, "Save the code");
+  await expect(running.getByText("The newest is 2.")).toBeVisible();
+  await expect(view(page).getByRole("button", { name: "Save the code" })).toBeDisabled();
+  await field(page, "Name of the variable").fill("API_KEY");
+  await view(page).getByLabel("Its value", { exact: true }).fill("made-up-value");
+  await press(page, "Set the variable");
+  await expect(part(page, "Variables").getByText("Not deployed with this value")).toBeVisible();
+  await expect(page.getByText("made-up-value")).toHaveCount(0);
+
+  await running.getByRole("button", { name: "Look at it: Revision 3" }).click();
+  await expect(dialog.getByText("Compared with revision 1, which runs now.")).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "lib/words.ts, new" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "main.ts, changed" })).toBeVisible();
+  await expect(dialog.getByText("Variables: API_KEY is new or has another value.")).toBeVisible();
+  await expect(dialog.getByText(/^It is switched off/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Deploy this revision" }).click();
+  await expect(running.getByText("Revision 3 is deployed")).toBeVisible();
+
+  // What the runner says about it.
+  await view(page).getByRole("checkbox", { name: "Switched on" }).click();
+  const enabled = async () => (await owner.ask("bots.list")).find((one) => one.id === bot).enabled;
+  await expect.poll(enabled).toBe(true);
+  await runner(owner, "report", { botId: bot, status: "crashed", message: "Out of paper" });
+  await expect(running.getByText("Crashed. Out of paper")).toBeVisible();
+  await press(page, "Show what it wrote");
+  await expect(view(page).getByText("It hasn't written anything yet.")).toBeVisible();
+  const lines = [{ stream: "stderr", text: "no more paper", at: Date.now() }];
+  await runner(owner, "logs", { botId: bot, lines });
+  // Nothing announces a line. The page asks again by itself.
+  await expect(view(page).getByRole("group", { name: "What it wrote" })).toContainText(
+    "error: no more paper",
+  );
+
+  await press(page, "Delete this bot");
+  await sure(page, "Delete");
+  await expect(heading(page)).toHaveText("Bots");
+  await expect(view(page).getByRole("link", { name })).toHaveCount(0);
+});
+
+test("two people write the same file", async ({ owner }) => {
+  const bot = await newBot(owner, "Pair");
+  const page = await owner.open(`/admin/bots/${bot}`);
+  await expect(code(page)).toHaveValue(/new Bot/);
+  await code(page).fill("// mine\n");
+  const theirs = [{ path: "main.ts", content: "// theirs\n" }];
+  await owner.run("bots.save_files", { bot, files: theirs });
+  const words = view(page).getByText("Somebody else has changed this file meanwhile.");
+  await expect(words).toBeVisible();
+  await expect(code(page)).toHaveValue("// mine\n");
+  await press(page, "Save the code");
+  await expect(view(page).getByText(/Choose first which text to keep/)).toBeVisible();
+  await press(page, "Keep mine");
+  await expect(words).toHaveCount(0);
+  await press(page, "Save the code");
+  const newest = async () => (await owner.ask("bots.source", { bot })).files[0].content;
+  await expect.poll(newest).toBe("// mine\n");
+  // Whoever hasn't typed sees the other one's text at once.
+  await expect(view(page).getByRole("button", { name: "Save the code" })).toBeDisabled();
+  await owner.run("bots.save_files", { bot, files: theirs });
+  await expect(code(page)).toHaveValue("// theirs\n");
+  await owner.run("bots.delete", { bot });
+  await expect(view(page).getByText("This bot isn't here any more.")).toBeVisible();
+});
+
+test("what is typed stays while there is no connection", async ({ owner }) => {
+  const bot = await newBot(owner, "Offline");
+  const page = await owner.open(`/admin/bots/${bot}`);
+  await expect(code(page)).toHaveValue(/new Bot/);
+  await stage(owner.context, "outage", { on: true, only: "sync" });
+  await expect(view(page).getByText(/^You're offline. This is from /).first()).toBeVisible();
+  await code(page).fill("// kept\n");
+  await press(page, "Save the code");
+  await stage(owner.context, "outage", { on: false });
+  const newest = async () => (await owner.ask("bots.source", { bot })).files[0].content;
+  await expect.poll(newest, { timeout: 30_000 }).toBe("// kept\n");
+  await expect(code(page)).toHaveValue("// kept\n");
+  await owner.run("bots.delete", { bot });
+});
+
+test("rights of a bot are given by whoever has them", async ({ owner, member, newChannel }) => {
+  const channel = await newChannel("lab");
+  const { name: called } = await owner.ask("access.channel", { channel });
+  const bot = await newBot(owner, "Keeper");
+  const page = await owner.open(`/admin/bots/${bot}`);
+  const rights = part(page, "What it may do");
+  await expect(rights.getByRole("checkbox", { name: "Manage bots" })).toHaveCount(0);
+  await rights.getByRole("checkbox", { name: "Send messages" }).click();
+  // Somebody else gives another right meanwhile. Both count.
+  const reads = String(1 << 21);
+  await owner.run("bots.set_grants", { bot, grants: reads, channels: null });
+  await expect(rights.getByRole("checkbox", { name: "Read messages" })).toBeChecked();
+  await rights.getByRole("checkbox", { name: /^In every channel/ }).click();
+  await rights.getByRole("checkbox", { name: called, exact: true }).click();
+  await press(page, "Save the rights");
+  const now = async () => {
+    const { grants, channels } = (await owner.ask("bots.list")).find((one) => one.id === bot);
+    return { grants, channels };
+  };
+  await expect.poll(now).toEqual({ grants: String((1 << 21) | (1 << 12)), channels: [channel] });
+
+  // Someone who manages bots, but can't kick anyone. The bot can.
+  const kicks = String(1 << 7);
+  await owner.run("bots.set_grants", { bot, grants: kicks, channels: null });
+  const theo = await member("Theo Park");
+  const permissions = String(2n ** 40n);
+  const role = await owner.run("access.create_role", { name: "botanist", permissions });
+  await owner.run("access.assign_role", { user: theo.user, role });
+  const theirs = await theo.open(`/admin/bots/${bot}`);
+  await expect(view(theirs).getByText("This bot has rights that you don’t have.")).toBeVisible();
+  await expect(view(theirs).getByRole("button", { name: "Save the code" })).toHaveCount(0);
+  const kick = part(theirs, "What it may do").getByRole("checkbox", { name: "Remove people" });
+  await expect(kick).toBeDisabled();
+  // And in the middle of it, the right to manage bots is gone.
+  await owner.run("access.unassign_role", { user: theo.user, role });
+  await expect(theirs.getByText("Your roles don't allow this.")).toBeVisible();
+  await expect(code(theirs)).toHaveCount(0);
+  await owner.run("bots.delete", { bot });
+});
+
+test("an AI client gets a token that works until it is revoked", async ({ owner }) => {
+  const name = unique("Laptop");
+  const page = await owner.open("/admin/bot-tokens");
+  await field(page, "Name").fill(name);
+  await press(page, "Make the token");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading")).toHaveText("The token for your AI client");
+  const [command, settings, token] = await dialog.locator("pre").allInnerTexts();
+  expect(command).toContain(`claude mcp add --transport http aulora ${SITE}/api/mcp`);
+  expect(JSON.parse(settings).mcpServers.aulora.url).toBe(`${SITE}/api/mcp`);
+  await close(page);
+  await expect(page.getByText(token)).toHaveCount(0);
+  const call = async () => {
+    const answer = await owner.context.request.post(`${SITE}/api/mcp`, {
+      headers: { authorization: `Bearer ${token}`, accept: "application/json, text/event-stream" },
+      data: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+    });
+    return answer.status();
+  };
+  expect(await call()).toBe(200);
+  await expect(view(page).getByText(/^Looks at every bot · ends in /).first()).toBeVisible();
+  await press(page, `Revoke: ${name}`);
+  await sure(page, "Revoke");
+  await expect(view(page).getByText(name, { exact: true })).toHaveCount(0);
+  expect(await call()).toBe(401);
+});
+
+// Otherwise the service worker has every part.
+test.describe("without a service worker", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("a bot's page comes only when a bot is opened", async ({ owner }) => {
+    const bot = await newBot(owner, "Late");
+    const { name } = (await owner.ask("bots.list")).find((one) => one.id === bot);
+    await stage(owner.context, "lose", { file: "part-bot." });
+    const page = await owner.open("/admin/bots");
+    await view(page).getByRole("link", { name, exact: true }).click();
+    await expect(page.getByText(/^This part of Aulora couldn't be loaded/)).toBeVisible();
+    await stage(owner.context, "lose");
+    await view(page).getByRole("button", { name: "Try again" }).click();
+    await expect(code(page)).toHaveValue(/new Bot/);
+    await owner.run("bots.delete", { bot });
+  });
+});
+
+test.describe("with only its own part", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("a bot opened by its link needs nothing else of the administration", async ({ owner }) => {
+    const bot = await newBot(owner, "Direct");
+    await stage(owner.context, "lose", { file: "part-admin." });
+    const page = await owner.open(`/admin/bots/${bot}`);
+    await expect(code(page)).toHaveValue(/new Bot/);
+    // The list of the pages is what was lost.
+    await view(page).getByRole("link", { name: "Administration" }).click();
+    await expect(page.getByText(/^This part of Aulora couldn't be loaded/)).toBeVisible();
+    await stage(owner.context, "lose");
+    await owner.run("bots.delete", { bot });
+  });
+});
+
+test("a phone shows the code without scrolling the page sideways", async ({ owner }) => {
+  test.skip(!phone(), "about small screens");
+  const bot = await newBot(owner, "Narrow");
+  const page = await owner.open(`/admin/bots/${bot}`);
+  await code(page).fill(`// ${"wide ".repeat(100)}\n`);
+  const wider = () => {
+    const { scrollWidth, clientWidth } = document.documentElement;
+    return scrollWidth - clientWidth;
+  };
+  expect(await page.evaluate(wider)).toBeLessThanOrEqual(0);
+  await owner.run("bots.delete", { bot });
+});

@@ -117,6 +117,14 @@ pub(crate) fn begin(shell: Shell) {
             workspace.start(&user);
         }
     });
+    Effect::new(move |_| {
+        let name = workspace
+            .about
+            .with(|about| about.as_ref().map(|about| about.name.clone()));
+        if let Some(name) = name {
+            shell.servers().call_own(&name);
+        }
+    });
 }
 
 fn read<T: DeserializeOwned>(data: &Value) -> Option<T> {

@@ -37,7 +37,7 @@ pub(crate) use codes::CodeKey;
 pub(crate) use invites::mailed as invite_mailed;
 #[allow(unused_imports)]
 pub(crate) use settings::{
-    addon_on, for_legacy, load as settings, require_addon, set_logo, switched_off,
+    addon_on, for_legacy, load as settings, require_addon, set_logo, switched_off, welcome,
 };
 #[allow(unused_imports)]
 pub(crate) use store::{
