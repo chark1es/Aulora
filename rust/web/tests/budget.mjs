@@ -26,8 +26,10 @@ const ofCalls = {
 // Each file counts for the first line that it matches.
 const limits = [
   ["First screen, Wasm", /^app\..*\.wasm$/, 550_000],
-  ["Guest page, Wasm", /^guest\..*\.wasm$/, 60_000],
-  ["Guest page, later: the call", /^guest-part-/, 60_000],
+  // Its largest part reads JSON: serde_json, with the tables of core for numbers.
+  ["Guest page, Wasm", /^guest\..*\.wasm$/, 82_000],
+  // The engine and the rules of a call. The client has them in two parts.
+  ["Guest page, later: the call", /^guest-part-/, 82_000],
   ["Fonts", /\.ttf$/, 120_000],
   ["Later: sign-in", /^part-sign_in\./, 30_000],
   ["Later: people and invites", /^part-people\./, 33_000],

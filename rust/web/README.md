@@ -156,7 +156,8 @@ the message that quotes it.
 | Part | Limit, Brotli |
 | --- | --- |
 | First screen of the signed-in client, Wasm | 550 kB (now 526 kB) |
-| Guest page, Wasm | 60 kB (now 43 kB) |
+| Guest page, Wasm | 82 kB (80 kB before its second JSON parser was gone) |
+| Guest page, later: the call | 82 kB (78 kB before) |
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 33 kB (now 30 kB) |

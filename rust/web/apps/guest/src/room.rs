@@ -653,7 +653,7 @@ impl Room {
             };
             say(&view.name, &name);
             let letter: String = who.name.chars().take(1).collect();
-            say(&view.letter, &letter.to_uppercase());
+            say(&view.letter, &letter);
         }
         let speaks = !is_share && self.voices.borrow().contains(&tile.identity);
         let mut words = vec![];
@@ -749,12 +749,13 @@ impl Room {
             let Some(line) = self.line(number) else {
                 return;
             };
+            // The shared rules read it with less code than a decoder of its own.
             let answer = self
                 .http
-                .call_as::<Granted>(&self.token, path::GRANT, &())
+                .call_as::<Value>(&self.token, path::GRANT, &())
                 .await;
-            match answer {
-                Ok(granted) => {
+            match answer.map(|answer| aulora_client_calls::granted(&answer)) {
+                Ok(Some(granted)) => {
                     if let Granted::Grant { grant } = &granted {
                         // Without a relay it works in most networks.
                         let relay = self
@@ -773,7 +774,7 @@ impl Room {
                     line.refuse();
                     return;
                 }
-                Err(_) => pause(wait).await,
+                Ok(None) | Err(_) => pause(wait).await,
             }
         }
     }

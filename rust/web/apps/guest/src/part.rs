@@ -8,6 +8,11 @@ use std::rc::Rc;
 use wasm_split_helpers::{SplitLoaderError, wasm_split};
 use web_sys::HtmlElement;
 
+/// What ends something that runs.
+pub type End = Box<dyn FnOnce()>;
+/// Starts the check of the devices, and draws it.
+type Check = fn(&HtmlElement, &Rc<Choices>) -> End;
+
 /// Somebody who was let in.
 pub struct Entry {
     pub http: Http,
@@ -28,7 +33,7 @@ pub trait Running {
 #[derive(Clone, Copy)]
 pub struct Part {
     /// Draws the check of the devices, which ends with what it returns.
-    pub check: fn(&HtmlElement, &Rc<Choices>) -> Box<dyn FnOnce()>,
+    pub check: Check,
     /// Shows the call. `None` if the answer can't be read.
     pub enter: fn(Entry, &Value) -> Option<Rc<dyn Running>>,
 }

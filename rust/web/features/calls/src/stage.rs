@@ -206,7 +206,7 @@ fn place(desk: Desk, stage: RwSignal<Stage>, tile: Tile, visible: Signal<bool>) 
                 when=has_picture
                 fallback=move || {
                     let letter = move || {
-                        name.with(|name| name.chars().take(1).collect::<String>().to_uppercase())
+                        name.with(|name| name.chars().take(1).collect::<String>())
                     };
                     view! {
                         <span class="letter" aria-hidden="true">

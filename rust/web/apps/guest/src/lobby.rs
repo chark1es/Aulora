@@ -244,11 +244,14 @@ pub async fn ask(http: Http, code: &str) -> Result<String, End> {
 }
 
 /// The check of the devices, once its file is here.
-struct Devices(Rc<RefCell<Option<Box<dyn FnOnce()>>>>);
+struct Devices(Kept);
+
+/// Nothing until the check runs.
+type Kept = Rc<RefCell<Option<part::End>>>;
 
 impl Devices {
     fn begin(place: HtmlElement) -> Self {
-        let end: Rc<RefCell<Option<Box<dyn FnOnce()>>>> = Rc::default();
+        let end = Kept::default();
         let kept = Rc::downgrade(&end);
         spawn_local(async move {
             let part = part::load().await;
