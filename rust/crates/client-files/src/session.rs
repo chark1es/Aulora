@@ -1,0 +1,735 @@
+//! An open editor: what was typed and isn't saved, what is on its way, and what to do when
+//! somebody else was faster. For files, and for Google documents.
+//!
+//! Every step counts places as the one before it left them. So steps leave in order, one
+//! batch at a time, and as soon as others' changes are in the document the client has to say
+//! where its own steps are now. **Nothing typed is dropped here:** [`Session::unsaved`] has
+//! all of it until the server says that it is saved.
+use crate::trouble::{Trouble, again};
+use aulora_api::{
+    Failure, Id,
+    documents::Edits,
+    files::{Edit, EditGoogle, Edited, EditedGoogle, GoogleChange, Once, Review},
+};
+use serde::{Deserialize, Serialize};
+
+/// The server takes no more at once.
+const STEPS: usize = 100;
+
+macro_rules! steps {
+    ($edits:expr, $steps:ident => $do:expr) => {
+        match $edits {
+            Edits::Word($steps) => $do,
+            Edits::Workbook($steps) => $do,
+            Edits::Deck($steps) => $do,
+            Edits::Pdf($steps) => $do,
+            Edits::Picture($steps) => $do,
+            Edits::Text($steps) => $do,
+            Edits::Grid($steps) => $do,
+        }
+    };
+}
+
+fn count(edits: &Edits) -> usize {
+    steps!(edits, steps => steps.len())
+}
+
+/// Takes the first steps away, as many as one batch may have.
+fn first(edits: &mut Edits) -> Edits {
+    macro_rules! cut {
+        ($($kind:ident),*) => {
+            match edits {
+                $(Edits::$kind(steps) => {
+                    let rest = steps.split_off(steps.len().min(STEPS));
+                    Edits::$kind(std::mem::replace(steps, rest))
+                })*
+            }
+        };
+    }
+    cut!(Word, Workbook, Deck, Pdf, Picture, Text, Grid)
+}
+
+/// Puts `next` behind. False if it is of something else.
+fn append(all: &mut Edits, next: Edits) -> bool {
+    macro_rules! join {
+        ($($kind:ident),*) => {
+            match (all, next) {
+                $((Edits::$kind(all), Edits::$kind(next)) => all.extend(next),)*
+                _ => return false,
+            }
+        };
+    }
+    join!(Word, Workbook, Deck, Pdf, Picture, Text, Grid);
+    true
+}
+
+/// What is edited, and the version that the first unsaved step counts places in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Target {
+    File {
+        file: Id,
+        base: i64,
+    },
+    Google {
+        google: Id,
+        revision: String,
+        /// Of a Google Doc.
+        tab: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Batch {
+    save: Id,
+    /// Taken over from the connection as it leaves.
+    epoch: Option<i64>,
+    edits: Edits,
+    beside: bool,
+}
+
+/// All that a client keeps to go on after a restart. It holds what was typed, so it belongs
+/// into the sealed store and nowhere else.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Draft {
+    target: Target,
+    /// It can be saved already.
+    sent: Option<Batch>,
+    waiting: Option<Edits>,
+}
+
+impl Draft {
+    pub fn target(&self) -> &Target {
+        &self.target
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    File(Edit),
+    Google(EditGoogle),
+}
+
+/// The word for the header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Saved,
+    Unsaved,
+    Saving,
+    /// No connection, or the server can't right now. It goes on at this time.
+    Waiting(u64),
+    SignIn,
+    /// It needs the client or the person. See [`Session::stop`].
+    Stopped,
+}
+
+/// Why nothing leaves until [`Session::resume`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stop {
+    /// It is saved, and others' changes are in the document too. Read it at
+    /// [`Session::target`] again, and say where the unsaved steps are now. `review` lists what
+    /// reads differently than it should: show it with what the person wanted.
+    Read { review: Vec<Review> },
+    /// Nothing was saved: others have changed the same thing. Show the document as it is now
+    /// beside what was typed. For a file, `head` is its version now, and
+    /// [`Session::beside`] saves over the old one.
+    Moved { head: Option<i64>, why: String },
+    /// It is saved beside the current version, and somebody has to decide between the two.
+    Conflict(i64),
+    /// Google never said whether it has the last batch. Show the document beside what was
+    /// typed, and let the person decide.
+    Unsure,
+    /// It can't be done, and why. What was typed is still there.
+    Refused(String),
+    /// They can't use the file any more. Close it, and offer to copy what they typed.
+    Gone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// Keep the draft. If nothing is left in it, delete it.
+    Saved {
+        /// Charts in the file show old numbers until Excel opens it.
+        stale_charts: bool,
+    },
+    Later(u64),
+    SignIn,
+    Stopped,
+}
+
+#[derive(Clone, Debug)]
+pub struct Session {
+    draft: Draft,
+    stop: Option<Stop>,
+    away: bool,
+    held: bool,
+    tries: u32,
+    not_before: u64,
+    /// The next batch is saved over the version that it was made for.
+    beside: bool,
+}
+
+impl Session {
+    pub fn new(target: Target) -> Self {
+        Self::restore(Draft {
+            target,
+            sent: None,
+            waiting: None,
+        })
+    }
+
+    /// Goes on after a restart. What had left before is sent again under the same ID.
+    pub fn restore(draft: Draft) -> Self {
+        Self {
+            draft,
+            stop: None,
+            away: false,
+            held: false,
+            tries: 0,
+            not_before: 0,
+            beside: false,
+        }
+    }
+
+    pub fn target(&self) -> &Target {
+        &self.draft.target
+    }
+
+    /// Write it down after each [`push`](Self::push), before each request leaves, and after
+    /// each answer. `None` if there is nothing unsaved.
+    pub fn draft(&self) -> Option<&Draft> {
+        let empty = self.draft.sent.is_none() && self.draft.waiting.is_none();
+        (!empty).then_some(&self.draft)
+    }
+
+    pub fn stop(&self) -> Option<&Stop> {
+        self.stop.as_ref()
+    }
+
+    pub fn state(&self) -> State {
+        if self.stop.is_some() {
+            State::Stopped
+        } else if self.away {
+            State::Saving
+        } else if self.draft().is_none() {
+            State::Saved
+        } else if self.held {
+            State::SignIn
+        } else if self.not_before > 0 {
+            State::Waiting(self.not_before)
+        } else {
+            State::Unsaved
+        }
+    }
+
+    /// Everything typed that isn't known to be saved, in order.
+    pub fn unsaved(&self) -> Option<Edits> {
+        let mut all = self.draft.sent.as_ref().map(|batch| batch.edits.clone());
+        if let Some(waiting) = self.draft.waiting.clone() {
+            match &mut all {
+                Some(all) => {
+                    append(all, waiting);
+                }
+                None => all = Some(waiting),
+            }
+        }
+        all
+    }
+
+    /// Somebody typed. False if these are steps for another kind of file, which is a mistake
+    /// of the client's.
+    pub fn push(&mut self, edits: Edits) -> bool {
+        if count(&edits) == 0 {
+            return true;
+        }
+        let kind = |own: &Edits| std::mem::discriminant(own) == std::mem::discriminant(&edits);
+        if !self
+            .draft
+            .sent
+            .as_ref()
+            .is_none_or(|batch| kind(&batch.edits))
+        {
+            return false;
+        }
+        match &mut self.draft.waiting {
+            Some(all) => append(all, edits),
+            None => {
+                self.draft.waiting = Some(edits);
+                true
+            }
+        }
+    }
+
+    /// The request, if one leaves now. `new` makes an ID for a new batch, and `epoch` is that
+    /// of the connection.
+    pub fn next(&mut self, new: impl FnOnce() -> Id, epoch: i64, now: u64) -> Option<Request> {
+        if self.stop.is_some() || self.away || self.held || now < self.not_before {
+            return None;
+        }
+        if self.draft.sent.is_none() {
+            let waiting = self.draft.waiting.as_mut()?;
+            let edits = first(waiting);
+            if count(waiting) == 0 {
+                self.draft.waiting = None;
+            }
+            self.draft.sent = Some(Batch {
+                save: new(),
+                epoch: None,
+                edits,
+                beside: std::mem::take(&mut self.beside),
+            });
+        }
+        let batch = self.draft.sent.as_mut()?;
+        let once = Once {
+            save: batch.save.clone(),
+            epoch: *batch.epoch.get_or_insert(epoch),
+        };
+        let edits = batch.edits.clone();
+        self.away = true;
+        Some(match &self.draft.target {
+            Target::File { file, base } => Request::File(Edit {
+                file: file.clone(),
+                once,
+                base: *base,
+                edits,
+                beside: batch.beside,
+            }),
+            Target::Google {
+                google,
+                revision,
+                tab,
+            } => Request::Google(EditGoogle {
+                google: google.clone(),
+                once,
+                revision: Some(revision.clone()),
+                change: GoogleChange::Edit {
+                    tab: tab.clone(),
+                    edits,
+                },
+            }),
+        })
+    }
+
+    /// The batch is saved. What follows it counts places from there.
+    fn landed(&mut self) {
+        self.draft.sent = None;
+        (self.away, self.tries, self.not_before) = (false, 0, 0);
+    }
+
+    fn stopped(&mut self, stop: Stop) -> Effect {
+        self.away = false;
+        self.stop = Some(stop);
+        Effect::Stopped
+    }
+
+    /// Nothing of the batch was done: it is as if it had never left.
+    fn back(&mut self) {
+        if let Some(mut batch) = self.draft.sent.take() {
+            if let Some(waiting) = self.draft.waiting.take() {
+                append(&mut batch.edits, waiting);
+            }
+            self.draft.waiting = Some(batch.edits);
+        }
+    }
+
+    /// The answer to a [`Request::File`], or `Err(None)` if there was none.
+    pub fn answered(&mut self, answer: Result<Edited, Option<&Failure>>, now: u64) -> Effect {
+        match answer {
+            Ok(Edited::Saved {
+                saved,
+                merged,
+                stale_charts,
+            }) => {
+                self.landed();
+                if let Target::File { base, .. } = &mut self.draft.target {
+                    *base = saved.revision;
+                }
+                match saved.conflict {
+                    Some(conflict) => self.stopped(Stop::Conflict(conflict)),
+                    None if merged => self.stopped(Stop::Read { review: Vec::new() }),
+                    None => Effect::Saved { stale_charts },
+                }
+            }
+            Ok(Edited::Moved { head, why }) => {
+                self.back();
+                let head = Some(head);
+                self.stopped(Stop::Moved { head, why })
+            }
+            Err(failure) => self.failed(Trouble::of(failure), now),
+        }
+    }
+
+    /// The answer to a [`Request::Google`].
+    pub fn answered_google(
+        &mut self,
+        answer: Result<EditedGoogle, Option<&Failure>>,
+        now: u64,
+    ) -> Effect {
+        match answer {
+            Ok(EditedGoogle::Saved {
+                revision: known,
+                merged,
+                review,
+                ..
+            }) => {
+                self.landed();
+                // Without a revision nobody knows what the next step would count places in.
+                let read = merged || known.is_none() || !review.is_empty();
+                if let (Target::Google { revision, .. }, Some(known)) =
+                    (&mut self.draft.target, known)
+                {
+                    *revision = known;
+                }
+                if read {
+                    self.stopped(Stop::Read { review })
+                } else {
+                    Effect::Saved {
+                        stale_charts: false,
+                    }
+                }
+            }
+            Ok(EditedGoogle::Moved { why, .. }) => {
+                self.back();
+                self.stopped(Stop::Moved { head: None, why })
+            }
+            Ok(EditedGoogle::Unsure { .. }) => {
+                // It isn't sent again by itself, and what was typed stays to be looked at.
+                self.back();
+                self.stopped(Stop::Unsure)
+            }
+            Err(failure) => self.failed(Trouble::of(failure), now),
+        }
+    }
+
+    fn failed(&mut self, trouble: Trouble, now: u64) -> Effect {
+        self.away = false;
+        match trouble {
+            Trouble::Later(said) => {
+                self.tries += 1;
+                self.not_before = again(self.tries, said, now);
+                Effect::Later(self.not_before)
+            }
+            Trouble::Epoch => {
+                if let Some(batch) = &mut self.draft.sent {
+                    batch.epoch = None;
+                }
+                Effect::Later(now)
+            }
+            Trouble::SignIn => {
+                self.held = true;
+                Effect::SignIn
+            }
+            Trouble::Gone => self.stopped(Stop::Gone),
+            Trouble::Moved(why) | Trouble::Refused(why) => {
+                self.back();
+                self.stopped(Stop::Refused(why))
+            }
+        }
+    }
+
+    /// After a [`Stop`]: the version that was read, and the unsaved steps with the places that
+    /// they have in it. `None` gives them up, which only the person may say. A file that is
+    /// gone stays so.
+    pub fn resume(&mut self, target: Target, unsaved: Option<Edits>) {
+        if self.stop == Some(Stop::Gone) {
+            return;
+        }
+        self.draft = Draft {
+            target,
+            sent: None,
+            waiting: unsaved.filter(|edits| count(edits) > 0),
+        };
+        (self.stop, self.beside) = (None, false);
+        (self.tries, self.not_before) = (0, 0);
+    }
+
+    /// After [`Stop::Moved`] of a file: saves over the version that the steps were made for.
+    /// Both versions then wait for a decision. False if that isn't possible now.
+    pub fn beside(&mut self) -> bool {
+        let moved = matches!(self.stop, Some(Stop::Moved { .. }));
+        if !moved || !matches!(self.draft.target, Target::File { .. }) {
+            return false;
+        }
+        (self.stop, self.beside) = (None, true);
+        true
+    }
+
+    /// After signing in, and as soon as there is a connection again.
+    pub fn go_on(&mut self) {
+        (self.held, self.not_before) = (false, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trouble::failure;
+    use aulora_api::{Code, documents::TextEdit, files::Saved};
+
+    fn id(text: &str) -> Id {
+        Id::new(text).unwrap()
+    }
+
+    fn typed(words: &[&str]) -> Edits {
+        let step = |new: &&str| TextEdit {
+            start: 0,
+            end: 0,
+            seen: String::new(),
+            new: (*new).into(),
+        };
+        Edits::Text(words.iter().map(step).collect())
+    }
+
+    fn words(edits: Option<Edits>) -> Vec<String> {
+        match edits {
+            Some(Edits::Text(steps)) => steps.into_iter().map(|step| step.new).collect(),
+            None => Vec::new(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn file(base: i64) -> Target {
+        Target::File {
+            file: id("f"),
+            base,
+        }
+    }
+
+    fn session(words: &[&str]) -> Session {
+        let mut session = Session::new(file(1));
+        assert!(session.push(typed(words)));
+        session
+    }
+
+    /// What leaves: ID, epoch, base, words, and whether it goes beside.
+    type Left = (String, i64, i64, Vec<String>, bool);
+
+    fn left(session: &mut Session, save: &str, epoch: i64, now: u64) -> Option<Left> {
+        match session.next(|| id(save), epoch, now)? {
+            Request::File(edit) => Some((
+                edit.once.save.to_string(),
+                edit.once.epoch,
+                edit.base,
+                words(Some(edit.edits)),
+                edit.beside,
+            )),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn saved(revision: i64, merged: bool, conflict: Option<i64>) -> Edited {
+        Edited::Saved {
+            saved: Saved {
+                revision,
+                head: revision,
+                conflict,
+                fork: None,
+            },
+            merged,
+            stale_charts: false,
+        }
+    }
+
+    const FINE: Effect = Effect::Saved {
+        stale_charts: false,
+    };
+
+    #[test]
+    fn what_is_typed_during_a_save_leaves_after_it() {
+        let mut session = session(&["a"]);
+        assert_eq!(session.state(), State::Unsaved);
+        let first = left(&mut session, "s1", 5, 0).unwrap();
+        assert_eq!(first, ("s1".into(), 5, 1, vec!["a".into()], false));
+        session.push(typed(&["b"]));
+        assert_eq!(session.state(), State::Saving);
+        assert!(left(&mut session, "s2", 5, 0).is_none(), "one at a time");
+        assert_eq!(words(session.unsaved()), ["a", "b"]);
+        assert_eq!(session.answered(Ok(saved(2, false, None)), 0), FINE);
+        let second = left(&mut session, "s2", 5, 0).unwrap();
+        assert_eq!(second, ("s2".into(), 5, 2, vec!["b".into()], false));
+        session.answered(Ok(saved(3, false, None)), 0);
+        assert_eq!(
+            (session.state(), session.target()),
+            (State::Saved, &file(3))
+        );
+        assert!(session.draft().is_none() && session.unsaved().is_none());
+    }
+
+    #[test]
+    fn a_lost_answer_costs_nothing_that_was_typed_and_doubles_nothing() {
+        let mut old = session(&["a"]);
+        left(&mut old, "s1", 5, 0);
+        old.push(typed(&["b"]));
+        assert_eq!(old.answered(Err(None), 0), Effect::Later(1000));
+        assert_eq!(old.state(), State::Waiting(1000));
+        assert!(left(&mut old, "s2", 6, 999).is_none());
+        // The same batch under the same ID, also after a restart, and "b" isn't in it.
+        let text = serde_json::to_string(old.draft().unwrap()).unwrap();
+        let mut new = Session::restore(serde_json::from_str(&text).unwrap());
+        for session in [&mut old, &mut new] {
+            let again = left(session, "s2", 6, 1000).unwrap();
+            assert_eq!(again, ("s1".into(), 5, 1, vec!["a".into()], false));
+            assert_eq!(words(session.unsaved()), ["a", "b"]);
+        }
+        // An epoch that has ended says that it never got there.
+        let ended = failure(Code::Expired);
+        assert_eq!(new.answered(Err(Some(&ended)), 9), Effect::Later(9));
+        assert_eq!(left(&mut new, "s2", 7, 1000).unwrap().1, 7);
+    }
+
+    #[test]
+    fn many_steps_leave_in_batches_that_the_server_takes() {
+        let many: Vec<String> = (0..250).map(|n| n.to_string()).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let mut session = session(&many);
+        let mut all = Vec::new();
+        for (save, count) in [("s1", 100), ("s2", 100), ("s3", 50)] {
+            let batch = left(&mut session, save, 1, 0).unwrap();
+            assert_eq!(batch.3.len(), count);
+            all.extend(batch.3);
+            session.answered(Ok(saved(2, false, None)), 0);
+        }
+        assert_eq!(all, many);
+        assert_eq!(session.state(), State::Saved);
+    }
+
+    #[test]
+    fn after_a_merge_the_client_says_where_its_steps_are() {
+        let mut session = session(&["a"]);
+        left(&mut session, "s1", 1, 0);
+        session.push(typed(&["b"]));
+        let effect = session.answered(Ok(saved(4, true, None)), 0);
+        assert_eq!((effect, session.state()), (Effect::Stopped, State::Stopped));
+        assert_eq!(session.stop(), Some(&Stop::Read { review: vec![] }));
+        assert!(left(&mut session, "s2", 1, 0).is_none());
+        // Typing goes on meanwhile.
+        session.push(typed(&["c"]));
+        assert_eq!(words(session.unsaved()), ["b", "c"]);
+        assert_eq!(session.target(), &file(4));
+        session.resume(file(4), Some(typed(&["b, moved", "c"])));
+        let next = left(&mut session, "s2", 1, 0).unwrap();
+        assert_eq!((next.2, next.3), (4, vec!["b, moved".into(), "c".into()]));
+    }
+
+    #[test]
+    fn whoever_was_too_late_chooses() {
+        let moved = || Edited::Moved {
+            head: 9,
+            why: "it changed".into(),
+        };
+        let mut session = session(&["a"]);
+        assert!(!session.beside(), "nothing has moved yet");
+        left(&mut session, "s1", 1, 0);
+        session.push(typed(&["b"]));
+        session.answered(Ok(moved()), 0);
+        let stop = Stop::Moved {
+            head: Some(9),
+            why: "it changed".into(),
+        };
+        assert_eq!(session.stop(), Some(&stop));
+        assert_eq!(words(session.unsaved()), ["a", "b"]);
+        // Over the old version, under a new ID.
+        assert!(session.beside());
+        let next = left(&mut session, "s2", 1, 0).unwrap();
+        assert_eq!(
+            next,
+            ("s2".into(), 1, 1, vec!["a".into(), "b".into()], true)
+        );
+        session.answered(Ok(saved(10, false, Some(3))), 0);
+        assert_eq!(session.stop(), Some(&Stop::Conflict(3)));
+        assert!(session.unsaved().is_none());
+        // Or in the new one.
+        session.resume(file(9), Some(typed(&["a"])));
+        assert!(!left(&mut session, "s3", 1, 0).unwrap().4);
+    }
+
+    #[test]
+    fn a_refusal_keeps_what_was_typed_and_lost_access_ends_it() {
+        let mut session = session(&["a"]);
+        left(&mut session, "s1", 1, 0);
+        session.answered(Err(Some(&failure(Code::Invalid))), 0);
+        assert_eq!(session.stop(), Some(&Stop::Refused("why".into())));
+        assert_eq!(words(session.unsaved()), ["a"]);
+        session.resume(file(1), Some(typed(&["b"])));
+        left(&mut session, "s2", 1, 0);
+        session.answered(Err(Some(&failure(Code::NotFound))), 0);
+        assert_eq!(session.stop(), Some(&Stop::Gone));
+        // To be copied, and never to be sent.
+        assert_eq!(words(session.unsaved()), ["b"]);
+        session.resume(file(1), Some(typed(&["b"])));
+        assert!(left(&mut session, "s3", 1, 0).is_none());
+    }
+
+    #[test]
+    fn a_session_waits_for_a_sign_in() {
+        let mut session = session(&["a"]);
+        left(&mut session, "s1", 1, 0);
+        let out = failure(Code::SignInRequired);
+        assert_eq!(session.answered(Err(Some(&out)), 0), Effect::SignIn);
+        assert_eq!(session.state(), State::SignIn);
+        session.go_on();
+        assert_eq!(left(&mut session, "s2", 1, 0).unwrap().0, "s1");
+    }
+
+    #[test]
+    fn steps_of_another_kind_are_a_mistake() {
+        let mut session = session(&["a"]);
+        assert!(!session.push(Edits::Grid(vec![
+            aulora_api::documents::GridEdit::RemoveRow { row: 0 }
+        ])));
+        assert!(
+            session.push(Edits::Grid(Vec::new())),
+            "nothing at all is fine"
+        );
+        assert_eq!(words(session.unsaved()), ["a"]);
+    }
+
+    #[test]
+    fn a_google_document_is_read_again_when_others_wrote() {
+        let google = |revision: &str| Target::Google {
+            google: id("g"),
+            revision: revision.into(),
+            tab: Some("t.0".into()),
+        };
+        let done = |revision: Option<&str>, merged| EditedGoogle::Saved {
+            revision: revision.map(str::to_owned),
+            merged,
+            checked: true,
+            review: Vec::new(),
+        };
+        let mut session = Session::new(google("r1"));
+        let send = |session: &mut Session, save: &str| {
+            session.push(typed(&["a"]));
+            match session.next(|| id(save), 1, 0) {
+                Some(Request::Google(edit)) => edit.revision.unwrap(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(send(&mut session, "s1"), "r1");
+        assert_eq!(
+            session.answered_google(Ok(done(Some("r2"), false)), 0),
+            FINE
+        );
+        assert_eq!(send(&mut session, "s2"), "r2");
+        let effect = session.answered_google(Ok(done(Some("r3"), true)), 0);
+        assert_eq!((effect, session.target()), (Effect::Stopped, &google("r3")));
+        session.resume(google("r3"), None);
+        // Saved, and nobody could read what it came to.
+        send(&mut session, "s3");
+        let effect = session.answered_google(Ok(done(None, false)), 0);
+        assert_eq!(effect, Effect::Stopped);
+        session.resume(google("r4"), None);
+        // Nobody knows. It isn't sent again, and it isn't forgotten.
+        send(&mut session, "s4");
+        let unsure = EditedGoogle::Unsure {
+            revision: "r5".into(),
+        };
+        session.answered_google(Ok(unsure), 0);
+        assert_eq!(session.stop(), Some(&Stop::Unsure));
+        assert_eq!(words(session.unsaved()), ["a"]);
+        assert!(session.next(|| id("s5"), 1, 0).is_none());
+        assert!(
+            !session.beside(),
+            "only a file has versions beside each other"
+        );
+    }
+}
