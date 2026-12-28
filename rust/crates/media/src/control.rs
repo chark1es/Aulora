@@ -114,7 +114,8 @@ pub struct Grant {
     /// Server clock, in milliseconds.
     pub expires_at: u64,
     pub rights: Rights,
-    /// The server's own relay. Without one, LiveKit's is used if it has any.
+    /// The server's own relays. The engine uses no others, also not one that
+    /// LiveKit names.
     pub relays: Vec<Relay>,
 }
 

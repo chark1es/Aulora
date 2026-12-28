@@ -362,7 +362,7 @@ mod tests {
         let profile = crate::video::share_profile(
             crate::settings::ShareResolution::P720,
             30,
-            crate::settings::ShareCodec::Auto,
+            crate::control::VideoCodec::Vp9,
         );
         let sink: ShareSink = Box::new(move |event| {
             let _ = tell.send(match event {

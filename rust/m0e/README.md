@@ -11,7 +11,7 @@ count need the owner's devices.
 ## What CI checks
 
 `aulora-m0e smoke` starts two participants against LiveKit 1.14.1, once directly
-and once through forced TURN. Each hears the other's tone and sees the other's
+and once through a relay, coturn, with nothing direct allowed. Each hears the other's tone and sees the other's
 colour, after which:
 
 - a screen is shared with its sound, and moves to VP8 for a viewer who needs it
@@ -22,18 +22,30 @@ colour, after which:
 - LiveKit refuses the token of the old seat, of the removed member and one that
   expired, and still accepts a valid one
 
+**A call contacts nobody else.** LiveKit names public STUN servers of other
+companies in every join answer, and CI fails if one packet goes to such a server
+during the direct run.
+
 Then `bench` runs 30-second cases to exercise the measurements, one of them in two
 halves as if from two machines. It fails if the picture is too easy to encode.
 
 ### When only the relayed call fails
 
-**A known question, still open:** if `smoke --path relay` ends with `no media
-connection` although *Ask TURN for an address* passed, check the top of the log for
-`Cloud: AWS`, because so far it has failed only there, and then read *The relay's
-first packets*: in a healthy run the client's packets to port 3478 come out of a
-relay port towards 7882 within a millisecond and 7882 answers that port, so the line
-that is missing says which direction is lost, and the counters in the group above it
-may say which rule took it.
+`smoke --path relay` can end with `no media connection` although *Ask the relay for an
+address* passed. Read *The relay's first packets*: in a healthy run the client's
+packets to port 3478 come out of a relay port towards 7882, and **7882 answers that
+port**.
+
+**One cause is known.** In
+[this run](https://github.com/chark1es/Aulora/actions/runs/52238798058) LiveKit had
+opened 7882 on Docker's bridge too, and had picked that socket for the call. Its
+checks came from port 16758, because Docker rewrote their address, and it logged
+`Dropping packet` for all that came through the relay. A direct call survives that,
+so only the relayed one failed. [livekit.yaml](livekit.yaml) now leaves the bridge
+out, and CI checks that it does.
+
+An earlier run failed the same way on a machine at AWS. Its log didn't have these
+lines yet, so whether that was the same is open.
 
 ### The short run's numbers
 
@@ -90,10 +102,21 @@ Build from `rust/crates/media`, as its README says, with `--release`. Set
 the public test values in [livekit.yaml](livekit.yaml), whose server takes calls
 only from its own machine and needs `--node-ip` with that machine's address.
 
+**For `--path relay`** also set `TURN_URLS`, `TURN_USERNAME` and `TURN_CREDENTIAL`.
+The engine uses only relays that it is given, never LiveKit's own. A sign-in for the
+installer's coturn, which has to last longer than the run:
+
+```sh
+export TURN_URLS="turn:relay.example:3478?transport=udp"
+export TURN_USERNAME="$(($(date +%s) + 7200)):m0e"
+export TURN_CREDENTIAL="$(printf %s "$TURN_USERNAME" \
+  | openssl dgst -sha1 -hmac "$TURN_SECRET" -binary | base64)"
+```
+
 Warnings go to standard error. `M0E_LOG_FILE=run.log` also keeps what the SDK and
 the engine log in detail. Tokens are cut out, but addresses are not.
 
-`aulora-m0e turn` asks the server's TURN relay for an address and prints it. That
+`aulora-m0e turn` asks the relay for an address and prints it. That
 proves a real allocation, but not that packets pass through it: only a call does.
 
 **Two devices**, 30 minutes for each pair, started within five minutes of each
@@ -149,6 +172,6 @@ the encoder's part of a client's CPU.
 | Disconnects | none | every run |
 
 The worksheet counts the bytes that participants measured on the wire, once each.
-TURN runs inside LiveKit and its second hop stays on the machine. With a separate
-TURN server, add its traffic. The server's hourly rate is printed, not divided,
+The second hop of a relay stays on the machine if LiveKit runs there too. Otherwise
+add the relay's traffic. `--sfu-pid` measures LiveKit alone, without the relay. The server's hourly rate is printed, not divided,
 because how many rooms share a server is the operator's decision.

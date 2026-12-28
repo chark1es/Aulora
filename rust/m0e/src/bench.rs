@@ -500,9 +500,8 @@ pub fn worksheet(directory: &Path, rates: &Rates) -> Result<String, String> {
 }
 
 /// The server's traffic is what the participants measured on the wire: what they
-/// received left it, and what they sent entered it. TURN runs inside the
-/// server and its second hop never leaves the machine, so a relayed case counts
-/// once here too.
+/// received left it, and what they sent entered it. A relay on the same machine
+/// keeps its second hop there, so a relayed case counts once here too.
 fn table(calls: &[&[Report]], rates: &Rates) -> String {
     let currency = &rates.currency;
     let mut out = format!(

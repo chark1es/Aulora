@@ -37,7 +37,7 @@ use livekit::{
     prelude::*,
     rtc_engine::EngineError,
 };
-use livekit_signaling::{SignalClient, SignalError, SignalOptions};
+use livekit_signaling::SignalError;
 use tokio::{sync::mpsc::UnboundedSender, task::AbortHandle};
 
 use crate::{
@@ -95,8 +95,7 @@ impl Transport for LiveKitTransport {
             if this.force_relay {
                 options.rtc_config.ice_transport_type = IceTransportsType::Relay;
             }
-            // The SDK takes LiveKit's own relay only if there is no other.
-            options.rtc_config.ice_servers = grant.relays.into_iter().map(ice_server).collect();
+            options.rtc_config.ice_servers = ice_servers(grant.relays);
             let device = match this.system_audio {
                 true => Some(PlatformAudio::new().map_err(|error| {
                     TransportError::Unreachable(format!("the system's audio: {error}"))
@@ -118,36 +117,51 @@ impl Transport for LiveKitTransport {
     }
 }
 
-fn ice_server(relay: control::Relay) -> IceServer {
-    IceServer {
+/// A STUN server that is nobody: this machine itself, at a port for throwing
+/// things away.
+const NOBODY: &str = "stun:127.0.0.1:9";
+
+/// The relays from our own server, each once, and nothing else.
+///
+/// LiveKit's join answer names public STUN servers of other companies unless its
+/// operator says otherwise, and the SDK asks them whenever its own list is empty.
+/// Nobody needs them: LiveKit has an address that everyone can reach, or there is
+/// a relay. So the list is never empty, and a call tells nobody else about itself.
+fn ice_servers(relays: Vec<control::Relay>) -> Vec<IceServer> {
+    let is_relay = |url: &String| {
+        let url = url.to_ascii_lowercase();
+        url.starts_with("turn:") || url.starts_with("turns:")
+    };
+    let mut found: Vec<control::Relay> = vec![];
+    for mut relay in relays {
+        relay.urls.retain(is_relay);
+        if !relay.urls.is_empty() && !found.contains(&relay) {
+            found.push(relay);
+        }
+    }
+    if found.is_empty() {
+        return vec![IceServer {
+            urls: vec![NOBODY.into()],
+            username: String::new(),
+            password: String::new(),
+        }];
+    }
+    let server = |relay: control::Relay| IceServer {
         urls: relay.urls,
         username: relay.username,
         password: relay.credential,
-    }
+    };
+    found.into_iter().map(server).collect()
 }
 
-/// Asks the media server's TURN relay for an address, as a call through it does
-/// first, and returns that address. It takes a real allocation with the
-/// credentials that the server hands out, not only an open port. Nothing is sent
-/// through the relay, so a call can still fail behind it.
-pub async fn check_relay(url: &str, token: &str) -> Result<String, String> {
-    let options = SignalOptions::default();
-    let (signal, join, _events) = SignalClient::connect(url, token, options, None)
-        .await
-        // The text can hold the token's URL.
-        .map_err(|_| "the media server didn't let us in")?;
+/// Asks a relay for an address, as a call through it does first, and returns
+/// that address. It takes a real allocation with the sign-in, not only an open
+/// port. Nothing is sent through the relay, so a call can still fail behind it.
+pub async fn check_relay(relay: control::Relay) -> Result<String, String> {
     let mut config = RtcConfiguration::default();
     config.ice_transport_type = IceTransportsType::Relay;
-    for server in join.ice_servers {
-        config.ice_servers.push(IceServer {
-            urls: server.urls,
-            username: server.username,
-            password: server.credential,
-        });
-    }
-    let address = allocate(config).await;
-    signal.close().await;
-    address
+    config.ice_servers = ice_servers(vec![relay]);
+    allocate(config).await
 }
 
 async fn allocate(config: RtcConfiguration) -> Result<String, String> {
@@ -959,6 +973,42 @@ mod tests {
     fn the_build_says_what_it_can_show() {
         let decodes = LiveKitTransport::default().decodes();
         assert!(decodes.contains(&control::VideoCodec::Vp8));
+    }
+
+    #[test]
+    fn only_our_own_relays_are_asked_and_each_once() {
+        let relay = |urls: &[&str]| control::Relay {
+            urls: urls.iter().map(ToString::to_string).collect(),
+            username: "u".into(),
+            credential: "p".into(),
+        };
+        let urls = |relays| -> Vec<Vec<String>> {
+            let servers = ice_servers(relays).into_iter();
+            servers.map(|server| server.urls).collect()
+        };
+        let given = vec![
+            relay(&["stun:stun.example.test:19302"]),
+            relay(&["turn:relay.test?transport=udp", "stun:relay.test"]),
+            relay(&["turn:relay.test?transport=udp"]),
+            relay(&["turns:relay.test:5349"]),
+        ];
+        assert_eq!(
+            urls(given),
+            [["turn:relay.test?transport=udp"], ["turns:relay.test:5349"]]
+        );
+        // An empty list would let the SDK take LiveKit's.
+        for none in [vec![], vec![relay(&["stun:stun.example.test"])]] {
+            assert_eq!(urls(none), [[NOBODY]]);
+        }
+    }
+
+    /// The SDK passes the list on to libwebrtc, which refuses what it can't read.
+    #[tokio::test]
+    async fn libwebrtc_takes_a_list_without_a_relay() {
+        let mut config = RtcConfiguration::default();
+        config.ice_servers = ice_servers(vec![]);
+        let made = PeerConnectionFactory::default().create_peer_connection(config);
+        made.expect("a connection").close();
     }
 
     fn picture(width: u32, height: u32) -> (usize, Vec<u8>) {

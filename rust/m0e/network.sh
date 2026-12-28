@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What a Linux machine's network does to UDP between its own addresses. GitHub's
-# runners are on more than one cloud, and a relayed call passed on one and failed
-# on another. Run it before and after a call and compare: counters tell which rule
+# runners are on more than one cloud, and a relayed call passed on some machines
+# and failed on others. Run it before and after a call and compare: counters tell which rule
 # or error took the packets.
 set -u
 

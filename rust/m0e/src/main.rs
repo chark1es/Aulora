@@ -22,7 +22,8 @@ aulora-m0e join --call NAME --name NAME --media audio|video --seconds N --out DI
                 [--devices real|synthetic] [--path direct|relay] [--index N] [--participants N]
 aulora-m0e worksheet --out DIR --server-per-hour N --egress-per-gib N
                      [--ingress-per-gib N] [--currency NAME]
-The server is LIVEKIT_URL with LIVEKIT_API_KEY and LIVEKIT_API_SECRET.
+The server is LIVEKIT_URL with LIVEKIT_API_KEY and LIVEKIT_API_SECRET, and the relay
+is TURN_URLS with TURN_USERNAME and TURN_CREDENTIAL.
 M0E_LOG_FILE names a file for what the SDK logs.";
 
 struct Options(HashMap<String, String>);
@@ -68,11 +69,20 @@ impl Options {
         }
     }
 
+    /// Whether the call goes through the relay, which then has to be named.
+    fn relayed(&self) -> Result<bool, String> {
+        let relayed = self.choice("path", "direct", "relay")?;
+        if relayed && std::env::var_os("TURN_URLS").is_none() {
+            return Err("--path relay needs TURN_URLS".into());
+        }
+        Ok(relayed)
+    }
+
     fn case(&self) -> Result<Case, String> {
         Ok(Case {
             participants: self.get("participants", Some(2))?,
             video: self.choice("media", "audio", "video")?,
-            relay: self.choice("path", "direct", "relay")?,
+            relay: self.relayed()?,
             seconds: self.get("seconds", None)?,
         })
     }
@@ -86,10 +96,7 @@ async fn run() -> Result<(), String> {
     let command = arguments.next().unwrap_or_default();
     let options = Options::parse(arguments)?;
     match command.as_str() {
-        "smoke" => {
-            let relay = options.choice("path", "direct", "relay")?;
-            smoke::run(relay, options.0.get("container").cloned()).await
-        }
+        "smoke" => smoke::run(options.relayed()?, options.0.get("container").cloned()).await,
         "turn" => smoke::turn().await,
         "bench" => {
             let case = options.case()?;

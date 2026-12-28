@@ -241,23 +241,73 @@ jobs:
           done
           docker logs m0e-livekit
           exit 1
+      - name: Check that LiveKit left Docker's bridge out
+        run: |
+          address=$(ip -4 route get 1.1.1.1 | sed -nE 's/.* src ([0-9.]+).*/\1/p')
+          ss -4Hlun 'sport = :7882' | tee sockets.txt
+          grep -qF "$address:7882" sockets.txt
+          if grep -vF "$address:7882" sockets.txt; then exit 1; fi
+      - name: Start a relay as the installer does
+        run: |
+          # In a container of its own, and allowed to reach only LiveKit's address.
+          address=$(ip -4 route get 1.1.1.1 | sed -nE 's/.* src ([0-9.]+).*/\1/p')
+          docker run -d --name m0e-relay -p 3478:3478/udp -p 3478:3478/tcp \
+            coturn/coturn:4.18.0-r0@sha256:bbefd3e1fdfdc0d58770fe01b581fd8b00d9f3a5580d00acb77cf719a6bc78e3 \
+            --log-file=stdout --fingerprint --lt-cred-mech --use-auth-secret \
+            --static-auth-secret=fixture-not-secret --realm=aulora --stale-nonce=600 \
+            --listening-port=3478 --no-tls --min-port=49160 --max-port=49999 \
+            --no-tcp-relay --no-multicast-peers \
+            --denied-peer-ip=10.0.0.0-10.255.255.255 \
+            --denied-peer-ip=172.16.0.0-172.31.255.255 \
+            --denied-peer-ip=192.168.0.0-192.168.255.255 \
+            --allowed-peer-ip="$address"
+          # The sign-in that the server would hand out. These are test values.
+          username="$(($(date +%s) + 7200)):m0e"
+          credential=$(printf %s "$username" \
+            | openssl dgst -sha1 -hmac fixture-not-secret -binary | base64)
+          {
+            echo "TURN_URLS=turn:$address:3478?transport=udp"
+            echo "TURN_USERNAME=$username"
+            echo "TURN_CREDENTIAL=$credential"
+          } >> "$GITHUB_ENV"
+          for _ in {1..30}; do
+            if (exec 3<>"/dev/tcp/$address/3478") 2>/dev/null; then exit 0; fi
+            sleep 1
+          done
+          docker logs m0e-relay
+          exit 1
       - name: Record the machine's network
         run: bash ../../m0e/network.sh | tee "$RUNNER_TEMP/m0e/network-before.txt"
       - name: Call, share, reconnect, take over, remove and refuse
         env:
           M0E_LOG_FILE: ${{ runner.temp }}/m0e/sdk-direct.log
-        run: target/debug/aulora-m0e smoke --container m0e-livekit
-      - name: Ask TURN for an address
+        run: |
+          # LiveKit names other companies' STUN servers. Nothing may go there.
+          sudo tcpdump -Z root -U -i any -nn -w "$RUNNER_TEMP/m0e/outside.pcap" \
+            'udp and (dst port 3478 or dst port 19302)
+             and not dst net 10.0.0.0/8 and not dst net 172.16.0.0/12
+             and not dst net 192.168.0.0/16 and not dst net 127.0.0.0/8' \
+            >/dev/null 2>&1 &
+          sleep 1
+          target/debug/aulora-m0e smoke --container m0e-livekit
+          sudo pkill -INT tcpdump
+          sleep 1
+          sudo tcpdump -nn -r "$RUNNER_TEMP/m0e/outside.pcap" 2>/dev/null | tee outside.txt
+          if [ -s outside.txt ]; then
+            echo "The call asked somebody else's server."
+            exit 1
+          fi
+      - name: Ask the relay for an address
         env:
           M0E_LOG_FILE: ${{ runner.temp }}/m0e/sdk-turn.log
         run: target/debug/aulora-m0e turn
-      - name: The same through forced TURN
+      - name: The same through the relay alone
         env:
           M0E_LOG_FILE: ${{ runner.temp }}/m0e/sdk-relay.log
         run: |
           # The headers of the first packets show where a relayed one gets lost.
           sudo tcpdump -Z root -U -i any -nn -s 128 -c 3000 -w "$RUNNER_TEMP/m0e/relay.pcap" \
-            'udp and (port 3478 or port 7882 or portrange 30000-40000)' >/dev/null 2>&1 &
+            'udp and (port 3478 or port 7882 or portrange 49160-49999)' >/dev/null 2>&1 &
           sleep 1
           target/debug/aulora-m0e smoke --path relay
       - name: Show what the network did to the relayed call
@@ -313,7 +363,8 @@ jobs:
             echo "::endgroup::"
           done
           echo "::group::How far connections got"
-          grep -hiE '\bturn\b|pion' livekit.log | cut -c1-400 | tail -n 60 || true
+          grep -hi pion livekit.log | cut -c1-400 | tail -n 60 || true
+          docker logs m0e-relay 2>&1 | tail -n 60 || true
           for log in sdk-turn.log sdk-relay.log; do
             if [ ! -f "$log" ]; then continue; fi
             grep -E 'libwebrtc \((turn_port|connection|p2p_transport_channel|port)\.cc' "$log" \

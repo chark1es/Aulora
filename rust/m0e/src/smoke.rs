@@ -101,12 +101,10 @@ async fn refused(livekit: &LiveKit, what: &str, token: String) -> Result<(), Str
     }
 }
 
-/// Proves that the server's TURN relay gives out addresses.
+/// Proves that the relay gives out addresses.
 pub async fn turn() -> Result<(), String> {
-    let livekit = LiveKit::from_env();
-    let seat = SeatIdentity("turn#1".into());
-    let token = livekit.token("m0e-turn", &seat, Duration::from_secs(60));
-    let address = check_relay(&livekit.url, &token).await?;
+    let relay = LiveKit::from_env().relay.ok_or("TURN_URLS is missing")?;
+    let address = check_relay(relay).await?;
     println!("ok: TURN gave us {address}");
     Ok(())
 }

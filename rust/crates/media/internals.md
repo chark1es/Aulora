@@ -94,17 +94,23 @@ room:
     - mime: video/vp9
     - mime: video/av1
     - mime: video/rtx
-turn:
-  # Only if the server's media address is private, as on a home or office network.
-  # LiveKit's TURN refuses private addresses, so a relayed call would get an address
-  # but no media. List that one address, never a whole network: the relay could then
-  # reach other machines.
-  allow_restricted_peer_cidrs: ["192.168.1.20/32"]
+rtc:
+  # Only if LiveKit runs on more than one network, for example with Docker's host
+  # network, and has a `node_ip`. It opens its port on each of them but names only that
+  # address, and may then drop all that comes through the relay.
+  interfaces:
+    excludes: [docker0]
 ```
 
 The list replaces LiveKit's own, so leaving out `video/rtx` would also turn off the
 repair of lost video. [m0e's configuration](../../m0e/livekit.yaml) uses the same
 values, and CI's live call depends on them.
+
+**The engine contacts LiveKit and the relays from `Grant::relays`, and nobody else.**
+LiveKit names public STUN servers of other companies in every join answer, and the SDK
+would ask them. It offers no way to take only a part of that list, so the engine
+replaces all of it, and LiveKit's built-in relay isn't used either. A server that needs
+a relay has to run its own, as the installer does with coturn.
 
 ## Enhanced noise suppression
 

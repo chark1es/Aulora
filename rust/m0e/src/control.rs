@@ -12,7 +12,7 @@ use std::{
 
 use aulora_media::control::{
     CallControl, CallId, CallKind, CallSnapshot, CallStatus, ClientId, Generation, Grant,
-    JoinTarget, Joined, MediaFlags, Participant, Refusal, Rights, SeatIdentity, ServerEvent,
+    JoinTarget, Joined, MediaFlags, Participant, Refusal, Relay, Rights, SeatIdentity, ServerEvent,
     UserId, VideoCodec,
 };
 use livekit_api::{
@@ -34,6 +34,8 @@ pub struct LiveKit {
     pub url: String,
     pub key: String,
     pub secret: String,
+    /// The relay beside it, which a real server hands out with each grant.
+    pub relay: Option<Relay>,
 }
 
 /// One claim of a member's seat. A real server hides the account. Here it can be
@@ -71,6 +73,11 @@ impl LiveKit {
                 "LIVEKIT_API_SECRET",
                 "fixture-secret-for-tests-only-0123456789",
             ),
+            relay: std::env::var("TURN_URLS").ok().map(|urls| Relay {
+                urls: urls.split(',').map(|url| url.trim().to_owned()).collect(),
+                username: read("TURN_USERNAME", ""),
+                credential: read("TURN_CREDENTIAL", ""),
+            }),
         }
     }
 
@@ -226,7 +233,7 @@ impl Server {
             room_generation: state.room_generation,
             expires_at: now_ms() + TOKEN_LIFE.as_millis() as u64,
             rights: Rights::ALL,
-            relays: vec![],
+            relays: self.livekit.relay.iter().cloned().collect(),
         }
     }
 
