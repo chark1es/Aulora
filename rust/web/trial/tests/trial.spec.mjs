@@ -148,6 +148,26 @@ test("tree: rows by keyboard, across the whole history", async ({ page }) => {
   expect(problems).toEqual([]);
 });
 
+test("scrolling back leaves focus and a selection alone", async ({ page }) => {
+  await open(page, "#chat");
+  const row = page.locator(`[aria-posinset="${MESSAGES - 3}"]`);
+  await page.locator(`[aria-posinset="${MESSAGES}"]`).focus();
+  for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowUp");
+  await expect(row).toBeFocused();
+  const selected = await row.evaluate((row) => {
+    getSelection().selectAllChildren(row.querySelector("p"));
+    return `${getSelection()}`;
+  });
+  expect(selected.length).toBeGreaterThan(3);
+  for (let i = 0; i < 6; i++) {
+    // Each step brings new rows in above.
+    await page.evaluate(() => document.querySelector(".timeline").scrollBy(0, -500));
+    await settled(page);
+  }
+  await expect(row).toBeFocused();
+  expect(await page.evaluate(() => `${getSelection()}`)).toBe(selected);
+});
+
 test("keyboard: signs in and sends", async ({ page }) => {
   await open(page);
   if ((await page.evaluate(() => document.activeElement?.tagName)) === "BODY") {

@@ -14,13 +14,20 @@
 //! paints. The `ResizeObserver` reports only later changes, such as a loaded
 //! image. Drawing more rows from inside its report would make it report again
 //! in the same frame, which browsers cut short, so that waits for the next one.
+//!
+//! The rows aren't a Leptos `<For>`. That moves rows that were already there
+//! when others come before them, and a moved element loses focus and selection.
 use crate::Heights;
 use leptos::{
     ev::KeyboardEvent,
-    html::{Div, Li, Ol},
+    html::{Div, Ol},
     prelude::*,
+    tachys::view::{Mountable, Render, any_view::AnyViewState},
 };
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
     Element, FocusOptions, HtmlElement, ResizeObserver, ResizeObserverEntry, ScrollIntoViewOptions,
@@ -36,6 +43,13 @@ const PAUSE: Duration = Duration::from_millis(150);
 const ROW: &str = "data-row";
 
 type Callback = Closure<dyn FnMut(js_sys::Array)>;
+
+/// One row in the page.
+struct Drawn {
+    element: Element,
+    state: AnyViewState,
+    owner: Owner,
+}
 
 struct Inner {
     heights: Heights,
@@ -72,8 +86,9 @@ impl Inner {
 #[derive(Clone, Copy)]
 pub struct Rows {
     inner: StoredValue<Inner, LocalStorage>,
-    /// What is drawn, in order.
+    /// What should be drawn, in order.
     shown: RwSignal<Vec<i64>>,
+    drawn: StoredValue<BTreeMap<i64, Drawn>, LocalStorage>,
     /// Counts changes of position that `shown` doesn't tell.
     moved: RwSignal<u32>,
     /// The one row that Tab reaches. It stays drawn wherever the list scrolls.
@@ -97,6 +112,7 @@ impl Rows {
                 observer: None,
             }),
             shown: RwSignal::new(vec![]),
+            drawn: StoredValue::new_local(BTreeMap::new()),
             moved: RwSignal::new(0),
             active: RwSignal::new(None),
             frame: NodeRef::new(),
@@ -241,6 +257,44 @@ impl Rows {
             });
         }
         self.moved.update(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Brings the page in line with `rows`. A row that stays isn't touched.
+    fn sync(&self, rows: &[i64], parent: &Owner, item: &impl Fn(i64) -> AnyView) {
+        let Some(list) = self.list.get_untracked() else {
+            return;
+        };
+        let list: &Element = &list;
+        // Taken out, because drawing a row runs code that can use the store.
+        let mut drawn = self
+            .drawn
+            .try_update_value(std::mem::take)
+            .unwrap_or_default();
+        let gone = |number: &i64| rows.binary_search(number).is_err();
+        for (_, mut row) in drawn.extract_if(.., |number, _| gone(number)) {
+            row.state.unmount();
+            row.owner.cleanup();
+        }
+        let mut next: Option<Element> = None;
+        for number in rows.iter().rev() {
+            if !drawn.contains_key(number) {
+                let owner = parent.child();
+                let mut state = owner.with(|| item(*number).build());
+                state.mount(list, next.as_ref().map(AsRef::as_ref));
+                let Some(element) = state.elements().into_iter().next() else {
+                    continue;
+                };
+                self.watch(&element);
+                let row = Drawn {
+                    element,
+                    state,
+                    owner,
+                };
+                drawn.insert(*number, row);
+            }
+            next = drawn.get(number).map(|row| row.element.clone());
+        }
+        self.drawn.try_set_value(drawn);
     }
 
     /// The list can be gone before its last callback.
@@ -416,6 +470,7 @@ impl Rows {
                 pause.clear();
             }
         });
+        self.drawn.try_set_value(BTreeMap::new());
     }
 
     fn tab_stop(&self) -> Option<i64> {
@@ -495,12 +550,9 @@ pub fn Timeline(
     #[prop(into)] label: Signal<String>,
     row: impl Fn(i64) -> AnyView + Send + Sync + 'static,
 ) -> impl IntoView {
-    let row = Arc::new(row);
     Effect::new(move |_| rows.start());
     on_cleanup(move || rows.stop());
     let item = move |number: i64| {
-        let node = NodeRef::<Li>::new();
-        node.on_load(move |li| rows.watch(&li));
         let position = move || {
             rows.moved.track();
             rows.inner
@@ -509,7 +561,6 @@ pub fn Timeline(
         let content = row(number);
         view! {
             <li
-                node_ref=node
                 data-row=number.to_string()
                 tabindex=move || if rows.tab_stop() == Some(number) { "0" } else { "-1" }
                 aria-posinset=move || position().0.to_string()
@@ -520,7 +571,10 @@ pub fn Timeline(
                 {content}
             </li>
         }
+        .into_any()
     };
+    let owner = Owner::current().expect("a component has an owner");
+    Effect::new(move |_| rows.sync(&rows.shown.get(), &owner, &item));
     view! {
         // Firefox makes every scroller a tab stop. The rows already are one.
         <div
@@ -535,9 +589,7 @@ pub fn Timeline(
                 aria-label=label
                 node_ref=rows.list
                 on:keydown=move |event| rows.key(&event)
-            >
-                <For each=move || rows.shown.get() key=|row| *row children=item />
-            </ol>
+            ></ol>
         </div>
     }
 }
