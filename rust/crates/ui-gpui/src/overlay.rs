@@ -1,6 +1,5 @@
 use super::*;
 use commands::{modified, primary};
-use navigation::title;
 use std::{
     cell::Cell,
     rc::Rc,
@@ -88,6 +87,10 @@ pub(super) enum Menu {
     Account,
     Tabs(Pane),
     Compose(Tab),
+    /// Right click or the menu key on a tab.
+    Tab(Tab),
+    /// The same in the text field that has focus.
+    Field,
     /// A live Design row's "More actions", by view and message.
     Message(Tab, usize),
 }
@@ -104,45 +107,49 @@ enum Action {
     Search,
     Jump,
     Setting,
+    CopyLink(Tab),
+    Close(Tab),
+    Edit(context::Edit),
     UseTheme(Theme),
     Unread,
     Fixture,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Item {
-    label: &'static str,
+    label: SharedString,
     action: Action,
 }
 impl Item {
-    fn new(label: &'static str, action: Action) -> Self {
-        Self { label, action }
+    fn new(label: impl Into<SharedString>, action: Action) -> Self {
+        Self {
+            label: label.into(),
+            action,
+        }
     }
-    fn group(self) -> &'static str {
+    fn group(&self) -> &'static str {
         match self.action {
             Action::Server(_) => "Servers",
             Action::Route(GITHUB) => "GitHub",
             Action::Route(ROADMAP | NOTES | BOARD) => "Documents",
             Action::Route(GENERAL | Tab(16)) => "Recent",
-            Action::Route(DESIGN) if self.label == "design-review" => "Recent",
+            Action::Route(DESIGN) if &*self.label == "design-review" => "Recent",
+            Action::Route(route) if features::family(route).is_some() => "Open",
             Action::Route(_) => "For you",
             _ => "Commands",
         }
     }
-    fn shortcut(self) -> &'static str {
-        let mac = cfg!(target_os = "macos");
-        match self.action {
-            Action::Cycle(true) if mac => "⌃⇧Tab",
-            Action::Cycle(false) if mac => "⌃Tab",
-            Action::Cycle(true) => "Ctrl+Shift+Tab",
-            Action::Cycle(false) => "Ctrl+Tab",
-            Action::MoveOut if mac => "⇧⌘N",
-            Action::MoveOut => "Ctrl+Shift+N",
-            Action::Reopen if mac => "⇧⌘T",
-            Action::Reopen => "Ctrl+Shift+T",
-            Action::Search if mac => "⇧⌘F",
-            Action::Search => "Ctrl+Shift+F",
-            _ => "",
-        }
+    /// Whatever the registry has now, so a label never lies about its key.
+    fn shortcut(&self, cx: &App) -> SharedString {
+        let id = match self.action {
+            Action::Cycle(true) => "previous-tab",
+            Action::Cycle(false) => "next-tab",
+            Action::MoveOut => "move-tab",
+            Action::Reopen => "reopen-tab",
+            Action::Search => "search",
+            Action::Quit => "quit",
+            _ => return SharedString::default(),
+        };
+        settings::shortcut(id, cx)
     }
 }
 pub(super) struct Popup {
@@ -196,6 +203,8 @@ fn menu_name(menu: Menu) -> &'static str {
         Menu::Tabs(_) => "All tabs",
         Menu::Compose(_) => "Add to message",
         Menu::Message(..) => "Message actions",
+        Menu::Tab(_) => "Tab actions",
+        Menu::Field => "Edit text",
     }
 }
 impl Shell {
@@ -206,6 +215,7 @@ impl Shell {
     pub(super) fn opener_of(&self, menu: Menu) -> Option<&Opener> {
         match menu {
             Menu::Message(tab, id) => self.message_row_of(tab, id).map(|row| &row.more),
+            Menu::Tab(_) | Menu::Field => Some(&self.context),
             _ => self.openers.get(&menu),
         }
     }
@@ -251,21 +261,47 @@ impl Shell {
         .chain(Self::theme_items())
         .chain([
             Item::new("Show server list", Setting),
-            Item::new("Settings", Fixture),
+            Item::new("Settings", Self::feature_action("settings")),
             Item::new("Sign out", Fixture),
         ])
         .collect()
     }
+    /// Opens a registered feature's home, if this build has it.
+    fn feature_action(id: &str) -> Action {
+        let home = aulora_workspace::Route::home(id).ok();
+        home.and_then(|home| features::resolve(&home))
+            .map_or(Action::Fixture, Action::Route)
+    }
     fn theme_items() -> [Item; 3] {
         theme::CHOICES.map(|(label, theme)| Item::new(label, Action::UseTheme(theme)))
     }
-    fn menu_items(&self, menu: Menu, w: &Window) -> Vec<Item> {
+    /// What a tab's own menu offers. Moving acts on the active tab, so those
+    /// items are there only for it.
+    fn tab_items(&self, tab: Tab, w: &Window, cx: &App) -> Vec<Item> {
+        let mut items = vec![
+            Item::new("Close tab", Action::Close(tab)),
+            Item::new("Copy link", Action::CopyLink(tab)),
+        ];
+        if self.workspace.current().active() == tab {
+            if self.can_move_out() {
+                items.push(Item::new("Move tab to new window", Action::MoveOut));
+            }
+            if self.next_window(w, cx).is_some() {
+                items.push(Item::new("Move tab to next window", Action::MoveNext));
+            }
+        }
+        items
+    }
+    fn menu_items(&self, menu: Menu, w: &Window, cx: &App) -> Vec<Item> {
         use self::Action::*;
         match menu {
-            Menu::Servers => SERVERS
+            Menu::Servers => self
+                .profile
+                .read(cx)
+                .servers
                 .iter()
                 .enumerate()
-                .map(|(i, (_, n))| Item::new(n, Server(i)))
+                .map(|(i, server)| Item::new(server.name.clone(), Server(i)))
                 .chain([
                     Item::new("Join or create a server", Fixture),
                     Item::new("Jump to any server or conversation", Jump),
@@ -280,15 +316,15 @@ impl Shell {
             .map(|n| Item::new(n, Fixture))
             .into(),
             Menu::Message(..) => vec![Item::new("Mark unread", Unread)],
+            Menu::Tab(tab) => self.tab_items(tab, w, cx),
+            Menu::Field => context::field_items(),
             Menu::Tabs(p) => {
                 let mut items = vec![];
                 let mut add = |pane, group| {
                     let leaf = self.workspace.root().leaf(pane).unwrap();
-                    items.extend(
-                        leaf.tabs()
-                            .iter()
-                            .map(|t| Item::new(title(self.views.routes[t]), Tab(*t, group))),
-                    );
+                    items.extend(leaf.tabs().iter().map(|t| {
+                        Item::new(features::title_of(self.views.routes[t]), Tab(*t, group))
+                    }));
                 };
                 add(p, None);
                 let width = self.width(w);
@@ -342,14 +378,22 @@ impl Shell {
             ] {
                 items.push(Item::new(navigation::title(route), Action::Route(route)));
             }
+            let features = features::destinations(cx);
+            items.extend(
+                features
+                    .into_iter()
+                    .map(|(label, route)| Item::new(label, Action::Route(route))),
+            );
         }
         if !new {
             items.extend(
-                SERVERS
+                self.profile
+                    .read(cx)
+                    .servers
                     .iter()
                     .enumerate()
                     .filter(|(i, _)| *i != self.server)
-                    .map(|(i, (_, n))| Item::new(n, Action::Server(i))),
+                    .map(|(i, server)| Item::new(server.name.clone(), Action::Server(i))),
             );
             if !q.is_empty() {
                 items.extend([
@@ -428,7 +472,7 @@ impl Shell {
         if let Menu::Tabs(pane) = menu {
             self.workspace.focus(pane)
         }
-        let items = self.menu_items(menu, w);
+        let items = self.menu_items(menu, w, cx);
         let count = items.len();
         let selected = match menu {
             Menu::Account => 1,
@@ -437,7 +481,7 @@ impl Shell {
                 let l = self.workspace.root().leaf(p).unwrap();
                 l.tabs().iter().position(|t| *t == l.active()).unwrap()
             }
-            Menu::Compose(_) | Menu::Message(..) => 0,
+            Menu::Compose(_) | Menu::Message(..) | Menu::Tab(_) | Menu::Field => 0,
         };
         let index = last.map_or(selected, |last| if last { count - 1 } else { 0 });
         let Some(origin) = self.opener_of(menu).map(|o| o.focus.clone()) else {
@@ -526,7 +570,10 @@ impl Shell {
             Action::Reopen => self.reopen_tab(w, cx),
             Action::MoveOut => self.move_to_window(cx),
             Action::MoveNext => self.move_to_next_window(w, cx),
-            Action::Quit => cx.quit(),
+            Action::Quit => cx.emit(QuitRequested),
+            Action::CopyLink(tab) => self.copy_link(tab, cx),
+            Action::Close(tab) => self.command(Command::Close(tab), w, cx),
+            Action::Edit(edit) => edit.run(w, cx),
             Action::Search => w.focus(&self.search.focus_handle(cx), cx),
             Action::Unread => {
                 if let Some(Menu::Message(tab, id)) = menu {
@@ -573,14 +620,14 @@ impl Shell {
                 p.index = if key == "home" { 0 } else { n - 1 }
             }
             "space" if menu.is_some() && plain && !prefix => {
-                let item = items[p.index];
+                let item = items[p.index].clone();
                 self.choose(item, m, w, cx)
             }
             "enter"
                 if plain || menu.is_none() && (modified(m, m.shift) || m == Modifiers::shift()) =>
             {
                 if let Some(item) = items.get(p.index) {
-                    self.choose(*item, m, w, cx)
+                    self.choose(item.clone(), m, w, cx)
                 }
             }
             _ if menu.is_some() && plain && (key.len() == 1 || key == "space") => {
@@ -600,6 +647,7 @@ impl Shell {
         true
     }
 }
+mod context;
 mod render;
 #[cfg(test)]
 pub(crate) use render::TEST_RING;

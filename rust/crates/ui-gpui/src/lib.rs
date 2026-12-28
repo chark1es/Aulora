@@ -3,21 +3,33 @@ mod assets;
 mod board;
 mod chat;
 mod commands;
+pub mod diagnostics;
 mod document;
 mod drafts;
+pub mod features;
 mod fixture;
 mod input;
 mod layout;
 mod lookup;
+mod menus;
+pub use menus::{CallState, MenuState, RunCommand, dock_menu, menu_bar, menu_keys};
 mod navigation;
 mod notes;
 mod overlay;
 mod schedule;
+pub mod settings;
+pub use commands::{CloseRequested, QuitRequested};
 use overlay::{Menu, Opener, Popup};
 mod preview;
+pub mod profile;
 mod replay;
 mod restore;
 pub use restore::MoveToWindow;
+mod rows;
+use rows::{ListState, list};
+mod scale;
+pub use scale::{MAX_TEXT, MIN_TEXT, TEXT_SIZES, set_text_size};
+use scale::{d, zoom};
 mod splits;
 #[cfg(test)]
 mod tests;
@@ -48,10 +60,10 @@ fn ca(color: Translucent) -> Rgba {
     rgba(color.0)
 }
 fn s(units: u16) -> Pixels {
-    px(t::space(units))
+    d(t::space(units))
 }
 fn fs(size: FontSize) -> Pixels {
-    px(size as u8 as f32)
+    d(size as u8 as f32)
 }
 fn weight(weight: Weight) -> FontWeight {
     FontWeight(weight as u16 as f32)
@@ -103,9 +115,10 @@ impl SemanticId for Control {
 fn mirror_id(node: &mut accesskit::Node) {
     node.set_tooltip(node.author_id().unwrap().to_owned());
 }
-fn control(colors: Colors, id: &'static str, name: impl Into<SharedString>) -> Control {
+fn control(colors: Colors, id: impl Into<SharedString>, name: impl Into<SharedString>) -> Control {
+    let id = id.into();
     row()
-        .id(id)
+        .id(id.clone())
         .stable(id)
         .role(Role::Button)
         .aria_label(name)
@@ -166,9 +179,11 @@ fn ink_button(colors: Colors, id: &'static str, glyph: &str, hover: Color, ink: 
 fn avatar(name: &str, units: u16) -> Img {
     art(name).size(s(units)).rounded_full()
 }
+/// Call once, before opening a window or registering features.
 pub fn init(cx: &mut App) {
     assets::fonts(cx);
     input::bind(cx);
+    settings::init(cx);
 }
 struct Session {
     workspace: Workspace,
@@ -185,6 +200,7 @@ struct Views {
     tabs: HashMap<Tab, FocusHandle>,
     closes: HashMap<Tab, FocusHandle>,
     routes: HashMap<Tab, Tab>,
+    screens: HashMap<Tab, std::rc::Rc<dyn features::Screen>>,
     editors: HashMap<Tab, drafts::Editor>,
     drafts: HashMap<drafts::DraftKey, SharedString>,
     replies: HashMap<drafts::DraftKey, SharedString>,
@@ -192,7 +208,7 @@ struct Views {
     edits: HashMap<(Tab, drafts::DraftKey), chat::Edit>,
     papers: HashMap<Tab, document::Paper>,
     history: HashMap<Tab, (Vec<Tab>, Vec<Tab>)>,
-    closed: [Vec<commands::ClosedTab>; SERVERS.len()],
+    closed: Vec<Vec<commands::ClosedTab>>,
     next_id: u64,
     toggles: HashMap<Tab, FocusHandle>,
     previews: HashMap<Tab, FocusHandle>,
@@ -225,11 +241,22 @@ pub struct Shell {
     lookup: lookup::Search,
     views: Views,
     shared_chat: Option<Entity<drafts::SharedChat>>,
-    boards: Entity<[aulora_board::Board; SERVERS.len()]>,
-    notes: Entity<[aulora_notes::Notes; SERVERS.len()]>,
-    schedules: Entity<[aulora_schedule::Schedule; SERVERS.len()]>,
+    profile: Entity<profile::Profile>,
+    boards: Entity<Vec<aulora_board::Board>>,
+    notes: Entity<Vec<aulora_notes::Notes>>,
+    schedules: Entity<Vec<aulora_schedule::Schedule>>,
     move_pending: bool,
+    /// The pane command came from an arrow key, which stops at the edge.
+    arrow_pane: bool,
+    /// The next frame moves focus to the active tab, whose place was taken.
+    refocus: bool,
+    /// The key is being held down, so this is a repeat of it.
+    held: bool,
+    /// The system draws the window's buttons, as macOS does.
+    system_buttons: bool,
     openers: HashMap<Menu, Opener>,
+    /// Where a right click opened a menu, and the element it returns to.
+    context: Opener,
     server: usize,
     sessions: HashMap<usize, Session>,
     directory_overlay: Option<Tab>,
@@ -245,7 +272,7 @@ pub struct Shell {
     messages: Vec<chat::Message>,
     // Session sends follow the common fixture, separately for each server.
     reactions: Entity<chat::Reactions>,
-    design_tail: [Vec<chat::Message>; SERVERS.len()],
+    design_tail: Vec<Vec<chat::Message>>,
     incoming: bool,
     prepended: bool,
     server_list: bool,
@@ -254,6 +281,8 @@ pub struct Shell {
     system: Scheme,
     resizing: Option<splits::Split>,
     nested: [FocusHandle; 6],
+    #[cfg(test)]
+    frames: usize,
     trace: Option<trace::Trace>,
     observer: Option<replay::Observer>,
 }
@@ -337,11 +366,17 @@ impl Shell {
             lookup: lookup::Search::default(),
             views: Views::default(),
             shared_chat: None,
+            profile: cx.new(|_| profile::Profile::default()),
             boards: cx.new(|_| Default::default()),
             notes: cx.new(|_| Default::default()),
             schedules: cx.new(|_| Default::default()),
             move_pending: false,
+            arrow_pane: false,
+            refocus: false,
+            held: false,
+            system_buttons: false,
             openers: Self::menu_handles(cx),
+            context: Opener::new(cx),
             server: 0,
             sessions: HashMap::new(),
             directory_overlay: None,
@@ -364,9 +399,12 @@ impl Shell {
             system: Self::observe_system(window, cx),
             resizing: None,
             nested: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            #[cfg(test)]
+            frames: 0,
             trace: trace::Trace::from_env(),
             observer: None,
         };
+        shell.fit_servers(SERVERS.len(), cx);
         shell.observe_work(cx);
         for i in 0..=10 {
             shell.allocate(Tab(i), cx);
@@ -381,6 +419,13 @@ impl Shell {
     // keeps its own selection, filter, editor and scroll position.
     fn observe_work(&self, cx: &mut Context<Self>) {
         cx.observe(&self.reactions, |_, _, cx| cx.notify()).detach();
+        cx.observe(&self.profile, |shell, profile, cx| {
+            let count = profile.read(cx).servers.len();
+            shell.fit_servers(count, cx);
+            shell.leave_samples(cx);
+            cx.notify();
+        })
+        .detach();
         cx.observe(&self.boards, Self::work_changed).detach();
         cx.observe(&self.notes, |shell, notes, cx| {
             shell.refresh_note_editors(cx);
@@ -394,6 +439,8 @@ impl Shell {
         cx.notify();
     }
 
+    // Panes are laid out in design units, which `d` turns into pixels, so that
+    // larger text folds panes the way a narrower window does.
     fn offset(&self) -> f32 {
         t::RAIL_WIDTH
             + if self.server_list {
@@ -403,7 +450,7 @@ impl Shell {
             }
     }
     fn width(&self, w: &Window) -> f32 {
-        (w.viewport_size().width.as_f32() - self.offset()).max(1.)
+        (w.viewport_size().width.as_f32() / zoom() - self.offset()).max(1.)
     }
     #[cfg(test)]
     fn resize(&mut self, left: f32, w: &Window, cx: &mut Context<Self>) {

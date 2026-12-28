@@ -1,0 +1,16 @@
+[
+  {
+    "version": "1.0.0",
+    "commit": "d3735fa30f658d31e2b18a4233b5959ae6c19ca4",
+    "convex": "1.46.0",
+    "integrity": "sha512-dhBwDQTZDOhi5SUGAX17EWNehCdNq6/UFrSL0eLZuGfMkdsQbCVWVRZCzbZ5CF+/pgvoGxtApbEoTSipqL4JTw==",
+    "betterAuth": "1.6.22"
+  },
+  {
+    "version": "1.9.1",
+    "commit": "2eac65994ff083c7218125af9ad9dea2b892b382",
+    "convex": "1.48.0",
+    "integrity": "sha512-M9jEgTvCN8ziP/VgQQUH+j0ijM7g+NmQd8tFlvETK8/HMC/aaqHZwcu4hBO30X5DV2VIyYK4mOoLQGIb1766ew==",
+    "betterAuth": "1.6.33"
+  }
+]
