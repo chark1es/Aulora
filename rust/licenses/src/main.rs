@@ -135,6 +135,8 @@ const REVIEWED: &[&str] = &[
     "Liberation Sans Regular",
     "LibreOffice for tests",
     "LiveKit server",
+    "Unicode emoji data",
+    "gemoji",
 ];
 /// Parts that we want and nobody has reviewed yet. None may be in anything we distribute.
 const PLANNED: &[&str] = &[];
