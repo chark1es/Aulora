@@ -1005,6 +1005,15 @@ impl Drive {
         self.finish(now)
     }
 
+    /// The same for a view, but the next part is the one that begins at `from`, a multiple of
+    /// [`PART`](aulora_api::attachments::PART). It is for a player, which needs the end of a file
+    /// first or goes on somewhere else. From then on only the app knows which parts it has, so no
+    /// part says that it is the last, and the app calls [`cancel`](Self::cancel) once it has all.
+    pub fn wrote_and_wants(&mut self, load: u64, from: u64, now: Now) -> Out {
+        self.loads.wants(&mut self.hub, load, from);
+        self.finish(now)
+    }
+
     /// What came of [`Want::Reserve`]: the place of the unfinished file, or why there is none.
     pub fn reserved(&mut self, load: u64, place: Result<String, String>, now: Now) -> Out {
         self.loads.reserved(&mut self.hub, load, place);

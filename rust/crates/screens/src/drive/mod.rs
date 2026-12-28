@@ -492,7 +492,7 @@ fn state(desk: &Desk, sheet: &Sheet) -> Option<String> {
     }
     let is_here = match shown.viewer {
         Viewer::Pages(_) => desk.paging.column(&file.id).is_some(),
-        Viewer::Picture | Viewer::Nothing => true,
+        Viewer::Picture | Viewer::Film | Viewer::Sound | Viewer::Nothing => true,
         _ => sheet.content().is_some(),
     };
     if !is_here && !drive.is_online() {

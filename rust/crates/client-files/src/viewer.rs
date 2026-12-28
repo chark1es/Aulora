@@ -33,6 +33,10 @@ pub enum Viewer {
     Workbook,
     Deck,
     Pages(Pdf),
+    /// A player of the client's own, which reads the bytes. It can still turn out that it has none
+    /// for what is in there.
+    Film,
+    Sound,
     /// Only what is said about it, its history, and saving it to disk.
     Nothing,
 }
@@ -96,7 +100,9 @@ fn viewer(format: Format, name: &str, can: Can) -> Viewer {
             TextKind::Csv => Viewer::Grid,
             other => Viewer::Text(other),
         },
-        Format::Film | Format::Sound | Format::Other => Viewer::Nothing,
+        Format::Film => Viewer::Film,
+        Format::Sound => Viewer::Sound,
+        Format::Other => Viewer::Nothing,
     }
 }
 
@@ -243,6 +249,13 @@ mod tests {
             (Viewer::Nothing, Some(Why::NoPages))
         );
         assert!(found.bytes);
+        // A film can be played, and nobody changes one here.
+        let mut film = opened("a.mp4", Format::Film);
+        film.way = Way::View;
+        film.reason = Some("A film can't be changed here.".into());
+        let found = of(&film, DESKTOP);
+        assert_eq!((found.viewer, found.edit), (Viewer::Film, false));
+        assert!(found.bytes && matches!(found.why, Some(Why::Server(_))));
         // One that only a newer server knows more of.
         let other = opened("a.blend", Format::Other);
         let found = of(&other, DESKTOP);
