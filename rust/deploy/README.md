@@ -26,6 +26,7 @@ backups don't contain it.
 | `server` | The Rust server. Not root, read-only, no shell |
 | `postgres`, `minio` | Data and files, in a network that nothing outside can reach |
 | `setup` | Runs before each start: roles, database, migrations, rights, bucket. Then it ends |
+| `certificate` | Runs before each start and at a renewal: gives the proxy and the relay their own copies |
 | `backup` | Makes the nightly backup and those that owners ask for |
 | `livekit`, `coturn`, `vault` | Optional: `--calls`, `--relay` and `auloractl vault setup` |
 
@@ -39,14 +40,27 @@ if it owns its tables, or if the database has other migrations than its own.
 ## TLS and addresses
 
 - **The bundled proxy has the certificate:** `--cert chain.pem --key key.pem`. After a renewal, run
-  `auloractl reload-certificate` with the same options, for example as certbot's deploy hook.
+  `auloractl reload-certificate` with the same options, for example as certbot's deploy hook. The proxy
+  and the relay take it over without ending a call. The key stays readable for you alone: each of the
+  two gets a copy that only its own account can read, in a volume that only root can enter.
 - **Another proxy has it** (Caddy, Traefik, a tunnel): send it to `127.0.0.1:8080` with WebSockets, and
   put its address into `AULORA_OUTER_PROXIES` as the bundled proxy sees it. That is usually the first
   address of the `front` network, `172.31.238.1`. Without it everyone shares one rate limit.
-- **Coming from 1.x:** put the host names of the old Convex addresses into `AULORA_LEGACY_HOSTS`, and
-  keep their DNS and certificates. They only tell old apps to update.
+- **Coming from 1.x:** put the host names of the old Convex addresses into `AULORA_LEGACY_HOSTS` and the
+  one that apps used for the API into `AULORA_LEGACY_ORIGIN`. Keep their DNS and certificates. They only
+  tell old apps to update. If the old address had a port, such as `:3210`, publish it for the proxy in
+  `compose.override.yaml`.
 
-Calls need 7881/tcp and 7882/udp open, and a relay 3478 for both protocols and 49160–49200/udp.
+Calls need 7881/tcp and 7882/udp open, and a relay 3478 for both protocols and 49160–49200/udp. With a
+certificate of the server's own, the relay also speaks TLS on 5349/tcp, which gets people out of the
+strictest networks. Behind another proxy it has no certificate and doesn't offer that.
+
+**In a private network** (at home, in an office, over a VPN), LiveKit can't find its address by asking
+the Internet. Set `NODE_IP` to this machine's own address there, such as `192.168.1.20`, before
+`auloractl install --relay`. The relay refuses every private address, so that nobody can use it to look
+around the network. `NODE_IP` is the only exception, and never a range. `TURN_URLS` must name an address
+that the apps can reach, and `TURN_EXTERNAL_IP` is `NODE_IP` unless you set it. `auloractl check` sends
+data through the relay to LiveKit and back.
 
 ## Updates
 

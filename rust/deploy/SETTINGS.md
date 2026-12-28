@@ -25,13 +25,13 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `AULORA_HTTPS_BIND` | 127.0.0.1:8443 | Where the proxy takes HTTPS. It answers only if `AULORA_TLS` is `on`. |
 | `AULORA_TLS` | off | `on` if the bundled proxy has the certificate, `off` if another proxy in front of it has. |
 | `AULORA_TLS_DIR` | an empty volume | A folder with `tls.crt` and `tls.key`. After a renewal run `auloractl reload-certificate`. |
-| `AULORA_PROXY_USER` | 101:101 | The user and group that the proxy runs as. They must be able to read the certificate's key. |
 | `AULORA_OUTER_PROXIES` |  | Addresses or CIDR ranges of proxies in front of the bundled one, as the bundled one sees them. Only these may say who a visitor is. |
 | `AULORA_PROXY_ADDRESS` | 172.31.238.2 | The bundled proxy's own address. The server believes it, so nothing else may have it. |
 | `AULORA_FRONT_SUBNET` | 172.31.238.0/28 | The network between proxy and server. Change it together with the two settings around it if it collides with yours. |
 | `AULORA_FRONT_RANGE` | 172.31.238.8/29 | Where the other containers in that network get their addresses. It must not contain the proxy's. |
 | `AULORA_MAX_UPLOAD` | 100m | The largest request that the proxy lets through. |
 | `AULORA_LEGACY_HOSTS` |  | Host names that 1.x had for its API, with spaces between them. They only tell old apps to update. Keep their DNS and certificates through 2.x. |
+| `AULORA_LEGACY_ORIGIN` |  | The address of the old Convex API, such as `https://convex.example.com`, as 1.x advertised it. Leave it empty on a new installation. |
 
 ## Mail
 
@@ -129,9 +129,8 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `LIVEKIT_API_URL` |  | Where the server reaches LiveKit. The bundled one is `http://livekit:7880`. Without it calls are off. |
 | `LIVEKIT_API_KEY` |  | The name of the key that both share. |
 | `LIVEKIT_API_SECRET` 🔒 | generated with calls | The key that both share. |
-| `LIVEKIT_FIND_ADDRESS` | true | Asks a public STUN server for this machine's address. `false` on a network without the Internet. |
-| `NODE_IP` | found by LiveKit | The address that apps send media to, if LiveKit can't find it. |
-| `TURN_URLS` |  | Relays for networks that block direct media, with commas between them, such as `turn:team.example.com:3478`. |
+| `NODE_IP` | found by LiveKit | The one IPv4 address that apps send media to. Set it if LiveKit can't find it by itself, or if the server is in a private network. The relay then lets packets through to a private one, and to no other private address. |
+| `TURN_URLS` |  | Relays for networks that block direct media, with commas between them, such as `turn:team.example.com:3478`. The installer adds `turns:` on port 5349, over TLS, if the server has its own certificate. |
 | `TURN_SECRET` 🔒 | generated with a relay | The secret that server and relay share. |
 | `TURN_TTL_SECONDS` | 3600 | How long the relay accepts one sign-in. |
 | `AULORA_CALL_ALONE_TIMEOUT_SECONDS` | 300 | How long someone can be alone in a call before it ends. |

@@ -45,5 +45,7 @@ mod tests {
         assert_eq!(parse(&json()).unwrap(), bundled());
         assert!(parse(r#"{"compose.yaml":"x","../../.ssh/authorized_keys":"y"}"#).is_err());
         assert!(parse("{}").is_err());
+        // Built on Windows or not, they end up in Linux containers.
+        assert!(bundled().values().all(|text| !text.contains('\r')));
     }
 }

@@ -37,7 +37,7 @@ COPY deploy/proxy/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/proxy/headers.conf deploy/proxy/legacy.conf deploy/proxy/legacy-host.conf \
   deploy/proxy/server.conf deploy/proxy/site.conf deploy/proxy/tls.conf /etc/nginx/aulora/
 COPY deploy/proxy/index.html /srv/aulora/index.html
-COPY deploy/proxy/start.sh /start.sh
+COPY deploy/proxy/start.sh deploy/proxy/certificate.sh /
 USER 101:101
 EXPOSE 8080 8443
 ENTRYPOINT ["/start.sh"]

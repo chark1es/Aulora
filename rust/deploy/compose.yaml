@@ -101,7 +101,15 @@ services:
     volumes: ["minio:/data"]
     networks: [data]
     healthcheck:
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000"]
+      # It listens before it can store anything, and `setup` runs only once.
+      test:
+        - CMD
+        - bash
+        - -c
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/9000
+          printf 'GET /minio/health/cluster HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          read -r _ code _ <&3 && ((code == 200))
       interval: 5s
       timeout: 5s
       retries: 30
@@ -129,6 +137,7 @@ services:
       AULORA_SEPARATE_ROLES: "true"
       # The bundled proxy, then whatever stands in front of it.
       AULORA_TRUSTED_PROXIES: ${AULORA_PROXY_ADDRESS:-172.31.238.2} ${AULORA_OUTER_PROXIES:-}
+      AULORA_LEGACY_ORIGIN: ${AULORA_LEGACY_ORIGIN:-}
       AULORA_MIN_CLIENT_VERSION: ${AULORA_MIN_CLIENT_VERSION:-}
       AULORA_RECOMMENDED_CLIENT_VERSION: ${AULORA_RECOMMENDED_CLIENT_VERSION:-}
       WORKSPACE_NAME: ${WORKSPACE_NAME:-Aulora}
@@ -201,17 +210,31 @@ services:
       retries: 12
       start_period: 30s
 
+  # Runs before the proxy and the relay, and at each renewal. It is root for a
+  # moment, with nothing but the rights to read the key and to give copies away.
+  certificate:
+    <<: *sealed
+    image: ${AULORA_PROXY_IMAGE:?run auloractl install}
+    user: "0:0"
+    restart: "no"
+    cap_add: [CHOWN, DAC_READ_SEARCH]
+    network_mode: none
+    entrypoint: ["/certificate.sh"]
+    environment:
+      AULORA_TLS: ${AULORA_TLS:-off}
+    volumes:
+      - ${AULORA_TLS_DIR:-tls}:/from:ro
+      - certificates:/certs
+
   proxy:
     <<: *sealed
     image: ${AULORA_PROXY_IMAGE:?run auloractl install}
-    # Whoever may read the certificate's key.
-    user: ${AULORA_PROXY_USER:-101:101}
     environment:
       AULORA_TLS: ${AULORA_TLS:-off}
       AULORA_MAX_UPLOAD: ${AULORA_MAX_UPLOAD:-100m}
       AULORA_LEGACY_HOSTS: ${AULORA_LEGACY_HOSTS:-}
     tmpfs: ["/tmp:mode=1777"]
-    volumes: ["${AULORA_TLS_DIR:-tls}:/certs:ro"]
+    volumes: ["certificates:/certs:ro"]
     # Only this machine, until the installer is told otherwise.
     ports:
       - "${AULORA_HTTP_BIND:-127.0.0.1:8080}:8080"
@@ -220,6 +243,7 @@ services:
       front:
         ipv4_address: ${AULORA_PROXY_ADDRESS:-172.31.238.2}
     depends_on:
+      certificate: { condition: service_completed_successfully }
       server: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/up"]
@@ -259,15 +283,16 @@ services:
     image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
     profiles: [calls]
     environment:
-      # Without a value Compose leaves it out, and LiveKit finds the address.
-      NODE_IP:
+      NODE_IP: ${NODE_IP:-}
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-unset}: ${LIVEKIT_API_SECRET:-unset}"
       LIVEKIT_CONFIG: |
         port: 7880
         rtc:
           tcp_port: 7881
           udp_port: 7882
-          use_external_ip: ${LIVEKIT_FIND_ADDRESS:-true}
+          # LiveKit asks the Internet for its address and then ignores NODE_IP,
+          # so this becomes "false #true" once NODE_IP is set.
+          use_external_ip: ${NODE_IP:+false #}true
         # Without this a removed member can come back until their token ends. It
         # has to be longer than the ten minutes of a token.
         token_revocation:
@@ -291,7 +316,7 @@ services:
     networks: [front]
 
   # A relay for networks that block direct media. Open 3478 for both protocols
-  # and 49160-49200/udp, and 5349/tcp if AULORA_TLS_DIR has a certificate.
+  # and 49160-49200/udp, and 5349/tcp if the server has a certificate of its own.
   coturn:
     <<: *service
     image: coturn/coturn:4.18.0-r0@sha256:bbefd3e1fdfdc0d58770fe01b581fd8b00d9f3a5580d00acb77cf719a6bc78e3
@@ -299,6 +324,8 @@ services:
     environment:
       TURN_SECRET: ${TURN_SECRET:-}
       REAL_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+      NODE_IP: ${NODE_IP:-}
+      AULORA_TLS: ${AULORA_TLS:-off}
     # The image's entrypoint expands each argument in a shell, so the secret
     # and the address are filled in there.
     command:
@@ -312,8 +339,9 @@ services:
       - --stale-nonce=600
       - --listening-port=3478
       - --tls-listening-port=5349
-      - --cert=/certs/tls.crt
-      - --pkey=/certs/tls.key
+      - --cert=/certs/relay/tls.crt
+      - --pkey=/certs/relay/tls.key
+      - '$$(if [ "$$AULORA_TLS" = on ]; then echo --fingerprint; else echo --no-tls; fi)'
       - --min-port=49160
       - --max-port=49200
       - --no-tcp-relay
@@ -333,8 +361,13 @@ services:
       - --denied-peer-ip=::1
       - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
       - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      # The one exception: LiveKit's own address, if NODE_IP says that it is a
+      # private one. Never a range. Anything else repeats a flag from above.
+      - '$$(case "$$NODE_IP" in *[!0-9.]* | *.*.*.*.*) echo --no-multicast-peers ;; 10.* | 192.168.* | 172.1[6-9].* | 172.2?.* | 172.3[01].* | 100.6[4-9].* | 100.[7-9]?.* | 100.1[01]?.* | 100.12[0-7].*) echo "--allowed-peer-ip=$$NODE_IP" ;; *) echo --no-multicast-peers ;; esac)'
       - --external-ip=$$(detect-external-ip)
-    volumes: ["${AULORA_TLS_DIR:-tls}:/certs:ro"]
+    volumes: ["certificates:/certs:ro"]
+    depends_on:
+      certificate: { condition: service_completed_successfully }
     ports:
       - "3478:3478/udp"
       - "3478:3478/tcp"
@@ -365,6 +398,7 @@ volumes:
   minio:
   backup:
   tls:
+  certificates:
   vault:
 
 networks:

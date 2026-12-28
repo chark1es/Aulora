@@ -67,6 +67,7 @@ in_backups "printf 'First file' > /backup/objects/${digest:0:2}/$digest"
 if trial "$name"; then fail 'an altered file passed'; fi
 grep -q 'files/one is missing or altered' "$work/report"
 if ctl restore "$name" --replace; then fail 'a damaged backup replaced the live data'; fi
+proxy_ready
 [ "$(status $api/health/ready)" = 200 ] || fail 'the server did not come back'
 
 step 'the next backup heals it, unless the original is gone too'
@@ -90,6 +91,7 @@ step 'the real restore'
 sql "UPDATE workspace SET name = 'after the backup'"
 sql "INSERT INTO jobs (id, kind, payload, run_at, created_at) VALUES ('since', 'mail.send', '{}', 9e15, 0)"
 ctl restore "$good" --replace
+proxy_ready
 [ "$(sql "SELECT name FROM workspace")" != 'after the backup' ]
 [ "$(sql "SELECT count(*) FROM jobs WHERE id = 'since'")" = 0 ]
 object -f "$(url files/two)" | cmp - "$work/two" || fail 'the file did not come back'
@@ -110,6 +112,10 @@ step 'a second copy somewhere else'
 docker run -d --name aulora-test-store --network aulora_out --network-alias elsewhere \
   -e MINIO_ROOT_USER=elsewhere -e MINIO_ROOT_PASSWORD=elsewhere-secret \
   sourcemation/minio@sha256:538065d2dd0ef360fe3f22f25d2384e6bae9075b6d2603cb5587193bd73e6276 server /data
+# As in the Compose file: it listens before it can store anything.
+wait_for_container aulora-test-store docker exec aulora-test-store bash -c "exec 3<>/dev/tcp/127.0.0.1/9000
+  printf 'GET /minio/health/cluster HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3
+  read -r _ code _ <&3 && ((code == 200))"
 cat >> "$site/.env" <<'SETTINGS'
 BACKUP_S3_ENDPOINT_URL=http://elsewhere:9000
 BACKUP_S3_ACCESS_KEY=elsewhere
@@ -117,7 +123,7 @@ BACKUP_S3_SECRET_KEY=elsewhere-secret
 BACKUP_RETENTION=2
 SETTINGS
 compose up -d
-sleep 5
+server_ready
 ctl backup
 name=$(newest)
 [ "$(sql "SELECT one_disk FROM backup_runs WHERE name = '$name'")" = f ]

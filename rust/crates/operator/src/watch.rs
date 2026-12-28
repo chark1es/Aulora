@@ -266,7 +266,8 @@ mod tests {
         );
         assert_eq!(fake.count("pull"), 0);
         watcher.turn();
-        assert_eq!(watcher.report.borrow().phase, Phase::Ready);
+        let report = watcher.report.borrow().clone();
+        assert_eq!((report.phase, report.error), (Phase::Ready, None));
         watcher.turn();
         let report = watcher.report.borrow().clone();
         assert_eq!((report.phase, report.error), (Phase::Idle, None));

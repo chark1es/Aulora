@@ -1,13 +1,16 @@
 //! Checks everything that a server depends on and says in plain words what is
 //! wrong and what to do.
-use super::{backup, store::Store};
+use super::{
+    backup,
+    relay::{self, Address, LiveKit},
+    store::Store,
+};
 use crate::{Env, Outbound, Request, State, administration, mail};
 use aulora_crypto::KeyState;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
 use serde::Serialize;
-use std::{net::SocketAddr, time::Duration};
-use tokio::net::UdpSocket;
+use serde_json::{Value, json};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -49,7 +52,7 @@ pub(crate) async fn examine(state: &State) -> Vec<Finding> {
         storage(state),
         push(state, &env, &outbound),
         calls(state, &outbound),
-        relay(&env),
+        relays(state, &env),
     );
     let mut findings = vec![version(state)];
     findings.extend(database(state).await);
@@ -57,7 +60,8 @@ pub(crate) async fn examine(state: &State) -> Vec<Finding> {
     findings.push(queue(state).await);
     findings.push(stored);
     findings.push(smtp(state).await);
-    findings.extend([relayed, livekit, turn]);
+    findings.extend([relayed, livekit]);
+    findings.extend(turn);
     findings.push(backups(state).await);
     findings
 }
@@ -242,12 +246,12 @@ async fn push(state: &State, env: &Env, outbound: &Outbound) -> Finding {
     }
 }
 
-/// A LiveKit token that may only list rooms, for a minute.
-fn livekit_token(key: &str, secret: &str, now: i64) -> String {
-    let part = |value: serde_json::Value| URL_SAFE_NO_PAD.encode(value.to_string());
-    let head = part(serde_json::json!({"alg": "HS256", "typ": "JWT"}));
-    let body = part(serde_json::json!({
-        "iss": key, "nbf": now / 1000 - 5, "exp": now / 1000 + 60, "video": {"roomList": true}
+/// A LiveKit token with exactly these rights, for a minute.
+pub(super) fn livekit_token(key: &str, secret: &str, now: i64, who: &str, may: &Value) -> String {
+    let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+    let head = part(json!({"alg": "HS256", "typ": "JWT"}));
+    let body = part(json!({
+        "iss": key, "sub": who, "nbf": now / 1000 - 5, "exp": now / 1000 + 60, "video": may
     }));
     let signed = format!("{head}.{body}");
     let tag = hmac::sign(
@@ -257,14 +261,18 @@ fn livekit_token(key: &str, secret: &str, now: i64) -> String {
     format!("{signed}.{}", URL_SAFE_NO_PAD.encode(tag))
 }
 
-async fn calls(state: &State, outbound: &Outbound) -> Finding {
+/// How to reach LiveKit, if it is set up.
+fn livekit(state: &State) -> Option<LiveKit<'_>> {
     let env = state.env();
-    let set = |name: &str| env.get(name);
-    let (Some(url), Some(key), Some(secret)) = (
-        set("LIVEKIT_API_URL"),
-        set("LIVEKIT_API_KEY"),
-        set("LIVEKIT_API_SECRET"),
-    ) else {
+    Some(LiveKit {
+        url: env.get("LIVEKIT_API_URL")?,
+        key: env.get("LIVEKIT_API_KEY")?,
+        secret: env.get("LIVEKIT_API_SECRET")?,
+    })
+}
+
+async fn calls(state: &State, outbound: &Outbound) -> Finding {
+    let Some(LiveKit { url, key, secret }) = livekit(state) else {
         return finding(
             "calls",
             Level::Off,
@@ -275,10 +283,15 @@ async fn calls(state: &State, outbound: &Outbound) -> Finding {
         "{}/twirp/livekit.RoomService/ListRooms",
         url.trim_end_matches('/')
     );
-    let request = Request::post(url, "application/json", "{}").header(
-        "authorization",
-        format!("Bearer {}", livekit_token(key, secret, state.now())),
+    let token = livekit_token(
+        key,
+        secret,
+        state.now(),
+        "doctor",
+        &json!({"roomList": true}),
     );
+    let request = Request::post(url, "application/json", "{}")
+        .header("authorization", format!("Bearer {token}"));
     match outbound.send(request).await {
         Ok(reply) if reply.ok() => finding("calls", Level::Ok, "LiveKit answers and knows the key"),
         Ok(reply) if reply.status == 401 => finding(
@@ -300,70 +313,80 @@ async fn calls(state: &State, outbound: &Outbound) -> Finding {
     }
 }
 
-/// The host and port of a `turn:` address.
-fn turn_target(address: &str) -> Option<(String, u16)> {
-    let rest = address.trim().strip_prefix("turn:")?;
+/// The addresses of `TURN_URLS` that can be tried: over UDP, and over TLS,
+/// which gets through where nothing else does.
+fn relay_address(url: &str) -> Option<Address> {
+    let url = url.trim();
+    let (rest, tls, port) = match url.strip_prefix("turns:") {
+        Some(rest) => (rest, true, 5349),
+        None => (url.strip_prefix("turn:")?, false, 3478),
+    };
     let (target, query) = rest.split_once('?').unwrap_or((rest, ""));
-    // This speaks UDP only.
-    if query.contains("transport=tcp") {
+    let other = if tls {
+        "transport=udp"
+    } else {
+        "transport=tcp"
+    };
+    if query.contains(other) {
         return None;
     }
-    match target.rsplit_once(':') {
-        Some((host, port)) => Some((host.to_owned(), port.parse().ok()?)),
-        None => Some((target.to_owned(), 3478)),
-    }
-}
-
-/// Asks a relay for our address, the smallest question that it answers.
-async fn stun(target: (String, u16)) -> std::io::Result<bool> {
-    let mut request = vec![0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42];
-    request.extend(rand::random::<[u8; 12]>());
-    let server = tokio::net::lookup_host(target).await?.next();
-    let server: SocketAddr = server.ok_or(std::io::ErrorKind::NotFound)?;
-    let any = if server.is_ipv4() {
-        "0.0.0.0:0"
-    } else {
-        "[::]:0"
+    let (host, port) = match target.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse().ok()?),
+        None => (target, port),
     };
-    let socket = UdpSocket::bind(any).await?;
-    socket.connect(server).await?;
-    let mut answer = [0; 512];
-    // UDP loses packets, so one unanswered question says nothing.
-    for _ in 0..3 {
-        socket.send(&request).await?;
-        let wait = tokio::time::timeout(Duration::from_secs(1), socket.recv(&mut answer));
-        if let Ok(length) = wait.await {
-            let length = length?;
-            return Ok(length >= 20 && answer[..2] == [1, 1] && answer[4..20] == request[4..20]);
-        }
-    }
-    Ok(false)
+    let host = host.to_owned();
+    Some(Address { host, port, tls })
 }
 
-async fn relay(env: &Env) -> Finding {
+async fn relays(state: &State, env: &Env) -> Vec<Finding> {
+    const WHAT: &str = "call relay";
     let Some(list) = env.get("TURN_URLS") else {
-        return finding(
-            "call relay",
+        return vec![finding(
+            WHAT,
             Level::Off,
             "TURN_URLS isn't set, so calls fail on networks that block UDP or direct connections",
-        );
+        )];
     };
-    let Some(target) = list.split(',').find_map(turn_target) else {
-        return finding(
-            "call relay",
+    let addresses: Vec<Address> = list.split(',').filter_map(relay_address).collect();
+    if addresses.is_empty() {
+        return vec![finding(
+            WHAT,
             Level::Warning,
-            "TURN_URLS has no turn: address over UDP, so it can't be checked from here",
-        );
-    };
-    let name = format!("{}:{}", target.0, target.1);
-    match stun(target).await {
-        Ok(true) => finding("call relay", Level::Ok, format!("{name} answers")),
-        _ => finding(
-            "call relay",
-            Level::Broken,
-            format!("{name} doesn't answer. Open its port for UDP and check TURN_EXTERNAL_IP"),
-        ),
+            "TURN_URLS has no turn: address over UDP and no turns: address, so nothing can be \
+             checked from here",
+        )];
     }
+    let Some(secret) = state.env().get("TURN_SECRET") else {
+        let why = "TURN_SECRET isn't set, so nobody gets in";
+        return vec![finding(WHAT, Level::Broken, why)];
+    };
+    let Some(livekit) = livekit(state) else {
+        let why = "it has nothing to do, because LiveKit isn't set up";
+        return vec![finding(WHAT, Level::Warning, why)];
+    };
+    if !livekit.url.starts_with("http://") {
+        return vec![finding(
+            WHAT,
+            Level::Warning,
+            "it wasn't tried, because that needs a LiveKit that LIVEKIT_API_URL reaches over \
+             plain http, such as the bundled one",
+        )];
+    }
+    let mut findings = Vec::new();
+    for address in &addresses {
+        let way = if address.tls { "TLS" } else { "UDP" };
+        let name = format!("{}:{} over {way}", address.host, address.port);
+        let tried = relay::try_out(address, secret, &livekit, state.now()).await;
+        findings.push(match tried {
+            Ok(peer) => finding(
+                WHAT,
+                Level::Ok,
+                format!("{name} carries data to LiveKit at {peer} and back"),
+            ),
+            Err(why) => finding(WHAT, Level::Broken, format!("{name}: {why}")),
+        });
+    }
+    findings
 }
 
 async fn backups(state: &State) -> Finding {
@@ -434,45 +457,44 @@ mod tests {
 
     #[test]
     fn relay_addresses() {
-        assert_eq!(
-            turn_target("turn:a.example"),
-            Some(("a.example".into(), 3478))
-        );
-        assert_eq!(
-            turn_target(" turn:a.example:5000?transport=udp"),
-            Some(("a.example".into(), 5000))
-        );
-        assert_eq!(turn_target("turn:a.example?transport=tcp"), None);
-        assert_eq!(turn_target("turns:a.example:5349"), None);
-        assert_eq!(turn_target("stun:a.example"), None);
-    }
-
-    #[tokio::test]
-    async fn a_relay_must_answer_the_question() {
-        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let port = server.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            let mut buffer = [0; 64];
-            let (_, from) = server.recv_from(&mut buffer).await.unwrap();
-            buffer[..2].copy_from_slice(&[1, 1]);
-            server.send_to(&buffer[..20], from).await.unwrap();
-            // The next client gets somebody else's answer.
-            let (_, from) = server.recv_from(&mut buffer).await.unwrap();
-            server.send_to(&[1; 20], from).await.unwrap();
-        });
-        assert!(stun(("127.0.0.1".into(), port)).await.unwrap());
-        assert!(!stun(("127.0.0.1".into(), port)).await.unwrap());
+        let address = |host: &str, port, tls| {
+            let host = host.to_owned();
+            Some(Address { host, port, tls })
+        };
+        for (url, expected) in [
+            ("turn:a.example", address("a.example", 3478, false)),
+            (
+                " turn:a.example:5000?transport=udp",
+                address("a.example", 5000, false),
+            ),
+            ("turns:a.example", address("a.example", 5349, true)),
+            (
+                "turns:a.example:443?transport=tcp",
+                address("a.example", 443, true),
+            ),
+            ("turn:a.example?transport=tcp", None),
+            ("turns:a.example?transport=udp", None),
+            ("stun:a.example", None),
+        ] {
+            assert_eq!(relay_address(url), expected, "{url}");
+        }
     }
 
     #[test]
     fn the_livekit_token_is_short_lived_and_can_only_list() {
-        let token = livekit_token("key", "secret", 1_800_000_000_000);
+        let token = livekit_token(
+            "key",
+            "secret",
+            1_800_000_000_000,
+            "doctor",
+            &json!({"roomList": true}),
+        );
         let parts: Vec<&str> = token.split('.').collect();
         let body = URL_SAFE_NO_PAD.decode(parts[1]).unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["iss"], "key");
         assert_eq!(body["exp"], 1_800_000_060);
-        assert_eq!(body["video"], serde_json::json!({"roomList": true}));
+        assert_eq!(body["video"], json!({"roomList": true}));
         let key = hmac::Key::new(hmac::HMAC_SHA256, b"secret");
         let signed = format!("{}.{}", parts[0], parts[1]);
         let tag = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();

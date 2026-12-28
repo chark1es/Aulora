@@ -178,7 +178,7 @@ impl Folder {
 
     /// One `auloractl` at a time changes an installation. The operating system
     /// lets go of the lock if the process dies.
-    pub fn lock(&self) -> anyhow::Result<std::fs::File> {
+    pub fn lock(&self) -> anyhow::Result<Lock> {
         self.create()?;
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -187,7 +187,18 @@ impl Folder {
             .open(self.state().join("lock"))?;
         file.try_lock()
             .map_err(|_| anyhow!("another auloractl is changing this installation"))?;
-        Ok(file)
+        Ok(Lock(file))
+    }
+}
+
+/// Held until it is dropped. Closing the file alone would not do: a process that
+/// is just being started has a copy of it until its own program runs, and the
+/// lock would last as long.
+pub struct Lock(std::fs::File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
     }
 }
 
@@ -321,5 +332,22 @@ pub mod fake {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(self.0.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::Temporary;
+
+    #[test]
+    fn a_lock_ends_even_if_a_starting_process_has_a_copy_of_it() {
+        let place = Temporary::create();
+        let lock = place.0.lock().unwrap();
+        assert!(place.0.lock().is_err());
+        // What a child has between its start and its own program.
+        let copy = lock.0.try_clone().unwrap();
+        drop(lock);
+        place.0.lock().unwrap();
+        drop(copy);
     }
 }

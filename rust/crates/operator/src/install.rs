@@ -87,9 +87,30 @@ fn host_of(site: &str) -> &str {
     host.split(':').next().unwrap_or(host)
 }
 
+/// Where apps find the bundled relay. TLS gets through where nothing else does.
+fn relay_addresses(host: &str, tls: bool) -> String {
+    let plain = format!("turn:{host}:3478?transport=udp,turn:{host}:3478?transport=tcp");
+    if tls {
+        format!("{plain},turns:{host}:5349?transport=tcp")
+    } else {
+        plain
+    }
+}
+
+/// A server that gets its certificate later also gets a relay over TLS, unless
+/// somebody chose the addresses.
+fn offer_tls(env: &mut EnvFile) {
+    let host = host_of(env.get("AULORA_SITE_URL").unwrap_or_default()).to_owned();
+    if env.get("TURN_URLS") == Some(&relay_addresses(&host, false)) {
+        env.set("TURN_URLS", &relay_addresses(&host, true));
+    }
+}
+
 /// Turns on calls, and a relay on this machine if one is wanted.
 fn make_calls(env: &mut EnvFile, relay: bool) -> anyhow::Result<()> {
     let site = env.get("AULORA_SITE_URL").unwrap_or_default().to_owned();
+    let node = env.get("NODE_IP").unwrap_or_default().to_owned();
+    let tls = env.get("AULORA_TLS") == Some("on");
     add_profile(env, "calls");
     let mut default = |name: &str, value: String| {
         if env.get(name).is_none() {
@@ -104,10 +125,12 @@ fn make_calls(env: &mut EnvFile, relay: bool) -> anyhow::Result<()> {
     if relay {
         let host = host_of(&site);
         default("TURN_SECRET", password()?);
-        default(
-            "TURN_URLS",
-            format!("turn:{host}:3478?transport=udp,turn:{host}:3478?transport=tcp"),
-        );
+        // In a private network the relay is where LiveKit is, and asking the
+        // Internet would find the router.
+        if !node.is_empty() {
+            default("TURN_EXTERNAL_IP", node);
+        }
+        default("TURN_URLS", relay_addresses(host, tls));
         add_profile(env, "turn");
     }
     Ok(())
@@ -233,22 +256,33 @@ pub fn renew_certificate(
         take_certificate(&mut env, folder, certificate, true)?;
         env.save(&folder.env())?;
     }
+    // The copies for the proxy and the relay.
+    let spread = || machine.docker(&["compose", "run", "--rm", "-T", "certificate"], None);
     let nginx = ["compose", "exec", "-T", "proxy", "nginx"];
-    if let Err(e) = machine.docker(&[&nginx[..], &["-t", "-q"]].concat(), None) {
+    let tried = spread().and_then(|_| machine.docker(&[&nginx[..], &["-t", "-q"]].concat(), None));
+    if let Err(e) = tried {
         // Otherwise the next start of the proxy would fail.
         for (name, text) in old {
             if let Some(text) = text {
                 crate::env_file::write_private(&place.join(name), &text)?;
             }
         }
+        spread()?;
         return Err(e.context("the proxy refuses this certificate, so the old one stays"));
     }
     machine.docker(&[&nginx[..], &["-s", "reload"]].concat(), None)?;
     machine.say("The proxy uses the certificate");
+    let profiles = env.get("COMPOSE_PROFILES").unwrap_or_default();
+    if profiles.split(',').any(|profile| profile.trim() == "turn") {
+        // coturn reads its certificate again, and calls go on.
+        machine.docker(&["compose", "kill", "--signal", "SIGUSR2", "coturn"], None)?;
+        machine.say("The call relay uses it too");
+    }
     Ok(())
 }
 
-/// Copies the certificate next to the settings, readable for the proxy.
+/// Copies the certificate next to the settings. The `certificate` service gives
+/// the proxy and the relay copies of their own.
 fn take_certificate(
     env: &mut EnvFile,
     folder: &Folder,
@@ -271,16 +305,6 @@ fn take_certificate(
         std::fs::create_dir_all(&to)?;
         crate::env_file::write_private(&to.join("tls.crt"), &chain)?;
         crate::env_file::write_private(&to.join("tls.key"), &key)?;
-        #[cfg(unix)]
-        {
-            // The files are the installer's own, so the proxy runs as it does.
-            use std::os::unix::fs::MetadataExt;
-            let owner = std::fs::metadata(to.join("tls.key"))?;
-            env.set(
-                "AULORA_PROXY_USER",
-                &format!("{}:{}", owner.uid(), owner.gid()),
-            );
-        }
     }
     let to = std::path::absolute(&to)?;
     env.set("AULORA_TLS", "on");
@@ -357,6 +381,7 @@ impl Installer<'_> {
         complete(&mut env, options.unattended, machine)?;
         if let Some(certificate) = &options.certificate {
             take_certificate(&mut env, self.folder, certificate, !options.dry_run)?;
+            offer_tls(&mut env);
         }
         if options.calls || options.relay {
             make_calls(&mut env, options.relay)?;
@@ -691,7 +716,11 @@ mod tests {
     fn a_dry_run_changes_nothing_and_shows_no_secret() {
         let fake = docker(Rc::new(Cell::new(true)));
         let place = Temporary::create();
-        let mut options = answers(&[("SMTP_USER", "me"), ("SMTP_PASSWORD", "hunter2")]);
+        let mut options = answers(&[
+            ("SMTP_USER", "me"),
+            ("SMTP_PASSWORD", "hunter2"),
+            ("NODE_IP", "192.168.1.20"),
+        ]);
         options.dry_run = true;
         options.calls = true;
         options.relay = true;
@@ -701,6 +730,7 @@ mod tests {
         let said = fake.said.borrow().join("\n");
         assert!(said.contains("SMTP_PASSWORD=(secret)") && !said.contains("hunter2"));
         assert!(said.contains("COMPOSE_PROFILES=calls,turn"));
+        assert!(said.contains("TURN_EXTERNAL_IP=192.168.1.20"));
         assert!(said.contains("LIVEKIT_URL=wss://team.example.com/livekit"));
         assert!(said.contains("turn:team.example.com:3478?transport=udp"));
     }
@@ -737,8 +767,77 @@ mod tests {
         run(&fake, &place.0, &options).unwrap();
         let env = place.0.load().unwrap();
         assert_eq!(env.get("AULORA_TLS"), Some("on"));
+        assert_eq!(env.get("TURN_URLS"), None);
         let folder = PathBuf::from(env.get("AULORA_TLS_DIR").unwrap());
         assert!(folder.is_absolute());
         crate::env_file::check_private(&folder.join("tls.key")).unwrap();
+    }
+
+    #[test]
+    fn a_relay_offers_tls_only_with_a_certificate() {
+        let place = Temporary::create();
+        let source = Temporary::create();
+        let (chain, key) = (source.0.path().join("c.pem"), source.0.path().join("k.pem"));
+        std::fs::write(&chain, "-----BEGIN CERTIFICATE-----\n").unwrap();
+        std::fs::write(&key, "-----BEGIN PRIVATE KEY-----\n").unwrap();
+        let fake = docker(Rc::new(Cell::new(true)));
+        let mut options = answers(&[]);
+        options.relay = true;
+        run(&fake, &place.0, &options).unwrap();
+        let urls = || {
+            let env = place.0.load().unwrap();
+            env.get("TURN_URLS").unwrap().to_owned()
+        };
+        assert!(!urls().contains("turns:"));
+        // The certificate comes later.
+        options.certificate = Some((chain, key));
+        run(&fake, &place.0, &options).unwrap();
+        assert!(urls().ends_with(",turns:team.example.com:5349?transport=tcp"));
+        // Chosen addresses stay.
+        let mut env = place.0.load().unwrap();
+        env.set("TURN_URLS", "turn:other.example:3478");
+        env.save(&place.0.env()).unwrap();
+        run(&fake, &place.0, &options).unwrap();
+        assert_eq!(urls(), "turn:other.example:3478");
+    }
+
+    #[test]
+    fn a_renewal_reaches_the_relay_and_a_bad_one_changes_nothing() {
+        let bad = Rc::new(Cell::new(false));
+        let refuse = bad.clone();
+        let fake = Fake::new(move |call| {
+            ensure!(!(call.ends_with("nginx -t -q") && refuse.get()), "no match");
+            Ok(String::new())
+        });
+        let place = Temporary::create();
+        let mut env = EnvFile::default();
+        env.set("AULORA_TLS", "on");
+        env.set("COMPOSE_PROFILES", "calls,turn");
+        env.save(&place.0.env()).unwrap();
+        std::fs::write(place.0.compose(), "").unwrap();
+        let tls = place.0.path().join("tls");
+        std::fs::create_dir_all(&tls).unwrap();
+        for name in ["tls.crt", "tls.key"] {
+            std::fs::write(tls.join(name), "old").unwrap();
+        }
+        let new = (place.0.path().join("c.pem"), place.0.path().join("k.pem"));
+        std::fs::write(&new.0, "-----BEGIN CERTIFICATE-----\n").unwrap();
+        std::fs::write(&new.1, "-----BEGIN PRIVATE KEY-----\n").unwrap();
+        let key = || std::fs::read_to_string(tls.join("tls.key")).unwrap();
+
+        bad.set(true);
+        assert!(renew_certificate(&fake, &place.0, Some(&new)).is_err());
+        assert_eq!(key(), "old");
+        assert_eq!(
+            fake.count("run --rm -T certificate"),
+            2,
+            "the old one goes back"
+        );
+        assert_eq!(fake.count("SIGUSR2") + fake.count("reload"), 0);
+
+        bad.set(false);
+        renew_certificate(&fake, &place.0, Some(&new)).unwrap();
+        assert_ne!(key(), "old");
+        assert!(fake.position("-s reload") < fake.position("--signal SIGUSR2 coturn"));
     }
 }

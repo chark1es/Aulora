@@ -3,14 +3,15 @@
 # lives in containers of one CI job.
 set -euo pipefail
 
-# For the scripts that read this file.
-# shellcheck disable=SC2034
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=${WORK:?the folder of this run}
 share=${SHARE:?what the build job handed on}
 ctl=$share/auloractl
 site=$work/site
 relay=aulora-test-mail
+
+# shellcheck source=wait.sh
+. "$here/wait.sh"
 
 step() { printf '\n=== %s\n' "$*"; }
 fail() {
@@ -64,12 +65,22 @@ announce() {
 mail_start() {
   docker run -d --name "$relay" \
     axllent/mailpit:v1.27.0@sha256:fb84cfb1c3a33007cfdee8ba5a77b8c6c894de5b1a368372ddc5c965cf5c0b6d
+  wait_for_container "$relay" docker exec "$relay" nc -z 127.0.0.1 1025
+  wait_for_container "$relay" mail_count
 }
 mail_join() { docker network connect --alias mail aulora_front "$relay" 2>/dev/null || true; }
 mail_count() {
   docker exec "$relay" wget -qO- http://127.0.0.1:8025/api/v1/messages |
     python3 -I -c 'import json, sys; print(json.load(sys.stdin)["total"])'
 }
+
+# The proxy starts last, and nothing waits for it. Any answer will do.
+proxy_ready() { wait_for 60 'the proxy' get -o /dev/null http://localhost:8080/; }
+server_ready() { wait_for 180 'the server' aulora health; }
+
+# The server notes when the watcher last asked.
+heard() { sql "SELECT coalesce(max(seen_at), 0) FROM host_updates"; }
+heard_since() { [ "$(heard)" -gt "$1" ]; }
 
 answers() {
   cat <<ANSWERS
@@ -95,6 +106,7 @@ clean_install() {
   compose up -d server
   mail_join
   ctl install --yes | tee "$work/output"
+  proxy_ready
 }
 setup_token() { sed -n 's/^    \([^ ]\{20,\}\)$/\1/p' "$work/output"; }
 

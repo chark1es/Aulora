@@ -19,6 +19,7 @@ mod identity;
 mod installation;
 mod jobs;
 mod keys;
+mod legacy;
 mod licensing;
 pub mod limit;
 mod mail;
@@ -375,5 +376,9 @@ pub async fn start(
         .filter_map(|m| m.routes)
         .fold(http::router(), Router::merge)
         .with_state(state.clone());
+    let router = match legacy::router(&state).await? {
+        Some(notice) => router.merge(notice),
+        None => router,
+    };
     Ok((router, state))
 }

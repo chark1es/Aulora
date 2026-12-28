@@ -24,8 +24,8 @@ esac
 case ${AULORA_TLS:-off} in
   on)
     for file in tls.crt tls.key; do
-      [ -r "/certs/$file" ] ||
-        fail "AULORA_TLS is on, and /certs/$file is missing or user $(id -u) can't read it"
+      [ -r "/certs/proxy/$file" ] ||
+        fail "AULORA_TLS is on, and the certificate service left no $file for user $(id -u)"
     done
     echo 'add_header Strict-Transport-Security "max-age=31536000" always;' > /tmp/aulora/hsts.inc
     listen='listen 8443 ssl'

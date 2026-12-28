@@ -32,7 +32,7 @@ pub(crate) use account::{
 #[allow(unused_imports)]
 pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
 #[allow(unused_imports)]
-pub(crate) use settings::{require_addon, set_logo};
+pub(crate) use settings::{for_legacy, require_addon, set_logo};
 #[allow(unused_imports)]
 pub(crate) use store::{
     Member, allowed, change, effective, readable_channels, readers_of, require, require_owner,
