@@ -9,9 +9,7 @@ use aulora_api::{
 };
 use aulora_settings::{Field, Page, Picture, Settings, words};
 use aulora_ui_gpui::{AccountRequest, kit::Kind};
-use gpui::{
-    Bounds, Context, PathPromptOptions, Role, Window, canvas, fill, point, prelude::*, px, size,
-};
+use gpui::{Bounds, Context, PathPromptOptions, Role, canvas, fill, point, prelude::*, px, size};
 use std::{path::Path, rc::Rc};
 
 use crate::{
@@ -97,8 +95,8 @@ pub fn picture(form: &mut Form, label: &'static str, page: &Page, has: bool) {
         "picture.choose",
         "Choose…",
         Ok(()),
-        move |_, w, cx| {
-            choose_picture(choose.clone(), w, cx);
+        move |_, _, cx| {
+            choose_picture(choose.clone(), cx);
         },
     )];
     if has {
@@ -123,14 +121,14 @@ pub fn picture(form: &mut Form, label: &'static str, page: &Page, has: bool) {
     form.row("picture", label, detail, buttons);
 }
 
-fn choose_picture(page: Page, w: &mut Window, cx: &mut Context<View>) {
+fn choose_picture(page: Page, cx: &mut Context<View>) {
     let chosen = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
         multiple: false,
         prompt: Some("Choose".into()),
     });
-    cx.spawn_in(w, async move |this, cx| {
+    cx.spawn(async move |this, cx| {
         let Ok(Ok(Some(paths))) = chosen.await else {
             // Nobody chose anything.
             return;

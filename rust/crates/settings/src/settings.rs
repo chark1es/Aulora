@@ -304,11 +304,9 @@ impl Settings {
             };
         };
         let changed = !draft.saved && now.as_ref() != Some(&draft.text);
-        // Rights are put together when they are saved, one by one.
-        let merges = matches!(
-            field,
-            Field::Rights | Field::ForRole(_) | Field::ForMember(_)
-        );
+        // Rights are put together when they are saved, one by one, and nobody has to read both
+        // sides of a choice again.
+        let merges = !field.is_words();
         let theirs = now.filter(|now| draft.base.as_ref() != Some(now));
         Written {
             text: draft.text.clone(),

@@ -850,7 +850,7 @@ pub fn audit(view: &mut View, form: &mut Form) {
         None => super::workspace::choose_person(
             view,
             form,
-            "Only by this person",
+            ("actor", "Only by this person"),
             &[],
             Ok(()),
             |view, id, cx| {

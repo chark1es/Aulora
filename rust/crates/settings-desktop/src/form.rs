@@ -27,6 +27,8 @@ pub(crate) struct Form<'a, 'b> {
     pub w: &'a mut Window,
     pub cx: &'a mut Context<'b, View>,
     items: Vec<AnyElement>,
+    /// How many places there are to save on this page.
+    saves: usize,
 }
 
 /// A button in a row: its ID, its words, whether it can be used, and what it does. The words
@@ -60,6 +62,7 @@ impl<'a, 'b> Form<'a, 'b> {
             w,
             cx,
             items: vec![],
+            saves: 0,
         }
     }
 
@@ -255,9 +258,12 @@ impl<'a, 'b> Form<'a, 'b> {
             return;
         }
         let busy = settings.is_busy(&page);
-        self.status("unsaved", "This isn’t saved yet.", false);
-        self.main("save", "Save", !busy, Rc::new(View::save));
-        self.button("undo", "Discard changes", Kind::Other, |view, _, cx| {
+        self.saves += 1;
+        let at = self.saves;
+        self.status(&format!("unsaved.{at}"), "This isn’t saved yet.", false);
+        self.main(&format!("save.{at}"), "Save", !busy, Rc::new(View::save));
+        let undo = format!("undo.{at}");
+        self.button(&undo, "Discard changes", Kind::Other, |view, _, cx| {
             view.undo_all(cx);
         });
     }

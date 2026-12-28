@@ -230,7 +230,7 @@ impl Drafts {
 
 impl Field {
     /// Whether a person can do something with the text itself.
-    fn is_words(&self) -> bool {
+    pub(crate) fn is_words(&self) -> bool {
         let numbers = [
             Self::StatusUntil,
             Self::Rights,

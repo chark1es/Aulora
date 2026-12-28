@@ -429,7 +429,7 @@ fn members(view: &mut View, channel: &Id, can: May, form: &mut Form) {
     choose_person(
         view,
         form,
-        "Let someone in",
+        ("let-in", "Let someone in"),
         &members,
         can,
         move |view, user, cx| {
@@ -443,7 +443,7 @@ fn members(view: &mut View, channel: &Id, can: May, form: &mut Form) {
 pub fn choose_person(
     view: &mut View,
     form: &mut Form,
-    label: &'static str,
+    (key, label): (&'static str, &'static str),
     without: &[Id],
     can: May,
     act: impl Fn(&mut View, Id, &mut gpui::Context<View>) + 'static,
@@ -451,8 +451,8 @@ pub fn choose_person(
     if can.is_err() {
         return form.why(can);
     }
-    form.own(view, "person", label, None);
-    let typed = view.value("person", form.cx).trim().to_lowercase();
+    form.own(view, key, label, None);
+    let typed = view.value(key, form.cx).trim().to_lowercase();
     if typed.is_empty() {
         return;
     }
@@ -465,13 +465,17 @@ pub fn choose_person(
     });
     let found = found.unwrap_or_default();
     if found.is_empty() {
-        form.status("person.none", "Nobody here has a name like that.", false);
+        form.status(
+            &format!("{key}.none"),
+            "Nobody here has a name like that.",
+            false,
+        );
     }
     let act = Rc::new(act);
     let buttons = found.into_iter().map(|(id, name)| {
         let act = act.clone();
-        button(format!("person.{id}"), name, Ok(()), move |view, w, cx| {
-            view.take("person", w, cx);
+        button(format!("{key}.{id}"), name, Ok(()), move |view, w, cx| {
+            view.take(key, w, cx);
             act(view, id.clone(), cx);
         })
     });
@@ -580,11 +584,18 @@ fn overrides(view: &mut View, can: May, form: &mut Form) {
             Target::Role(_) => None,
         })
         .collect();
-    choose_person(view, form, "Add a person", &without, can, |view, id, cx| {
-        let field = Field::ForMember(id.clone());
-        view.pick("member", id.to_string(), cx);
-        view.pick("override", format!("{field:?}"), cx);
-    });
+    choose_person(
+        view,
+        form,
+        ("override-for", "Add a person"),
+        &without,
+        can,
+        |view, id, cx| {
+            let field = Field::ForMember(id.clone());
+            view.pick("member", id.to_string(), cx);
+            view.pick("override", format!("{field:?}"), cx);
+        },
+    );
 }
 
 fn each_right(field: &Field, grants: Grants, can: May, form: &mut Form) {

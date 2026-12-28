@@ -60,6 +60,8 @@ pub(crate) struct View {
     spoken: SharedString,
     /// The keyboard goes there with the next frame.
     wanted: Option<Wanted>,
+    /// The dialog for a password is there instead of the page.
+    proves: bool,
     /// From another window, until the settings are here.
     moved: Option<SharedString>,
     follows: Vec<Subscription>,
@@ -96,6 +98,7 @@ impl View {
             notice: None,
             spoken: "".into(),
             wanted: None,
+            proves: false,
             moved: None,
             follows: vec![],
         }
@@ -238,7 +241,6 @@ impl View {
                     self.go(page.clone(), from, cx);
                 }
             }
-            Say::Prove => self.wanted = Some(Wanted::Proof),
             Say::Reveal(page) if self.page.as_ref() == Some(page) => {
                 self.spoken = "Something is here that is shown only once.".into();
             }
@@ -247,6 +249,7 @@ impl View {
                 if pages.is_empty() || own.is_some_and(|own| pages.contains(own)) {
                     self.typed.clear();
                     self.lost.extend(words.iter().cloned());
+                    self.wanted = Some(Wanted::Page);
                 }
             }
             _ => {}
@@ -550,7 +553,6 @@ impl View {
         form.text(how.message());
         let confirm: Act = Rc::new(|this, w, cx| {
             let typed = this.take_secret(PROOF, w, cx);
-            this.wanted = Some(Wanted::Proof);
             this.drive(cx, |settings, accounts, now| {
                 settings.confirm(accounts, &typed, now)
             });
@@ -568,7 +570,6 @@ impl View {
             form.main("proof.confirm", "Confirm", !busy, confirm);
         }
         form.button("proof.cancel", "Cancel", Kind::Other, |this, _, cx| {
-            this.wanted = Some(Wanted::Page);
             this.drive(cx, Settings::dismiss_proof);
         });
     }
@@ -630,18 +631,24 @@ impl View {
     }
 
     fn put_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        match self.wanted.take() {
-            Some(Wanted::Proof) => {
-                // It can take a moment until the server has said what it wants.
-                if let Some(typed) = self.typed.get(PROOF) {
-                    let handle = typed.input.focus_handle(cx);
-                    w.focus(&handle, cx);
-                } else if self.is_proving(cx) {
-                    self.wanted = Some(Wanted::Proof);
-                }
+        let Some(wanted) = self.wanted.take() else {
+            return;
+        };
+        // Another tab or window has the keyboard, and keeps it.
+        if !self.focus_is_here(w, cx) {
+            return;
+        }
+        let handle = match wanted {
+            Wanted::Page => Some(self.focus.clone()),
+            Wanted::Proof => {
+                let typed = self.typed.get(PROOF);
+                typed.map(|typed| typed.input.focus_handle(cx))
             }
-            Some(Wanted::Page) if self.focus_is_here(w, cx) => w.focus(&self.focus.clone(), cx),
-            Some(Wanted::Page) | None => {}
+        };
+        match handle {
+            Some(handle) => w.focus(&handle, cx),
+            // It can take a moment until the server has said what it wants.
+            None => self.wanted = Some(wanted),
         }
     }
 
@@ -696,6 +703,12 @@ fn is_made_on(made: &Page, from: &Page) -> bool {
 impl Render for View {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = |this: &Self, name: &str| this.host.control_id(&format!("settings.{name}"));
+        let proves = self.is_proving(cx);
+        if proves != self.proves {
+            self.proves = proves;
+            self.typed.remove(PROOF);
+            self.wanted = Some(if proves { Wanted::Proof } else { Wanted::Page });
+        }
         let body = self.body(w, cx);
         self.put_focus(w, cx);
         let name = if self.feature == ACCOUNT {
@@ -744,7 +757,11 @@ impl Screen for SettingsScreen {
                 return;
             }
             if view.model.is_some() {
-                view.go(page, None, cx);
+                // The shell is being updated, and gets another title from this.
+                let view = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = view.update(cx, |view, cx| view.go(page, None, cx));
+                });
             } else {
                 view.page = Some(page);
             }
