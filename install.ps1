@@ -283,7 +283,12 @@ if (Test-AtReleaseTag) {
 Write-Log "starting the stack..."
 Invoke-Compose @("up", "-d", $UpFlag)
 Write-Log "waiting for first-run setup (idempotent)..."
-Invoke-Compose @("wait", "setup")
+# `up` has usually waited for setup already. Compose before 5.6 only looks for a
+# running container and calls that an error, so ask Docker how it ended.
+Push-Location $DockerDir
+try { $SetupContainer = & docker compose --env-file $EnvFile ps -a -q setup | Select-Object -First 1 } finally { Pop-Location }
+$SetupResult = if ($SetupContainer) { (& docker wait $SetupContainer | Out-String).Trim() } else { "" }
+if ($SetupResult -ne "0") { Write-InstallError "setup failed; see its log: (cd infra/docker; docker compose logs setup)" }
 # A fresh install already has BOT_RUNNER_TOKEN in the env file. An older env file
 # may not, and `setup` writes one then, but Compose resolved the token when the
 # stack was created. Recreate the runner so it reads the current value; it idles

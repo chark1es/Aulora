@@ -565,6 +565,8 @@ case "$*" in
     [ "$(grep -c ' pull web ' "$CALLS")" -gt "\${FAILED_PULLS:-0}" ] || exit 1 ;;
   *" up -d --no-build") [ "\${FAIL_UP:-}" != 1 ] || exit 1 ;;
   *" wait setup") [ "\${FAIL_WAIT:-}" != 1 ] || exit 1 ;;
+  *" ps -a -q setup") [ -z "\${SETUP_ENDED:-}" ] || echo setup-container ;;
+  "wait setup-container") echo "$SETUP_ENDED" ;;
   *" logs "*) cat "$SETUP_LOG" ;;
 esac
 exit 0
@@ -757,5 +759,24 @@ test("running it again on a server whose owner was made in the app adds no owner
     assert.doesNotMatch(result.stdout, /sign in as/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a setup that ended before Compose looks for it counts by its result", { skip }, () => {
+  for (const ended of ["0", "1"]) {
+    const f = releaseFixture();
+    try {
+      atRelease(f);
+      const calls = join(f.dir, "calls");
+      // Compose before 5.6: "no containers for project".
+      const env = { CALLS: calls, SETUP_LOG: "/dev/null", FAIL_WAIT: "1", SETUP_ENDED: ended };
+      const result = runFrom(f.clone, f.dir, [...OWNER, "--backups"], env, RECORDING_DOCKER);
+      const backups = / --profile backups up -d /.test(readFileSync(calls, "utf8"));
+      assert.equal(result.status, Number(ended), result.stderr);
+      assert.equal(backups, ended === "0", "what follows setup only runs after a good one");
+      assert.equal(/ready\. Open/.test(result.stdout), ended === "0");
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true });
+    }
   }
 });

@@ -306,8 +306,16 @@ if ! compose up -d "${BUILD_FLAG[@]}"; then
   start_failed "the stack did not start."
 fi
 
+# `up` has usually waited for setup already. Compose before 5.6 only looks for a
+# running container and calls that an error, so ask Docker how it ended.
+setup_succeeded() {
+  local container
+  if compose wait setup 2>/dev/null; then return 0; fi
+  container="$(compose ps -a -q setup)"
+  [ -n "$container" ] && [ "$(docker wait "$container")" = 0 ]
+}
 log "waiting for first-run setup (idempotent)…"
-if ! compose wait setup; then
+if ! setup_succeeded; then
   start_failed "setup failed."
 fi
 

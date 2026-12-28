@@ -236,7 +236,7 @@ installed() {
   git clone --quiet --branch "v$TO" "$WORK/origin.git" "$SERVER"
   for attempt in first second; do
     started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    AULORA_IMAGE_REGISTRY="$MIRROR" "$SERVER/install.sh" --name "$team" \
+    AULORA_IMAGE_REGISTRY="$MIRROR" "$SERVER/install.sh" --name "$team" --backups \
       --email first@example.test --password "$words" > "$WORK/new-$attempt.log" 2>&1 ||
       bad "install.sh failed the $attempt time"
     healthy
@@ -252,6 +252,8 @@ installed() {
   done
   [ "$(sign_in "${words% *}")" = 401 ] || bad "another password was not refused"
   [ "$(version)" = "$TO" ] || bad "the new server reports $(version)"
+  # The last thing that install.sh starts.
+  [ "$(state backup .State.Status)" = running ] || bad "the backup runner was not started"
   curl -fsS http://127.0.0.1:3210/api/query -H 'content-type: application/json' \
     -d '{"path":"server:publicConfig","args":{},"format":"json"}' |
     jq -e --arg team "$team" '.value.name == $team' > /dev/null || bad "the workspace has another name"
