@@ -37,7 +37,7 @@ impl Fake {
             return Err(DriveError::Denied);
         }
         let mut state = self.state();
-        let id = format!("made-{:05}", state.next_id);
+        let id = format!("made-{}-{:05}", state.drive, state.next_id);
         state.next_id += 1;
         state.free_ids.insert(id.clone(), call.grant.clone());
         drop(state);

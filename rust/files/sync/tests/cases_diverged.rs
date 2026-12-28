@@ -351,3 +351,65 @@ both!(reminders_come_until_somebody_resolves_it, |shared| {
     world.run().await;
     assert_eq!(reminders(&world), 2);
 });
+
+/// The ID on record for the link's copy.
+async fn journalled(world: &World) -> Option<String> {
+    let rows = world
+        .texts("SELECT drive_file FROM drive_copies WHERE link_id=$1")
+        .await;
+    assert!(rows.len() <= 1, "{rows:?}");
+    rows.into_iter().next()
+}
+
+// Whoever takes over goes on with the ID that is on record. A second row, or a
+// second file, would leave the conflict stuck or the copy doubled.
+both!(
+    death_while_the_copy_is_made_takes_up_its_own_row,
+    |shared| {
+        let base = Base::new().await;
+        // Each step, and whether the ID is on record by then.
+        let steps = [
+            ("call generate an ID", false),
+            ("answer generate an ID", false),
+            ("journal the copy", false),
+            ("call start create", true),
+            ("answer start create", true),
+            ("call send the copy", true),
+            ("answer send the copy", true),
+            ("record the copy", true),
+            ("link the copy", true),
+            ("journal the copy's access", true),
+            ("call give access", true),
+            ("answer give access", true),
+            ("record the copy's access", true),
+        ];
+        let mut made = std::collections::BTreeSet::new();
+        for (nth, (step, recorded)) in steps.into_iter().enumerate() {
+            base.retire_all().await;
+            let shape = Shape {
+                shared,
+                seed: 1 + nth as u64,
+                ..Shape::default()
+            };
+            let mut world = World::shaped(base.clone(), shape).await;
+            world.fake.allow(&world.drive_file, theo(), Role::Reader);
+            world.fake.edit(&world.drive_file, &pdf(B));
+            world.save(&pdf(A)).await;
+            world.engine.poll().await.unwrap();
+            assert!(world.die_at(step, 0).await, "never at {step}");
+            let before = journalled(&world).await;
+            assert_eq!(before.is_some(), recorded, "at {step}");
+            world.run().await;
+            let copy = world.fake.copy().expect("one copy");
+            assert_eq!(journalled(&world).await.as_ref(), Some(&copy));
+            if recorded {
+                assert_eq!(before.as_ref(), Some(&copy), "after death at {step}");
+            }
+            assert_eq!(world.fake.head_bytes(&copy), pdf(A));
+            assert_eq!(world.fake.seen_by(&copy), ["theo@example.test Reader"]);
+            assert!(world.status().await.copy.unwrap().delivered, "{step}");
+            world.check().await;
+            assert!(made.insert(copy), "Drive gives no ID twice");
+        }
+    }
+);

@@ -179,6 +179,8 @@ impl World {
         let clock = Clock::at(START);
         let fake = Arc::new(Fake::new(clock.clone()));
         fake.audit_with(base.pool.clone());
+        // Worlds on one database have a seed each.
+        fake.state().drive = shape.seed;
         let drive_file = format!(
             "syn-{}-file-{}",
             if shape.shared { "sd" } else { "md" },

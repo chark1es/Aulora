@@ -263,6 +263,9 @@ pub struct State {
     pub wrong: BTreeSet<(String, String)>,
     /// What the synthetic cleanup took away.
     pub deleted: Vec<String>,
+    /// Which Drive this is, of those that tests have beside each other. Google gives
+    /// no file ID twice, so its IDs have to differ from every other's.
+    pub drive: u64,
     /// Generated and not used yet, and for which grant.
     pub free_ids: BTreeMap<String, String>,
     /// Addresses that Drive will share nothing with.
@@ -350,6 +353,7 @@ impl Default for State {
             pin_limit: 200,
             wrong: BTreeSet::new(),
             deleted: Vec::new(),
+            drive: 0,
             free_ids: BTreeMap::new(),
             unshareable: BTreeSet::new(),
             exposed: BTreeSet::new(),
