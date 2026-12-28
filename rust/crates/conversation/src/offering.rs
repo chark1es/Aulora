@@ -1,10 +1,10 @@
 //! What to choose from while someone writes: names behind `@` or `#`, and emojis behind `:`.
+use crate::codes;
 use aulora_client_chat::{
     Names,
     mentions::{Offer, Token, complete, offers, token},
 };
 use aulora_client_emoji::{Support, Tone};
-use aulora_conversation::codes;
 use std::ops::Range;
 
 /// How many emojis are offered for a code.
@@ -17,7 +17,7 @@ enum What {
 }
 
 /// What someone is naming right now, and what it can be.
-pub(super) struct Naming {
+pub struct Naming {
     what: What,
     pub found: Vec<Offer>,
     /// For a code, the emoji of each.

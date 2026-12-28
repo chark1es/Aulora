@@ -1,0 +1,200 @@
+//! From a view to the server and back, through real accounts and their connection.
+
+use aulora_account::{Accounts, Chance, Do, Event, Kept, Now as Clock, Saved};
+use aulora_api::{Server, files::Shelf, identity::Device};
+use aulora_api_client::{Origin, Reply, Secret};
+use aulora_client_files::viewer::{Can, Pdf};
+use aulora_storage::Store;
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+use crate::{
+    tests::{file, id, store},
+    *,
+};
+
+fn chance() -> Chance {
+    static LAST: AtomicU64 = AtomicU64::new(1 << 32);
+    Chance {
+        unit: || 1.,
+        bytes: || {
+            let mut bytes = [0; 64];
+            bytes[..8].copy_from_slice(&LAST.fetch_add(1, Relaxed).to_be_bytes());
+            Some(bytes)
+        },
+    }
+}
+
+const NOW: Clock = Clock {
+    ticks: 0,
+    unix: 1_800_000_000_000,
+};
+
+struct App {
+    accounts: Accounts,
+    runner: Runner,
+    keeper: Keeper,
+    store: Store,
+    socket: u64,
+    frames: Vec<Value>,
+    /// Ticket and path of each request.
+    asked: Vec<(u64, String)>,
+    says: Vec<Say>,
+}
+
+impl App {
+    fn new() -> Self {
+        let (mut accounts, _) = Accounts::new(Device::default(), chance());
+        accounts.shown(true, NOW);
+        let mira = Kept {
+            origin: Origin::parse("https://chat.example.org").unwrap(),
+            user: id("mira"),
+            session: id("s1"),
+            token: Secret::new("t0ken"),
+        };
+        let saved = Saved {
+            accounts: vec![mira],
+            visit: None,
+        };
+        let first = accounts.handle(Event::Recalled(Ok(saved)), NOW);
+        let number = accounts.all()[0].number;
+        let can = Can {
+            edit: true,
+            pdf: Pdf::Server,
+        };
+        let (runner, step) = Runner::new(&mut accounts, number, id("mira"), can, NOW);
+        let mut this = Self {
+            accounts,
+            runner,
+            keeper: Keeper::default(),
+            store: store(),
+            socket: 0,
+            frames: vec![],
+            asked: vec![],
+            says: vec![],
+        };
+        this.carry(first);
+        this.take(step);
+        this.settle();
+        let welcome = Server::Welcome {
+            epoch: 1,
+            user: id("mira"),
+            session: id("s1"),
+        };
+        this.hear(welcome);
+        this
+    }
+
+    fn carry(&mut self, dos: Vec<Do>) {
+        for one in dos {
+            match one {
+                Do::Open { socket, .. } => self.socket = socket,
+                Do::Frame { text, .. } => self.frames.push(serde_json::from_str(&text).unwrap()),
+                Do::Send { ticket, ask, .. } => self.asked.push((ticket, ask.path)),
+                _ => {}
+            }
+        }
+    }
+
+    fn take(&mut self, step: Step) {
+        self.carry(step.dos);
+        self.says.extend(step.says);
+        for job in step.jobs {
+            if let Some(back) = self.keeper.run(&mut self.store, job) {
+                let step = self.runner.back(&mut self.accounts, back, NOW);
+                self.take(step);
+            }
+        }
+    }
+
+    fn settle(&mut self) {
+        loop {
+            let told = self.accounts.told();
+            if told.is_empty() {
+                return;
+            }
+            for told in told {
+                let step = self.runner.told(&mut self.accounts, &told, NOW);
+                self.take(step);
+            }
+        }
+    }
+
+    fn happens(&mut self, event: Event) {
+        let dos = self.accounts.handle(event, NOW);
+        self.carry(dos);
+        self.settle();
+    }
+
+    fn hear(&mut self, frame: Server) {
+        let socket = self.socket;
+        self.happens(Event::Received { socket, frame });
+    }
+
+    fn frame(&self, key: &str, value: &str) -> &Value {
+        let found = self.frames.iter().find(|frame| frame[key] == value);
+        found.unwrap_or_else(|| panic!("no {value} in {:?}", self.frames))
+    }
+}
+
+#[test]
+fn a_view_gets_its_list_and_changes_a_file() {
+    let mut app = App::new();
+    let step = app.runner.call(&mut app.accounts, NOW, |drive, now| {
+        drive.open_list(&Shelf::Mine, now)
+    });
+    app.take(step);
+    app.settle();
+    app.frame("stream", "files:user:mira");
+    app.hear(Server::Snapshot {
+        stream: "files:user:mira".into(),
+        head: 1,
+        data: json!({"files": [file("a", 1)], "next": null}),
+    });
+    let files = app.runner.drive().list(&Shelf::Mine).unwrap().files().len();
+    assert_eq!(files, 1);
+    let (act, step) = app.runner.with(&mut app.accounts, NOW, |drive, now| {
+        drive.change(&id("a"), Change::Delete, now)
+    });
+    app.take(step);
+    app.settle();
+    let op = app.frame("name", "files.delete")["op"].clone();
+    let done = json!({"type": "done", "op": op, "output": null});
+    app.hear(serde_json::from_value(done).unwrap());
+    let result = Ok(());
+    assert!(app.says.contains(&Say::Acted { act, result }));
+}
+
+#[test]
+fn files_that_are_opened_later_know_that_there_is_a_connection() {
+    let mut app = App::new();
+    let number = app.accounts.all()[0].number;
+    let can = Can {
+        edit: true,
+        pdf: Pdf::Server,
+    };
+    let (later, _) = Runner::new(&mut app.accounts, number, id("mira"), can, NOW);
+    assert!(later.drive().is_online());
+}
+
+#[test]
+fn a_request_beside_the_connection_finds_its_way_back() {
+    let mut app = App::new();
+    let step = app.runner.call(&mut app.accounts, NOW, Drive::ask_picks);
+    app.take(step);
+    app.settle();
+    let at = app
+        .asked
+        .iter()
+        .position(|(_, path)| path == "/v2/files/drive/picked");
+    let (ticket, _) = app.asked.remove(at.unwrap());
+    app.happens(Event::Replied {
+        ticket,
+        reply: Some(Reply {
+            status: 200,
+            body: "[]".into(),
+        }),
+        refused: None,
+    });
+    assert_eq!(app.runner.drive().google().picks(), Some(&[][..]));
+}

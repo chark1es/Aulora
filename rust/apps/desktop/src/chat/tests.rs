@@ -7,7 +7,7 @@ use super::{
 use crate::{
     desktop::{
         Desktop,
-        tests::{start, type_in, windows},
+        tests::{BUSY, start, type_in, windows},
     },
     people::id_of,
 };
@@ -19,7 +19,7 @@ use aulora_api::{
     chat::{ChannelSnapshot, Located, Mentions, Replies, ThreadView, Window as Messages},
 };
 use aulora_api_client::{Origin, Reply, Secret};
-use aulora_client_chat::text::Unsendable;
+use aulora_client_chat::{text::Unsendable, unread::Total};
 use aulora_ui_gpui::Shell;
 use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
 use jiff::civil::date;
@@ -67,7 +67,7 @@ pub(crate) struct Stage {
     pub(crate) puts: Vec<(u64, Vec<u8>)>,
     /// Tickets of files that were asked for.
     pub(crate) fetches: Vec<u64>,
-    _events: async_channel::Receiver<crate::Event>,
+    pub(crate) events: async_channel::Receiver<crate::Event>,
 }
 
 impl Stage {
@@ -91,7 +91,7 @@ impl Stage {
             asked: vec![],
             puts: vec![],
             fetches: vec![],
-            _events: events,
+            events,
         };
         let mira = Kept {
             origin: Origin::parse("https://chat.example.org").unwrap(),
@@ -320,6 +320,17 @@ impl Stage {
             self.press("tab", cx);
         }
         panic!("Tab never came to {name}, only to {passed:?}");
+    }
+
+    /// What of the conversation someone sees, if they see it.
+    pub(crate) fn within(&self, cx: &mut TestAppContext) -> Option<Vec<String>> {
+        let window = self.window;
+        window.update(cx, |_, w, _| w.activate_window()).unwrap();
+        cx.run_until_parked();
+        let seen = window.update(cx, |shell, w, cx| shell.in_front(w, cx));
+        let seen = seen.unwrap().pop()?;
+        assert_eq!(seen.route.id(), Some("general"));
+        Some(seen.within)
     }
 
     /// The operations with this name that went out.
@@ -719,6 +730,50 @@ fn a_link_to_a_reply_opens_its_thread(cx: &mut TestAppContext) {
     assert!(page.contains("Where do we meet?"), "{page}");
     let there = stage.focused(cx);
     assert!(there.contains("At the boat house"), "{there}");
+    assert_eq!(stage.within(cx), Some(vec!["m1".to_owned()]));
+}
+
+#[gpui::test]
+fn the_app_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let quit = |cx: &mut TestAppContext| {
+        cx.update(|cx| stage.desktop.request_quit(cx));
+        cx.run_until_parked();
+    };
+    BUSY.set(Some("A card is still being moved."));
+    quit(cx);
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Quit Aulora before everything has arrived?");
+    assert_eq!(detail, "A card is still being moved.");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    // It has arrived, so there is nothing to ask any more.
+    BUSY.set(None);
+    quit(cx);
+    assert!(!cx.has_pending_prompt() && crate::session::has_agreed());
+}
+
+#[gpui::test]
+fn whoever_knows_more_says_what_waits(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let total = Total {
+        for_you: 3,
+        activity: true,
+    };
+    cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        let before = stage.people.read(cx).profile().servers[0].for_you;
+        assert_eq!(before, 0);
+        stage.people.update(cx, |people, cx| {
+            people.set_waiting(number, total, cx);
+            // Nobody has this one.
+            people.set_waiting(number + 1, total, cx);
+        });
+        let profile = stage.people.read(cx).profile();
+        assert_eq!(profile.servers[0].for_you, 3);
+        assert!(profile.servers[0].unread);
+    });
 }
 
 #[gpui::test]
@@ -1031,6 +1086,168 @@ fn files_are_chosen_sent_shown_and_saved(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn someone_is_asked_before_a_place_can_leave(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("aulora-place-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // What cameras store without developing it can't be cleaned.
+    let source = folder.join("lake.tif");
+    let mut raw = b"II*\0\x08\0\0\0".to_vec();
+    raw.resize(64, 0);
+    std::fs::write(&source, raw).unwrap();
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "How was it?")], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.tab_to("Add files", cx);
+    stage.press("enter", cx);
+    cx.simulate_path_prompt_response(move |_| Some(vec![source]));
+    stage.wait("the question", cx, |this, cx| {
+        this.page(cx).contains("Send anyway: lake.tif")
+    });
+    stage.tab_to("Message", cx);
+    type_in(stage.window, "At the lake", cx);
+    let asks = |stage: &Stage, cx: &mut TestAppContext| {
+        stage.press("enter", cx);
+        let there = stage.focused(cx);
+        assert!(there.starts_with("lake.tif. "), "{there}");
+        assert!(there.contains("leaves after your answer"), "{there}");
+        assert!(stage.left("attachments.start").is_empty());
+        assert!(!stage.page(cx).contains("Not sent yet"));
+    };
+    asks(&stage, cx);
+    // They change their mind, and everything is still there.
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "Message");
+    assert!(!stage.page(cx).contains("leaves after your answer"));
+    asks(&stage, cx);
+    stage.tab_to("Send anyway: lake.tif", cx);
+    stage.press("enter", cx);
+    stage.wait("the upload", cx, |this, _| {
+        !this.left("attachments.start").is_empty()
+    });
+    assert_eq!(stage.focused(cx), "Message");
+    let page = stage.page(cx);
+    assert!(page.contains("Not sent yet: At the lake"), "{page}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[gpui::test]
+fn a_film_plays_in_its_row_until_a_call_begins_or_its_message_goes(cx: &mut TestAppContext) {
+    use aulora_player::{Frame, Look, Order, State, fixtures};
+    // From here on no player of this computer is asked.
+    assert!(fixtures::played().is_empty());
+    let film = fixtures::samples::film(b"avc1", 1, false);
+    let mut stage = Stage::new(cx);
+    let theirs = Message {
+        attachments: vec![id("f1"), id("f2")],
+        ..message(1, "theo", "The lake")
+    };
+    stage.has(vec![theirs.clone()], 1, cx);
+    stage.name_everyone(cx);
+    let about = |id: &str, name: &str, size: usize| {
+        json!({"id": id, "uploader": "theo", "size": size, "name": name,
+            "mime": "video/mp4", "dimensions": null, "blurhash": null, "createdAt": 0,
+            "url": format!("/v2/attachments/content/{id}"), "thumbnailUrl": null})
+    };
+    let list = b"#EXTM3U\nhttps://example.org/a.ts\n".to_vec();
+    let all = json!([
+        about("f1", "lake.mp4", film.len()),
+        about("f2", "list.mp4", list.len())
+    ]);
+    stage.answer("attachments.get", &all, cx);
+    stage.page(cx);
+    let arrives = |stage: &mut Stage, bytes: Vec<u8>, cx: &mut TestAppContext| {
+        stage.wait("the download", cx, |this, _| !this.fetches.is_empty());
+        let event = Event::Fetched {
+            ticket: stage.fetches.remove(0),
+            status: 206,
+            bytes: Some(Bytes(bytes)),
+        };
+        stage.happens(event, cx);
+    };
+    stage.tab_to("Message", cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("Play lake.mp4", cx);
+    stage.press("enter", cx);
+    // The keyboard stays where the button was.
+    assert_eq!(stage.focused(cx), "Stop loading lake.mp4");
+    arrives(&mut stage, film, cx);
+    stage.wait("the player", cx, |_, _| !fixtures::played().is_empty());
+    let player = fixtures::played().remove(0);
+    assert_eq!(player.orders().last(), Some(&Order::Play));
+    // Nothing of the name that somebody sent is on the disk.
+    let copy = player.path();
+    assert!(copy.ends_with("Aulora.mp4") && copy.exists());
+    player.says(Look {
+        state: State::Playing,
+        at: 12.,
+        length: Some(60.),
+        ..Look::default()
+    });
+    player.shows(Frame {
+        wide: 2,
+        high: 2,
+        bytes: vec![9; 16],
+    });
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.run_until_parked();
+    let page = stage.page(cx);
+    assert!(page.contains("0:12 of 1:00"), "{page}");
+    assert_eq!(stage.focused(cx), "Pause lake.mp4");
+    stage.press("enter", cx);
+    assert_eq!(player.orders(), [Order::Pause]);
+    stage.tab_to("Position in lake.mp4", cx);
+    stage.press("right", cx);
+    assert_eq!(player.orders(), [Order::Seek(17.)]);
+    stage.tab_to("Volume", cx);
+    stage.press("home", cx);
+    assert_eq!(player.orders(), [Order::Volume(0.)]);
+
+    // A list of addresses with the name of a film never reaches a player.
+    stage.tab_to("Play list.mp4", cx);
+    stage.press("enter", cx);
+    arrives(&mut stage, list, cx);
+    stage.wait("the refusal", cx, |this, cx| {
+        this.page(cx).contains("can’t play this kind of file")
+    });
+    assert_eq!(fixtures::played().len(), 1);
+    assert_eq!(stage.focused(cx), "Try again list.mp4");
+
+    stage.press("shift-tab", cx);
+    stage.tab_to("Play lake.mp4", cx);
+    stage.press("enter", cx);
+    player.orders();
+    let begins = aulora_ui_gpui::CallState {
+        active: true,
+        ..Default::default()
+    };
+    let call = aulora_ui_gpui::Call {
+        state: begins,
+        place: "Tiles".into(),
+        server: "s".into(),
+        route: aulora_workspace::Route::home("chat").unwrap(),
+        elapsed: Duration::ZERO,
+    };
+    let window = stage.window;
+    window
+        .update(cx, |shell, _, cx| shell.show_call(Some(call), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(player.orders(), [Order::Pause]);
+
+    let gone = Message {
+        deleted_at: Some(1_800_000_900_000),
+        body: None,
+        attachments: vec![],
+        ..theirs
+    };
+    stage.event(11, &gone, cx);
+    stage.page(cx);
+    cx.run_until_parked();
+    assert!(!player.is_open() && !copy.exists());
+}
+
+#[gpui::test]
 fn a_picture_opens_in_place_of_the_conversation_and_leads_back(cx: &mut TestAppContext) {
     let mut png = vec![];
     let picture = image::RgbaImage::from_pixel(3, 2, image::Rgba([9, 8, 7, 255]));
@@ -1069,6 +1286,7 @@ fn a_picture_opens_in_place_of_the_conversation_and_leads_back(cx: &mut TestAppC
     stage.tab_to("Show lake.png", cx);
     stage.press("enter", cx);
     assert_eq!(stage.focused(cx), "Picture lake.png");
+    assert_eq!(stage.within(cx), None, "nobody sees the messages");
     let page = stage.page(cx);
     assert!(page.contains("1 of 2") && page.contains("Loading…"));
     assert!(

@@ -1,10 +1,14 @@
 //! Files of messages between the disk, the screen and the server. `aulora-conversation`
 //! decides about all of them. This only reads, writes and draws, away from the main thread.
 use super::{People, Talking};
-use crate::{disk, picture};
 use aulora_api::{Id, attachments::Variant};
 use aulora_client_files::words::clean;
-use aulora_conversation::{About, Added, Part, Read, Slot};
+use aulora_conversation::{About, Added, Part, Pressed, Read, Slot};
+use aulora_local_files::{
+    disk::{self, Chosen},
+    picture,
+};
+use aulora_player::LocalCopy;
 use gpui::{Context, RenderImage};
 use std::{
     path::{Path, PathBuf},
@@ -49,6 +53,11 @@ pub(super) enum Sink {
         file: Id,
         /// Nothing while a part of it is being written.
         save: Arc<Mutex<Option<disk::Save>>>,
+    },
+    Play {
+        file: Id,
+        /// The same.
+        copy: Arc<Mutex<Option<LocalCopy>>>,
     },
 }
 
@@ -104,7 +113,10 @@ impl People {
             let picked = looks.await;
             let _ = this.update(cx, |this, cx| {
                 this.talk(number, cx, |talks, accounts, now| match picked {
-                    Ok(picked) => talks.picked(accounts, file, picked, now),
+                    Ok(Chosen { picked, asks: true }) => {
+                        talks.ask_about(accounts, file, picked, now)
+                    }
+                    Ok(Chosen { picked, .. }) => talks.picked(accounts, file, picked, now),
                     Err(why) => talks.lost(accounts, file, why, now),
                 });
             });
@@ -115,6 +127,48 @@ impl People {
     pub fn remove_file(&mut self, number: u64, file: u64, cx: &mut Context<Self>) {
         self.talk(number, cx, |talks, accounts, now| {
             talks.remove(accounts, file, now)
+        });
+    }
+
+    /// Someone sends a file although it may say where it was taken.
+    pub fn send_anyway(&mut self, number: u64, file: u64, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.send_anyway(accounts, file, now)
+        });
+    }
+
+    /// The first file in this place that somebody has to answer for.
+    pub fn question(&self, number: u64, channel: &Id, slot: &Slot) -> Option<u64> {
+        self.talking.get(&number)?.talks.question(channel, slot)
+    }
+
+    /// Whether what is written there leaves by itself after the last answer.
+    pub fn is_wanted(&self, number: u64, channel: &Id, slot: &Slot) -> bool {
+        let talking = self.talking.get(&number);
+        talking.is_some_and(|talking| talking.talks.is_wanted(channel, slot))
+    }
+
+    /// Someone presses Send. This says what that means now.
+    pub fn press_send(
+        &mut self,
+        number: u64,
+        channel: &Id,
+        slot: &Slot,
+        cx: &mut Context<Self>,
+    ) -> Pressed {
+        let mut pressed = Pressed::Send;
+        self.talk(number, cx, |talks, accounts, now| {
+            let (means, step) = talks.press_send(accounts, channel, slot, now);
+            pressed = means;
+            step
+        });
+        pressed
+    }
+
+    /// They don't want to send it any more, and the question stays.
+    pub fn take_back(&mut self, number: u64, channel: &Id, slot: &Slot, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.take_back(accounts, channel, slot, now)
         });
     }
 
@@ -129,7 +183,15 @@ impl People {
         for read in reads {
             let wanted = read.clone();
             let executor = cx.background_executor();
-            let reads = executor.spawn(async move { disk::read(&wanted) });
+            let reads = executor.spawn(async move {
+                let Read {
+                    source,
+                    variant,
+                    bytes,
+                    ..
+                } = wanted;
+                disk::read(&source, variant, bytes)
+            });
             cx.spawn(async move |this, cx| {
                 let bytes = reads.await;
                 let _ = this.update(cx, |this, cx| {
@@ -243,7 +305,7 @@ impl People {
         drop_images(gone.into_iter().collect(), cx);
     }
 
-    fn load(
+    pub(super) fn load(
         &mut self,
         number: u64,
         file: &Id,
@@ -339,6 +401,10 @@ impl People {
                 Some(Sink::Save { file, save }) => {
                     let (file, save) = (file.clone(), save.clone());
                     self.write_part(number, file, save, part, cx);
+                }
+                Some(Sink::Play { file, copy }) => {
+                    let (file, copy) = (file.clone(), copy.clone());
+                    self.copy_part(number, file, copy, part, cx);
                 }
                 None => {}
             }
@@ -452,7 +518,7 @@ impl People {
         }
     }
 
-    fn forget_load(&mut self, number: u64, load: u64) {
+    pub(super) fn forget_load(&mut self, number: u64, load: u64) {
         if let Some(talking) = self.talking.get_mut(&number) {
             talking.talks.stop(load);
             talking.loads.remove(&load);

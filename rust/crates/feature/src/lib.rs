@@ -65,6 +65,8 @@ pub enum Order {
 pub trait Backend: 'static {
     /// The account of a server in the shell, by the ID it has there.
     fn number(&self, server: &str, cx: &App) -> Option<u64>;
+    /// The other way round.
+    fn server(&self, number: u64, cx: &App) -> Option<SharedString>;
     fn accounts<'a>(&self, cx: &'a App) -> Option<&'a Accounts>;
     /// Who the account is, once its server said so.
     fn me<'a>(&self, number: u64, cx: &'a App) -> Option<&'a Me>;
@@ -337,6 +339,54 @@ pub fn account(server: &str, cx: &App) -> Option<Access> {
     Some(Access { hub, number })
 }
 
+/// The same by the number that it has in [`Accounts`].
+pub fn numbered(number: u64, cx: &App) -> Option<Access> {
+    let hub = hub(cx)?;
+    hub.read(cx).backend.accounts(cx)?.account(number)?;
+    Some(Access { hub, number })
+}
+
+/// Everything that the accounts told, of all of them and in order. For what belongs to the app
+/// and not to one account, such as notices. Otherwise use [`Access::hear`]. Nothing in an app
+/// without accounts.
+pub fn hear_all<T: 'static>(
+    cx: &mut Context<T>,
+    mut f: impl FnMut(&mut T, &Told, &mut Context<T>) + 'static,
+) -> Option<Subscription> {
+    let hub = hub(cx)?;
+    Some(cx.subscribe(&hub, move |this, _, heard: &Heard, cx| {
+        f(this, &heard.0[heard.1], cx);
+    }))
+}
+
+/// All accounts, to read. For the same: what belongs to the app and not to one of them.
+pub fn accounts(cx: &App) -> Option<&Accounts> {
+    let backend = hub(cx)?.read(cx).backend.clone();
+    backend.accounts(cx)
+}
+
+/// The clocks of this computer, as the accounts count.
+pub fn now(cx: &App) -> Option<Now> {
+    let backend = hub(cx)?.read(cx).backend.clone();
+    Some(backend.now(cx))
+}
+
+/// Lets all accounts decide something, and carries it out. The same as [`Access::run`] for one.
+pub fn decide<R>(
+    cx: &mut App,
+    decide: impl FnOnce(&mut Accounts, Now) -> (R, Vec<Do>),
+) -> Option<R> {
+    let backend = hub(cx)?.read(cx).backend.clone();
+    let mut result = None;
+    let decide = |accounts: &mut Accounts, now| {
+        let (found, dos) = decide(accounts, now);
+        result = Some(found);
+        dos
+    };
+    backend.decide(Box::new(decide), cx);
+    result
+}
+
 /// One account, for a feature. It stays the same one for as long as someone is signed in, and
 /// never becomes another person's.
 #[derive(Clone)]
@@ -349,6 +399,11 @@ impl Access {
     /// Names the account in [`Accounts`] until the app ends.
     pub fn number(&self) -> u64 {
         self.number
+    }
+
+    /// Its ID in the shell, for a link.
+    pub fn server(&self, cx: &App) -> Option<SharedString> {
+        self.backend(cx).server(self.number, cx)
     }
 
     fn backend(&self, cx: &App) -> Rc<dyn Backend> {
@@ -617,15 +672,7 @@ impl Access {
         decide: impl FnOnce(&mut Accounts, Now) -> (R, Vec<Do>),
     ) -> Option<R> {
         self.workspace(cx)?;
-        let mut result = None;
-        let backend = self.backend(cx);
-        let decide = |accounts: &mut Accounts, now| {
-            let (found, dos) = decide(accounts, now);
-            result = Some(found);
-            dos
-        };
-        backend.decide(Box::new(decide), cx);
-        result
+        self::decide(cx, decide)
     }
 
     /// Everything that the accounts told about this one, in order, and what names no account,
