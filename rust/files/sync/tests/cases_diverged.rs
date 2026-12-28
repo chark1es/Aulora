@@ -331,8 +331,7 @@ both!(
         let engine = &world.engine;
         engine.review(&world.mira, &world.link, gap).await.unwrap();
         world.run().await;
-        // Drive's head is what was sent, which a pull finds beside the resolution.
-        world.resolve_all().await;
+        // A pull finds the resolution's bytes as Drive's head: both sides have them.
         converged(&world, "synthetic-merged").await;
     }
 );

@@ -8,9 +8,10 @@ use super::{
 };
 use crate::{
     Drive, Error,
+    rules::pull::Pair,
     store::{self, LinkState},
 };
-use aulora_files::{Capture, Holder, Import, ObjectStore};
+use aulora_files::{Capture, Hold, Holder, Import, ObjectStore};
 use sha2::{Digest, Sha256};
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
@@ -33,6 +34,15 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         if remote.content == side.content {
             return self.same_side(claim, remote).await;
+        }
+        let resolved = link.divergence.as_ref().filter(|d| d.resolved_by.is_some());
+        if let Some(divergence) = resolved {
+            let (head, content) = self.local(holder, link).await?;
+            if content == remote.content {
+                return self
+                    .has_resolution(claim, remote, divergence.id, head)
+                    .await;
+            }
         }
         let identity = format!("{}\0{}\0{}", link.id, link.drive_file, remote.head.revision);
         let hash: String = Sha256::digest(identity)[..20]
@@ -75,6 +85,43 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             files.import(holder, command, &remote.bytes, &attach).await
         };
         self.imported(claim, done).await
+    }
+
+    /// Drive's head has the resolution's bytes, however they came there: a stable
+    /// read of them is what a delivery would have led to.
+    async fn has_resolution(
+        &self,
+        claim: &Claim,
+        remote: &Remote,
+        divergence: i64,
+        aulora: i64,
+    ) -> Result<Pulled, Error> {
+        let mut db = self.begin().await?;
+        let (file, held) = (&claim.link.file, super::deliver::held_for(divergence));
+        aulora_files::hold_in(&mut db, file, aulora, Hold::PendingDelivery, &held).await?;
+        let link = store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let seen = &claim.link.against().0.drive_revision;
+        let same = link.divergence.as_ref().is_some_and(|d| {
+            d.id == divergence
+                && d.delivered.is_none()
+                && d.resolved_by.is_some()
+                && d.side.drive_revision == *seen
+        });
+        if !same || link.state == LinkState::Stopped {
+            db.rollback().await?;
+            return Ok(Pulled::Again("the link changed during the pull"));
+        }
+        let pair = Pair {
+            revision: aulora,
+            drive_revision: remote.head.revision.clone(),
+            content: remote.content.clone(),
+        };
+        let (drive, version) = (&pair.drive_revision, remote.head.version);
+        store::set_imported(&mut db, &link.id, &link.drive_file, drive, aulora, None).await?;
+        store::set_delivered(&mut db, divergence, &pair, version).await?;
+        store::settle(&mut db, &link.id, self.now()).await?;
+        self.commit(db, "record the delivery").await?;
+        Ok(Pulled::Finished)
     }
 
     /// Drive wrote the bytes that its side had already.

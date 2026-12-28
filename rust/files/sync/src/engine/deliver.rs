@@ -213,7 +213,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 }
 
-fn held_for(divergence: i64) -> String {
+pub(super) fn held_for(divergence: i64) -> String {
     format!("delivery:{divergence}")
 }
 
