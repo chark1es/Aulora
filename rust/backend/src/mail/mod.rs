@@ -8,9 +8,11 @@ mod send;
 mod settings;
 
 pub(crate) use letter::{Letter, address};
-pub(crate) use settings::configured;
+pub(crate) use settings::{configured, fingerprint};
 
-use crate::{Address, Caller, Ctx, Error, Job, Module, Result, Run, State, access, limit};
+use crate::{
+    Address, Caller, Ctx, Error, Job, Module, Result, Run, State, access, http::Body, limit,
+};
 use aulora_api::identity::{ChangeMail, GetMailSettings, TestMail, path};
 use aulora_crypto::Context;
 use axum::{Json, Router, extract::State as Shared, routing::post};
@@ -77,7 +79,7 @@ async fn test(
     Shared(state): Shared<State>,
     caller: Caller,
     from: Address,
-    Json(wire): Json<TestMail>,
+    Body(wire): Body<TestMail>,
 ) -> Result<Json<()>> {
     let now = state.now();
     let mut db = state.pool().acquire().await?;
@@ -115,20 +117,22 @@ pub(crate) async fn send_test(state: &State, caller: Option<Caller>, to: &str) -
     ctx.commit().await
 }
 
-/// Whether the relay answers, or what is wrong, in words for people.
-pub(crate) async fn reach(state: &State) -> std::result::Result<(), String> {
+/// Whether the relay answers and, if asked, takes the sign-in. Otherwise what
+/// is wrong, in words for people.
+pub(crate) async fn reach(state: &State, sign_in: bool) -> std::result::Result<(), String> {
     let config = async {
         let mut db = state.pool().acquire().await?;
         configured(state, &mut db).await
     };
     let config = config.await.map_err(|e| e.into_failure().message)?;
-    send::reach(&config).await.map_err(|e| e.message().into())
+    let reached = send::reach(&config, sign_in).await;
+    reached.map_err(|e| e.message().into())
 }
 
 async fn change(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<ChangeMail>,
+    Body(wire): Body<ChangeMail>,
 ) -> Result<Json<()>> {
     let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
     let now = ctx.now;

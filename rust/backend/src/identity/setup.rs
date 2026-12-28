@@ -5,7 +5,7 @@ use super::{
     sessions::{self, Proof},
     settings,
 };
-use crate::{Address, Ctx, Error, Result, State, access, mail};
+use crate::{Address, Ctx, Error, Result, State, access, http::Body, mail};
 use aulora_api::{
     Id,
     identity::{Claim, Setup},
@@ -101,7 +101,7 @@ pub(super) async fn claim(
     client: Client,
     address: Address,
     Shared(state): Shared<State>,
-    Json(wire): Json<Claim>,
+    Body(wire): Body<Claim>,
 ) -> Result<Response> {
     let minimum = {
         let mut db = state.pool().acquire().await?;

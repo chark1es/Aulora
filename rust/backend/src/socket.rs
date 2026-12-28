@@ -7,8 +7,10 @@
 //! command answers only after the longer [`SETTLE`](crate::SETTLE). This
 //! assumes that no process is paused between its deadline check and the write
 //! for longer than the difference.
-use crate::{Caller, Error, Result, State, View, command, hub::Wake, module::Event};
-use aulora_api::{Client, Code, Id, MAX_CLIENT_FRAME, MAX_SERVER_FRAME, Server};
+use crate::{
+    Caller, Error, Result, State, View, command, hub::Wake, module::Event, people::Connection,
+};
+use aulora_api::{Client, Code, Id, MAX_LARGE_FRAME, MAX_SERVER_FRAME, Server};
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     response::Response,
@@ -39,8 +41,8 @@ const BATCH: i64 = 100;
 const SIGNALS_PER_SECOND: u32 = 20;
 
 pub(crate) fn upgrade(ws: WebSocketUpgrade, state: State, caller: Caller) -> Response {
-    ws.max_message_size(MAX_CLIENT_FRAME)
-        .max_frame_size(MAX_CLIENT_FRAME)
+    ws.max_message_size(MAX_LARGE_FRAME)
+        .max_frame_size(MAX_LARGE_FRAME)
         .write_buffer_size(0)
         .max_write_buffer_size(MAX_SERVER_FRAME + 1024)
         .on_upgrade(move |ws| async move {
@@ -62,6 +64,7 @@ struct Peer {
     subscriptions: BTreeMap<String, Subscription>,
     heard: Instant,
     signals: (Instant, u32),
+    connection: Connection,
 }
 
 struct Batch {
@@ -82,6 +85,7 @@ impl Peer {
     fn new(ws: WebSocket, state: State, caller: Caller) -> Self {
         let now = Instant::now();
         Self {
+            connection: Connection::new(&state, &caller),
             ws,
             state,
             caller,
@@ -100,6 +104,7 @@ impl Peer {
             session: self.caller.session.clone(),
         };
         self.send(&welcome).await?;
+        self.connection.open().await;
         let mut tick = interval_at(Instant::now() + TICK, TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -188,6 +193,13 @@ impl Peer {
     }
 
     async fn input(&mut self, text: &str) -> anyhow::Result<()> {
+        if !command::fits(&self.state, text.as_bytes()) {
+            let op = command::head(text.as_bytes()).and_then(|head| Id::new(head["op"].as_str()?));
+            return match op {
+                Some(op) => self.answer(op, Err(Error::too_large())).await,
+                None => self.send(&Server::Invalid).await,
+            };
+        }
         let Ok(frame) = serde_json::from_str::<Client>(text) else {
             return self.send(&Server::Invalid).await;
         };
@@ -217,6 +229,12 @@ impl Peer {
                 Ok(())
             }
             Client::Signal { stream, kind, data } => self.signal(stream, kind, data).await,
+            Client::Activity { active } => {
+                if self.may_signal() {
+                    self.connection.active(active).await;
+                }
+                Ok(())
+            }
             Client::Ping => self.send(&Server::Pong).await,
         }
     }

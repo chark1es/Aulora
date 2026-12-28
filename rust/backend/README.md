@@ -40,6 +40,7 @@ with other content is a conflict. A refused command leaves nothing behind.
 
 - Check access inside the command, every time. Being signed in proves only who it is.
 - Lock policy rows first, then your rows by table and key. Streams are locked on commit.
+- A frame has at most 256 KB. Set `LARGE` for a command that carries a whole document.
 - Announce changes with `ctx.emit`. Event data is stored unencrypted, so put IDs in it and
   read the content in `Stream::hydrate`.
 - After changing what someone may see, call `ctx.access_changed`. If the command takes
@@ -56,6 +57,8 @@ table as `dead`.
 
 **Settings and requests.** Read variables with `state.env()` and call other servers with
 `state.outbound()`, so that tests can replace both. Outbound requests follow no redirect.
+Owners can change [some variables](src/administration/README.md) in the app. Read those with
+`administration::environment`.
 
 **Rate limits by address.** Extract `Address`. It believes `X-Forwarded-For` only from the
 proxies in `AULORA_TRUSTED_PROXIES`, a list of addresses or CIDR ranges. Without that setting
@@ -63,12 +66,20 @@ everyone behind a proxy shares the proxy's limit. IPv6 counts by /64.
 
 **Secrets.** Seal them with `state.keys()` under a `Context` that names what they belong to. Never
 put a password, code or token into a command: its receipt keeps a copy of the output for 31 days.
-Use a route instead. Never store a plain hash of something that a person could guess, such as text, a
+Use a route instead. Take its JSON with `http::Body` and never with axum's `Json`, whose refusal quotes
+what was sent. Never store a plain hash of something that a person could guess, such as text, a
 short code or an address. `state.keys().fingerprint` makes one that needs the server's key.
 
 **People.** Check `access` for what someone may do. For a sensitive change also call
 `identity::confirmed`, which wants a password or second factor from the last ten minutes. Send
 mail with `mail::enqueue` inside the transaction.
+
+**Notices.** To wake people's devices, call `notifications::notify` in the transaction of what
+happened, see [its guide](src/notifications/README.md#send-a-notice).
+
+**Addresses from people.** Mark a request with `Request::public` when a person chose its address, and
+check the address with `outbound::public_url` when it is saved. It then can't reach the server's own
+network. `Outbound::deliver` also says after a failure whether the request may have arrived.
 
 **Append-only tables.** List them with `Module::append_only`, and the serving role can't change
 their rows.
@@ -77,7 +88,13 @@ their rows.
 guide](../../docs/rust-redesign/import.md#add-an-importer-for-a-feature) shows how, and lists what is missing.
 
 **Endings.** Implement `Cleanup` for rows that belong to a session or a person, such as push
-tokens. It runs when a session ends and when an account is deleted.
+tokens. It runs when a session ends and when an account is deleted. `Cleanup::access` runs before
+every commit that called `ctx.access_changed`. Use it for what stays open outside the database, such
+as a seat in a call, or runs on in it, such as a timer. Streams and queries check access themselves
+and don't need it.
+
+**Optional features.** `Module::capability_if` announces a feature only on a server that has its
+settings.
 
 **Errors.** `Error::not_found` covers both missing and hidden. A failure's message is shown to
 people, so never put internal detail or private text in it.

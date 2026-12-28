@@ -311,7 +311,6 @@ impl Cleanup for Personal {
 /// Creates or changes a bot's membership. A bot never gets the everyone role:
 /// it holds exactly `grants`, in `channels` or, with `None`, wherever they
 /// reach. The caller has checked that its user may grant them.
-#[allow(dead_code)] // The bots package calls it.
 pub(crate) async fn save_bot(
     ctx: &mut Ctx,
     bot: &Id,
@@ -356,8 +355,19 @@ pub(crate) async fn save_bot(
     Ok(())
 }
 
+/// Shows a bot under its name in lists and mentions.
+pub(crate) async fn name_bot(ctx: &mut Ctx, bot: &Id, name: &str) -> Result<()> {
+    change(ctx.db()).await?;
+    sqlx::query("UPDATE members SET nickname = $2 WHERE user_id = $1 AND bot_grants IS NOT NULL")
+        .bind(bot.as_str())
+        .bind(name)
+        .execute(ctx.db())
+        .await?;
+    member_changed(ctx, bot);
+    Ok(())
+}
+
 /// Ends a bot's membership.
-#[allow(dead_code)] // The bots package calls it.
 pub(crate) async fn remove_bot(ctx: &mut Ctx, bot: &Id) -> Result<()> {
     change(ctx.db()).await?;
     end_membership(ctx, bot).await

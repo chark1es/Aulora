@@ -6,7 +6,7 @@ use super::{
     store::Store,
 };
 use crate::{
-    Outbound, Request, State,
+    Env, Outbound, Request, State, administration,
     keys::{explain, may_pass},
     mail,
 };
@@ -20,7 +20,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum Level {
+pub(crate) enum Level {
     Ok,
     /// Works, and shouldn't stay like this.
     Warning,
@@ -30,7 +30,7 @@ pub(super) enum Level {
 }
 
 #[derive(Debug, Serialize)]
-pub(super) struct Finding {
+pub(crate) struct Finding {
     pub what: &'static str,
     pub level: Level,
     pub detail: String,
@@ -44,15 +44,30 @@ fn finding(what: &'static str, level: Level, detail: impl Into<String>) -> Findi
     }
 }
 
-pub(super) async fn examine(state: &State) -> Vec<Finding> {
+/// How hard to try.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Effort {
+    /// Someone asked: it signs in to the mail relay and sends data through the
+    /// call relay, for which it joins an empty LiveKit room.
+    Full,
+    /// By itself, every now and then. It joins no room, and says nothing about
+    /// a call relay that could only be judged by trying it.
+    Regular { sign_in: bool },
+}
+
+pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     // A held server still has to find out what works, so this uses the real
     // network. It sends nothing that has an effect.
-    let outbound = Outbound::system();
+    let outbound = match state.held() {
+        Some(_) => Outbound::system(),
+        None => state.outbound().clone(),
+    };
+    let env = environment(state).await;
     let (stored, relayed, livekit, turn) = tokio::join!(
         storage(state),
-        push(state, &outbound),
+        push(state, &env, &outbound),
         calls(state, &outbound),
-        relays(state),
+        relays(state, &env, effort == Effort::Full),
     );
     let mut findings = vec![version(state)];
     findings.extend(trial(state).await);
@@ -60,11 +75,21 @@ pub(super) async fn examine(state: &State) -> Vec<Finding> {
     findings.extend(encryption(state));
     findings.push(queue(state).await);
     findings.push(stored);
-    findings.push(smtp(state).await);
+    let sign_in = !matches!(effort, Effort::Regular { sign_in: false });
+    findings.push(smtp(state, sign_in).await);
     findings.extend([relayed, livekit]);
     findings.extend(turn);
     findings.push(backups(state).await);
     findings
+}
+
+/// With what owners changed. Without a database it's what the deployment set.
+async fn environment(state: &State) -> Env {
+    let env = async {
+        let mut db = state.pool().acquire().await?;
+        administration::environment(state, &mut db).await
+    };
+    env.await.unwrap_or_else(|_| state.env().clone())
 }
 
 fn version(state: &State) -> Finding {
@@ -150,7 +175,10 @@ async fn database(state: &State) -> Vec<Finding> {
     findings
 }
 
-fn encryption(state: &State) -> Vec<Finding> {
+/// Reads what the server holds in memory, so it is always current. A version that
+/// can't be used is broken, also while the server keeps trying: whether anything
+/// still needs it is only known after reading every table and stored file.
+pub(crate) fn encryption(state: &State) -> Vec<Finding> {
     let active = state.keys().active_version();
     let describe = |key: aulora_crypto::Readiness| {
         let role = if active.as_ref() == Some(&key.version) {
@@ -247,12 +275,17 @@ async fn storage(state: &State) -> Finding {
     }
 }
 
-async fn smtp(state: &State) -> Finding {
-    match mail::reach(state).await {
-        Ok(()) => finding(
+async fn smtp(state: &State, sign_in: bool) -> Finding {
+    match mail::reach(state, sign_in).await {
+        Ok(()) if sign_in => finding(
             "mail",
             Level::Ok,
             "the relay answers and accepts the sign-in",
+        ),
+        Ok(()) => finding(
+            "mail",
+            Level::Ok,
+            "the relay answers, and it accepted the last sign-in",
         ),
         Err(why) => finding(
             "mail",
@@ -262,11 +295,15 @@ async fn smtp(state: &State) -> Finding {
     }
 }
 
-async fn push(state: &State, outbound: &Outbound) -> Finding {
-    let Some(address) = state.env().get("PUSH_RELAY_URL") else {
-        return finding("push relay", Level::Off, "PUSH_RELAY_URL isn't set");
+async fn push(state: &State, env: &Env, outbound: &Outbound) -> Finding {
+    let Some(relay) = administration::push_relay(env, &state.settings().origin) else {
+        return finding(
+            "push relay",
+            Level::Off,
+            "it is turned off, or PUSH_RELAY_URL and PUSH_RELAY_TOKEN aren't both set",
+        );
     };
-    let url = format!("{}/health", address.trim_end_matches('/'));
+    let url = format!("{}/health", relay.url);
     match outbound.send(Request::get(url)).await {
         Ok(reply) if reply.ok() => finding("push relay", Level::Ok, "answers"),
         Ok(reply) => finding(
@@ -374,9 +411,9 @@ fn relay_address(url: &str) -> Option<Address> {
     Some(Address { host, port, tls })
 }
 
-async fn relays(state: &State) -> Vec<Finding> {
+async fn relays(state: &State, env: &Env, try_them: bool) -> Vec<Finding> {
     const WHAT: &str = "call relay";
-    let Some(list) = state.env().get("TURN_URLS") else {
+    let Some(list) = env.get("TURN_URLS") else {
         return vec![finding(
             WHAT,
             Level::Off,
@@ -407,6 +444,9 @@ async fn relays(state: &State) -> Vec<Finding> {
             "it wasn't tried, because that needs a LiveKit that LIVEKIT_API_URL reaches over \
              plain http, such as the bundled one",
         )];
+    }
+    if !try_them {
+        return Vec::new();
     }
     let mut findings = Vec::new();
     for address in &addresses {

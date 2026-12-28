@@ -21,7 +21,7 @@ pub(super) async fn claimed(db: &mut PgConnection) -> Result<bool> {
     )
 }
 
-pub(super) async fn load(db: &mut PgConnection) -> Result<Settings> {
+pub(crate) async fn load(db: &mut PgConnection) -> Result<Settings> {
     let value: Value = sqlx::query_scalar("SELECT settings FROM workspace")
         .fetch_one(db)
         .await?;
@@ -185,6 +185,10 @@ impl Handle for UpdateSettings {
         }
         save(ctx.db(), &next).await?;
         ctx.emit(WORKSPACE, "workspace", json!({}));
+        let calls = |s: &Settings| (s.voice_enabled, s.video_enabled, s.screen_share_enabled);
+        if calls(&next) != calls(&before) {
+            ctx.access_changed(None);
+        }
         let changed = changes(&serde_json::to_value(before)?, &serde_json::to_value(next)?);
         audit(ctx, "server.updateSettings", None, changed).await
     }

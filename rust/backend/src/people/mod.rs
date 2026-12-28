@@ -1,0 +1,92 @@
+//! Who people are and whether they are there: profiles, the member directory,
+//! private notes and presence. See the README beside this file.
+mod notes;
+mod presence;
+mod profiles;
+mod stream;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use presence::{Connection, Connections, Standing, standings};
+#[allow(unused_imports)] // For files and bots.
+pub(crate) use profiles::{is_avatar, set_avatar, set_bot_name};
+
+use crate::{Cleanup, Ctx, Module, Result, State};
+use aulora_api::{Id, people as api};
+use aulora_crypto::Context;
+use serde_json::json;
+
+const PEOPLE: &str = "people";
+
+pub fn module() -> Module {
+    Module::new()
+        .migration(
+            600,
+            "people",
+            include_str!("../../migrations/0600_people.sql"),
+        )
+        .stream::<stream::People>()
+        .job::<presence::Settle>()
+        .job::<presence::Sweep>()
+        .cleanup::<Personal>()
+        .command::<api::SetName>()
+        .command::<api::SetBio>()
+        .command::<api::RemoveAvatar>()
+        .command::<api::SetStatus>()
+        .command::<api::SetStatusText>()
+        .command::<api::WriteNote>()
+        .query::<api::GetProfile>()
+        .query::<api::PeopleById>()
+        .query::<api::Directory>()
+        .query::<api::Sections>()
+        .query::<api::GetPresence>()
+        .query::<api::GetStatus>()
+        .query::<api::GetNote>()
+        .query::<api::Notes>()
+}
+
+fn profile_changed(ctx: &mut Ctx, user: &Id) {
+    ctx.emit(PEOPLE, "profile", json!({"id": user}));
+}
+
+/// Tells the other devices of the same account.
+fn tell(ctx: &mut Ctx, user: &Id, kind: &'static str, data: serde_json::Value) {
+    ctx.emit(format!("user:{user}"), kind, data);
+}
+
+fn seal(state: &State, context: &Context, text: &str) -> Result<String> {
+    let sealed = state.keys().seal_string(context, text);
+    Ok(sealed.map_err(anyhow::Error::from)?)
+}
+
+/// `None` if it can't be opened. One damaged text must not hide a whole list.
+fn open(state: &State, context: &Context, what: &str, sealed: &str) -> Option<String> {
+    match state.keys().open_string(context, sealed) {
+        Ok(text) => Some(text),
+        Err(e) => {
+            eprintln!("a stored {what} can't be opened: {e}");
+            None
+        }
+    }
+}
+
+/// Removes everything here that is about a deleted account, also what others
+/// noted about it, as in 1.x.
+struct Personal;
+impl Cleanup for Personal {
+    async fn account(ctx: &mut Ctx, user: &Id) -> Result<()> {
+        // Presence first, because a socket locks it before its connections.
+        for sql in [
+            "DELETE FROM presence WHERE user_id = $1",
+            "DELETE FROM presence_connections WHERE user_id = $1",
+            "DELETE FROM profiles WHERE user_id = $1",
+            "DELETE FROM member_notes WHERE author_id = $1 OR about_id = $1",
+        ] {
+            sqlx::query(sql)
+                .bind(user.as_str())
+                .execute(ctx.db())
+                .await?;
+        }
+        Ok(())
+    }
+}

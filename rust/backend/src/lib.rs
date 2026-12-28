@@ -5,11 +5,19 @@ extern crate self as aulora_backend;
 
 mod access;
 mod address;
+mod administration;
 mod base;
+mod board;
+mod bots;
+mod calendar;
+mod calls;
 mod chat;
 mod command;
+mod connections;
+mod content;
 mod env;
 mod error;
+mod github;
 mod http;
 mod hub;
 mod identity;
@@ -18,11 +26,15 @@ mod installation;
 mod jobs;
 mod keys;
 mod legacy;
+mod licensing;
 pub mod limit;
 mod mail;
 mod module;
+mod notes;
+mod notifications;
 pub mod operations;
 mod outbound;
+mod people;
 mod roles;
 mod session;
 mod socket;
@@ -30,10 +42,13 @@ mod socket;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod support;
+mod trouble;
 mod view;
 mod waiting;
+mod webhooks;
 
 pub use address::{Address, Proxies};
+pub use calls::{Admission, CallInfo, CallMoment, CallWatch, Silencer, Unheard, without_speak};
 pub use chat::{Happening, MessageHook, Posted};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
@@ -42,7 +57,9 @@ pub use http::COOKIE;
 pub use identity::{issue_setup_token, recover_factor, seed_owner};
 pub use jobs::{Run, run_next, spawn_workers};
 pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
-pub use outbound::{HttpClient, Outbound, Reply, Request, Sending, Unreachable};
+pub use outbound::{
+    Delivering, Exchanging, HttpClient, Outbound, Reply, Request, Sending, Undelivered, Unreachable,
+};
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
 pub use waiting::start_serving;
@@ -78,11 +95,23 @@ pub(crate) const VERSION: &str = match option_env!("AULORA_VERSION") {
 pub fn modules() -> Vec<Module> {
     let mut modules = vec![
         access::module(),
+        calls::module(),
         identity::module(),
         import::module(),
         mail::module(),
         chat::module(),
+        notifications::module(),
+        people::module(),
+        board::module(),
+        notes::module(),
+        connections::module(),
+        github::module(),
+        calendar::module(),
+        bots::module(),
+        webhooks::module(),
         operations::module(),
+        administration::module(),
+        licensing::module(),
     ];
     modules.extend(rehearsal());
     modules
@@ -207,6 +236,7 @@ struct Inner {
     settings: Settings,
     keys: Keyring,
     providers: identity::Cache,
+    connections: people::Connections,
     held: Option<String>,
 }
 
@@ -240,6 +270,10 @@ impl State {
     }
     pub(crate) fn providers(&self) -> &identity::Cache {
         &self.0.providers
+    }
+    /// The sockets of this process, for presence.
+    pub(crate) fn connections(&self) -> &people::Connections {
+        &self.0.connections
     }
     pub(crate) fn registry(&self) -> &Registry {
         &self.0.registry
@@ -387,7 +421,7 @@ async fn build(
         eprintln!("nothing is sent to the outside: {reason}");
         settings.outbound = Outbound::held();
     }
-    let registry = Registry::new(&mut modules);
+    let registry = Registry::new(&mut modules, &settings.env);
     let hub = Hub::start(&pool)
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -398,6 +432,7 @@ async fn build(
         settings,
         keys,
         providers: identity::Cache::default(),
+        connections: people::Connections::default(),
         held,
     }));
     let router = modules

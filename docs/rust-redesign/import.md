@@ -25,7 +25,7 @@ thrown away.
    | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
 4. Write the new server's settings without starting it: `auloractl install --no-start`. See
-   [the deployment guide](../../rust/deploy/README.md#moving-from-1x).
+   [the deployment guide](../../rust/deploy/README.md#moving-from-aulora-1).
 5. Import, then verify:
 
    ```sh
@@ -38,6 +38,8 @@ thrown away.
 6. Start the server with `auloractl install` where only you can reach it. Sign in, read some history and
    send a test mail. New accounts can't join before a test mail was accepted.
 7. Send traffic to the new server. Keep the old one frozen and offline until you no longer need it.
+8. Revoke typed invite codes that are still open, such as `welcome-team`, and make new ones. The export
+   and old backups hold hashes that confirm a guess, so otherwise delete those copies first.
 
 Don't start the server yourself between steps 4 and 6, for example with `docker compose up`. A server that
 starts on the empty database makes it unusable for the import.

@@ -70,7 +70,7 @@ around the network. `NODE_IP` is the only exception, and never a range. `TURN_UR
 that the apps can reach. `auloractl check` sends
 data through the relay to LiveKit and back.
 
-## Moving from 1.x
+## Moving from Aulora 1
 
 [The guide](../../docs/rust-redesign/import.md) says what to export, which old settings to bring, and
 what changes for people. On the new machine:

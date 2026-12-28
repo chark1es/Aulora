@@ -558,6 +558,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-api-client"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-backend"
 version = "0.1.0"
 dependencies = [
@@ -570,6 +579,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "httpdate",
+ "jiff 0.2.46",
  "lettre",
  "md-5 0.10.6",
  "rand 0.9.5",
@@ -585,6 +595,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "unicode-normalization",
  "url",
  "zip",
 ]
@@ -3635,6 +3646,7 @@ checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
 dependencies = [
  "jiff-core 0.1.8",
  "jiff-static 0.2.46",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
  "js-sys",
  "log",
