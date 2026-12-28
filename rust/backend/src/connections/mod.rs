@@ -11,6 +11,7 @@ mod visit;
 
 #[allow(unused_imports)] // `operations` shows it to operators.
 pub(crate) use app::setup;
+pub(crate) use aulora_api::connections::Access;
 pub(crate) use grant::{Answer, Token, Trouble, Whose, call, still};
 pub(crate) use provider::{GITHUB_API, GOOGLE_API, access as allows, configured};
 
@@ -21,7 +22,7 @@ use crate::{
 use aulora_api::{
     Id,
     connections::{
-        Access, Account, Activate, Connection, Connections, Discard, Disconnect, GetSetup, Lost,
+        Account, Activate, Connection, Connections, Discard, Disconnect, GetSetup, Lost,
         RemoveGithubApp, Service, State as Standing, path,
     },
 };
