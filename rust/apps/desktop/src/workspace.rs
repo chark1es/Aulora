@@ -7,6 +7,7 @@ use crate::{
 };
 use aulora_account::{Account, Entry, Group, GroupKind, Standing};
 use aulora_api::{Id, chat::Unread};
+use aulora_client_chat::unread::label;
 use aulora_ui_gpui::{
     Field,
     features::{Feature, Host, Manifest, Place, Screen},
@@ -20,6 +21,7 @@ use gpui::{
 use std::{collections::HashSet, rc::Rc};
 
 const GONE: &str = "This conversation isn’t here. It may be gone, or you may not see it any more.";
+const FOR_YOU: &str = "For you";
 const SEARCH: &str = "Search messages";
 const EMPTY: &str = "There is nothing here yet that you can see.";
 
@@ -90,6 +92,12 @@ impl Screen for WorkspaceScreen {
         let chat = view.chat.as_ref().map(|chat| chat.focus_handle(cx));
         let find = || view.find.as_ref().map(|find| find.focus_handle(cx));
         chat.or_else(find).unwrap_or_else(|| view.focus.clone())
+    }
+    fn within(&self, cx: &App) -> Option<Vec<String>> {
+        match &self.0.read(cx).chat {
+            Some(chat) => chat.read(cx).within(),
+            None => Some(vec![]),
+        }
     }
     /// The place in a conversation is one of its messages.
     fn show(&self, anchor: &str, cx: &mut App) {
@@ -351,6 +359,27 @@ impl WorkspaceView {
         )
     }
 
+    /// The way to everything that waits. It is always there, so that the list doesn't jump.
+    fn for_you(&self, account: &Account, cx: &Context<Self>) -> Stateful<Div> {
+        let count = self.people.read(cx).waiting(account).for_you;
+        let spoken = match count {
+            0 => FOR_YOU.to_owned(),
+            count => format!("{FOR_YOU}, {} waiting", label(count)),
+        };
+        let look = kit::Row {
+            count,
+            ..kit::Row::default()
+        };
+        let id = self.host.control_id("workspace.page.for-you");
+        kit::row(self.host.colors(cx), id, FOR_YOU, spoken, look).on_click(cx.listener(
+            |this, event: &ClickEvent, w, cx| {
+                if let Some(route) = aulora_for_you::route() {
+                    this.host.open(&route, place_of(event, cx), w, cx);
+                }
+            },
+        ))
+    }
+
     fn list(&self, account: &Account, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.host.colors(cx);
         let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));
@@ -362,10 +391,15 @@ impl WorkspaceView {
             } else {
                 "Nothing here has that in its name."
             };
-            kit::muted(colors, words)
+            // It appears while someone types in the field above it.
+            kit::status(colors, id("nothing"), words, false).text_size(kit::small())
         });
         // Whoever looks for something finds it in closed groups, too.
         let searches = !phrase.trim().is_empty();
+        let named = FOR_YOU
+            .to_lowercase()
+            .contains(&phrase.trim().to_lowercase());
+        let for_you = named.then(|| self.for_you(account, cx));
         let groups = groups.into_iter().map(|group| {
             let key = key_of(&group);
             let open = searches || !self.closed.contains(&key);
@@ -388,6 +422,7 @@ impl WorkspaceView {
         let groups: Vec<_> = groups.collect();
         kit::side_list(colors, id("list"), "Conversations")
             .child(self.filter.show_bare(colors, w, cx))
+            .children(for_you)
             .children(nothing)
             .children(groups)
     }
@@ -415,7 +450,7 @@ impl WorkspaceView {
         };
         let column = kit::column()
             .child(kit::title(id("title"), title))
-            .child(kit::text(way_in(account)))
+            .child(kit::paragraph(id("way"), way_in(account)))
             .children(status)
             .when(!banned, |x| {
                 x.child(self.invite.show(colors, w, cx)).child(button(
@@ -459,11 +494,14 @@ impl WorkspaceView {
         let trouble = trouble(account);
         let trouble = trouble.map(|words| kit::status(colors, id("link"), words, false));
         let column = if self.channel.is_some() {
-            kit::column().child(kit::text(GONE))
+            kit::column().child(kit::paragraph(id("gone"), GONE))
         } else {
             kit::column()
                 .child(kit::title(id("title"), account.name().to_owned()))
-                .child(kit::text("Choose a conversation from the list."))
+                .child(kit::paragraph(
+                    id("choose"),
+                    "Choose a conversation from the list.",
+                ))
         };
         page.child(column.children(trouble)).into_any_element()
     }

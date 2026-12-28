@@ -1,0 +1,294 @@
+//! What someone chose for this device alone. The rest is on the server, see
+//! [`Choices`](crate::Choices).
+
+use aulora_api::notifications::{Dnd, Reason};
+use serde::{Deserialize, Serialize};
+
+const MINUTE: i64 = 60_000;
+const DAY: i64 = 24 * 60;
+
+/// How much a notice shows. Others may see the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Content {
+    #[default]
+    Full,
+    /// Who and where, and nothing of what they wrote.
+    Who,
+    /// Only that there is something.
+    Nothing,
+}
+
+/// What can be heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Cue {
+    Message,
+    /// Someone is named, or it is meant for them.
+    Mention,
+    /// Goes on until the call is answered or over.
+    Ring,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Sounds {
+    pub message: bool,
+    pub mention: bool,
+    pub ring: bool,
+    /// In percent.
+    pub volume: u8,
+}
+
+impl Default for Sounds {
+    fn default() -> Self {
+        Self {
+            message: true,
+            mention: true,
+            ring: true,
+            volume: 70,
+        }
+    }
+}
+
+impl Sounds {
+    pub fn has(&self, cue: Cue) -> bool {
+        self.volume > 0
+            && match cue {
+                Cue::Message => self.message,
+                Cue::Mention => self.mention,
+                Cue::Ring => self.ring,
+            }
+    }
+}
+
+/// Hours in which this device says nothing. They can go past midnight, and then belong to
+/// the day on which they begin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Hours {
+    pub on: bool,
+    /// One bit for each day. The lowest is Monday.
+    pub days: u8,
+    /// In minutes after midnight. If both are the same, it is the whole day.
+    pub from: u16,
+    pub to: u16,
+}
+
+impl Default for Hours {
+    fn default() -> Self {
+        Self {
+            on: false,
+            days: 0b111_1111,
+            from: 22 * 60,
+            to: 8 * 60,
+        }
+    }
+}
+
+impl Hours {
+    fn on_day(&self, day: i64) -> bool {
+        self.days >> day.rem_euclid(7) & 1 == 1
+    }
+
+    /// When the quiet hours that this local minute is in are over. `minute` counts from the
+    /// Monday of some week.
+    fn over(&self, minute: i64) -> Option<i64> {
+        if !self.on {
+            return None;
+        }
+        let (from, to) = (i64::from(self.from), i64::from(self.to));
+        let length = if to > from {
+            to - from
+        } else {
+            to + DAY - from
+        };
+        let today = minute.div_euclid(DAY);
+        // Those of yesterday may still go on.
+        [today - 1, today]
+            .into_iter()
+            .filter(|day| self.on_day(*day))
+            .map(|day| day * DAY + from)
+            .filter(|start| (*start..start + length).contains(&minute))
+            .map(|start| start + length)
+            .max()
+    }
+
+    /// When the next ones begin.
+    fn next(&self, minute: i64) -> Option<i64> {
+        if !self.on {
+            return None;
+        }
+        let today = minute.div_euclid(DAY);
+        (today..=today + 7)
+            .filter(|day| self.on_day(*day))
+            .map(|day| day * DAY + i64::from(self.from))
+            .find(|start| *start > minute)
+    }
+}
+
+/// The app keeps this for the device, not for an account. It holds nothing private.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    /// Whether the system shows notices of Aulora on this device.
+    pub on: bool,
+    pub content: Content,
+    pub sounds: Sounds,
+    /// Whether the app's icon has a number.
+    pub badge: bool,
+    pub hours: Hours,
+    /// Quiet until then, in Unix milliseconds.
+    pub paused_until: Option<i64>,
+    /// Whether a call still rings while this device is quiet.
+    pub calls_ring: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            on: true,
+            content: Content::default(),
+            sounds: Sounds::default(),
+            badge: true,
+            hours: Hours::default(),
+            paused_until: None,
+            calls_ring: true,
+        }
+    }
+}
+
+/// The local minute, counted from a Monday.
+fn minute(now: i64, zone: i32) -> i64 {
+    // 1 January 1970 was a Thursday.
+    now.div_euclid(MINUTE) + i64::from(zone) + 3 * DAY
+}
+
+fn time(minute: i64, zone: i32) -> i64 {
+    (minute - 3 * DAY - i64::from(zone)) * MINUTE
+}
+
+impl Settings {
+    /// Until when this device is quiet. `zone` is how many minutes the local time is ahead of
+    /// UTC.
+    pub fn quiet_until(&self, now: i64, zone: i32) -> Option<i64> {
+        let paused = self.paused_until.filter(|until| *until > now);
+        let hours = self.hours.over(minute(now, zone));
+        paused.max(hours.map(|over| time(over, zone)))
+    }
+
+    /// When a new answer from [`Settings::quiet_until`] can be expected.
+    pub(crate) fn next_change(&self, now: i64, zone: i32) -> Option<i64> {
+        self.quiet_until(now, zone).or_else(|| {
+            let next = self.hours.next(minute(now, zone))?;
+            Some(time(next, zone))
+        })
+    }
+
+    pub(crate) fn silences(&self, reason: Reason, now: i64, zone: i32) -> bool {
+        let quiet = if self.calls_ring {
+            Dnd::AllButCalls
+        } else {
+            Dnd::Everything
+        };
+        !self.on || self.quiet_until(now, zone).is_some() && quiet.silences(reason)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOUR: i64 = 60 * MINUTE;
+    /// Monday, 4 January 2027, at midnight in UTC.
+    const MONDAY: i64 = 1_799_020_800_000;
+
+    fn at_night() -> Settings {
+        Settings {
+            hours: Hours {
+                on: true,
+                ..Hours::default()
+            },
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn the_test_begins_on_a_monday() {
+        assert_eq!(minute(MONDAY, 0).rem_euclid(7 * DAY), 0);
+    }
+
+    #[test]
+    fn quiet_hours_go_past_midnight() {
+        let settings = at_night();
+        let until = |at| settings.quiet_until(at, 0);
+        assert_eq!(until(MONDAY + 21 * HOUR), None);
+        assert_eq!(until(MONDAY + 22 * HOUR), Some(MONDAY + 32 * HOUR));
+        assert_eq!(until(MONDAY + 31 * HOUR), Some(MONDAY + 32 * HOUR));
+        assert_eq!(until(MONDAY + 32 * HOUR), None);
+        let next = settings.next_change(MONDAY + 9 * HOUR, 0);
+        assert_eq!(next, Some(MONDAY + 22 * HOUR));
+    }
+
+    #[test]
+    fn they_follow_the_local_time() {
+        let settings = at_night();
+        // 21:00 in UTC is 23:00 two hours further east.
+        assert!(settings.quiet_until(MONDAY + 21 * HOUR, 120).is_some());
+        assert!(settings.quiet_until(MONDAY + 23 * HOUR, -120).is_none());
+    }
+
+    #[test]
+    fn a_night_belongs_to_the_day_on_which_it_begins() {
+        let mut settings = at_night();
+        // Only Monday.
+        settings.hours.days = 1;
+        assert!(settings.quiet_until(MONDAY + 23 * HOUR, 0).is_some());
+        assert!(settings.quiet_until(MONDAY + 30 * HOUR, 0).is_some());
+        assert!(settings.quiet_until(MONDAY + 47 * HOUR, 0).is_none());
+        // The night before was Sunday's.
+        assert!(settings.quiet_until(MONDAY + HOUR, 0).is_none());
+        let next = settings.next_change(MONDAY + 47 * HOUR, 0);
+        assert_eq!(next, Some(MONDAY + (7 * 24 + 22) * HOUR));
+        settings.hours.days = 0;
+        assert_eq!(settings.next_change(MONDAY, 0), None);
+    }
+
+    #[test]
+    fn the_same_time_twice_is_the_whole_day() {
+        let mut settings = at_night();
+        (settings.hours.from, settings.hours.to) = (0, 0);
+        assert!(settings.quiet_until(MONDAY, 0).is_some());
+        assert!(settings.quiet_until(MONDAY + 23 * HOUR, 0).is_some());
+    }
+
+    #[test]
+    fn a_pause_ends_by_itself_and_calls_can_come_through() {
+        let mut settings = Settings {
+            paused_until: Some(MONDAY),
+            ..Settings::default()
+        };
+        assert!(settings.silences(Reason::Mention, MONDAY - 1, 0));
+        assert!(!settings.silences(Reason::Call, MONDAY - 1, 0));
+        assert!(!settings.silences(Reason::Mention, MONDAY, 0));
+        settings.calls_ring = false;
+        assert!(settings.silences(Reason::Call, MONDAY - 1, 0));
+        settings.on = false;
+        assert!(settings.silences(Reason::Call, MONDAY, 0));
+    }
+
+    #[test]
+    fn settings_of_an_older_version_keep_what_they_have() {
+        let old: Settings = serde_json::from_str(r#"{"content":"who"}"#).unwrap();
+        assert_eq!(old.content, Content::Who);
+        assert!(old.on && old.badge && old.sounds.has(Cue::Ring));
+    }
+
+    #[test]
+    fn no_volume_is_no_sound() {
+        let mut sounds = Sounds::default();
+        assert!(sounds.has(Cue::Message));
+        sounds.volume = 0;
+        assert!(!sounds.has(Cue::Ring));
+    }
+}

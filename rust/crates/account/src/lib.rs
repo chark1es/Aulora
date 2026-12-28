@@ -9,17 +9,24 @@
 mod account;
 mod client;
 mod counts;
+#[cfg(feature = "device")]
 mod desk;
 mod enter;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
+#[cfg(feature = "device")]
 mod hands;
 mod lists;
+#[cfg(feature = "device")]
 pub mod net;
+#[cfg(feature = "device")]
 mod progress;
 mod refusal;
+#[cfg(feature = "device")]
 pub mod shelf;
+#[cfg(feature = "device")]
 pub mod thread;
+#[cfg(feature = "device")]
 mod vault;
 
 use std::{collections::BTreeMap, fmt, ops::Range};
@@ -31,10 +38,11 @@ use aulora_api_client::{
 };
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "device")]
+pub use self::desk::{Desk, Happened, Setup, Step, Trouble, now};
 pub use self::{
     account::{Account, Kept, Status},
     client::Accounts,
-    desk::{Desk, Happened, Setup, Step, Trouble, now},
     enter::{Act, Enter, Problem, explain},
     lists::{Entry, Group, GroupKind, Lists, Need, Standing},
     refusal::Refusal,
@@ -294,6 +302,10 @@ pub enum Told {
         ticket: u64,
         bytes: Result<Bytes, Failure>,
     },
+    /// The system opened the app with this address, and it isn't the way back of someone who
+    /// signs in. It can be the way back from connecting another service. Any program can open
+    /// such an address, so compare it with the visit that waits, and ignore every other one.
+    Returned { address: Secret },
     /// A sign-in lasts only until the app ends, because it couldn't be saved.
     Unsaved,
     /// Someone signed out here, and the server couldn't be told. The session is still
