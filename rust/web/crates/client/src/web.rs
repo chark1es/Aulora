@@ -1,6 +1,8 @@
 //! Carries out what [`Connection`] decides, in a page.
 use crate::{Connection, Effect, Fetch, Link, News, Reply};
-use aulora_api::{Code, Command, Failure, Id, MAX_CLIENT_FRAME, QUERY, Query, SYNC, Server};
+use aulora_api::{
+    Code, Command, Failure, Id, MAX_CLIENT_FRAME, QUERY, Query, SYNC, Server, identity::GetMe,
+};
 use futures_channel::oneshot;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -347,11 +349,12 @@ impl Live {
             Effect::Probe => {
                 let live = self.clone();
                 spawn_local(async move {
-                    // The server checks the session before it looks at the name.
-                    let path = format!("{QUERY}/session.probe");
-                    let reply = Http::session().post(&path, "{}").await;
-                    // A proxy without its server isn't an answer.
-                    let signed_in = reply.filter(|r| r.status < 500).map(|r| r.status != 401);
+                    let signed_in = match Http::session().ask(&GetMe {}).await {
+                        Ok(_) => Some(true),
+                        Err(failure) if failure.code == Code::SignInRequired => Some(false),
+                        // A proxy without its server isn't an answer.
+                        Err(_) => None,
+                    };
                     live.act(|c, now| c.probed(signed_in, now));
                 });
             }

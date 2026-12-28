@@ -984,6 +984,16 @@ review = "reviewed"
 included = true
 
 [[component]]
+name = "SQLite"
+source = "registry libsqlite3-sys 0.30.1, bundled amalgamation"
+version = "3.46.0"
+license = "Public domain"
+notices = "https://www.sqlite.org/copyright.html"
+obligations = "None. Name it in the third-party notices."
+review = "reviewed"
+included = true
+
+[[component]]
 name = "aiohappyeyeballs"
 source = "https://pypi.org/project/aiohappyeyeballs/2.7.1/"
 version = "2.7.1"
@@ -1152,13 +1162,3 @@ notices = "LICENSE.md"
 obligations = "Existing 1.x fixture dependency only. Preserve copyright and license."
 review = "reviewed"
 included = false
-
-[[component]]
-name = "SQLite"
-source = "registry libsqlite3-sys 0.30.1, bundled amalgamation"
-version = "3.46.0"
-license = "Public domain"
-notices = "https://www.sqlite.org/copyright.html"
-obligations = "None. Name it in the third-party notices."
-review = "reviewed"
-included = true

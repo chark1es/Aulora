@@ -3,16 +3,19 @@ import { expect, start, test } from "./support.mjs";
 
 test("starts, asks for a sign-in and names what is missing", async ({ page, server }) => {
   const errors = [];
+  let signedIn = false;
   page.on("console", (line) => {
-    // The client asks this to learn whether anyone is signed in. The answer is
-    // 401 or, until the server has a query for it, that it doesn't know it.
-    const question = line.location().url.endsWith("/v2/query/session.probe");
-    if (line.type() === "error" && !question) errors.push(`${line.text()} ${line.location().url}`);
+    // The client asks who is signed in, and browsers report the answer
+    // "nobody" as an error. Only that answer, and only before the sign-in.
+    const { url } = line.location();
+    const nobody = !signedIn && url.endsWith("/v2/query/identity.me") && / 401 /.test(line.text());
+    if (line.type() === "error" && !nobody) errors.push(`${line.text()} ${url}`);
   });
   page.on("pageerror", (error) => errors.push(`${error}`));
   await start(page);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sign in to Aulora");
   await server("sign-in");
+  signedIn = true;
   await page.reload();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Aulora");
   await page.goto("/chat/c1");

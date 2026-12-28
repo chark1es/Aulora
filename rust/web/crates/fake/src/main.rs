@@ -6,7 +6,9 @@
 mod tls;
 
 use aulora_api::{
-    CONFIG, Call, Client, Code, Config, DISCOVERY, Discovery, Failure, Id, QUERY, SYNC, Server,
+    CONFIG, Call, Client, Code, Config, DISCOVERY, Discovery, Failure, Id, QUERY, Query, SYNC,
+    Server,
+    identity::{GetMe, Me},
 };
 use axum::{
     Json, Router,
@@ -205,6 +207,19 @@ async fn query(
         .push(json!({"query": name, "cookie": cookie}));
     if !signed_in(&shared, &headers) {
         return sign_in_first();
+    }
+    if name == GetMe::NAME {
+        return Json(Me {
+            user: Id::new("eli").expect("a valid ID"),
+            email: "eli@example.test".into(),
+            email_verified: true,
+            name: "Eli Rowan".into(),
+            has_password: true,
+            providers: vec![],
+            factor: false,
+            backup_codes_left: 0,
+        })
+        .into_response();
     }
     if name != "demo.page" {
         return refuse(StatusCode::NOT_FOUND, Code::NotFound, "Unknown query.");
