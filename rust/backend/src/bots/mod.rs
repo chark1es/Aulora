@@ -6,6 +6,7 @@ mod hosting;
 mod import;
 mod manage;
 mod mcp;
+mod reach;
 mod source;
 mod store;
 mod token;
@@ -68,6 +69,7 @@ pub fn module() -> Module {
         .sealed("bot_events", "emoji", scope::REACTION, "message_id")
         .stream::<Bots>()
         .job::<Prune>()
+        .job::<reach::Farewells>()
         .cleanup::<Personal>()
         .message_hook::<events::Watch>()
         .command::<api::CreateBot>()
@@ -230,15 +232,16 @@ impl Stream for Bots {
     }
 
     async fn snapshot(view: &mut View, _: &str) -> Result<Value> {
-        let state = view.state.clone();
+        let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
         Ok(serde_json::to_value(BotsSnapshot {
-            bots: store::list(view.db()).await?,
+            bots: store::list(view.db(), &user, now).await?,
             runner: hosting::runner(&state, view.db()).await?,
         })?)
     }
 
     async fn hydrate(view: &mut View, _: &str, events: &[Event]) -> Result<Vec<Option<Value>>> {
-        let bots = store::list(view.db()).await?;
+        let (user, now) = (view.caller.user.clone(), view.now);
+        let bots = store::list(view.db(), &user, now).await?;
         events
             .iter()
             .enumerate()

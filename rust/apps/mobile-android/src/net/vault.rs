@@ -144,7 +144,7 @@ pub(super) fn is_final(thrown: &[String]) -> bool {
 }
 
 /// Never leaves half a file, even if the phone goes off.
-fn replace(file: &Path, data: &[u8]) -> std::io::Result<()> {
+pub fn replace(file: &Path, data: &[u8]) -> std::io::Result<()> {
     let part = file.with_extension("part");
     let mut out = fs::File::create(&part)?;
     out.write_all(data)?;

@@ -2,6 +2,7 @@
 use crate::{
     asked::Pick,
     bans::BanDialog,
+    dialogs::{LateDialog, late},
     for_members,
     picker::{Finder, talk_to},
     why::Why,
@@ -17,7 +18,7 @@ use aulora_api::{
     people::{GetNote, GetProfile, Status, WriteNote},
 };
 use aulora_client_settings::terms::TIMEOUTS;
-use aulora_web_identity::{moment, run};
+use aulora_web_identity::{act, moment, run};
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
 use aulora_web_ui::{Confirm, For, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
@@ -66,7 +67,7 @@ fn directory() -> AnyView {
     };
     // Someone who has left, or was removed just now, isn't listed any more.
     let present = move || {
-        let mut present = finder.people.get();
+        let mut present = finder.found();
         workspace().members().with(|members| {
             present.retain(|id| members.get(id).is_none_or(Option::is_some));
         });
@@ -115,6 +116,35 @@ pub fn Presence(user: Id) -> impl IntoView {
     view! { <span class="hint">{shown}</span> }
 }
 
+/// What others see of this account now. It opens what sets that.
+#[component]
+pub fn OwnStatus() -> impl IntoView {
+    let open = RwSignal::new(false);
+    let me = workspace().shell().user();
+    view! {
+        {move || {
+            me.get()
+                .map(|user| {
+                    let named = user.clone();
+                    view! {
+                        <button
+                            class="own-status"
+                            type="button"
+                            aria-haspopup="dialog"
+                            data-tip="Your status"
+                            on:click=move |_| open.set(true)
+                        >
+                            <span>{move || workspace().name(&named)}</span>
+                            " "
+                            <Presence user />
+                        </button>
+                    }
+                })
+        }}
+        {late(LateDialog::Status { open })}
+    }
+}
+
 /// What someone is here, in a few words. Tracks the roles.
 fn standing(member: &MemberView) -> String {
     let mut parts = vec![];
@@ -149,6 +179,29 @@ fn person(shell: Shell, id: Id) -> AnyView {
     });
     let name = move || own.with_value(|id| workspace().name(id));
     let (bio, note) = (RwSignal::new(None::<String>), RwSignal::new(String::new()));
+    // Which version of the note this is, and the words of another device that came between.
+    let (seen, theirs) = (RwSignal::new(None::<i64>), RwSignal::new(None::<String>));
+    let last_online = RwSignal::new(None::<i64>);
+    let offline = Memo::new(move |_| {
+        let presence = own.with_value(|id| workspace().presence(id));
+        presence.is_some_and(|presence| presence.status == Status::Offline)
+    });
+    // Again when they leave, because the time is known only then.
+    Effect::new(move |_| {
+        if !offline.get() {
+            return;
+        }
+        let user = user();
+        spawn_local(async move {
+            if let Ok(profile) = shell.http().ask(&GetProfile { user }).await {
+                last_online.try_set(profile.last_online_at);
+            }
+        });
+    });
+    let last_seen = move || {
+        let at = last_online.get().filter(|_| offline.get())?;
+        Some(view! { <p class="hint">{format!("Last online {}", moment(at))}</p> })
+    };
     let about = user();
     spawn_local(async move {
         let http = shell.http();
@@ -158,6 +211,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
         }
         if let Ok(Some(found)) = http.ask(&GetNote { about }).await {
             note.try_set(found.body.unwrap_or_default());
+            seen.try_set(Some(found.updated_at));
         }
     });
     let save_note = move |event: leptos::ev::SubmitEvent| {
@@ -165,8 +219,48 @@ fn person(shell: Shell, id: Id) -> AnyView {
         let command = WriteNote {
             about: user(),
             body: note.get_untracked(),
+            seen: seen.get_untracked(),
         };
-        run(shell, command, move |()| shell.say("Saved"));
+        spawn_local(async move {
+            if let Some(saved) = act(shell, &command).await {
+                seen.try_set(saved);
+                theirs.try_set(None);
+                shell.say("Saved");
+                return;
+            }
+            // Perhaps because of another device. Then the next save replaces what is shown.
+            let about = command.about.clone();
+            let Ok(found) = shell.http().ask(&GetNote { about }).await else {
+                return;
+            };
+            let now = found.as_ref().map(|found| found.updated_at);
+            if now != command.seen {
+                let text = found.and_then(|found| found.body).unwrap_or_default();
+                seen.try_set(now);
+                theirs.try_set((text != command.body).then_some(text));
+            }
+        });
+    };
+    let meanwhile = move || {
+        theirs.get().map(|text| {
+            let words = if text.is_empty() {
+                "You removed this note on another device. Saving again brings it back."
+            } else {
+                "You wrote this on another device meanwhile. Saving again replaces it."
+            };
+            let shown = text.clone();
+            let take = move |_| {
+                note.set(text.clone());
+                theirs.set(None);
+            };
+            view! {
+                <p role="status">{words}</p>
+                <p>{shown}</p>
+                <button class="button" type="button" on:click=take>
+                    "Use that instead"
+                </button>
+            }
+        })
     };
     let own_page = move || shell.user().get() == Some(user());
     let can = move |permission| workspace().can(permission);
@@ -256,6 +350,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
             <p>
                 <Presence user=user() />
             </p>
+            {last_seen}
             <Show when=move || member.with(|m| matches!(m, Some(None)))>
                 <p>"This person isn't in the workspace any more."</p>
             </Show>
@@ -347,6 +442,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
                 <Show when=move || !own_page()>
                     <form on:submit=save_note>
                         <TextArea label="Your private note" value=note />
+                        {meanwhile}
                         <button class="button" type="submit">
                             "Save the note"
                         </button>

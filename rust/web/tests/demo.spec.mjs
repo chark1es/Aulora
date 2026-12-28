@@ -338,3 +338,70 @@ test("a new release waits for a click", async ({ page, server, browserName }) =>
   await expect(heading(page)).toHaveText("Aulora");
   await expect(page.getByText(/A new version is ready/)).toHaveCount(0);
 });
+
+test("a right click opens a menu that the keys go through", async ({ page, server }) => {
+  await enter(page, server, "/chat");
+  const row = rows(page).last();
+  const menu = page.getByRole("menu", { name: "Actions" });
+  const item = (name) => menu.getByRole("menuitem", { name });
+  await row.click({ button: "right" });
+  await expect(menu.getByRole("menuitem")).toHaveText(["Answer", "Forward", "Archive", "Forget"]);
+  await expect(item("Answer")).toBeFocused();
+  // All of it is on the page, although the row is at the end.
+  const { x, y, width, height } = await menu.boundingBox();
+  const size = page.viewportSize();
+  expect(x >= 0 && y >= 0 && x + width <= size.width && y + height <= size.height).toBe(true);
+  for (const [key, name] of [
+    ["ArrowUp", "Forget"],
+    ["ArrowDown", "Answer"],
+    ["f", "Forward"],
+    ["f", "Forget"],
+    ["Home", "Answer"],
+    ["a", "Archive"],
+  ]) {
+    await page.keyboard.press(key);
+    await expect(item(name)).toBeFocused();
+  }
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(row).toBeFocused();
+  // The key for menus sends the same event, without a pointer.
+  await page.keyboard.press("ArrowUp");
+  // The focus follows with the next frame.
+  await expect(row).not.toBeFocused();
+  const other = rows(page).and(page.locator(":focus"));
+  await expect(other).toHaveCount(1);
+  await other.dispatchEvent("contextmenu");
+  await expect(item("Answer")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Chosen: Forward")).toHaveCount(1);
+  await expect(menu).toHaveCount(0);
+  await expect(other).toBeFocused();
+});
+
+test("a menu goes away with a click elsewhere, and the browser keeps its own", async ({
+  page,
+  server,
+}) => {
+  await enter(page, server, "/chat");
+  const row = rows(page).last();
+  const menu = page.getByRole("menu");
+  await row.click({ button: "right" });
+  await expect(menu).toBeVisible();
+  await composer(page).click();
+  await expect(menu).toHaveCount(0);
+  await expect(composer(page)).toBeFocused();
+  const drawn = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+  await composer(page).click({ button: "right" });
+  await drawn();
+  await expect(menu).toHaveCount(0);
+  await row.click({ button: "right", modifiers: ["Shift"] });
+  await drawn();
+  await expect(menu).toHaveCount(0);
+  // Someone who selected text wants to copy it.
+  await row.locator("p").click({ clickCount: 3 });
+  await row.locator("p").click({ button: "right" });
+  await drawn();
+  await expect(menu).toHaveCount(0);
+});

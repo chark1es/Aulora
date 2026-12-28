@@ -4,18 +4,21 @@
 into them, uploads, downloads, Google Drive, and what the device keeps. It has no thread, clock, network, disk or view.
 The rules for a single file are in [`aulora-client-files`](../client-files/README.md).
 
-**Owner:** the files worker.
+**Owner:** the files worker. [What an app has to build on it](APPS.md), on one page.
 
 | Part | What it does |
 | --- | --- |
 | [`Drive`](src/drive.rs) | Everything together. It is told what happened, and answers with [`Out`](src/lib.rs) |
 | [`Runner`](src/runner.rs) | Joins it with `Accounts`, so that an app only passes things on |
+| [`ledger`](src/ledger.rs) | What is written down, and whether it is on the disk already |
 | [`Keeper`](src/keeper.rs) | Does its work on the account's store, in the store's thread |
 | [`List`](src/lists.rs), [`Search`](src/search.rs) | The open lists, and finding by name |
 | [`Sheet`](src/file.rs) | An open file: content, versions, conflicts, links, and what isn't saved. The pages of a PDF have a view of their own |
 | [`Change`](src/changes.rs), [`saves`](src/saves.rs) | A new name, place or reader; and new content, which has to arrive exactly once |
 | [`uploads`](src/uploads.rs), [`loads`](src/loads.rs) | Files on their way, in either direction |
-| [`Telling`](src/telling.rs) | Which question comes before others can read a picture that says where it was taken |
+| [`Telling`](src/telling.rs) | Which question comes before others can read a picture that somebody adds |
+| [`passing`](src/passing.rs) | The same for one that is here already: the server looks at it, and `Drive::change` waits for the answer |
+| [`Referred`](src/refers.rs) | What a file is called that something else leads to, such as a card |
 | [`Google`](src/google.rs), [`Doc`](src/docs.rs) | Picks, links and notices; and open Google Docs, Sheets and Slides |
 | [`keeps`](src/keeps.rs) | What can be read without a connection |
 
@@ -25,11 +28,14 @@ One `Runner` for each account, where its `Accounts` is, and one `Keeper` beside 
 `Runner::call` let a view use the `Drive`, and everything returns a `Step`. Do all of it before the next call:
 
 1. `dos` go where those of `Accounts` go. On the desktop, `Access::run` does that.
-2. `jobs` go to `Keeper::run`, in the store's thread and in their order. What that returns goes to `Runner::back`.
+2. `jobs` go to `Keeper::run`, in the store's thread and in their order. **What that returns goes to `Runner::back` in
+   any case:** nothing leaves for the server before it. If the store can't run a job, `Job::lost` has the answer.
 3. `disk` is work with files of the device, away from the main thread:
    - `Read`: these bytes of a chosen file, for `Drive::read`. Nothing if the file is gone or has changed since.
-   - `Write`: this part of a download, for `Drive::wrote`. Only after `is_last` may anybody take it for the file.
-   - `Look`: after a restart, how much of an unfinished download is there, for `Drive::there`.
+   - `Reserve`: an unfinished file for one download, that no other one gets. Its place goes to `Drive::reserved`.
+   - `Write`: this part of a download at its place, for `Drive::wrote`. Only after `is_last` may anybody take it for the
+     file.
+   - `Look`: after a restart, how much is at this place, for `Drive::there`.
    - `Free` and `Drop`: a copy, or an unfinished download, that nobody needs any more.
 4. `says` is for the views, in order.
 5. `wake` says when to call `Runner::tick`. It replaces the last one, also with none.
@@ -43,14 +49,23 @@ Lists, files and Google documents are opened by each view and closed by each. Al
 
 - **Nothing typed is lost.** It is written down before it leaves, and is sent again under the same ID, also after a
   restart and without the file being open. If somebody was faster, nothing is saved until the person has looked. When
-  access ends, `Say::Rescue` offers the words, once.
+  access ends, `Drive::rescued` has the words until somebody has taken them, also if nobody had the file open.
+- **Everything that is on its way has a record of its own,** with its ID, what it is based on, its place on the disk and
+  how it stands. **The network comes only after the store has said that the record is on the disk.** So a restart at any
+  moment knows of it. If the device can't write, nothing leaves, and `Drive::is_unkept` says so.
 - **Nothing is made twice.** A file that is made, a new version, and a decision keep their ID until there is an answer.
+  An edit whose outcome nobody knows isn't sent again by itself, also after a restart, and what others wrote over it
+  stays until somebody has looked.
+- **Whoever may only read from now on keeps what they typed.** Before anything of a file goes, `Open` has to say that they
+  can't read it any more.
+- **Two versions of a file on the device never end up in one upload.** It is read once more before a file is made of it.
+- **Nobody new reads a picture that says where it was taken,** unless the person wants that. `Drive::change` can't be used
+  without the question. If nobody could look at the file, nothing is shared.
 - **When access ends, everything goes at once,** on screen and on the device. Only `News::Closed`, "not found" and
   "denied" mean that. A lost connection never does.
 - **Everything says how old it is,** with `Fresh`. What isn't saved yet says so with `Sheet::saving`.
 - **Renaming, moving, sharing and deleting need a connection.** Without one they are refused at once, since nobody knows
   what the file is like when there is one again. Uploads, downloads and typing wait.
-- **A file that changed on the device while it was sent** isn't sent half old and half new. The person chooses it again.
 
 ## What the device keeps
 

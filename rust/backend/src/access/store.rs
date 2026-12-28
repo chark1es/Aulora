@@ -631,15 +631,45 @@ pub(crate) async fn readable_channels(
     now: i64,
 ) -> Result<Vec<Id>> {
     let person = person(db, user, now).await?;
-    let mut seen = seen(db, &person).await?;
+    let read = read(db, &person).await?;
+    Ok(read.into_iter().map(|place| place.id).collect())
+}
+
+async fn read(db: &mut PgConnection, person: &Person) -> Result<Vec<Place>> {
+    let mut seen = seen(db, person).await?;
     seen.retain(|(place, permissions)| place.reads(*permissions));
-    Ok(seen.into_iter().map(|(place, _)| place.id).collect())
+    Ok(seen.into_iter().map(|(place, _)| place).collect())
+}
+
+/// Where a bot reads messages and the other account doesn't. Ask it before somebody
+/// gets to act as the bot, because they read with it. A bot that is switched off counts
+/// as if it were on. The second is whether it is a conversation.
+pub(crate) async fn reads_beyond(
+    db: &mut PgConnection,
+    bot: &Id,
+    other: &Id,
+    now: i64,
+) -> Result<Vec<(Id, bool)>> {
+    let mut bot = person(db, bot, now).await?;
+    if bot.bot.is_none() {
+        return Ok(Vec::new());
+    }
+    bot.member = true;
+    bot.banned = false;
+    let read = read(db, &bot).await?;
+    let theirs = readable_channels(db, other, now).await?;
+    let theirs: HashSet<Id> = theirs.into_iter().collect();
+    Ok(read
+        .into_iter()
+        .filter(|place| !theirs.contains(&place.id))
+        .map(|place| (place.id, place.kind.is_direct()))
+        .collect())
 }
 
 /// Everyone who sees a channel, bots included. Not all of them can read it.
 pub(crate) async fn viewers_of(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<Id>> {
     let audience = audience(db, channel, now).await?;
-    Ok(audience.into_iter().map(|(user, _)| user).collect())
+    Ok(audience.into_iter().map(|one| one.user).collect())
 }
 
 /// Everyone who can read a channel's messages, bots included. Send content to
@@ -649,7 +679,7 @@ pub(crate) async fn readers_of(db: &mut PgConnection, channel: &Id, now: i64) ->
     let audience = audience(db, channel, now).await?;
     Ok(audience
         .into_iter()
-        .filter_map(|(user, reads)| reads.then_some(user))
+        .filter_map(|one| one.reads.then_some(one.user))
         .collect())
 }
 
@@ -724,9 +754,47 @@ pub(crate) async fn members_among(
     Ok(members)
 }
 
+/// Somebody who sees a channel, and what they may do there.
+struct Viewer {
+    user: Id,
+    reads: bool,
+    adds: bool,
+}
+
+/// Who sees a channel that isn't open to the whole workspace, by ID, and whether they may add
+/// files. A timeout ends by itself, so it changes nothing here. `None` if everybody who joins
+/// the workspace sees it.
+pub(crate) async fn insiders_of(
+    db: &mut PgConnection,
+    channel: &Id,
+    now: i64,
+) -> Result<Option<Vec<(Id, bool)>>> {
+    let nobody = Id::new("nobody").expect("a valid ID");
+    if let Some(place) = place(db, channel, &nobody).await? {
+        let layers = layers(db, &Scope::Channel(channel.clone()), Some(&place)).await?;
+        let everyone = all_roles(db).await?.remove(EVERYONE);
+        let newcomer = Person {
+            user: nobody,
+            member: true,
+            owner: false,
+            banned: false,
+            timeout_until: None,
+            roles: everyone.into_iter().collect(),
+            bot: None,
+        };
+        let permissions = policy::resolve(&newcomer, &borrow(&layers), Some(channel));
+        if place.shows(permissions) {
+            return Ok(None);
+        }
+    }
+    let audience = audience(db, channel, now).await?;
+    let all = audience.into_iter().map(|one| (one.user, one.adds));
+    Ok(Some(all.collect()))
+}
+
 /// Everyone who sees a channel, and whether they can read it. A missing channel
 /// has nobody. The number of queries doesn't grow with the members.
-async fn audience(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<(Id, bool)>> {
+async fn audience(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<Viewer>> {
     let nobody = Id::new("nobody").expect("a valid ID");
     let Some(place) = place(db, channel, &nobody).await? else {
         return Ok(Vec::new());
@@ -777,7 +845,11 @@ async fn audience(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<(
             ..place.clone()
         };
         if place.shows(permissions) {
-            audience.push((person.user, place.reads(permissions)));
+            audience.push(Viewer {
+                user: person.user,
+                reads: place.reads(permissions),
+                adds: permissions.has(Permission::AttachFiles),
+            });
         }
     }
     Ok(audience)

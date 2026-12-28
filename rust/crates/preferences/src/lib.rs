@@ -10,8 +10,11 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-/// Matches the iOS preview, and stays apart from 1.x's `dev.spwnd.aulora`.
-const NAMESPACE: &str = "dev.spwnd.aulora.rust-preview";
+/// The app's own name in the system. 1.x has the same, and keeps files in that folder.
+const NAMESPACE: &str = "dev.spwnd.aulora";
+/// Ours are in a folder inside of it. So neither version writes over the other's, and
+/// whoever goes back to 1.x finds everything as it was.
+const OWN: &str = "2";
 
 /// The file holding the theme choice.
 pub struct ThemeFile {
@@ -519,7 +522,7 @@ fn config_dir(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     } else {
         absolute("XDG_CONFIG_HOME").or_else(|| Some(absolute("HOME")?.join(".config")))?
     };
-    Some(base.join(NAMESPACE))
+    Some(base.join(NAMESPACE).join(OWN))
 }
 
 #[cfg(test)]
@@ -913,13 +916,13 @@ mod tests {
         } else {
             assert_eq!(
                 only("XDG_CONFIG_HOME", home),
-                Some(home.join("dev.spwnd.aulora.rust-preview"))
+                Some(home.join("dev.spwnd.aulora").join("2"))
             );
             ("HOME", home.join(".config"))
         };
         assert_eq!(
             only(variable, home),
-            Some(base.join("dev.spwnd.aulora.rust-preview"))
+            Some(base.join("dev.spwnd.aulora").join("2"))
         );
         assert_eq!(only(variable, Path::new("relative")), None);
         assert_eq!(config_dir(|_| None), None);

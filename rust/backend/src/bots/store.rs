@@ -83,11 +83,13 @@ impl FromRow<'_, PgRow> for Stored {
     }
 }
 
-/// All of them, oldest first. There are never many.
-pub(super) async fn list(db: &mut PgConnection) -> Result<Vec<Bot>> {
+/// All of them as this person may see them, oldest first. There are never many.
+pub(super) async fn list(db: &mut PgConnection, user: &Id, now: i64) -> Result<Vec<Bot>> {
     let sql = format!("{SELECT} ORDER BY b.created_at, b.id");
-    let rows: Vec<Stored> = sqlx::query_as(&sql).fetch_all(db).await?;
-    Ok(rows.into_iter().map(|row| row.0).collect())
+    let rows: Vec<Stored> = sqlx::query_as(&sql).fetch_all(&mut *db).await?;
+    let mut bots: Vec<Bot> = rows.into_iter().map(|row| row.0).collect();
+    super::reach::discreet(db, user, &mut bots, now).await?;
+    Ok(bots)
 }
 
 pub(super) async fn find(db: &mut PgConnection, bot: &Id) -> Result<Bot> {

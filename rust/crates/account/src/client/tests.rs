@@ -160,6 +160,8 @@ fn choose(all: &mut Accounts, address: &str) {
         refused: None,
     };
     let out = all.handle(open, NOW);
+    let setup = json!({"claimed": true, "complete": true});
+    let out = all.handle(reply(sent(&out, path::SETUP), setup), NOW);
     let methods = json!({"local": true, "register": false, "minPasswordLength": 12,
         "providers": [{"id": "google", "name": "Google"}]});
     all.handle(reply(sent(&out, path::METHODS), methods), NOW);
