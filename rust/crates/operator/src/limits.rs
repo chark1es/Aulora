@@ -25,6 +25,7 @@ pub const SERVICES: [(&str, &str); 13] = [
     ("setup", "AULORA_OPERATOR"),
     ("transcriber", "TRANSCRIBER"),
     ("vault", "VAULT"),
+    ("vault-copy", "VAULT"),
 ];
 
 pub fn setting(service: &str) -> Option<&'static str> {

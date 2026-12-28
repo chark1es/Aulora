@@ -57,7 +57,8 @@ fn unseal_file(folder: &Folder) -> std::path::PathBuf {
     folder.path().join("vault-unseal.json")
 }
 
-fn is_on(env: &EnvFile) -> bool {
+/// Whether this installation has the bundled Vault.
+pub fn is_on(env: &EnvFile) -> bool {
     let profiles = env.get("COMPOSE_PROFILES").unwrap_or_default();
     profiles.split(',').any(|profile| profile.trim() == "vault")
 }
@@ -83,6 +84,73 @@ pub fn reopen(machine: &dyn Machine, folder: &Folder) {
              window. The server waits for that",
         );
     }
+}
+
+/// Whether the root key is in a bundled Vault that has nothing in it, because this is another
+/// machine than the one where it was made. It starts that Vault to ask it.
+pub fn is_lost(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<bool> {
+    if !is_on(env) || env.get("AULORA_EKM_PROVIDER") != Some("vault") {
+        return Ok(false);
+    }
+    machine.docker(&["compose", "up", "-d", "vault"], None)?;
+    Ok(Vault { machine }.status()?["initialized"] == false)
+}
+
+/// Whether the newest backup has Vault's storage in it. Without that, nothing of it could be
+/// read on another machine.
+pub fn in_backups(machine: &dyn Machine) -> anyhow::Result<()> {
+    let ask = [
+        "compose", "run", "--rm", "-T", "operator", "backup", "vault",
+    ];
+    machine.docker(&ask, None).map(drop).context(
+        "if this machine is lost, nobody can read the backups, because Vault's storage isn't in \
+         the newest one",
+    )
+}
+
+/// Vault's volume, for one command as root. It never touches one that was set up.
+const UNPACK: &str = "[ ! -e /vault/file/core/_seal-config ] || { echo 'this Vault has a key \
+    already' >&2; exit 1; }; base64 -d | tar -x -f - -C /vault/file; \
+    chown -R vault:vault /vault/file";
+
+/// Brings Vault's storage back from a backup, if the one here is empty. That comes before
+/// everything else of a restore, because the data can't be checked without the key.
+///
+/// It comes back closed, as it was copied. `vault-unseal.json` opens it, or the operator does.
+pub fn bring_back(machine: &dyn Machine, folder: &Folder, backup: &str) -> anyhow::Result<()> {
+    if !is_lost(machine, &folder.load()?)? {
+        return Ok(());
+    }
+    let ask = [
+        "compose", "run", "--rm", "-T", "operator", "backup", "vault", backup,
+    ];
+    let storage = machine.docker(&ask, None).context(
+        "the root key of this server is in Vault, and the Vault here is empty. So the backup has \
+         to bring it back",
+    )?;
+    machine.say("Bringing back Vault's storage");
+    machine.docker(&["compose", "stop", "vault"], None)?;
+    let run = [
+        "compose",
+        "run",
+        "--rm",
+        "-T",
+        "--no-deps",
+        "--entrypoint",
+        "/bin/sh",
+        "vault",
+        "-euc",
+        UNPACK,
+    ];
+    machine.docker(&run, Some(&storage))?;
+    machine.docker(&["compose", "up", "-d", "vault"], None)?;
+    unseal(machine, folder, None).with_context(|| {
+        format!(
+            "Vault's storage is back, and it is closed. Put vault-unseal.json into {}, or run \
+             auloractl vault unseal --ask. Then run the same command again",
+            folder.path().display()
+        )
+    })
 }
 
 /// Starts Vault, makes its key, and moves this installation's root key there.
@@ -159,6 +227,8 @@ pub fn setup(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
     machine.say(&format!(
         "New data gets the new key. Move {} to another machine: together with .env it opens \
          everything. After each restart of Vault run auloractl vault unseal.\n\
+         Vault's storage goes into every backup from now on, and no earlier one has it. So run \
+         auloractl backup now.\n\
          The server seals everything again with the new key. auloractl key status says when the \
          old one isn't needed any more",
         unseal_file(folder).display()
@@ -286,5 +356,61 @@ mod tests {
         reopen(&fake, &place.0);
         assert_eq!(fake.count("sys/unseal"), before + 1);
         assert!(fake.said.borrow().last().unwrap().contains("--ask"));
+    }
+
+    /// Another machine, with the `.env` of the one that is lost.
+    #[test]
+    fn a_new_machine_gets_its_vault_back_before_anything_else() {
+        use std::{cell::Cell, rc::Rc};
+        let (set_up, open) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (is_set_up, is_open) = (set_up.clone(), open.clone());
+        let fake = Fake::new(move |call| {
+            if call.contains("base64 -d") {
+                is_set_up.set(true);
+            }
+            if call.contains("sys/unseal") {
+                is_open.set(true);
+            }
+            Ok(if call.contains("vault status") {
+                format!(
+                    r#"{{"initialized": {}, "sealed": {}}}"#,
+                    is_set_up.get(),
+                    !is_open.get()
+                )
+            } else if call.contains("backup vault 2026") {
+                "c2VhbGVk".into()
+            } else {
+                String::new()
+            })
+        });
+        let place = Temporary::create();
+        let mut env = EnvFile::default();
+        env.set("COMPOSE_PROFILES", "vault");
+        env.set("AULORA_EKM_PROVIDER", "vault");
+        env.save(&place.0.env()).unwrap();
+        std::fs::write(place.0.compose(), "").unwrap();
+        let updater = Updater {
+            machine: &fake,
+            folder: &place.0,
+            progress: &|_| {},
+        };
+        // Its key is elsewhere. So it stops before it touches the database, and says what to do.
+        let error = updater.restore("20261228T030000Z", false).unwrap_err();
+        assert!(format!("{error:#}").contains("--ask"), "{error:#}");
+        assert_eq!(fake.count("operator restore"), 0);
+        assert!(!updater.interrupted().unwrap());
+        assert_eq!(*fake.told.borrow(), ["", "c2VhbGVk", ""]);
+
+        std::fs::write(unseal_file(&place.0), r#"{"unsealKey": "dW5zZWFs"}"#).unwrap();
+        unseal(&fake, &place.0, None).unwrap();
+        updater.restore("20261228T030000Z", false).unwrap();
+        // Only once, because the Vault that is there now is the right one.
+        assert_eq!(fake.count("base64 -d"), 1);
+        assert!(fake.position("stop vault") < fake.position("base64 -d"));
+        assert!(fake.position("sys/unseal") < fake.position("operator restore"));
+
+        // With another key manager, or none, nothing of this happens.
+        env.set("COMPOSE_PROFILES", "");
+        assert!(!is_lost(&fake, &env).unwrap());
     }
 }

@@ -134,6 +134,11 @@ releases against tags of 2.x.
 | Whoever wants an app | The page `releases/tag/apps-stable` |
 | Servers of 1.x and all other desktop apps of 1.x | `releases/latest/download/latest.json` |
 
+**The manifest is read by programs that are older than it,** because an update doesn't replace `auloractl`. They leave
+out a field that they don't know. If a release can't be installed without understanding something new, put a word for
+it into `needs`, and into `KNOWN` in [`release.rs`](../../rust/crates/operator/src/release.rs). Whoever doesn't know the
+word then says that a newer `auloractl` is needed.
+
 **A release of 2.x is never GitHub's "latest", a final one neither.** Otherwise every desktop app of 1.x would be
 offered 2.0, although its server may still run 1.x, and 2.0 can't talk to that. `publish` passes
 `--latest=false` everywhere, stops if the latest release isn't one of 1.x, and looks again at the end.

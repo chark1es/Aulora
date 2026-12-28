@@ -9,7 +9,7 @@ use crate::{
     release::{self, Release},
     settings, transcriber,
     update::{self, Updater},
-    vault::add_profile,
+    vault::{self, add_profile},
 };
 use anyhow::{Context, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -473,7 +473,7 @@ impl Installer<'_> {
         let _lock = if options.dry_run {
             None
         } else {
-            Some(self.folder.lock()?)
+            Some(self.folder.lock_new()?)
         };
         check::docker(machine)?;
         let old = EnvFile::load(&self.folder.env())?;
@@ -754,6 +754,23 @@ impl Installer<'_> {
         }
         self.machine.say("Starting. The first time takes a minute");
         let updater = self.updater();
+        if vault::is_lost(self.machine, &env)? {
+            // A server without its key would keep the proxy waiting, and say nothing.
+            let some = ["compose", "up", "-d", "backup", "vault", "vault-copy"];
+            let started = self.machine.show(&some);
+            started.map_err(|e| updater.explained(e))?;
+            return Err(Unfinished(format!(
+                "The root key of this server is in the bundled Vault, and the one on this machine \
+                 is empty. If this is a new machine, bring everything back:\n\
+                 1. Put vault-unseal.json into {}\n\
+                 2. auloractl backup list\n\
+                 3. auloractl backup fetch <the newest one>\n\
+                 4. auloractl restore <the same one> --replace\n\
+                 5. auloractl go-live, once you have looked at it",
+                self.folder.path().display()
+            ))
+            .into());
+        }
         let started = self.machine.show(&["compose", "up", "-d"]);
         started.map_err(|e| updater.explained(e))?;
         updater.gate()

@@ -29,6 +29,21 @@ ctl service install
 [ "$(units | wc -l)" = 1 ]
 hears
 
+step 'without lingering it says that it ends with its user'
+# logind keeps this systemd for now, and only its note is gone. `loginctl` would stop all of it.
+note=/var/lib/systemd/linger/$(id -un)
+[ -e "$note" ]
+if ctl service install | has WARNING; then fail 'it warns although all is well'; fi
+sudo rm "$note"
+ctl service install > "$work/output"
+cat "$work/output"
+grep -q "WARNING: .*sudo loginctl enable-linger $(id -un)" "$work/output"
+ctl check > "$work/check" || true
+grep -q '^warning  updates from the app: .*enable-linger' "$work/check" || { cat "$work/check"; fail 'the check says nothing'; }
+sudo loginctl enable-linger "$(id -un)"
+[ -e "$note" ]
+hears
+
 step 'it comes back after a crash'
 first=$(pid)
 kill -9 "$first"

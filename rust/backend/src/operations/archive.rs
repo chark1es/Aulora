@@ -2,10 +2,16 @@
 //!
 //! ```text
 //! runs/20261228T030000Z/postgres.dump
+//! runs/20261228T030000Z/vault.tar        only with the bundled Vault, see `vault.rs`
 //! runs/20261228T030000Z/manifest.json    written last, so it marks a whole run
 //! objects/ab/abcd…                       each stored file once, by its SHA-256
 //! ```
-use super::store::{Digested, digest_file};
+//!
+//! Off site the same stands in a place for each server, see `off_site.rs`.
+use super::{
+    store::{Digested, digest_file},
+    vault,
+};
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -32,6 +38,10 @@ pub(super) struct Manifest {
     /// The newest migration of the database.
     pub migration: i64,
     pub dump: File,
+    /// The storage of the bundled Vault, from after the dump. It is closed, and holds the root
+    /// key that the data needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<File>,
     /// Every object of the bucket by its key.
     pub objects: BTreeMap<String, Object>,
     /// Objects that the database names and the bucket didn't have.
@@ -255,12 +265,28 @@ impl Archive {
         Ok(manifest)
     }
 
+    /// The storage of Vault in this run, which is small.
+    pub async fn vault(&self, manifest: &Manifest) -> anyhow::Result<Vec<u8>> {
+        let name = &manifest.name;
+        let file = manifest.vault.as_ref();
+        let file = file.with_context(|| format!("backup {name} doesn't have Vault's storage"))?;
+        let path = self.run(name).join(vault::FILE);
+        ensure!(
+            holds(&path, &file.sha256, file.bytes).await?,
+            "Vault's storage in backup {name} is missing or altered"
+        );
+        Ok(tokio::fs::read(path).await?)
+    }
+
     /// Reads every byte again. Returns what is missing or altered.
     pub async fn damage(&self, manifest: &Manifest) -> anyhow::Result<Vec<String>> {
         let mut damage = Vec::new();
         let dump = self.run(&manifest.name).join("postgres.dump");
         if !holds(&dump, &manifest.dump.sha256, manifest.dump.bytes).await? {
             damage.push("the database dump is missing or altered".into());
+        }
+        if manifest.vault.is_some() && self.vault(manifest).await.is_err() {
+            damage.push("the storage of Vault is missing or altered".into());
         }
         // Several keys can share one file.
         let mut checked: BTreeMap<&str, bool> = BTreeMap::new();
@@ -504,6 +530,7 @@ mod tests {
             workspace: Some("ours".into()),
             migration: 1601,
             dump: digest_file(&dump).await.unwrap().into(),
+            vault: None,
             objects,
             missing: vec![],
             altered: vec![],

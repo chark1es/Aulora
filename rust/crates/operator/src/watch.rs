@@ -2,8 +2,11 @@
 //! It listens on nothing. It asks the server inside its container.
 use crate::{
     host::{Folder, Machine},
+    program,
+    release::Release,
     update::Updater,
 };
+use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -99,6 +102,8 @@ impl<'a> Watcher<'a> {
                 self.tell(|report| report.phase = Phase::Checking);
                 self.checked.set(self.machine.now());
                 let release = updater.check()?;
+                // What is shown next has to be what "Install" takes.
+                updater.keep_only_offered(&release)?;
                 let newer = release.is_newer_than(&updater.current()?);
                 self.tell(|report| {
                     report.latest_version = newer.then(|| release.version.clone());
@@ -112,6 +117,16 @@ impl<'a> Watcher<'a> {
             }
             "install" => {
                 self.tell(|report| report.phase = Phase::Installing);
+                if let Some(waiting) = self.waiting() {
+                    // Somebody can have downloaded another one at the machine a moment ago.
+                    let shown = self.report.borrow().latest_version.clone();
+                    ensure!(
+                        shown.as_ref() == Some(&waiting.version),
+                        "version {} is downloaded now, and that isn't the one that was shown. \
+                         Read what is new in it, and install it then",
+                        waiting.version
+                    );
+                }
                 updater.install()?;
                 self.tell(|report| {
                     report.latest_version = None;
@@ -123,14 +138,49 @@ impl<'a> Watcher<'a> {
         Ok(())
     }
 
-    /// Whether a downloaded update waits to be installed.
-    fn waiting(&self) -> bool {
+    /// The downloaded update that waits to be installed.
+    fn waiting(&self) -> Option<Release> {
         let updater = Updater {
             machine: self.machine,
             folder: self.folder,
             progress: &|_| {},
         };
-        matches!(updater.waiting(), Ok(Some(_)))
+        let waiting = updater.waiting().ok().flatten()?;
+        Some(waiting.release().clone())
+    }
+
+    /// Shows what is downloaded, and nothing that isn't there any more, such as after somebody
+    /// has changed the channel. Returns whether something waits.
+    fn show_what_waits(&self) -> bool {
+        let waiting = self.waiting();
+        let (phase, shown) = {
+            let report = self.report.borrow();
+            (report.phase, report.latest_version.clone())
+        };
+        match waiting {
+            Some(release) => {
+                if phase != Phase::Ready || shown.as_ref() != Some(&release.version) {
+                    self.tell(|report| {
+                        report.phase = Phase::Ready;
+                        report.latest_version = Some(release.version);
+                        report.notes = Some(release.notes);
+                    });
+                }
+                true
+            }
+            None => {
+                if phase == Phase::Ready {
+                    self.tell(|report| {
+                        report.phase = Phase::Idle;
+                        report.latest_version = None;
+                        report.notes = None;
+                    });
+                    // It isn't known what is offered now, so this looks at once.
+                    self.checked.set(0);
+                }
+                false
+            }
+        }
     }
 
     fn handle(&self, request: &str) {
@@ -145,17 +195,21 @@ impl<'a> Watcher<'a> {
             };
         });
         let result = self.act(request);
-        let phase = if self.waiting() {
-            Phase::Ready
-        } else {
-            Phase::Idle
-        };
+        let waiting = self.waiting();
+        // Whoever updates from the app never sees what the program says at the machine.
+        let old = (request == "install" && result.is_ok()).then(|| program::behind(self.folder));
         self.tell(|report| {
-            report.phase = phase;
+            report.phase = Phase::Idle;
             report.step = None;
-            if let Err(e) = &result {
-                report.error = Some(format!("{e:#}"));
+            if let Some(release) = waiting {
+                report.phase = Phase::Ready;
+                report.latest_version = Some(release.version);
+                report.notes = Some(release.notes);
             }
+            report.error = match &result {
+                Err(e) => Some(format!("{e:#}")),
+                Ok(()) => old.flatten(),
+            };
         });
         if let Err(e) = result {
             self.machine.say(&format!("{request}: {e:#}"));
@@ -171,11 +225,12 @@ impl<'a> Watcher<'a> {
         if !request.is_empty() {
             return self.handle(&request);
         }
+        let waits = self.show_what_waits();
         let Ok(env) = self.folder.load() else { return };
         let every = env.get("AULORA_UPDATE_INTERVAL_SECONDS");
         let every = every.and_then(|text| text.parse::<i64>().ok());
         let every = every.unwrap_or(21_600).max(60) * 1000;
-        if self.waiting() || self.machine.now() - self.checked.get() < every {
+        if waits || self.machine.now() - self.checked.get() < every {
             return;
         }
         let automatic = env.get("AULORA_AUTO_UPDATE") == Some("true");
@@ -211,9 +266,7 @@ impl<'a> Watcher<'a> {
             progress: &|_| {},
         };
         self.resume(&updater);
-        if self.waiting() {
-            self.tell(|report| report.phase = Phase::Ready);
-        }
+        self.show_what_waits();
         loop {
             self.turn();
             self.machine.pause(POLL);
@@ -248,14 +301,17 @@ mod tests {
     }
 
     fn publish(fake: &Fake, private: &str) {
-        let bytes = serde_json::to_vec(&release::example("2.1.0")).unwrap();
+        publish_at(fake, private, "https://r.example/a.json", "2.1.0");
+    }
+
+    fn publish_at(fake: &Fake, private: &str, page: &str, version: &str) {
+        let mut release = release::example(version);
+        release.notes = format!("What is new in {version}");
+        let bytes = serde_json::to_vec(&release).unwrap();
         let signature = release::sign(&bytes, private).unwrap();
         let mut pages = fake.pages.borrow_mut();
-        pages.insert("https://r.example/a.json".into(), bytes);
-        pages.insert(
-            "https://r.example/a.json.sig".into(),
-            signature.into_bytes(),
-        );
+        pages.insert(page.into(), bytes);
+        pages.insert(format!("{page}.sig"), signature.into_bytes());
     }
 
     fn world(requests: Rc<RefCell<Vec<&'static str>>>) -> Fake {
@@ -292,6 +348,81 @@ mod tests {
         let report = watcher.report.borrow().clone();
         assert_eq!((report.phase, report.error), (Phase::Idle, None));
         assert_eq!(place.0.load().unwrap().get("AULORA_VERSION"), Some("2.1.0"));
+    }
+
+    #[test]
+    fn what_is_installed_is_what_was_shown() {
+        const PAGE: &str = "https://r.example/a.json";
+        let requests: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        let fake = world(requests.clone());
+        let (place, private) = installed(false);
+        let watcher = Watcher::new(&fake, &place.0);
+        let ask = |watcher: &Watcher, request| {
+            requests.borrow_mut().push(request);
+            watcher.turn();
+        };
+        let shown = |watcher: &Watcher| {
+            let report = watcher.report.borrow().clone();
+            if let Some(version) = &report.latest_version {
+                assert_eq!(report.notes, Some(format!("What is new in {version}")));
+            }
+            (report.phase, report.latest_version.unwrap_or_default())
+        };
+        let ready = |version: &str| (Phase::Ready, version.to_owned());
+        publish_at(&fake, &private, PAGE, "2.1.0-rc.2");
+        ask(&watcher, "check");
+        assert_eq!(shown(&watcher), (Phase::Idle, "2.1.0-rc.2".into()));
+        ask(&watcher, "download");
+        assert_eq!(shown(&watcher), ready("2.1.0-rc.2"));
+        // The same offer again changes nothing.
+        ask(&watcher, "check");
+        assert_eq!(shown(&watcher), ready("2.1.0-rc.2"));
+
+        // Another one voids the download, and nothing is installed without the right one.
+        publish_at(&fake, &private, PAGE, "2.1.0-rc.3");
+        ask(&watcher, "check");
+        assert_eq!(shown(&watcher), (Phase::Idle, "2.1.0-rc.3".into()));
+        ask(&watcher, "install");
+        assert!(watcher.report.borrow().error.is_some());
+        assert_eq!(fake.count("stop server"), 0);
+        ask(&watcher, "download");
+        assert_eq!(shown(&watcher), ready("2.1.0-rc.3"));
+
+        // The watcher starts again, and still says what is there.
+        let watcher = Watcher::new(&fake, &place.0);
+        watcher.show_what_waits();
+        assert_eq!(shown(&watcher), ready("2.1.0-rc.3"));
+
+        // Another channel, and then there is nothing to install.
+        const OTHER: &str = "https://r.example/other.json";
+        publish_at(&fake, &private, OTHER, "2.0.1");
+        let mut env = place.0.load().unwrap();
+        env.set("AULORA_UPDATE_MANIFEST_URL", OTHER);
+        env.save(&place.0.env()).unwrap();
+        watcher.turn();
+        assert_eq!(shown(&watcher), (Phase::Idle, "2.0.1".into()));
+        ask(&watcher, "install");
+        assert_eq!(fake.count("stop server"), 0);
+        ask(&watcher, "download");
+        assert_eq!(shown(&watcher), ready("2.0.1"));
+
+        // Somebody downloads another one at the machine, right before the owner's click.
+        let updater = Updater {
+            machine: &fake,
+            folder: &place.0,
+            progress: &|_| {},
+        };
+        updater.download(release::example("2.0.2")).unwrap();
+        ask(&watcher, "install");
+        let error = watcher.report.borrow().error.clone().unwrap();
+        assert!(error.contains("isn't the one that was shown"), "{error}");
+        assert_eq!(fake.count("stop server"), 0);
+        assert_eq!(
+            watcher.report.borrow().latest_version.as_deref(),
+            Some("2.0.2")
+        );
+        ask(&watcher, "install");
+        assert_eq!(place.0.load().unwrap().get("AULORA_VERSION"), Some("2.0.2"));
     }
 
     #[test]
