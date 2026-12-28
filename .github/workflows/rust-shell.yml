@@ -44,7 +44,8 @@ jobs:
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
 
   quick:
-    # The fastest full answer: format, lints and every Linux test.
+    # The fastest full answer: format, lints and every Linux test. The slower jobs
+    # wait for it, so that code that doesn't compile takes one runner and not six.
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
@@ -100,7 +101,7 @@ jobs:
           DATABASE_URL="${DATABASE_URL%/*}/faults" python -B m0b/faults.py
 
   shell:
-    needs: changes
+    needs: [changes, quick]
     if: needs.changes.outputs.relevant == 'true'
     timeout-minutes: 45
     strategy:
@@ -193,7 +194,7 @@ jobs:
   benchmark:
     # Stale after any app, crate or server change until the series is recorded
     # again, once per milestone. Kept apart so that it can't hide a failing test.
-    needs: changes
+    needs: [changes, quick]
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -271,7 +272,7 @@ jobs:
           if-no-files-found: warn
 
   identity:
-    needs: changes
+    needs: [changes, quick]
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
