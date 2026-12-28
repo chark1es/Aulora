@@ -105,14 +105,16 @@ as_root() {
     --entrypoint sh "$NEW" -c "$1"
 }
 
-# One backup through the image's own entrypoint: run_once <image>
+# One backup through the image's own entrypoint: run_once <image> [docker options]
 run_once() {
+  local image="$1"
+  shift
   : > "$WORK/state/reports"
   docker run --rm --network none \
     -v "$VOLUME:/backup" -v "$HOST:/host" \
     -v "$WORK/fake:/fake:ro" -v "$WORK/state:/state" \
     -e SETUP_DIR=/fake -e BACKUP_RUN_ONCE=1 -e BACKUP_SKIP_UPLOAD=1 \
-    --entrypoint bash "$1" -c 'PATH="/fake/bin:$PATH" exec /app/backup/entrypoint.sh' \
+    "$@" --entrypoint bash "$image" -c 'PATH="/fake/bin:$PATH" exec /app/backup/entrypoint.sh' \
     > "$WORK/log" 2>&1
 }
 
@@ -147,6 +149,16 @@ grep -qi 'permission denied' "$WORK/log" || bad "it stopped for another reason"
 [ ! -s "$WORK/state/reports" ] || bad "1.9.1 was expected to stop without a report"
 cat "$WORK/log"
 ok "the runner exits before the backup and reports nothing"
+
+step "1.9.1 as root, the way out until an update"
+# The options of the one-off command in apps/docs/content/backups.md. Without the
+# second one, root would replace the private .env with a readable copy.
+new_volume old-as-root
+run_once "$OLD" --user 0 -e HOST_ENV_FILE=/dev/null || bad "the backup failed as root"
+reported '"status":"succeeded"' || bad "no success was reported as root"
+[ "$(as_root 'stat -c "%a %u:%g" /host/.env')" = "600 10001:10001" ] \
+  || bad "the run as root changed .env"
+ok "the backup is written and reported, and .env is untouched"
 
 # --- This branch ---------------------------------------------------------------
 step "this image: new volume, private .env"

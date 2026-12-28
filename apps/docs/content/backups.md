@@ -38,7 +38,14 @@ docker compose --profile backups run --rm --no-deps --user 0 \
   --entrypoint chown backup -R aulora:aulora /backup
 ```
 
-**The runner keeps restarting with "/host/.env: Permission denied"** on releases 1.1.0 to 1.9.1, because `setup` makes `.env` private to a user that the runner was not. Those releases can't make a backup on an installation like that. Update Aulora, then start the runner again with `docker compose --profile backups up -d`.
+**The runner keeps restarting with "/host/.env: Permission denied"** on releases 1.1.0 to 1.9.1, because `setup` makes `.env` private to a user that the runner was not. Those releases can't make a backup on an installation like that. Update Aulora, then start the runner again with `docker compose --profile backups up -d`. Until you can update, make backups by hand as root, which also avoids the volume problem:
+
+```sh
+docker compose --profile backups run --rm --no-deps --user 0 \
+  -e HOST_ENV_FILE=/dev/null -e BACKUP_RUN_ONCE=1 backup
+```
+
+These files belong to root, so give the volume to the runner with the command above after the update.
 
 After either fix, make a one-off backup and check that its files exist.
 
