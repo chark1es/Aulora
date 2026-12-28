@@ -55,11 +55,22 @@ impl Outside {
     }
 
     fn take(&self, request: &Request) -> Result<Reply, Unreachable> {
-        let bearer = request.headers.iter().find(|(name, _)| *name == "authorization");
+        let bearer = request
+            .headers
+            .iter()
+            .find(|(name, _)| *name == "authorization");
         let bearer = bearer.map(|(_, value)| value.clone()).unwrap_or_default();
         let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-        self.asked.lock().unwrap().push((request.url.clone(), bearer, body));
-        let (status, body) = self.answers.lock().unwrap().pop_front().ok_or(Unreachable)?;
+        self.asked
+            .lock()
+            .unwrap()
+            .push((request.url.clone(), bearer, body));
+        let (status, body) = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or(Unreachable)?;
         Ok(Reply {
             status,
             location: None,
@@ -292,10 +303,9 @@ impl Hall {
     pub fn entered(entry: MeetingEntry) -> (Call, i64) {
         match entry {
             MeetingEntry::Entered {
-                entry:
-                    Entry::Joined {
-                        call, generation, ..
-                    },
+                entry: Entry::Joined {
+                    call, generation, ..
+                },
             } => (*call, generation),
             other => panic!("{other:?}"),
         }
@@ -426,7 +436,9 @@ impl Hall {
     pub async fn receive(&self, host: &Person, call: &Id, code: &str, guest: &Guest) -> Id {
         assert_eq!(guest.knock(self, code).await.0, 200);
         let pending = self.lobby(host, call).await;
-        let own = pending.into_iter().find(|waiting| waiting.name == guest.name);
+        let own = pending
+            .into_iter()
+            .find(|waiting| waiting.name == guest.name);
         let guest = own.unwrap().guest;
         let admit = AdmitGuest {
             guest: guest.clone(),

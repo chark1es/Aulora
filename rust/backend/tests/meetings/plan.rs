@@ -6,7 +6,7 @@ use crate::{
 use aulora_api::{
     Code, Command, Id,
     access::RemoveChannelMember,
-    calls::{CallStatus, EndCall},
+    calls::{CallStatus, EndCall, LeaveCall, Silence},
     meetings::*,
 };
 use aulora_backend::{Ctx, Handle, Module, Result};
@@ -52,11 +52,16 @@ async fn a_plan_needs_the_permission_a_place_and_a_time() {
     assert_eq!(code(hall.run(&mira, &hidden).await), Code::NotFound);
 
     // Just now is fine, because filling in a form takes time.
-    let now = hall.plan(&mira, |plan| plan.starts_at -= 10 * MINUTE + 30_000).await;
+    let now = hall
+        .plan(&mira, |plan| plan.starts_at -= 10 * MINUTE + 30_000)
+        .await;
     let meeting = hall.ask(&theo, &GetMeeting { meeting: now }).await.unwrap();
     assert!(meeting.invited && !meeting.hosts && !meeting.early);
     hall.addon("scheduledCalls", false).await;
-    assert_eq!(code(hall.run(&mira, &hall.wish(|_| {})).await), Code::Denied);
+    assert_eq!(
+        code(hall.run(&mira, &hall.wish(|_| {})).await),
+        Code::Denied
+    );
     hall.close().await;
 }
 
@@ -72,7 +77,9 @@ async fn a_plan_that_is_sent_twice_is_one_meeting() {
     assert_eq!(ids[0], ids[1]);
     assert_eq!(hall.count("SELECT count(*) FROM meetings").await, 1);
     assert_eq!(hall.moments().await, ["planned theo"]);
-    let titles = hall.text("SELECT title || coalesce(description, '') FROM meetings").await;
+    let titles = hall
+        .text("SELECT title || coalesce(description, '') FROM meetings")
+        .await;
     assert!(!titles.unwrap().contains("Plan"));
     hall.close().await;
 }
@@ -106,7 +113,9 @@ async fn nobody_sees_a_meeting_that_does_not_concern_them() {
     };
     let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
     let (sam, owner) = (hall.person("sam").await, hall.person("owner").await);
-    let den = hall.plan(&mira, |plan| plan.channel = Some(id("den"))).await;
+    let den = hall
+        .plan(&mira, |plan| plan.channel = Some(id("den")))
+        .await;
     let own = |plan: &mut CreateMeeting| (plan.channel, plan.people) = (None, vec![id("theo")]);
     let room = hall.plan(&mira, own).await;
     let all = ListMeetings {
@@ -115,7 +124,11 @@ async fn nobody_sees_a_meeting_that_does_not_concern_them() {
         limit: None,
     };
     assert_eq!(hall.ask(&theo, &all).await.unwrap().len(), 2);
-    assert_eq!(hall.ask(&owner, &all).await.unwrap().len(), 1, "not the den");
+    assert_eq!(
+        hall.ask(&owner, &all).await.unwrap().len(),
+        1,
+        "not the den"
+    );
     assert!(hall.ask(&sam, &all).await.unwrap().is_empty());
     for meeting in [&den, &room] {
         let meeting = meeting.clone();
@@ -138,7 +151,8 @@ async fn nobody_sees_a_meeting_that_does_not_concern_them() {
     assert!(seen.meetings.is_empty() && seen.waiting.is_empty());
 
     // Whoever holds an invited role is invited, also through everyone's.
-    let roles = |plan: &mut CreateMeeting| (plan.channel, plan.roles) = (None, vec![id("everyone")]);
+    let roles =
+        |plan: &mut CreateMeeting| (plan.channel, plan.roles) = (None, vec![id("everyone")]);
     let party = hall.plan(&mira, roles).await;
     let found = hall.ask(&sam, &all).await.unwrap();
     assert_eq!(found.iter().map(|m| &m.id).collect::<Vec<_>>(), [&party]);
@@ -180,7 +194,9 @@ async fn a_meeting_opens_reminds_once_and_ends_with_its_call() {
     };
     let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
     let meeting = hall
-        .plan(&mira, |plan| (plan.invite_only, plan.people) = (true, vec![id("theo")]))
+        .plan(&mira, |plan| {
+            (plan.invite_only, plan.people) = (true, vec![id("theo")])
+        })
         .await;
     hall.moments().await;
     let opens_at = hall.now() + 5 * MINUTE;
@@ -195,8 +211,10 @@ async fn a_meeting_opens_reminds_once_and_ends_with_its_call() {
     hall.both().await;
     // The reminder, once, although two servers were working.
     assert_eq!(hall.moments().await, ["opened mira,theo"]);
-    let (call, _) = hall.enter(&theo, &meeting).await;
-    hall.enter(&mira, &meeting).await;
+    let (call, generation) = hall.enter(&mira, &meeting).await;
+    hall.connect(&mira, &call.id, generation).await;
+    let (_, generation) = hall.enter(&theo, &meeting).await;
+    hall.run(&theo, &leave(&call.id, generation)).await.unwrap();
     // Alone in it, a host waits for the others for as long as it lasts.
     hall.server.advance(35 * MINUTE - 1);
     hall.both().await;
@@ -204,8 +222,14 @@ async fn a_meeting_opens_reminds_once_and_ends_with_its_call() {
     hall.server.advance(1);
     hall.both().await;
     let over = hall.see(&mira, &call.id).await;
-    assert_eq!((over.status, over.participants.len()), (CallStatus::Ended, 0));
-    assert_eq!(hall.try_join(&theo, &meeting).await.unwrap(), MeetingEntry::Ended);
+    assert_eq!(
+        (over.status, over.participants.len()),
+        (CallStatus::Ended, 0)
+    );
+    assert_eq!(
+        hall.try_join(&theo, &meeting).await.unwrap(),
+        MeetingEntry::Ended
+    );
     let ended = GetMeeting { meeting };
     let ended = hall.ask(&theo, &ended).await.unwrap();
     assert_eq!((ended.status, ended.call), (MeetingStatus::Ended, None));
@@ -220,14 +244,23 @@ async fn lost_jobs_are_found_again() {
     let mira = hall.person("mira").await;
     let meeting = hall.plan(&mira, |_| {}).await;
     hall.moments().await;
-    hall.sql("DELETE FROM jobs WHERE kind = 'meetings.turn'").await;
+    hall.sql("DELETE FROM jobs WHERE kind = 'meetings.turn'")
+        .await;
     hall.pass(6 * MINUTE).await;
     assert_eq!(hall.moments().await, ["opened mira"]);
-    hall.sql("DELETE FROM jobs WHERE kind = 'meetings.turn'").await;
+    hall.sql("DELETE FROM jobs WHERE kind = 'meetings.turn'")
+        .await;
     hall.pass(36 * MINUTE).await;
     let ended = hall.ask(&mira, &GetMeeting { meeting }).await.unwrap();
     assert_eq!(ended.status, MeetingStatus::Ended);
     hall.close().await;
+}
+
+fn leave(call: &Id, generation: i64) -> LeaveCall {
+    LeaveCall {
+        call: call.clone(),
+        generation,
+    }
 }
 
 fn update(meeting: &Id) -> UpdateMeeting {
@@ -251,7 +284,9 @@ async fn a_moved_meeting_opens_at_its_new_time() {
     };
     let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
     let meeting = hall
-        .plan(&mira, |plan| (plan.invite_only, plan.people) = (true, vec![id("theo")]))
+        .plan(&mira, |plan| {
+            (plan.invite_only, plan.people) = (true, vec![id("theo")])
+        })
         .await;
     hall.moments().await;
     let later = UpdateMeeting {
@@ -286,7 +321,10 @@ async fn a_moved_meeting_opens_at_its_new_time() {
         meeting: meeting.clone(),
     };
     let moved = hall.ask(&theo, &look).await.unwrap();
-    assert_eq!((moved.status, moved.title.as_str()), (MeetingStatus::Scheduled, "Review"));
+    assert_eq!(
+        (moved.status, moved.title.as_str()),
+        (MeetingStatus::Scheduled, "Review")
+    );
     let past = UpdateMeeting {
         starts_at: Some(hall.now() - HOUR),
         ..update(&meeting)
@@ -309,7 +347,7 @@ async fn whoever_is_in_the_call_keeps_their_place_when_the_list_changes() {
     hall.server.advance(6 * MINUTE);
     hall.jobs().await;
     let (call, _) = hall.enter(&mira, &meeting).await;
-    hall.enter(&theo, &meeting).await;
+    let (_, generation) = hall.enter(&theo, &meeting).await;
     let only = UpdateMeeting {
         people: Some(vec![id("ears")]),
         ..update(&meeting)
@@ -317,11 +355,7 @@ async fn whoever_is_in_the_call_keeps_their_place_when_the_list_changes() {
     hall.run(&mira, &only).await.unwrap();
     assert_eq!(users(&hall.see(&mira, &call.id).await), ["mira", "theo"]);
     // And they can come back, but nobody else from the old list.
-    let leave = aulora_api::calls::LeaveCall {
-        call: call.id.clone(),
-        generation: None,
-    };
-    hall.run(&theo, &leave).await.unwrap();
+    hall.run(&theo, &leave(&call.id, generation)).await.unwrap();
     hall.enter(&theo, &meeting).await;
     let sam = hall.person("sam").await;
     assert_eq!(code(hall.try_join(&sam, &meeting).await), Code::NotFound);
@@ -344,7 +378,10 @@ async fn cancelling_ends_the_call_and_removes_every_copy() {
     let berlin = copy(Some("Europe/Berlin"));
     assert!(hall.run(&theo, &berlin).await.unwrap());
     assert!(!hall.run(&sam, &berlin).await.unwrap(), "no calendar");
-    assert_eq!(code(hall.run(&theo, &copy(Some("a b"))).await), Code::Invalid);
+    assert_eq!(
+        code(hall.run(&theo, &copy(Some("a b"))).await),
+        Code::Invalid
+    );
     assert_eq!(hall.moments().await, ["copy theo Plan Europe/Berlin"]);
     let look = GetMeeting {
         meeting: meeting.clone(),
@@ -382,7 +419,9 @@ async fn a_copy_goes_when_its_owner_may_no_longer_see_the_meeting() {
     };
     let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
     let boss = hall.person("boss").await;
-    let meeting = hall.plan(&mira, |plan| plan.channel = Some(id("den"))).await;
+    let meeting = hall
+        .plan(&mira, |plan| plan.channel = Some(id("den")))
+        .await;
     let copy = CopyMeeting {
         meeting: meeting.clone(),
         zone: Some("Europe/Berlin".into()),
@@ -411,7 +450,10 @@ async fn a_watch_that_fails_undoes_the_plan() {
     };
     let mira = hall.person("mira").await;
     hall.sql("INSERT INTO moments (broken) VALUES (true)").await;
-    assert_eq!(code(hall.run(&mira, &hall.wish(|_| {})).await), Code::Conflict);
+    assert_eq!(
+        code(hall.run(&mira, &hall.wish(|_| {})).await),
+        Code::Conflict
+    );
     assert_eq!(hall.count("SELECT count(*) FROM meetings").await, 0);
     hall.close().await;
 }
@@ -427,10 +469,10 @@ async fn hosts_run_the_call_of_their_meeting() {
     hall.server.advance(6 * MINUTE);
     hall.jobs().await;
     let (call, _) = hall.enter(&theo, &meeting).await;
-    for person in [&mira, &sam, &boss] {
+    for person in [&sam, &boss] {
         hall.enter(person, &meeting).await;
     }
-    let silence = |user: &str| aulora_api::calls::Silence {
+    let silence = |user: &str| Silence {
         call: call.id.clone(),
         user: id(user),
         silenced: true,
@@ -439,15 +481,15 @@ async fn hosts_run_the_call_of_their_meeting() {
     hall.run(&mira, &silence("sam")).await.unwrap();
     // Not someone who administers the workspace.
     assert_eq!(code(hall.run(&mira, &silence("boss")).await), Code::Denied);
+    // Without being in it themselves.
     let end = EndCall {
         call: call.id.clone(),
     };
-    assert_eq!(code(hall.run(&theo, &end).await), Code::Denied);
     hall.run(&mira, &end).await.unwrap();
+    assert_eq!(hall.see(&theo, &call.id).await.status, CallStatus::Ended);
 
     // In any other call they are like everyone.
     let (call, _) = hall.start(&theo, "other").await;
-    hall.join(&mira, &call.id).await;
     let end = EndCall { call: call.id };
     assert_eq!(code(hall.run(&mira, &end).await), Code::Denied);
     hall.close().await;
@@ -503,20 +545,31 @@ async fn a_call_that_began_before_becomes_the_meeting_s() {
     };
     let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
     let sam = hall.person("sam").await;
-    let (call, _) = hall.start(&sam, "voice").await;
-    hall.join(&theo, &call.id).await;
+    let (call, _, token) = hall.arrive(&sam, "voice").await;
+    hall.arrive(&theo, "voice").await;
     let meeting = hall
-        .plan(&mira, |plan| (plan.invite_only, plan.people) = (true, vec![id("theo")]))
+        .plan(&mira, |plan| {
+            (plan.invite_only, plan.people) = (true, vec![id("theo")])
+        })
         .await;
     hall.server.advance(6 * MINUTE);
     hall.jobs().await;
-    assert_eq!(users(&hall.see(&theo, &call.id).await), ["sam", "theo"]);
+    assert_eq!(users(&hall.see(&theo, &call).await), ["sam", "theo"]);
     // The first one who joins the meeting claims the room, for those on the list.
     let (same, _) = hall.enter(&mira, &meeting).await;
-    assert_eq!((same.id.clone(), users(&same)), (call.id.clone(), vec!["theo", "mira"]));
-    assert_eq!(code(hall.run(&sam, &voice(&sam, "voice")).await), Code::Denied);
+    assert_eq!(same.id, call);
+    assert_eq!(users(&hall.see(&theo, &call).await), ["theo", "mira"]);
+    hall.jobs().await;
+    assert!(!hall.livekit.connect(&token));
+    assert_eq!(
+        code(hall.run(&sam, &voice(&sam, "voice")).await),
+        Code::Denied
+    );
     // Another meeting has to wait for the room.
     let next = hall.plan(&mira, |plan| plan.starts_at -= 9 * MINUTE).await;
-    assert_eq!(hall.try_join(&theo, &next).await.unwrap(), MeetingEntry::Occupied);
+    assert_eq!(
+        hall.try_join(&theo, &next).await.unwrap(),
+        MeetingEntry::Occupied
+    );
     hall.close().await;
 }

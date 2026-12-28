@@ -5,7 +5,8 @@ use crate::{
 };
 use aulora_api::{
     Code, Id,
-    calls::{CallStatus, LeaveCall},
+    access::Kick,
+    calls::{CallStatus, GetCall, LeaveCall},
     meetings::*,
 };
 
@@ -44,7 +45,10 @@ async fn a_host_lets_early_people_in() {
     let Asked::Waiting { waiting } = hall.run(&theo, &ask(&meeting)).await.unwrap() else {
         panic!("not waiting");
     };
-    assert_eq!((waiting.kind, waiting.state), (WaitingKind::Early, WaitingState::Waiting));
+    assert_eq!(
+        (waiting.kind, waiting.state),
+        (WaitingKind::Early, WaitingState::Waiting)
+    );
     let seen: WaitingChange = event(&mut host, "waiting").await;
     assert_eq!(seen.waiting.len(), 1);
     let seen: WaitingChange = event(&mut other, "waiting").await;
@@ -58,12 +62,18 @@ async fn a_host_lets_early_people_in() {
     hall.run(&sam, &ask(&meeting)).await.unwrap();
 
     // Whoever isn't a host answers nobody.
-    assert_eq!(code(hall.run(&sam, &admit(&meeting, "theo")).await), Code::Denied);
+    assert_eq!(
+        code(hall.run(&sam, &admit(&meeting, "theo")).await),
+        Code::Denied
+    );
     let all = AdmitEarly {
         meeting: meeting.clone(),
     };
     assert_eq!(hall.run(&mira, &all).await.unwrap(), 2);
-    assert_eq!(code(hall.run(&mira, &admit(&meeting, "theo")).await), Code::Conflict);
+    assert_eq!(
+        code(hall.run(&mira, &admit(&meeting, "theo")).await),
+        Code::Conflict
+    );
     let (call, _) = hall.enter(&theo, &meeting).await;
     hall.enter(&sam, &meeting).await;
     // An administrator needs nobody, and the host themselves waits like others.
@@ -84,28 +94,42 @@ async fn someone_without_an_invitation_knocks() {
     let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
     let sam = hall.person("sam").await;
     let meeting = hall
-        .plan(&mira, |plan| (plan.invite_only, plan.people) = (true, vec![id("theo")]))
+        .plan(&mira, |plan| {
+            (plan.invite_only, plan.people) = (true, vec![id("theo")])
+        })
         .await;
     hall.server.advance(6 * MINUTE);
     hall.jobs().await;
     let (call, _) = hall.enter(&theo, &meeting).await;
     hall.moments().await;
-    assert_eq!(hall.try_join(&sam, &meeting).await.unwrap(), MeetingEntry::MustAsk);
+    assert_eq!(
+        hall.try_join(&sam, &meeting).await.unwrap(),
+        MeetingEntry::MustAsk
+    );
     // Nor through the channel or the call itself.
-    assert_eq!(code(hall.run(&sam, &enter(&sam, &call.id)).await), Code::Denied);
+    assert_eq!(
+        code(hall.run(&sam, &enter(&sam, &call.id)).await),
+        Code::Denied
+    );
     hall.run(&sam, &ask(&meeting)).await.unwrap();
     hall.run(&sam, &ask(&meeting)).await.unwrap();
     // The hosts hear of it once.
     assert_eq!(hall.moments().await, ["sam knocked mira"]);
     hall.run(&mira, &decline(&meeting, "sam")).await.unwrap();
     let retry_at = hall.now() + MINUTE;
-    assert_eq!(hall.run(&sam, &ask(&meeting)).await.unwrap(), Asked::Declined { retry_at });
+    assert_eq!(
+        hall.run(&sam, &ask(&meeting)).await.unwrap(),
+        Asked::Declined { retry_at }
+    );
     // Going away and coming back isn't a way around the wait.
     let stop = StopAsking {
         meeting: meeting.clone(),
     };
     hall.run(&sam, &stop).await.unwrap();
-    assert_eq!(hall.run(&sam, &ask(&meeting)).await.unwrap(), Asked::Declined { retry_at });
+    assert_eq!(
+        hall.run(&sam, &ask(&meeting)).await.unwrap(),
+        Asked::Declined { retry_at }
+    );
     hall.server.advance(MINUTE);
     assert!(matches!(
         hall.run(&sam, &ask(&meeting)).await.unwrap(),
@@ -114,10 +138,10 @@ async fn someone_without_an_invitation_knocks() {
     for answer in hall.twice(&mira, &admit(&meeting, "sam")).await {
         answer.unwrap();
     }
-    hall.enter(&sam, &meeting).await;
+    let (_, generation) = hall.enter(&sam, &meeting).await;
     let leave = LeaveCall {
         call: call.id.clone(),
-        generation: None,
+        generation,
     };
     hall.run(&sam, &leave).await.unwrap();
     // The answer holds, so that they can come back.
@@ -136,7 +160,10 @@ async fn a_knock_that_nobody_answers_ends() {
     hall.jobs().await;
     hall.run(&sam, &ask(&meeting)).await.unwrap();
     hall.server.advance(10 * MINUTE);
-    assert_eq!(code(hall.run(&mira, &admit(&meeting, "sam")).await), Code::Conflict);
+    assert_eq!(
+        code(hall.run(&mira, &admit(&meeting, "sam")).await),
+        Code::Conflict
+    );
     hall.pass(MINUTE).await;
     assert_eq!(hall.count("SELECT count(*) FROM meeting_waiting").await, 0);
     hall.close().await;
@@ -152,19 +179,25 @@ async fn a_closed_door_keeps_newcomers_out_and_nobody_who_was_in() {
     let meeting = hall.plan(&mira, |_| {}).await;
     hall.server.advance(6 * MINUTE);
     hall.jobs().await;
-    let (call, _) = hall.enter(&theo, &meeting).await;
+    let (call, generation) = hall.enter(&theo, &meeting).await;
     let lock = |locked| LockMeeting {
         meeting: meeting.clone(),
         locked,
     };
     assert_eq!(code(hall.run(&theo, &lock(true)).await), Code::Denied);
     hall.run(&mira, &lock(true)).await.unwrap();
-    assert_eq!(hall.try_join(&sam, &meeting).await.unwrap(), MeetingEntry::MustAsk);
-    assert_eq!(code(hall.run(&sam, &enter(&sam, &call.id)).await), Code::Denied);
+    assert_eq!(
+        hall.try_join(&sam, &meeting).await.unwrap(),
+        MeetingEntry::MustAsk
+    );
+    assert_eq!(
+        code(hall.run(&sam, &enter(&sam, &call.id)).await),
+        Code::Denied
+    );
     hall.enter(&mira, &meeting).await;
     let leave = LeaveCall {
         call: call.id.clone(),
-        generation: None,
+        generation,
     };
     hall.run(&theo, &leave).await.unwrap();
     hall.enter(&theo, &meeting).await;
@@ -181,7 +214,9 @@ async fn a_room_without_a_channel_admits_only_its_own() {
     let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
     let sam = hall.person("sam").await;
     let meeting = hall
-        .plan(&mira, |plan| (plan.channel, plan.people) = (None, vec![id("theo")]))
+        .plan(&mira, |plan| {
+            (plan.channel, plan.people) = (None, vec![id("theo")])
+        })
         .await;
     hall.server.advance(6 * MINUTE);
     hall.jobs().await;
@@ -192,15 +227,18 @@ async fn a_room_without_a_channel_admits_only_its_own() {
     let token = hall.connect(&theo, &call.id, generation).await;
     assert_eq!(hall.livekit.people().len(), 2);
     // For everyone else, the call doesn't exist.
-    assert_eq!(code(hall.run(&sam, &enter(&sam, &call.id)).await), Code::NotFound);
-    let look = aulora_api::calls::GetCall {
+    assert_eq!(
+        code(hall.run(&sam, &enter(&sam, &call.id)).await),
+        Code::NotFound
+    );
+    let look = GetCall {
         call: call.id.clone(),
     };
     assert_eq!(code(hall.ask(&sam, &look).await), Code::NotFound);
 
     // Someone who loses the workspace in the middle is out at once.
     let boss = hall.person("boss").await;
-    let kick = aulora_api::access::Kick { user: id("theo") };
+    let kick = Kick { user: id("theo") };
     hall.run(&boss, &kick).await.unwrap();
     assert_eq!(users(&hall.see(&mira, &call.id).await), ["mira"]);
     hall.jobs().await;
@@ -218,7 +256,9 @@ async fn two_people_who_join_at_once_meet_in_one_room() {
     };
     let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
     let meeting = hall
-        .plan(&mira, |plan| (plan.channel, plan.people) = (None, vec![id("theo")]))
+        .plan(&mira, |plan| {
+            (plan.channel, plan.people) = (None, vec![id("theo")])
+        })
         .await;
     hall.server.advance(6 * MINUTE);
     let (one, two) = tokio::join!(
