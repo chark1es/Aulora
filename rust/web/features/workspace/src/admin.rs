@@ -1,5 +1,6 @@
 //! What people with rights over the workspace change here.
 use crate::{
+    asked::{Asked, Text},
     bans,
     channels::{NewChannel, Overrides},
     features::FeaturesPage,
@@ -18,7 +19,7 @@ use aulora_client_settings::features::UNCHANGED;
 use aulora_web_identity::{MailPage, SignInPage, run};
 use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
 use aulora_web_ui::{Confirm, Dialog, Show, TextArea, TextField, Toggle};
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 
 /// The administration, whose pages are in several parts of the client. The first
 /// screen has the list of them, so opening one loads only the part that draws it.
@@ -289,17 +290,14 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
             description.set(about.description);
         }
     });
-    let settings = RwSignal::new(None::<Settings>);
-    let domains = RwSignal::new(String::new());
-    spawn_local(async move {
-        match shell.http().ask(&GetSettings {}).await {
-            Ok(found) => {
-                domains.try_set(found.allowed_email_domains.join(", "));
-                settings.try_set(Some(found));
-            }
-            Err(failure) => shell.tell(failure.message),
+    let settings = Asked::new(shell, GetSettings {}).follow("workspace", &["workspace"]);
+    let domains = Text::new("");
+    Effect::new(move |_| {
+        if let Some(now) = settings.with(|found| found.allowed_email_domains.join(", ")) {
+            domains.follow(now);
         }
     });
+    shell.protect(Signal::derive(move || domains.is_changed()));
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let command = UpdateWorkspace {
@@ -309,22 +307,15 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
         };
         run(shell, command, move |()| shell.say("Saved"));
     };
-    let change = move |command: UpdateSettings, apply: fn(&mut Settings, bool), on: bool| {
-        run(shell, command, move |()| {
-            settings.try_update(|settings| {
-                if let Some(settings) = settings {
-                    apply(settings, on);
-                }
-            });
-        });
-    };
     let read = move |part: fn(&Settings) -> bool| {
-        Signal::derive(move || settings.with(|s| s.as_ref().is_some_and(part)))
+        Signal::derive(move || settings.with(part) == Some(true))
     };
     let save_domains = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let list = domains.get_untracked();
-        let list = list
+        let Some(typed) = domains.ready() else {
+            return shell.tell("Choose first which text to keep.");
+        };
+        let list = typed
             .split([',', ' '])
             .map(str::trim)
             .filter(|d| !d.is_empty());
@@ -332,7 +323,10 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
             allowed_email_domains: Some(list.map(str::to_owned).collect()),
             ..UNCHANGED
         };
-        run(shell, command, move |()| shell.say("Saved"));
+        settings.then(command, move |()| {
+            domains.saved(typed);
+            shell.say("Saved");
+        });
     };
     view! {
         <form on:submit=save>
@@ -342,32 +336,30 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
                 "Save"
             </button>
         </form>
-        <Show when=move || settings.with(Option::is_some)>
+        {settings.state()}
+        <Show when=move || settings.with(|_| ()).is_some()>
             <section aria-label="Joining">
                 <h2>"Joining"</h2>
                 <Toggle
                     label="People can create an account"
                     checked=read(|s| s.signup_enabled)
                     on_change=Callback::new(move |on| {
-                        let command = UpdateSettings { signup_enabled: Some(on), ..UNCHANGED };
-                        change(command, |s, on| s.signup_enabled = on, on);
+                        settings.run(UpdateSettings { signup_enabled: Some(on), ..UNCHANGED });
                     })
                 />
                 <Toggle
                     label="Only people with an invite can join"
                     checked=read(|s| s.invite_only)
                     on_change=Callback::new(move |on| {
-                        let command = UpdateSettings { invite_only: Some(on), ..UNCHANGED };
-                        change(command, |s, on| s.invite_only = on, on);
+                        settings.run(UpdateSettings { invite_only: Some(on), ..UNCHANGED });
                     })
                 />
                 <form class="inline" on:submit=save_domains>
-                    <TextField
-                        label="Email domains that may create an account"
-                        hint="For example example.com, example.org. Empty allows every address."
-                        value=domains
-                        required=false
-                    />
+                    {domains
+                        .field(
+                            "Email domains that may create an account",
+                            "For example example.com, example.org. Empty allows every address.",
+                        )}
                     <button class="button" type="submit">
                         "Save"
                     </button>

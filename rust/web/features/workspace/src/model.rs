@@ -8,8 +8,11 @@ use aulora_api::{
         self, Access, Category, Channel, Channels, Directs, MemberChange, MemberView, Permission,
         Preference, Role, UserSnapshot, WorkspaceSnapshot,
     },
+    bots::BotNames,
     people::{MAX_LOOKUP, PeopleById, Person, Presence},
+    webhooks::WebhookNames,
 };
+use aulora_client_chat::authors::{Authors, Kind, kind};
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::{account, moment};
 use aulora_web_shell::{Shared, Shell, pause};
@@ -60,6 +63,9 @@ pub struct Workspace {
     people: RwSignal<BTreeMap<Id, Option<Person>>>,
     wanted: StoredValue<BTreeSet<Id>>,
     asking: StoredValue<bool>,
+    /// Bots and webhooks, and a signal that changes with them.
+    authors: StoredValue<Authors>,
+    authored: RwSignal<u32>,
     /// Changes with the account, so that a late answer isn't used for another.
     round: StoredValue<u32>,
     personal: StoredValue<Option<Subscription>, LocalStorage>,
@@ -93,6 +99,8 @@ pub(crate) fn begin(shell: Shell) {
         people: RwSignal::new(BTreeMap::new()),
         wanted: StoredValue::new(BTreeSet::new()),
         asking: StoredValue::new(false),
+        authors: StoredValue::new(Authors::default()),
+        authored: RwSignal::new(0),
         round: StoredValue::new(0),
         personal: StoredValue::new_local(None),
         shared: StoredValue::new_local(None),
@@ -235,8 +243,13 @@ impl Workspace {
                 .get(user)
                 .map(|person| person.as_ref().and_then(|person| person.name.clone()))
         });
-        if person.is_none() {
+        // Webhooks are in no list of people.
+        if person.is_none() && kind(user) != Some(Kind::Webhook) {
             self.want(user);
+        }
+        if kind(user).is_some() && person.clone().flatten().is_none() {
+            let own = || self.author(user, person.is_some());
+            return nickname.or_else(own).unwrap_or_else(|| "…".into());
         }
         let own = || {
             account().me().with(|me| {
@@ -249,6 +262,23 @@ impl Workspace {
             .or(person.flatten())
             .or_else(own)
             .unwrap_or_else(|| if known { "Former member" } else { "…" }.to_owned())
+    }
+
+    /// A bot or webhook that isn't among the people. `missing` says that a bot
+    /// was looked for there.
+    fn author(&self, user: &Id, missing: bool) -> Option<String> {
+        self.authored.track();
+        let wanted = missing || kind(user) == Some(Kind::Webhook);
+        let new = wanted && self.authors.try_update_value(|a| a.want(user)) == Some(true);
+        if new {
+            let workspace = *self;
+            set_timeout(
+                move || spawn_local(async move { workspace.ask_authors().await }),
+                GATHER,
+            );
+        }
+        self.authors
+            .with_value(|authors| authors.name(user).map(str::to_owned))
     }
 
     /// Those of these people's names that more than one of them has. Tracks them.
@@ -276,10 +306,13 @@ impl Workspace {
     pub async fn name_soon(&self, user: &Id) -> String {
         for _ in 0..20 {
             let name = self.name(user);
-            if self
-                .people
-                .with_untracked(|people| people.contains_key(user))
-            {
+            // For a bot that isn't there, the other list has the last word.
+            let person = self.people.with_untracked(|people| {
+                let found = people.get(user);
+                found.is_some_and(|found| found.is_some() || kind(user).is_none())
+            });
+            let author = self.authors.with_value(|a| a.name(user).is_some());
+            if author || person {
                 return name;
             }
             pause(Duration::from_millis(100)).await;
@@ -321,6 +354,7 @@ impl Workspace {
         self.profiles.set_value(None);
         self.whole.set_value((false, false));
         self.wanted.update_value(BTreeSet::clear);
+        self.authors.set_value(Authors::default());
         self.standing.set(Standing::Unknown);
         self.about.set(None);
         self.me.set(None);
@@ -510,6 +544,9 @@ impl Workspace {
             self.wanted.update_value(|wanted| wanted.extend(known));
             self.ask_soon(GATHER);
         }
+        self.authors.update_value(Authors::refresh);
+        let workspace = *self;
+        spawn_local(async move { workspace.ask_authors().await });
     }
 
     /// Takes people from an answer or an event.
@@ -746,6 +783,36 @@ impl Workspace {
         });
         if self.wanted.with_value(|wanted| !wanted.is_empty()) {
             self.ask_soon(GATHER);
+        }
+    }
+
+    /// Asks for the names of bots and webhooks until nothing is left to ask.
+    async fn ask_authors(&self) {
+        let round = self.round.get_value();
+        loop {
+            let kinds = self.authors.try_update_value(Authors::due);
+            let kinds = kinds.filter(|_| self.round.get_value() == round);
+            let Some(kinds) = kinds.filter(|kinds| !kinds.is_empty()) else {
+                return;
+            };
+            let mut failed = false;
+            for kind in kinds {
+                let http = self.shell.http();
+                let found = match kind {
+                    Kind::Bot => http.ask(&BotNames {}).await,
+                    Kind::Webhook => http.ask(&WebhookNames {}).await,
+                };
+                if self.round.get_value() != round {
+                    return;
+                }
+                failed |= found.is_err();
+                self.authors
+                    .update_value(|authors| authors.answered(kind, found.ok()));
+                self.authored.update(|n| *n = n.wrapping_add(1));
+            }
+            if failed {
+                pause(AGAIN).await;
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 // Channels and conversations, with the real server and two people.
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
+  SITE,
   choose,
   composer,
   expect,
@@ -480,6 +481,64 @@ test("who is here stands beside the channel, by role", async ({ owner, member, n
   await expect(group(crew).getByRole("link", { name: /^Mira Solen, / })).toBeVisible();
   await expect(group("Offline")).toBeVisible();
   await owner.run("access.delete_role", { role });
+});
+
+test("a channel that was just read for the search still speaks what arrives", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("visited");
+  await owner.say(id, "seen before");
+  // The search reads each channel once by itself, and the server keeps the stream for a while.
+  const visited = new Promise((done) => {
+    theo.context.on("page", (page) =>
+      page.on("websocket", (socket) =>
+        socket.on("framesent", ({ payload }) => {
+          if (String(payload).includes(`chat:${id}`)) done();
+        }),
+      ),
+    );
+  });
+  const page = await theo.open("/chat");
+  await visited;
+  await page.locator(`a[href="/chat/${id}"]:visible`).click();
+  await expect(row(page, "seen before")).toBeVisible();
+  const unread = async () => (await theo.ask("chat.unread", { channels: [id] }))[0].unread;
+  await expect.poll(unread).toBe(0);
+  await owner.say(id, "good morning");
+  await expect(page.getByText("Mira Solen: good morning")).toHaveCount(1);
+});
+
+test("a webhook has its name, also after it is deleted", async ({ owner, newChannel }) => {
+  const channel = await newChannel("reports");
+  const token = `awh_${randomBytes(32).toString("base64url")}`;
+  const name = `Trail reports ${randomUUID().slice(0, 8)}`;
+  const hook = await owner.run("webhooks.create", { channel, name, token });
+  const page = await owner.open(`/chat/${channel}`);
+  const post = async (content) => {
+    const answer = await owner.context.request.post(`${SITE}/api/webhooks/${hook}/${token}`, {
+      data: { content },
+    });
+    expect(answer.ok()).toBe(true);
+  };
+  await post("The bridge is open");
+  await expect(row(page, "The bridge is open")).toBeVisible();
+  // What was there before isn't spoken, so the channel has to be read first.
+  const unread = async () => (await owner.ask("chat.unread", { channels: [channel] }))[0].unread;
+  await expect.poll(unread).toBe(0);
+  await post("The bridge is out");
+  const message = row(page, "The bridge is out");
+  // Beside the name it says what it is, because anyone can choose one like a member's.
+  await expect(message).toContainText(name);
+  await expect(message.getByText("Webhook", { exact: true })).toBeVisible();
+  await expect(message.getByRole("link", { name })).toHaveCount(0);
+  await expect(page.getByText(`${name}: The bridge is out`)).toHaveCount(1);
+  await owner.run("webhooks.delete", { webhook: hook });
+  await page.reload();
+  await expect(message).toContainText(name);
+  await expect(page.getByText("Former member")).toHaveCount(0);
 });
 
 test("typing is shown and ends", async ({ owner, member, newChannel }) => {
