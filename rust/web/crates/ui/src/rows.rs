@@ -53,6 +53,7 @@ struct Drawn {
 
 struct Inner {
     heights: Heights,
+    estimate: f64,
     /// The number of the first row. Numbers never change: earlier rows get
     /// smaller ones.
     first: i64,
@@ -96,6 +97,7 @@ pub struct Rows {
     moved: RwSignal<u32>,
     /// The one row that Tab reaches. It stays drawn wherever the list scrolls.
     active: RwSignal<Option<i64>>,
+    early: RwSignal<bool>,
     frame: NodeRef<Div>,
     list: NodeRef<Ol>,
 }
@@ -105,6 +107,7 @@ impl Rows {
         Self {
             inner: StoredValue::new_local(Inner {
                 heights: Heights::new(count, estimate),
+                estimate,
                 first: 0,
                 pinned: true,
                 slack: 0.,
@@ -119,6 +122,7 @@ impl Rows {
             drawn: StoredValue::new_local(BTreeMap::new()),
             moved: RwSignal::new(0),
             active: RwSignal::new(None),
+            early: RwSignal::new(false),
             frame: NodeRef::new(),
             list: NodeRef::new(),
         }
@@ -135,6 +139,25 @@ impl Rows {
             inner.heights.prepend(count);
             inner.first -= count as i64;
         });
+    }
+
+    /// Replaces every row, and returns the first one's number. Numbers aren't
+    /// used twice, so a row never shows what an earlier one held.
+    pub fn reset(&self, count: usize) -> i64 {
+        self.active.set(None);
+        self.inner.update_value(|i| {
+            i.first = i.end();
+            i.heights = Heights::new(count, i.estimate);
+            i.slack = 0.;
+            i.pinned = true;
+        });
+        self.settle();
+        self.inner.with_value(|i| i.first)
+    }
+
+    /// The first row is close. Load what comes before it.
+    pub fn near_start(&self) -> Signal<bool> {
+        self.early.into()
     }
 
     /// Goes to the newest row and follows it.
@@ -251,6 +274,10 @@ impl Rows {
             );
             rows.into_iter().collect()
         });
+        let early = top < 2. * f64::from(frame.client_height());
+        if self.early.get_untracked() != early {
+            self.early.set(early);
+        }
         if self.shown.with_untracked(|shown| *shown != rows) {
             self.shown.set(rows);
             // Runs after the effects that draw them.
