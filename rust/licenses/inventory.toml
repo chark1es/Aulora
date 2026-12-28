@@ -918,6 +918,16 @@ review = "planned"
 included = false
 
 [[component]]
+name = "Liberation Sans Regular"
+source = "https://github.com/liberationfonts/liberation-fonts, release 2.1.5"
+version = "2.1.5, pinned by pdf-pages/pdfium.sha256"
+license = "OFL-1.1"
+notices = "LICENSE of the release"
+obligations = "In the server's image, with its licence as /licenses/LiberationSans-LICENSE.txt. Unchanged and under its own name, which is reserved. Not sold by itself. Before the merge somebody else than who added it reads the licence, and it becomes reviewed and included."
+review = "planned"
+included = false
+
+[[component]]
 name = "LibreOffice"
 source = "https://www.libreoffice.org/"
 version = "unpinned"

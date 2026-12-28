@@ -51,7 +51,9 @@ use tokio::sync::{
 pub const PAGE_WORKER: &str = "page-worker";
 /// Where the server's image has PDFium, unless `PDFIUM_LIBRARY` says otherwise.
 const LIBRARY: &str = "/usr/lib/aulora/libpdfium.so";
+/// Beside it: for Chinese, Japanese and Korean, and for Greek, Cyrillic and Hebrew.
 const FONT: &str = "DroidSansFallback.ttf";
+const LETTERS: &str = "LiberationSans-Regular.ttf";
 /// Pictures come in these widths, so that the same few are asked for again and again.
 const WIDTHS: [u32; 7] = [160, 320, 640, 960, 1280, 1600, MOST_WIDE];
 /// Of one picture.
@@ -140,6 +142,8 @@ pub(super) struct Desk {
     library: PathBuf,
     /// For Chinese, Japanese and Korean without a font of their own. It is beside PDFium.
     font: Option<PathBuf>,
+    /// For other letters that a font lacks. It is beside PDFium too.
+    letters: Option<PathBuf>,
     slots: Vec<Arc<Turn<Slot>>>,
     /// The operator doesn't want any pages drawn.
     off: bool,
@@ -160,13 +164,15 @@ impl Desk {
             // Two on any machine with 2 GB, and one on a smaller one.
             let slots = if engines::half() >= 1000 { 2 } else { 1 };
             let library = path("PDFIUM_LIBRARY").unwrap_or_else(|| LIBRARY.into());
-            let font = Some(library.with_file_name(FONT)).filter(|font| font.is_file());
+            let beside = |name| Some(library.with_file_name(name)).filter(|font| font.is_file());
+            let (font, letters) = (beside(FONT), beside(LETTERS));
             let desk = Arc::new(Self {
                 off: env.get("PDF_PREVIEWS") == Some("false"),
                 ends: AtomicU64::new(0),
                 program: program.unwrap_or_else(|| "aulora".into()),
                 library,
                 font,
+                letters,
                 slots: (0..slots).map(|_| Arc::default()).collect(),
                 order: Mutex::new((0..slots).map(|at| (at, None)).collect()),
                 kept: Mutex::default(),
@@ -254,6 +260,7 @@ impl Desk {
             argument: Some(PAGE_WORKER),
             library: self.library.clone(),
             fallback: self.font.clone(),
+            letters: self.letters.clone(),
             limits: Limits {
                 memory: MEMORY + file,
                 ..Limits::default()
@@ -690,6 +697,7 @@ mod tests {
             program: PathBuf::new(),
             library: PathBuf::new(),
             font: None,
+            letters: None,
             slots: (0..slots).map(|_| Arc::default()).collect(),
             order: Mutex::new((0..slots).map(|at| (at, None)).collect()),
             kept: Mutex::default(),
