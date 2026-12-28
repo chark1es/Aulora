@@ -15,8 +15,8 @@ use aulora_ui_gpui::{
 };
 use aulora_workspace::Route;
 use gpui::{
-    AnyView, App, AppContext as _, Context, Div, Entity, FocusHandle, Role, SharedString, Stateful,
-    Subscription, Window, div, prelude::*,
+    AnyView, App, Context, Div, Entity, FocusHandle, Role, SharedString, Stateful, Subscription,
+    Window, div, prelude::*,
 };
 use jiff::{Zoned, tz::TimeZone};
 

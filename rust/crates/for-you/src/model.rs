@@ -58,7 +58,7 @@ impl Model {
             rings: vec![],
             ringing: None,
             wake: None,
-            _hears: hear_all(cx, |this, told: &Told, cx| {
+            _hears: hear_all(cx, |this: &mut Self, told: &Told, cx| {
                 this.look_around(cx);
                 let told = std::slice::from_ref(told);
                 this.drive(cx, |notices, accounts, now| {

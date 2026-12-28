@@ -10,8 +10,8 @@ use aulora_ui_gpui::{
 };
 use aulora_workspace::Route;
 use gpui::{
-    AnyView, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, KeyDownEvent,
-    Role, SharedString, Stateful, Subscription, Window, div, prelude::*,
+    AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, KeyDownEvent, Role, SharedString,
+    Stateful, Subscription, Window, div, prelude::*,
 };
 use jiff::tz::TimeZone;
 
