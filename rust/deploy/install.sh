@@ -57,5 +57,18 @@ fi
 chmod 755 "$new"
 mv "$new" "$folder/auloractl"
 trap - EXIT
+folder=$(cd "$folder" && pwd)
 echo "Installed $folder/auloractl"
-exec "$folder/auloractl" install "$@"
+code=0
+"$folder/auloractl" install "$@" || code=$?
+# At the end, where somebody reads it.
+case ":$PATH:" in
+  *":$folder:"*) ;;
+  *)
+    echo
+    echo "This terminal doesn't find auloractl yet, because $folder isn't in its PATH. For now:"
+    echo "    export PATH=\"$folder:\$PATH\""
+    echo "Put the same line into ~/.profile, and it is found after the next sign-in."
+    ;;
+esac
+exit "$code"

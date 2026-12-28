@@ -2,7 +2,7 @@
 
 `auloractl` installs, updates and looks after a server on one machine with Docker. It writes
 `compose.yaml` and a private `.env`, and everything runs from those two files. There is no cloud
-account, no Redis and no Convex.
+account, no Redis and no Convex. **For the first time, follow [Installing 2.0](../../docs/installing-2.md).**
 
 ```sh
 sh install.sh                       # Linux and macOS. On Windows: pwsh ./install.ps1
@@ -10,7 +10,8 @@ auloractl install --yes --answers my.env   # without questions
 auloractl install --dry-run         # what it would do
 ```
 
-It asks for the public address, the first owner's address and a mail relay. Whoever types a password
+It looks at Docker, the ports, the space and the memory first. A port that is taken, or data of an earlier
+installation, stops it before the download. Then it asks for the public address, the first owner's address and a mail relay. Whoever types a password
 there gets the owner's account at once. Without one, the installer prints a token, and the account is made
 in the app. It makes up every other password and key. It ends with a test mail, and until a relay has accepted one nobody but the owner
 can join (exit code 3). A restored copy and a rehearsal send nothing on purpose: there it skips the

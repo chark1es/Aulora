@@ -3,8 +3,8 @@
 `aulora import` copies the [final 1.x export](bridge-export.md) into an empty 2.0 database, once.
 The code is in [`rust/backend/src/import`](../../rust/backend/src/import/mod.rs).
 
-Until every feature has [brought its importer](#add-an-importer-for-a-feature) and the last 1.x release is
-known, only rehearsals can finish. [What is still missing](#who-imports-what) is listed below.
+Until the last 1.x release is known (`RELEASE` in that folder), only rehearsals can finish. Every feature that 2.0
+keeps has [its importer](#who-imports-what).
 
 ## Procedure
 

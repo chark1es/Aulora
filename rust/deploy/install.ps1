@@ -51,4 +51,12 @@ try {
 }
 Write-Output "Installed $Program"
 & $Program install @args
-exit $LASTEXITCODE
+$Code = $LASTEXITCODE
+# At the end, where somebody reads it.
+if (($env:PATH -split ";") -notcontains $Folder) {
+  Write-Output ""
+  Write-Output "This terminal doesn't find auloractl yet, because $Folder isn't in its PATH. For now:"
+  Write-Output "    `$env:PATH += `";$Folder`""
+  Write-Output "To keep it, add the folder to Path under `"Edit environment variables for your account`"."
+}
+exit $Code
