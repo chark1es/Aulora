@@ -1,15 +1,10 @@
 //! The workspace's name, policies and switches.
 use super::{Permission, Scope, WORKSPACE, audit, everyone_changed, manage, maybe, store, text};
-use crate::{Answer, Ctx, Error, Handle, Result, State, View, connections};
+use crate::{Answer, Ctx, Error, Handle, Result, View, connections};
 use aulora_api::{
     Code, Id,
-    access::{Addon, GetSettings, SetAddon, Settings, Shown, UpdateSettings, UpdateWorkspace},
-};
-use axum::{
-    Json,
-    extract::State as Shared,
-    http::header,
-    response::{IntoResponse, Response},
+    access::{Addon, GetSettings, SetAddon, Settings, UpdateSettings, UpdateWorkspace},
+    identity::Welcome,
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -34,42 +29,44 @@ pub(crate) async fn load(db: &mut PgConnection) -> Result<Settings> {
     Ok(serde_json::from_value(value)?)
 }
 
-/// What 1.x clients want to know before anybody signs in.
+/// What the workspace shows to people who haven't signed in.
 pub(crate) struct Front {
-    pub shown: Shown,
+    pub name: String,
+    pub description: String,
+    pub icon_seed: String,
     pub signup: bool,
     pub invite_only: bool,
 }
 
-async fn shown(db: &mut PgConnection) -> Result<Shown> {
+/// For 1.x clients, which show it next to the request to update.
+pub(crate) async fn for_legacy(db: &mut PgConnection) -> Result<Front> {
     let (name, description, icon_seed) = sqlx::query_as::<_, (String, String, String)>(
         "SELECT name, description, icon_seed FROM workspace",
     )
-    .fetch_one(db)
+    .fetch_one(&mut *db)
     .await?;
-    Ok(Shown {
+    let settings = load(db).await?;
+    Ok(Front {
         name,
         description,
         icon_seed,
+        signup: settings.signup_enabled,
+        invite_only: settings.invite_only,
     })
 }
 
-/// The name and the icon are on the sign-in page, so they need no session, as in 1.x.
-pub(super) async fn show(Shared(state): Shared<State>) -> Result<Response> {
-    let mut db = state.pool().acquire().await?;
-    let shown = Json(shown(&mut db).await?);
-    // As long as the logo, which changes at the same moments.
-    Ok(([(header::CACHE_CONTROL, "public, max-age=300")], shown).into_response())
-}
-
-/// For 1.x clients, which show it next to the request to update.
-pub(crate) async fn for_legacy(db: &mut PgConnection) -> Result<Front> {
-    let shown = shown(&mut *db).await?;
-    let settings = load(db).await?;
-    Ok(Front {
-        shown,
-        signup: settings.signup_enabled,
-        invite_only: settings.invite_only,
+/// For the page for signing in.
+pub(crate) async fn welcome(db: &mut PgConnection) -> Result<Welcome> {
+    let (name, description, icon_seed, logo) = sqlx::query_as::<_, (String, String, String, bool)>(
+        "SELECT name, description, icon_seed, logo IS NOT NULL FROM workspace",
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(Welcome {
+        name,
+        description,
+        icon_seed,
+        logo,
     })
 }
 

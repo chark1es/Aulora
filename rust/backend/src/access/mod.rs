@@ -37,7 +37,7 @@ pub(crate) use codes::CodeKey;
 pub(crate) use invites::mailed as invite_mailed;
 #[allow(unused_imports)]
 pub(crate) use settings::{
-    addon_on, for_legacy, load as settings, require_addon, set_logo, switched_off,
+    addon_on, for_legacy, load as settings, require_addon, set_logo, switched_off, welcome,
 };
 #[allow(unused_imports)]
 pub(crate) use store::{
@@ -50,12 +50,10 @@ pub(crate) use views::{browse, members as member_views};
 
 use crate::{Ctx, Error, Module, Result, new_id};
 use aulora_api::{Id, access as api};
-use axum::{Router, routing::get};
 use serde_json::{Value, json};
 
 pub fn module() -> Module {
     Module::new()
-        .routes(Router::new().route(api::SHOWN, get(settings::show)))
         .migration(
             200,
             "access",
