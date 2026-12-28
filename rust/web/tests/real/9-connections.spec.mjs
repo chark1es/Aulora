@@ -2,6 +2,9 @@
 // answers in GitHub's place, so nothing here ever leaves this machine.
 import { SITE, expect, heading, test, view } from "./people.mjs";
 
+// Otherwise the worker can make the request that the test answers.
+test.use({ serviceWorkers: "block" });
+
 const github = (page) => view(page).getByRole("region", { name: "GitHub", exact: true });
 
 test("someone goes to GitHub, and changes their mind there", async ({ owner, member }) => {
