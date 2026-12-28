@@ -1,0 +1,522 @@
+//! The workspace: rights, roles, channels and members.
+
+use aulora_api::access::{
+    BanUser, GetOverrides, GetSettings, Invites, Kick, Me, MemberView, Role, Scope, UpdateSettings,
+};
+
+use super::*;
+
+fn settings(domains: &[&str]) -> Value {
+    json!({
+        "signupEnabled": true, "inviteOnly": true, "allowedEmailDomains": domains,
+        "voiceEnabled": true, "videoEnabled": true, "screenShareEnabled": true,
+        "maxCallParticipants": 10, "auditDays": 180, "addons": [],
+    })
+}
+
+fn invite(name: &str, at: i64) -> Value {
+    json!({
+        "id": name, "kind": "link", "status": "active", "createdBy": "theo", "createdAt": at,
+        "note": null, "hint": "cdef", "email": null, "mail": null, "maxUses": 0, "uses": 0,
+        "expiresAt": null, "redemptions": [],
+    })
+}
+
+fn a_member(user: &str, owner: bool, roles: &[&str]) -> MemberView {
+    MemberView {
+        user: id(user),
+        owner,
+        bot: false,
+        nickname: None,
+        roles: roles.iter().map(|role| id(role)).collect(),
+        joined_at: 0,
+        timeout_until: None,
+    }
+}
+
+fn at<'a>(me: &'a Me, roles: &'a [Role], now: i64) -> Rights<'a> {
+    Rights { me, roles, now }
+}
+
+#[test]
+fn rank_and_rights_decide_and_the_reason_is_told() {
+    use Permission as P;
+    let of =
+        |name, position, list| serde_json::from_value::<Role>(role(name, position, list)).unwrap();
+    let roles = [
+        of("high", 3, &[P::Ban]),
+        of("mid", 2, &[P::Kick]),
+        of("low", 1, &[P::Kick, P::Speak]),
+        of("everyone", 0, &[]),
+    ];
+    let mut me = Me {
+        user: id("mira"),
+        owner: false,
+        nickname: None,
+        roles: vec![id("mid")],
+        timeout_until: Some(100),
+        permissions: Permissions::of(&[P::Kick, P::ManageRoles]),
+        sections: vec![],
+    };
+    let (theo, boss) = (a_member("theo", false, &["low"]), a_member("o", true, &[]));
+    let equal = a_member("sam", false, &["mid"]);
+    let mira = a_member("mira", false, &["mid"]);
+    let now = at(&me, &roles, 100);
+    assert_eq!(now.moderate(P::Kick, &theo), Ok(()));
+    assert_eq!(now.moderate(P::Ban, &theo), Err(Why::Needs(P::Ban)));
+    assert_eq!(now.moderate(P::Kick, &equal), Err(Why::TheirRank));
+    assert_eq!(now.moderate(P::Kick, &boss), Err(Why::TheirRank));
+    assert_eq!(now.moderate(P::Kick, &mira), Err(Why::Yourself));
+    assert_eq!(
+        at(&me, &roles, 99).moderate(P::Kick, &theo),
+        Err(Why::Timeout(100))
+    );
+    // They still see everything in a timeout.
+    assert_eq!(at(&me, &roles, 99).sees(P::Kick), Ok(()));
+
+    assert_eq!(now.role(&roles[2]), Ok(()));
+    assert_eq!(now.role(&roles[1]), Err(Why::RoleRank));
+    assert_eq!(now.role_rights(&roles[3]), Err(Why::OwnersOnly));
+    assert_eq!(now.delete_role(&roles[3]), Err(Why::Everyone));
+    // It would also let Theo speak, which Mira can't give. Taking it away gives nothing.
+    assert_eq!(now.assign(&theo, &roles[2], true), Err(Why::NotYours));
+    assert_eq!(now.assign(&theo, &roles[2], false), Ok(()));
+    assert_eq!(now.promote(&theo), Err(Why::OwnersOnly));
+
+    me.owner = true;
+    me.permissions = Permissions::ALL;
+    let owner = at(&me, &roles, 100);
+    assert_eq!(owner.assign(&mira, &roles[0], true), Ok(()));
+    assert_eq!(owner.promote(&boss), Err(Why::IsOwner));
+    assert_eq!(owner.demote(&boss, 1), Err(Why::LastOwner));
+    assert_eq!(owner.demote(&boss, 2), Ok(()));
+    assert_eq!(
+        owner.give(Permissions::of(&[P::ManageEmoji])),
+        Err(Why::Retired)
+    );
+    assert_eq!(owner.give_bot(P::ManageRoles), Err(Why::BotNever));
+    assert!(Why::Needs(P::Ban).message().contains("Ban people"));
+}
+
+#[test]
+fn a_page_that_someone_may_not_see_asks_for_nothing() {
+    let mut app = App::member(false, &[Permission::Ban]);
+    for page in [Page::Workspace, Page::Overview, Page::Bots] {
+        app.open(&page);
+        let now = app.now();
+        assert!(app.settings.sees(app.account(), &page, now).is_err());
+    }
+    assert_eq!(app.count("access.settings"), 0);
+    assert_eq!(app.count("administration.overview"), 0);
+    assert!(!app.streams.iter().any(|stream| stream == "bots"));
+    assert!(app.says.is_empty());
+}
+
+#[test]
+fn a_refusal_stays_on_the_page_with_its_reason() {
+    let mut app = App::member(false, &[Permission::Ban]);
+    app.server
+        .insert("access.bans", json!({"items": [], "next": null}));
+    app.open(&Page::Bans);
+    let ban = |app: &mut App| {
+        app.call(|settings, accounts, now| {
+            let command = BanUser {
+                user: id("theo"),
+                reason: None,
+                duration_ms: None,
+            };
+            settings.change(accounts, &Page::Bans, command, now)
+        });
+    };
+    ban(&mut app);
+    // A second click is the same ban.
+    ban(&mut app);
+    assert_eq!(app.count("access.ban"), 1);
+    assert!(app.settings.is_busy(&Page::Bans));
+    let asked = app.count("access.bans");
+    app.fail("access.ban", Code::Denied);
+    assert!(!app.settings.is_busy(&Page::Bans));
+    assert_eq!(app.settings.problem(&Page::Bans), Some("Not like this."));
+    assert!(matches!(&app.says[..], [Say::Tell { .. }]));
+    // What is shown was wrong about something, so it is asked for again.
+    assert_eq!(app.count("access.bans"), asked + 1);
+    ban(&mut app);
+    assert_eq!(app.settings.problem(&Page::Bans), None);
+}
+
+#[test]
+fn what_the_server_cant_answer_is_asked_again_and_a_late_answer_doesnt_count() {
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    app.open(&Page::Workspace);
+    assert_eq!(app.count("access.settings"), 1);
+    app.refuse("access.settings", Code::Unavailable);
+    let seen = |app: &App| {
+        let seen = app.settings.answer(&GetSettings {});
+        (seen.value.is_some(), seen.problem.is_some())
+    };
+    assert_eq!(seen(&app), (false, true));
+    assert_eq!(app.count("access.settings"), 1);
+    app.pass(5_000);
+    assert_eq!(app.count("access.settings"), 2);
+
+    // Something changes while the answer is on its way, so that one is out of date already.
+    app.event("workspace", "workspace", app.workspace["workspace"].clone());
+    app.reply("access.settings", 200, &settings(&["old.example"]));
+    assert_eq!(app.count("access.settings"), 3);
+    app.reply("access.settings", 200, &settings(&["new.example"]));
+    assert_eq!(seen(&app), (true, false));
+    let domains = app.field(&Page::Workspace, &Field::Domains);
+    assert_eq!(domains.text, "new.example");
+}
+
+#[test]
+fn two_windows_share_what_is_typed_until_it_is_saved() {
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    app.server.insert("access.settings", settings(&[]));
+    let page = Page::Workspace;
+    app.open(&page);
+    app.open(&page);
+    assert_eq!(app.count("access.settings"), 1);
+    app.write(&page, Field::Name, "Ridge");
+    app.close(&page);
+    let name = app.field(&page, &Field::Name);
+    assert_eq!((name.text.as_str(), name.changed), ("Ridge", true));
+
+    app.save(&page);
+    assert!(app.settings.is_saving(&page, &Field::Name));
+    let (_, args) = app.last("access.update_workspace");
+    assert_eq!(args["name"], "Ridge");
+    assert_eq!(args["description"], Value::Null);
+    app.done("access.update_workspace", Value::Null);
+    assert!(!app.settings.is_changed(&page));
+    assert_eq!(app.field(&page, &Field::Name).text, "Ridge");
+    // The server made something else of it.
+    app.workspace["workspace"]["name"] = "Ridge Ltd".into();
+    app.event("workspace", "workspace", app.workspace["workspace"].clone());
+    let name = app.field(&page, &Field::Name);
+    assert_eq!((name.text.as_str(), name.changed), ("Ridge Ltd", false));
+}
+
+#[test]
+fn somebody_elses_words_are_never_overwritten_unseen() {
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    app.server.insert("access.settings", settings(&[]));
+    let page = Page::Workspace;
+    app.open(&page);
+    app.write(&page, Field::Name, "Mine");
+    app.workspace["workspace"]["name"] = "Theirs".into();
+    app.event("workspace", "workspace", app.workspace["workspace"].clone());
+    let name = app.field(&page, &Field::Name);
+    assert_eq!(name.text, "Mine");
+    assert_eq!(name.meanwhile.as_deref(), Some("Theirs"));
+    app.save(&page);
+    assert_eq!(app.count("access.update_workspace"), 0);
+    assert!(app.settings.problem(&page).unwrap().contains("Somebody"));
+
+    let account = app.accounts.account(app.number).unwrap();
+    app.settings.insist(account, &page, &Field::Name);
+    assert_eq!(app.field(&page, &Field::Name).meanwhile, None);
+    app.save(&page);
+    assert_eq!(app.count("access.update_workspace"), 1);
+
+    // Or theirs after all.
+    app.settings.undo(&page, &Field::Name);
+    assert_eq!(app.field(&page, &Field::Name).text, "Theirs");
+}
+
+#[test]
+fn two_people_can_change_different_rights_of_a_role() {
+    use Permission as P;
+    let mut app = App::owner();
+    let page = Page::Role(id("guest"));
+    app.open(&page);
+    let bits = |list: &[P]| Permissions::of(list).bits().to_string();
+    app.write(&page, Field::Rights, &bits(&[P::Speak]));
+    app.workspace["roles"][2]["permissions"] = rights(&[P::Connect]);
+    app.event("workspace", "roles", app.workspace["roles"].clone());
+    assert_eq!(app.field(&page, &Field::Rights).meanwhile, None);
+    app.save(&page);
+    let (_, args) = app.last("access.set_role_permissions");
+    assert_eq!(args["permissions"], rights(&[P::Speak, P::Connect]));
+}
+
+#[test]
+fn a_change_in_a_channel_leaves_every_other_override_alone() {
+    use Permission as P;
+    let mut app = App::new();
+    let mut channel = fixtures::channel("c", "text", 0);
+    channel["permissions"] = rights(&[P::ManageChannels]);
+    app.workspace = fixtures::workspace(&[], &[channel]);
+    app.welcome();
+    app.belongs();
+    let theo = json!({"target": {"type": "member", "id": "theo"},
+        "allow": rights(&[P::Speak]), "deny": "0"});
+    let guest = json!({"target": {"type": "role", "id": "guest"},
+        "allow": "0", "deny": rights(&[P::Connect])});
+    app.server.insert("access.overrides", json!([theo, guest]));
+    let page = Page::Channel(id("c"));
+    app.open(&page);
+    let field = Field::ForRole(id("guest"));
+    let grants = Grants::parse(&app.field(&page, &field).text).unwrap();
+    assert!(grants.deny.has(P::Connect));
+
+    app.write(&page, field, &Grants::default().text());
+    app.write(&page, Field::About, "All about it");
+    app.save(&page);
+    let (_, args) = app.last("access.set_overrides");
+    assert_eq!(args["scope"], json!({"type": "channel", "id": "c"}));
+    assert_eq!(args["overrides"], json!([theo]));
+    assert_eq!(app.last("access.update_channel").1["topic"], "All about it");
+    assert_eq!(app.count("access.set_overrides"), 1);
+    let scope = Scope::Channel(id("c"));
+    let known = app.settings.answer(&GetOverrides { scope });
+    assert_eq!(known.value.map(Vec::len), Some(2));
+}
+
+#[test]
+fn settings_that_are_made_later_know_the_connection() {
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    app.server.insert("access.settings", settings(&[]));
+    // Nobody tells them again that there is a connection, or who Mira is.
+    app.settings = Settings::new(app.number);
+    let page = Page::Workspace;
+    app.open(&page);
+    assert!(app.settings.is_online());
+    let seen = app.settings.answer(&GetSettings {});
+    assert!(seen.value.is_some() && !seen.old);
+    app.write(&page, Field::Name, "Ridge");
+    app.save(&page);
+    assert_eq!(app.count("access.update_workspace"), 1);
+}
+
+#[test]
+fn offline_nothing_leaves_and_everything_stays() {
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    app.server
+        .insert("access.settings", settings(&["a.example"]));
+    let page = Page::Workspace;
+    app.open(&page);
+    app.write(&page, Field::Name, "Ridge");
+    app.cut();
+    let seen = app.settings.answer(&GetSettings {});
+    assert!(seen.old && seen.value.is_some() && seen.at.is_some());
+    app.save(&page);
+    assert_eq!(app.count("access.update_workspace"), 0);
+    assert!(app.settings.problem(&page).unwrap().contains("offline"));
+    assert!(app.settings.is_changed(&page));
+
+    let asked = app.count("access.settings");
+    app.reconnect();
+    assert!(app.count("access.settings") > asked);
+    assert!(!app.settings.answer(&GetSettings {}).old);
+    assert_eq!(app.count("access.update_workspace"), 0);
+    app.save(&page);
+    assert_eq!(app.count("access.update_workspace"), 1);
+}
+
+#[test]
+fn after_a_restart_the_words_are_there_unless_they_were_saved() {
+    let page = Page::Workspace;
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    app.server.insert("access.settings", settings(&[]));
+    app.open(&page);
+    app.write(&page, Field::Name, "Ridge");
+    app.write(&page, Field::About, "A hill");
+    app.save(&page);
+    let kept = app.settings.keep(&page).unwrap();
+
+    // The app ended before the answer. The name had got through, and the text hadn't.
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    app.server.insert("access.settings", settings(&[]));
+    app.settings.restore(&page, &kept);
+    app.open(&page);
+    assert!(app.field(&page, &Field::Name).changed);
+    app.workspace["workspace"]["name"] = "Ridge".into();
+    app.event("workspace", "workspace", app.workspace["workspace"].clone());
+    assert_eq!(app.settings.changed(&page), [Field::About]);
+    assert_eq!(app.field(&page, &Field::About).text, "A hill");
+    app.settings.restore(&page, "not something this app wrote");
+}
+
+#[test]
+fn when_the_right_is_gone_the_page_empties_and_hands_back_the_words() {
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    let page = Page::Workspace;
+    app.open(&page);
+    app.write(&page, Field::Name, "Ridge");
+    app.allowed(&[]);
+    let words = vec![Rescued {
+        page: page.clone(),
+        field: Field::Name,
+        text: "Ridge".into(),
+    }];
+    let pages = vec![page.clone()];
+    assert_eq!(app.says, [Say::Lost { pages, words }]);
+    // The answer that was on its way is for nobody any more.
+    app.reply("access.settings", 200, &settings(&["a.example"]));
+    assert!(app.settings.answer(&GetSettings {}).value.is_none());
+    assert!(!app.settings.is_changed(&page));
+    app.save(&page);
+    assert_eq!(app.count("access.update_workspace"), 0);
+
+    // Said once. And it works again as soon as they may.
+    assert_eq!(app.says.len(), 1);
+    app.allowed(&[Permission::ManageWorkspace]);
+    assert_eq!(app.count("access.settings"), 2);
+}
+
+#[test]
+fn without_the_workspace_nothing_of_it_stays() {
+    let mut app = App::member(false, &[Permission::ManageRoles]);
+    let page = Page::Role(id("guest"));
+    app.open(&page);
+    app.write(&page, Field::Name, "Guests");
+    app.close(&page);
+    let mut access = app.workspace["access"].clone();
+    access["me"] = Value::Null;
+    app.event("workspace", "access", access);
+    let [Say::Lost { words, .. }] = &app.says[..] else {
+        panic!("{:?}", app.says);
+    };
+    assert_eq!(words[0].text, "Guests");
+    let now = app.now();
+    assert_eq!(
+        app.settings.sees(app.account(), &Page::People, now),
+        Err(Why::NotMember)
+    );
+    assert_eq!(
+        app.settings.sees(app.account(), &Page::Profile, now),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_list_stays_as_long_as_it_was_when_it_changes() {
+    let mut app = App::member(false, &[Permission::CreateInvites]);
+    app.server.insert("access.allowlist", json!([]));
+    app.open(&Page::Invites);
+    let cursor = json!({"at": 2, "id": "i2"});
+    let first = json!({"items": [invite("i3", 3), invite("i2", 2)], "next": cursor});
+    app.reply("access.invites", 200, &first);
+    let question = Invites { before: None };
+    let ids = |app: &App| -> Vec<String> {
+        let seen = app.settings.list(&question);
+        let rows = seen.value.into_iter().flatten();
+        rows.map(|one| one.id.to_string()).collect()
+    };
+    assert!(app.settings.list(&question).more);
+    app.call(|settings, accounts, now| settings.more(accounts, &question, now));
+    assert!(app.body("access.invites").contains("i2"));
+    // A row that moved meanwhile isn't there twice.
+    let second = json!({"items": [invite("i2", 2), invite("i1", 1)], "next": null});
+    app.reply("access.invites", 200, &second);
+    assert_eq!(ids(&app), ["i3", "i2", "i1"]);
+
+    app.event("workspace", "invite", json!({"id": "i4", "invite": null}));
+    let first = json!({"items": [invite("i4", 4), invite("i3", 3)], "next": cursor});
+    app.reply("access.invites", 200, &first);
+    // Still the old one, until the new one is as long.
+    assert_eq!(ids(&app), ["i3", "i2", "i1"]);
+    app.reply("access.invites", 200, &second);
+    assert_eq!(ids(&app), ["i4", "i3", "i2", "i1"]);
+}
+
+#[test]
+fn a_search_waits_until_someone_stops_typing() {
+    let mut app = App::member(false, &[]);
+    app.server
+        .insert("people.directory", json!({"items": [], "next": null}));
+    app.open(&Page::People);
+    for name in ["t", "th", "the"] {
+        app.call(|settings, accounts, now| settings.search(accounts, &Page::People, name, now));
+        app.pass(50);
+    }
+    assert_eq!(app.count("people.directory"), 1);
+    app.pass(250);
+    assert_eq!(app.count("people.directory"), 2);
+    let question = app.settings.filter(&Page::People).directory();
+    assert_eq!(question.search.as_deref(), Some("the"));
+    assert!(app.settings.list(&question).value.is_some());
+}
+
+#[test]
+fn an_invite_is_made_here_and_shown_once() {
+    let mut app = App::member(false, &[Permission::CreateInvites]);
+    app.open(&Page::Invites);
+    let make = |app: &mut App| {
+        app.call(|settings, accounts, now| {
+            let new = NewInvite {
+                kind: aulora_api::access::InviteKind::Link,
+                code: None,
+                max_uses: None,
+                expires: aulora_api::access::Expiry::Week,
+                email: Some(" ".into()),
+                note: None,
+            };
+            settings.invite(accounts, new, now)
+        });
+    };
+    make(&mut app);
+    make(&mut app);
+    assert_eq!(app.count("access.create_invite"), 1);
+    let (_, args) = app.last("access.create_invite");
+    let code = args["code"].as_str().unwrap().to_owned();
+    assert_eq!(code.len(), 48);
+    assert_eq!(args["email"], Value::Null);
+    assert!(app.settings.revealed(&Page::Invites).is_none());
+
+    app.done("access.create_invite", json!("i1"));
+    let shown = app.settings.revealed(&Page::Invites).unwrap();
+    assert_eq!(shown.what, Revealed::Invite);
+    let link = format!("https://chat.example.org/invite/{code}");
+    assert_eq!(shown.texts, [Secret::new(link)]);
+    assert!(!format!("{shown:?} {:?}", app.says).contains(&code));
+    app.close(&Page::Invites);
+    assert!(app.settings.revealed(&Page::Invites).is_none());
+}
+
+#[test]
+fn what_is_new_gets_its_own_page() {
+    let mut app = App::owner();
+    app.open(&Page::Roles);
+    app.call(|settings, accounts, now| settings.create_role(accounts, "Guides", now));
+    app.done("access.create_role", json!("guides"));
+    let page = Page::Role(id("guides"));
+    assert_eq!(app.says, [Say::Made { page }]);
+}
+
+#[test]
+fn a_change_without_an_answer_says_that_it_may_have_worked() {
+    let mut app = App::owner();
+    app.server.insert("access.settings", settings(&[]));
+    app.open(&Page::Workspace);
+    let change = UpdateSettings {
+        invite_only: Some(false),
+        ..UNCHANGED
+    };
+    app.call(|settings, accounts, now| settings.change(accounts, &Page::Workspace, change, now));
+    let asked = app.count("access.settings");
+    app.fail("access.update_settings", Code::Expired);
+    let problem = app.settings.problem(&Page::Workspace).unwrap();
+    assert!(problem.contains("may have worked"));
+    assert_eq!(app.count("access.settings"), asked + 1);
+}
+
+#[test]
+fn another_account_changes_nothing_here() {
+    let mut app = App::owner();
+    app.open(&Page::Roles);
+    let kick = Kick { user: id("theo") };
+    app.call(|settings, accounts, now| settings.change(accounts, &Page::Roles, kick, now));
+    let op = id(app.last("access.kick").0);
+    let news = aulora_api_client::News::Done {
+        op,
+        output: Value::Null,
+    };
+    let told = aulora_account::Told::News {
+        number: app.number + 1,
+        news,
+    };
+    app.call(|settings, accounts, now| settings.told(accounts, &told, now));
+    assert!(app.settings.is_busy(&Page::Roles));
+}

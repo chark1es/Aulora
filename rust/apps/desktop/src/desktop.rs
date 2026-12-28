@@ -2,7 +2,6 @@
 //! menus and links from outside.
 use crate::{
     Event,
-    account::AccountFeature,
     instance::Handed,
     motion, open,
     people::{Heard, People, id_of},
@@ -442,7 +441,7 @@ impl Desktop {
     }
 
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
-        features::register(AccountFeature(people.clone()));
+        aulora_settings_desktop::register();
         features::register(WorkspaceFeature(people.clone()));
         // Every section of its own, one a line.
         features::register(BoardFeature::default());

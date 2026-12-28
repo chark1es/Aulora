@@ -903,18 +903,9 @@ impl People {
         self.run(|accounts, now| accounts.network(true, now), cx);
     }
 
-    pub fn ask_sessions(&mut self, number: u64, cx: &mut Context<Self>) {
-        self.run(|accounts, _| accounts.ask_sessions(number), cx);
-    }
-
     /// Joins the workspace, with an invite or without one.
     pub fn join(&mut self, number: u64, invite: Option<&str>, cx: &mut Context<Self>) {
         self.run(|accounts, now| accounts.join(number, invite, now), cx);
-    }
-
-    pub fn end_session(&mut self, number: u64, session: Id, cx: &mut Context<Self>) {
-        let end = |accounts: &mut Accounts, now| accounts.end_session(number, session, now);
-        self.run(end, cx);
     }
 
     /// Ask first if anything there isn't saved or sent.

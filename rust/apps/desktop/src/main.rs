@@ -1,4 +1,3 @@
-mod account;
 #[cfg(test)]
 mod board_tests;
 mod body;
@@ -12,6 +11,8 @@ mod people;
 #[cfg(test)]
 mod services;
 mod session;
+#[cfg(test)]
+mod settings_tests;
 mod sign_in;
 mod spare;
 mod tray;

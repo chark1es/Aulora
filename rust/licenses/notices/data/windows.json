@@ -2304,6 +2304,18 @@
    ]
   },
   {
+   "name": "qrcodegen",
+   "version": "1.8.0",
+   "license": "MIT",
+   "texts": [
+    [
+     "MIT",
+     3
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own. It names as its authors: Project Nayuki."
+  },
+  {
    "name": "quick-error",
    "version": "2.0.1",
    "license": "MIT OR Apache-2.0",
