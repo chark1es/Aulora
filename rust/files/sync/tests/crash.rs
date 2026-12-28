@@ -4,8 +4,8 @@
 
 mod common;
 
+use aulora_drive_sync::{Grantee, LinkState, Role};
 use aulora_files::Choice;
-use aulora_sync::{Grantee, LinkState, Role};
 use common::{services, *};
 use std::{
     io::{BufRead, BufReader},

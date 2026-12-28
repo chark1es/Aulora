@@ -2,7 +2,6 @@ mod common;
 
 use aulora_files::{Actor, Choice, Command, Error, Fork, Receipt, Side};
 use common::*;
-use sha2::{Digest, Sha256};
 
 /// Two editors open one revision. `first` takes the head lock and is held
 /// there until the other is seen waiting on it.
@@ -48,7 +47,10 @@ async fn check_race(env: &Env, file: &str, first: &Actor, second: &Actor) -> (i6
     for (receipt, actor) in [(&won, first), (&lost, second)] {
         let expected = pdf(&format!("{file}-{}", actor.member));
         let stored = env.files.revision(first, file, receipt.revision).await;
-        assert_eq!(stored.unwrap().digest, Sha256::digest(&expected)[..]);
+        assert_eq!(
+            stored.unwrap().digest,
+            env.files.digests().content(&expected)
+        );
         assert_eq!(
             bytes(&env.files, first, file, receipt.revision).await,
             expected

@@ -39,6 +39,12 @@ the same transaction. The log gained that command, the hook, and `Holder`: what 
 background job reads and imports as, a type that no save, create or resolve
 takes.
 
+**Checksums.** The engine never stores an MD5. As soon as Drive states one, or the
+engine works one out, it becomes a keyed digest ([`tagged.rs`](src/engine/tagged.rs)).
+D16 only asks whether two are equal, and equal MD5s have equal digests. Drive's own
+IDs, versions, times and sizes stay readable, because the engine has to name them in
+requests and order them.
+
 The lock order is the [log's](../README.md#lock-order): gate, file head (and
 holds under it), link rows by ID, then the rows of their copies, then that link's
 jobs, then a Changes cursor, then objects and streams. A link row is always locked `FOR NO KEY UPDATE`.
@@ -257,6 +263,10 @@ same Drive account only, and brings back no file by itself: `repick` takes each 
 that waits, checks it, takes a new Changes token and compares both sides. `resume`
 does the same for a file that was in the trash, unshared, read-only or moved.
 
+A server that ends connections in transactions of its own calls `grants_stop` and
+`end_grants` instead, which do the same for all grants of a member. `connect` gives an
+account that was connected before its old grant back, whatever its new reference is.
+
 ## Two workers and the ledger
 
 A link's claim serialises its jobs, except a capture, which has a claim of its
@@ -357,7 +367,7 @@ state is the worst of the open ones.
 | --- | --- | --- |
 | `active` | Pushes and pulls go on | |
 | `blocked` | No pushes; pulls go on. Both sides changed, a copy's access that is not equal, a revision that may be newer than the pair, an uninspected interval, or an ID contradiction | The first closes when that revision is captured or gone, when it or a later one is imported, or, if it was once head, when a later head is another. An interval closes once an inspection has listed the file and each candidate is captured, imported or named by a gap. A contradiction closes with the next listing |
-| `stopped` | Nothing moves: G8, lost access, the file gone or moved, a disconnected grant, content the log refuses, a changed audience | A person: `review`, `resume`, `reconnect` and `repick`, or `approve_audience` with the audience `status` showed an editor, refused if it has changed since. Each closes its own reasons and no other |
+| `stopped` | Nothing moves: G8, lost access, the file gone or moved, a disconnected grant, content the log refuses, a version that a restore lost, a changed audience | A person: `review`, `resume`, `reconnect` and `repick`, or `approve_audience` with the audience `status` showed an editor, refused if it has changed since. Each closes its own reasons and no other |
 
 A notice is the reason of a paused job. It stays until a later job of the same
 kind has ended or an editor asks for a `retry`, so a pull never silences a push.
@@ -524,7 +534,7 @@ from the fake's true history, which the engine cannot read.
   prints the evidence.
 
 Run them with the [log's services](../README.md#run):
-`cargo test --locked -p aulora-sync`.
+`cargo test --locked -p aulora-drive-sync`.
 
 ## Choices where the documents were silent or in tension
 

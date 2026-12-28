@@ -1,6 +1,9 @@
 //! How people may sign in: the environment, with an owner's values on top.
 use super::{Private, sessions::confirmed};
-use crate::{Answer, Caller, Ctx, Error, Result, State, View, access, limit, outbound::https_url};
+use crate::{
+    Answer, Caller, Ctx, Error, Result, State, View, access, http::Body, limit,
+    outbound::https_url, trouble,
+};
 use aulora_api::{
     Code,
     identity::{
@@ -137,11 +140,9 @@ async fn overrides(
     Ok(rows
         .into_iter()
         .map(|(key, sealed, at)| {
-            let opened = state.keys().open_string(&context(&key), &sealed);
-            if let Err(e) = &opened {
-                eprintln!("the saved setting {key} can't be opened: {e}");
-            }
-            (key, (opened.ok(), at))
+            let value = state.keys().open_string(&context(&key), &sealed);
+            let value = trouble::opened(&format!("the saved setting {key}"), value);
+            (key, (value, at))
         })
         .collect())
 }
@@ -209,6 +210,21 @@ impl Settings {
         self.get("AUTH_MIN_PASSWORD_LENGTH")
             .and_then(|length| length.parse().ok())
             .map_or(MIN_PASSWORD, |length: usize| length.clamp(1, 128))
+    }
+
+    fn offered(&self) -> Methods {
+        Methods {
+            local: self.local(),
+            register: self.local() && self.register(),
+            min_password_length: self.min_password(),
+            providers: self
+                .providers()
+                .map(|config| Provider {
+                    id: config.id.into(),
+                    name: config.name,
+                })
+                .collect(),
+        }
     }
 
     fn providers(&self) -> impl Iterator<Item = ProviderConfig> {
@@ -382,7 +398,7 @@ pub(crate) async fn offered(
 pub(super) async fn change(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<ChangeSettings>,
+    Body(wire): Body<ChangeSettings>,
 ) -> Result<Json<()>> {
     let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
     let now = ctx.now;
@@ -470,7 +486,7 @@ async fn log(ctx: &mut Ctx, wire: &ChangeSettings) -> Result<()> {
 pub(super) async fn probe(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<Probe>,
+    Body(wire): Body<Probe>,
 ) -> Result<Json<()>> {
     let now = state.now();
     let config = {
@@ -495,19 +511,34 @@ pub(super) async fn probe(
 /// What the sign-in screen offers.
 pub(super) async fn methods(Shared(state): Shared<State>) -> Result<Private<Json<Methods>>> {
     let mut db = state.pool().acquire().await?;
-    let settings = load(&state, &mut db).await?;
-    Ok(Private(Json(Methods {
-        local: settings.local(),
-        register: settings.local() && settings.register(),
-        min_password_length: settings.min_password(),
-        providers: settings
-            .providers()
-            .map(|config| Provider {
+    Ok(Private(Json(load(&state, &mut db).await?.offered())))
+}
+
+/// The same, with the providers as 1.x clients describe them. Everything in it
+/// is what 1.x published too. The secrets stay here.
+pub(crate) async fn for_legacy(
+    state: &State,
+    db: &mut PgConnection,
+) -> Result<(Methods, Vec<aulora_legacy::Provider>)> {
+    let settings = load(state, db).await?;
+    let providers = settings
+        .providers()
+        .map(|config| match config.discovery {
+            Some(discovery_url) if config.id == "oidc" => aulora_legacy::Provider::Oidc {
                 id: config.id.into(),
-                name: config.name,
-            })
-            .collect(),
-    })))
+                display_name: config.name,
+                issuer: config.issuer,
+                discovery_url,
+                client_id: config.client_id,
+                scopes: config.scopes.split_whitespace().map(Into::into).collect(),
+            },
+            _ => aulora_legacy::Provider::OAuth {
+                id: config.id.into(),
+                display_name: config.name,
+            },
+        })
+        .collect();
+    Ok((settings.offered(), providers))
 }
 
 impl Answer for GetSignInSettings {

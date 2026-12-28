@@ -18,14 +18,13 @@ nicknames belong to [access](../access/README.md). The wire types are in
 
 | Call | For |
 | --- | --- |
-| `set_avatar(ctx, file)` | Files, after checking that the caller owns the file and that it is an image under 4 MB. |
-| `is_avatar(db, file)` | Files. Every member may download such a file, and one that no profile shows can go. |
+| `set_avatar(ctx, file)` | Files: [`attachments.setAvatar`](../attachments/mod.rs) checks that the caller owns the file and that it is an image under 4 MB. |
+| `is_avatar(db, file)` | Files: a picture that a profile shows is never swept. |
 | `set_bot_name(ctx, bot, name)` | Bots. They have no account, so their name is kept here. |
 | `standings(db, users, now)` | Whether people are at a device, present, or don't want to be disturbed. |
 
-When files replaces a picture, it reads the old ID before `set_avatar` and deletes that file if
-`is_avatar` is false afterwards. `RemoveAvatar` only drops the reference, so files also needs a sweep
-for pictures without a profile.
+`RemoveAvatar` only drops the reference. The [sweep](../attachments/README.md#what-goes-away) finds the
+picture within a day.
 
 ## Presence
 

@@ -1,15 +1,12 @@
 //! What a person may see and do about a link.
 
-use super::{
-    Engine,
-    access::{AUDIENCE, audience, can_export},
-};
+use super::{Engine, access::AUDIENCE};
 use crate::{
     Drive, Error,
     rules::{EARLY_PURGE, PIN_HEADROOM},
     store::{self, Link, LinkState},
 };
-use aulora_files::{Actor, ObjectStore};
+use aulora_files::{Actor, Host, ObjectStore};
 use sqlx::PgConnection;
 
 /// What an editor sees about a link.
@@ -131,7 +128,7 @@ async fn gaps(db: &mut PgConnection, link: &str) -> Result<Vec<GapNote>, Error> 
 async fn captures(db: &mut PgConnection, link: &str) -> Result<Vec<Capture>, Error> {
     let rows = sqlx::query_as::<_, (String, i64, i64, bool, Option<String>)>(
         "SELECT c.revision_id, c.captured, c.base_revision, NOT EXISTS (SELECT FROM file_events e
-           JOIN conflicts b ON b.id=e.conflict_id WHERE e.revision_id=c.captured
+           JOIN file_conflicts b ON b.id=e.conflict_id WHERE e.revision_id=c.captured
            AND b.branch=c.branch AND b.resolved_by IS NULL), c.last_user
          FROM drive_captures c WHERE c.link_id=$1 ORDER BY c.captured",
     )
@@ -185,7 +182,11 @@ async fn pins(db: &mut PgConnection, link: &Link) -> Result<Pins, Error> {
     })
 }
 
-async fn copy(db: &mut PgConnection, link: &str) -> Result<Option<CopyStatus>, Error> {
+async fn copy(
+    host: &dyn Host,
+    db: &mut PgConnection,
+    link: &str,
+) -> Result<Option<CopyStatus>, Error> {
     let row = sqlx::query_as::<_, (String, String, Option<String>, bool, Option<String>)>(
         "SELECT c.drive_file, c.name, c.copy_link, c.copy_link IS NOT NULL AND NOT EXISTS
            (SELECT FROM drive_halts h WHERE h.link_id=c.copy_link AND h.closed_at IS NULL
@@ -196,23 +197,29 @@ async fn copy(db: &mut PgConnection, link: &str) -> Result<Option<CopyStatus>, E
     .bind(store::COPY_ACCESS)
     .fetch_optional(db)
     .await?;
-    let copy = |(drive_file, name, link, delivered, withheld)| CopyStatus {
+    let Some((drive_file, name, link, delivered, withheld)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(CopyStatus {
         drive_file,
-        name,
+        name: host.open(&name)?,
         link,
         delivered,
         withheld,
-    };
-    Ok(row.map(copy))
+    }))
 }
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub async fn status(&self, actor: &Actor, link: &str) -> Result<LinkStatus, Error> {
         let mut db = self.pool.acquire().await?;
         let found = self.readable(&mut db, actor, link).await?;
-        let editor = can_export(&mut db, &found.file, &actor.member).await?;
+        let editor = self
+            .files
+            .host()
+            .edits(&mut db, &found.file, &actor.member)
+            .await?;
         let audience = match editor {
-            true => Some(audience(&mut db, &found.file).await?),
+            true => Some(self.files.host().audience(&mut db, &found.file).await?),
             false => None,
         };
         let reasons = sqlx::query_scalar(
@@ -235,7 +242,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             state: found.state,
             reasons: reasons.bind(link).fetch_all(&mut *db).await?,
             notices,
-            copy: copy(&mut db, link).await?,
+            copy: copy(self.files.host(), &mut db, link).await?,
             revision: found.pair.revision,
             drive_revision: found.pair.drive_revision,
             gaps: gaps(&mut db, link).await?,
@@ -283,7 +290,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         store::lock_ledger(&mut db, &found.id).await?;
         // A grant that changes from here on differs from what is stored, and
         // stops the link again.
-        let refused = if audience(&mut db, &found.file).await? != reviewed {
+        let refused = if self.files.host().audience(&mut db, &found.file).await? != reviewed {
             Some("the audience changed: review it again")
         } else if !store::lift(&mut db, &found.id, AUDIENCE, self.now()).await? {
             Some("no audience is waiting for review")
@@ -313,7 +320,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         actor: &Actor,
         link: &str,
     ) -> Result<Link, Error> {
-        actor.verify(&self.pool).await?;
+        self.files.verify(actor).await?;
         let found = store::find_link(db, link).await?;
         let found = found.ok_or(aulora_files::Error::Denied)?;
         self.files.head(actor, &found.file).await?;
@@ -327,7 +334,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         link: &str,
     ) -> Result<Link, Error> {
         let found = self.readable(db, actor, link).await?;
-        if can_export(db, &found.file, &actor.member).await? {
+        if self
+            .files
+            .host()
+            .edits(db, &found.file, &actor.member)
+            .await?
+        {
             Ok(found)
         } else {
             Err(aulora_files::Error::Denied.into())

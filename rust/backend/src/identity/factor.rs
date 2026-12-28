@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     Caller, Ctx, Error, Handle, Result, State, access,
+    http::Body,
     mail::{self, Letter},
     new_id, stored_id,
 };
@@ -252,7 +253,7 @@ pub(super) async fn enroll(
 pub(super) async fn enable(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<FactorCode>,
+    Body(wire): Body<FactorCode>,
 ) -> Result<Private<Json<BackupCodes>>> {
     let user = &caller.user;
     limited(&state, &format!("confirm:{user}"), 10, 2).await?;
@@ -389,7 +390,7 @@ fn removed_letter(email: &str) -> Letter {
 pub(super) async fn remove(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<FactorCode>,
+    Body(wire): Body<FactorCode>,
 ) -> Result<Private<Json<()>>> {
     let user = &caller.user;
     limited(&state, &format!("confirm:{user}"), 10, 2).await?;
