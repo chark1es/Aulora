@@ -7,6 +7,7 @@ use aulora_operator::release::{self, Release};
 use axum::http::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use std::time::Duration;
 use url::Url;
 
@@ -234,6 +235,21 @@ enum Next {
     Installed,
 }
 
+/// The state of the backup before the update. One that has lost only what an earlier one had
+/// lost too counts as whole, because somebody has been told.
+pub(super) async fn backed_up(pool: &PgPool, id: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT CASE WHEN r.state = 'incomplete' AND r.lost_files <= (
+                SELECT e.lost_files FROM backup_runs e WHERE e.id <> r.id
+                    AND e.state IN ('succeeded', 'incomplete') AND e.finished_at <= r.finished_at
+                ORDER BY e.finished_at DESC LIMIT 1)
+            THEN 'succeeded' ELSE r.state END FROM backup_runs r WHERE r.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
 impl Step {
     async fn take(&self, run: &Run) -> Result<Next> {
         let state = &run.state;
@@ -256,19 +272,21 @@ impl Step {
         match self {
             Self::Check => Ok(Next::Found(newest(env, outbound).await?)),
             Self::Install { backup, version } => {
-                let done: Option<String> =
-                    sqlx::query_scalar("SELECT state FROM backup_runs WHERE id = $1")
-                        .bind(backup)
-                        .fetch_optional(state.pool())
-                        .await?;
-                match done.as_deref() {
+                match backed_up(state.pool(), backup).await?.as_deref() {
                     Some("requested" | "running") => {
                         return Ok(Next::Wait(Self::Install {
                             backup: backup.clone(),
                             version: version.clone(),
                         }));
                     }
-                    Some("succeeded" | "incomplete") => {}
+                    Some("succeeded") => {}
+                    Some("incomplete") => {
+                        return Err(Error::conflict(
+                            "Stored files are missing that were still whole at the backup before, \
+                             so nothing was changed. If they can't be had back, start the update \
+                             again, and it goes on without them.",
+                        ));
+                    }
                     _ => {
                         return Err(Error::conflict(
                             "The backup before the update failed, so nothing was changed.",

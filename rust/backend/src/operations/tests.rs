@@ -1,7 +1,10 @@
 //! Against a real Postgres. Backups and restores need its tools, so
 //! `deploy/test` runs them in the real containers.
 use super::{
-    backup, database, host, jobs, may_delete_objects, replaced_since, restore::sealed_versions,
+    backup, coolify, database, host, jobs, may_delete_objects,
+    replaced::set_aside,
+    replaced_since,
+    restore::{exchange, renew_streams, sealed_versions},
     why_it_matters,
 };
 use crate::support::{Fixture, KEY, call, server_with};
@@ -112,6 +115,13 @@ impl Installation {
         ] {
             sqlx::raw_sql(&sql).execute(&self.admin).await.unwrap();
         }
+    }
+
+    async fn claim(&self) {
+        sqlx::query("UPDATE workspace SET id = 'synthetic', claimed_at = 1")
+            .execute(&self.server)
+            .await
+            .unwrap();
     }
 
     /// One server, as a process of its own would be: it has its own pool, and
@@ -288,6 +298,120 @@ async fn a_replaced_database_keeps_every_object() {
     assert!(!may_delete_objects(&copy).await.unwrap());
     copy.pool().close().await;
     place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_databases_change_places_together_or_not_at_all() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let live = format!("db_{}", place.suffix);
+    let kept = format!("{live}_before_20261228t030000z");
+    let copy = format!("aulora_restore_{}", place.suffix);
+    let admin = async |sql: String| sqlx::raw_sql(&sql).execute(&place.admin).await.unwrap();
+    let there = async |name: &str| {
+        let there = database::database_exists(&place.admin, name).await;
+        there.unwrap()
+    };
+    // The second of the two names can't change, so the first may not either.
+    assert!(exchange(&place.admin, &live, &copy, &kept).await.is_err());
+    assert!(there(&live).await && !there(&kept).await);
+
+    admin(format!(
+        "CREATE DATABASE {copy} OWNER owner_{}",
+        place.suffix
+    ))
+    .await;
+    // Somebody is still connected to the old one, like a server that didn't stop.
+    let connected = place.connect().await;
+    exchange(&place.admin, &live, &copy, &kept).await.unwrap();
+    connected.close().await;
+    assert!(there(&live).await && there(&kept).await && !there(&copy).await);
+
+    // Only the time that a restore writes makes it ours, and only the right owner.
+    let prefix = format!("{live}_before_");
+    let foreign = format!("{prefix}the_move");
+    admin(format!("CREATE DATABASE {foreign}")).await;
+    let owner = format!("owner_{}", place.suffix);
+    let found = async |owner: &str| {
+        let found = set_aside(&place.admin, &prefix, Some(owner)).await;
+        found.unwrap()
+    };
+    assert_eq!(found(&owner).await, [kept.clone()]);
+    assert!(found("somebody").await.is_empty());
+    admin(format!("DROP DATABASE {foreign}")).await;
+
+    // An earlier version could stop between the names. A start must not hide that.
+    admin(format!("DROP DATABASE {live} WITH (FORCE)")).await;
+    let error = database::setup(&place.env).await.unwrap_err().to_string();
+    assert!(error.contains(&kept) && error.contains("--undo"), "{error}");
+    assert!(!there(&live).await);
+    exchange(&place.admin, &live, &kept, "unused")
+        .await
+        .unwrap();
+    database::setup(&place.env).await.unwrap();
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restore_no_cursor_fits_any_more() {
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool();
+    let publish = async |stream: &str| {
+        let mut tx = pool.begin().await.unwrap();
+        let events = vec![("synthetic", json!({}))];
+        crate::command::publish(&mut tx, stream, events, 1)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let head = sqlx::query_scalar::<_, i64>("SELECT head FROM stream_heads WHERE stream = $1");
+        head.bind(stream).fetch_one(pool).await.unwrap()
+    };
+    assert_eq!((publish("old").await, publish("old").await), (1, 2));
+    let before = Clock::System.now();
+    renew_streams(pool).await.unwrap();
+    // A client with cursor 2 is behind the new head, and finds a gap.
+    let events = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM stream_events");
+    assert_eq!(events.fetch_one(pool).await.unwrap(), 0);
+    let first = publish("old").await;
+    assert!(first > before, "{first}");
+    // Also a stream that the backup doesn't know.
+    assert!(publish("new").await > before);
+    renew_streams(pool).await.unwrap();
+    assert!(publish("old").await > first + 1);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_stops_for_files_that_were_lost_just_now() {
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool();
+    let add = async |id: &str, state: &str, at: i64, lost: i64| {
+        sqlx::query(
+            "INSERT INTO backup_runs (id, trigger, state, requested_at, finished_at, lost_files)
+             VALUES ($1, 'update', $2, $3, $3, $4)",
+        )
+        .bind(id)
+        .bind(state)
+        .bind(at)
+        .bind(lost)
+        .execute(pool)
+        .await
+        .unwrap();
+        let state = coolify::backed_up(pool, id).await.unwrap();
+        state.unwrap()
+    };
+    assert_eq!(add("1", "incomplete", 1, 1).await, "incomplete");
+    assert_eq!(add("2", "incomplete", 2, 1).await, "succeeded");
+    assert_eq!(add("3", "incomplete", 3, 2).await, "incomplete");
+    assert_eq!(add("4", "failed", 4, 0).await, "failed");
+    assert_eq!(add("5", "succeeded", 5, 0).await, "succeeded");
+    assert_eq!(add("6", "incomplete", 6, 1).await, "incomplete");
+    server.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -514,7 +638,11 @@ async fn the_backups_of_a_rehearsal_stay_on_its_own_machine() {
     };
     let env = place.env.with("AULORA_SITE_URL", "https://team.example");
     let runner = backup::Runner::from_env(&env).await.unwrap();
-    assert!(!runner.held().await.unwrap());
+    // A new machine with the old settings has the real server's store, too.
+    let why = runner.stays().await.unwrap().unwrap();
+    assert!(why.contains("no owner"), "{why}");
+    place.claim().await;
+    assert_eq!(runner.stays().await.unwrap(), None);
     for rehearsal in [false, true] {
         sqlx::query(
             "INSERT INTO imports (digest, source_version, rehearsal, started_at)
@@ -525,7 +653,7 @@ async fn the_backups_of_a_rehearsal_stay_on_its_own_machine() {
         .execute(&place.server)
         .await
         .unwrap();
-        assert_eq!(runner.held().await.unwrap(), rehearsal);
+        assert_eq!(runner.stays().await.unwrap().is_some(), rehearsal);
     }
     drop(runner);
     place.remove().await;
@@ -559,6 +687,8 @@ async fn a_night_without_a_backup_is_what_an_owner_or_the_deployment_wanted() {
     };
     let env = place.env.with("AULORA_SITE_URL", "https://team.example");
     let never = env.with("BACKUP_ENABLED", "false");
+    assert_eq!(planned(&env).await, 0, "nobody owns it yet");
+    place.claim().await;
     assert_eq!(planned(&env).await, 1);
     assert_eq!(planned(&never).await, 0);
     owner(Some(1)).await;

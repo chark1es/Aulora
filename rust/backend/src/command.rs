@@ -145,7 +145,8 @@ pub(crate) async fn publish(
 ) -> Result<()> {
     let count = events.len() as i64;
     let head = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO stream_heads AS h (stream, head) VALUES ($1, $2)
+        "INSERT INTO stream_heads AS h (stream, head)
+         SELECT $1, $2 + streams_from FROM installation
          ON CONFLICT (stream) DO UPDATE SET head = h.head + $2 RETURNING head",
     )
     .bind(stream)

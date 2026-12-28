@@ -34,6 +34,7 @@ In a container of its own:
   schema                          the newest migration and how many ran
   backup run|watch|list           make one, serve requests and nights, list
   backup fetch <name>             bring one back from off site
+  backup pin [<name>…]            retention leaves these alone, and no others
   restore <name>                  try a backup and throw the copy away
   restore <name> --replace        put it in place of the live database
   restore <name> --rewind         the same, after a failed update
@@ -130,6 +131,7 @@ async fn backups(env: &Env, args: &[&str]) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        ["pin", names @ ..] => backup::archive_of(env).pin(names),
         ["fetch", name] => backup::bring_back(env, name).await,
         _ => bail!("{USAGE}"),
     }
@@ -151,7 +153,7 @@ async fn restores(env: &Env, args: &[&str]) -> anyhow::Result<()> {
         let report = restore::Restore::new(env).await?.undo(force).await?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         ensure!(
-            report.passed() || force,
+            report.exchanged,
             "stored files are missing, so nothing was changed. --force gives them up for good"
         );
         return Ok(());
@@ -176,10 +178,12 @@ async fn restores(env: &Env, args: &[&str]) -> anyhow::Result<()> {
     if mode == Mode::Trial {
         restore::note(env, &report).await;
     }
-    ensure!(
-        report.passed() || (force && mode != Mode::Trial),
-        "the backup isn't whole, so nothing was changed"
-    );
+    let done = if mode == Mode::Trial {
+        report.passed()
+    } else {
+        report.exchanged
+    };
+    ensure!(done, "the backup isn't whole, so nothing was changed");
     Ok(())
 }
 

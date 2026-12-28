@@ -10,6 +10,9 @@ use sqlx::PgConnection;
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// One night may be missed before it counts as broken.
 const OLD_MS: i64 = 48 * HOUR_MS;
+/// For so long owners get mail about files that the storage lost since an earlier backup. Then
+/// they know, and the overview alone goes on saying it.
+const NEWS_MS: i64 = 7 * 24 * HOUR_MS;
 /// The runner looks every few seconds.
 const IGNORED_MS: i64 = HOUR_MS / 6;
 
@@ -35,6 +38,10 @@ pub(super) struct Facts {
     good: Option<Run>,
     /// The last trial restore that found everything.
     checked_at: Option<i64>,
+    /// How many files the storage had lost at the last good one, and whether they were fewer
+    /// within [`NEWS_MS`] before.
+    lost: i64,
+    newly: bool,
     /// An owner asked, and no runner has answered.
     ignored_since: Option<i64>,
 }
@@ -78,12 +85,25 @@ pub(super) async fn read(env: &Env, db: &mut PgConnection) -> Result<Facts> {
     let off = sqlx::query_scalar("SELECT nights_off_since IS NOT NULL FROM installation")
         .fetch_one(&mut *db)
         .await?;
+    let (lost, newly) = sqlx::query_as::<_, (i64, bool)>(
+        "SELECT l.lost_files, EXISTS (SELECT 1 FROM backup_runs e WHERE e.state = ANY($1)
+                AND e.finished_at >= l.finished_at - $2 AND e.lost_files < l.lost_files)
+         FROM backup_runs l WHERE l.state = ANY($1) AND l.finished_at IS NOT NULL
+         ORDER BY l.finished_at DESC LIMIT 1",
+    )
+    .bind(&good[..])
+    .bind(NEWS_MS)
+    .fetch_optional(&mut *db)
+    .await?
+    .unwrap_or_default();
     Ok(Facts {
         allowed: operations::nights_allowed(env),
         off,
         last: newest(&mut *db, &["succeeded", "incomplete", "failed"]).await?,
         good: newest(db, &good).await?,
         checked_at,
+        lost,
+        newly,
         ignored_since,
     })
 }
@@ -168,12 +188,20 @@ pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
                         .into(),
                 );
             }
-            if good.state == BackupState::Incomplete {
+            if facts.lost > 0 {
+                let what = if good.state == BackupState::Incomplete {
+                    "and not every one of them is in a backup. Look at the disk"
+                } else {
+                    "and the last backup still has them. Look at the disk, and restore that backup \
+                     to have them back"
+                };
                 say(
-                    Level::Warning,
-                    "The last backup is complete except for files that the server had already \
-                     lost."
-                        .into(),
+                    if facts.newly {
+                        Level::Broken
+                    } else {
+                        Level::Warning
+                    },
+                    format!("The storage has lost {} stored files, {what}.", facts.lost),
                 );
             }
             if good.one_disk {
@@ -243,6 +271,8 @@ mod tests {
             last: Some(good.clone()),
             good: Some(good),
             checked_at: Some(1),
+            lost: 0,
+            newly: false,
             ignored_since: None,
         }
     }
@@ -333,8 +363,20 @@ mod tests {
             [Level::Broken]
         );
         assert_eq!(levels(&with(|r| r.one_disk = true), 0), [Level::Warning]);
-        let incomplete = with(|r| r.state = BackupState::Incomplete);
-        assert_eq!(levels(&incomplete, 0), [Level::Warning]);
+        for (newly, level) in [(true, Level::Broken), (false, Level::Warning)] {
+            for state in [BackupState::Incomplete, BackupState::Succeeded] {
+                let facts = Facts {
+                    good: Some(run(state, NOW)),
+                    lost: 2,
+                    newly,
+                    ..healthy()
+                };
+                let checks = judge(&facts, 0, NOW);
+                assert_eq!(checks.len(), 1);
+                assert_eq!(checks[0].level, level);
+                assert!(checks[0].detail.contains("lost 2 stored files"));
+            }
+        }
         let untried = Facts {
             checked_at: None,
             ..healthy()
