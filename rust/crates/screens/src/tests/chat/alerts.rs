@@ -273,6 +273,43 @@ fn a_text_that_the_system_showed_leads_there_too() {
 }
 
 #[test]
+fn a_call_can_be_declined_while_the_app_is_closed() {
+    let mut phone = Phone::noticing(true, None);
+    phone.allow();
+    phone.call(|client, now| client.shown(false, now));
+    phone.out.clear();
+    let ring = "chat.example.org/mira/ring:c1";
+    let place = Place::Call {
+        call: id("c1"),
+        channel: Some(id("general")),
+    };
+    phone.call(|client, now| client.declined(ring, Some(place.clone()), now));
+    assert!(phone.client.alerts().contains(&Alert::Hide(ring.into())));
+    let sent = phone.left("calls.decline");
+    assert_eq!(sent[0]["args"], json!({"call": "c1"}));
+    phone.done(&sent[0], Value::Null);
+    // Nobody can decline for someone who isn't signed in here.
+    phone.out.clear();
+    let other = "chat.example.org/theo/ring:c1";
+    phone.call(|client, now| client.declined(other, Some(place), now));
+    assert!(phone.left("calls.decline").is_empty());
+}
+
+#[test]
+fn whoever_answers_a_call_gets_to_its_channel() {
+    let mut phone = Phone::noticing(true, None);
+    phone.allow();
+    phone.act(&Action::Switch);
+    let place = Place::Call {
+        call: id("c1"),
+        channel: Some(id("general")),
+    };
+    let ring = "chat.example.org/mira/ring:c1";
+    phone.call(|client, now| client.answered(ring, Some(place), now));
+    assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+}
+
+#[test]
 fn someone_can_try_what_a_notice_is_like() {
     let mut phone = Phone::noticing(true, None);
     phone.client.alerts();

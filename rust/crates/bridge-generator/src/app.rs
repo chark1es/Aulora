@@ -234,4 +234,20 @@ const STUBS: &[Stub] = &[
         module: "push",
         ..LISTENER
     },
+    // The button of a notice that opens no window.
+    Stub {
+        class: "NoticeReceiver",
+        parent: Type("android.content.BroadcastReceiver", "BroadcastReceiver"),
+        interface: false,
+        system: true,
+        methods: &[event(
+            "onReceive",
+            &[
+                pass(Type("android.content.Context", "Context"), "context"),
+                pass(INTENT, "intent"),
+            ],
+        )],
+        module: "push",
+        ..LISTENER
+    },
 ];

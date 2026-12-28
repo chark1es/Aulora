@@ -7,7 +7,8 @@
 use std::mem;
 
 use aulora_account::{Accounts, Do, Now, Told};
-use aulora_api::{Id, notifications::PushTarget};
+use aulora_api::{Id, calls::DeclineCall, notifications::PushTarget};
+use aulora_api_client::News;
 use aulora_client_notices::{
     Badge, Choices, Cue, Edit, Inbox, Kind, Notice, Notices, Outcome, Place, Settings, Step,
     View as Front,
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::reach::Allowed;
 use crate::{
     Client, Pane,
+    calling::Act,
     chat::{Hint, Room},
     lasting,
     reach::{Known, Reach},
@@ -53,6 +55,8 @@ pub enum Alert {
 }
 
 const TRIAL: &str = "trial";
+/// How long a phone tries to get into a call that someone answered, or to decline one.
+const PATIENCE: u64 = 20_000;
 
 /// What this phone keeps, for all accounts.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -70,6 +74,8 @@ enum Touch {
     Notice(String, Option<Place>),
     /// A text without content, which the system showed for a push by itself.
     Push(String, Option<Id>),
+    /// The button of a call that rings.
+    Decline(String, Option<Place>),
 }
 
 pub(crate) struct Alerts {
@@ -88,6 +94,12 @@ pub(crate) struct Alerts {
     pushes: Vec<(String, Option<Id>)>,
     /// How many accounts the last push was for.
     asked: usize,
+    /// Whoever answers a call gets into it as soon as this phone knows of it: the account, the
+    /// channel, and until when that is worth it. The account follows once the accounts are here.
+    joins: Option<(Option<u64>, Id, u64)>,
+    /// The app is connected only to say that someone declined a call: the operation, and until
+    /// when it tries.
+    lingers: Option<(Id, u64)>,
     /// Someone touched the text for this push, and waits to get there.
     going: Option<Id>,
 }
@@ -125,6 +137,8 @@ impl Client {
             touched: vec![],
             pushes: vec![],
             asked: 0,
+            joins: None,
+            lingers: None,
             going: None,
         });
     }
@@ -197,6 +211,26 @@ impl Client {
     /// Someone touched one of our notices. `place` is what came with it.
     pub fn tapped(&mut self, id: &str, place: Option<Place>, now: Now) -> Vec<Do> {
         self.touch(Touch::Notice(id.to_owned(), place), now)
+    }
+
+    /// Someone answered the call that this notice is about. They get to its channel, and into
+    /// the call as soon as the phone is connected.
+    pub fn answered(&mut self, id: &str, place: Option<Place>, now: Now) -> Vec<Do> {
+        if let Some(Place::Call {
+            channel: Some(channel),
+            ..
+        }) = &place
+            && let Some(alerts) = &mut self.alerts
+        {
+            alerts.joins = Some((None, channel.clone(), now.ticks + PATIENCE));
+        }
+        self.tapped(id, place, now)
+    }
+
+    /// Someone doesn't want to answer it. It needs no window: the app connects for a moment, and
+    /// the person is at this phone.
+    pub fn declined(&mut self, id: &str, place: Option<Place>, now: Now) -> Vec<Do> {
+        self.touch(Touch::Decline(id.to_owned(), place), now)
     }
 
     /// Someone touched a text that the system showed for a push by itself.
@@ -404,6 +438,12 @@ impl Client {
                     if let Some(name) = named(&self.accounts, *number) {
                         alerts.reach.hear(&name, *number, news);
                     }
+                    if let News::Done { op, .. } | News::Failed { op, .. } = news
+                        && let Some((own, until)) = &mut alerts.lingers
+                        && own == op
+                    {
+                        *until = now.ticks;
+                    }
                 }
                 _ => {}
             }
@@ -451,6 +491,68 @@ impl Client {
             out.extend(self.touch(touch, now));
         }
         out.extend(self.keep_in_reach(now));
+        out.extend(self.enter_answered(now));
+        out.extend(self.stop_lingering(now));
+        out
+    }
+
+    /// Joins the call that someone answered, once this phone knows it.
+    fn enter_answered(&mut self, now: Now) -> Vec<Do> {
+        let Some(alerts) = &mut self.alerts else {
+            return vec![];
+        };
+        // Too late, or nobody is signed in there any more.
+        alerts.joins.take_if(|(.., until)| *until <= now.ticks);
+        let Some((Some(number), channel, _)) = alerts.joins.clone() else {
+            return vec![];
+        };
+        let account = self.accounts.account(number);
+        let knows =
+            account.is_some_and(|own| own.is_online() && own.lists.channel(&channel).is_some());
+        if !knows || !self.in_calls(number).contains_key(&channel) {
+            return vec![];
+        }
+        alerts.joins = None;
+        self.do_in_call(number, &Act::Join(channel));
+        vec![]
+    }
+
+    /// Ends the connection that was only for declining a call.
+    fn stop_lingering(&mut self, now: Now) -> Vec<Do> {
+        let over = |alerts: &mut Alerts| {
+            let over = |lingers: &mut (Id, u64)| lingers.1 <= now.ticks;
+            alerts.lingers.take_if(over)
+        };
+        let ended = self.alerts.as_mut().and_then(over);
+        if ended.is_some() && !self.is_shown {
+            self.accounts.shown(false, now)
+        } else {
+            vec![]
+        }
+    }
+
+    /// Says that someone doesn't want to answer this call.
+    fn decline(&mut self, id: &str, place: Option<Place>, now: Now) -> Vec<Do> {
+        let number = self.alerts.as_ref().and_then(|own| own.notices.whose(id));
+        let (Some(number), Some(Place::Call { call, .. })) = (number, place) else {
+            return vec![];
+        };
+        let mut out = self.drive(now, |notices, accounts| {
+            notices.declined(accounts, number, &call, now)
+        });
+        if !self.is_shown {
+            out.extend(self.accounts.shown(true, now));
+        }
+        let command = DeclineCall { call };
+        if let Some((op, dos)) = self.accounts.change(number, &command, now) {
+            out.extend(dos);
+            if let Some(alerts) = self.alerts.as_mut().filter(|_| !self.is_shown) {
+                alerts.lingers = Some((op, now.ticks + PATIENCE));
+            }
+        }
+        if let Some(alerts) = &mut self.alerts {
+            alerts.hide(id.to_owned());
+        }
         out
     }
 
@@ -487,7 +589,12 @@ impl Client {
 
     pub(crate) fn notices_wake(&self) -> Option<u64> {
         let alerts = self.alerts.as_ref()?;
-        let wakes = [alerts.wake, alerts.reach.wake()];
+        let wakes = [
+            alerts.wake,
+            alerts.reach.wake(),
+            alerts.lingers.as_ref().map(|(_, until)| *until),
+            alerts.joins.as_ref().map(|(.., until)| *until),
+        ];
         wakes.into_iter().flatten().min()
     }
 
@@ -540,6 +647,7 @@ impl Client {
         }
         let out = match touch {
             Touch::Notice(id, place) => self.arrive(&id, place, now),
+            Touch::Decline(id, place) => self.decline(&id, place, now),
             Touch::Push(server, wake) => {
                 let numbers = alerts.reach.whose(&self.accounts, &server);
                 // Until the server has said what it is about.
@@ -565,6 +673,10 @@ impl Client {
         });
         if let Some(alerts) = &mut self.alerts {
             alerts.hide(id.to_owned());
+        }
+        let joins = self.alerts.as_mut().and_then(|own| own.joins.as_mut());
+        if let (Some(joins), Some((account, _))) = (joins, &found) {
+            joins.0 = Some(*account);
         }
         if let Some((account, place)) = found {
             out.extend(self.go_to(account, &place, now));

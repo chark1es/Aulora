@@ -12,7 +12,7 @@ use jni::{
 };
 
 use crate::{
-    android::{Context, PushService, RemoteMessage, Task},
+    android::{Context, Intent, NoticeReceiver, PushService, RemoteMessage, Task},
     notices::{self, Heard},
 };
 
@@ -57,6 +57,21 @@ pub fn on_new_token<'local>(
     let token = token.try_to_string(env)?;
     let context = env.cast_local::<Context>(service)?;
     notices::hear(env, &context, Heard::Address(Some(token)))
+}
+
+/// Someone declined a call in its notice. This one is on the main thread.
+pub fn on_receive<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    _: jlong,
+    _: NoticeReceiver<'local>,
+    context: Context<'local>,
+    intent: Intent<'local>,
+) -> Result<()> {
+    if let Some((id, place)) = notices::named(env, &intent)? {
+        notices::hear(env, &context, Heard::Declined(id, place))?;
+    }
+    Ok(())
 }
 
 /// Google has answered where it finds this phone, or it couldn't. This one is on the main

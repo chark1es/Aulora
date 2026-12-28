@@ -1012,6 +1012,9 @@ impl App {
                         let address = token.map(|token| PushTarget::Android { token });
                         todo.extend(client.reachable_at(address, now));
                     }
+                    Heard::Declined(id, place) => {
+                        todo.extend(client.declined(&id, place, now));
+                    }
                     Heard::Push { server, wake, done } => {
                         let wake = wake.and_then(Id::new);
                         self.pushes.borrow_mut().push((wake.clone(), done));
@@ -1075,6 +1078,7 @@ impl App {
     pub fn touched(self: &Rc<Self>, env: &mut Env, touch: Touch) -> Result<()> {
         self.run(env, |client, now| match touch {
             Touch::Notice(id, place) => client.tapped(&id, place, now),
+            Touch::Answer(id, place) => client.answered(&id, place, now),
             Touch::Push(server, wake) => client.tapped_push(&server, wake, now),
         })
     }

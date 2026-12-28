@@ -346,3 +346,20 @@ jni::bind_java_type! {
         },
     },
 }
+
+jni::bind_java_type! {
+    pub NoticeReceiver => "dev.spwnd.aulora.NoticeReceiver",
+    type_map = {
+        Context => "android.content.Context",
+        Intent => "android.content.Intent",
+        BroadcastReceiver => "android.content.BroadcastReceiver",
+    },
+    is_instance_of = { BroadcastReceiver },
+    native_methods {
+        static extern fn on_receive {
+            sig = (session: jlong, owner: NoticeReceiver, context: Context, intent: Intent),
+            name = "nativeOnReceive",
+            fn = callbacks::push::on_receive,
+        },
+    },
+}

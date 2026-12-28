@@ -58,6 +58,10 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+        <!-- The button that declines a call. It opens no window. -->
+        <receiver
+            android:name=".NoticeReceiver"
+            android:exported="false" />
         <!-- The camera app writes one photo here, into a folder that nobody else can open. -->
         <provider
             android:name="androidx.core.content.FileProvider"
