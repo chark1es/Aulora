@@ -745,7 +745,8 @@ fn files_are_chosen_sent_shown_and_saved(cx: &mut TestAppContext) {
     type_in(stage.window, "Here it is", cx);
     stage.press("enter", cx);
     let page = stage.page(cx);
-    assert!(page.contains("Here it is") && page.contains("Sending, 0 bytes of 5 bytes"));
+    assert!(page.contains("Not sent yet: Here it is"), "{page}");
+    assert!(page.contains("Sending, 0 bytes of 5 bytes"), "{page}");
     assert!(stage.left("chat.send").is_empty());
 
     let start = stage.left("attachments.start")[0].clone();

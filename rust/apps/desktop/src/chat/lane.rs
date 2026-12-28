@@ -21,7 +21,7 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, KeyDownEvent, ListOffset, Modifiers, PromptButton, PromptLevel, SharedString,
+    Focusable, KeyDownEvent, ListOffset, Modifiers, PromptButton, PromptLevel, Role, SharedString,
     Stateful, Subscription, Window, div, prelude::*, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
@@ -859,7 +859,7 @@ impl Lane {
         // Following the end, the top isn't an index of a row.
         let end = end.or_else(|| (top >= count).then(|| count.checked_sub(1)).flatten());
         let seq = end.and_then(|at| Some(line.row(at)?.message.seq));
-        self.look_at_pictures(end.unwrap_or(top), cx);
+        self.look_at_pictures(cx);
         let looks = w.is_window_active() && self.host.is_shown(cx);
         let sight = looks.then_some(seq);
         let (above, below) = (
@@ -917,19 +917,13 @@ impl Lane {
 
     /// The one message that Tab leads to: where someone was last, or else the newest in view.
     fn find_stop(&self, cx: &App) -> Option<usize> {
-        let seen = |at: usize| self.list.bounds_for_item(at).is_some();
+        let seen = self.list.in_view();
         let line = self.line(cx)?;
         let current = self.current.as_ref().and_then(|id| line.position(id));
-        let current = current.filter(|at| seen(*at));
+        let current = current.filter(|at| seen.contains(at));
         current.or_else(|| {
             let last = self.rows.len().checked_sub(1)?;
-            let top = self.list.logical_scroll_top().item_ix.min(last);
-            Some(
-                (top..=last)
-                    .take_while(|at| seen(*at))
-                    .last()
-                    .unwrap_or(last),
-            )
+            Some(seen.end.checked_sub(1).unwrap_or(last).min(last))
         })
     }
 
@@ -1204,7 +1198,7 @@ impl Lane {
     }
 
     /// What the server hasn't confirmed, below the messages.
-    fn waiting(&self, cx: &Context<Self>) -> Vec<Div> {
+    fn waiting(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
         let colors = self.host.colors(cx);
         let Some(talk) = self.talk(cx) else {
             return vec![];
@@ -1216,7 +1210,11 @@ impl Lane {
                 None => "Sending…".to_owned(),
             };
             let (again, away) = (unsent.id.clone(), unsent.id.clone());
+            // Text alone says nothing to screen readers.
             div()
+                .id(id("waits"))
+                .role(Role::Group)
+                .aria_label(format!("Not sent yet: {}", unsent.message.body))
                 .flex()
                 .flex_col()
                 .w_full()
