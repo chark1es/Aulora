@@ -337,7 +337,7 @@ async fn two_databases_change_places_together_or_not_at_all() {
         let found = set_aside(&place.admin, &prefix, Some(owner)).await;
         found.unwrap()
     };
-    assert_eq!(found(&owner).await, [kept.clone()]);
+    assert_eq!(found(&owner).await, std::slice::from_ref(&kept));
     assert!(found("somebody").await.is_empty());
     admin(format!("DROP DATABASE {foreign}")).await;
 
