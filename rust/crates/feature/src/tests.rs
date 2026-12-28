@@ -242,6 +242,30 @@ fn a_posted_command_is_stored_first_and_can_be_tried_again(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_shared_crate_can_bring_its_own_command(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let posting = Posting {
+        id: id("own-1"),
+        stream: "github:r1".into(),
+        name: "github.merge".into(),
+        args: json!({"number": 7}),
+        draft: None,
+    };
+    let task = cx.update(|cx| stage.access.order(posting, cx));
+    stage.wait(task, cx);
+    assert_eq!(stage.got(cx), ["Ok(())"]);
+    assert_eq!(stage.sent("github.merge", cx), 1);
+    let own = cx.update(|cx| stage.access.posted(cx)[0].id.clone());
+    assert_eq!(own, id("own-1"));
+    stage.play(cx, |server, cx| {
+        let sent = server.left("github.merge")[0]["op"].clone();
+        assert_eq!(sent, "own-1");
+        server.done("github.merge", Value::Null, cx)
+    });
+    assert!(stage.posted(cx).is_empty());
+}
+
+#[gpui::test]
 fn nothing_goes_on_without_the_account(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let board = cx.update(|cx| {
