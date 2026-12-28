@@ -548,6 +548,50 @@ fn slides_and_paragraphs_are_added_with_the_keyboard_alone(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn words_are_found_in_a_text_and_can_be_typed_over(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    let opened = json!({"file": file(1), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    stage.answer("files.conflicts", &json!([]), cx);
+    let content = Content::Text(Text {
+        kind: TextKind::Text,
+        text: vec!["Blue tiles\nand more TILES".into()],
+    });
+    let part = json!({"revision": 1, "parts": 1, "content": content});
+    stage.answer("files/view", &part, cx);
+    says(&mut stage, "Text of the file", cx);
+    let find = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
+    stage.press(find, cx);
+    assert_eq!(stage.focused(cx), "Find in this file");
+    type_in(stage.window, "tiles", cx);
+    says(&mut stage, "2 places.", cx);
+    stage.press("enter", cx);
+    says(&mut stage, "1 of 2.", cx);
+    stage.press("enter", cx);
+    says(&mut stage, "2 of 2.", cx);
+    stage.press("shift-enter", cx);
+    says(&mut stage, "1 of 2.", cx);
+    // Whoever looks on isn't taken out of the field.
+    assert_eq!(stage.focused(cx), "Find in this file");
+    // What was found last stays selected, so it can be typed over.
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "Text of the file");
+    assert!(!stage.page(cx).contains("Previous place"));
+    type_in(stage.window, "slate", cx);
+    std::thread::sleep(Duration::from_millis(900));
+    cx.executor().advance_clock(Duration::from_millis(900));
+    stage.wait("the edit", cx, |this, _| {
+        this.is_asked("files/edit", &Value::Null)
+    });
+}
+
+#[gpui::test]
 fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     let opened = |revision: i64| {
         let mut file = file(revision);

@@ -210,7 +210,10 @@ pub trait Works {
     /// As [`Screen::revision`](aulora_ui_gpui::features::Screen::revision): 0 if there is nothing.
     fn revision(&self, cx: &App) -> u64;
     /// As [`Screen::find`](aulora_ui_gpui::features::Screen::find): false if it has no Find.
-    fn find(&self, _w: &mut Window, _cx: &mut App) -> bool {
+    fn find(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> bool
+    where
+        Self: Sized + 'static,
+    {
         false
     }
 }

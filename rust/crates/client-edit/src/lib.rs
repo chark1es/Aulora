@@ -2,6 +2,7 @@
 //! on screen is for the server, and what to say about steps that didn't get there. It draws
 //! nothing, and sends nothing. See the README.
 
+pub mod find;
 pub mod format;
 pub mod look;
 pub mod marks;

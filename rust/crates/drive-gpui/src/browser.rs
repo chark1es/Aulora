@@ -1074,7 +1074,7 @@ impl Works for Browser {
         self.asking.len() as u64 + self.waiting(cx)
     }
 
-    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+    fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let words = self.search.value(cx);
         let all = 0..words.len();
         self.search.set_value_at(words, all, cx);

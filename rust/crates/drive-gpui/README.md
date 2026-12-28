@@ -16,6 +16,7 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`names`](src/names.rs) | `Names`: what a file is called, for another feature that leads to it, such as a card |
 | [`open`](src/open.rs), [`open/link`](src/open/link.rs) | An open file: saving, versions, conflicts, its content, and how it stands with Google Drive |
 | [`doc`](src/doc.rs) | An open Google Doc, Sheet or presentation, all of it at once to look at, and copies of it |
+| [`find`](src/find.rs) | Mod+F in what is open: the field, the count, the next and the previous place. Each view says where the words are |
 | [`paper`](src/paper.rs) | Lines and tables on screen, and changing one of them. Files and Google documents share it |
 | [`open/marks`](src/open/marks.rs) | Highlights, comments and drawings in a PDF, also removing those that are saved, over the pages of [`aulora-pdf-view`](../pdf-view/README.md) |
 | [`open/frame`](src/open/frame.rs) | Turning a picture and keeping a part of it |

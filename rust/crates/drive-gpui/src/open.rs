@@ -7,6 +7,7 @@ use aulora_api::{
     files::{Decision, File, Side},
 };
 use aulora_client_edit::{
+    find::Phrase,
     look::{text_change, with_steps},
     told::{did, fits_anywhere},
 };
@@ -25,8 +26,8 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
-    Modifiers, ObjectFit, PathPromptOptions, Role, SharedString, Stateful, Subscription, Window,
-    div, img, prelude::*, px, uniform_list,
+    Modifiers, ObjectFit, PathPromptOptions, Role, ScrollStrategy, SharedString, Stateful,
+    Subscription, Window, div, img, prelude::*, px, rgba, uniform_list,
 };
 use jiff::tz::TimeZone;
 
@@ -34,6 +35,7 @@ use self::{frame::Frame, link::Supplying, marks::Sheets};
 use crate::{
     adding::{Adding, LEFT},
     browser::save_as,
+    find::{Finding, Finds, Hit},
     managing::{Manages, Managing, readers},
     model::{Files, Heard, MOST_SHOWN, Picture},
     paper::{Held, Paper, Shows, Works},
@@ -130,6 +132,8 @@ pub struct FileView {
     looking: Option<i64>,
     paper: Paper,
     writing: Option<Writing>,
+    /// Somebody looks for words in it.
+    finding: Option<Finding>,
     /// The version of a picture that somebody wants to turn, until its size is here.
     framing: Option<i64>,
     frame: Option<Frame>,
@@ -195,6 +199,7 @@ impl FileView {
             looking: None,
             paper: Paper::new(),
             writing: None,
+            finding: None,
             framing: None,
             frame: None,
             picture: None,
@@ -342,6 +347,7 @@ impl FileView {
                 self.write(text, steps, may && !looks, cx);
             }
             self.paper.take(held);
+            self.count_hits(cx);
         }
         if let Some(revision) = picture {
             let id = self.id.clone();
@@ -430,6 +436,7 @@ impl FileView {
             }
             self.said = Some((why.into(), true));
         }
+        self.count_hits(cx);
         cx.notify();
     }
 
@@ -538,8 +545,8 @@ impl FileView {
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let plain = stroke.modifiers == Modifiers::default() && !event.is_held;
-        if self.manage_key(event, w, cx) {
-            // It was for a form.
+        if self.manage_key(event, w, cx) || self.find_key(event, w, cx) {
+            // It was for a form, or for the search.
         } else if plain && stroke.key == "escape" && self.asks.contains_focused(w, cx) {
             self.answer(None, w, cx);
         } else if plain && self.marks_key(event, w, cx) {
@@ -1100,11 +1107,26 @@ impl FileView {
         // Only the lines in view are drawn.
         let lines: Vec<SharedString> = text.lines().map(|it| it.to_owned().into()).collect();
         let own = self.id("lines");
+        let finding = self.finding.as_ref();
+        let row = |hit: &Hit| match hit {
+            Hit::Row(at) => Some(*at),
+            Hit::Letters(_) => None,
+        };
+        let found: Vec<usize> =
+            finding.map_or_else(Vec::new, |own| own.hits.iter().filter_map(row).collect());
+        let here = finding.and_then(|own| row(own.hits.get(own.at?)?));
         let list = uniform_list(own.clone(), lines.len(), move |range, _, _| {
             let shown = range.filter_map(|at| Some((at, lines.get(at)?.clone())));
             let line = |(at, line): (usize, SharedString)| {
                 let id = SharedString::from(format!("{own}.{at}"));
-                div().whitespace_nowrap().child(kit::paragraph(id, line))
+                div()
+                    .whitespace_nowrap()
+                    // They are in the order of the lines.
+                    .when(found.binary_search(&at).is_ok(), |x| {
+                        x.bg(kit::color(colors.surface_2))
+                    })
+                    .when(here == Some(at), |x| x.bg(rgba(colors.field_selection.0)))
+                    .child(kit::paragraph(id, line))
             };
             shown.map(line).collect::<Vec<_>>()
         })
@@ -1222,6 +1244,67 @@ impl Manages for FileView {
     }
 }
 
+impl FileView {
+    /// The text that is shown, and whether somebody can write in it.
+    fn text(&self) -> Option<(String, bool)> {
+        if let Some(writing) = self.writing.as_ref().filter(|_| self.looking.is_none()) {
+            return Some((writing.known.clone(), true));
+        }
+        match &self.paper.held.as_ref()?.content {
+            Content::Text(text) => Some((text.text.concat(), false)),
+            _ => None,
+        }
+    }
+}
+
+impl Finds for FileView {
+    fn finding(&self) -> Option<&Finding> {
+        self.finding.as_ref()
+    }
+
+    fn finding_mut(&mut self) -> &mut Option<Finding> {
+        &mut self.finding
+    }
+
+    fn can_find(&self) -> bool {
+        self.text().is_some()
+    }
+
+    fn places(&self, phrase: &Phrase) -> Vec<Hit> {
+        match self.text() {
+            Some((text, true)) => phrase
+                .in_text(&text)
+                .into_iter()
+                .map(Hit::Letters)
+                .collect(),
+            Some((text, false)) => phrase
+                .in_rows(text.lines())
+                .into_iter()
+                .map(Hit::Row)
+                .collect(),
+            None => vec![],
+        }
+    }
+
+    fn reveal(&mut self, hit: &Hit, w: &mut Window, cx: &mut Context<Self>) {
+        match hit {
+            Hit::Letters(part) => {
+                if let Some(writing) = &self.writing {
+                    writing.field.select(part.clone(), w, cx);
+                }
+            }
+            Hit::Row(at) => self
+                .paper
+                .rows()
+                .scroll_to_item(*at, ScrollStrategy::Center),
+        }
+    }
+
+    fn after_find(&self, cx: &Context<Self>) -> FocusHandle {
+        Focusable::focus_handle(self, cx)
+    }
+}
+
 impl Works for FileView {
     fn revision(&self, cx: &App) -> u64 {
         // A new version that waits for an answer is nowhere else either.
@@ -1229,8 +1312,8 @@ impl Works for FileView {
         self.paper.revision(cx) + u64::from(waits) + self.marks_revision(cx) + self.waiting(cx)
     }
 
-    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
-        self.find_in_pdf(w, cx)
+    fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.find_in_pdf(w, cx) || self.begin_find(w, cx)
     }
 }
 
@@ -1303,6 +1386,7 @@ impl Render for FileView {
             .children(self.drawn_question(cx))
             .children(self.drawn_form(account, w, cx))
             .children(stop)
+            .children(self.drawn_find(w, cx))
             .child(
                 div()
                     .flex()
