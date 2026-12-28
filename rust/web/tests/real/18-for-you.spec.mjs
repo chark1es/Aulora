@@ -97,11 +97,13 @@ test("a reply is announced to whoever wants everything of its channel", async ({
   await menu(page, "Notifications");
   const dialog = page.getByRole("dialog");
   const level = dialog.getByLabel("Notify me about");
-  await expect(level).toHaveAccessibleDescription("All messages: You join this channel with it.");
+  await expect(level).toHaveAccessibleDescription(/^All messages: You join this channel with it\. /);
   await level.selectOption({ label: "All messages" });
   await expect(dialog.getByText(/Not saved yet/)).toHaveCount(0);
   // They are in it now, so there is nothing more to say.
-  await expect(level).toHaveAccessibleDescription("");
+  await expect(level).toHaveAccessibleDescription(
+    "What is meant for you: Mentions, conversations and calls.",
+  );
   await dialog.getByRole("button", { name: "Close" }).click();
   const root = await theo.say(channel, "Who has the key?");
   await expect(row(page, "Who has the key?")).toBeVisible();

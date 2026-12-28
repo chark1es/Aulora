@@ -144,7 +144,7 @@ pub fn Choice(
     #[prop(into)] value: Signal<String>,
     #[prop(into)] on_change: Callback<String>,
     #[prop(optional, into)] off: Signal<Option<&'static str>>,
-    #[prop(optional, into)] hint: Signal<Option<&'static str>>,
+    #[prop(optional, into)] hint: Signal<Option<String>>,
 ) -> impl IntoView {
     let id = fresh_id("choice");
     let hint_id = format!("{id}-hint");
@@ -155,7 +155,7 @@ pub fn Choice(
             <select
                 id=id
                 autocomplete="off"
-                aria-describedby=move || hint.get().map(|_| described_by.clone())
+                aria-describedby=move || hint.with(Option::is_some).then(|| described_by.clone())
                 on:change=move |event| on_change.run(event_target_value(&event))
             >
                 {move || {

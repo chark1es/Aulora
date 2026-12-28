@@ -669,6 +669,48 @@ test("who is here stands beside the channel, by role", async ({ owner, member, n
   await owner.run("access.delete_role", { role });
 });
 
+test("whoever makes a channel private reads before who stays in it", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member(`Theo ${randomUUID().slice(0, 6)}`);
+  const [{ name }] = await owner.ask("people.by_id", { users: [theo.user] });
+  // Nina sees the channel, and isn't in it.
+  const nina = await member("Nina Solberg");
+  const id = await newChannel("shutting");
+  await theo.run("access.join_channel", { channel: id });
+  const page = await owner.open(`/chat/${id}`);
+  await menu(page, "Channel settings");
+  const settings = page.getByRole("dialog", { name: "Channel settings" });
+  const toggle = settings.getByRole("checkbox", { name: /^Private: / });
+  await toggle.click();
+  const question = page.getByRole("dialog", { name: "Make this channel private?" });
+  await expect(question.getByRole("listitem")).toHaveCount(2);
+  await expect(question.getByRole("listitem").filter({ hasText: name })).toHaveCount(1);
+  await expect(question.getByRole("status")).toContainText("2 people stay in it.");
+  // Nothing has happened yet.
+  await question.getByRole("button", { name: "Close" }).click();
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await question.getByRole("button", { name: "Make private" }).click();
+  await expect(toggle).toBeChecked();
+  const inside = async () => {
+    const page = await owner.ask("access.channel_members", { channel: id, before: null });
+    return page.items.toSorted();
+  };
+  const both = [owner.user, theo.user].toSorted();
+  expect(await inside()).toEqual(both);
+  await expect(nina.ask("access.channel", { channel: id })).rejects.toThrow();
+
+  await toggle.click();
+  const back = page.getByRole("dialog", { name: "Make this channel public?" });
+  await back.getByRole("button", { name: "Make public" }).click();
+  await expect(toggle).not.toBeChecked();
+  expect(await inside()).toEqual(both);
+  expect((await nina.ask("access.channel", { channel: id })).id).toBe(id);
+});
+
 test("the list of who is here follows a channel that becomes private", async ({
   owner,
   member,
