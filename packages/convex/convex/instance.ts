@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import type { QueryCtx } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
-import { backupHistory, backupProblem } from "./lib/backupHistory";
+import { backupHistory, backupProblem, lastNightOn, nightlyOff } from "./lib/backupHistory";
 import { parseEmailConfig } from "./lib/email";
 import {
   API_VERSION,
@@ -219,7 +219,8 @@ export const overview = query({
         enabled: settings.backupsEnabled,
         runnerConfigured,
         lastRun: lastBackup,
-        problem: await backupProblem(ctx, settings.backupsEnabled && runnerConfigured),
+        problem: await backupProblem(ctx, settings, runnerConfigured),
+        off: await nightlyOff(ctx, settings),
       },
       license: {
         ...licenseStatus(server.licenseKey),
@@ -281,12 +282,22 @@ export const updatePushRelay = mutation({
   },
 });
 
-/** Turns the nightly backup intent on or off. */
+/**
+ * Turns nightly backups on or off. The runner asks before each one. Turning them
+ * off again when they already are confirms a setting from before it did.
+ */
 export const updateBackups = mutation({
   args: { enabled: v.boolean() },
   handler: async (ctx, args) => {
     const { userId } = await requireInstanceAdmin(ctx);
-    const settings = await saveInstanceSettings(ctx, { backupsEnabled: args.enabled });
+    const before = await loadInstanceSettings(ctx);
+    const changed = before.backupsEnabled !== args.enabled;
+    const unconfirmed = !changed && !args.enabled && before.backupsChangedAt === null;
+    const settings = await saveInstanceSettings(ctx, {
+      backupsEnabled: args.enabled,
+      ...(changed ? { backupsChangedAt: Date.now() } : {}),
+      ...(unconfirmed ? { backupsChangedAt: (await lastNightOn(ctx)) ?? Date.now() } : {}),
+    });
     await writeAudit(ctx, {
       actorId: userId,
       action: "instance.backups.update",

@@ -16,6 +16,14 @@ The default backup bucket is on the live MinIO instance. Keep an off-machine cop
 
 The runner waits for setup, generates its result-recording token if absent, and schedules work at `BACKUP_HOUR_UTC`. Pass one-off container settings with Compose `-e`. Local retention does not configure remote retention.
 
+## Requests from Instance admin
+
+`runner.mjs` is the loop. Every 30 seconds it asks `backups:poll` over Convex's HTTP API whether a request waits, and takes it with `backups:claim`. `backup.sh` reports on the same row with `requestId`. Every 5 minutes, also during a backup, `backups:checkIn` tells the server that the runner is alive and which request it works on. All of them need `BACKUP_TOKEN`. The rules for requests are in [`backupRequests.ts`](../../../packages/convex/convex/lib/backupRequests.ts).
+
+`backups:poll` also says whether nightly backups are on. The runner asks again before each nightly backup and makes it unless the answer is a clear no.
+
+`backup.sh` locks the backup directory, so a one-off container and the loop never run a backup at the same time.
+
 ## Privileges
 
 Compose starts the container as root. `bootstrap.sh` gives `/backup` to `aulora` (10001) if it, or something directly in it, has another owner. It then drops to `aulora` without capabilities, sharing `drop-root.sh` with setup. A container started as another user skips this. `docker compose exec backup` opens a root shell; add `--user aulora` to work as the runner.
@@ -46,4 +54,4 @@ Run planning and shell-invocation tests without Docker:
 node --test infra/docker/backup/test/*.test.mjs
 ```
 
-`test/runner-image.sh <registry> <tag>` checks a built image on real volumes, next to release 1.9.1. CI runs it on every pull request that changes an image.
+`test/runner-image.sh <registry> <tag>` checks a built image on real volumes, next to release 1.9.1. CI runs it on every pull request that changes an image. So does `test/request-live.sh <registry> <tag>`, which starts a real Convex backend with Postgres and MinIO and follows one request to the finished files.
