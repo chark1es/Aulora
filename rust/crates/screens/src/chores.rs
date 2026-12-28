@@ -163,6 +163,9 @@ impl Helper {
     /// [`Client::largest`](crate::Client::largest) says now. Without it the file is copied all
     /// the same, and whether it can be sent is decided afterwards. Each has a thread of its own,
     /// because another app can take its time.
+    ///
+    /// **Only for messages.** The copy loses the place where a photo or a film was taken. A file
+    /// for Drive must not come through here: Drive keeps the original, and that would be lost.
     pub fn take(
         &self,
         (account, file): (u64, u64),
