@@ -16,7 +16,7 @@ use aulora_media::{
         AudioHost, Broken, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
     },
     engine::TileKey,
-    settings::{BackgroundEffect, CameraResolution, ShareResolution, Suppression},
+    settings::{BackgroundEffect, BlurStrength, CameraResolution, ShareResolution, Suppression},
     synthetic::{ColourScreen, ToneAudio},
     transcriber::TranscriberState,
 };
@@ -789,6 +789,32 @@ fn someone_says_how_they_sound_and_look(cx: &mut TestAppContext) {
     assert!(!now.echo_cancellation && now.auto_gain_control);
     assert_eq!(now.noise_gate_threshold, 0.1);
     assert_eq!(now.video_resolution, CameraResolution::P360);
+}
+
+#[gpui::test]
+fn someone_chooses_what_is_behind_them(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("More about sound and camera", cx);
+    let now = |stage: &Stage, cx: &mut TestAppContext| {
+        let all = settings(stage, cx);
+        (all.background_effect, all.background_image)
+    };
+    stage.choose("Light blur", cx);
+    assert_eq!(now(&stage, cx).0, BackgroundEffect::Blur);
+    assert_eq!(settings(&stage, cx).background_blur, BlurStrength::Light);
+    stage.choose("Sand", cx);
+    assert_eq!(now(&stage, cx), (BackgroundEffect::Image, "sand".into()));
+    // One that only 1.x had, which is blurred.
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            calling.set(|all| all.background_image = "custom".into(), cx);
+        });
+    });
+    stage.sees("so your room is blurred", cx);
+    stage.choose("Your room", cx);
+    assert_eq!(now(&stage, cx).0, BackgroundEffect::None);
 }
 
 #[gpui::test]

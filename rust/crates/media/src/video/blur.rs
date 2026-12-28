@@ -1,11 +1,12 @@
 //! Background blur and replacement (V13): the compositing, without a model.
 //!
-//! Finding the person needs an inference runtime that the owner hasn't approved
-//! (decision D5, question Q1), so a [`Segmenter`] has to be supplied. Without
-//! one the camera is sent as it is and the engine says that the effect is
-//! unavailable. It never pretends to blur.
+//! A [`Segmenter`] finds the person: [`super::covers`] has it for computers. Without one
+//! the camera stays off, and the engine says that the effect is unavailable. A computer
+//! that can't keep up gets no camera either. The room is never sent without its cover.
 
 use std::time::{Duration, Instant};
+
+use aulora_person::Pace;
 
 use super::I420Frame;
 use crate::settings::BlurStrength;
@@ -16,9 +17,6 @@ pub const MASK_SIZE: usize = MASK_WIDTH * MASK_HEIGHT;
 
 /// How much of each new mask is taken, so that edges don't flicker.
 const SMOOTHING: f32 = 0.6;
-/// Slower than this on average, it segments every other frame.
-const SLOW: Duration = Duration::from_millis(36);
-const FAST: Duration = Duration::from_millis(18);
 
 /// Finds the person in a picture.
 pub trait Segmenter: Send {
@@ -45,9 +43,7 @@ pub struct BackgroundEffect {
     small: [Vec<u8>; 3],
     scratch: Vec<u8>,
     started: Instant,
-    frames: u64,
-    every: u64,
-    average: Duration,
+    pace: Pace,
 }
 
 impl BackgroundEffect {
@@ -62,9 +58,7 @@ impl BackgroundEffect {
             small: Default::default(),
             scratch: Vec::new(),
             started: Instant::now(),
-            frames: 0,
-            every: 1,
-            average: Duration::ZERO,
+            pace: Pace::default(),
         }
     }
 
@@ -72,17 +66,21 @@ impl BackgroundEffect {
         self.backdrop = backdrop;
     }
 
+    /// This computer can't keep up, and that stays so. The camera has to go off.
+    pub fn is_too_slow(&self) -> bool {
+        self.pace.is_too_slow()
+    }
+
     /// Replaces everything but the person. Until the first mask arrives the
     /// whole picture is covered: showing the room for a moment would defeat the
     /// point.
     pub fn apply(&mut self, frame: &mut I420Frame) {
         let begun = Instant::now();
-        if self.frames.is_multiple_of(self.every) {
+        if self.pace.is_due() {
             self.segment(frame);
         }
-        self.frames += 1;
         self.composite(frame);
-        self.adapt(begun.elapsed());
+        self.pace.took(begun.elapsed().as_secs_f32() * 1_000.0);
     }
 
     fn segment(&mut self, frame: &I420Frame) {
@@ -145,19 +143,6 @@ impl BackgroundEffect {
                     blend(plane, size, mask, source, reduced);
                 }
             }
-        }
-    }
-
-    fn adapt(&mut self, took: Duration) {
-        self.average = if self.average.is_zero() {
-            took
-        } else {
-            self.average.mul_f32(0.9) + took.mul_f32(0.1)
-        };
-        if self.average > SLOW {
-            self.every = 2;
-        } else if self.average < FAST {
-            self.every = 1;
         }
     }
 }
@@ -365,17 +350,6 @@ mod tests {
         assert_eq!(frame.y[100 * 640 + 600], 77);
         assert_eq!(frame.u[50 * 320 + 300], 33);
         assert_eq!(frame.u[50 * 320 + 10], 128);
-    }
-
-    #[test]
-    fn a_slow_machine_segments_every_other_frame() {
-        let mut effect = effect(true, Backdrop::Blur(BlurStrength::Light));
-        effect.adapt(Duration::from_millis(50));
-        assert_eq!(effect.every, 2);
-        for _ in 0..40 {
-            effect.adapt(Duration::from_millis(5));
-        }
-        assert_eq!(effect.every, 1);
     }
 
     #[test]

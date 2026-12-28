@@ -1214,6 +1214,7 @@ dependencies = [
 name = "aulora-media"
 version = "0.1.0"
 dependencies = [
+ "aulora-person",
  "block2 0.6.2",
  "cpal",
  "dispatch2",
