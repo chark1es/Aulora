@@ -106,8 +106,8 @@ pub struct App {
     cursor: Cell<Option<Cursor>>,
     /// The same for the field of a conversation.
     writing: RefCell<Option<Writing>>,
-    /// And for a field of a text that stays.
-    field: RefCell<Option<(ui::At, usize, bool)>>,
+    /// And for a page of texts that stay. There is no field if nobody was in one.
+    field: RefCell<Option<(ui::At, Option<usize>, bool)>>,
     /// Where the list of messages has to go.
     moves: RefCell<Vec<Hint>>,
     /// Tells about the network for as long as the process lives.
@@ -897,12 +897,13 @@ impl App {
         }
     }
 
-    pub fn leave_field(&self, at: &ui::At, field: usize, keyboard: bool) {
+    pub fn leave_field(&self, at: &ui::At, field: Option<usize>, keyboard: bool) {
         self.field.replace(Some((at.clone(), field, keyboard)));
     }
 
     /// Where someone was writing on this screen, for an activity that takes over.
-    pub fn take_field(&self, at: &ui::At) -> Option<(usize, bool)> {
+    /// Nothing for a screen that someone has just opened.
+    pub fn take_field(&self, at: &ui::At) -> Option<(Option<usize>, bool)> {
         let (own, field, keyboard) = self.field.take()?;
         (own == *at).then_some((field, keyboard))
     }
@@ -1014,6 +1015,11 @@ impl App {
     }
 
     pub fn shown(self: &Rc<Self>, env: &mut Env, shown: bool) -> Result<()> {
+        if shown {
+            // An activity that takes over has it by now. For the one that was there all the
+            // time, it would be old when someone opens the same page again.
+            drop(self.field.take());
+        }
         self.asked.set(None);
         self.run(env, |client, now| client.shown(shown, now))
     }
