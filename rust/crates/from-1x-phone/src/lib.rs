@@ -142,6 +142,7 @@ pub fn find(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Left> {
     let places = Places {
         data: Some(ours.to_owned()),
         web: store.trace(),
+        cache: None,
     };
     let past = Past::open(ours, &places)?;
     if !is_read {
