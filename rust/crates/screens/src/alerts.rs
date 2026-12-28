@@ -40,8 +40,9 @@ pub enum Alert {
     /// Show it. Give the system its `id` and its `place` along, for [`Client::tapped`].
     Show(Box<Notice>),
     /// Show it at this moment, in Unix milliseconds of this phone, also if the app is stopped by
-    /// then. One with the same ID replaces the one before. Once it is due, leave it alone, also if
-    /// the system is late. A touch on it leads to [`Client::tapped`] as well.
+    /// then. A system may do so up to ten minutes early. One with the same ID replaces the one
+    /// before. Once it is due, leave it alone, also if the system is late, but don't show it
+    /// after [`Notice::until`]. A touch on it leads to [`Client::tapped`] as well.
     Later(i64, Box<Notice>),
     /// Forget what [`Alert::Later`] gave with this [`Notice::id`], and hide it if it is there.
     TakeBack(String),

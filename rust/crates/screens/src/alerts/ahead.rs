@@ -4,7 +4,10 @@
 
 use aulora_account::{Now, Standing};
 use aulora_api::connections::Service;
-use aulora_client_connections::day::{DAY, local};
+use aulora_client_connections::{
+    calendar::Span,
+    day::{DAY, MINUTE, local},
+};
 use aulora_client_notices::Notice;
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +18,13 @@ use crate::{Client, lasting, people::time, services};
 const MOST: usize = 60;
 /// The clock of the server is found out anew with each connection, and never quite the same.
 const SAME: i64 = 5_000;
+/// How long before its moment a system may show one already.
+const EARLY: i64 = 10 * MINUTE;
+/// How long one can still lie on the screen. The next start or sign-out takes it away.
+const KEPT: i64 = 7 * DAY;
+
+/// An event without a length is worth a reminder for so long.
+const SHORTEST: i64 = 15 * MINUTE;
 
 /// One that the system has, as the phone keeps it. It doesn't say what the event is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,7 +70,7 @@ impl Client {
         if let Some(alerts) = &mut self.alerts {
             alerts.leave_the_next(&mut known, now.unix);
             alerts.take_back(is_here, &known, &forgotten, now.unix);
-            alerts.hand_over(known);
+            alerts.hand_over(known, now.unix);
         }
     }
 
@@ -96,7 +106,10 @@ impl Client {
             // Whoever reads it does so on that day.
             let words = entry.span.words(local(then, offset).0, offset);
             let said = (entry.title.as_str(), words.as_str());
-            let notice = notices.later(&self.accounts, number, &route, said, at, now)?;
+            let mut notice = notices.later(&self.accounts, number, &route, said, at, now)?;
+            if let Span::Time(from, to) = entry.span {
+                notice.until = Some(to.max(from + SHORTEST) - server + now.unix);
+            }
             (at > now.unix).then_some((at, notice))
         });
         Some(Ahead::There(all.collect()))
@@ -134,8 +147,7 @@ impl Alerts {
         forgotten: &[String],
         now: i64,
     ) {
-        // Nobody needs one of yesterday any more, and the person may have left it there.
-        self.reminders.retain(|_, one| one.at > now - DAY);
+        self.reminders.retain(|_, one| one.at > now - KEPT);
         let is_gone = |id: &str, one: &Given| {
             if !is_here(&one.owner) || forgotten.iter().any(|mark| services::is_about(id, mark)) {
                 return true;
@@ -144,9 +156,10 @@ impl Alerts {
             match own.map(|(_, ahead)| ahead) {
                 None => false,
                 Some(Ahead::Over) => true,
-                // One that was shown stays until someone has seen it.
+                // One that was shown stays until someone has seen it. The clocks aren't quite the
+                // same each time, so one that is due in a moment may be gone from the list.
                 Some(Ahead::There(all)) => {
-                    one.at > now && !all.iter().any(|(_, notice)| notice.id == id)
+                    one.at > now + SAME && !all.iter().any(|(_, notice)| notice.id == id)
                 }
             }
         };
@@ -161,18 +174,33 @@ impl Alerts {
         }
     }
 
+    /// Whether these say the same. When one is over follows from its words.
+    fn is_same(one: &Notice, other: &Notice) -> bool {
+        let until = other.until;
+        Notice {
+            until,
+            ..one.clone()
+        } == *other
+    }
+
     /// After a start the system gets all of them again. Android forgets them when the phone is
     /// turned off.
-    fn hand_over(&mut self, known: Vec<(String, Ahead)>) {
+    fn hand_over(&mut self, known: Vec<(String, Ahead)>, now: i64) {
         for (owner, ahead) in known {
             let Ahead::There(all) = ahead else { continue };
             for (at, notice) in all {
                 let id = notice.id.clone();
-                let has_it = self
-                    .given
-                    .get(&id)
-                    .is_some_and(|(then, own)| (at - then).abs() < SAME && *own == notice);
+                let has_it = self.given.get(&id).is_some_and(|(then, own)| {
+                    (at - then).abs() < SAME && Self::is_same(own, &notice)
+                });
                 if has_it {
+                    continue;
+                }
+                // Another run gave it, and the person may have come by a touch on it.
+                let kept = self.reminders.get(&id);
+                let is_kept = kept.is_some_and(|one| (at - one.at).abs() < SAME);
+                if is_kept && !self.given.contains_key(&id) && at - now < EARLY {
+                    self.given.insert(id, (at, notice));
                     continue;
                 }
                 let owner = owner.clone();

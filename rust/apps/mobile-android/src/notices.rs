@@ -74,12 +74,17 @@ const EXTRA_ID: &str = "notice";
 const EXTRA_PLACE: &str = "place";
 /// Only with the button that answers a call.
 const EXTRA_ANSWER: &str = "answer";
+/// Comes after [`OPEN`] in the action of an alarm. Android tells two intents apart by that, and
+/// not by what comes along.
+const LATER: &str = "later ";
 /// Only with a notice that is shown at a moment: its words, and what it belongs to.
 const EXTRA_TITLE: &str = "title";
 const EXTRA_BODY: &str = "body";
 const EXTRA_GROUP: &str = "group";
 /// Such a one may be heard.
 const EXTRA_CUE: &str = "cue";
+/// When it is over, in Unix milliseconds.
+const EXTRA_UNTIL: &str = "until";
 const EXTRA_SERVER: &str = "serverId";
 const EXTRA_WAKE: &str = "messageId";
 /// The one notice for everything that the server couldn't be asked about.
@@ -437,14 +442,14 @@ fn alarms<'local>(env: &mut Env<'local>, context: &Context) -> Result<AlarmManag
     env.cast_local::<AlarmManager>(service)
 }
 
-/// What an alarm sends to [`due`]. One for the same notice replaces the one before.
+/// What an alarm sends to [`show_due`]. One for the same notice replaces the one before.
 fn reminds<'local>(
     env: &mut Env<'local>,
     context: &Context,
     id: &str,
     extras: &[(&str, &str)],
 ) -> Result<PendingIntent<'local>> {
-    let intent = leads::<NoticeReceiver>(env, context, &format!("later {id}"), extras)?;
+    let intent = leads::<NoticeReceiver>(env, context, &format!("{LATER}{id}"), extras)?;
     PendingIntent::get_broadcast(env, context, 0, &intent, FLAGS)
 }
 
@@ -461,27 +466,41 @@ fn show_later(env: &mut Env, context: &Context, at: i64, notice: &Notice) -> Res
     if notice.cue.is_some() {
         extras.push((EXTRA_CUE, "yes"));
     }
+    let until = notice.until.map(|until| until.to_string());
+    extras.extend(until.iter().map(|until| (EXTRA_UNTIL, until.as_str())));
     let reminder = reminds(env, context, &notice.id, &extras)?;
     let alarms = alarms(env, context)?;
-    // Before Android 12 everybody may. Later the person can take it back, and from Android 14 on
-    // nobody has it at first.
-    if !since(31) || alarms.can_schedule_exact_alarms(env)? {
-        alarms.set_exact_and_allow_while_idle(env, RTC_WAKEUP, at, &reminder)
-    } else {
-        // Rather too early than too late: the words say when the event is.
+    if since(31) {
+        // An exact one needs a permission now, which new installs don't have. Rather too early
+        // than too late: the words say when the event is.
         alarms.set_window(env, RTC_WAKEUP, at - WINDOW, WINDOW, &reminder)
+    } else {
+        alarms.set_exact_and_allow_while_idle(env, RTC_WAKEUP, at, &reminder)
     }
 }
 
-/// The notice that is to be shown now, if this intent is from [`show_later`]. Only this app can
-/// send one to its receiver.
-pub fn due(env: &mut Env, intent: &Intent) -> Result<Option<Notice>> {
+/// Shows what [`show_later`] put into this intent. False if it is from something else. Only this
+/// app can send one to its receiver.
+pub fn show_due(env: &mut Env, context: &Context, intent: &Intent) -> Result<bool> {
+    let action = intent.get_action(env)?;
+    if action.is_null() {
+        return Ok(false);
+    }
+    let action = action.try_to_string(env)?;
+    if !action.starts_with(&format!("{OPEN}{LATER}")) {
+        return Ok(false);
+    }
+    let until = extra(env, intent, EXTRA_UNTIL)?.and_then(|until| until.parse().ok());
+    // A phone that nobody touched can be very late.
+    if until.is_some_and(|until: i64| until <= app::unix()) {
+        return Ok(true);
+    }
     let (Some((id, Some(place))), Some(title)) =
         (named(env, intent)?, extra(env, intent, EXTRA_TITLE)?)
     else {
-        return Ok(None);
+        return Ok(true);
     };
-    Ok(Some(Notice {
+    let notice = Notice {
         id,
         // It only matters while the app runs, and the ID says it too.
         account: 0,
@@ -492,11 +511,13 @@ pub fn due(env: &mut Env, intent: &Intent) -> Result<Option<Notice>> {
         when: None,
         group: extra(env, intent, EXTRA_GROUP)?.unwrap_or_default(),
         cue: extra(env, intent, EXTRA_CUE)?.map(|_| Cue::Mention),
-        until: None,
-    }))
+        until,
+    };
+    show(env, context, &notice)?;
+    Ok(true)
 }
 
-pub fn show(env: &mut Env, context: &Context, notice: &Notice) -> Result<()> {
+fn show(env: &mut Env, context: &Context, notice: &Notice) -> Result<()> {
     let manager = manager(env, context)?;
     let channel = channel(env, &manager, notice.kind)?;
     let place = serde_json::to_string(&notice.place).unwrap_or_default();

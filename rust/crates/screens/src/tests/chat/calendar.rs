@@ -44,8 +44,11 @@ fn event(name: &str, start: &Value, end: &Value) -> Value {
 
 /// Half an hour, at nine.
 fn standup() -> Value {
+    standup_at(NOW.unix + HOUR)
+}
+
+fn standup_at(start: i64) -> Value {
     let at = |at: i64| json!({"at": at, "zone": "Etc/UTC"});
-    let start = NOW.unix + HOUR;
     let mut own = event("Standup", &at(start), &at(start + 30 * MINUTE));
     own["location"] = json!("Room 4");
     own["description"] = json!("Join at https://meet.example.org/standup.");
@@ -82,10 +85,15 @@ impl Phone {
     }
 
     fn scheduled(self, access: &str) -> Self {
+        self.with_events(access, &[standup(), trip()])
+    }
+
+    fn with_events(self, access: &str, all: &[Value]) -> Self {
         let mut this = self.with_calendar();
         this.links("active", access);
-        assert!(this.answer(CALENDARS, work()));
-        assert!(this.answer(EVENTS, events(&[standup(), trip()])));
+        // After another start the phone can still have them.
+        this.answer(CALENDARS, work());
+        this.answer(EVENTS, events(all));
         this
     }
 
@@ -95,8 +103,12 @@ impl Phone {
     }
 
     /// Notices are allowed, and the server has said what the person chose.
-    fn reminding(mut self) -> Self {
-        self.client.use_notices(None, 0);
+    fn reminding(self) -> Self {
+        self.reminding_after(None)
+    }
+
+    fn reminding_after(mut self, kept: Option<&str>) -> Self {
+        self.client.use_notices(kept, 0);
         self.call(|client, now| client.allowed(Allowed::Yes, now));
         let chosen = json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
             "noConnections": false, "channels": [], "next": null});
@@ -288,10 +300,7 @@ fn a_new_event_survives_the_end_of_the_app() {
     phone.press("Whole days");
     phone.pass(400);
 
-    let mut phone = phone.again().with_calendar();
-    phone.links("active", "write");
-    // The phone may have kept them.
-    phone.answer(CALENDARS, work());
+    let mut phone = phone.again().scheduled("write");
     phone.press("Calendar");
     phone.press("Go on with your event");
     let fill = phone.sheet(&FORM).fields.remove(0).fill.unwrap();
@@ -317,6 +326,8 @@ fn the_system_gets_reminders_before_the_app_ends() {
     assert_eq!(*at, NOW.unix + 50 * MINUTE);
     assert_eq!(notice.title, "Standup");
     assert_eq!(notice.body, "Today, 09:00 to 09:30");
+    // A phone that slept through all of it says nothing afterwards.
+    assert_eq!(notice.until, Some(NOW.unix + HOUR + 30 * MINUTE));
     let id = notice.id.clone();
     let place = notice.place.clone();
     assert!(matches!(place, Place::Own { .. }));
@@ -386,4 +397,42 @@ fn a_reminder_of_someone_who_left_is_taken_away_at_the_next_start() {
     assert!(phone.taken().is_empty());
     phone.links("notConnected", "read");
     assert_eq!(phone.taken(), [id.unwrap()]);
+}
+
+#[test]
+fn a_reminder_that_is_due_stays_although_the_clocks_differ() {
+    let mut phone = Phone::new().scheduled("read").reminding();
+    assert_eq!(phone.given()[0].0, NOW.unix + 50 * MINUTE);
+    phone.call(|client, now| client.shown(false, now));
+    phone.pass(49 * MINUTE as u64);
+    phone.call(|client, now| client.shown(true, now));
+    phone.socket = socket(&phone.out);
+    // By the server's clock, everything is a bit earlier than it was before.
+    phone.hear(Server::Welcome {
+        epoch: NOW.unix + phone.ticks as i64 + 1_500,
+        user: id("mira"),
+        session: id("s1"),
+    });
+    assert!(phone.taken().is_empty());
+    // For the server it is due, and for the system it isn't yet.
+    phone.pass(59_000);
+    assert!(phone.taken().is_empty());
+}
+
+#[test]
+fn a_reminder_that_may_have_come_is_not_given_again_after_a_start() {
+    for (minutes, again) in [(15, 0), (40, 1)] {
+        let all = [standup_at(NOW.unix + minutes * MINUTE)];
+        let mut phone = Phone::new().with_events("read", &all).reminding();
+        let alerts = phone.client.alerts();
+        let kept = alerts.iter().rev().find_map(|alert| match alert {
+            Alert::Keep(text) => Some(text.clone()),
+            _ => None,
+        });
+        let kept = kept.unwrap();
+        // Its moment is ten minutes before it begins, so this one is five or thirty minutes away.
+        let mut phone = phone.again().with_events("read", &all);
+        phone = phone.reminding_after(Some(&kept));
+        assert_eq!(phone.given().len(), again, "{minutes} minutes before");
+    }
 }

@@ -69,10 +69,10 @@ pub fn on_receive<'local>(
     context: Context<'local>,
     intent: Intent<'local>,
 ) -> Result<()> {
-    if let Some(notice) = notices::due(env, &intent)? {
-        // It has everything that there is to show, so nobody has to start the app.
-        notices::show(env, &context, &notice)?;
-    } else if let Some((id, place)) = notices::named(env, &intent)? {
+    // A reminder has everything that there is to show, so nobody has to start the app.
+    if !notices::show_due(env, &context, &intent)?
+        && let Some((id, place)) = notices::named(env, &intent)?
+    {
         notices::hear(env, &context, Heard::Declined(id, place))?;
     }
     Ok(())
