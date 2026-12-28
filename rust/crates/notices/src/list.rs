@@ -124,7 +124,7 @@ impl One {
             let new = !book.is_seen(&found.id, 0);
             all.push(Entry { new, ..found });
         };
-        for (id, meeting) in &self.meetings {
+        for (id, meeting) in self.meetings.iter() {
             let place = Place::Meeting {
                 meeting: id.clone(),
             };
@@ -235,7 +235,7 @@ impl One {
     /// What waits in the channels and conversations.
     fn messages(&self, account: &dyn Known, now: i64) -> Vec<Entry> {
         let mut all = vec![];
-        for (channel, (seen, messages)) in &self.words {
+        for (channel, (seen, messages)) in self.words.iter() {
             let Some(own) = account.lists().channel(channel) else {
                 continue;
             };

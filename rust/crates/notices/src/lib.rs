@@ -11,6 +11,8 @@ mod host;
 mod list;
 mod notices;
 mod settings;
+mod short;
+mod table;
 #[cfg(test)]
 mod tests;
 mod words;

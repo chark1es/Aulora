@@ -5,7 +5,7 @@ use aulora_api::Id;
 use aulora_storage::{DraftSave, Store};
 use serde::{Deserialize, Serialize};
 
-use crate::{Kind, Place};
+use crate::{Kind, Place, short};
 
 /// Under the person's own stream, so it goes away with everything else of the account.
 const SLOT: &str = ":notices";
@@ -175,7 +175,7 @@ impl Book {
 
     /// Nothing in it if this version can't read it.
     pub fn of_ledger(text: &str) -> Self {
-        serde_json::from_str(text).unwrap_or_default()
+        short::read(text).unwrap_or_default()
     }
 }
 
@@ -204,7 +204,7 @@ pub struct Back {
 fn read(store: &Store, stream: &str) -> Option<(u64, Book)> {
     let draft = store.draft(stream, SLOT).ok()?;
     // Without an older one, or with one that this version can't read, it starts anew.
-    let book = serde_json::from_str(&draft.text).unwrap_or_default();
+    let book = short::read(&draft.text).unwrap_or_default();
     Some((draft.revision, book))
 }
 
