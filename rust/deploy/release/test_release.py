@@ -560,5 +560,62 @@ class Files(unittest.TestCase):
         self.assertEqual(names, ["app", "deep", "used"])
 
 
+class Script(unittest.TestCase):
+    """install.sh with a download that comes from a folder."""
+
+    def setUp(self):
+        place = tempfile.TemporaryDirectory()
+        self.addCleanup(place.cleanup)
+        self.place = pathlib.Path(place.name)
+        self.bin = self.place / "home/.local/bin"
+        programs = []
+        for name in release.PROGRAMS[:4]:
+            program = self.place / name
+            program.write_text('#!/bin/sh\necho "$0 got $*"\nexit 3\n')
+            programs.append(program)
+        text = release.fill(release.HERE.parent / "install.sh", "2.0.0", programs)
+        (self.place / "install.sh").write_text(text)
+        fake = self.place / "fake"
+        fake.mkdir()
+        (fake / "curl").write_text(
+            '#!/bin/sh\nfor last; do :; done\n'
+            'for word; do case $word in https://*) url=$word ;; esac; done\n'
+            f'echo "$url" > "{self.place}/url"\n'
+            f'[ ! -e "{self.place}/away" ] || exit 22\n'
+            f'cp "{self.place}/${{url##*/}}" "$last"\n')
+        (fake / "curl").chmod(0o755)
+
+    def run_it(self, path=""):
+        env = {"HOME": str(self.place / "home"),
+               "PATH": f"{self.place}/fake:{path}/usr/bin:/bin"}
+        return subprocess.run(["sh", str(self.place / "install.sh"), "--yes", "--set", "A=b c"],
+                              env=env, capture_output=True, text=True)
+
+    def test_it_installs_what_was_released_and_hands_on_the_rest(self):
+        done = self.run_it()
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertIn(f"{self.bin}/auloractl got install --yes --set A=b c", done.stdout)
+        self.assertIn(f'export PATH="{self.bin}:$PATH"', done.stdout)
+        url = (self.place / "url").read_text().strip()
+        self.assertRegex(url, "^https://github.com/[^/]+/Aulora/releases/download/aulora-2.0.0/")
+        # Whoever has the folder in the PATH needs no advice.
+        self.assertNotIn("export PATH", self.run_it(f"{self.bin}:").stdout)
+        self.assertEqual([file.name for file in self.bin.iterdir()], ["auloractl"])
+
+    def test_another_byte_or_no_answer_installs_nothing(self):
+        for program in self.place.glob("auloractl-*"):
+            program.write_text(program.read_text() + "\n")
+        done = self.run_it()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("isn't the released program", done.stderr)
+        self.assertNotIn("got install", done.stdout)
+        self.assertEqual(list(self.bin.iterdir()), [])
+        (self.place / "away").touch()
+        done = self.run_it()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("can't be downloaded", done.stderr)
+        self.assertEqual(list(self.bin.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
