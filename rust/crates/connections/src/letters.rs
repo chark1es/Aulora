@@ -6,7 +6,9 @@
 
 use aulora_api::{
     Code, Command, Failure, Id,
-    calendar::{Create, Delete, Draft, GetWrite, Update, Write, Written},
+    calendar::{
+        Answer, Create, Delete, Draft, GetWrite, Reach, Respond, Update, When, Write, Written,
+    },
     github::{GetSent, SendComment, Sent},
 };
 use aulora_client_chat::outbox::{Posted, Posting};
@@ -49,6 +51,12 @@ pub enum Wish {
         draft: Draft,
         /// Let Google mail the guests.
         notify: bool,
+        /// Which times of a series. These two are missing in what older versions kept.
+        #[serde(default)]
+        reach: Reach,
+        /// [`at`](aulora_client_connections::invite::at) of the one that was changed.
+        #[serde(default)]
+        at: Option<When>,
     },
     Delete {
         calendar: Id,
@@ -57,11 +65,29 @@ pub enum Wish {
         /// For the words, because the event is gone then.
         title: String,
         notify: bool,
+        #[serde(default)]
+        reach: Reach,
+        #[serde(default)]
+        at: Option<When>,
+    },
+    /// An answer to an invitation.
+    Respond {
+        calendar: Id,
+        event: String,
+        version: String,
+        /// For the words.
+        title: String,
+        reach: Reach,
+        at: Option<When>,
+        answer: Answer,
+        note: String,
+        /// Let Google mail the organizer.
+        notify: bool,
     },
 }
 
 impl Wish {
-    /// Reads what the outbox has. The title of a deleted event isn't in there.
+    /// Reads what the outbox has. The title of a deleted or answered event isn't in there.
     fn read(name: &str, args: &Value) -> Option<Self> {
         let args = args.clone();
         Some(match name {
@@ -88,6 +114,8 @@ impl Wish {
                     version: one.version,
                     draft: one.draft,
                     notify: one.notify,
+                    reach: one.reach,
+                    at: one.at,
                 }
             }
             Delete::NAME => {
@@ -97,6 +125,22 @@ impl Wish {
                     event: one.event,
                     version: one.version,
                     title: String::new(),
+                    notify: one.notify,
+                    reach: one.reach,
+                    at: one.at,
+                }
+            }
+            Respond::NAME => {
+                let one: Respond = serde_json::from_value(args).ok()?;
+                Self::Respond {
+                    calendar: one.calendar,
+                    event: one.event,
+                    version: one.version,
+                    title: String::new(),
+                    reach: one.reach,
+                    at: one.at,
+                    answer: one.answer,
+                    note: one.note,
                     notify: one.notify,
                 }
             }
@@ -128,6 +172,8 @@ impl Wish {
                 version,
                 draft,
                 notify,
+                reach,
+                at,
             } => {
                 let one = Update {
                     calendar,
@@ -135,6 +181,8 @@ impl Wish {
                     version,
                     draft,
                     notify,
+                    reach,
+                    at,
                 };
                 (Update::NAME, serde_json::to_value(one))
             }
@@ -143,6 +191,8 @@ impl Wish {
                 event,
                 version,
                 notify,
+                reach,
+                at,
                 ..
             } => {
                 let one = Delete {
@@ -150,8 +200,33 @@ impl Wish {
                     event,
                     version,
                     notify,
+                    reach,
+                    at,
                 };
                 (Delete::NAME, serde_json::to_value(one))
+            }
+            Self::Respond {
+                calendar,
+                event,
+                version,
+                reach,
+                at,
+                answer,
+                note,
+                notify,
+                ..
+            } => {
+                let one = Respond {
+                    calendar,
+                    event,
+                    version,
+                    reach,
+                    at,
+                    answer,
+                    note,
+                    notify,
+                };
+                (Respond::NAME, serde_json::to_value(one))
             }
         };
         Some((name, args.ok()?))
@@ -173,6 +248,7 @@ impl Wish {
         let draft = match self {
             Self::Comment { body, .. } => return Some(body.clone()),
             Self::Create { draft, .. } | Self::Update { draft, .. } => draft,
+            Self::Respond { note, .. } => return (!note.is_empty()).then(|| note.clone()),
             Self::Delete { .. } => return None,
         };
         let when = Span::of(&draft.start, &draft.end).map(|span| span.words(today, offset));
@@ -193,13 +269,19 @@ impl Wish {
             "" => format!("{what} an event"),
             title => format!("{what} “{title}”"),
         };
+        let of = |reach: Reach| match reach {
+            Reach::One => "",
+            Reach::Later => " and all later ones",
+            Reach::All => " as a whole series",
+        };
         match self {
             Self::Comment {
                 repository, number, ..
             } => format!("Commenting on {repository}#{number}"),
             Self::Create { draft, .. } => named("Creating", &draft.title),
-            Self::Update { draft, .. } => named("Changing", &draft.title),
-            Self::Delete { title, .. } => named("Deleting", title),
+            Self::Update { draft, reach, .. } => named("Changing", &draft.title) + of(*reach),
+            Self::Delete { title, reach, .. } => named("Deleting", title) + of(*reach),
+            Self::Respond { title, .. } => named("Answering", title),
         }
     }
 }

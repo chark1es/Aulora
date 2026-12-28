@@ -255,13 +255,17 @@ pub fn entries(
         let calendar = calendars.iter().find(|one| one.id == event.calendar);
         let own = event.guests.iter().find(|guest| guest.own);
         let answer = own.map(|guest| guest.answer);
+        let title = match calendar.filter(|_| event.busy) {
+            Some(calendar) => format!("{}: busy", calendar.name),
+            None => title(event).into(),
+        };
         out.push(Entry {
             key: Key::Event {
                 calendar: event.calendar.clone(),
                 event: event.event.clone(),
                 start: event.start.clone(),
             },
-            title: title(event).into(),
+            title,
             span,
             color: calendar.and_then(|calendar| calendar.color.clone()),
             open: event.tentative
@@ -287,15 +291,20 @@ pub fn missing(list: &EventList, range: (i64, i64), today: Date, offset: Offset)
                      are kept, so some of these days can be incomplete.";
         return Some(words.to_owned());
     }
-    let since = list.since.filter(|since| *since > range.0)?;
-    let day = local(since, offset).0.short(today);
-    Some(format!("Events before {day} aren’t read from Google."))
+    if let Some(since) = list.since.filter(|since| *since > range.0) {
+        let day = local(since, offset).0.short(today);
+        return Some(format!("Events before {day} aren’t read from Google."));
+    }
+    let until = list.busy_until.filter(|until| *until < range.1)?;
+    let day = local(until, offset).0.short(today);
+    Some(format!("When others are busy is only known until {day}."))
 }
 
 /// What to call an event without a title.
 pub fn title(event: &Event) -> &str {
     let title = event.title.as_deref().map(str::trim).unwrap_or_default();
     match title {
+        _ if event.busy => "Busy",
         "" => "No title",
         title => title,
     }
@@ -446,7 +455,8 @@ fn reminders(entries: &[Entry], minutes: u16) -> impl Iterator<Item = (&Entry, i
     });
     let starts = starts.filter(|(entry, _)| {
         let event = entry.event.as_ref();
-        event.is_some_and(|event| event.meeting.is_none())
+        // When others are busy is no reason to go anywhere.
+        event.is_some_and(|event| event.meeting.is_none() && !event.busy)
     });
     starts.map(move |(entry, from)| (entry, from, from - early))
 }
@@ -482,7 +492,10 @@ pub enum Change {
     Allow,
     /// Change the meeting that it is a copy of.
     Meeting,
+    /// The server is older, and can't change a series.
     Series,
+    /// Nobody here knows more than that somebody is busy.
+    Busy,
     No,
 }
 
@@ -490,10 +503,12 @@ impl Change {
     pub fn of(event: &Event, access: Option<Access>) -> Self {
         if event.meeting.is_some() {
             Self::Meeting
-        } else if event.series.is_some() {
-            Self::Series
+        } else if event.busy {
+            Self::Busy
         } else if !event.editable {
             Self::No
+        } else if event.series.is_some() && event.reaches.is_empty() {
+            Self::Series
         } else if access == Some(Access::Write) {
             Self::Yes
         } else {
@@ -508,8 +523,9 @@ impl Change {
             Self::Allow => Some("Allow Aulora to change your calendar first."),
             Self::Meeting => Some("This is a copy of an Aulora meeting. Change the meeting."),
             Self::Series => {
-                Some("Aulora can’t change repeating events yet. Open it in Google Calendar.")
+                Some("This server can’t change repeating events yet. Open it in Google Calendar.")
             }
+            Self::Busy => Some("This calendar only shares when somebody is busy."),
             Self::No => Some("Only the organizer can change this event."),
         }
     }
@@ -540,7 +556,7 @@ pub(crate) mod tests {
         HOUR,
         tests::{berlin, date, utc},
     };
-    use aulora_api::calendar::Guest;
+    use aulora_api::calendar::{Guest, Reach};
 
     pub fn id(text: &str) -> Id {
         Id::new(text).unwrap()
@@ -564,6 +580,9 @@ pub(crate) mod tests {
             url: None,
             guests: vec![],
             editable: true,
+            reaches: vec![],
+            invited: false,
+            busy: false,
             version: "v1".into(),
             meeting: None,
             incomplete: false,
@@ -664,6 +683,7 @@ pub(crate) mod tests {
             email: "mira@example.org".into(),
             name: None,
             answer: Answer::NeedsAction,
+            note: None,
             own: true,
             organizer: false,
         }];
@@ -679,6 +699,7 @@ pub(crate) mod tests {
             selected: true,
             synced_at: None,
             limited: false,
+            needs_access: false,
         };
         let events = [asked, declined];
         let found = entries(&events, &[], &[calendar], (from, from + HOUR), &utc);
@@ -697,6 +718,7 @@ pub(crate) mod tests {
             more: true,
             limited: true,
             since: Some(at("2027-06-24", 0)),
+            busy_until: Some(at("2027-06-26", 0)),
         };
         let range = (at("2027-06-21", 0), at("2027-06-28", 0));
         let words = |list: &EventList, range| {
@@ -708,7 +730,11 @@ pub(crate) mod tests {
         list.limited = false;
         let before = "Events before 24 June aren’t read from Google.";
         assert_eq!(words(&list, range), before);
-        assert_eq!(words(&list, (at("2027-06-24", 0), range.1)), "");
+        let later = (at("2027-06-24", 0), range.1);
+        let busy = "When others are busy is only known until 26 June.";
+        assert_eq!(words(&list, later), busy);
+        list.busy_until = None;
+        assert_eq!(words(&list, later), "");
     }
 
     #[test]
@@ -855,6 +881,12 @@ pub(crate) mod tests {
         assert_eq!(of(|event| event.editable = false, write), Change::No);
         let series = |event: &mut Event| event.series = Some("s".into());
         assert_eq!(of(series, write), Change::Series);
+        let new = |event: &mut Event| {
+            series(event);
+            event.reaches = vec![Reach::One, Reach::All];
+        };
+        assert_eq!(of(new, write), Change::Yes);
+        assert_eq!(of(|event| event.busy = true, write), Change::Busy);
         let copy = |event: &mut Event| event.meeting = Id::new("m");
         assert_eq!(of(copy, write), Change::Meeting);
         assert_eq!(Change::Yes.why_not(), None);

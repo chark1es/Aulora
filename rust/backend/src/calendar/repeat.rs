@@ -15,6 +15,8 @@ use jiff::{
     tz::TimeZone,
 };
 
+pub(super) mod rewrite;
+
 /// A daily event reaches a hundred years with it.
 const MAX_PERIODS: i64 = 40_000;
 /// More than any rule needs that people make.
