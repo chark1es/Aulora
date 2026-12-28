@@ -435,7 +435,9 @@ jobs:
       - name: Scan Git history with reviewed fixture exceptions
         run: |
           set -euo pipefail
-          range=()
+          # Without a range the scanner also reads every other branch, whose
+          # reviewed exceptions aren't here yet. Each is scanned in its own PR.
+          range=(--log-opts="--full-history HEAD")
           if [ "$PR_COMMITS" != 0 ]; then
             range=(--log-opts="HEAD^1..HEAD^2")
           fi
