@@ -1,5 +1,6 @@
 //! Google Calendar through people's own accounts. See the README of
 //! `connections`.
+mod keep;
 mod meetings;
 mod pick;
 mod push;
@@ -80,7 +81,7 @@ pub(crate) async fn forget(ctx: &mut Ctx, connection: &Id) -> Result<()> {
 async fn clear(ctx: &mut Ctx, calendar: &str) -> Result<()> {
     for sql in [
         "UPDATE calendars SET sync_token = NULL, page_token = NULL, full_run = NULL, since = NULL,
-            synced_at = NULL WHERE id = $1",
+            synced_at = NULL, limited = false, kept_from = NULL, kept_to = NULL WHERE id = $1",
         "DELETE FROM calendar_events WHERE calendar_id = $1",
         "UPDATE calendar_channels SET calendar_id = NULL WHERE calendar_id = $1",
     ] {
@@ -200,6 +201,11 @@ pub fn module() -> Module {
             1200,
             "calendar",
             include_str!("../../migrations/1200_calendar.sql"),
+        )
+        .migration(
+            1201,
+            "calendar kept",
+            include_str!("../../migrations/1201_calendar_kept.sql"),
         )
         .sealed("calendars", "details", CALENDAR, "id")
         // `sync::record` in SQL.

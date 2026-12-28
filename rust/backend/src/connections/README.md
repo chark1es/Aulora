@@ -117,6 +117,10 @@ Reading asks for the calendar list and events only. Writing is a second consent.
   grows with that. [`pick.rs`](../calendar/pick.rs) first chooses the earliest 2,000 times as numbers.
   Only these are made into events, up to 4 MiB together, and the answer says `more` if some are
   missing. All rules of one request share a limit of days to look at.
+- For the same reason [`keep.rs`](../calendar/keep.rs) limits what is stored of one calendar: 20,000
+  events and 64 MiB, of which 4,000 and 16 MiB are for series. Over it, the events nearest to today
+  stay, and the calendar is `limited`. Changes still come with the sync token. Google never sends
+  again what was left out, so such a calendar is read anew once a week.
 - A notification only marks a calendar as due. Channels last a week and are replaced a day early.
 - Only single events can be changed, by an organizer or a guest whom the organizer lets. Create
   has an ID that Aulora chose. Update and delete name the version that the person saw.

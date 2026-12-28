@@ -3,7 +3,7 @@
 
 use aulora_api::{
     Id,
-    calendar::{COPY_NOTICE, Event},
+    calendar::{COPY_NOTICE, Event, LIMITED_NOTICE},
     connections::{Access, Service},
     meetings::Meeting,
 };
@@ -961,6 +961,8 @@ impl CalendarView {
                 Some("It only says when someone is busy, which Aulora can’t show yet.")
             } else if on && one.synced_at.is_none() {
                 Some("It is being read from Google for the first time.")
+            } else if on && one.limited {
+                Some(LIMITED_NOTICE)
             } else {
                 None
             };
