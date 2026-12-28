@@ -399,14 +399,23 @@ const scenarios = {
   async "a connection that is dead without saying so"(room) {
     await room.pair();
     stage.hold(room.id("a"));
-    // Nobody hears that it is dead, so this takes as long as the silence does.
+    // Nobody says that it is dead. LiveKit asks for a sign of life every 5
+    // seconds and allows 15 of silence, so the engine has to notice in 20. What
+    // counts is what was told, because the repair takes less than a look.
+    const began = Date.now();
+    await until(
+      "a notices",
+      async () => (await room.states("a")).includes("resuming") || (await room.states("a")),
+      20_000,
+    );
+    const noticed = Date.now() - began;
     await until(
       "a comes back",
       async () => {
         const states = await room.states("a");
         return (states.length === 4 && states.at(-1) === "connected") || states;
       },
-      40_000,
+      5_000,
     );
     equal("states of a", await room.states("a"), ["connecting", "connected", "resuming", "connected"]);
     await room.call("a", "mute", "microphone", true);
@@ -414,6 +423,7 @@ const scenarios = {
     await room.call("a", "mute", "microphone", false);
     await room.both();
     await room.stayed("b", "a");
+    return `noticed after ${noticed} ms`;
   },
 
   async "no network for eight seconds"(room) {
