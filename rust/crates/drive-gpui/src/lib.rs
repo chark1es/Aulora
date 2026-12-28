@@ -14,7 +14,7 @@ mod tests;
 use std::rc::Rc;
 
 use aulora_api::Id;
-use aulora_feature::HostAccount as _;
+use aulora_feature::{Access, HostAccount as _};
 use aulora_ui_gpui::{
     features::{Feature, Host, Manifest, Screen},
     kit,
@@ -62,25 +62,24 @@ impl Feature for DriveFeature {
     }
 
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
-        let object = |kind: &str| route.id().filter(|_| route.kind() == Some(kind));
-        // Nothing on a server that nobody is signed in to any more.
-        let Some(access) = host.account(cx) else {
-            return Rc::new(Shown(cx.new(|cx| Nobody {
-                host,
-                focus: cx.focus_handle().tab_stop(true),
-            })));
-        };
-        let files = files(&access, cx);
-        if let Some(file) = object("file").and_then(Id::new) {
-            return Rc::new(Shown(cx.new(|cx| FileView::new(files, host, file, cx))));
-        }
-        if let Some(google) = object("google").and_then(Id::new) {
-            return Rc::new(Shown(cx.new(|cx| DocView::new(files, host, google, cx))));
-        }
-        let section = object("channel").and_then(Id::new);
-        let section = section.map_or(Section::Recent, Section::Channel);
-        Rc::new(Shown(cx.new(|cx| Browser::new(files, host, section, cx))))
+        let route = route.clone();
+        Rc::new(Shown(cx.new(|cx| Page::new(route, host, cx))))
     }
+}
+
+/// What a route shows, for one account.
+fn screen(route: &Route, access: &Access, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+    let object = |kind: &str| route.id().filter(|_| route.kind() == Some(kind));
+    let files = files(access, cx);
+    if let Some(file) = object("file").and_then(Id::new) {
+        return Rc::new(Shown(cx.new(|cx| FileView::new(files, host, file, cx))));
+    }
+    if let Some(google) = object("google").and_then(Id::new) {
+        return Rc::new(Shown(cx.new(|cx| DocView::new(files, host, google, cx))));
+    }
+    let section = object("channel").and_then(Id::new);
+    let section = section.map_or(Section::Recent, Section::Channel);
+    Rc::new(Shown(cx.new(|cx| Browser::new(files, host, section, cx))))
 }
 
 /// The destination of a file, or of a channel's files.
@@ -114,32 +113,95 @@ impl<V: Render + Focusable + Works> Screen for Shown<V> {
     }
 }
 
-/// What a tab shows whose account is gone.
-struct Nobody {
+/// What a tab holds. It can be there before anybody is signed in, and after that too.
+struct Page {
+    route: Route,
     host: Host,
+    /// For the account with this number. Someone who signs in again has another one.
+    shown: Option<(u64, Rc<dyn Screen>)>,
     focus: FocusHandle,
 }
 
-impl Works for Nobody {
-    fn revision(&self, _: &App) -> u64 {
-        0
+impl Page {
+    fn new(route: Route, host: Host, cx: &mut Context<Self>) -> Self {
+        Self::soon(cx);
+        Self {
+            route,
+            host,
+            shown: None,
+            focus: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    /// The shell opens the screen, or draws it. Asking it for the account before it is done
+    /// would end the app.
+    fn soon(cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = this.update(cx, Self::settle);
+        });
+    }
+
+    /// Follows who is signed in. Nothing of one account stays for another one.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        let access = self.host.account(cx);
+        let number = access.as_ref().map(Access::number);
+        if self.number() == number {
+            return;
+        }
+        self.shown = access.map(|access| {
+            let screen = screen(&self.route, &access, self.host.clone(), cx);
+            (access.number(), screen)
+        });
+        cx.notify();
+    }
+
+    fn number(&self) -> Option<u64> {
+        self.shown.as_ref().map(|shown| shown.0)
+    }
+
+    fn screen(&self) -> Option<&Rc<dyn Screen>> {
+        self.shown.as_ref().map(|shown| &shown.1)
     }
 }
 
-impl Focusable for Nobody {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+impl Works for Page {
+    fn revision(&self, cx: &App) -> u64 {
+        self.screen().map_or(0, |screen| screen.revision(cx))
+    }
+
+    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+        let screen = self.screen().cloned();
+        screen.is_some_and(|screen| screen.find(w, cx))
     }
 }
 
-impl Render for Nobody {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Focusable for Page {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        let own = self.screen().map(|screen| screen.focus_handle(cx));
+        own.unwrap_or_else(|| self.focus.clone())
+    }
+}
+
+impl Render for Page {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = self.host.account(cx).as_ref().map(Access::number);
+        if now != self.number() {
+            Self::soon(cx);
+        }
+        // The tab was chosen before there was anything in it.
+        if self.focus.is_focused(w) && self.shown.is_some() {
+            w.focus(&self.focus_handle(cx), cx);
+        }
+        let page = div().size_full();
+        // Not for a moment what belongs to somebody else.
+        if let Some(screen) = self.screen().filter(|_| now == self.number()) {
+            return page.child(screen.view());
+        }
         let colors = self.host.colors(cx);
         let id = self.host.control_id("drive.nobody");
-        let words = "You aren’t signed in here any more.";
-        div()
-            .track_focus(&self.focus)
-            .size_full()
+        let words = "Nobody is signed in here.";
+        page.track_focus(&self.focus)
             .p_6()
             .child(kit::status(colors, id, words, false))
     }

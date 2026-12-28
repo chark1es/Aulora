@@ -50,6 +50,27 @@ impl ThemeFile {
     }
 }
 
+/// How this computer shows notices, as the interface hands it over. It holds nothing private.
+pub struct NoticesFile {
+    dir: PathBuf,
+}
+
+impl NoticesFile {
+    /// `None` in the same cases as [`ThemeFile::for_this_run`].
+    pub fn for_this_run() -> Option<Self> {
+        Some(Self { dir: run_dir()? })
+    }
+
+    /// Nothing if nothing was saved.
+    pub fn load(&self) -> io::Result<Option<String>> {
+        read(&self.dir.join("notices"), 4 * 1024)
+    }
+
+    pub fn save(&self, settings: &str) -> io::Result<()> {
+        replace(&self.dir, "notices", settings)
+    }
+}
+
 /// Longer than every command with a shortcut of its own.
 const MAX_SETTINGS: usize = 8 * 1024;
 

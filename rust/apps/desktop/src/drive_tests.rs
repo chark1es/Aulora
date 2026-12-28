@@ -416,3 +416,18 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     says(&mut stage, "Mira, page 1", cx);
     assert!(!stage.page(cx).contains("saved yet"));
 }
+
+#[gpui::test]
+fn nothing_of_an_account_stays_once_somebody_signs_out(cx: &mut TestAppContext) {
+    let mut stage = open_channel(cx);
+    assert!(stage.page(cx).contains("lake.txt"));
+    cx.update(|cx| {
+        stage.people.update(cx, |people, cx| {
+            let number = people.accounts().all()[0].number;
+            people.sign_out(number, cx);
+        });
+    });
+    stage.wait("the end of the account", cx, |this, cx| {
+        !this.page(cx).contains("lake.txt")
+    });
+}

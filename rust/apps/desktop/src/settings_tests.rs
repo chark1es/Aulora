@@ -1,0 +1,235 @@
+//! The settings as whole screens, with real accounts. The test plays the server, and nothing
+//! here ever reaches a network.
+use crate::{chat::tests::Stage, desktop::tests::type_in};
+use aulora_account::{Event, fixtures};
+use aulora_api::{
+    Code, Failure, Server,
+    access::{Permission, Permissions},
+};
+use aulora_api_client::Reply;
+use gpui::TestAppContext;
+use serde_json::{Value, json};
+
+/// Mira's workspace, with these rights in it.
+fn workspace(owner: bool, rights: &[Permission]) -> Value {
+    let mut workspace = fixtures::workspace(&[], &[]);
+    let rights = if owner {
+        Permissions::ALL
+    } else {
+        Permissions::of(rights)
+    };
+    let me = &mut workspace["access"]["me"];
+    me["owner"] = owner.into();
+    me["permissions"] = serde_json::to_value(rights).unwrap();
+    workspace["roles"] = json!([{
+        "id": "everyone", "name": "everyone", "color": null, "position": 0,
+        "permissions": "0", "hoisted": false, "mentionable": false,
+    }]);
+    workspace
+}
+
+fn settings() -> Value {
+    json!({
+        "signupEnabled": true, "inviteOnly": true, "allowedEmailDomains": [],
+        "voiceEnabled": true, "videoEnabled": true, "screenShareEnabled": true,
+        "maxCallParticipants": 10, "auditDays": 180, "addons": [],
+    })
+}
+
+fn me() -> Value {
+    json!({
+        "user": "mira", "email": "mira@example.org", "emailVerified": true, "name": "Mira",
+        "hasPassword": true, "providers": [], "factor": false, "backupCodesLeft": 0,
+    })
+}
+
+/// The server refuses the last request to this address.
+fn refuse(stage: &mut Stage, path: &str, code: Code, cx: &mut TestAppContext) {
+    stage.wait(path, cx, |this, _| {
+        this.asked.iter().any(|(_, to)| to.ends_with(path))
+    });
+    let at = stage.asked.iter().rposition(|(_, to)| to.ends_with(path));
+    let (ticket, _) = stage.asked.remove(at.unwrap());
+    let failure = Failure {
+        code,
+        message: "Not like this.".into(),
+        retry_after_ms: None,
+    };
+    let reply = Reply {
+        status: 403,
+        body: serde_json::to_string(&failure).unwrap(),
+    };
+    let replied = Event::Replied {
+        ticket,
+        reply: Some(reply),
+        refused: None,
+    };
+    stage.happens(replied, cx);
+}
+
+#[gpui::test]
+fn a_workspace_gets_another_name_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.snapshot("workspace", 2, workspace(true, &[]), cx);
+    stage.go("administration/page/workspace", cx);
+    stage.answer("access.settings", &settings(), cx);
+    let page = stage.page(cx);
+    // Everything that owners see is in the list, and says what it is.
+    for name in ["Members", "Audit log", "Backups", "License"] {
+        assert!(page.contains(name), "{name}");
+    }
+    // Plain sentences reach a screen reader too.
+    let note = "Whoever sees one of these also needs the rights for it.";
+    assert!(stage.reads(note, cx), "{page}");
+    let note = "Those whose address is on the list can join without one.";
+    assert!(page.contains(note), "{page}");
+    stage.tab_to("Name", cx);
+    type_in(stage.window, " Ltd", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("This isn’t saved yet.") && page.contains("Workspace, not saved"));
+
+    stage.tab_to("Save", cx);
+    stage.press("enter", cx);
+    let sent =
+        |this: &Stage, _: &mut TestAppContext| !this.left("access.update_workspace").is_empty();
+    stage.wait("the new name", cx, sent);
+    let command = stage.left("access.update_workspace")[0].clone();
+    assert_eq!(command["args"]["name"], "Ridgeline Ltd");
+    // A description that nobody touched isn't sent.
+    assert_eq!(command["args"]["description"], Value::Null);
+    let op = fixtures::id(command["op"].as_str().unwrap());
+    let output = Value::Null;
+    stage.hear(Server::Done { op, output }, cx);
+    assert!(!stage.page(cx).contains("This isn’t saved yet."));
+}
+
+#[gpui::test]
+fn a_change_that_needs_a_proof_asks_for_it_and_goes_on(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("account/page/security", cx);
+    stage.answer("identity.me", &me(), cx);
+    stage.tab_to("Current password", cx);
+    type_in(stage.window, "owner-owner", cx);
+    stage.tab_to("New password", cx);
+    type_in(stage.window, "newer-newer", cx);
+    stage.press("enter", cx);
+    refuse(&mut stage, "/v2/auth/password", Code::ConfirmRequired, cx);
+    stage.wait("the dialog", cx, |this, cx| {
+        this.page(cx).contains("Confirm that it’s you")
+    });
+    // The page is drawn once more with the field in it, and that has the keyboard.
+    stage.page(cx);
+    assert_eq!(stage.focused(cx), "Password");
+    type_in(stage.window, "owner-owner", cx);
+    stage.press("enter", cx);
+    assert!(!stage.page(cx).contains("owner-owner"));
+    stage.answer("auth/confirm", &Value::Null, cx);
+    stage.answer("auth/password", &Value::Null, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Your password is changed."), "{page}");
+    assert!(!page.contains("newer-newer"));
+}
+
+#[gpui::test]
+fn whoever_loses_a_right_keeps_only_their_own_words(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let manager = [Permission::ManageWorkspace];
+    stage.snapshot("workspace", 2, workspace(false, &manager), cx);
+    stage.go("administration/page/workspace", cx);
+    stage.answer("access.settings", &settings(), cx);
+    // Only an owner decides on that, and the reason is there.
+    assert!(stage.page(cx).contains("Days that the audit log is kept"));
+    stage.tab_to("Name", cx);
+    type_in(stage.window, " Ltd", cx);
+    let access = workspace(false, &[])["access"].clone();
+    let gone = Server::Event {
+        stream: "workspace".into(),
+        seq: 3,
+        kind: "access".into(),
+        data: Some(access),
+    };
+    stage.hear(gone, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Copy what you still need."), "{page}");
+    assert!(page.contains("Ridgeline Ltd"), "{page}");
+    assert!(page.contains("Your roles don’t allow this."), "{page}");
+    assert!(!page.contains("Email domains"), "{page}");
+}
+
+/// A made-up photo whose camera has written down where it was.
+fn photo() -> Vec<u8> {
+    let segment = |code: u8, body: &[u8]| {
+        let length = u16::try_from(body.len() + 2).unwrap().to_be_bytes();
+        [&[0xff, code][..], &length, body].concat()
+    };
+    [
+        &[0xff, 0xd8][..],
+        &segment(
+            0xe1,
+            b"Exif\0\0MM\0\x2a\0\0\0\x08\0\0\0\0\0\0 the boat house",
+        ),
+        &segment(0xc0, &[8, 0, 1, 0, 1, 1, 1, 0x11, 0]),
+        &segment(0xda, &[1, 1, 0, 0, 63, 0]),
+        &[1, 2, 3, 0xff, 0xd9],
+    ]
+    .concat()
+}
+
+fn says_where(bytes: &[u8]) -> bool {
+    let words = b"the boat house";
+    bytes.windows(words.len()).any(|some| some == words)
+}
+
+#[gpui::test]
+fn a_picture_of_a_profile_never_says_where_it_was_taken(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("aulora-portrait-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut stage = Stage::new(cx);
+    stage.go("account/page/profile", cx);
+    stage.answer("identity.me", &me(), cx);
+    let profile = json!({
+        "person": fixtures::person("mira", "Mira", None), "bio": "", "lastOnlineAt": null,
+    });
+    stage.answer("people.profile", &profile, cx);
+    let choose = |stage: &Stage, name: &str, bytes: &[u8], cx: &mut TestAppContext| {
+        let source = folder.join(name);
+        std::fs::write(&source, bytes).unwrap();
+        stage.page(cx);
+        stage.tab_to("Choose…: Your picture", cx);
+        stage.press("enter", cx);
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(move |_| Some(vec![source]));
+    };
+
+    // What a camera stores without developing it can't be cleaned. Nobody is asked whether it
+    // should go anyway.
+    let mut raw = b"II*\0\x08\0\0\0".to_vec();
+    raw.resize(64, 0);
+    choose(&stage, "me.jpg", &raw, cx);
+    stage.wait("the reason", cx, |this, cx| {
+        this.page(cx).contains("so it can’t be used")
+    });
+    let page = stage.page(cx);
+    assert!(page.contains("PNG, JPEG, GIF, WebP or AVIF"), "{page}");
+    assert!(!page.contains("Send anyway"), "{page}");
+    assert!(stage.left("attachments.start").is_empty());
+
+    let photo = photo();
+    assert!(says_where(&photo));
+    choose(&stage, "lake.jpg", &photo, cx);
+    stage.wait("the upload", cx, |this, _| {
+        !this.left("attachments.start").is_empty()
+    });
+    let start = stage.left("attachments.start")[0].clone();
+    assert_eq!(start["args"]["place"], json!({"kind": "profile"}));
+    let op = fixtures::id(start["op"].as_str().unwrap());
+    let output = json!({"id": "a1", "partSize": 4 * 1024 * 1024, "parts": 1});
+    stage.hear(Server::Done { op, output }, cx);
+    stage.wait("the part", cx, |this, _| !this.puts.is_empty());
+    let sent = &stage.puts[0].1;
+    assert!(!says_where(sent) && sent.starts_with(&[0xff, 0xd8]));
+    assert_eq!(start["args"]["size"], json!(sent.len()));
+    // The file of whoever chose it stays as it was.
+    assert_eq!(std::fs::read(folder.join("lake.jpg")).unwrap(), photo);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
