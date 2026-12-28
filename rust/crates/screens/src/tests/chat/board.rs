@@ -251,7 +251,7 @@ impl Phone {
         self.client.page(self.account, &paper, self.now()).unwrap()
     }
 
-    fn field(&self, text: &Text) -> Field {
+    fn field_of(&self, text: &Text) -> Field {
         self.page(text).fields.remove(0)
     }
 }
@@ -420,18 +420,18 @@ fn two_people_write_the_same_title() {
     let text = Text::Card(id("c1"), Spot::Title);
     phone.opens(Pane::Write(text.clone()));
     let before = view(&mut phone.client).shape;
-    let fill = phone.field(&text).fill.unwrap();
+    let fill = phone.field_of(&text).fill.unwrap();
     assert_eq!(fill.text, "Card c1");
     phone.types(&text, "Card c1", false);
     phone.types(&text, "Card c1 ん", true);
     // The field is left alone, and so is the screen around it.
-    assert_eq!(phone.field(&text).fill, None);
+    assert_eq!(phone.field_of(&text).fill, None);
     assert_eq!(view(&mut phone.client).shape, before);
     phone.changes("card:c1", 2, "card", value(whole(2, "The ladder")));
-    assert_eq!(phone.field(&text).fill, None);
+    assert_eq!(phone.field_of(&text).fill, None);
     assert_eq!(view(&mut phone.client).shape, before);
 
-    let field = phone.field(&text);
+    let field = phone.field_of(&text);
     assert_eq!(field.theirs.as_deref(), Some("The ladder"));
     // It needs this person.
     assert!(field.state.unwrap().1);
@@ -479,11 +479,11 @@ fn a_comment_calls_whom_it_names() {
     let text = Text::Card(id("c1"), Spot::Comment);
     phone.opens(Pane::Write(text.clone()));
     phone.types(&text, "ask @the", false);
-    let offers = phone.field(&text).offers;
+    let offers = phone.field_of(&text).offers;
     assert_eq!(offers[0].name, "@Theo Park");
     let (account, paper) = (phone.account, Paper::Board(text.clone()));
     phone.call(|client, now| client.take_offer((account, &paper, 0), &offers[0].name, now));
-    let fill = phone.field(&text).fill.unwrap();
+    let fill = phone.field_of(&text).fill.unwrap();
     assert!(fill.text.starts_with("ask @Theo Park"));
     assert_eq!(
         fill.chosen.map(|chosen| chosen.start),
@@ -502,7 +502,7 @@ fn a_new_card_stands_there_at_once_and_is_kept_if_the_server_refuses() {
     phone.types(&text, "Paint", false);
     phone.does_board(Act::Save(text.clone()));
     // The field is empty for the next one.
-    assert_eq!(phone.field(&text).fill.unwrap().text, "");
+    assert_eq!(phone.field_of(&text).fill.unwrap().text, "");
     phone.client.back();
     assert_eq!(phone.column(0), ["Card c1", "Card c2", "Paint"]);
     let made = phone.left("board.create_card").remove(0);
@@ -618,9 +618,13 @@ fn lost_access_takes_the_board_and_leaves_the_own_words() {
     }
     // A stream that is only late costs nobody anything.
     let mut phone = Phone::at_card();
-    phone.hear(Server::Delayed {
+    phone.hear(Server::Closed {
         stream: "board:b".into(),
-        retry_after_ms: 1000,
+        error: Failure {
+            code: Code::Unavailable,
+            message: "Later.".into(),
+            retry_after_ms: Some(1000),
+        },
     });
     assert_eq!(phone.column(0).len(), 2);
 }

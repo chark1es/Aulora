@@ -603,6 +603,7 @@ impl Talk {
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)
+                | Hint::Choose(..)
                 | Hint::Rested => {}
             }
         }

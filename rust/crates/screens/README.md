@@ -15,6 +15,7 @@ desktop has its own screens.
 | [`paper`](src/paper.rs) | A screen on which someone writes a text that stays: its fields and its buttons |
 | [`input`](src/input.rs) | A field for a text that others may change at the same time |
 | [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
+| [`board`](src/board/mod.rs) | The boards: their list, one with its columns, a card, and what someone can change there |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
@@ -138,3 +139,24 @@ it: tell `limits(metered, saving, now)` whenever either may have changed. On an 
 
 Texts say “this phone”. An app passes in only what it says about a certificate whose issuer the phone doesn't
 know, because that names the system's settings.
+
+## Boards
+
+Most screens of boards are ordinary lists, questions and texts. An app has to draw two things of their own:
+
+**A board.** `Shape::wall` names it, and `rows` is empty.
+
+| Call | What it is for |
+| --- | --- |
+| `wall(account, board)` | The names of the columns with their counts, which one is in view, and the rows of each by ID, with something that differs when a row does |
+| `walled(account, board, column, at)` | One card, when the list of its column asks for it, with what a tap and a long press do |
+| `show_column(account, board, column)` | Someone swiped to this column |
+| `drop_card(account, board, card, (column, before), now)` | Someone dragged a card, and let it go in front of this row or below all of them |
+
+Everything that dragging does is in the menu of a card too, for whoever can't drag. `Tile::spoken` has a whole card for
+a screen reader, and `Head::spoken` the name of a column.
+
+**A calendar.** `Shape::day` asks for that of the phone and says where it begins. `choose_day` takes the chosen day.
+
+**Photos and files for a card.** `Hint::Choose` asks to let someone choose. Then it goes as for a message, except that
+`attach_to_card` takes the place of `attach`. `ask_about`, `picked`, `lost` and `read` are the same.
