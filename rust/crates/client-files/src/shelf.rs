@@ -2,7 +2,7 @@
 use crate::rights::Refusal;
 use aulora_api::{
     Id,
-    access::Channel,
+    access::{Channel, Permission},
     files::{File, FilePlace, List, Open, Page, Shelf},
 };
 use std::collections::BTreeSet;
@@ -23,11 +23,15 @@ pub enum Entry {
 }
 
 /// All of them in the order of the sidebar. `drive` says whether Google Drive is connected.
-/// A channel without a name of its own, such as a conversation, isn't in the list. Whoever sees a
-/// channel reads its files, also without having joined it, and `channels` are those that they see.
+/// A channel without a name of its own, such as a conversation, isn't in the list. Whoever has
+/// `ViewChannel` in a channel reads its files, also without having joined it. A member of a private
+/// channel sees it without that right too, and the server refuses its files then.
 pub fn entries(channels: &[Channel], drive: bool) -> Vec<Entry> {
     let mut all = vec![Entry::Shelf(Shelf::Mine), Entry::Shelf(Shelf::Recent)];
-    let named = channels.iter().filter(|it| !it.kind.is_direct());
+    let reads = |it: &&Channel| it.permissions.has(Permission::ViewChannel);
+    let named = channels
+        .iter()
+        .filter(|it| !it.kind.is_direct() && reads(it));
     all.extend(named.map(|it| Entry::Shelf(Shelf::Channel(it.id.clone()))));
     if drive {
         all.push(Entry::Google);

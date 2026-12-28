@@ -433,10 +433,20 @@ fn a_page_that_never_comes_is_given_up() {
 #[test]
 fn a_channel_shows_its_files_also_to_whoever_has_not_joined_it() {
     let mut phone = Phone::new();
+    let only = |right| json!(Permissions::of(&[right]).bits().to_string());
     let mut ridge = channel("ridge", "text", 1);
     ridge["joined"] = false.into();
-    phone.hear(snapshot("workspace", workspace(&[], &[ridge.clone()])));
+    ridge["permissions"] = only(Permission::ViewChannel);
+    // Its members see a private channel in any case, and read its files only with that right.
+    let mut secret = channel("secret", "text", 2);
+    secret["private"] = true.into();
+    secret["permissions"] = only(Permission::ReadHistory);
+    phone.hear(snapshot(
+        "workspace",
+        workspace(&[], &[ridge.clone(), secret]),
+    ));
     phone.press("Drive");
+    assert!(!titles(&mut phone.client).contains(&"secret".to_owned()));
     phone.press("ridge");
     let can_add = |phone: &mut Phone| {
         let buttons = view(&mut phone.client).shape.buttons;
