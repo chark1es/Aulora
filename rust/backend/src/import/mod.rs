@@ -5,8 +5,11 @@
 //! export again and compares it with the database. Until that has passed, the
 //! server refuses to start. `docs/rust-redesign/import.md` has the procedure and
 //! shows how a feature adds its importer.
+mod access;
 mod check;
+mod decisions;
 mod fields;
+mod identity;
 mod report;
 mod run;
 mod sealed;
@@ -68,13 +71,12 @@ impl Options {
 }
 
 pub fn module() -> Module {
-    Module::new()
-        .migration(
-            1800,
-            "import",
-            include_str!("../../migrations/1800_import.sql"),
-        )
-        .import::<run::KeyVersions>()
+    let module = Module::new().migration(
+        1800,
+        "import",
+        include_str!("../../migrations/1800_import.sql"),
+    );
+    access::importers(identity::importers(module)).import::<run::KeyVersions>()
 }
 
 /// How far an import has come.
