@@ -113,6 +113,13 @@ relay_answers() { offered && python3 -I "$here/turn.py" "$node" "$(setting TURN_
 relay_ready() { wait_for 60 'the relay' relay_answers; }
 livekit_answers() { [ "$(code https://team.example.com:8443/livekit/)" = 200 ]; }
 
+step 'browsers may reach LiveKit, on the page of guests too'
+for path in / /call/guest; do
+  ask -D - -o /dev/null "https://team.example.com:8443$path" |
+    has -i "^content-security-policy: .*connect-src 'self' wss://team.example.com https://team.example.com;" ||
+    fail "the policy of $path forbids calls"
+done
+
 step 'LiveKit has our settings and our key'
 relay_ready
 wait_for 60 LiveKit livekit_answers

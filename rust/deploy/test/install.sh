@@ -72,7 +72,8 @@ get http://localhost:8080/v2/config | has '"apiVersion":2'
 # The same goes for what the transcriber heard.
 for path in v2/calls/livekit v2/calls/%6civekit v2//calls/livekit v2/x/../calls/livekit \
   transcription/ingest transcription/model transcription/hello %74ranscription/ingest \
-  v2/../transcription/ingest transcribe/admin/model; do
+  v2/../transcription/ingest transcribe/admin/model transcribe/health transcribe/ws/ transcribe/ \
+  %74ranscribe/admin/model transcribe//admin/model transcribe/ws/../admin/model transcribe/WS; do
   get --path-as-is -X POST -d '{}' "http://localhost:8080/$path" | has '<center>nginx</center>' ||
     fail "the proxy passes on /$path"
 done
@@ -83,6 +84,35 @@ for header in content-security-policy x-content-type-options x-frame-options ref
   grep -qi "^$header:" <<<"$headers" || fail "no $header"
 done
 if grep -qi '^server: nginx/' <<<"$headers"; then fail 'it tells its version'; fi
+# Each feature's addresses reach the server, whose answers are never the client's page.
+# The test of settings.rs compares all of them, and this shows that nginx agrees.
+for path in oauth/github oauth/google/calendar oauth/google/picker oauth/github/app \
+  bots/v1/api/query bots/token api/webhooks/a/b api/mcp api/auth/callback/github \
+  v2/connections/go v2/github/webhook v2/calendar/notify v2/files/content/x v2/guest/preview \
+  .well-known/aulora-v2.json .well-known/aulora.json; do
+  if get "http://localhost:8080/$path" | has 'This server runs Aulora'; then
+    fail "/$path shows the client"
+  fi
+done
+# And these are the client's own.
+for path in '' invite/code reset auth/return; do
+  get "http://localhost:8080/$path" | has 'This server runs Aulora' || fail "/$path isn't the client"
+done
+
+# Links of guests, as 2.0 and 1.x write them. A browser keeps the code to itself.
+for path in call/guest call/guest/ 'call/guest?from=mail'; do
+  get -D "$work/headers" "http://localhost:8080/$path" > "$work/page"
+  grep -q '<title>Join a call' "$work/page" || fail "/$path isn't the page for guests"
+  if grep -q 'This server runs Aulora' "$work/page"; then fail "/$path shows the client"; fi
+  for header in 'cache-control: no-store' 'referrer-policy: no-referrer' 'content-type: text/html' \
+    "content-security-policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self';"; do
+    [ "$(grep -ci "^$header" "$work/headers")" = 1 ] || { cat "$work/headers"; fail "/$path lacks $header"; }
+  done
+  if grep -i '^content-security-policy' "$work/headers" | has "unsafe-inline\|http"; then
+    fail 'the policy for guests is loose'
+  fi
+done
+[ "$(status http://localhost:8080/guest.html)" = 404 ] || fail 'the page for guests has an address with other headers'
 # Without a session the server itself says 401, so the upgrade reached it.
 upgrade=(-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
 [ "$(status --http1.1 "${upgrade[@]}" http://localhost:8080/v2/sync)" = 401 ]
