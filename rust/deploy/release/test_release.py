@@ -28,7 +28,7 @@ def facts(**changes):
         "old_track": "alpha", "stores_serve_2": False,
         "on_main": True, "published": ["aulora-2.0.0-rc.1"], "notes": True,
         "checks": dict.fromkeys(release.WORKFLOWS, "success"), "reviewers": [1], "keys": "key",
-        "parts": parts, "last_1x": "1.9.2", **changes,
+        "parts": parts, **changes,
     }
 
 
@@ -55,7 +55,6 @@ class Plan(unittest.TestCase):
             ({"reviewers": []}, "asks nobody"),
             ({"keys": ""}, "AULORA_RELEASE_KEYS"),
             ({"parts": release.read_parts()}, "desktop isn't ready"),
-            ({"last_1x": None}, "nobody could move"),
         ]:
             with self.assertRaisesRegex(Refused, re.escape(word)):
                 release.decide(facts(**change))
@@ -72,7 +71,7 @@ class Plan(unittest.TestCase):
     def test_a_preview_may_lack_parts(self):
         tag = "aulora-2.0.0-rc.2"
         rc = {"version": "2.0.0-rc.2", "tag": tag, "ref": f"refs/tags/{tag}", "confirmed": tag,
-              "parts": release.read_parts(), "last_1x": None, "stores": {}}
+              "parts": release.read_parts(), "stores": {}}
         plan, _ = release.decide(facts(**rc))
         self.assertEqual((plan["publish"], plan["prerelease"], plan["parts"]), (True, True, []))
 
@@ -92,12 +91,6 @@ class Plan(unittest.TestCase):
         for bad in ["2.0", "v2.0.0", "2.0.0 ", "02.0.0", "2.0.0\n"]:
             with self.assertRaises(Refused):
                 release.parse(bad)
-
-    def test_the_import_says_which_1x_it_takes(self):
-        self.assertIsNone(release.last_1x("pub const RELEASE: Option<(&str, &str)> = None;"))
-        known = 'pub const RELEASE: Option<(&str, &str)> =\n Some(("1.9.2", "%s"));' % ("a" * 40)
-        self.assertEqual(release.last_1x(known), "1.9.2")
-        release.last_1x()  # As it is written now.
 
     def test_every_workflow_exists_and_can_be_started_by_hand(self):
         folder = release.ROOT / ".github/workflows"
@@ -225,6 +218,8 @@ class Publish(unittest.TestCase):
             "aulora-apps.json": json.dumps({"platforms": {"linux": {"url": package}}}),
             "aulora-apps.md": "The page",
             "RELEASE_NOTES.md": "The notes",
+            "install.sh": "The installer",
+            "install.ps1": "The one for Windows",
             "Aulora.deb": "A package",
         }.items():
             (self.approved / name).write_text(text)
@@ -294,8 +289,9 @@ class Publish(unittest.TestCase):
                 ran, failed, said = self.attempt()
                 self.assertFalse(failed, said)
                 self.assertEqual(self.files("apps-stable"), {"latest.json": public["aulora-apps.json"]})
-                self.assertEqual(self.files("server-stable"), {
-                    name: public[name] for name in ("aulora-server.json", release.SIGNATURE)})
+                # The guides send people here for the installer.
+                self.assertEqual(self.files("server-stable"), {name: public[name] for name in (
+                    "aulora-server.json", release.SIGNATURE, "install.sh", "install.ps1")})
                 # A version that is out is only read.
                 self.assertEqual(self.files(TAG), public)
                 self.assertNotRegex((self.store / "log").read_text(), f"(upload|edit|create) {TAG}")
@@ -415,13 +411,15 @@ class Files(unittest.TestCase):
             # 1.9.2 takes a longer name for no name.
             self.assertTrue(0 < len(need["name"]) <= 60)
             self.assertIn(need["name"], page)
-        # Whoever skips it finds neither their workspaces nor their unsent messages.
-        self.assertIn("update to 1.9.2 first, and open it once", page)
+        # Whoever has 1.x may lose what they never sent. No version of it is needed.
+        self.assertIn("Send what you have written first", page)
+        self.assertNotIn("1.9.2", page)
         for name in re.findall(re.escape(base) + r"([^)]+)", page):
             self.assertTrue((out / name).is_file(), name)
         self.assertEqual(page.count(base), 5)
         self.assertIn(STORES["AULORA_IOS_PAGE"], page)
         self.assertIn(STORES["AULORA_ANDROID_PAGE"], page)
+        self.assertIn("\nsh install.sh\n", (out / "RELEASE_NOTES.md").read_text())
         release.sums(out, check=True)
         (out / "install.sh").write_text("another")
         with self.assertRaises(Refused):
@@ -459,6 +457,8 @@ class Files(unittest.TestCase):
     def test_a_preview_reaches_nobody_by_itself(self):
         out = self.assemble("2.0.0-rc.1", ready=True)
         self.assertFalse((out / "aulora-apps.md").exists())
+        # Its server has to look where previews are. Before 2.0.0 nothing else is there.
+        self.assertIn("\nsh install.sh --set AULORA_UPDATE_CHANNEL=beta\n", (out / "RELEASE_NOTES.md").read_text())
         # 1.x looks for this name in whatever is the latest release.
         self.assertFalse((out / "latest.json").exists())
 

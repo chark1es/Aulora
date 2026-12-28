@@ -43,8 +43,8 @@ WORKFLOWS = (
     "rust-crypto.yml",
     "rust-deploy.yml",
     "rust-files.yml",
-    "rust-import-scale.yml",
     "rust-import.yml",
+    "rust-ios.yml",
     "rust-legacy.yml",
     "rust-shell.yml",
     "rust-storage-web.yml",
@@ -107,17 +107,6 @@ def parse(version):
     )
     # A version without an ending is newer than each of its previews.
     return (*map(int, match.groups()[:3]), before is None, parts)
-
-
-def last_1x(source=None):
-    """The last 1.x release that the import knows, or None until it exists."""
-    path = RUST / "backend/src/import/mod.rs"
-    source = path.read_text() if source is None else source
-    line = re.search(r"pub const RELEASE: [^=]*=\s*([^;]*);", source)
-    if not line:
-        raise Refused("the import no longer says which 1.x release it takes")
-    known = re.search(r'Some\(\(\s*"([^"]+)",\s*"([0-9a-f]{40})",?\s*\)\)', line[1])
-    return known[1] if known else None
 
 
 def versions(tags):
@@ -210,8 +199,6 @@ def decide(facts):
                 f"{', '.join(shared)} would get 2.x in the channel of 1.x, also where the server hasn't "
                 "moved. If that is meant, set STORES_SERVE_2=true, which keeps 1.x builds away from it"
             )
-        if not facts["last_1x"]:
-            why.append("RELEASE in the import names no last 1.x release, so nobody could move")
     publish = bool(facts["confirmed"])
     if publish and why:
         raise Refused("nothing is published:\n- " + "\n- ".join(why))
@@ -290,7 +277,6 @@ def plan():
         "reviewers": reviewers,
         "keys": env.get("AULORA_RELEASE_KEYS", "").strip(),
         "parts": read_parts(),
-        "last_1x": last_1x(),
     })
     # From the commit, so that a second run writes the same files.
     decided["date"] = git("show", "-s", "--format=%cd", "--date=format-local:%Y-%m-%dT%H:%M:%SZ", commit)
@@ -610,7 +596,8 @@ def feed(version, notes, date, base, part, folder, needs):
 
 
 def page(version, base, release, parts, stores):
-    """What a person sees whom an app or a server of 1.x sent to 2.0."""
+    """Where people get the apps. It is for those who never had one, and for whoever is sent
+    here by an app or a server of 1.x."""
     rows = [
         (system, f"[Download]({base}/{name.format(version=version)})")
         for system, name in parts["desktop"]["downloads"].items()
@@ -620,8 +607,8 @@ def page(version, base, release, parts, stores):
         for name, system in (("android", "Android"), ("ios", "iPhone and iPad"))
     ]
     return "\n".join([
-        "**Aulora 2 works only with servers that have moved to it.** If your app sent you here, yours "
-        "has. Open workspaces that haven't in a browser until they do.",
+        "**Aulora 2 works only with servers that run Aulora 2.** Does yours still run Aulora 1? Then "
+        "keep the app that you have, or open your workspace in a browser.",
         "",
         "| System | |",
         "| --- | --- |",
@@ -631,9 +618,9 @@ def page(version, base, release, parts, stores):
         f"**Oldest systems:** {' · '.join(need['name'] for need in oldest(parts).values())}. On an older "
         "one, keep the app that you have and open your workspace in a browser.",
         "",
-        "Install it over the old app. Your workspaces stay, and you sign in again. **On a computer, "
-        "let the old app update to 1.9.2 first, and open it once.** An older one can't hand over your "
-        "workspaces, or messages that you never sent.",
+        "**Do you have Aulora 1 on this device?** Install this one over it, and sign in again. Send "
+        "what you have written first, because messages that you never sent may not come along. If a "
+        "workspace is missing, add it by its address.",
         "",
         f"This is [Aulora {version}]({release}), which also has the checksums.",
     ]) + "\n"
@@ -709,6 +696,20 @@ def front(facts, absent):
     lines = [facts["notes"].strip(), ""]
     if absent:
         lines += [f"**This is a preview.** It comes without: {', '.join(absent)}.", ""]
+    # Without the setting, a preview would look for a finished version, and there may be none.
+    preview = not parse(facts["version"])[3]
+    lines += [
+        "## Install a server",
+        "",
+        "Download `install.sh`, on Windows `install.ps1`, and run it:",
+        "",
+        "```sh",
+        "sh install.sh" + (" --set AULORA_UPDATE_CHANNEL=beta" if preview else ""),
+        "```",
+        "",
+    ]
+    if preview:
+        lines += ["The setting is for previews. The server is offered the next ones too.", ""]
     lines += [
         "## Check what you download",
         "",

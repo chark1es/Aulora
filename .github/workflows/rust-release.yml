@@ -539,7 +539,7 @@ jobs:
       - name: Tell the apps
         if: needs.plan.outputs.prerelease == 'false'
         run: |
-          # Built into 1.9.2, so never rename it:
+          # Built into the apps, so never rename it:
           # releases/download/apps-stable/latest.json and releases/tag/apps-stable
           cd "$RUNNER_TEMP/release"
           mkdir -p "$RUNNER_TEMP/feed"
@@ -549,8 +549,8 @@ jobs:
           fi
           gh release upload apps-stable "$RUNNER_TEMP/feed/latest.json" --clobber
           gh release edit apps-stable --latest=false --notes-file aulora-apps.md
-          # A 1.9.2 app leads people here as soon as its server reports 2.x. So servers hear
-          # of this release only once everything here can be fetched.
+          # A server that updates first could ask its people for an app that isn't here yet. So
+          # servers hear of this release only once everything here can be fetched.
           at=https://github.com/$GH_REPO/releases
           for try in {1..24}; do
             if curl -fsSL "$at/download/apps-stable/latest.json" -o "$RUNNER_TEMP/seen.json" &&
@@ -567,11 +567,12 @@ jobs:
           # Both names are built into servers that are out, so never rename them.
           cd "$RUNNER_TEMP/release"
           tell() {
-            about="[Aulora $VERSION](https://github.com/$GH_REPO/releases/tag/$TAG) is the newest version $3. They look here by themselves."
+            about="[Aulora $VERSION](https://github.com/$GH_REPO/releases/tag/$TAG) is the newest version $3. They look here by themselves. To set up a server, download install.sh here, or install.ps1 on Windows. The page of the version says how to run it."
             if ! gh release view "$1" > /dev/null 2>&1; then
               gh release create "$1" --latest=false --title "$2" --target "$GITHUB_SHA" --notes "$about"
             fi
-            gh release upload "$1" aulora-server.json.sig aulora-server.json --clobber
+            # The guides name this page, so that nobody has to look for the newest version.
+            gh release upload "$1" install.sh install.ps1 aulora-server.json.sig aulora-server.json --clobber
             gh release edit "$1" --latest=false --notes "$about"
           }
           if [ "$PRERELEASE" = false ]; then
