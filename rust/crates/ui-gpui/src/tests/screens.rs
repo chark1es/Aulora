@@ -49,48 +49,56 @@ fn every_control_on_every_screen_has_an_id_a_role_and_a_name() {
     }
 }
 
-/// The controls to press that Tab hasn't come to. In a group, such as a toolbar
-/// or a list, it is enough to come to one, since the arrows go on from there.
-fn unreachable(page: &serde_json::Value, order: &[String]) -> Vec<String> {
-    const GROUPS: [&str; 10] = [
-        "Toolbar",
-        "Grid",
-        "Table",
-        "List",
-        "ListBox",
-        "ListItem",
-        "TabList",
-        "RadioGroup",
-        "Feed",
-        "Log",
-    ];
-    /// Returns whether the node or anything in it was reached.
-    fn visit(
-        nodes: &serde_json::Value,
-        id: &str,
-        order: &[String],
-        missed: &mut Vec<String>,
-    ) -> bool {
+/// The controls to press that aren't in `reached`. The days of a calendar never
+/// have the focus themselves. The grid has it and says which day is chosen.
+fn unreachable(page: &serde_json::Value, reached: &[String]) -> Vec<String> {
+    fn visit(nodes: &serde_json::Value, id: &str, reached: &[String], missed: &mut Vec<String>) {
         let node = &nodes[id];
-        let name = node["aria"]["tooltip"].as_str().unwrap_or_default();
-        let mut reached = order.iter().any(|it| it == name);
-        let before = missed.len();
-        for child in node["children"].as_array().into_iter().flatten() {
-            reached |= visit(nodes, child.as_str().unwrap(), order, missed);
+        let aria = &node["aria"];
+        let name = aria["tooltip"].as_str().unwrap_or_default();
+        let found = reached.iter().any(|it| it == name);
+        if found && aria["role"] == "Grid" {
+            return;
         }
-        let mut actions = node["aria"]["on_action"].as_array().into_iter().flatten();
-        let role = node["aria"]["role"].as_str().unwrap_or_default();
-        if reached && GROUPS.contains(&role) {
-            missed.truncate(before);
-        } else if !reached && actions.any(|it| it == "Click") {
+        let mut actions = aria["on_action"].as_array().into_iter().flatten();
+        if !found && actions.any(|it| it == "Click") {
             missed.push(name.to_owned());
         }
-        reached
+        for child in node["children"].as_array().into_iter().flatten() {
+            visit(nodes, child.as_str().unwrap(), reached, missed);
+        }
     }
     let mut missed = vec![];
     let root = page["root"].as_str().unwrap();
-    visit(&page["nodes"], root, order, &mut missed);
+    visit(&page["nodes"], root, reached, &mut missed);
     missed
+}
+
+/// What the arrow keys come to from one place, and Tab from there.
+fn with_arrows(v: &mut VisualTestContext, from: &FocusHandle) -> Vec<String> {
+    let mut all = vec![];
+    for arrow in ["right", "down", "left", "up"] {
+        v.update(|w, cx| w.focus(from, cx));
+        v.run_until_parked();
+        let mut before = focused(v);
+        for _ in 0..60 {
+            press(v, arrow);
+            let next = focused(v);
+            if next == before || all.contains(&next) {
+                break;
+            }
+            all.push(next.clone());
+            let here = v.update(|w, cx| w.focused(cx)).unwrap();
+            for _ in 0..6 {
+                press(v, "tab");
+                all.push(focused(v));
+            }
+            v.update(|w, cx| w.focus(&here, cx));
+            v.run_until_parked();
+            before = next;
+        }
+    }
+    all
 }
 
 #[test]
@@ -100,6 +108,7 @@ fn tab_goes_once_round_every_screen_and_shift_tab_comes_back() {
         open(&mut v, &s, screen);
         let start = focused(&mut v);
         let mut order = vec![start.clone()];
+        let mut handles = vec![v.update(|w, cx| w.focused(cx)).unwrap()];
         loop {
             press(&mut v, "tab");
             let next = focused(&mut v);
@@ -108,13 +117,30 @@ fn tab_goes_once_round_every_screen_and_shift_tab_comes_back() {
             }
             assert!(!order.contains(&next), "{screen}: {next} comes twice");
             order.push(next);
+            handles.push(v.update(|w, cx| w.focused(cx)).unwrap());
             assert!(order.len() < 200, "{screen}: no way round");
         }
-        let missed = unreachable(&tree(&mut v), &order);
-        assert!(missed.is_empty(), "{screen}: Tab never comes to {missed:?}");
-        for id in order.iter().skip(1).rev().take(5) {
+        let page = tree(&mut v);
+        for id in order.iter().rev() {
             press(&mut v, "shift-tab");
             assert_eq!(&focused(&mut v), id, "{screen}");
+        }
+        // Whatever Tab leaves out has to be next to a stop, by arrow key.
+        let missed = unreachable(&page, &order);
+        if !missed.is_empty() {
+            let controls = controls(&page);
+            for (id, handle) in order.clone().iter().zip(&handles) {
+                // The arrows mean something else in these.
+                let node = controls.get(id.as_str());
+                let role = node.and_then(|it| it["role"].as_str()).unwrap_or_default();
+                if !matches!(role, "TextInput" | "EditableComboBox" | "Splitter" | "Grid") {
+                    order.extend(with_arrows(&mut v, handle));
+                    // A menu can have opened.
+                    press(&mut v, "escape");
+                }
+            }
+            let missed = unreachable(&page, &order);
+            assert!(missed.is_empty(), "{screen}: no key comes to {missed:?}");
         }
     }
 }
