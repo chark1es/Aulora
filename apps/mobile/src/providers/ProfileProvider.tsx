@@ -18,7 +18,7 @@ import {
   useMemo,
   useState,
 } from "react";
-import { profileHandoffStore, watchRecoverySnapshot } from "../lib/migration-files";
+import { profileHandoffStore, watchHandoffFiles } from "../lib/migration-files";
 import { createMobileProfileStore } from "../lib/profiles";
 
 export interface ProfileContextValue {
@@ -76,7 +76,7 @@ export function ProfileProvider({ store, children }: ProfileProviderProps) {
   useEffect(() => {
     void refreshHandoff();
   }, [refreshHandoff]);
-  useEffect(watchRecoverySnapshot, []);
+  useEffect(watchHandoffFiles, []);
 
   const addProfile = useCallback(
     async (baseUrl: string, wellKnown: WellKnown) => {

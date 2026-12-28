@@ -19,16 +19,58 @@ pub fn full_width(env: &mut Env, row: &View) -> Result<()> {
     row.set_layout_params(env, &layout)
 }
 
+/// What a screen reader takes a row for. The last three are on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Nothing happens on a tap.
+    Text,
+    Button,
+    Tick(bool),
+    Switch(bool),
+    /// One out of several.
+    One(bool),
+}
+
+impl Role {
+    /// The class that Android knows it by, and whether it is on. -1 is for what can't be.
+    fn parts(self) -> (&'static str, jint) {
+        match self {
+            Self::Text => ("android.view.ViewGroup", -1),
+            Self::Button => ("android.widget.Button", -1),
+            Self::Tick(is_on) => ("android.widget.CheckBox", is_on.into()),
+            Self::Switch(is_on) => ("android.widget.Switch", is_on.into()),
+            Self::One(is_on) => ("android.widget.RadioButton", is_on.into()),
+        }
+    }
+}
+
 /// Makes a row a button, and says what a click and a long press on it do, for a screen
 /// reader.
 pub fn describe(env: &mut Env, row: &View, click: &str, hold: Option<&str>) -> Result<()> {
-    let click = env.new_string(click)?;
-    let hold = match hold {
-        Some(hold) => env.new_string(hold)?,
-        None => JString::null(),
-    };
-    let labels = Labels::new(env, &click, &hold)?;
+    describe_as(env, row, Role::Button, Some(click), hold)
+}
+
+/// The same for a row that is something else.
+pub fn describe_as(
+    env: &mut Env,
+    row: &View,
+    role: Role,
+    click: Option<&str>,
+    hold: Option<&str>,
+) -> Result<()> {
+    let (kind, checked) = role.parts();
+    let kind = env.new_string(kind)?;
+    let click = words(env, click)?;
+    let hold = words(env, hold)?;
+    let labels = Labels::new(env, &kind, checked, &click, &hold)?;
     row.set_accessibility_delegate(env, &labels)
+}
+
+fn words<'local>(env: &mut Env<'local>, words: Option<&str>) -> Result<JString<'local>> {
+    match words {
+        Some(words) => env.new_string(words),
+        None => Ok(JString::null()),
+    }
 }
 
 /// For text inside a row. Only the row takes touches and focus, and a screen reader

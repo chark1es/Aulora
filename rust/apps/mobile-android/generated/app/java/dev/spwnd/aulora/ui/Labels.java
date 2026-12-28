@@ -2,17 +2,23 @@
 package dev.spwnd.aulora.ui;
 
 public final class Labels extends android.view.View.AccessibilityDelegate {
+    private final java.lang.CharSequence kind;
+    private final int checked;
     private final java.lang.CharSequence click;
     private final java.lang.CharSequence hold;
-    public Labels(java.lang.CharSequence click, java.lang.CharSequence hold) {
+    public Labels(java.lang.CharSequence kind, int checked, java.lang.CharSequence click, java.lang.CharSequence hold) {
         super();
+        this.kind = kind;
+        this.checked = checked;
         this.click = click;
         this.hold = hold;
     }
     @Override public void onInitializeAccessibilityNodeInfo(android.view.View view, android.view.accessibility.AccessibilityNodeInfo info) {
         super.onInitializeAccessibilityNodeInfo(view, info);
-        info.setClassName("android.widget.Button");
-        info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+        info.setClassName(kind);
+        info.setCheckable(checked >= 0);
+        info.setChecked(checked > 0);
+        if (click != null) info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
             android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK, click));
         if (hold != null) info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
             android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK, hold));

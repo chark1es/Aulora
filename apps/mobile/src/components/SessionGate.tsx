@@ -1,6 +1,6 @@
 /* eslint-disable no-unused-vars -- the base rule reports parameter names in type signatures; Biome checks real unused code */
 import type { ServerProfile } from "@aulora/core";
-import { setProviderTokenIdentity, subscribeAuthChanged } from "@aulora/core";
+import { majorMove, setProviderTokenIdentity, subscribeAuthChanged } from "@aulora/core";
 import { Spinner, Text } from "@aulora/ui-native";
 import type { ConvexReactClient } from "convex/react";
 import { useQuery } from "convex/react";
@@ -8,12 +8,14 @@ import { useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import { api } from "../../../../packages/convex/convex/_generated/api";
 import type { AuloraAuthClient } from "../lib/auth-client";
-import { mobileVersionState } from "../lib/client-version";
+import { MOBILE_CLIENT_VERSION, mobileVersionState } from "../lib/client-version";
 import type { CookieStore } from "../lib/cookie-fetch";
 import { bindPendingInvite } from "../lib/pending-invite";
 import { deleteAccountAction, signOutAction } from "../lib/session-account-actions";
 import { useStuckTimeout } from "../lib/stuck-timeout";
 import { useAccountScope } from "../lib/use-account-scope";
+import { useMovedServer } from "../lib/use-moved-server";
+import { useNextAppNeeds } from "../lib/use-next-app-needs";
 import { ChatProvider } from "../providers/ChatProvider";
 import { useProfiles } from "../providers/ProfileProvider";
 import { SoundProvider } from "../providers/SoundProvider";
@@ -79,14 +81,27 @@ export function SessionGate({ profile, authClient, cookieStore, client }: Sessio
     [session],
   );
 
+  // A server that has moved can be out of reach at its old API address.
+  const moved = useMovedServer(
+    profile.baseUrl,
+    config === undefined ||
+      majorMove(MOBILE_CLIENT_VERSION, config.clientVersion, config.version) === "waiting",
+  );
+  const versionPolicy = moved?.policy ?? config?.clientVersion ?? null;
+  const serverVersion = moved?.version ?? config?.version;
+  const nextAppNeeds = useNextAppNeeds(
+    majorMove(MOBILE_CLIENT_VERSION, versionPolicy, serverVersion) === "ready",
+  );
+
   // Compatibility gate: all hooks above run unconditionally, so returning here
   // is safe even when the config query resolves later.
-  const versionPolicy = config?.clientVersion ?? null;
   if (versionPolicy !== null && mobileVersionState(versionPolicy) === "required") {
     return (
       <ClientVersionRequired
         policy={versionPolicy}
-        serverVersion={config?.version}
+        serverVersion={serverVersion}
+        address={profile.baseUrl}
+        needs={nextAppNeeds}
         onSwitchServer={backToConnect}
       />
     );

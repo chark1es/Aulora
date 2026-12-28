@@ -1,8 +1,8 @@
 //! Who may read and add files in each place. The feature that owns a kind of
-//! place answers for it, with one line in [`check`].
+//! place answers for it, with one line in [`judge`].
 use crate::{Ctx, Error, Result, access, board, people};
 use access::{Permission, Scope};
-use aulora_api::{Id, attachments::Place};
+use aulora_api::{Code, Id, attachments::Place};
 use sqlx::PgConnection;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,8 +26,24 @@ pub(super) fn columns<'a>(place: &'a Place, uploader: &'a Id) -> (&'static str, 
     }
 }
 
-/// `not_found` for what `user` can't see, and `denied` for what they may not do.
+/// `not_found` for what `user` can't see, and `denied` for what they may not do. Whoever may
+/// not read a file never gets `denied`, whatever the reason: it would tell them that there is
+/// one with this ID.
 pub(super) async fn check(
+    db: &mut PgConnection,
+    user: &Id,
+    uploader: &Id,
+    place: &Place,
+    want: Want,
+    now: i64,
+) -> Result<()> {
+    match judge(db, user, uploader, place, want, now).await {
+        Err(e) if want == Want::Read && e.code() == Code::Denied => Err(Error::not_found()),
+        answer => answer,
+    }
+}
+
+async fn judge(
     db: &mut PgConnection,
     user: &Id,
     uploader: &Id,
