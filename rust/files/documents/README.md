@@ -189,6 +189,10 @@ As for [the other edits](../README.md#independent-checks), in the same run.
 part has a type, and reads the paragraphs against a list written by hand.
 `looks.py` asks LibreOffice how the text, paragraphs and tables look.
 
+If LibreOffice goes away while it reads a file, a fresh one gets the same file
+once more. A second failure counts as the file's. If the second reading works,
+the case passes, and the run has a warning with its name.
+
 **The acceptance corpus** is whole synthetic files: a letter with styles, a
 header, a table in a table, a comment, a note, a picture, a field and an unknown
 part; a presentation with a master, layouts, notes, a group, a table, a picture,

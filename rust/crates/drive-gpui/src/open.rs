@@ -428,7 +428,12 @@ impl FileView {
         let shown = with_plain_breaks(&known);
         let field = match &self.writing {
             Some(writing) => writing.field.clone(),
-            None => Field::text(self.id("text"), "Text of the file", LINES, cx),
+            None => {
+                // Enter begins a new line, unlike in a message.
+                let field = Field::editor(self.id("text"), "Text of the file", cx);
+                field.set_rows(LINES, cx);
+                field
+            }
         };
         // Known first, so that this isn't taken for typing.
         if let Some(writing) = &mut self.writing {

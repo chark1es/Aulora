@@ -238,6 +238,25 @@ fn a_file_of_google_drive_is_linked_with_the_keyboard_alone(cx: &mut TestAppCont
     says(&mut stage, "Linked. Both sides are kept the same", cx);
 }
 
+/// Somebody else's account keeps this file linked, and only they can agree to where it is now.
+#[gpui::test]
+fn an_editor_sees_whom_a_moved_file_waits_for(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    let opened = json!({"file": file(1), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": ["l1"]});
+    stage.answer("files.open", &opened, cx);
+    let link = json!({"state": "stopped", "reasons": ["the Drive file moved"], "notices": [],
+        "waitingSince": 1_799_999_000_000_i64, "audience": null, "holder": "theo", "revision": 1,
+        "gaps": [], "copy": null});
+    stage.answer("drive/status", &link, cx);
+    says(&mut stage, "This file was moved in Google Drive", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("can let the link follow it. Ask "), "{page}");
+    assert!(page.contains("has waited since"), "{page}");
+    assert!(!page.contains("Go on"), "the server would refuse it");
+}
+
 fn lines_of(lines: &[&str]) -> Content {
     let block = |(index, text): (usize, &&str)| {
         Block::Paragraph(Paragraph {
@@ -427,8 +446,12 @@ fn a_sheet_looks_as_its_file_says(cx: &mut TestAppContext) {
     assert_eq!(stage.focused(cx), "Content of B2");
     stage.press("escape", cx);
 
-    // The first row stays in sight at the other end, and no cell is there twice.
+    // The first row stays in sight at the other end, and no cell is there twice. The grid ends 20
+    // empty rows below the last one that holds something, which can be more than fit.
     stage.press("ctrl-end", cx);
+    for _ in 0..20 {
+        stage.press("up", cx);
+    }
     let mut all = cells(&stage, cx);
     assert!(has(&all, "A1: month") && has(&all, "A500: end"), "{all:?}");
     assert!(!has(&all, "A2: "));
@@ -1549,7 +1572,7 @@ fn how_long_a_frame_takes_in_a_presentation() {
             600_000,
         );
         let kind = ["shape", "shape", "picture"][at % 3];
-        let text = (at % 3 == 0).then_some(at / 3);
+        let text = at.is_multiple_of(3).then_some(at / 3);
         let words = json!([{"text": format!("Slide {slide}, tide {at}"), "locked": [], "runs": [],
             "align": null, "level": 0, "list": null}]);
         json!({"id": at + 2, "name": format!("Tide {at}"), "kind": kind, "placeholder": null,

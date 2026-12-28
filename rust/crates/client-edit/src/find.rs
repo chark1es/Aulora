@@ -147,7 +147,8 @@ mod tests {
         assert_eq!(phrase("aa").in_text("aaaaa"), [0..2, 2..4]);
         // This letter becomes two small ones, and is still one in the text.
         let dotted = "x\u{130}y";
-        assert_eq!(phrase("\u{130}y").in_text(dotted), [1..4]);
+        let found = phrase("\u{130}y").in_text(dotted);
+        assert_eq!((found.len(), found[0].clone()), (1, 1..4));
     }
 
     #[test]
@@ -180,8 +181,12 @@ mod tests {
         let grid = Content::Grid(Grid {
             rows: vec![row(&["a", "Tiles"]), row(&[]), row(&["", "b", "tiles"])],
         });
-        let found = phrase("tiles").in_tables(&tables(&grid));
-        assert_eq!(found, [(0, 0, 1), (0, 2, 2)]);
+        let mut own = tables(&grid);
+        assert_eq!(phrase("tiles").in_tables(&own), [(0, 0, 1), (0, 2, 2)]);
+        // Somebody has typed over two of them.
+        own[0].put(2, 2, cell("b", "b"));
+        own[0].put(2, 1, cell("tiles", "tiles"));
+        assert_eq!(phrase("tiles").in_tables(&own), [(0, 0, 1), (0, 2, 1)]);
     }
 
     #[test]

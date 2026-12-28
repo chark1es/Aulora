@@ -1045,6 +1045,9 @@ pub struct DriveLink {
     pub waiting_since: Option<i64>,
     /// Who reads and edits the file now, for [`LinkStep::Approve`]. Only for editors.
     pub audience: Option<String>,
+    /// Whose Google account it uses, so that others know whom to ask. Only for editors.
+    #[serde(default)]
+    pub holder: Option<Id>,
     /// The version that both sides have.
     pub revision: i64,
     pub gaps: Vec<Gap>,
@@ -1091,6 +1094,15 @@ pub struct AffectedLink {
     /// from then on.
     pub copy: bool,
 }
+
+/// Those of these files that this person can still read. A device that keeps files for reading
+/// without a connection asks at each new one, and forgets the rest. Up to 200.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Readable {
+    pub files: Vec<Id>,
+}
+query!(Readable, "files.readable", Vec<Id>);
 
 /// What the file side has told somebody, newest first.
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -507,7 +507,11 @@ impl Act for api::Resolve {
         };
         let log = log(state).await?;
         let done = log.resolve(&actor, command, merged.as_deref()).await;
-        let done = saved(done.map_err(from_log)?)?;
+        let done = Saved {
+            // The log names the one that has ended. Nobody has to decide about it any more.
+            conflict: None,
+            ..saved(done.map_err(from_log)?)?
+        };
         // For a linked file the decision goes to Drive.
         drive::wake(state, &self.file).await?;
         Ok(done)

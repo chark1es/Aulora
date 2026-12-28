@@ -261,11 +261,21 @@ uploads and shared copies. `disconnect` is refused if that list has changed sinc
 From then on the credential is not used, whatever was queued. `reconnect` takes the
 same Drive account only, and brings back no file by itself: `repick` takes each one
 that waits, checks it, takes a new Changes token and compares both sides. `resume`
-does the same for a file that was in the trash, unshared, read-only or moved.
+does the same for a file that was in the trash, unshared, read-only or moved. An editor
+may do that, but only the holder can let a link follow a file that was moved to or from a
+shared drive: others may see it there, and what is saved goes there in the holder's name.
+Who saw it before isn't recorded, so nobody can tell that they are the same people.
 
 A server that ends connections in transactions of its own calls `grants_stop` and
 `end_grants` instead, which do the same for all grants of a member. `connect` gives an
 account that was connected before its old grant back, whatever its new reference is.
+
+## Whose turn it is
+
+Jobs are taken in turn by the holder of the Google account, and by their time only among
+those of one person. So one with hundreds of files holds nobody else up. Who may see a
+copy comes before all else. The turns are in memory: each server has its own, and a
+restart forgets them.
 
 ## Two workers and the ledger
 

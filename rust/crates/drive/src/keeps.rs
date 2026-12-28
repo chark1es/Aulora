@@ -27,7 +27,8 @@ const LATEST: usize = 20;
 const CHOSEN: usize = 100;
 /// The most that is kept of one file, as JSON.
 const LARGEST: usize = 1_000_000;
-/// The kept files are looked at again after this time.
+/// The kept files are looked at again for newer versions after this time. Whether they can still
+/// be read is asked at each new connection.
 const CHECK_MS: u64 = 10 * 60 * 1000;
 
 pub(crate) const FILE_SLOT: &str = "drive/file";
@@ -204,6 +205,12 @@ impl Keeps {
 
     pub fn online(&mut self, hub: &mut Hub, now: Now) {
         (self.checking, self.reading) = (false, None);
+        // The connection can end again in a moment, so one question names all of them.
+        let all: Vec<Id> = self.all.iter().map(|entry| entry.file.clone()).collect();
+        if !all.is_empty() {
+            let question = aulora_api::files::Readable { files: all.clone() };
+            hub.ask(question, Asked::Readable(all));
+        }
         let old = self.checked.is_none_or(|at| at + CHECK_MS <= now.ticks);
         if old {
             self.checked = Some(now.ticks);
