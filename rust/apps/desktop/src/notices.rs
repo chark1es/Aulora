@@ -7,6 +7,9 @@ mod sound;
 #[cfg(target_os = "windows")]
 mod windows;
 
+#[cfg(test)]
+pub(crate) use sound::PLAYED;
+
 use crate::{APP_ID, Event, desktop::Desktop, people::People};
 use async_channel::Sender;
 use aulora_client_notices::{Badge, Cue, Notice, Settings, Sounds, View};

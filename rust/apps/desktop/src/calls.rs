@@ -4,6 +4,7 @@ use crate::people::{CallsMoved, People, id_of};
 use aulora_account::Account;
 use aulora_api::{Code, Command as Change, Id, meetings::Meeting};
 use aulora_calls::{Unsent, words};
+use aulora_for_you::Model as Alerts;
 use aulora_from_1x::Part;
 use aulora_media::{
     audio::{Ringing, device::AudioHost},
@@ -118,8 +119,12 @@ pub struct Calling {
     /// The account, and what there is to show.
     now: Option<(u64, CallView)>,
     rings: Vec<Ring>,
-    /// The ringtone, while it is heard.
-    ringing: Option<Ringing>,
+    /// The ringtone, while it is heard, and how loud it is in percent.
+    ringing: Option<(u8, Ringing)>,
+    /// They say whether a call may ring now, and how loud.
+    alerts: Option<Entity<Alerts>>,
+    /// What they know of [`Self::rings_itself`].
+    told: bool,
     /// It turned out that this computer can't play the ringtone now.
     is_mute: bool,
     /// Goes while there is a call, for its length, and while one rings, for its end.
@@ -145,6 +150,7 @@ pub struct Calling {
     /// Waits until it is known what 1.x has left.
     past: Option<Subscription>,
     _follows: Subscription,
+    _hears: Option<Subscription>,
 }
 
 impl EventEmitter<BackToCall> for Calling {}
@@ -174,6 +180,8 @@ impl Calling {
                 now: None,
                 rings: vec![],
                 ringing: None,
+                alerts: None,
+                told: false,
                 is_mute: false,
                 seconds: None,
                 noticing: HashSet::new(),
@@ -185,10 +193,24 @@ impl Calling {
                 above: None,
                 file,
                 is_chosen: false,
+                _hears: None,
             };
             this.load(cx);
             this
         })
+    }
+
+    /// Without them no call rings.
+    pub fn follow_alerts(&mut self, alerts: Entity<Alerts>, cx: &mut Context<Self>) {
+        self._hears = Some(cx.observe(&alerts, |this, _, cx| this.ring(cx)));
+        self.alerts = Some(alerts);
+        self.ring(cx);
+    }
+
+    /// The first window has opened, or the last one is gone. It matters before a call comes:
+    /// see [`Self::rings_itself`].
+    pub fn look_at_windows(&mut self, cx: &mut Context<Self>) {
+        self.ring(cx);
     }
 
     fn moved(&mut self, cx: &mut Context<Self>) {
@@ -214,7 +236,7 @@ impl Calling {
         self.now.as_ref().map(|(_, view)| view)
     }
 
-    fn look_for_rings(&mut self, cx: &App) {
+    fn look_for_rings(&mut self, cx: &mut Context<Self>) {
         let people = self.people.read(cx);
         let now = aulora_account::now();
         let all = people.calls().ringing(people.accounts(), now);
@@ -249,26 +271,37 @@ impl Calling {
 
     /// Lets the ringtone begin or end. It doesn't play into a call: the corner of the window
     /// says it there.
-    fn ring(&mut self, cx: &App) {
+    fn ring(&mut self, cx: &mut Context<Self>) {
         if self.rings.is_empty() {
             // Speakers can be there again for the next one.
             self.is_mute = false;
-        } else if self.ringing.as_ref().is_some_and(Ringing::is_silent) {
+        } else if self
+            .ringing
+            .as_ref()
+            .is_some_and(|(_, own)| own.is_silent())
+        {
             self.is_mute = true;
         }
-        let calls = self.people.read(cx).calls();
-        let now = aulora_account::now();
-        let mut rings = self.rings.iter();
-        let is_heard = self.rings_itself(cx)
-            && !self.is_busy()
-            && rings.any(|ring| calls.is_loud(ring.number, &ring.call, now));
-        if !is_heard {
-            self.ringing = None;
-        } else if self.ringing.is_none()
-            && let Some(speakers) = self.speakers.clone()
-        {
-            let device = calls.settings().output_device_id.clone();
-            self.ringing = Some(Ringing::start(speakers, device, 1.));
+        let Some(alerts) = self.alerts.clone() else {
+            return;
+        };
+        let itself = self.rings_itself(cx);
+        if self.told != itself {
+            // At once, or for a moment both would ring, or nobody.
+            self.told = itself;
+            alerts.update(cx, |alerts, cx| alerts.rings_itself(itself, cx));
+        }
+        let is_heard = itself && !self.is_busy() && !self.rings.is_empty();
+        let volume = alerts.read(cx).ringing().filter(|_| is_heard);
+        if self.ringing.as_ref().map(|(volume, _)| *volume) == volume {
+            return;
+        }
+        // The old one ends first.
+        self.ringing = None;
+        if let Some((volume, speakers)) = volume.zip(self.speakers.clone()) {
+            let device = self.settings(cx).output_device_id.clone();
+            let ringing = Ringing::start(speakers, device, f32::from(volume) / 100.);
+            self.ringing = Some((volume, ringing));
         }
     }
 
@@ -468,6 +501,9 @@ impl Calling {
                 calls.decline(number, &call, accounts, now)
             });
         });
+        if let Some(alerts) = self.alerts.clone() {
+            alerts.update(cx, |alerts, cx| alerts.declined(number, &ring.call, cx));
+        }
     }
 
     /// Something that the engine has no part in, such as muting someone else.
