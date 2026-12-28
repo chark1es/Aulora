@@ -30,7 +30,7 @@ const limits = [
   ["Later: who is here", /^part-here\./, 32_000],
   // For an account that isn't a member yet, and for whoever has an invite.
   ["Later: joining", /^part-join\./, 12_000],
-  ["Later: one's threads, and filling the index", /^part-threads\./, 25_000],
+  ["Later: one's threads, and filling the index", /^part-threads\./, 18_000],
   // Half of it is the list: 1,923 emojis with their names, codes and search words.
   ["Later: emojis", /^part-emoji\./, 66_000],
   ["Later: administration", /^part-admin\./, 47_000],
@@ -39,18 +39,18 @@ const limits = [
   ["Later: webhooks, bots and tokens", /^part-bots\./, 23_000],
   ["Later: one bot", /^part-bot\./, 65_500],
   // All boards with the search in them. The board had them, and so did a link to a card.
-  ["Later: the list of boards", /^part-boards\./, 30_000],
+  ["Later: the list of boards", /^part-boards\./, 25_000],
   ["Later: board", /^part-board\./, 80_000],
   // Forms and dialogs that a card had, and the choices of the filter.
-  ["Later: changing a card", /^part-board_tools\./, 40_000],
+  ["Later: changing a card", /^part-board_tools\./, 27_000],
   ["Later: one card", /^part-card\./, 85_000],
   // Of the list of channels, a channel's header and a message, which the first screen had
   // before, and what a search for messages finds. The search for people is in it too.
-  ["Later: dialogs of channels and messages", /^part-dialogs\./, 48_000],
+  ["Later: dialogs of channels and messages", /^part-dialogs\./, 45_000],
   ["Later: calls", /^part-calls\./, 40_000],
   ["With the first call: its engine", /^part-call\./, 38_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
-  ["Later: settings of a board", /^part-board_settings\./, 40_000],
+  ["Later: settings of a board", /^part-board_settings\./, 20_000],
   ["Later: showing attachments", /^part-attached\./, 30_000],
   // A third of it finds and takes out where and with what a photo, film or voice was
   // made, in 13 formats. It comes with the first file that somebody picks.
