@@ -7,7 +7,14 @@ use aulora_api::{
     documents::Edits,
     files::{FilePlace, Format, GoogleKind},
 };
-use aulora_client_files::{session::Stop, words::clean};
+use aulora_client_edit::{
+    look::{MOST_COLUMNS, MOST_ROWS, Table},
+    told::did,
+};
+use aulora_client_files::{
+    session::{State, Stop},
+    words::clean,
+};
 use aulora_drive::{Doc, Drive, Fresh, Say, typed};
 use aulora_ui_gpui::{
     features::{Host, Place},
@@ -21,7 +28,6 @@ use jiff::tz::TimeZone;
 
 use crate::{
     browser::places,
-    look::{MOST_COLUMNS, MOST_ROWS, Table},
     model::{Files, Heard},
     open::{RESCUED, state_words},
     paper::{Held, Paper, Part, Shows, Works},
@@ -117,7 +123,7 @@ impl DocView {
                     .is_some_and(|doc| doc.unsaved().is_some() && doc.stop().is_none());
                 // It is read once more after that is saved.
                 if !types {
-                    self.paper.grows_old();
+                    self.paper.grows_old(cx);
                 }
                 self.follow(cx);
             }
@@ -245,7 +251,7 @@ impl DocView {
     fn go_on(&mut self, cx: &mut Context<Self>) {
         let id = self.id.clone();
         self.call(cx, |drive, now| drive.go_on_doc(&id, None, now));
-        self.paper.grows_old();
+        self.paper.grows_old(cx);
         self.follow(cx);
         cx.notify();
     }
@@ -381,7 +387,7 @@ impl DocView {
         };
         let own = doc.unsaved().map(|edits| typed(&edits));
         let own = own.unwrap_or_default();
-        both.extend((!own.is_empty()).then(|| format!("You typed: {own}")));
+        both.extend(doc.unsaved().iter().flat_map(did));
         let copy = (!own.is_empty()).then(|| {
             self.press("own", "Copy what I typed", true, cx, move |this, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(own.clone()));
@@ -559,10 +565,21 @@ impl Shows for DocView {
         doc.is_some_and(|doc| doc.can_edit() && !doc.fresh().is_gone())
     }
 
+    fn may_restructure(&self, cx: &App) -> bool {
+        let online = self.files.read(cx).drive(cx).is_some_and(Drive::is_online);
+        let held = self.paper.held.as_ref().map(|held| held.version.as_str());
+        let newest = self
+            .doc(cx)
+            .is_some_and(|doc| doc.saving() == State::Saved && doc.revision() == held);
+        online && newest && self.may_change(cx)
+    }
+
     fn send(&mut self, edits: Edits, cx: &mut Context<Self>) -> Result<(), String> {
         let id = self.id.clone();
+        let held = self.paper.held.as_ref();
+        let seen = held.map(|held| held.version.clone()).unwrap_or_default();
         let result = self.files.update(cx, |files, cx| {
-            files.with(cx, |drive, now| drive.edit_doc(&id, edits, now))
+            files.with(cx, |drive, now| drive.edit_doc(&id, &seen, edits, now))
         });
         result.unwrap_or_else(|| Err("You aren’t signed in here any more.".into()))
     }

@@ -4,7 +4,8 @@
 //
 // usage: stage.mjs <dist> <certificate> <key> <server binary>
 //        stage.mjs --check <server binary>, which ends once the server is ready
-// PG_CONTAINER names the Docker container with Postgres.
+// PG_CONTAINER names the Docker container with Postgres. Where there is no Docker, PSQL is
+// the program itself, for a Postgres on PG_PORT that asks nobody for a password.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, createSign, generateKeyPairSync, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -26,8 +27,13 @@ const MAIL = 38025;
 const database = `web_${randomBytes(6).toString("hex")}`;
 const sql = (text, base = "postgres") =>
   execFileSync(
-    "docker",
-    ["exec", "-i", process.env.PG_CONTAINER ?? "web-pg", "psql", "-qU", "postgres", "-d", base],
+    process.env.PSQL ?? "docker",
+    [
+      ...(process.env.PSQL
+        ? ["-h", "127.0.0.1", "-p", process.env.PG_PORT ?? "55432"]
+        : ["exec", "-i", process.env.PG_CONTAINER ?? "web-pg", "psql"]),
+      ...["-qU", "postgres", "-d", base],
+    ],
     { input: `\\set ON_ERROR_STOP on\n${text}`, stdio: ["pipe", "inherit", "inherit"] },
   );
 sql(`

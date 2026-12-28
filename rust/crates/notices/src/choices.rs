@@ -4,12 +4,13 @@
 
 use std::collections::BTreeMap;
 
-use aulora_account::Lists;
 use aulora_api::{
     Id,
     notifications::{Dnd, Effective, Level, Mute, Preference, Preferences, Reason},
     people::Choice,
 };
+
+use crate::Roster;
 
 /// What a choice is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,7 +223,7 @@ impl Choices {
 
     /// What is chosen for a scope. Nothing until the server said it, and for a category
     /// without channels.
-    pub fn of(&self, lists: &Lists, scope: &Scope, now: i64) -> Option<Chosen> {
+    pub fn of(&self, lists: &dyn Roster, scope: &Scope, now: i64) -> Option<Chosen> {
         self.held.as_ref()?;
         let held = self.current();
         let places = places(lists, scope);
@@ -283,7 +284,7 @@ fn apply(held: &mut Held, edit: &One) {
 }
 
 /// The places of a scope. `None` is the workspace.
-fn places(lists: &Lists, scope: &Scope) -> Vec<Option<Id>> {
+fn places(lists: &dyn Roster, scope: &Scope) -> Vec<Option<Id>> {
     match scope {
         Scope::Workspace => vec![None],
         Scope::Channel(channel) => vec![Some(channel.clone())],
@@ -298,7 +299,7 @@ fn places(lists: &Lists, scope: &Scope) -> Vec<Option<Id>> {
 }
 
 /// The changes that an edit needs. Places that have it already are left out.
-pub(crate) fn split(choices: &Choices, lists: &Lists, edit: &Edit) -> Vec<One> {
+pub(crate) fn split(choices: &Choices, lists: &dyn Roster, edit: &Edit) -> Vec<One> {
     let held = choices.current();
     let own = |place: &Option<Id>| match place {
         Some(channel) => held.channels.get(channel).copied().unwrap_or_default(),
