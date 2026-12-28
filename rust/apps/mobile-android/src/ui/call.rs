@@ -224,7 +224,7 @@ impl CallScreen {
 
 /// What stands above the buttons, the most important first.
 fn state(call: &Call, status: Option<String>) -> Option<String> {
-    let question = call.question.map(str::to_owned);
+    let question = call.question.as_ref().map(|one| one.text.clone());
     let ended = question.or_else(|| call.ended.clone());
     let interrupted = call.is_interrupted.then_some(INTERRUPTED);
     let now = interrupted.or(call.state).map(str::to_owned);
@@ -305,6 +305,8 @@ impl Screen for CallScreen {
 
 #[cfg(test)]
 mod tests {
+    use aulora_screens::calling::Question;
+
     use super::*;
 
     #[test]
@@ -323,6 +325,7 @@ mod tests {
             transcript: None,
             question: None,
             ended: None,
+            goes_on: false,
             outputs: vec![],
             output: None,
         };
@@ -330,7 +333,11 @@ mod tests {
         assert_eq!(state(&call, status()).as_deref(), Some("Joining…"));
         call.is_interrupted = true;
         assert_eq!(state(&call, status()).as_deref(), Some(INTERRUPTED));
-        call.question = Some("Move it here?");
+        call.question = Some(Question {
+            text: "Move it here?".into(),
+            yes: (Act::TakeOver, "Move it here"),
+            no: "Leave it there",
+        });
         assert_eq!(state(&call, status()).as_deref(), Some("Move it here?"));
         call = Call {
             state: None,
