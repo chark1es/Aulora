@@ -7,7 +7,7 @@ use aulora_api::{
 use aulora_client_board::{reordered, rights::Refusal};
 use aulora_web_client::new_id;
 use aulora_web_identity::run;
-use aulora_web_shell::Route;
+use aulora_web_shell::{Part, Route, piece};
 use aulora_web_ui::{Confirm, Dialog, For, Show, TextArea, TextField, Toggle, fresh_id};
 use aulora_web_workspace::PeoplePicker;
 use leptos::prelude::*;
@@ -21,8 +21,21 @@ fn part<T: PartialEq + Default + Send + Sync + 'static>(
     Memo::new(move |_| open.read(|live| read(live.board())).unwrap_or_default())
 }
 
+/// What the settings get from their board, through the context.
+#[derive(Clone)]
+struct Configured(Open);
+
+/// Draws what is in the dialog.
+pub fn settings() -> AnyView {
+    let Some(Configured(open)) = use_context::<Configured>() else {
+        return ().into_any();
+    };
+    view! { <Settings open /> }.into_any()
+}
+
+/// `part` is the one that draws [`settings`].
 #[component]
-pub fn SettingsButton(open: Open) -> impl IntoView {
+pub fn SettingsButton(open: Open, part: Part) -> impl IntoView {
     let shown = RwSignal::new(false);
     let manages = Memo::new(move |_| open.may(|rights| rights.manage().is_ok()));
     view! {
@@ -37,7 +50,10 @@ pub fn SettingsButton(open: Open) -> impl IntoView {
             </button>
         </Show>
         <Dialog open=shown title="Board settings">
-            <Settings open />
+            {
+                provide_context(Configured(open));
+                piece(open.shell, part, "stack")
+            }
         </Dialog>
     }
 }

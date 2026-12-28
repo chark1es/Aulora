@@ -699,6 +699,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-notes"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-conversation"
 version = "0.1.0"
 dependencies = [
