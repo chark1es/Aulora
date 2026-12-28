@@ -293,6 +293,20 @@ fn a_picture_comes_in_its_own_bytes() {
 }
 
 #[test]
+fn a_long_text_shows_more_when_someone_asks() {
+    let mut phone = Phone::new();
+    phone.open_file(&file("log.txt", "text", "theo"));
+    let words: String = (0..900).map(|at| format!("line {at}\n")).collect();
+    phone.holds(&text(&words), 1);
+    let has = |phone: &mut Phone, words: &str| phone.spoken().iter().any(|own| own == words);
+    assert!(has(&mut phone, "line 399") && !has(&mut phone, "line 400"));
+    phone.press("Show more");
+    assert!(has(&mut phone, "line 0") && has(&mut phone, "line 799"));
+    phone.press("Show more");
+    assert!(has(&mut phone, "line 899") && !has(&mut phone, "Show more"));
+}
+
+#[test]
 fn nobody_waits_for_a_picture_that_was_closed() {
     let mut phone = Phone::new();
     phone.open_file(&file("lake.png", "png", "mira"));

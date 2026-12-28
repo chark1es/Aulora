@@ -1,7 +1,10 @@
 //! What a file holds, piece by piece, so that a phone only draws what is in view. How a line or
 //! a cell of a document looks is in `aulora-client-edit`, which the desktop uses too.
 
-use aulora_api::documents::{self, Block, Content, TextKind, Word};
+use aulora_api::{
+    documents::{self, Block, Content, TextKind, Word},
+    notes::MAX_BODY,
+};
 use aulora_client_edit::look::{self, Look, MOST_COLUMNS, Table, TableCell, letters};
 use aulora_client_files::viewer::Viewer;
 use aulora_drive::{Doc, Sheet};
@@ -18,8 +21,10 @@ const ROWS: usize = 400;
 pub(super) const COLUMNS: usize = 3;
 /// A line that has more bytes becomes several pieces.
 const LONG: usize = 2_000;
-/// Of a cell in a table, in characters. A row of its own has all of it.
+/// Of a cell in a table, in characters. A row of its own has more of it.
 const MOST_IN_CELL: usize = 120;
+/// Of a cell by itself, in characters. Nothing on a phone draws a text without an end.
+const MOST_ALONE: usize = 10_000;
 const NOT_SHOWN: &str = "(not shown here)";
 /// Stands in a text for a picture and the like.
 const OBJECT: char = '\u{fffc}';
@@ -31,7 +36,8 @@ pub(crate) enum Piece {
     Row(usize, usize),
 }
 
-/// One open file, as far as it is here.
+/// One open file, as far as it is here. Anyone can have made it, so there are never more pieces
+/// than one beyond those that are shown, however long the file is.
 #[derive(Debug)]
 pub(crate) struct Reading {
     /// The version, and how many parts of it these pieces are from.
@@ -67,15 +73,15 @@ impl Reading {
         let found = sheet.zip(revision);
         let found = found.and_then(|(sheet, own)| Some((sheet, own, sheet.content_of(own)?)));
         let Some((sheet, revision, content)) = found else {
-            if self.from.is_some() {
+            if self.from.is_some() || !self.pieces.is_empty() {
                 // Nothing of it may stay.
                 *self = Self::default();
             }
             return;
         };
-        let from = Some((revision, sheet.progress(revision).0));
-        if self.from != from {
-            self.from = from;
+        let (parts, all) = sheet.progress(revision);
+        if is_due(self.from, (revision, parts), all) {
+            self.from = Some((revision, parts));
             let viewer = sheet.shown().map(|shown| shown.viewer);
             self.read(content, viewer);
         }
@@ -104,18 +110,21 @@ impl Reading {
         match content {
             Content::Text(text) => {
                 let text = text.text.concat();
+                let most = self.most + 1;
                 let lines = match viewer {
-                    Some(Viewer::Text(TextKind::Markdown)) => prose::lines(&text),
-                    Some(Viewer::Text(TextKind::Code)) => code(&text),
-                    _ => plain(&text),
+                    // Longer than any note, it is shown as it is written.
+                    Some(Viewer::Text(TextKind::Markdown)) if text.len() <= MAX_BODY => {
+                        prose::lines(&text)
+                    }
+                    Some(Viewer::Text(TextKind::Code)) => code(&text, most),
+                    _ => plain(&text, most),
                 };
-                self.pieces.extend(lines.into_iter().map(Piece::Line));
+                self.add(lines);
             }
             Content::Word(word) => self.read_word(word),
             Content::Deck(_) => {
                 let lines = look::lines(content);
-                let lines = lines.iter().filter_map(|line| drawn(line, true));
-                self.pieces.extend(lines.map(Piece::Line));
+                self.add(lines.iter().filter_map(|line| drawn(line, true)));
             }
             Content::Workbook(_) | Content::Grid(_) => {
                 self.is_book = true;
@@ -124,6 +133,20 @@ impl Reading {
             }
             // The app draws these from their bytes, or from pictures of the server.
             Content::Pdf(_) | Content::Picture(_) => {}
+        }
+    }
+
+    /// There is more than anyone sees, so nothing else has to be read now.
+    fn is_full(&self) -> bool {
+        self.pieces.len() > self.most
+    }
+
+    fn add(&mut self, lines: impl IntoIterator<Item = Line>) {
+        for line in lines {
+            if self.is_full() {
+                return;
+            }
+            self.pieces.extend(split(line).into_iter().map(Piece::Line));
         }
     }
 
@@ -144,38 +167,39 @@ impl Reading {
         // The number beside each row tells where some are left out.
         let filled = rows.filter(|(_, cells)| cells.iter().any(|cell| !cell.shown.is_empty()));
         let pieces = filled.map(|(row, _)| Piece::Row(self.sheet, row));
-        self.pieces = pieces.collect();
+        self.pieces = pieces.take(self.most + 1).collect();
     }
 
     pub fn show_columns(&mut self, from: usize) {
         self.column = from;
     }
 
+    /// The next `follow` reads them.
     pub fn show_more(&mut self) {
         self.most += ROWS;
+        self.from = None;
     }
 
     fn read_word(&mut self, word: &Word) {
-        let mut between = vec![];
+        // Once for the whole document: it can have thousands of styles, and of tables too.
+        let mut one = Content::Word(Word {
+            styles: word.styles.clone(),
+            blocks: vec![],
+        });
         for block in &word.blocks {
-            if let Block::Table(table) = block {
-                self.read_lines(word, std::mem::take(&mut between));
-                self.read_table(table);
-            } else {
-                between.push(block.clone());
+            if self.is_full() {
+                return;
             }
+            if let Block::Table(table) = block {
+                self.read_table(table);
+                continue;
+            }
+            if let Content::Word(own) = &mut one {
+                own.blocks = vec![block.clone()];
+            }
+            let lines = look::lines(&one);
+            self.add(lines.iter().filter_map(|line| drawn(line, false)));
         }
-        self.read_lines(word, between);
-    }
-
-    fn read_lines(&mut self, word: &Word, blocks: Vec<Block>) {
-        if blocks.is_empty() {
-            return;
-        }
-        let styles = word.styles.clone();
-        let lines = look::lines(&Content::Word(Word { styles, blocks }));
-        let lines = lines.iter().filter_map(|line| drawn(line, false));
-        self.pieces.extend(lines.map(Piece::Line));
     }
 
     fn read_table(&mut self, table: &documents::Table) {
@@ -186,6 +210,9 @@ impl Reading {
             cut: false,
         };
         for (row, cells) in table.rows.iter().enumerate() {
+            if self.is_full() {
+                break;
+            }
             let mut column = 0;
             for cell in &cells.cells {
                 // The file says how wide a cell is, so it can be anything.
@@ -303,13 +330,32 @@ fn shown(text: &str) -> String {
     text.replace(OBJECT, NOT_SHOWN)
 }
 
-fn clip(words: &str) -> String {
-    let mut all = words.chars();
-    let mut short: String = all.by_ref().take(MOST_IN_CELL).collect();
-    if all.next().is_some() {
-        short.push('…');
+/// The first `most` characters. The second is false if that is all of it.
+fn shorten(words: &str, most: usize) -> (String, bool) {
+    let end = words.char_indices().nth(most).map(|(end, _)| end);
+    match end {
+        Some(end) => (format!("{}…", &words[..end]), true),
+        None => (words.to_owned(), false),
     }
-    short
+}
+
+/// A name, or a cell among others.
+pub(super) fn clip(words: &str) -> String {
+    shorten(words, MOST_IN_CELL).0
+}
+
+/// A cell by itself, and whether something of it is missing.
+pub(super) fn alone(words: &str) -> (String, bool) {
+    shorten(words, MOST_ALONE)
+}
+
+/// Whether what is there now has to be read. Each time goes through all of it, so a long file isn't
+/// read again with every part, but each time that there is twice as much, and at its end.
+fn is_due(had: Option<(i64, usize)>, (revision, parts): (i64, usize), all: Option<usize>) -> bool {
+    let Some((_, before)) = had.filter(|(own, _)| *own == revision) else {
+        return true;
+    };
+    parts < before || (parts > before && (all == Some(parts) || parts >= before * 2))
 }
 
 /// A line of a document or of a slide. Nothing for one that is empty.
@@ -367,6 +413,42 @@ fn parts(line: &str) -> Vec<&str> {
     all
 }
 
+/// The same for a line that has marks already. Each part has those that touch it.
+fn split(line: Line) -> Vec<Line> {
+    if line.words.len() <= LONG {
+        return vec![line];
+    }
+    let (mut all, mut from) = (vec![], 0);
+    for part in parts(&line.words) {
+        let to = from + part.encode_utf16().count();
+        let marks = line.prose.marks.iter();
+        let marks = marks.filter(|mark| mark.to > from && mark.from < to);
+        let marks = marks.map(|mark| Mark {
+            from: mark.from.max(from) - from,
+            to: mark.to.min(to) - from,
+            look: mark.look.clone(),
+        });
+        let kind = match &line.prose.kind {
+            // It has one dot, before its beginning.
+            Kind::Item(_) if from > 0 => Kind::Paragraph,
+            own => own.clone(),
+        };
+        all.push(Line {
+            words: part.to_owned(),
+            prose: Prose {
+                kind,
+                goes_on: line.prose.goes_on || from > 0,
+                marks: marks.collect(),
+            },
+            depth: line.depth,
+            // Only the first part has the box.
+            tick: line.tick.filter(|_| from == 0),
+        });
+        from = to;
+    }
+    all
+}
+
 fn pieces(line: &str, kind: &Kind, goes_on: bool, all: &mut Vec<Line>) {
     for (at, part) in parts(line).into_iter().enumerate() {
         all.push(Line {
@@ -382,9 +464,12 @@ fn pieces(line: &str, kind: &Kind, goes_on: bool, all: &mut Vec<Line>) {
 }
 
 /// An empty line is only room between others, so that nobody has to hear of it.
-fn plain(text: &str) -> Vec<Line> {
+fn plain(text: &str, most: usize) -> Vec<Line> {
     let (mut all, mut goes_on) = (vec![], false);
     for line in text.lines() {
+        if all.len() >= most {
+            break;
+        }
         if line.trim().is_empty() {
             goes_on = false;
             continue;
@@ -396,9 +481,9 @@ fn plain(text: &str) -> Vec<Line> {
 }
 
 /// Every line stays, because it can mean something.
-fn code(text: &str) -> Vec<Line> {
+fn code(text: &str, most: usize) -> Vec<Line> {
     let mut all = vec![];
-    for (at, line) in text.lines().enumerate() {
+    for (at, line) in text.lines().take(most).enumerate() {
         pieces(line, &Kind::Code, at > 0, &mut all);
     }
     all
@@ -450,6 +535,82 @@ mod tests {
             lines(&code),
             [("one", false), ("two", true), ("", true), ("three", true)]
         );
+    }
+
+    #[test]
+    fn a_file_with_many_lines_makes_no_more_pieces_than_are_shown() {
+        for (kind, line) in [
+            (TextKind::Text, "a\n"),
+            (TextKind::Code, "a\n"),
+            (TextKind::Markdown, "# a\n"),
+        ] {
+            let many = text(&line.repeat(5_000));
+            let mut reading = read(&many, Viewer::Text(kind));
+            // One more tells that there is more.
+            assert_eq!(reading.pieces.len(), ROWS + 1);
+            reading.show_more();
+            reading.read(&many, Some(Viewer::Text(kind)));
+            assert_eq!(reading.pieces.len(), 2 * ROWS + 1);
+        }
+        let rows = vec![vec!["a".to_owned()]; 5_000];
+        let grid = read(&Content::Grid(Grid { rows }), Viewer::Grid);
+        assert_eq!(grid.pieces.len(), ROWS + 1);
+    }
+
+    #[test]
+    fn a_long_file_is_read_a_few_times_and_not_with_every_part() {
+        let (mut had, mut times) = (None, 0);
+        for parts in 1..=64 {
+            if is_due(had, (7, parts), Some(64)) {
+                had = Some((7, parts));
+                times += 1;
+            }
+        }
+        // All of it counts in the end.
+        assert_eq!((had, times), (Some((7, 64)), 7));
+        assert!(!is_due(had, (7, 64), Some(64)));
+        assert!(is_due(had, (8, 1), Some(64)), "another version");
+        assert!(is_due(had, (7, 1), Some(64)), "it is read again");
+    }
+
+    #[test]
+    fn a_long_paragraph_keeps_its_looks_in_every_part() {
+        let words = "größer ".repeat(1_000);
+        let to = words.encode_utf16().count();
+        let mark = |from, to, look| Mark { from, to, look };
+        let line = Line {
+            prose: Prose {
+                kind: Kind::Item("•".into()),
+                goes_on: false,
+                marks: vec![
+                    mark(0, to, text::Look::Bold),
+                    mark(7, 13, text::Look::Italic),
+                ],
+            },
+            words: words.clone(),
+            depth: 2,
+            tick: None,
+        };
+        let all = split(line);
+        let whole: String = all.iter().map(|line| line.words.as_str()).collect();
+        assert_eq!(whole, words);
+        for (at, line) in all.iter().enumerate() {
+            let units = line.words.encode_utf16().count();
+            assert!(line.words.len() <= LONG && line.depth == 2);
+            assert_eq!(line.prose.marks[0], mark(0, units, text::Look::Bold));
+            // Only the first one has the word that is in italics, and the dot.
+            assert_eq!(line.prose.marks.len(), if at == 0 { 2 } else { 1 });
+            assert_eq!(line.prose.goes_on, at > 0);
+            assert_eq!(matches!(line.prose.kind, Kind::Item(_)), at == 0);
+        }
+        assert_eq!(all[0].prose.marks[1], mark(7, 13, text::Look::Italic));
+    }
+
+    #[test]
+    fn a_cell_without_an_end_is_cut_also_by_itself() {
+        let (words, is_cut) = alone(&"ü".repeat(MOST_ALONE + 1));
+        assert!(is_cut && words.chars().count() == MOST_ALONE + 1);
+        assert_eq!(alone("40"), ("40".to_owned(), false));
     }
 
     #[test]

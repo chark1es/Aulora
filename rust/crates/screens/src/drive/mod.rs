@@ -41,7 +41,7 @@ pub use self::{
 };
 use self::{
     desks::{UNKEPT, VIEW, Wanted},
-    reading::{COLUMNS, Piece, Reading},
+    reading::{COLUMNS, Piece, Reading, alone, clip},
 };
 use crate::{
     Client, Numbers,
@@ -668,11 +668,11 @@ fn held(
         let sheets = reading.tables.iter().enumerate();
         let sheets = sheets.map(|(at, table)| {
             let then = action(number, Act::Sheet(id.clone(), at));
-            Choice::new(table.name.clone(), at == reading.sheet, then)
+            Choice::new(clip(&table.name), at == reading.sheet, then)
         });
         let sheets = pick("Sheets", sheets.collect());
         let name = reading.tables.get(reading.sheet);
-        let name = name.map_or("", |table| table.name.as_str());
+        let name = name.map(|table| clip(&table.name)).unwrap_or_default();
         list.tap("sheet", "Sheet", name, sheets, "Choose another");
     }
     let groups = reading.groups();
@@ -739,9 +739,13 @@ fn whole_row(
         for (column, cell) in cells.filter(|(_, cell)| !cell.shown.is_empty()) {
             let mut under = reading.column_name(table, column);
             if let Some(note) = &cell.note {
-                under = format!("{under}. {note}");
+                under = format!("{under}. {}", clip(note));
             }
-            list.row(&format!("cell {column}"), cell.shown.clone(), under);
+            let (words, is_cut) = alone(&cell.shown);
+            if is_cut {
+                under.push_str(". This is only the beginning. Save a copy to see the rest.");
+            }
+            list.row(&format!("cell {column}"), words, under);
         }
     }
     let is_empty = list.rows.is_empty();
