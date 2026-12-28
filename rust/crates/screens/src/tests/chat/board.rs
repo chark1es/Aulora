@@ -186,6 +186,7 @@ impl Phone {
             body: Some("Which ladder?".into()),
             at: 5,
             updated_at: 5,
+            revision: 1,
         };
         let found = CardSnapshot {
             card: whole(1, "Card c1"),

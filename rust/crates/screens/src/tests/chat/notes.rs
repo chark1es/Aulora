@@ -51,6 +51,7 @@ fn library(notes: &[&Note]) -> Library {
         parent: parent.map(id),
         name: title.into(),
         position: 0,
+        revision: 1,
     };
     Library {
         folders: vec![
@@ -61,6 +62,7 @@ fn library(notes: &[&Note]) -> Library {
             id: id("soon"),
             name: "Soon".into(),
             color: "#3366cc".into(),
+            revision: 1,
         }],
         notes: notes.iter().map(|note| note.summary.clone()).collect(),
         next: None,

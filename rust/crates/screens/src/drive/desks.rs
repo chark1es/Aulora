@@ -990,6 +990,7 @@ impl Desk {
             fields: vec![field],
             buttons,
             has_marks: false,
+            starts_in: (!is_saving).then_some(0),
         })
     }
 
