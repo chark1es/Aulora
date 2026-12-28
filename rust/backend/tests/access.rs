@@ -4,6 +4,7 @@ mod support;
 use aulora_api::{Client, Code, Command, Id, Query, Server, access::*};
 use aulora_backend::{Caller, Result, execute, modules, query, run_next};
 use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
 use std::time::Duration;
 use support::{Fixture, Socket, call, server_with};
 
@@ -22,14 +23,14 @@ fn of(list: &[Permission]) -> Permissions {
 }
 
 async fn sql(server: &Fixture, text: &str) {
-    sqlx::raw_sql(text)
+    sqlx::raw_sql(AssertSqlSafe(text))
         .execute(server.state.pool())
         .await
         .unwrap();
 }
 
 async fn count(server: &Fixture, text: &str) -> i64 {
-    sqlx::query_scalar(text)
+    sqlx::query_scalar(AssertSqlSafe(text))
         .fetch_one(server.state.pool())
         .await
         .unwrap()
@@ -1034,9 +1035,9 @@ async fn an_invite_works_as_often_as_it_says() {
                 .unwrap();
         for table in tables {
             // The names come from the catalog.
-            let hits: i64 = sqlx::query_scalar(&format!(
+            let hits: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
                 "SELECT count(*) FROM {table} t WHERE t::text ILIKE '%' || $1 || '%'"
-            ))
+            )))
             .bind(code)
             .fetch_one(server.state.pool())
             .await

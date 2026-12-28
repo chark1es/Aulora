@@ -9,6 +9,7 @@ use aulora_api::{
     access::{Permissions, SetPrivate},
     chat::{Mentions, SendMessage, Sent, System},
 };
+use sqlx::AssertSqlSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn id(name: &str) -> Id {
@@ -65,7 +66,7 @@ async fn workspace_of(all: Vec<Module>) -> Option<Fixture> {
             ('general', 'text', false, 1), ('random', 'text', false, 1), ('old', 'text', true, 1);
          INSERT INTO bot_channels VALUES ('bot', 'random'), ('bot', 'old');"
     );
-    sqlx::raw_sql(&setup)
+    sqlx::raw_sql(AssertSqlSafe(setup))
         .execute(server.state.pool())
         .await
         .unwrap();
@@ -84,7 +85,7 @@ async fn run<C: Command>(server: &Fixture, user: &str, command: &C) -> Result<C:
 }
 
 async fn count(server: &Fixture, sql: &str) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(AssertSqlSafe(sql))
         .fetch_one(server.state.pool())
         .await
         .unwrap()
@@ -230,7 +231,7 @@ async fn a_deleted_channel_is_emptied_in_steps() {
          FROM generate_series(1, 1100) n",
         root.id
     );
-    sqlx::raw_sql(&many)
+    sqlx::raw_sql(AssertSqlSafe(many))
         .execute(server.state.pool())
         .await
         .unwrap();
@@ -312,10 +313,10 @@ async fn nothing_can_be_attached_until_a_feature_checks_it() {
     let Some(server) = workspace_of(all).await else {
         return;
     };
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(AssertSqlSafe(format!(
         "UPDATE roles SET permissions = permissions | {}",
         Permissions::of(&[Permission::AttachFiles]).bits()
-    ))
+    )))
     .execute(server.state.pool())
     .await
     .unwrap();

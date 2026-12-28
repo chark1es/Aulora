@@ -18,6 +18,7 @@ use ring::{
     },
 };
 use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -350,14 +351,14 @@ impl World {
     }
 
     async fn sql(&self, text: &str) {
-        sqlx::raw_sql(text)
+        sqlx::raw_sql(AssertSqlSafe(text))
             .execute(self.server.state.pool())
             .await
             .unwrap();
     }
 
     async fn count(&self, text: &str) -> i64 {
-        sqlx::query_scalar(text)
+        sqlx::query_scalar(AssertSqlSafe(text))
             .fetch_one(self.server.state.pool())
             .await
             .unwrap()

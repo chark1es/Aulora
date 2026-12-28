@@ -16,7 +16,7 @@ use aulora_api::Id;
 use aulora_crypto::{Context, Keyring, is_sealed};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::types::Json;
+use sqlx::{AssertSqlSafe, SqlSafeStr as _, SqlStr, types::Json};
 use std::collections::{HashMap, HashSet};
 
 const FEATURE: &str = "chat";
@@ -312,11 +312,13 @@ impl Import for Messages {
             named("WHERE channel_id = ANY($1)")
         );
         for sql in [
-            people.as_str(),
-            "INSERT INTO chat_channels (channel_id, last_seq, last_at)
+            AssertSqlSafe(people).into_sql_str(),
+            SqlStr::from_static(
+                "INSERT INTO chat_channels (channel_id, last_seq, last_at)
              SELECT channel_id, max(seq), max(created_at) FROM messages
              WHERE channel_id = ANY($1) GROUP BY channel_id",
-            "DELETE FROM message_imports WHERE channel_id = ANY($1)",
+            ),
+            SqlStr::from_static("DELETE FROM message_imports WHERE channel_id = ANY($1)"),
         ] {
             sqlx::query(sql)
                 .persistent(false)
@@ -796,11 +798,11 @@ mod tests {
             for setting in LARGE_SETS {
                 sqlx::query(setting).execute(&mut *tx).await.unwrap();
             }
-            sqlx::query(&format!("SET LOCAL {forced} = off"))
+            sqlx::query(AssertSqlSafe(format!("SET LOCAL {forced} = off")))
                 .execute(&mut *tx)
                 .await
                 .unwrap();
-            let plan: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN {PLACE}"))
+            let plan: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!("EXPLAIN {PLACE}")))
                 .bind(vec!["c1".to_owned()])
                 .fetch_all(&mut *tx)
                 .await

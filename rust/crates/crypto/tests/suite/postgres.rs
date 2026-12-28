@@ -57,7 +57,7 @@ impl Database {
 struct PgRegistry(PgPool);
 
 impl PgRegistry {
-    async fn changed(&self, sql: &str, values: &[&str]) -> Result<bool, StoreError> {
+    async fn changed(&self, sql: &'static str, values: &[&str]) -> Result<bool, StoreError> {
         let mut statement = query(sql);
         for value in values {
             statement = statement.bind(*value);

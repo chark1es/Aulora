@@ -15,7 +15,7 @@ use aulora_api::{
 };
 use aulora_crypto::scope;
 use serde_json::json;
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 
 /// Notes in one list may take this many bytes. The rest of a frame is for the
 /// folders and tags.
@@ -80,7 +80,10 @@ pub(super) async fn load(
 ) -> Result<Vec<NoteSummary>> {
     let wanted: Vec<&str> = wanted.iter().map(Id::as_str).collect();
     let sql = format!("SELECT {COLUMNS} FROM notes WHERE id = ANY($1)");
-    let rows: Vec<Row> = sqlx::query_as(&sql).bind(wanted).fetch_all(db).await?;
+    let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(wanted)
+        .fetch_all(db)
+        .await?;
     rows.into_iter().map(|row| summary(state, row)).collect()
 }
 
@@ -95,7 +98,7 @@ pub(super) async fn page(
         "SELECT {COLUMNS} FROM notes WHERE $1::bigint IS NULL OR (updated_at, id) < ($1, $2)
          ORDER BY updated_at DESC, id DESC LIMIT $3"
     );
-    let rows: Vec<Row> = sqlx::query_as(&sql)
+    let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(at)
         .bind(id)
         .bind(MAX_NOTES as i64 + 1)

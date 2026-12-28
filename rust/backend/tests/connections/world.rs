@@ -13,6 +13,7 @@ use aulora_api::{
 use aulora_backend::{Caller, Outbound, modules, run_next};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sqlx::AssertSqlSafe;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -145,11 +146,13 @@ impl World {
     }
 
     pub async fn sql(&self, sql: &str) -> u64 {
-        let done = sqlx::query(sql).execute(self.server.state.pool()).await;
+        let done = sqlx::query(AssertSqlSafe(sql))
+            .execute(self.server.state.pool())
+            .await;
         done.unwrap().rows_affected()
     }
     pub async fn count(&self, table: &str) -> i64 {
-        sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+        sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
             .fetch_one(self.server.state.pool())
             .await
             .unwrap()

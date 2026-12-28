@@ -20,6 +20,7 @@ use aulora_api::{
 };
 use aulora_backend::{WorkerHealth, examine_workers, execute, modules};
 use bucket::Bucket;
+use sqlx::AssertSqlSafe;
 use std::sync::Arc;
 use support::{Fixture, call, server_with};
 
@@ -76,7 +77,7 @@ async fn world(env: &[(&str, &str)]) -> Option<World> {
          INSERT INTO channels (id, kind, name, private, created_at)
             VALUES ('open', 'text', '', false, 1);"
     );
-    sqlx::raw_sql(&sql)
+    sqlx::raw_sql(AssertSqlSafe(sql))
         .execute(world.server.state.pool())
         .await
         .unwrap();

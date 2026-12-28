@@ -32,7 +32,7 @@ use axum::{
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction};
 use std::{collections::HashMap, time::Duration};
 use tokio::{
     sync::broadcast::error::RecvError,
@@ -101,10 +101,13 @@ async fn is_on(db: &mut PgConnection) -> Result<()> {
 }
 
 async fn by_token(db: &mut PgConnection, token: &str) -> Result<Option<Guest>> {
-    let found = sqlx::query(&format!("{} WHERE g.token_hash = $1", super::GUEST))
-        .bind(hash(token))
-        .fetch_optional(db)
-        .await?;
+    let found = sqlx::query(AssertSqlSafe(format!(
+        "{} WHERE g.token_hash = $1",
+        super::GUEST
+    )))
+    .bind(hash(token))
+    .fetch_optional(db)
+    .await?;
     found.map(guest).transpose()
 }
 

@@ -12,7 +12,7 @@ use crate::{
 use aulora_backend::import::{Interrupted, LARGE_SETS, Options};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 use std::{
     io::Write,
     path::Path,
@@ -189,7 +189,9 @@ async fn plan(world: &World, text: &str, settings: &[&str]) -> Result<String, sq
     for setting in settings {
         sqlx::query(setting).execute(&mut *tx).await?;
     }
-    let rows = sqlx::raw_sql(&sql).fetch_all(&mut *tx).await?;
+    let rows = sqlx::raw_sql(AssertSqlSafe(sql))
+        .fetch_all(&mut *tx)
+        .await?;
     let lines: Result<Vec<String>, _> = rows.iter().map(|row| row.try_get(0)).collect();
     Ok(lines?.join("\nscale: "))
 }
@@ -320,7 +322,7 @@ async fn the_watchers_can_begin_before_the_import_has_written_anything() {
 }
 
 async fn number(world: &World, sql: &str) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(AssertSqlSafe(sql))
         .fetch_one(&world.pool)
         .await
         .unwrap()

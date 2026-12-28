@@ -12,7 +12,7 @@ use crate::{
 use anyhow::{anyhow, bail, ensure};
 use aulora_crypto::{Context, ResealError, ResealStore, SealedRow, StoreError, reseal};
 use serde::{Deserialize, Serialize};
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicBool, AtomicI64, Ordering},
@@ -252,7 +252,8 @@ impl ResealStore for Column<'_> {
                 Some(_) => &self.select_after,
             };
             let mut rows =
-                sqlx::query_as::<_, (String, String, Option<String>)>(sql).bind(&current);
+                sqlx::query_as::<_, (String, String, Option<String>)>(AssertSqlSafe(sql.as_str()))
+                    .bind(&current);
             if let Some(after) = &after {
                 rows = rows.bind(after);
             }
@@ -279,7 +280,7 @@ impl ResealStore for Column<'_> {
 
     /// Whoever changed the value meanwhile has sealed theirs with the active key.
     async fn replace(&self, id: &str, old: &str, new: &str) -> Stored<bool> {
-        let done = sqlx::query(&self.replace)
+        let done = sqlx::query(AssertSqlSafe(self.replace.as_str()))
             .bind(id)
             .bind(old)
             .bind(new)
@@ -418,8 +419,9 @@ async fn search(
             .iter()
             .map(|(_, has)| format!("count(*) FILTER (WHERE {has})"))
             .collect();
+        // The names of the catalog, which are those of our migrations.
         let sql = format!("SELECT ARRAY[{}] FROM \"{table}\"", counts.join(", "));
-        let counts: Vec<i64> = sqlx::query_scalar(&sql)
+        let counts: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(sql))
             .bind(words[0])
             .bind(words[1])
             .fetch_one(state.pool())

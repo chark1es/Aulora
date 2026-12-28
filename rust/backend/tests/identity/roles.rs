@@ -1,7 +1,7 @@
 //! The guard on second factors, as the server's own database role meets it.
 use crate::support::{KEY, NOW, ORIGIN};
 use aulora_backend::{Clock, Env, Settings, modules, start};
-use sqlx::{Executor, PgPool, postgres::PgConnectOptions};
+use sqlx::{AssertSqlSafe, Executor, PgPool, postgres::PgConnectOptions};
 use std::sync::{Arc, atomic::AtomicI64};
 
 struct Database {
@@ -22,7 +22,7 @@ impl Database {
             format!("CREATE DATABASE {name}"),
             format!("CREATE ROLE {name} LOGIN PASSWORD 'fixture'"),
         ] {
-            admin.execute(sql.as_str()).await.unwrap();
+            admin.execute(AssertSqlSafe(sql)).await.unwrap();
         }
         let options: PgConnectOptions = url.parse().unwrap();
         let options = options.database(&name);
@@ -54,7 +54,7 @@ impl Database {
             format!("DROP DATABASE {} WITH (FORCE)", self.name),
             format!("DROP ROLE {}", self.name),
         ] {
-            self.admin.execute(sql.as_str()).await.unwrap();
+            self.admin.execute(AssertSqlSafe(sql)).await.unwrap();
         }
     }
 }

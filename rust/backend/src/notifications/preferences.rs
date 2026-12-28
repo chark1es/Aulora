@@ -13,7 +13,7 @@ use aulora_api::{
     },
 };
 use serde_json::json;
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use std::collections::HashMap;
 
 const PAGE: usize = 500;
@@ -234,10 +234,10 @@ impl Handle for SetDnd {
 async fn switch(ctx: &mut Ctx, column: &'static str, on: bool) -> Result<()> {
     let user = open(ctx, None).await?;
     let id = ctx.new_id();
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "INSERT INTO notification_preferences (id, user_id, {column}) VALUES ($1, $2, $3)
          ON CONFLICT (user_id, channel_id) DO UPDATE SET {column} = $3"
-    ))
+    )))
     .bind(id.as_str())
     .bind(user.as_str())
     .bind(on)

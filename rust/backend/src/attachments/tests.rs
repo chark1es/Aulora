@@ -21,6 +21,7 @@ use aulora_api::{
 };
 use bucket::{Bucket, Fault};
 use serde_json::json;
+use sqlx::AssertSqlSafe;
 use std::sync::Arc;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic picture";
@@ -94,14 +95,14 @@ pub(crate) struct Got {
 
 impl World {
     pub(crate) async fn sql(&self, text: &str) {
-        sqlx::raw_sql(text)
+        sqlx::raw_sql(AssertSqlSafe(text))
             .execute(self.server.state.pool())
             .await
             .unwrap();
     }
 
     pub(crate) async fn count(&self, text: &str) -> i64 {
-        sqlx::query_scalar(text)
+        sqlx::query_scalar(AssertSqlSafe(text))
             .fetch_one(self.server.state.pool())
             .await
             .unwrap()

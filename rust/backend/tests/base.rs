@@ -1143,8 +1143,7 @@ async fn whoever_breaks_off_leaves_no_transaction_to_the_next_one() {
             assert_eq!(
                 (open, there),
                 (0, saved),
-                "transactions that are open, and what is saved, after {what} was broken off when \
-                 it waited for the {times}th time"
+                "open transactions and saved rows, after {what} was broken off at wait {times}"
             );
             if done {
                 break;

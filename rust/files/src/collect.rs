@@ -1,7 +1,7 @@
 //! Claiming and deleting the objects nothing needs, and backups, which stop it.
 
 use crate::{Error, Files, ObjectStore, tx};
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,18 +104,18 @@ impl<S: ObjectStore> Files<S> {
             return Ok(0);
         }
         let now = self.clock.now_ms();
-        let keys = sqlx::query_scalar::<_, String>(&format!(
+        let keys = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
             "SELECT key FROM file_objects WHERE {CLAIMABLE} ORDER BY key
              FOR UPDATE SKIP LOCKED LIMIT $3"
-        ))
+        )))
         .bind(now)
         .bind(now - self.policy.backup_ms)
         .bind(BATCH)
         .fetch_all(&mut *db)
         .await?;
-        let claimed = sqlx::query(&format!(
+        let claimed = sqlx::query(AssertSqlSafe(format!(
             "UPDATE file_objects SET state='claimed' WHERE key=ANY($3) AND {CLAIMABLE}"
-        ))
+        )))
         .bind(now)
         .bind(now - self.policy.backup_ms)
         .bind(keys)

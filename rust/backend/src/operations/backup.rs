@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{Clock, Env, import, new_id};
 use anyhow::{Context, bail, ensure};
-use sqlx::{Connection as _, PgConnection, PgPool};
+use sqlx::{AssertSqlSafe, Connection as _, PgConnection, PgPool};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
@@ -49,9 +49,11 @@ pub(super) async fn references(
     .await?;
     let mut found = BTreeMap::new();
     for view in views {
+        // Postgres quoted the name.
         let sql = format!("SELECT key, encode(sha256, 'hex'), bytes FROM {view}");
-        let rows: Vec<(String, Option<String>, Option<i64>)> =
-            sqlx::query_as(&sql).fetch_all(&mut *db).await?;
+        let rows: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(AssertSqlSafe(sql))
+            .fetch_all(&mut *db)
+            .await?;
         found.extend(
             rows.into_iter()
                 .map(|(key, sha256, bytes)| (key, Reference { sha256, bytes })),

@@ -5,7 +5,7 @@ use aulora_drive_sync::{Delivery, Engine, Inbox, Notice, Setup, Unreached};
 use aulora_files::{Actor, Files, KeyProvider, Policy, S3};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, postgres::PgConnectOptions, postgres::PgPoolOptions};
+use sqlx::{AssertSqlSafe, PgPool, postgres::PgConnectOptions, postgres::PgPoolOptions};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, atomic::AtomicU64, atomic::Ordering::SeqCst},
@@ -142,7 +142,7 @@ async fn create_database(how: &str) -> String {
         .unwrap();
     let database = format!("s{:032x}", rand::random::<u128>());
     // Only locally generated hexadecimal names are interpolated.
-    sqlx::query(&format!("CREATE DATABASE {database} {how}"))
+    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {database} {how}")))
         .execute(&admin)
         .await
         .unwrap();
@@ -301,10 +301,13 @@ impl Base {
             .await
             .unwrap();
         // Only locally generated hexadecimal names are interpolated.
-        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
-            .execute(&admin)
-            .await
-            .unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP DATABASE {} WITH (FORCE)",
+            self.database
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
         admin.close().await;
     }
 

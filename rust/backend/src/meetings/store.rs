@@ -13,7 +13,7 @@ use aulora_api::{
     meetings::{DEFAULT_DURATION, Meeting, MeetingStatus},
 };
 use aulora_crypto::{Context, scope};
-use sqlx::{PgConnection, Row as _, postgres::PgRow};
+use sqlx::{AssertSqlSafe, PgConnection, Row as _, postgres::PgRow};
 use std::collections::{HashMap, HashSet};
 
 const MINUTE_MS: i64 = 60_000;
@@ -127,7 +127,7 @@ pub(super) fn open(state: &State, meeting: &Id, sealed: &str) -> String {
 }
 
 pub(super) async fn find(db: &mut PgConnection, id: &Id) -> Result<Option<Row>> {
-    let found = sqlx::query(&format!("{ROW} WHERE m.id = $1"))
+    let found = sqlx::query(AssertSqlSafe(format!("{ROW} WHERE m.id = $1")))
         .bind(id.as_str())
         .fetch_optional(db)
         .await?;
@@ -135,7 +135,7 @@ pub(super) async fn find(db: &mut PgConnection, id: &Id) -> Result<Option<Row>> 
 }
 
 pub(super) async fn lock(db: &mut PgConnection, id: &Id) -> Result<Option<Row>> {
-    let found = sqlx::query(&format!("{ROW} WHERE m.id = $1 FOR UPDATE"))
+    let found = sqlx::query(AssertSqlSafe(format!("{ROW} WHERE m.id = $1 FOR UPDATE")))
         .bind(id.as_str())
         .fetch_optional(db)
         .await?;
@@ -144,7 +144,7 @@ pub(super) async fn lock(db: &mut PgConnection, id: &Id) -> Result<Option<Row>> 
 
 /// The meeting whose call this is.
 pub(super) async fn of_call(db: &mut PgConnection, call: &Id) -> Result<Option<Row>> {
-    let found = sqlx::query(&format!("{ROW} WHERE m.call_id = $1"))
+    let found = sqlx::query(AssertSqlSafe(format!("{ROW} WHERE m.call_id = $1")))
         .bind(call.as_str())
         .fetch_optional(db)
         .await?;
@@ -153,7 +153,7 @@ pub(super) async fn of_call(db: &mut PgConnection, call: &Id) -> Result<Option<R
 
 pub(super) async fn named(db: &mut PgConnection, ids: &[Id]) -> Result<Vec<Row>> {
     let ids: Vec<&str> = ids.iter().map(Id::as_str).collect();
-    let rows = sqlx::query(&format!("{ROW} WHERE m.id = ANY($1)"))
+    let rows = sqlx::query(AssertSqlSafe(format!("{ROW} WHERE m.id = ANY($1)")))
         .bind(ids)
         .fetch_all(db)
         .await?;
@@ -163,7 +163,7 @@ pub(super) async fn named(db: &mut PgConnection, ids: &[Id]) -> Result<Vec<Row>>
 /// Everything that is still to come or running, the next first.
 pub(super) async fn live(db: &mut PgConnection) -> Result<Vec<Row>> {
     let sql = format!("{ROW} WHERE m.status IN ('scheduled', 'open') ORDER BY m.starts_at, m.id");
-    let rows = sqlx::query(&sql).fetch_all(db).await?;
+    let rows = sqlx::query(AssertSqlSafe(sql)).fetch_all(db).await?;
     rows.into_iter().map(row).collect()
 }
 
@@ -180,7 +180,7 @@ pub(super) async fn between(
          AND ($3::bigint IS NULL OR (m.starts_at, m.id) < ($3, $4))
          ORDER BY m.starts_at DESC, m.id DESC LIMIT $5"
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(from)
         .bind(until)
         .bind(before.map(|(at, _)| at))

@@ -2,7 +2,7 @@
 use super::replaced::{BEFORE, FAILED, set_aside};
 use crate::{Env, modules, prepare_database};
 use anyhow::{Context, bail, ensure};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use std::time::Duration;
 use url::Url;
 
@@ -132,11 +132,11 @@ pub(super) async fn quoted_in(
         .bind(values)
         .fetch_one(&mut *db)
         .await?;
-    sqlx::raw_sql(&sql).execute(db).await?;
+    sqlx::raw_sql(AssertSqlSafe(sql)).execute(db).await?;
     Ok(())
 }
 
-async fn exists(pool: &PgPool, sql: &str, name: &str) -> anyhow::Result<bool> {
+async fn exists(pool: &PgPool, sql: &'static str, name: &str) -> anyhow::Result<bool> {
     Ok(sqlx::query_scalar(sql).bind(name).fetch_one(pool).await?)
 }
 
@@ -219,7 +219,8 @@ impl Accounts {
             .bind(&account.password)
             .fetch_one(&mut *db)
             .await?;
-            sqlx::raw_sql(&sql).execute(&mut *db).await?;
+            // Postgres quoted the name and the password.
+            sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut *db).await?;
         }
         // Whatever someone granted by hand, the server is a member of nothing.
         let groups: Vec<String> = sqlx::query_scalar(
@@ -231,7 +232,8 @@ impl Accounts {
         .fetch_all(&mut *db)
         .await?;
         for sql in groups {
-            sqlx::raw_sql(&sql).execute(&mut *db).await?;
+            // Here too.
+            sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut *db).await?;
         }
         drop(db);
         if let Some(backup) = &self.backup {

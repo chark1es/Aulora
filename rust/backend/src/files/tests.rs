@@ -24,6 +24,7 @@ use aulora_api::{
         Open, Opened, Person, Rename, Resolve, Restore, Save, Saved, Share, Shelf, Side, View, Way,
     },
 };
+use sqlx::AssertSqlSafe;
 
 const HOUR: i64 = 60 * 60 * 1000;
 const DAY: i64 = 24 * HOUR;
@@ -207,7 +208,7 @@ async fn a_file_keeps_every_version_and_nothing_readable() {
         let plain = Sha256::digest(pdf(text)).to_vec();
         for table in ["file_revisions", "file_objects"] {
             let sql = format!("SELECT count(*) FROM {table} WHERE digest = $1");
-            let found: i64 = sqlx::query_scalar(&sql)
+            let found: i64 = sqlx::query_scalar(AssertSqlSafe(sql))
                 .bind(&plain)
                 .fetch_one(world.server.state.pool())
                 .await

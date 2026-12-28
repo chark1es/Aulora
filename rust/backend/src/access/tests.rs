@@ -12,6 +12,7 @@ use aulora_api::access::{
 use aulora_api::{Code, Command, Server};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rand::{Rng, SeedableRng, rngs::StdRng};
+use sqlx::AssertSqlSafe;
 use std::time::Duration;
 
 fn id(name: &str) -> Id {
@@ -677,7 +678,7 @@ async fn without_view_channel_people_keep_what_they_are_in() {
     }
     use Permission::{ManageChannels, ReadHistory, SendMessages, ViewChannel};
     let sql = async |text: &str| {
-        sqlx::query(text)
+        sqlx::query(AssertSqlSafe(text))
             .execute(server.state.pool())
             .await
             .unwrap();
@@ -952,10 +953,10 @@ async fn bulk_answers_agree_with_require() {
                         let allow = mask(&mut rng);
                         let deny = mask(&mut rng) & !allow;
                         // Both names come from the lists above.
-                        sqlx::query(&format!(
+                        sqlx::query(AssertSqlSafe(format!(
                             "INSERT INTO overrides ({column}, {target}, allow, deny)
                              VALUES ($1, $2, $3, $4)"
-                        ))
+                        )))
                         .bind(&scope)
                         .bind(name)
                         .bind(allow)

@@ -2,7 +2,7 @@
 //! counted by the checkup and not whenever someone looks.
 use crate::Result;
 use aulora_api::administration::Count;
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 
 /// Up to this many rows are counted at once.
 const FEW: i64 = 5_000;
@@ -68,7 +68,10 @@ impl Counted {
             self.bytes.unwrap_or("0"),
             self.rows
         );
-        Ok(sqlx::query_as(&sql).bind(limit).fetch_one(db).await?)
+        Ok(sqlx::query_as(AssertSqlSafe(sql))
+            .bind(limit)
+            .fetch_one(db)
+            .await?)
     }
 }
 
