@@ -31,7 +31,7 @@ impl One {
     /// whether they are, it waits.
     pub fn tell(&mut self, route: &str, title: &str, words: &str, cx: &mut Cx<'_>) {
         let account = cx.accounts.account(self.number);
-        if account.is_none_or(|account| account.lists.standing() == Standing::Outside) {
+        if account.is_none_or(|account| account.lists().standing() == Standing::Outside) {
             return;
         }
         let id = format!("{OWN}{route}");
@@ -63,7 +63,7 @@ impl One {
         // Access can have ended while this was on its way.
         let account = cx.accounts.account(self.number);
         let Some((place, counts)) =
-            account.and_then(|own| Some((own.lists.channel(channel)?, own.unread(channel)?)))
+            account.and_then(|own| Some((own.lists().channel(channel)?, own.unread(channel)?)))
         else {
             return;
         };
@@ -141,8 +141,8 @@ impl One {
             message: Some(first.id.clone()),
         };
         let id = format!("message:{}", last.id);
-        let direct = |account: &Account| {
-            let channel = account.lists.channel(channel);
+        let direct = |account: &dyn Known| {
+            let channel = account.lists().channel(channel);
             channel.is_some_and(|own| own.kind.is_direct() && own.people.len() <= 2)
         };
         let direct = cx.accounts.account(self.number).is_some_and(direct);
@@ -203,7 +203,7 @@ impl One {
     pub(super) fn thread(&mut self, view: ThreadView, from: i64, mentioned: bool, cx: &mut Cx<'_>) {
         let root = view.root;
         let account = cx.accounts.account(self.number);
-        let channel = account.and_then(|own| own.lists.channel(&root.channel));
+        let channel = account.and_then(|own| own.lists().channel(&root.channel));
         let Some(channel) = channel else { return };
         let joined = channel.joined || channel.kind.is_direct();
         let news = view.replies.messages.into_iter();

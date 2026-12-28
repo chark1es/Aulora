@@ -47,14 +47,15 @@ if (command === "export") {
 } else if (name === "server:publicConfig") {
   result = { clientVersion: { minClientVersion: state.minimum }, auth: { providers: [] } };
 } else if (name === "bridge:scanJobs") {
-  // Each phase lists its scans in order. The last one repeats.
+  // Each phase lists its scans in order. The last one repeats, unless it was held.
+  const { hold, since } = JSON.parse(json);
   const scans = state.jobs[state.paused ? "pausing" : state.readiness.freeze.phase] ?? [[]];
-  result = { jobs: scans.length > 1 ? scans.shift() : scans[0], isDone: true, cursor: "" };
-} else if (name === "bridge:holdJobs") {
-  const { ids } = JSON.parse(json);
-  state.held.push(...ids);
-  state.jobs.frozen = [[]];
-  result = { held: ids.length };
+  const jobs = scans.length > 1 ? scans.shift() : scans[0];
+  const held = hold ? jobs.filter((job) => job.state !== "inProgress").map((job) => job.id) : [];
+  state.held.push(...held);
+  if (hold && scans[0] === jobs) state.jobs.frozen = [jobs.filter((job) => !held.includes(job.id))];
+  state.since.push(since ?? null);
+  result = { jobs, held: held.length, seen: jobs.length, oldest: null, isDone: true, cursor: "" };
 } else if (name === "bridge:pauseJobs") {
   state.paused = true;
 } else if (name === "bridge:drain") {
@@ -94,6 +95,7 @@ async function stack(run, { timeout = "30", ...changes } = {}) {
       jobs: {},
       minimum: null,
       paused: false,
+      since: [],
       steps: {},
       readiness: readinessFixture(),
       ...changes,
@@ -275,7 +277,7 @@ test("status shows how many rows a backfill has read", { skip }, async () => {
 });
 
 function job(id, name = "notifications.js:dispatchForMessage", changes = {}) {
-  return { id, name, state: "pending", scheduledTime: 0, ...changes };
+  return { id, name, state: "pending", createdAt: 1500, scheduledTime: 0, ...changes };
 }
 
 test("freeze waits for due jobs, then holds the later ones", { skip }, async () => {
@@ -361,6 +363,51 @@ test("freeze does not begin while an action is still running", { skip }, async (
   );
 });
 
+test("a frozen server's jobs are kept until two looks find none", { skip }, async () => {
+  const running = job("old", "transcriptionActions.js:summarize", { state: "inProgress" });
+  const readiness = phase("frozen");
+  readiness.freeze.jobsPausedAt = 1900;
+  const frozen = [[job("a"), running], [running], [job("b")], [], [job("c")], [], []];
+  await stack(
+    async ({ bridge, state }) => {
+      const result = await bridge("freeze");
+      assert.equal(result.status, 0, result.output);
+      const { held, since } = state();
+      assert.deepEqual(held, ["a", "b", "c"]);
+      // All are looked at while one is running, and afterwards only the newest.
+      assert.deepEqual(since, [null, null, null, 1900, 1900, 1900, 1900]);
+      assert.match(result.output, /1 waiting jobs are kept. Still running: transcriptionActions/);
+      assert.match(result.output, /3 waiting jobs are kept/);
+    },
+    { readiness, jobs: { frozen } },
+  );
+  await stack(
+    async ({ bridge }) => {
+      const result = await bridge("freeze");
+      assert.equal(result.status, 1);
+      assert.match(result.output, /did not finish in time: transcriptionActions/);
+    },
+    { readiness, jobs: { frozen: [[running]] }, timeout: "0.05" },
+  );
+});
+
+test("freeze looks at old jobs once, and says who can write", { skip }, async () => {
+  const jobs = { draining: [[job("job1", undefined, { createdAt: 700 })], []] };
+  await stack(
+    async ({ bridge, state }) => {
+      const result = await bridge("freeze");
+      assert.equal(result.status, 0, result.output);
+      // The oldest job that was due, then all for running ones, then all to keep them.
+      assert.deepEqual(state().since.slice(0, 4), [null, 700, null, null]);
+      const lines = result.output.split("\n");
+      const at = (text) => lines.findIndex((line) => line.includes(text));
+      assert.ok(at("people can still write") >= 0);
+      assert.ok(at("people can still write") < at("nobody can write any more"));
+    },
+    { readiness: phase("draining"), jobs },
+  );
+});
+
 test("unfreeze first keeps what an interrupted freeze left behind", { skip }, async () => {
   await stack(
     async ({ bridge, state }) => {
@@ -368,7 +415,7 @@ test("unfreeze first keeps what an interrupted freeze left behind", { skip }, as
       assert.equal(result.status, 0, result.output);
       const { calls, held } = state();
       assert.deepEqual(held, ["job1"]);
-      assert.ok(calls.indexOf("bridge:holdJobs") < calls.indexOf("bridge:unfreeze"));
+      assert.ok(calls.indexOf("bridge:scanJobs") < calls.indexOf("bridge:unfreeze"));
     },
     { readiness: phase("frozen"), jobs: { frozen: [[job("job1")]] } },
   );

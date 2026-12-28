@@ -322,6 +322,7 @@ fn stream_of(news: &News) -> Option<&str> {
 /// Gives a [`Host`] its account.
 pub trait HostAccount {
     /// The account that the tab belongs to. Nothing once it is gone, and for a sample.
+    /// It can be asked for anywhere, also in `Feature::open`.
     fn account(&self, cx: &App) -> Option<Access>;
 }
 
@@ -692,7 +693,8 @@ impl Access {
 
     /// Tells someone about something that they wait for or have to see, as a notice of the
     /// system. The app decides whether it is shown now: not while they rest, for example. What
-    /// the server itself tells of, such as messages and mentions, comes without this.
+    /// the server itself tells of, such as messages and mentions, comes without this. Each
+    /// start removes the notices from here, so whoever still means one sends it again.
     pub fn notify(
         &self,
         title: impl Into<SharedString>,

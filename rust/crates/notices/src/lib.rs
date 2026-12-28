@@ -7,6 +7,7 @@
 mod account;
 mod book;
 mod choices;
+mod host;
 mod list;
 mod notices;
 mod settings;
@@ -21,6 +22,7 @@ use serde::{Deserialize, Serialize};
 pub use self::{
     book::{Apart, Back, Job},
     choices::{Choices, Chosen, Edit, Same, Scope},
+    host::{Host, Known, Roster},
     list::{Entry, Inbox},
     notices::{Badge, Notices},
     settings::{Content, Cue, Hours, Settings, Sounds},

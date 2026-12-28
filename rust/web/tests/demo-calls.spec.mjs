@@ -609,6 +609,9 @@ test("a lost connection is repaired, and given up with a way back", async ({
 }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);
+  // The seat as the server has it: it names the client that took it.
+  const [{ client }] = await calls.sent("calls.start");
+  await calls.change(calls.call([person("mira", 1), eli(7, { client })]));
   await calls.says(0, "resuming");
   await expect(bar(page)).toContainText("Reconnecting…");
   await calls.says(0, "connected");
@@ -627,8 +630,12 @@ test("a lost connection is repaired, and given up with a way back", async ({
     generation: 9,
     created: false,
   });
+  // The list still has the old seat. It isn't another device, so nothing is asked.
   await button(page, "Join again").click();
   await expect(bar(page)).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const again = await calls.sent("calls.join");
+  expect(again).toMatchObject([{ call: "call", client, takeover: false }]);
 });
 
 test("a new room is connected before the old one is left", async ({ page, server, rust }) => {
