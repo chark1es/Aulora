@@ -2,9 +2,9 @@ import { Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { internalMutation, mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { requireAuth } from "./lib/auth";
+import { internalMutation, mutation, query } from "./lib/functions";
 import { detachRoleBatch, hasMemberRoleLinks } from "./lib/memberRoles";
 import {
   actorTopPosition,

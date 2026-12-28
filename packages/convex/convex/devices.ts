@@ -1,8 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { internalMutation, mutation, query } from "./_generated/server";
 import { requireAuth } from "./lib/auth";
+import { internalMutation, mutation, query } from "./lib/functions";
 import { adjustInstanceCounters } from "./lib/instance";
 
 /** Devices deleted per prune run before rescheduling. */

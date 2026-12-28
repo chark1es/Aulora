@@ -1,5 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
+import { writeAudit } from "./lib/audit";
+import { type EmailConfig, parseEmailConfig, sendEmail } from "./lib/email";
 import {
   type ActionCtx,
   action,
@@ -8,9 +10,7 @@ import {
   internalQuery,
   mutation,
   query,
-} from "./_generated/server";
-import { writeAudit } from "./lib/audit";
-import { type EmailConfig, parseEmailConfig, sendEmail } from "./lib/email";
+} from "./lib/functions";
 import { requireInstanceAdmin } from "./lib/instance";
 import { inviteEmail, joinCodeEmail } from "./lib/inviteEmail";
 import { JOIN_CODE_TTL_MINUTES } from "./lib/joinCodes";

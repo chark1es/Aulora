@@ -106,7 +106,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # The engines are tested in the jobs below, which need no services.
       - run: >-
-          cargo test --locked --workspace
+          cargo test --locked --workspace --no-fail-fast
           --exclude aulora-documents --exclude aulora-pdf --exclude aulora-plain
       # Here rather than with the engines: these are the revisions that the
       # tests above committed.
@@ -146,7 +146,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust/files
-      - run: cargo test --locked -p aulora-documents
+      - run: cargo test --locked -p aulora-documents --no-fail-fast
       - run: cargo test --locked -p aulora-documents --test oracle --test grammar --test shared -- --ignored
       - name: Test the oracle's own judgments
         run: python3 -I documents/oracle/selftest.py
@@ -183,7 +183,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust/files
-      - run: cargo test --locked -p aulora-pdf
+      - run: cargo test --locked -p aulora-pdf --no-fail-fast
       - run: cargo test --locked -p aulora-pdf --test oracle -- --ignored
       - name: Test the PDF oracle against planted faults
         run: pdf/oracle/run.sh "$(mktemp -d)" 600 selftest.py
@@ -211,7 +211,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust/files
-      - run: cargo test --locked -p aulora-plain
+      - run: cargo test --locked -p aulora-plain --no-fail-fast
       - run: cargo test --locked -p aulora-plain --test oracle -- --ignored
       - name: Read the edited pictures and tables without the editor's code
         run: python3 -I plain/oracle/check.py "$AULORA_PLAIN_OUT"

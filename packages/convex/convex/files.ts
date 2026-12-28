@@ -3,12 +3,19 @@ import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
-import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { requireAuth } from "./lib/auth";
 import { assertMayParticipate, listActiveBans } from "./lib/bans";
 import { requireChannelAccessForUser, requireChannelAccessFromContext } from "./lib/channels";
 import { getEkmSettings } from "./lib/ekm";
 import { DOWNLOAD_TOKEN_TTL_MS, signDownloadToken, verifyDownloadToken } from "./lib/fileTokens";
+import {
+  action,
+  actionWhileFrozen,
+  internalMutation,
+  internalQuery,
+  mutation,
+  query,
+} from "./lib/functions";
 import { adjustInstanceCounters, effectiveMaxUploadBytes } from "./lib/instance";
 import { requireBoardForUser, requireBoardForUserFromContext, writableBoard } from "./lib/kanban";
 import {
@@ -398,7 +405,7 @@ export const authorizeDownload = internalQuery({
  * signed over `fileId|userId|exp` and short-lived. Convex carries bytes as
  * `ArrayBuffer` (`v.bytes()`), so that is what clients receive.
  */
-export const download = action({
+export const download = actionWhileFrozen({
   args: {
     token: v.string(),
     /**

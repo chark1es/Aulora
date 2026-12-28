@@ -1,8 +1,8 @@
 import { v } from "convex/values";
-import { internalMutation, mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { backupHistory } from "./lib/backupHistory";
 import { verifySetupToken } from "./lib/crypto";
+import { internalMutation, mutation, query } from "./lib/functions";
 import { loadInstanceSettings, requireInstanceAdmin } from "./lib/instance";
 
 /**
