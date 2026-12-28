@@ -113,4 +113,5 @@ whoever reads logs is trusted with the bot.
 | `botMcpTokens` | `mcp_tokens`, with `tokenHash` from hexadecimal. The tokens go on working |
 | `botEvents`, `botRunner` | Nothing. Events last an hour |
 
-Bots that ran in the 1.x runner stand still after the move until a person deploys them.
+Bots that ran in the 1.x runner stand still after the move until a person deploys them. The report
+of the import has to name each of them, so that nobody wonders why a bot is silent.
