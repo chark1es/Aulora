@@ -108,6 +108,82 @@ describe("backups.nightly", () => {
   });
 });
 
+describe("backup problems", () => {
+  const HOUR = 60 * 60 * 1000;
+  /** The cron's intent on a given night: 03:00 UTC. */
+  const night = (day: number) => Date.UTC(2026, 10, day, 3);
+
+  type Row = {
+    trigger: "cron" | "manual";
+    status: "requested" | "running" | "succeeded" | "failed";
+    startedAt: number;
+    message?: string;
+  };
+  const intent = (day: number): Row => ({
+    trigger: "cron",
+    status: "requested",
+    startedAt: night(day),
+  });
+  const succeeded = (startedAt: number): Row => ({
+    trigger: "cron",
+    status: "succeeded",
+    startedAt,
+  });
+
+  async function problemWith(rows: readonly Row[], enabled = true) {
+    process.env.BACKUP_TOKEN = "runner-token";
+    const { t, asOwner } = await ownerTest();
+    if (!enabled) await asOwner.mutation(api.instance.updateBackups, { enabled: false });
+    await t.run(async (ctx) => {
+      for (const row of rows) await ctx.db.insert("backups", row);
+    });
+    const { problem } = await asOwner.query(api.backups.status, {});
+    expect((await asOwner.query(api.instance.overview, {})).backups.problem).toEqual(problem);
+    return problem;
+  }
+
+  it("reports a runner that never reported once a whole night has passed", async () => {
+    expect(await problemWith([intent(1)])).toBeNull();
+    expect(await problemWith([intent(1), intent(2)])).toEqual({ kind: "missed", since: night(1) });
+  });
+
+  it("reports a runner that stopped, from the first night without a result", async () => {
+    const rows = [intent(1), succeeded(night(1)), intent(2), intent(3), intent(4)];
+    expect(await problemWith(rows)).toEqual({ kind: "missed", since: night(2) });
+  });
+
+  // The runner's clock may put a run just before the intent of the same night.
+  it.each([0, 1, 2, 3, 4, 12, 23])("accepts a runner that works at %i:00 UTC", async (hour) => {
+    const run = (day: number) => night(day) + (hour - 3) * HOUR - 1;
+    // Seen during the third night, while that night's backup is still running.
+    const rows = [intent(1), succeeded(run(1)), intent(2), succeeded(run(2)), intent(3)];
+    expect(await problemWith(rows)).toBeNull();
+  });
+
+  it("keeps a failure and its reason visible behind a manual request", async () => {
+    const failed: Row = {
+      trigger: "cron",
+      status: "failed",
+      startedAt: night(1),
+      message: "cannot write to /backup",
+    };
+    const request: Row = { trigger: "manual", status: "requested", startedAt: night(1) + HOUR };
+    const problem = { kind: "failed", since: night(1), message: "cannot write to /backup" };
+    expect(await problemWith([intent(1), failed, request])).toEqual(problem);
+    expect(await problemWith([failed, succeeded(night(1) + HOUR)])).toBeNull();
+  });
+
+  it("does not expect nightly runs while backups are off or no runner is set up", async () => {
+    expect(await problemWith([intent(1), intent(2)], false)).toBeNull();
+    const { t, asOwner } = await ownerTest();
+    delete process.env.BACKUP_TOKEN;
+    await t.run(async (ctx) => {
+      for (const day of [1, 2]) await ctx.db.insert("backups", intent(day));
+    });
+    expect((await asOwner.query(api.backups.status, {})).problem).toBeNull();
+  });
+});
+
 describe("backup history", () => {
   it("keeps runner results and manual requests visible behind old cron intents", async () => {
     const { t, asOwner } = await ownerTest();

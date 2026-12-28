@@ -40,12 +40,13 @@ env_set() {
   local key="$1" value="$2" file="$3"
   [ -f "$file" ] || return 0
   if grep -qE "^[[:space:]]*(export[[:space:]]+)?${key}=" "$file"; then
-    KEY="$key" VALUE="$value" awk '
+    # The new file holds every secret of the old one, so keep it private, and
+    # never replace the old one with an incomplete copy.
+    ( umask 077 && KEY="$key" VALUE="$value" awk '
       BEGIN { k = ENVIRON["KEY"]; v = ENVIRON["VALUE"] }
       $0 ~ "^[[:space:]]*(export[[:space:]]+)?" k "=" { print k "=" v; next }
       { print }
-    ' "$file" > "${file}.tmp"
-    mv "${file}.tmp" "$file"
+    ' "$file" > "${file}.tmp" ) && mv "${file}.tmp" "$file"
   else
     printf '%s=%s\n' "$key" "$value" >> "$file"
   fi
@@ -96,11 +97,14 @@ fi
 export BACKUP_TOKEN="$BACKUP_TOKEN_VALUE"
 convex env set BACKUP_TOKEN "$BACKUP_TOKEN_VALUE" >/dev/null
 if [ -f "$HOST_ENV_FILE" ]; then
-  env_set BACKUP_TOKEN "$BACKUP_TOKEN_VALUE" "$HOST_ENV_FILE"
-  log "persisted BACKUP_TOKEN to ${HOST_ENV_FILE}"
+  # The deployment already has the token, and the next start sets a new one, so
+  # a file that can't be written is no reason to stop making backups.
+  if env_set BACKUP_TOKEN "$BACKUP_TOKEN_VALUE" "$HOST_ENV_FILE"; then
+    log "persisted BACKUP_TOKEN to ${HOST_ENV_FILE}"
+  else
+    log "WARNING: cannot write ${HOST_ENV_FILE}; BACKUP_TOKEN is not saved there"
+  fi
 fi
-
-mkdir -p "$BACKUP_DIR"
 
 # The runner exports stored content without decrypting it
 # while it runs. Provider/keyId/version are non-secret and stay for the manifest.
@@ -108,12 +112,13 @@ unset AULORA_ENCRYPTION_KEY AULORA_KEK_WRAPPED VAULT_TOKEN EKM_PROXY_TOKEN
 
 run_backup() {
   if ! /app/backup/backup.sh "$1"; then
-    log "backup run reported failure (recorded in Convex)"
+    log "the ${1} backup FAILED; the reason is above"
+    return 1
   fi
 }
 
 if [ "${BACKUP_RUN_ONCE:-0}" = "1" ]; then
-  run_backup manual
+  run_backup manual || exit 1
   exit 0
 fi
 
@@ -127,5 +132,5 @@ while :; do
   DELAY="$(node "$BACKUP_PLAN" delay "$BACKUP_HOUR_UTC")"
   log "next backup in ${DELAY}s"
   sleep "$DELAY"
-  run_backup cron
+  run_backup cron || true
 done

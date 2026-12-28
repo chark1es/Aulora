@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import type { QueryCtx } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
-import { backupHistory } from "./lib/backupHistory";
+import { backupHistory, backupProblem } from "./lib/backupHistory";
 import { parseEmailConfig } from "./lib/email";
 import {
   API_VERSION,
@@ -149,6 +149,7 @@ export const overview = query({
     const deviceCount =
       counters.deviceCount ?? (await ctx.db.query("devices").take(OVERVIEW_SCAN_LIMIT)).length;
     const lastBackup = await backupHistory(ctx).first();
+    const runnerConfigured = nonEmpty(env.BACKUP_TOKEN);
 
     const auth = getPublicAuthConfig(
       env,
@@ -216,8 +217,9 @@ export const overview = query({
       },
       backups: {
         enabled: settings.backupsEnabled,
-        runnerConfigured: nonEmpty(env.BACKUP_TOKEN),
+        runnerConfigured,
         lastRun: lastBackup,
+        problem: await backupProblem(ctx, settings.backupsEnabled && runnerConfigured),
       },
       license: {
         ...licenseStatus(server.licenseKey),

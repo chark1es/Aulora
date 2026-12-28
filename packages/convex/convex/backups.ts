@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { writeAudit } from "./lib/audit";
-import { backupHistory } from "./lib/backupHistory";
+import { backupHistory, backupProblem } from "./lib/backupHistory";
 import { verifySetupToken } from "./lib/crypto";
 import { internalMutation, mutation, query } from "./lib/functions";
 import { loadInstanceSettings, requireInstanceAdmin } from "./lib/instance";
@@ -40,12 +40,14 @@ export const status = query({
     await requireInstanceAdmin(ctx);
     const settings = await loadInstanceSettings(ctx);
     const lastRun = await backupHistory(ctx).first();
+    const runnerConfigured =
+      process.env.BACKUP_TOKEN !== undefined && process.env.BACKUP_TOKEN.trim().length > 0;
     return {
       enabled: settings.backupsEnabled,
-      runnerConfigured:
-        process.env.BACKUP_TOKEN !== undefined && process.env.BACKUP_TOKEN.trim().length > 0,
+      runnerConfigured,
       schedule: NIGHTLY_SCHEDULE,
       lastRun,
+      problem: await backupProblem(ctx, settings.backupsEnabled && runnerConfigured),
     };
   },
 });

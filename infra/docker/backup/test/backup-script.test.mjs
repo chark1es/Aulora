@@ -7,6 +7,45 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+
+test("a volume the runner cannot write to is reported by name", {
+  skip: process.platform === "win32",
+}, () => {
+  const directory = mkdtempSync(join(tmpdir(), "aulora-backup-script-"));
+  try {
+    const bin = join(directory, "bin");
+    mkdirSync(bin);
+    const log = join(directory, "calls");
+    for (const command of ["pg_dump", "bunx"]) {
+      writeFileSync(
+        join(bin, command),
+        `#!/usr/bin/env bash\nprintf '%s\\n' "${command} $*" >> "$BACKUP_TEST_LOG"\n`,
+        { mode: 0o755 },
+      );
+    }
+    // A file where a directory should be refuses writes from every user, root included.
+    const blocked = join(directory, "file");
+    writeFileSync(blocked, "");
+    const result = spawnSync("bash", [join(root, "infra/docker/backup/backup.sh"), "cron"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        BACKUP_TEST_LOG: log,
+        BACKUP_DIR: join(blocked, "backup"),
+        CONVEX_PROJECT_DIR: directory,
+        BACKUP_PLAN: join(root, "infra/docker/backup/backup-plan.mjs"),
+      },
+    });
+    assert.equal(result.status, 1);
+    const calls = readFileSync(log, "utf8");
+    assert.doesNotMatch(calls, /^pg_dump/m);
+    assert.match(calls, /backups:record .*"status":"failed".*"message":"cannot write to /);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("backup shell includes uploaded files in its export", {
   skip: process.platform === "win32",
 }, () => {

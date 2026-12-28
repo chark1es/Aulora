@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  backupProblemText,
   backupStatusLabel,
   backupStatusTone,
   composeByteSize,
@@ -76,6 +77,25 @@ describe("labels and tones", () => {
     expect(backupStatusLabel("requested")).toBe("Requested");
     expect(backupStatusTone("failed")).toBe("danger");
     expect(backupStatusTone("running")).toBe("accent");
+  });
+});
+
+describe("backupProblemText", () => {
+  const since = Date.UTC(2026, 10, 2, 3);
+
+  it("says from when backups are missing and where to look", () => {
+    const text = backupProblemText({ kind: "missed", since });
+    expect(text).toContain("since the night of 2026-11-02 03:00 UTC");
+    expect(text).toContain("docker compose logs backup");
+  });
+
+  it("gives the runner's reason for a failure", () => {
+    expect(backupProblemText({ kind: "failed", since, message: "pg_dump failed" })).toBe(
+      "The backup of 2026-11-02 03:00 UTC failed: pg_dump failed",
+    );
+    expect(backupProblemText({ kind: "failed", since, message: null })).toContain(
+      "docker compose logs backup",
+    );
   });
 });
 
