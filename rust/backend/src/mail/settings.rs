@@ -14,7 +14,7 @@ pub(crate) struct Config {
     pub(super) sender: Sender,
     pub(super) relay: Relay,
     /// Of the saved settings. The environment has none.
-    revision: Option<String>,
+    pub(super) revision: Option<String>,
 }
 
 pub(super) enum Relay {
@@ -179,7 +179,7 @@ fn from_env(state: &State) -> Result<Option<Config>> {
                 None => 587,
                 Some(port) => port.parse().map_err(|_| wrong("SMTP_PORT"))?,
             };
-            let password = env.get("SMTP_PASSWORD").unwrap_or_default();
+            let password = env.exact("SMTP_PASSWORD").unwrap_or_default();
             let credentials = env
                 .get("SMTP_USER")
                 .map(|user| (user.to_owned(), password.to_owned()));

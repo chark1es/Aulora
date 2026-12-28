@@ -127,8 +127,8 @@ files. Run it again.
   the backup. Going back **later**, when people have written, needs both.
 - `mark_restored` says that this is a restored database, so never call it on a live one.
 - Both databases use one bucket, and what the restored one doesn't know counts as left over. So no object
-  may be deleted while the replaced database exists. `NoBackup::hold` is the place for that rule, and
-  every deletion here goes through it.
+  may be deleted while the replaced database exists. `NoBackup::hold` keeps that rule, and every deletion
+  here goes through it. `files::measure` then gives those objects their size, so that the quota sees them.
 
 ## Google Drive
 

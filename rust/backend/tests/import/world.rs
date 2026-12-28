@@ -68,12 +68,6 @@ stubs! {
     UserNotes = "people", "userNotes";
     Devices = "people", "devices";
     Preferences = "people", "notificationPrefs";
-    ScheduledCalls = "meetings", "scheduledCalls";
-    GuestLinks = "meetings", "callGuestLinks";
-    GuestSessions = "meetings", "callGuestSessions";
-    Transcriptions = "meetings", "transcriptionSessions";
-    Segments = "meetings", "transcriptSegments";
-    TranscriptionConfig = "meetings", "transcriptionConfig";
     Boards = "board", "kanbanBoards";
     Cards = "board", "kanbanCards";
     Comments = "board", "kanbanComments";

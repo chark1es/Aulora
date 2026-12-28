@@ -34,7 +34,7 @@ it does nothing. **Name generously:** each person is checked again just before t
 | Calls | `Ringing(people)` | `Ring`, subject is the call, only `people` |
 | Calls | `RingStopped(people)` | `withdraw(ctx, &[call], Some(people))` |
 | Calls | `Ended { missed, .. }` | First `withdraw(ctx, &[call], None)`, then `MissedCall` for `missed` |
-| Meetings | A meeting starts or changes | `Meeting`, with `people` and without a channel |
+| Meetings | It is planned, changed or cancelled, it opens, or someone knocks | `Meeting`, with `people` and without a channel. Done, in [`meetings.rs`](meetings.rs) |
 | Board | Someone is assigned or named | `Card`, with `people` and without a channel |
 | Bots | They post messages | Nothing of their own: chat sends the notice |
 

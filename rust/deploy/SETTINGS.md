@@ -2,7 +2,7 @@
 
 <!-- Written by `aulora settings` from rust/crates/operator/src/settings.rs. -->
 
-They live in the `.env` file next to `compose.yaml`. After a change run `docker compose up -d` there.
+They live in the `.env` file next to `compose.yaml`. After a change run `docker compose up -d` there. It starts again exactly what needs the change, and `docker compose restart` doesn't. `auloractl check` names what still runs without it.
 
 🔒 marks a secret. Aulora never shows or logs one.
 
@@ -109,7 +109,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `POSTGRES_PASSWORD` 🔒 | generated | The bundled Postgres's administrator. Only the setup and operator containers get it. |
+| `POSTGRES_PASSWORD` 🔒 | generated | The bundled Postgres's administrator. Only the setup and operator containers get it. After a change run `auloractl install`, because Postgres itself reads it only once. |
 | `AULORA_DB_OWNER_PASSWORD` 🔒 | generated | The role that owns the tables and migrates them. The server never gets it. |
 | `AULORA_DB_SERVER_PASSWORD` 🔒 | generated | The role that serves. It can't change tables or the guard of second factors. |
 | `AULORA_DB_BACKUP_PASSWORD` 🔒 | generated | The role that reads everything for backups. |
@@ -150,14 +150,27 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `TURN_TTL_SECONDS` | 3600 | How long the relay accepts one sign-in. |
 | `TURN_REALM` | aulora | The relay's realm. |
 
+## Meetings
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `TRANSCRIBER_TOKEN` 🔒 |  | The secret that the server shares with the transcriber. Without it there are no transcripts. `auloractl transcriber on` makes one. On Coolify, setting it is what turns the transcriber on. |
+| `TRANSCRIBER_URL` | http://transcriber:8787 | Where the server reaches the transcriber. Set it only for one of your own. |
+| `TRANSCRIBER_MEMORY_LIMIT` | 2g | How much memory the transcriber may use. Its model takes up to 1.5 GB. |
+| `TRANSCRIBER_CPUS` | 2 | How many processors it may use. Docker refuses more than the machine has. |
+| `TRANSCRIBER_THREADS` | chosen by itself | How many threads work on one piece of sound. |
+| `TRANSCRIBER_MAX_STREAMS` | 32 | How many voices it takes at the same time. |
+| `SUMMARY_ALLOWED_HOSTS` |  | Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443. A model on this machine is `host.docker.internal:11434`, for example, and has to listen for more than this machine. |
+
 ## Push notifications
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `VAPID_PUBLIC_KEY` |  | By this key browsers know the server. Keep the pair from 1.x, and never change it: everyone's browser notifications would end. |
-| `VAPID_PRIVATE_KEY` 🔒 |  | Its private half. |
+| `VAPID_PUBLIC_KEY` | generated | By this key browsers know the server. Keep the pair from 1.x, and never change it: everyone's browser notifications would end. |
+| `VAPID_PRIVATE_KEY` 🔒 | generated | Its private half. |
 | `VAPID_SUBJECT` | the public address | Whom push services can ask about this server, as `https://` or `mailto:`. |
 | `DEVICE_RETENTION_DAYS` | 180 | After how many days without use a device gets no more notifications. 0 keeps every device. |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` |  | UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Give the push relay the same value. |
 | `PUSH_RELAY_URL` |  | The relay that wakes phones. It never sees content. |
 | `PUSH_RELAY_TOKEN` 🔒 |  | The token for it. |
 | `PUSH_RELAY_ENABLED` | true | `false` wakes no phones, although a relay is set up. |
@@ -207,8 +220,9 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `AULORA_SERVER_IMAGE` | set by the installer | The server's image, by digest. |
 | `AULORA_TOOLS_IMAGE` | set by the installer | The image for setup, backups and restores, by digest. |
 | `AULORA_PROXY_IMAGE` | set by the installer | The proxy's image, by digest. |
+| `AULORA_TRANSCRIBER_IMAGE` | the one of 1.x | Another image for the transcriber, by digest. It has to speak the same protocol. |
 | `COMPOSE_PROJECT_NAME` | aulora | The name of the containers and volumes. Another name is another installation. |
-| `COMPOSE_PROFILES` |  | Optional services: `calls`, `turn` and `vault`, with commas between them. |
+| `COMPOSE_PROFILES` |  | Optional services: `calls`, `turn`, `transcriber` and `vault`, with commas between them. |
 | `AULORA_AUTO_UPDATE` | false | `true` downloads new versions by itself. Installing one always waits for an owner. |
 | `AULORA_UPDATE_INTERVAL_SECONDS` | 21600 | How often `auloractl watch` looks for a new version. |
 | `AULORA_UPDATE_MANIFEST_URL` | the newest release | Where signed releases are announced. The signature is at the same address with `.sig`. |

@@ -15,6 +15,16 @@ if ctl install --yes --set WORKSPACE_NAME=x 2> "$work/errors"; then fail 'it acc
 grep -q 'AULORA_SITE_URL is missing' "$work/errors"
 grep -q 'SMTP_HOST is missing' "$work/errors"
 
+step 'a job that fails before the start is quoted'
+# Compose alone would say that `setup` "didn't complete successfully".
+if ctl install --yes --answers "$work/answers" --set AULORA_MIGRATION_DATABASE_URL=nonsense \
+  2> "$work/errors"; then
+  fail 'it started without a database'
+fi
+cat "$work/errors"
+grep -q "AULORA_MIGRATION_DATABASE_URL isn't a valid Postgres address" "$work/errors"
+sed -i '/^AULORA_MIGRATION_DATABASE_URL=/d' "$site/.env"
+
 step 'without mail the setup is not complete'
 code=0
 ctl install --yes --answers "$work/answers" --set SMTP_HOST=nowhere.invalid \
@@ -59,10 +69,15 @@ step 'the proxy'
 get http://localhost:8080/v2/config | has '"apiVersion":2'
 # Only LiveKit may tell about calls, and it doesn't come through here. nginx
 # itself has to refuse, however the path is spelt.
-for path in v2/calls/livekit v2/calls/%6civekit v2//calls/livekit v2/x/../calls/livekit; do
+# The same goes for what the transcriber heard.
+for path in v2/calls/livekit v2/calls/%6civekit v2//calls/livekit v2/x/../calls/livekit \
+  transcription/ingest transcription/model transcription/hello %74ranscription/ingest \
+  v2/../transcription/ingest transcribe/admin/model; do
   get --path-as-is -X POST -d '{}' "http://localhost:8080/$path" | has '<center>nginx</center>' ||
     fail "the proxy passes on /$path"
 done
+# Its one address for clients is there, and nobody answers behind it yet.
+[ "$(status http://localhost:8080/transcribe/ws)" = 503 ]
 headers=$(get -D - -o /dev/null http://localhost:8080/)
 for header in content-security-policy x-content-type-options x-frame-options referrer-policy permissions-policy; do
   grep -qi "^$header:" <<<"$headers" || fail "no $header"
@@ -106,7 +121,61 @@ cp "$site/.env" "$work/before"
 ctl install --yes
 cmp "$site/.env" "$work/before"
 
+step 'changed settings reach exactly what needs them'
+named() { sed -n 's/^warning *changed settings: .*: \(.*\)\. Run.*/\1/p' "$work/check"; }
+looks() { ctl check > "$work/check" || { cat "$work/check"; fail 'something is broken'; }; }
+looks
+[ -z "$(named)" ] || fail "they are called old in a fresh installation: $(named)"
+before=$(compose ps -q proxy postgres minio | sort)
+echo SEND_RATE_LIMIT=25 >> "$site/.env"
+looks
+[ "$(named)" = server ] || fail "expected the server: $(named)"
+# It keeps what it was made with.
+compose restart server
+server_ready
+looks
+[ "$(named)" = server ]
+ctl install --yes
+looks
+[ -z "$(named)" ]
+[ "$(compose ps -q proxy postgres minio | sort)" = "$before" ] || fail 'others were started again'
+
+step 'and so do new passwords, also those that a service reads only once'
+for name in POSTGRES_PASSWORD AULORA_DB_OWNER_PASSWORD AULORA_DB_SERVER_PASSWORD \
+  AULORA_DB_BACKUP_PASSWORD S3_SECRET_KEY; do
+  sed -i "s/^$name=.*/$name=$(openssl rand -hex 32)/" "$site/.env"
+done
+ctl install --yes
+proxy_ready
+ctl backup
+
+step 'a model on this machine writes summaries once the operator lists it'
+python3 -I "$here/model.py" 18080 synthetic-key > "$work/model" &
+model=$!
+wait_for 10 'the model' grep -q listening "$work/model"
+session=$(cat "$work/session")
+address=http://host.docker.internal:18080/v1
+try_model() { python3 -I "$here/client.py" http://localhost:8080 try-summaries "$session" "$address" synthetic-key; }
+python3 -I "$here/client.py" http://localhost:8080 addon "$session" transcription on
+if try_model 2> "$work/errors"; then fail 'an address inside was allowed to everybody'; fi
+grep -q SUMMARY_ALLOWED_HOSTS "$work/errors" || { cat "$work/errors"; fail 'it was refused for another reason'; }
+echo SUMMARY_ALLOWED_HOSTS=host.docker.internal:18080 >> "$site/.env"
+ctl install --yes
+proxy_ready
+try_model
+grep -qx asked "$work/model" || fail 'the model was never asked'
+# The import from 1.x runs as the operator, and says whether the entry is missing.
+compose --profile operator config --format json |
+  python3 -I -c 'import json, sys; print(json.load(sys.stdin)["services"]["operator"]["environment"]["SUMMARY_ALLOWED_HOSTS"])' |
+  has -x host.docker.internal:18080
+aulora doctor > "$work/doctor" || { cat "$work/doctor"; fail 'the addon broke something'; }
+grep 'transcripts: .*auloractl transcriber on' "$work/doctor"
+python3 -I "$here/client.py" http://localhost:8080 addon "$session" transcription off
+aulora doctor | has '^off *transcripts: '
+kill "$model"
+
 step 'the doctor'
 aulora doctor || fail 'something is broken in a fresh installation'
 aulora jobs
-ctl check
+ctl check | tee "$work/check"
+grep -q '^ok *public address' "$work/check"

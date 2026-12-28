@@ -13,6 +13,7 @@ pub enum To {
     Owner,
     LiveKit,
     Turn,
+    Transcriber,
     Postgres,
     Storage,
     /// Compose itself, or `auloractl`.
@@ -68,26 +69,28 @@ const KEYS: &[To] = &[To::Server, To::Owner];
 const FILES: &[To] = &[To::Server, To::Owner, To::Backup];
 const SAVES: &[To] = &[To::Backup, To::Owner];
 const NIGHTS: &[To] = &[To::Server, To::Backup, To::Owner];
-/// The import from 1.x compares how people signed in there and will here.
+/// The import from 1.x compares how people signed in there and will here, the key
+/// that browsers know, and whether summaries can still be written.
 const PEOPLE: &[To] = &[To::Server, To::Owner];
 const HOST: &[To] = &[To::Host];
 
-const WORKSPACE: &str = "Workspace and first owner";
-const NETWORK: &str = "Addresses and TLS";
-const MAIL: &str = "Mail";
-const SIGN_IN: &str = "Sign-in";
+pub(crate) const WORKSPACE: &str = "Workspace and first owner";
+pub(crate) const NETWORK: &str = "Addresses and TLS";
+pub(crate) const MAIL: &str = "Mail";
+pub(crate) const SIGN_IN: &str = "Sign-in";
 const CHAT: &str = "Chat";
-const MOVE: &str = "Moving from 1.x";
-const ENCRYPTION: &str = "Encryption keys";
+pub(crate) const MOVE: &str = "Moving from 1.x";
+pub(crate) const ENCRYPTION: &str = "Encryption keys";
 const DATABASE: &str = "Database";
-const OBJECTS: &str = "File storage";
-const CALLS: &str = "Calls";
-const PUSH: &str = "Push notifications";
-const CONNECTED: &str = "Connected accounts";
+pub(crate) const OBJECTS: &str = "File storage";
+pub(crate) const CALLS: &str = "Calls";
+const MEETINGS: &str = "Meetings";
+pub(crate) const PUSH: &str = "Push notifications";
+pub(crate) const CONNECTED: &str = "Connected accounts";
 const BOTS: &str = "Bots";
 const BACKUPS: &str = "Backups";
 const UPDATES: &str = "Versions and updates";
-const LICENSE: &str = "Commercial license";
+pub(crate) const LICENSE: &str = "Commercial license";
 
 /// What the installer makes up if it isn't set.
 const MADE: &str = "generated";
@@ -557,7 +560,7 @@ pub const SETTINGS: &[Setting] = &[
         "POSTGRES_PASSWORD",
         MADE,
         &[To::Postgres, To::Owner],
-        "The bundled Postgres's administrator. Only the setup and operator containers get it.",
+        "The bundled Postgres's administrator. Only the setup and operator containers get it. After a change run `auloractl install`, because Postgres itself reads it only once.",
     ),
     secret(
         DATABASE,
@@ -762,14 +765,69 @@ pub const SETTINGS: &[Setting] = &[
         &[To::Turn],
         "The relay's realm.",
     ),
+    secret(
+        MEETINGS,
+        "TRANSCRIBER_TOKEN",
+        "",
+        &[To::Server, To::Transcriber],
+        "The secret that the server shares with the transcriber. Without it there are no transcripts. `auloractl transcriber on` makes one. On Coolify, setting it is what turns the transcriber on.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_URL",
+        "http://transcriber:8787",
+        SERVER,
+        "Where the server reaches the transcriber. Set it only for one of your own.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_MEMORY_LIMIT",
+        "2g",
+        &[To::Transcriber],
+        "How much memory the transcriber may use. Its model takes up to 1.5 GB.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_CPUS",
+        "2",
+        &[To::Transcriber],
+        "How many processors it may use. Docker refuses more than the machine has.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_THREADS",
+        "chosen by itself",
+        &[To::Transcriber],
+        "How many threads work on one piece of sound.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_MAX_STREAMS",
+        "32",
+        &[To::Transcriber],
+        "How many voices it takes at the same time.",
+    ),
+    set(
+        MEETINGS,
+        "SUMMARY_ALLOWED_HOSTS",
+        "",
+        PEOPLE,
+        "Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443. A model on this machine is `host.docker.internal:11434`, for example, and has to listen for more than this machine.",
+    ),
     set(
         PUSH,
         "VAPID_PUBLIC_KEY",
-        "",
-        SERVER,
+        "generated",
+        PEOPLE,
         "By this key browsers know the server. Keep the pair from 1.x, and never change it: everyone's browser notifications would end.",
     ),
-    secret(PUSH, "VAPID_PRIVATE_KEY", "", SERVER, "Its private half."),
+    secret(
+        PUSH,
+        "VAPID_PRIVATE_KEY",
+        "generated",
+        SERVER,
+        "Its private half.",
+    ),
     set(
         PUSH,
         "VAPID_SUBJECT",
@@ -783,6 +841,13 @@ pub const SETTINGS: &[Setting] = &[
         "180",
         SERVER,
         "After how many days without use a device gets no more notifications. 0 keeps every device.",
+    ),
+    set(
+        PUSH,
+        "UNIFIEDPUSH_ALLOWED_HOSTS",
+        "",
+        SERVER,
+        "UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Give the push relay the same value.",
     ),
     set(
         PUSH,
@@ -977,6 +1042,13 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         UPDATES,
+        "AULORA_TRANSCRIBER_IMAGE",
+        "the one of 1.x",
+        HOST,
+        "Another image for the transcriber, by digest. It has to speak the same protocol.",
+    ),
+    set(
+        UPDATES,
         "COMPOSE_PROJECT_NAME",
         "aulora",
         HOST,
@@ -987,7 +1059,7 @@ pub const SETTINGS: &[Setting] = &[
         "COMPOSE_PROFILES",
         "",
         HOST,
-        "Optional services: `calls`, `turn` and `vault`, with commas between them.",
+        "Optional services: `calls`, `turn`, `transcriber` and `vault`, with commas between them.",
     ),
     set(
         UPDATES,
@@ -1106,7 +1178,8 @@ pub fn markdown() -> String {
         "# Settings\n\n\
          <!-- Written by `aulora settings` from rust/crates/operator/src/settings.rs. -->\n\n\
          They live in the `.env` file next to `compose.yaml`. After a change run \
-         `docker compose up -d` there.\n\n\
+         `docker compose up -d` there. It starts again exactly what needs the change, and \
+         `docker compose restart` doesn't. `auloractl check` names what still runs without it.\n\n\
          🔒 marks a secret. Aulora never shows or logs one.\n",
     );
     let mut group = "";
@@ -1241,6 +1314,7 @@ mod tests {
             ("backup", To::Backup),
             ("operator", To::Owner),
             ("coturn", To::Turn),
+            ("transcriber", To::Transcriber),
             ("postgres", To::Postgres),
             ("minio", To::Storage),
         ];
@@ -1301,15 +1375,44 @@ mod tests {
         }
     }
 
+    /// Another program is exchanged in this service and nowhere else.
+    #[test]
+    fn the_transcriber_is_off_by_default_and_the_same_in_both_files() {
+        let block = |file: &str| -> (Vec<String>, Vec<String>) {
+            let services = services(file);
+            let lines = services["transcriber"].lines().map(str::trim);
+            let lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
+            let switch = |line: &str| {
+                ["profiles:", "deploy:", "replicas:"]
+                    .iter()
+                    .any(|start| line.starts_with(start))
+            };
+            lines.map(str::to_owned).partition(|line| switch(line))
+        };
+        let (bundled, coolify) = (block(COMPOSE), block(COOLIFY));
+        assert_eq!(bundled.1, coolify.1);
+        assert_eq!(bundled.0, ["profiles: [transcriber]"]);
+        // Coolify starts no profiles, so the token says it there.
+        assert_eq!(coolify.0, ["deploy:", "replicas: 0${TRANSCRIBER_TOKEN:+1}"]);
+        let text = bundled.1.join("\n");
+        for path in ["ingest", "model", "hello"] {
+            assert!(text.contains(&format!("http://server:38200/transcription/{path}")));
+        }
+        assert!(text.contains("mem_limit:") && !text.contains("ports:"));
+    }
+
     #[test]
     fn every_foreign_image_is_pinned() {
         for file in [COMPOSE, COOLIFY] {
             for line in file.lines() {
                 if let Some(image) = line.trim().strip_prefix("image: ") {
                     let pinned = image
+                        .trim_end_matches('}')
                         .split_once("@sha256:")
                         .is_some_and(|(_, digest)| digest.len() == 64);
-                    assert!(pinned || image.starts_with("${AULORA_"), "{image}");
+                    // Ours come from the release, and nothing starts without it.
+                    let released = image.starts_with("${AULORA_") && image.contains("_IMAGE:?");
+                    assert!(pinned || released, "{image}");
                 }
             }
         }
@@ -1385,52 +1488,82 @@ mod tests {
     }
 
     /// Reads the server's source, so that nobody adds a setting and forgets it.
+    /// Any text that looks like a variable's name counts, however it is read.
     #[test]
     fn the_server_reads_only_listed_settings() {
+        // Set in the Compose file itself.
+        const FIXED: [&str; 4] = [
+            "AULORA_LISTEN",
+            "AULORA_SEPARATE_ROLES",
+            "AULORA_TRUSTED_PROXIES",
+            "BACKUP_DIR",
+        ];
+        // The ends of names such as `GITHUB_CLIENT_ID`.
+        const ENDS: [&str; 7] = [
+            "CLIENT_ID",
+            "CLIENT_SECRET",
+            "DISCOVERY_URL",
+            "DISPLAY_NAME",
+            "GROUP_CLAIM",
+            "TENANT_ID",
+            "TRUST_EMAIL",
+        ];
+        // Of the build, its rehearsal and its tests.
+        const BUILD: [&str; 4] = [
+            // Works only for an address on this machine.
+            "AULORA_DRIVE_ENDPOINT",
+            "AULORA_REHEARSE_UNWELL",
+            "AULORA_VERSION",
+            "CARGO_PKG_VERSION",
+        ];
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../backend/src");
         let mut folders = vec![std::path::PathBuf::from(root)];
-        let mut found = 0;
+        let mut found = BTreeSet::new();
+        let mut wrong = BTreeSet::new();
         while let Some(folder) = folders.pop() {
+            // These also run in the containers of `setup`, `backup` and the import.
+            let operations = folder.ends_with("operations") || folder.ends_with("import");
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    folders.push(path);
+                    if !path.ends_with("tests") {
+                        folders.push(path);
+                    }
                     continue;
                 }
-                if path.ends_with("tests.rs") {
+                if path.ends_with("tests.rs") || path.ends_with("main.rs") {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
-                let text = text.split("#[cfg(test)]").next().unwrap();
-                for start in [
-                    "env().get(\"",
-                    "env.get(\"",
-                    "env::var(\"",
-                    "maybe(\"",
-                    "set(\"",
-                ] {
-                    for rest in text.split(start).skip(1) {
-                        let name = rest.split('"').next().unwrap();
-                        let shouted = name.contains('_')
-                            && name
-                                .bytes()
-                                .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit());
-                        // Set in the Compose file itself.
-                        let fixed = [
-                            "AULORA_LISTEN",
-                            "AULORA_SEPARATE_ROLES",
-                            "AULORA_TRUSTED_PROXIES",
-                            "BACKUP_DIR",
-                        ];
-                        let fixed = fixed.contains(&name);
-                        if shouted && !fixed {
-                            found += 1;
-                            assert!(find(name).is_some(), "{name} in {}", path.display());
+                let text = text.replace("\r\n", "\n");
+                let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                for name in text.split('"') {
+                    // One that ends in `_` is only the beginning of a name.
+                    let shouted = name.contains('_')
+                        && !name.ends_with('_')
+                        && name.starts_with(|c: char| c.is_ascii_uppercase())
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit());
+                    let known = FIXED.contains(&name) || ENDS.contains(&name);
+                    if !shouted || known || BUILD.contains(&name) {
+                        continue;
+                    }
+                    found.insert(name.to_owned());
+                    match find(name) {
+                        None => {
+                            wrong.insert(format!("{name} isn't in the list: {}", path.display()));
                         }
+                        Some(setting) if !operations && !setting.to.contains(&To::Server) => {
+                            wrong.insert(format!("{name} doesn't reach the server"));
+                        }
+                        Some(_) => {}
                     }
                 }
             }
         }
-        assert!(found > 30, "the search found only {found} settings");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(found.len() > 60, "only {} settings", found.len());
+        assert!(found.contains("S3_ENDPOINT_URL"));
     }
 }

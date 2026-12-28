@@ -101,6 +101,55 @@ no moderators.
 - Relay sign-ins, with the same variables and limits.
 - No history of calls. An import brings none.
 
+## Meetings
+
+### Can surprise someone
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| An invitation of everyone's role let nobody in. | It invites every member. | People who chose it for a planned call | Look at planned calls that name this role |
+| A planned call in a private channel was in everyone's list. | Only people in the channel see it. | Members who aren't in the channel | Nothing |
+| Whoever was in the channel's call stayed when an invite-only meeting began there. | The first invited person who joins is asked. If they agree, the room is the meeting's, and people who aren't invited are put out and told why. Until then everything stays as it is. | People in the channel at that moment | Plan the meeting without a channel |
+| A setting in the app was enough to send summaries to a model in the own network, or over http. | The host must also be in `SUMMARY_ALLOWED_HOSTS`. Everything else has to be a public https address, also after its name was looked up. | Servers with a model at home. The import and the settings say so | Set `SUMMARY_ALLOWED_HOSTS=ollama:11434`, with the host and port of the service |
+| The key for summaries went to any address that was entered. | A new address needs the key again. | Whoever changes the settings | Enter the key once more |
+
+### Different
+
+| 1.x | 2.0 | Who notices |
+| --- | --- | --- |
+| Invited people needed `ViewScheduledCalls` to see their meeting. | An invitation is enough. | Invited people without that permission |
+| Someone who was turned away could ask again at once by leaving first. | They wait a minute either way. | People who knock |
+| Hidden meetings used up places in the list of past ones. | The list is always full. | People with many meetings |
+| Keeping your voice out of a transcript was only in the app. | The server refuses it too, also from an old app. | Nobody |
+| A lost answer to the transcriber ended that person's transcript. | The same lines again get the same answer. | People with a bad connection to the transcriber |
+| Someone in a timeout could ask for a summary. | They can only read. | People in a timeout |
+| A new summary that was stopped halfway hid the old one. | The old one stays. | Whoever asks for another summary |
+| Turning guests off left them in the call. | They are out at once. | Guests in a call |
+| The names of guests lost look-alike characters. | Only characters that change the text around them go. | Nobody |
+
+### New
+
+| What | Who may |
+| --- | --- |
+| Closing the door of a meeting, so that nobody new gets in without asking | Its hosts |
+| Silencing and removing people in the meeting's call while it runs, except administrators and people with a higher role. It is in the audit log | Its hosts |
+| Seeing why one was put out of a call, and whom to ask to be let in again | Whoever was put out |
+| Searching what was said in all transcripts | `ViewTranscripts` |
+| Exporting a transcript with its summary as Markdown | `ViewTranscripts` |
+| A notice when a meeting opens, when it is planned, changed or cancelled, and when someone knocks | Everyone it concerns, once notifications use it |
+| A copy of a meeting in one's own calendar | Everyone who sees the meeting, once a calendar is connected |
+
+### The same as 1.x
+
+- No repeating meetings. 1.x had none either.
+- Titles, descriptions, names of guests, what was said and summaries are sealed.
+- The limits for meetings, links, guests and transcripts, and all their permissions.
+- Whoever may read transcripts reads all of them.
+- The requests of the transcriber, the prompts for summaries, and their provider and addresses.
+- Transcripts are kept for 30 days unless the settings say otherwise.
+- An import brings meetings, guest links, transcripts and the settings. Links that people have sent go on
+  working. Waiting rooms and guests' visits stay behind, because every call has ended.
+
 ## Identity
 
 | 1.x | 2.0 | Who notices | What an operator can do |
@@ -140,6 +189,7 @@ Google Calendar is new in 2.0, so nothing changes there.
 | An update kept the server running, and only the web page could go back. | The server is away while it is backed up and updated. If the new version doesn't start, the old one and its data come back. | Everyone, for a few minutes. | Update at a quiet time. |
 | Backups ran only with the `backups` profile, and a request from the app did nothing but leave a note. | They run by default, and the runner answers requests. | Operators, who need disk space for them. | `BACKUP_ENABLED=false`, or fewer with `BACKUP_RETENTION`. |
 | A restored server went on sending mail, notifications and webhooks. | It sends nothing until `aulora go-live`, and everyone signs in again. The same goes for a server whose public address changed. | Operators who restore or move a server. | Run `auloractl go-live` after checking it. |
+| A restore overwrote the database. | The old one is kept as the way back. As long as it is there, **deleted files stay in the storage, also after 30 days**. | Whoever deletes something after a restore. Owners get a mail after 14 days. | `auloractl restore --undo`, or `--forget` once nobody needs it. |
 | Postgres, MinIO and the Convex dashboard were open on the machine's ports. | Only the proxy is. | Scripts that connected to them. | Use `docker compose exec`, or publish a port in `compose.override.yaml`. |
 | The bundled Vault kept its keys in memory and lost them on a restart. | It keeps them on disk and has to be unsealed after a restart. | Operators who used `--profile ekm`. | `auloractl vault unseal`. |
 | The bundled relay needed 49160–49200/udp open and `TURN_EXTERNAL_IP` behind NAT. | It needs only 3478, and 5349/tcp for TLS. | Operators with a relay. | Close the range in the firewall and remove the setting. |
@@ -324,7 +374,7 @@ every script. All others keep the limit of 256 KB.
 | --- | --- | --- | --- |
 | `bot.call` in the SDKs reached every Convex function. | The bridge for 1.x has the eight functions behind the SDKs' own methods. Everything else is refused by name. | Bots that use `bot.call`, or speak to Convex without an SDK. | Search the bots' code for `call(` before the move. [The bots guide](../../rust/backend/src/bots/README.md#programs-with-the-old-sdks) says what replaces it. |
 | Bots called the address of Convex. | They call `/bots/v1` at the workspace's address. | Everyone who runs a bot elsewhere. | Set `AULORA_CONVEX_URL` and `AULORA_SITE_URL`. The token stays the same. |
-| The server ran every bot that was switched on. | It runs none until the operator sets `AULORA_HOSTED_BOTS` and a person deploys a revision. | Everyone with a hosted bot. It stands still after the move. | Decide whether this server runs bots, then deploy each of them once. |
+| The server ran every bot that was switched on. | It runs none until the operator sets `AULORA_HOSTED_BOTS` and a person deploys a revision. | Everyone with a hosted bot. **It stands still after the move,** with its code, settings and token. 2.0 comes without a runner, and whether it will get one isn't decided. | The import's report names each of them. Run their programs elsewhere with the same token, or wait for the decision. |
 | A saved file ran within seconds. | Saving makes a revision. It runs after someone deploys it. | People who edit bots. | Nothing. |
 | An AI client could switch bots on and restart them, so what it wrote ran at once. | It writes drafts, and a person deploys them. It can still switch a bot off. | People who work on bots through MCP. | Deploy the revision that the client names. |
 

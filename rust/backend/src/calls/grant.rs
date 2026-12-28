@@ -3,12 +3,13 @@
 //! the answers of commands.
 use super::{
     livekit::{LiveKit, TOKEN_MS},
-    store,
+    store::{self, Seat, Who},
 };
-use crate::{Answer, Env, Result, View, access, administration};
-use aulora_api::calls::{GetGrant, GetRelay, Grant, Granted, Relay, identity};
+use crate::{Answer, Env, Result, State, View, access, administration};
+use aulora_api::calls::{GetGrant, GetRelay, Grant, Granted, Relay};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::hmac;
+use sqlx::PgConnection;
 
 impl Answer for GetGrant {
     async fn run(self, view: &mut View) -> Result<Granted> {
@@ -24,34 +25,57 @@ impl Answer for GetGrant {
         {
             return Ok(Granted::Taken);
         }
-        let call = store::find(db, &self.call).await?;
-        let Some(call) = call.filter(|call| !call.over()) else {
-            return Ok(Granted::Gone);
-        };
-        let settings = access::settings(db).await?;
-        let Some(livekit) = LiveKit::of(&state) else {
-            return Ok(Granted::Off);
-        };
-        if !store::available(&state, &settings, call.kind) {
-            return Ok(Granted::Off);
-        }
-        let rights = store::rights(&state, db, &call, &caller.user, now).await?;
-        let identity = identity(&caller.user, seat.generation);
-        // `now` is from before this view opened. A change that it doesn't see
-        // comes later, and its eviction then refuses this token too.
-        let token = livekit.token(&call.room, &identity, rights, now);
-        Ok(Granted::Grant {
-            grant: Grant {
-                url: livekit.url,
-                token,
-                generation: seat.generation,
-                room: call.room_generation,
-                expires_at: now + TOKEN_MS,
-                server_now: now,
-                rights,
-            },
-        })
+        grant(&state, db, &seat, now).await
     }
+}
+
+/// The way in for a seat, after checking whose it is. `now` has to be read before
+/// the snapshot of `db`. A change that isn't in it comes later, and its eviction
+/// then refuses this token too.
+pub(super) async fn grant(
+    state: &State,
+    db: &mut PgConnection,
+    seat: &Seat,
+    now: i64,
+) -> Result<Granted> {
+    let call = store::find(db, &seat.call).await?;
+    let Some(call) = call.filter(|call| !call.over()) else {
+        return Ok(Granted::Gone);
+    };
+    let settings = access::settings(db).await?;
+    let Some(livekit) = LiveKit::of(state) else {
+        return Ok(Granted::Off);
+    };
+    if !store::available(state, &settings, call.kind) {
+        return Ok(Granted::Off);
+    }
+    let rights = store::rights(state, db, &call, Who::of(seat), now).await?;
+    let token = livekit.token(&call.room, &seat.identity(), rights, now);
+    Ok(Granted::Grant {
+        grant: Grant {
+            url: livekit.url,
+            token,
+            generation: seat.generation,
+            room: call.room_generation,
+            expires_at: now + TOKEN_MS,
+            server_now: now,
+            rights,
+        },
+    })
+}
+
+/// A sign-in for the relay under this name. `None` without a relay.
+pub(super) fn relay_for(env: &Env, name: &str, now: i64) -> Option<Relay> {
+    let (urls, secret, ttl_seconds) = relay(env)?;
+    let expires_at = now / 1000 + ttl_seconds;
+    let (username, credential) = sign_in(secret, name, expires_at);
+    Some(Relay {
+        urls,
+        username,
+        credential,
+        ttl_seconds,
+        expires_at,
+    })
 }
 
 /// The relay's settings, as in 1.x: addresses, the shared secret and how long a
@@ -94,18 +118,7 @@ impl Answer for GetRelay {
         access::browse(view).await?;
         let state = view.state.clone();
         let env = administration::environment(&state, view.db()).await?;
-        let Some((urls, secret, ttl_seconds)) = relay(&env) else {
-            return Ok(None);
-        };
-        let expires_at = view.now / 1000 + ttl_seconds;
-        let (username, credential) = sign_in(secret, view.caller.user.as_str(), expires_at);
-        Ok(Some(Relay {
-            urls,
-            username,
-            credential,
-            ttl_seconds,
-            expires_at,
-        }))
+        Ok(relay_for(&env, view.caller.user.as_str(), view.now))
     }
 }
 

@@ -1,10 +1,11 @@
 //! How a feature plugs in. Each feature exports one [`Module`] and lists it in
 //! [`crate::modules`]. Two features never share a file.
 use crate::{
-    CallWatch, Ctx, Env, Error, MessageHook, Result, Run, State, View,
+    CallWatch, Ctx, Env, Error, MeetingWatch, MessageHook, Result, Run, State, View,
     calls::WatchEntry,
     chat::HookEntry,
     import::{self, Check, Import},
+    meetings,
 };
 use aulora_api::Id;
 use axum::Router;
@@ -234,6 +235,7 @@ pub struct Module {
     pub(crate) kept: Vec<&'static str>,
     pub(crate) capabilities: Vec<Capability>,
     pub(crate) call_watches: Vec<WatchEntry>,
+    pub(crate) meeting_watches: Vec<meetings::WatchEntry>,
     pub(crate) routes: Option<Router<State>>,
     pub(crate) imports: Vec<import::Entry>,
     pub(crate) import_checks: Vec<import::CheckEntry>,
@@ -337,6 +339,11 @@ impl Module {
         self.call_watches.push(WatchEntry::new::<W>());
         self
     }
+    /// Follows meetings, and keeps their copies in people's calendars.
+    pub fn watch_meetings<W: MeetingWatch>(mut self) -> Self {
+        self.meeting_watches.push(meetings::WatchEntry::new::<W>());
+        self
+    }
     /// Plain HTTP, for what can't be a command: sign-in, uploads, callbacks.
     /// Each route checks access itself.
     pub fn routes(mut self, routes: Router<State>) -> Self {
@@ -357,6 +364,7 @@ pub(crate) struct Registry {
     pub message_hooks: Vec<HookEntry>,
     pub capabilities: Vec<String>,
     pub call_watches: Vec<WatchEntry>,
+    pub meeting_watches: Vec<meetings::WatchEntry>,
 }
 
 fn index<T>(
@@ -410,6 +418,10 @@ impl Registry {
             call_watches: modules
                 .iter_mut()
                 .flat_map(|m| m.call_watches.drain(..))
+                .collect(),
+            meeting_watches: modules
+                .iter_mut()
+                .flat_map(|m| m.meeting_watches.drain(..))
                 .collect(),
         }
     }

@@ -6,6 +6,7 @@ mod live;
 mod livekit;
 mod moderation;
 mod rooms;
+mod signal;
 mod stream;
 #[path = "../support/mod.rs"]
 mod support;

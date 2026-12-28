@@ -1,6 +1,7 @@
 //! Waking people's devices when something happens. See the README beside this
 //! file for how other features send a notice.
 mod devices;
+mod meetings;
 mod preferences;
 mod push;
 mod spread;
@@ -25,6 +26,7 @@ pub fn module() -> Module {
         .job::<spread::Deliver>()
         .job::<spread::Sweep>()
         .cleanup::<Personal>()
+        .watch_meetings::<meetings::Reminders>()
         .command::<api::SetLevel>()
         .command::<api::SetMute>()
         .command::<api::SetBroadcasts>()
