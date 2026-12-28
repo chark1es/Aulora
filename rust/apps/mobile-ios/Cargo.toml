@@ -74,6 +74,7 @@ features = [
     "NSDateFormatter",
     "NSDictionary",
     "NSError",
+    "NSFormatter",
     "NSGeometry",
     "NSIndexPath",
     "NSNotification",

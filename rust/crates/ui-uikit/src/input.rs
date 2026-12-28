@@ -16,7 +16,7 @@ use objc2_ui_kit::{
 
 fn knows(object: &AnyObject, what: Sel) -> bool {
     // SAFETY: every object has this method.
-    let knows = unsafe { msg_send![object, respondsToSelector: what] };
+    let knows: bool = unsafe { msg_send![object, respondsToSelector: what] };
     if !knows {
         eprintln!("{} doesn’t know {what}", object.class());
     }
