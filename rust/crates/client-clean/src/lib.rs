@@ -17,6 +17,7 @@ mod heif;
 mod jpeg;
 mod png;
 mod source;
+mod webm;
 mod webp;
 
 pub use edits::{Piece, Plan};
@@ -54,11 +55,11 @@ pub enum Kind {
     Gif,
     /// HEIC and AVIF.
     Heif,
-    /// MP4, MOV, M4V and 3GP.
+    /// MP4, MOV, M4V, 3GP, WebM and Matroska.
     Film,
     /// TIFF and what cameras store without developing it. Never cleaned.
     Raw,
-    /// JPEG XL and JPEG 2000. Never cleaned.
+    /// JPEG XL, JPEG 2000, Photoshop, AVI, WMV and AVCHD. Never cleaned.
     Rare,
 }
 
@@ -173,11 +174,13 @@ async fn look(mut source: Source) -> Outcome {
         // Nobody knows yet what it is, and it can be a photo.
         Err(why) => return Outcome::Uncleanable(Kind::Rare, why),
     };
+    let webm = source.holds(0, webm::SIGNATURE).await == Ok(true);
     let done = match kind {
         Kind::Jpeg => jpeg::pieces(&mut source).await,
         Kind::Png => png::pieces(&mut source).await,
         Kind::Webp => webp::pieces(&mut source).await,
         Kind::Gif => gif::pieces(&mut source).await,
+        Kind::Film if webm => webm::pieces(&mut source).await,
         Kind::Heif | Kind::Film => boxes::pieces(&mut source).await,
         Kind::Raw | Kind::Rare => Err(Why::Unsupported),
     };
@@ -200,20 +203,44 @@ async fn recognise(source: &mut Source) -> Result<Option<Kind>, Why> {
         b"MMOR",
         b"FUJIFILMCCD-RAW",
     ];
+    const RARE: [&[u8]; 2] = [b"8BPS", b"\x30\x26\xb2\x75\x8e\x66\xcf\x11"];
     let start = source.size.min(16);
     let start = source.read(0, start).await?.to_vec();
+    let riff = start.strip_prefix(b"RIFF").and_then(|rest| rest.get(4..8));
     let kind = if start.starts_with(&[0xff, 0xd8, 0xff]) {
         Kind::Jpeg
     } else if start.starts_with(png::SIGNATURE) {
         Kind::Png
     } else if start.starts_with(b"GIF87a") || start.starts_with(b"GIF89a") {
         Kind::Gif
-    } else if start.starts_with(b"RIFF") && start.get(8..12) == Some(b"WEBP") {
+    } else if riff == Some(&b"WEBP"[..]) {
         Kind::Webp
     } else if RAW.iter().any(|raw| start.starts_with(raw)) {
         Kind::Raw
+    } else if start.starts_with(webm::SIGNATURE) {
+        Kind::Film
+    } else if RARE.iter().any(|rare| start.starts_with(rare))
+        || riff == Some(&b"AVI "[..])
+        || is_stream(source).await?
+    {
+        Kind::Rare
     } else {
         return boxes::recognise(source, &start).await;
     };
     Ok(Some(kind))
+}
+
+/// Films of camcorders come in packets of one length, each with the same first byte. Some
+/// have the time before it.
+async fn is_stream(source: &mut Source) -> Result<bool, Why> {
+    for (start, length) in [(0, 188), (4, 192)] {
+        let mut same = source.size > start + 3 * length;
+        for packet in 0..4 {
+            same = same && source.byte(start + packet * length).await? == 0x47;
+        }
+        if same {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
