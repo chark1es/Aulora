@@ -408,6 +408,7 @@ impl Client {
         Some(self.is_shown || self.is_in_call())
     }
 
+    /// From the moment of joining, when the call takes the phone's sound.
     pub(crate) fn is_in_call(&self) -> bool {
         self.call().is_some_and(|own| own.is_on())
     }
@@ -703,15 +704,15 @@ impl Client {
             Act::Mute(true) => {
                 self.calling.wants = false;
                 // Its button goes, and nobody may be heard later because a finger was on it.
-                self.talk(false);
+                self.hold_to_talk(false);
                 self.order(account, Command::Mute(true));
             }
             Act::Mute(false) => self.speak(account),
             Act::Deafen(deafened) => {
-                self.talk(false);
+                self.hold_to_talk(false);
                 self.order(account, Command::Deafen(*deafened));
             }
-            Act::Talk(on) => self.talk(*on),
+            Act::Talk(on) => self.hold_to_talk(*on),
             Act::UndoReduction => {
                 self.order(account, Command::UndoReduction);
             }
@@ -722,7 +723,7 @@ impl Client {
             Act::Adjust => {
                 self.panes.push(account, Pane::Adjust);
             }
-            Act::Hear(user, on) => self.hear(account, user, *on),
+            Act::Hear(user, on) => self.hear_person(account, user, *on),
             Act::PushToTalk(on) => self.push_to_talk(*on),
             Act::Quality(size) => self.choose_quality(*size),
             Act::JoinSeen(on) => self.join_seen(*on),
@@ -832,7 +833,7 @@ impl Client {
     }
 
     /// The button of push-to-talk went down or up.
-    pub(crate) fn talk(&mut self, on: bool) {
+    pub(crate) fn hold_to_talk(&mut self, on: bool) {
         if self.calling.talks == on {
             return;
         }
@@ -846,7 +847,7 @@ impl Client {
     }
 
     /// Whether this person alone hears someone. The others go on hearing them.
-    fn hear(&mut self, account: u64, user: &str, on: bool) {
+    fn hear_person(&mut self, account: u64, user: &str, on: bool) {
         if on {
             self.calling.hushed.remove(user);
             self.calling.told_hushed.remove(user);
@@ -1044,7 +1045,7 @@ impl Client {
             self.calling.camera.forget();
             self.calling.screen.forget();
             self.calling.accepted = None;
-            self.talk(false);
+            self.hold_to_talk(false);
             self.panes
                 .cut(|pane| matches!(pane, Pane::Reveal | Pane::Adjust));
         }
