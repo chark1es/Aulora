@@ -13,10 +13,14 @@ use aulora_feature::{
     account,
     fixtures::{Played, SERVER, id, refusal, workspace},
 };
+use aulora_ui_gpui::features::Feature;
 use gpui::{App, Entity, TestAppContext};
 use serde_json::{Value, json};
 
-use crate::model::{Model, Said, Saving, unsaved_mark};
+use crate::{
+    BoardFeature,
+    model::{Model, Said, Saving, unsaved_mark},
+};
 
 fn card(name: &str, column: &str) -> Value {
     json!({
@@ -123,6 +127,31 @@ fn the_first_view_knows_what_was_said_before_it_was_there(cx: &mut TestAppContex
     let told = Say::Tell("That column is full.".into());
     assert!(stage.says.lock().unwrap().contains(&told));
     assert!(!cx.update(|cx| stage.model.read(cx).busy(cx)));
+}
+
+#[gpui::test]
+fn the_question_before_quitting_names_a_move_without_an_answer(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.open(cx);
+    let feature = BoardFeature::default();
+    let busy = |cx: &mut TestAppContext| cx.update(|cx| feature.busy(SERVER, cx));
+    stage.with(cx, |boards, now| boards.step(&id("c1"), Step::Right, now));
+    // Nobody has looked at a board through this one, and asking doesn't change that.
+    assert_eq!(busy(cx), None);
+    assert!(feature.models.borrow().is_empty());
+    let models = feature.models.clone();
+    models
+        .borrow_mut()
+        .insert(SERVER.into(), stage.model.clone());
+    let said = busy(cx).expect("the move has no answer yet");
+    assert_eq!(said, "Something on a board is still being saved.");
+    assert_eq!(cx.update(|cx| feature.busy("another", cx)), None);
+    stage.server.update(cx, |server, cx| {
+        let why = refusal(Code::Conflict, "That column is full.");
+        server.failed("board.move_card", why, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(busy(cx), None);
 }
 
 #[gpui::test]
