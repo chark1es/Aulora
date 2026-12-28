@@ -248,6 +248,8 @@ fn reported(window: &Window, cx: &App) -> Normal {
 struct Frame {
     normal: Cell<NormalBounds>,
     state: Cell<SavedState>,
+    /// See [`Windows::doubts`].
+    doubts: bool,
 }
 
 impl Frame {
@@ -261,12 +263,17 @@ impl Frame {
         self.normal.set(bounds);
     }
 
-    /// Windows says that a window isn't maximized while it is minimized, and
-    /// only a moment later that nobody sees it. It comes back as it was.
-    fn track_state(&self, window: &Window) {
-        if window.visibility().is_visible() {
-            self.state.set(state_of(window));
+    /// False if the window seems to have got its normal size back, but may only
+    /// be minimized. Then look at it again once it has said whether it is in
+    /// sight. Everything else counts at once, since the window can close now.
+    fn track_state(&self, window: &Window) -> bool {
+        let state = state_of(window);
+        let normal = state == SavedState::Windowed && self.state.get() != state;
+        let clear = !(self.doubts && normal);
+        if clear {
+            self.state.set(state);
         }
+        clear
     }
 }
 
@@ -333,6 +340,10 @@ pub struct Windows<V: 'static> {
     /// Whether the app goes on without a window. A window that is still opening
     /// isn't one yet, since it can fail.
     when_empty: RefCell<Option<WhenEmpty<V>>>,
+    /// Windows says that a window isn't maximized while it is minimized, and
+    /// only a moment later that nobody sees it. It comes back as it was. Other
+    /// systems tell the truth, also about a window behind others.
+    doubts: Cell<bool>,
 }
 
 /// Gets the last window's view, if a window has just closed, and whether another
@@ -358,6 +369,7 @@ impl<V: 'static> Windows<V> {
             snapshot,
             opening: RefCell::default(),
             when_empty: RefCell::default(),
+            doubts: Cell::new(cfg!(target_os = "windows")),
         });
         let group = windows.clone();
         cx.on_window_closed(move |cx, closed| {
@@ -601,16 +613,24 @@ impl<V: 'static> Windows<V> {
         let frame = Rc::new(Frame {
             normal: Cell::new(NormalBounds::new(reported(window, cx))),
             state: Cell::new(state_of(window)),
+            doubts: self.doubts.get(),
         });
         view.update(cx, |_, cx| {
             let (moved, group) = (frame.clone(), self.clone());
             cx.observe_window_bounds(window, move |_, window, cx| {
                 moved.track(window, cx);
                 group.changed(cx);
+                if moved.track_state(window) {
+                    return;
+                }
                 let moved = moved.clone();
                 cx.spawn_in(window, async move |_, cx| {
                     cx.background_executor().timer(SHOWN).await;
-                    let _ = cx.update(|window, _| moved.track_state(window));
+                    let _ = cx.update(|window, _| {
+                        if window.visibility().is_visible() {
+                            moved.state.set(state_of(window));
+                        }
+                    });
                 })
                 .detach();
             })
@@ -802,6 +822,7 @@ mod tests {
     fn a_window_out_of_sight_keeps_the_state_it_comes_back_with(cx: &mut TestAppContext) {
         let scratch = Scratch::new("minimized");
         let windows = scratch.windows(cx);
+        windows.doubts.set(true);
         let handle = open(&windows, cx);
         let toggle = |cx: &mut TestAppContext, width: f32| {
             handle
@@ -823,6 +844,42 @@ mod tests {
         view.simulate_visibility_change(WindowVisibility::Visible);
         cx.simulate_window_resize(handle, size(px(1001.), px(1080.)));
         assert_eq!(state(cx), SavedState::Windowed);
+    }
+
+    #[gpui::test]
+    fn a_window_that_closes_right_after_it_was_filled_reopens_filled(cx: &mut TestAppContext) {
+        for doubts in [true, false] {
+            let scratch = Scratch::new("filled-and-closed");
+            let windows = scratch.windows(cx);
+            windows.doubts.set(doubts);
+            let handle = open(&windows, cx);
+            handle
+                .update(cx, |_, window, _| window.toggle_fullscreen())
+                .unwrap();
+            cx.simulate_window_resize(handle, size(px(1920.), px(1080.)));
+            close(handle, cx);
+            let state = scratch.file().load().unwrap()[0].state;
+            assert_eq!(state, SavedState::FullScreen, "doubts: {doubts}");
+        }
+    }
+
+    /// macOS calls a window hidden as soon as others cover it, or on another Space.
+    #[gpui::test]
+    fn a_covered_window_is_saved_as_it_is(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("covered");
+        let windows = scratch.windows(cx);
+        windows.doubts.set(false);
+        let handle = open(&windows, cx);
+        let view = VisualTestContext::from_window(handle, cx);
+        view.simulate_visibility_change(WindowVisibility::Hidden);
+        for state in [SavedState::FullScreen, SavedState::Windowed] {
+            handle
+                .update(cx, |_, window, _| window.toggle_fullscreen())
+                .unwrap();
+            cx.simulate_window_resize(handle, size(px(1920.), px(1080.)));
+            settle(cx);
+            assert_eq!(scratch.file().load().unwrap()[0].state, state);
+        }
     }
 
     /// Without closing or quitting, as after a crash.
