@@ -2,7 +2,13 @@
 //! never asked.
 mod support;
 
-use aulora_api::{Code, administration::SetStorage, licensing::*};
+use aulora_api::{
+    Code,
+    access::CreateChannel,
+    administration::SetStorage,
+    chat::{Pin, SendMessage},
+    licensing::*,
+};
 use aulora_backend::{execute, run_next};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -44,15 +50,13 @@ async fn licensed() -> Option<Office> {
     Some(office)
 }
 
+/// How many are counted in each month.
 async fn months(office: &Office) -> Vec<(String, i64)> {
     // As the database has it, because a signed-in owner would count too.
-    sqlx::query_as(
-        "SELECT month, (SELECT count(*) FROM license_activity a WHERE a.month = m.month)
-         FROM license_months m ORDER BY month",
-    )
-    .fetch_all(office.server.state.pool())
-    .await
-    .unwrap()
+    sqlx::query_as("SELECT month, count(*) FROM license_activity GROUP BY month ORDER BY month")
+        .fetch_all(office.server.state.pool())
+        .await
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -363,6 +367,10 @@ async fn a_member_counts_once_a_month() {
         months(&office).await,
         [("2027-01".to_owned(), 3), ("2027-02".to_owned(), 1)]
     );
+    // The month is there for its report, although no license could open it.
+    office.drain().await;
+    let february = "SELECT count(*) FROM license_months WHERE month = '2027-02'";
+    assert_eq!(office.number(february).await, 1);
     // After the term nobody counts.
     office.server.advance(90 * DAY);
     office.server.sign_in("lena").await;
@@ -380,10 +388,63 @@ async fn a_request_on_an_old_session_counts_too() {
     let me = "/v2/query/identity.me";
     // The session was noted a moment ago.
     office.post(me, Some(&token), json!({})).await.ok();
-    assert_eq!(months(&office).await, [("2027-01".to_owned(), 0)]);
+    assert!(months(&office).await.is_empty());
     office.server.advance(5 * MINUTE);
     office.post(me, Some(&token), json!({})).await.ok();
     assert_eq!(months(&office).await, [("2027-01".to_owned(), 1)]);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_only_sends_messages_counts_once() {
+    let Some(office) = licensed().await else {
+        return;
+    };
+    let general: CreateChannel =
+        serde_json::from_value(json!({"kind": "text", "name": "general"})).unwrap();
+    let channel = office.run("boss", &general).await.unwrap();
+    // The session was noted when it began, so only the message can count now.
+    let (boss, _) = office.server.sign_in("boss").await;
+    office.sql("DELETE FROM license_activity").await;
+    let send = async |op: &str| {
+        let wire = json!({"channel": channel, "body": "hello"});
+        let message: SendMessage = serde_json::from_value(wire).unwrap();
+        let call = call(op, office.server.now(), &message);
+        execute(&office.server.state, &boss, &call).await
+    };
+    let sent = send("op-1").await.unwrap();
+    assert_eq!(months(&office).await, [("2027-01".to_owned(), 1)]);
+    let row = "SELECT xmin::text::bigint FROM license_activity";
+    let written = office.number(row).await;
+    office.server.advance(MINUTE);
+    let (two, three) = tokio::join!(send("op-2"), send("op-3"));
+    two.unwrap();
+    three.unwrap();
+    // Nothing was written a second time.
+    assert_eq!(office.number(row).await, written);
+
+    // The line about a pin is the server's.
+    office.sql("DELETE FROM license_activity").await;
+    let pin: Pin = serde_json::from_value(json!({"message": sent["id"], "pinned": true})).unwrap();
+    let pin = call("op-pin", office.server.now(), &pin);
+    execute(&office.server.state, &boss, &pin).await.unwrap();
+    assert!(months(&office).await.is_empty());
+
+    // Whatever is stored about the license, a message gets through.
+    for verdict in [
+        json!({"state": "active", "billingModel": "monthly-active-users", "licenseId": "x",
+            "expiresAt": "soon"}),
+        json!({"state": 5}),
+        json!([]),
+    ] {
+        let sql = "UPDATE license SET verdict = $1";
+        let update = sqlx::query(sql).bind(&verdict);
+        update.execute(office.server.state.pool()).await.unwrap();
+        send(&format!("op-{:x}", rand::random::<u32>()))
+            .await
+            .unwrap_or_else(|e| panic!("{verdict}: {e:?}"));
+        assert!(months(&office).await.is_empty(), "{verdict}");
+    }
     office.server.close().await;
 }
 

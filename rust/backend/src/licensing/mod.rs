@@ -8,7 +8,10 @@ mod proof;
 mod refresh;
 mod report;
 
-use crate::{Address, Answer, Caller, Ctx, Error, Handle, Module, Result, State, View, http::Body};
+use crate::{
+    Address, Answer, Caller, Ctx, Error, Handle, Happening, MessageHook, Module, Result, State,
+    View, http::Body,
+};
 use crate::{access, administration, identity, limit, trouble};
 use aulora_api::{
     Id,
@@ -239,32 +242,44 @@ fn month(ms: i64) -> String {
 /// in, shows presence or sends a message, in the same transaction.
 ///
 /// It does nothing for bots, for people who aren't members, and without a
-/// license that is billed by activity. Usually it only reads two rows. An
-/// outage of the licensing server doesn't stop it before the paid term ends.
+/// license that is billed by activity. It writes one row for each person and
+/// month, and otherwise only looks at three. It waits for nobody else, and no
+/// stored value makes it fail. An outage of the licensing server doesn't stop
+/// it before the paid term ends.
 pub(crate) async fn record(db: &mut PgConnection, user: &Id, now: i64) -> Result<()> {
     sqlx::query(
-        "WITH added AS (
-            INSERT INTO license_activity (license_id, month, user_id, at)
-            SELECT l.verdict->>'licenseId', $2, m.user_id, $3
-            FROM license l JOIN members m ON m.user_id = $1 AND m.bot_grants IS NULL
-            WHERE l.verdict->>'state' = 'active' AND l.verdict->>'billingModel' = $4
-            AND l.verdict->>'licenseId' IS NOT NULL AND (l.verdict->>'expiresAt')::bigint > $3
-            AND NOT EXISTS (SELECT 1 FROM license_activity a
-                WHERE a.license_id = l.verdict->>'licenseId' AND a.month = $2
-                AND a.user_id = m.user_id)
-            ON CONFLICT DO NOTHING RETURNING license_id
-         )
-         INSERT INTO license_months (id, license_id, month, created_at)
-         SELECT $5, license_id, $2, $3 FROM added ON CONFLICT DO NOTHING",
+        "INSERT INTO license_activity (license_id, month, user_id, at)
+         SELECT l.verdict->>'licenseId', $2, m.user_id, $3
+         FROM license l JOIN members m ON m.user_id = $1 AND m.bot_grants IS NULL
+         WHERE l.verdict->>'state' = 'active' AND l.verdict->>'billingModel' = $4
+         AND l.verdict->>'licenseId' IS NOT NULL AND l.verdict->'expiresAt' > to_jsonb($3::bigint)
+         AND NOT EXISTS (SELECT 1 FROM license_activity a
+            WHERE a.license_id = l.verdict->>'licenseId' AND a.month = $2
+            AND a.user_id = m.user_id)
+         ON CONFLICT DO NOTHING",
     )
     .bind(user.as_str())
     .bind(month(now))
     .bind(now)
     .bind(BILLED)
-    .bind(crate::new_id(now).as_str())
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// Whoever sends a message is active, also without a request in between.
+struct Senders;
+impl MessageHook for Senders {
+    async fn on(ctx: &mut Ctx, what: &Happening<'_>) -> Result<()> {
+        // The server writes a line about a pin, and nobody sent that.
+        if let Happening::Posted(message) = what
+            && message.system.is_none()
+        {
+            let now = ctx.now;
+            record(ctx.db(), &message.author, now).await?;
+        }
+        Ok(())
+    }
 }
 
 /// [`record`] for a request that must go on whatever happens here. Never use
@@ -393,6 +408,7 @@ pub fn module() -> Module {
         .job::<refresh::Refresh>()
         .job::<refresh::Now>()
         .job::<report::Report>()
+        .message_hook::<Senders>()
         .routes(
             Router::new()
                 .route(path::KEY, post(set_key))
