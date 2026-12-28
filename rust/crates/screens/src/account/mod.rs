@@ -552,7 +552,7 @@ impl Client {
         let may_have_more = !has_none
             || !settings.changed_pages().is_empty()
             || self.sections.people.has_words(account)
-            || self.sections.services.has_words(account)
+            || self.sections.services.has_words(account) != Some(false)
             || comments
             || rescued.any(|(number, _)| *number == account);
         let in_notes = self.sections.notes.has_unsaved(account);

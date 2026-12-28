@@ -6,6 +6,7 @@
 mod connect;
 mod desks;
 mod github;
+mod linked;
 mod meetings;
 mod plan;
 mod seen;
@@ -26,6 +27,7 @@ use aulora_media::{control::JoinTarget, engine::CallView};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::desks::Desks;
+pub use self::linked::Card;
 pub use self::plan::{Choose, Set};
 use crate::{
     Client,
@@ -147,6 +149,10 @@ pub enum Act {
     Browse(String),
     /// One of those in a text.
     Links(Vec<String>),
+    /// Opens what a link in a message leads to, in the app if it can.
+    Follow(String),
+    /// They have read what others will see of a link in their message, and agree.
+    ShowLink,
 }
 
 /// Where the phone is, for days and clock times.
@@ -406,6 +412,18 @@ impl Client {
                 self.open_link(account, links);
                 vec![]
             }
+            Act::Follow(url) => {
+                self.follow_link(account, url);
+                vec![]
+            }
+            Act::ShowLink => self.with_services(|desks, accounts| {
+                let mut out = desks.call(accounts, account, now, |services, accounts, now| {
+                    services.answer_offer(accounts, true, now)
+                });
+                // If the offer is over meanwhile, that says nothing about when to look again.
+                out.join(desks.call(accounts, account, now, Services::tick));
+                out
+            }),
             // The one that is on top looks different, and what is below stays.
             Act::Show(shown) => {
                 self.replace(account, Pane::Repository(shown.clone()));

@@ -94,7 +94,8 @@ fn the_meetings_stand_below_their_days() {
     let gone = json!({"id": "roadmap", "meeting": null});
     phone.tell("meetings", "meeting", gone);
     assert_ne!(phone.title(), "roadmap");
-    phone.answer("/v2/query/meetings.list", json!([]));
+    let gone = json!({"code": "notFound", "message": "Not here."});
+    assert!(phone.reply("/v2/query/meetings.get", 404, &gone));
     assert!(status(&mut phone.client).contains("isn’t here"));
     phone.act(&Action::Back);
     assert_eq!(

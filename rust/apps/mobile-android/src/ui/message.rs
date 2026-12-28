@@ -2,7 +2,10 @@
 //! with it. A screen reader reads the row as a whole, and finds everything that a finger can
 //! press in it in the menu of the message.
 
-use aulora_screens::chat::{Quote, Reaction, Said};
+use aulora_screens::{
+    chat::{Quote, Reaction, Said},
+    services::Card,
+};
 use aulora_tokens::{Scheme, Size, space};
 use aulora_ui_android::{Host, widgets::*};
 use jni::{Env, errors::Result, sys::jint};
@@ -24,10 +27,11 @@ pub const QUOTE: jint = 1;
 pub const BODY: jint = 2;
 pub const PICTURE: jint = 3;
 pub const FILES: jint = 4;
-pub const REACTIONS: jint = 5;
-pub const REPLIES: jint = 6;
-pub const NOTES: jint = 7;
-pub const STATE: jint = 8;
+const CARDS: jint = 5;
+pub const REACTIONS: jint = 6;
+pub const REPLIES: jint = 7;
+pub const NOTES: jint = 8;
+pub const STATE: jint = 9;
 
 // Values of public constants in the Android SDK.
 const GRAVITY_CENTER: jint = 0x11;
@@ -41,6 +45,7 @@ pub struct Ids {
     pub quote: jint,
     pub reaction: jint,
     pub replies: jint,
+    pub card: jint,
 }
 
 pub fn build<'local>(
@@ -99,6 +104,10 @@ pub fn build<'local>(
     let files = style.text(env, context, Size::Ui, palette.text, &style.body)?;
     hide(env, &files)?;
     add(env, &column, &files, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+
+    let cards = LinearLayout::new(env, context)?;
+    cards.set_orientation(env, VERTICAL)?;
+    add(env, &column, &cards, MATCH_PARENT, WRAP_CONTENT, 0.)?;
 
     let scroll = HorizontalScrollView::new(env, context)?;
     let view: &View = scroll.as_ref();
@@ -262,6 +271,59 @@ pub fn show_replies(
     }
     show_if(env, view.as_ref(), words.is_some())?;
     allow_press(env, host, view.as_ref(), words.is_some())
+}
+
+/// What links to GitHub lead to, each on its own below the words.
+pub fn show_cards(
+    env: &mut Env,
+    host: &Host,
+    (number, id): (jint, jint),
+    column: &ViewGroup,
+    cards: &[Card],
+) -> Result<()> {
+    let place = column.get_child_at(env, CARDS)?;
+    show_if(env, &place, !cards.is_empty())?;
+    if cards.is_empty() {
+        return Ok(());
+    }
+    let place = env.cast_local::<LinearLayout>(place)?;
+    let all: &ViewGroup = place.as_ref();
+    let style = &host.style;
+    let palette = style.palette;
+    let context: &Context = host.activity.as_ref();
+    for _ in all.get_child_count(env)?..cards.len() as jint {
+        let card = style.text(env, context, Size::Ui, palette.text, &style.body)?;
+        hide(env, &card)?;
+        make_pressable(env, host, number, &card, id)?;
+        let view: &View = card.as_ref();
+        let shape = style.rounded(env, argb(palette.surface_1), Some((1., palette.control)))?;
+        // The finger has more room than the eye sees.
+        let shape = InsetDrawable::new(env, &shape, style.px(space(1)))?;
+        view.set_background(env, &shape)?;
+        // A new background takes the padding away.
+        style.pad(env, view, 4, 3)?;
+        view.set_minimum_height(env, style.px(TARGET))?;
+        view.set_clickable(env, true)?;
+        add(env, &place, &card, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+    }
+    for at in 0..all.get_child_count(env)? {
+        let view = all.get_child_at(env, at)?;
+        let card = cards.get(at as usize);
+        show_if(env, &view, card.is_some())?;
+        if let Some(card) = card {
+            put(env, all, at, &card_text(card))?;
+        }
+    }
+    Ok(())
+}
+
+fn card_text(card: &Card) -> String {
+    format!("{}\n{}", card.title, card.about)
+}
+
+/// The card that stands in the pressed view. Others can have come and gone since it was drawn.
+pub fn pressed_card<'a>(text: &str, cards: &'a [Card]) -> Option<&'a Card> {
+    cards.iter().find(|card| card_text(card) == text)
 }
 
 /// The emojis below a message, in one line that scrolls sideways.

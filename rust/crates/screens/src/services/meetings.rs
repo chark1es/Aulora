@@ -2,7 +2,7 @@
 //! form with everything below its texts.
 
 use aulora_api::{
-    Id,
+    Code, Id,
     calendar::COPY_NOTICE,
     connections::{Access, Service},
     meetings::{Meeting, MeetingStatus, WaitingKind},
@@ -177,11 +177,19 @@ impl Seen<'_> {
         let mut list = self.list(numbers, format!("meeting {id}"));
         let Some(one) = meetings.get(id) else {
             let mut view = listed("Meeting", None, list);
-            let waits = meetings.at().is_none() && services.is_online();
-            let status = match self.age() {
-                Some(age) => age,
-                None if waits || meetings.is_loading_past() => "Loading…".into(),
-                None => GONE.into(),
+            let search = meetings.search(id);
+            let problem = search.and_then(|search| search.problem());
+            // Nobody says whether there is none, or whether this person may not see it.
+            let is_refused = |code| matches!(code, Code::Denied | Code::NotFound);
+            let status = match (self.age(), problem) {
+                (Some(age), _) => age,
+                (None, None) => "Loading…".into(),
+                (None, Some(why)) if is_refused(why.code) => GONE.into(),
+                (None, Some(why)) => {
+                    let again = self.act(Act::Refresh);
+                    view.shape.buttons.push(Button::main(again, "Try again"));
+                    why.message.clone()
+                }
             };
             view.status = Some(status);
             return view;

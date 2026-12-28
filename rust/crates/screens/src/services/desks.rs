@@ -1,10 +1,6 @@
 //! `aulora-connections` for every account that is signed in, and what is half done on its screens.
 
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use aulora_account::{Account, Accounts, Now, Told};
 use aulora_api::{
@@ -20,6 +16,7 @@ use aulora_connections::{Back, Say, Services, Shown, Step, Subject, comment_draf
 use super::{
     Act, Pane, Text, action,
     github::is_asked,
+    linked::offering,
     plan::{Command, DRAFT, Plan, Set},
     seen::Drawn,
 };
@@ -69,8 +66,6 @@ pub(crate) struct Desk {
     /// They were asked whose account came back from the browser.
     pub asks: bool,
     drawn: RefCell<Drawn>,
-    /// The meetings that were looked for among those that are over.
-    looked: BTreeSet<Id>,
     wake: Option<u64>,
     /// When the form is written down.
     keep_at: Option<u64>,
@@ -96,7 +91,6 @@ impl Desk {
             comments: BTreeMap::new(),
             asks: false,
             drawn: RefCell::default(),
-            looked: BTreeSet::new(),
             wake: None,
             keep_at: None,
             minute: None,
@@ -135,8 +129,15 @@ impl Desk {
                 Say::Enter(meeting) => out.enters.push((account, meeting)),
                 // Whatever is open is drawn after every call.
                 Say::Changed(_) => {}
-                // Calendars and transcripts have no screens on the phones yet.
-                Say::Remind(_) | Say::Forget(_) | Say::Exported { .. } => {}
+                Say::Offer { question, .. } => {
+                    let pane = crate::Pane::Ask(Box::new(offering(account, question)));
+                    out.opens.push((account, pane));
+                }
+                Say::NotOffered { why, .. } => out.tells.push(why),
+                // The system shows the reminders by itself, also while the app is stopped.
+                Say::Remind(_) | Say::Forget(_) => {}
+                // Transcripts have no screens on the phones.
+                Say::Exported { .. } => {}
             }
         }
         self.settle(account, &mut out);
@@ -371,10 +372,14 @@ impl Desks {
         self.0.keys().copied().collect()
     }
 
-    /// Whether something is filled in here and not sent. It goes with the account.
-    pub fn has_words(&self, account: u64) -> bool {
-        self.of(account)
-            .is_some_and(|desk| desk.has_draft() || !desk.comments.is_empty())
+    /// Whether something is written here and not sent, also before this start. It goes with the
+    /// account. Nothing as long as nobody knows.
+    pub fn has_words(&self, account: u64) -> Option<bool> {
+        let desk = self.of(account)?;
+        if desk.has_draft() || !desk.comments.is_empty() {
+            return Some(true);
+        }
+        desk.services.has_drafts()
     }
 
     /// Lets the services of an account decide something.
@@ -449,22 +454,7 @@ impl Desks {
         }
         let meetings = desk.services.meetings();
         let wants_past = open.contains(&Pane::Past) && !desk.open.contains(&Pane::Past);
-        let mut reads = wants_past && meetings.past().is_empty();
-        // It can be one of those that are over. Nobody says so before all others are here.
-        for pane in &open {
-            if let Pane::Meeting(id) = pane
-                && meetings.is_live()
-                && meetings.get(id).is_none()
-                && desk.looked.insert(id.clone())
-            {
-                reads = true;
-            }
-        }
-        desk.looked.retain(|id| {
-            let mut open = open.iter();
-            open.any(|pane| matches!(pane, Pane::Meeting(own) if own == id))
-        });
-        reads &= !desk.services.meetings().is_loading_past();
+        let reads = wants_past && meetings.past().is_empty() && !meetings.is_loading_past();
         // Whoever comes to a screen, also from another one on top of it, sees what is new.
         let is_new = |pane: &Pane| desk.front.as_ref() != Some(pane) || !desk.open.contains(pane);
         let mut wants = match &front {
@@ -651,6 +641,8 @@ enum Read {
     Affected,
     /// Has the server ask GitHub what waits.
     Queue,
+    /// One that no list here has.
+    Meeting(Id),
     Owners,
     Repositories(u64),
     Items(Shown),
@@ -666,6 +658,7 @@ impl Read {
             Self::Links => services.refresh_links(accounts, now),
             Self::Affected => services.open_affected(accounts, now),
             Self::Queue => services.sync_queue(accounts, now),
+            Self::Meeting(id) => services.open_meeting(accounts, &id, again, now),
             Self::Owners => services.open_owners(accounts, again, now),
             Self::Repositories(owner) => services.open_repositories(accounts, owner, again, now),
             Self::Items(shown) => services.open_items(accounts, &shown, again, now),
@@ -688,6 +681,7 @@ impl Desk {
     fn news(&self, pane: &Pane) -> Vec<Read> {
         match pane {
             Pane::Connections => vec![Read::Links],
+            Pane::Meeting(id) => vec![Read::Meeting(id.clone())],
             Pane::Leave(Service::GoogleDrive) => vec![Read::Affected],
             Pane::Repositories => {
                 let mut reads = vec![Read::Owners];
@@ -704,6 +698,14 @@ impl Desk {
     /// What this screen needs and nobody has asked for yet, such as because the connection
     /// wasn't known before.
     fn misses(&self, pane: &Pane) -> Vec<Read> {
+        if let Pane::Meeting(id) = pane {
+            // Nobody says that one is missing before all others are here.
+            let meetings = self.services.meetings();
+            let is_missing = meetings.is_live() && meetings.get(id).is_none();
+            let asks = is_missing && meetings.search(id).is_none();
+            let one = asks.then(|| Read::Meeting(id.clone()));
+            return one.into_iter().collect();
+        }
         if self.services.links().active(Service::Github).is_none() {
             return vec![];
         }
