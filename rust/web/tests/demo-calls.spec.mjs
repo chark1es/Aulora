@@ -340,7 +340,7 @@ test("a shared screen goes in front, and one can put somebody there", async ({
 }) => {
   const calls = await arrive(page, server, rust);
   const { tiles } = await onStage(page, calls);
-  const front = page.locator(".tile.front");
+  const front = page.locator(".seat.front");
   await expect(front).toHaveCount(0);
   await calls.change(calls.call(seated(), { sharer: "mira" }));
   await expect(tiles).toHaveText([/Mira Solen's screen/, /Mira Solen/, /Eli Rowan/]);
