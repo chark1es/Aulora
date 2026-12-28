@@ -54,7 +54,7 @@ or with real accounts at Google, GitHub or Apple yet.**
 | Milestone | Left to do |
 | --- | --- |
 | M0 · Prove the risky parts | Checkpoint B on real computers, the call between two devices (M0e), the live tests with Google (M0d, M0f), and the owner's sign-off |
-| M1 · Desktop shell and import | What needs real computers: frame times, screen readers, input methods, several displays |
+| M1 · Desktop shell and import | What needs real computers: frame times, screen readers, input methods, several displays. [Each demand and its test](desktop-gate.md), also for the desktop's part of M3 and M5 |
 | M2 · Accounts, sync and migration | The reviews' findings. The last release of 1.x in `RELEASE`, then a rehearsal with it |
 | M3 · Chat and meetings | The reviews' findings. Two real devices in a call, and a forced relay on a real network |
 | M4 · Work screens | The reviews' findings. Google Drive and Microsoft Office for real |

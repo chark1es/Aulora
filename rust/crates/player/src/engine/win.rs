@@ -1,12 +1,20 @@
 //! Media Foundation, with the engine that Edge once played its films with. All of it lives in
 //! one thread, see `thread`.
 
-use std::{os::windows::ffi::OsStrExt as _, path::Path};
+use std::{
+    ffi::c_void,
+    os::windows::ffi::OsStrExt as _,
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
 
 use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library};
 use windows::{
     Win32::{
-        Foundation::{RECT, S_OK},
+        Foundation::{
+            E_NOTIMPL, RECT, S_FALSE, S_OK, STG_E_ACCESSDENIED, STG_E_INVALIDPOINTER,
+            STG_E_READFAULT, STG_E_SEEKERROR,
+        },
         Graphics::Imaging::{
             CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
             WICBitmapCacheOnDemand,
@@ -21,13 +29,16 @@ use windows::{
         },
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-            CoUninitialize,
+            CoUninitialize, ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE, STATFLAG,
+            STATSTG, STGC, STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END,
+            STREAM_SEEK_SET,
         },
     },
     core::{BSTR, HRESULT, IUnknown, Interface as _, PCWSTR},
 };
 
-use crate::{Engine, Frame, Kind, Look, Order, Problem, State, fitting};
+use super::Input;
+use crate::{Engine, Frame, Kind, Look, Order, Problem, State, coming::Reader, fitting};
 
 /// Four bytes for each point: blue, green, red and one that means nothing.
 const BGRA: u32 = 87;
@@ -45,6 +56,114 @@ type CreateFile = unsafe extern "system" fn(
     PCWSTR,
     *mut Option<IMFByteStream>,
 ) -> HRESULT;
+type CreateFromStream =
+    unsafe extern "system" fn(*mut c_void, *mut Option<IMFByteStream>) -> HRESULT;
+
+/// A file that is still coming, as Windows reads one. Media Foundation asks from threads of its
+/// own, which may wait.
+#[windows_core::implement(IStream)]
+struct Parts {
+    reader: Reader,
+    at: Mutex<u64>,
+}
+
+impl ISequentialStream_Impl for Parts_Impl {
+    fn Read(&self, into: *mut c_void, wanted: u32, read: *mut u32) -> HRESULT {
+        if into.is_null() {
+            return STG_E_INVALIDPOINTER;
+        }
+        // SAFETY: whoever calls gives room for as many bytes. What is in there means nothing
+        // yet, so it is written once before it counts as bytes.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let into = unsafe {
+            into.write_bytes(0, wanted as usize);
+            std::slice::from_raw_parts_mut(into.cast::<u8>(), wanted as usize)
+        };
+        let mut at = self.at.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(count) = self.reader.fill(*at, into) else {
+            return STG_E_READFAULT;
+        };
+        *at += count as u64;
+        if !read.is_null() {
+            // SAFETY: it is a number of whoever calls, or nothing.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe { read.write(count as u32) };
+        }
+        if count < into.len() { S_FALSE } else { S_OK }
+    }
+
+    fn Write(&self, _: *const c_void, _: u32, _: *mut u32) -> HRESULT {
+        STG_E_ACCESSDENIED
+    }
+}
+
+impl IStream_Impl for Parts_Impl {
+    fn Seek(&self, by: i64, from: STREAM_SEEK, now: *mut u64) -> windows_core::Result<()> {
+        let mut at = self.at.lock().unwrap_or_else(PoisonError::into_inner);
+        let to = match from {
+            STREAM_SEEK_SET => u64::try_from(by).ok(),
+            STREAM_SEEK_CUR => at.checked_add_signed(by),
+            STREAM_SEEK_END => self.reader.size().checked_add_signed(by),
+            _ => None,
+        };
+        *at = to.ok_or(STG_E_SEEKERROR)?;
+        if !now.is_null() {
+            // SAFETY: it is a number of whoever calls, or nothing.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe { now.write(*at) };
+        }
+        Ok(())
+    }
+
+    fn SetSize(&self, _: u64) -> windows_core::Result<()> {
+        Err(STG_E_ACCESSDENIED.into())
+    }
+
+    fn CopyTo(
+        &self,
+        _: windows_core::Ref<IStream>,
+        _: u64,
+        _: *mut u64,
+        _: *mut u64,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Commit(&self, _: &STGC) -> windows_core::Result<()> {
+        Ok(())
+    }
+
+    fn Revert(&self) -> windows_core::Result<()> {
+        Ok(())
+    }
+
+    fn LockRegion(&self, _: u64, _: u64, _: &LOCKTYPE) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn UnlockRegion(&self, _: u64, _: u64, _: u32) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Stat(&self, about: *mut STATSTG, _: &STATFLAG) -> windows_core::Result<()> {
+        if about.is_null() {
+            return Err(STG_E_INVALIDPOINTER.into());
+        }
+        let own = STATSTG {
+            r#type: STGTY_STREAM.0.cast_unsigned(),
+            cbSize: self.reader.size(),
+            ..STATSTG::default()
+        };
+        // SAFETY: room for one of these, of whoever calls. It has no name to free.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { about.write(own) };
+        Ok(())
+    }
+
+    fn Clone(&self) -> windows_core::Result<IStream> {
+        Err(E_NOTIMPL.into())
+    }
+}
 
 /// Media Foundation itself. Some editions of Windows come without it, and the app has to start
 /// there too, so it is looked for only here.
@@ -110,6 +229,22 @@ impl Foundation {
     }
 }
 
+impl Foundation {
+    fn parts(&self, reader: Reader) -> Option<IMFByteStream> {
+        let at = Mutex::new(0);
+        let stream: IStream = Parts { reader, at }.into();
+        // SAFETY: as in `attributes`. It takes a share of the stream for itself.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe {
+            let name = b"MFCreateMFByteStreamOnStream\0";
+            let create = *self.library.get::<CreateFromStream>(name).ok()?;
+            let mut made = None;
+            create(stream.as_raw(), &raw mut made).ok().ok()?;
+            made
+        }
+    }
+}
+
 impl Drop for Foundation {
     fn drop(&mut self) {
         // SAFETY: it belongs to the start in this thread, and nothing of it is left by now.
@@ -147,10 +282,14 @@ pub struct Windows {
 }
 
 impl Windows {
-    pub fn open(path: &Path, kind: &Kind) -> Result<Self, Problem> {
+    pub fn open(input: Input, kind: &Kind) -> Result<Self, Problem> {
         let foundation = Foundation::start()?;
         let attributes = foundation.attributes().ok_or(Problem::Nothing)?;
-        let file = foundation.file(path).ok_or(Problem::Unread)?;
+        let file = match input {
+            Input::File(path) => foundation.file(&path),
+            Input::Parts(reader) => foundation.parts(reader),
+        };
+        let file = file.ok_or(Problem::Unread)?;
         // Only its ending counts. The engine never opens it, since it gets the open file.
         let name = BSTR::from(format!("aulora.{}", kind.ending));
         // SAFETY: all objects are live and belong to this thread. The engine keeps those that
@@ -328,5 +467,33 @@ impl Drop for Windows {
         // SAFETY: a last order to a live engine. It lets go of the file with it.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let _ = unsafe { self.engine.Shutdown() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{coming::tests::while_it_comes, kind::samples};
+
+    /// Some editions of Windows come without Media Foundation. Then this shows nothing.
+    #[test]
+    fn media_foundation_reads_a_file_while_it_comes() {
+        let sound = samples::silence();
+        let size = sound.len();
+        let read = while_it_comes("foundation", &sound, 1_000, move |reader| {
+            let foundation = Foundation::start().ok()?;
+            let file = foundation.parts(reader).unwrap();
+            let (mut bytes, mut count) = (vec![0; size + 10], 0);
+            // SAFETY: a live stream, and room for as many bytes as it is told.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe {
+                assert_eq!(file.GetLength().unwrap(), size as u64);
+                file.SetCurrentPosition(40).unwrap();
+                file.Read(&mut bytes, &raw mut count).unwrap();
+            }
+            bytes.truncate(count as usize);
+            Some(bytes)
+        });
+        assert!(read.is_none_or(|read| read == sound[40..]));
     }
 }

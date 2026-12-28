@@ -14,8 +14,12 @@
    they arrive.
 2. `look_at(path)` reads the finished copy and returns its `Kind`, or why no player gets it.
    `finish(kind.ending)` gives it the right ending.
-3. `View::new(host, focus, id, name, copy, kind, cx)` is an entity that draws the film and its controls. Drop it when
-   the tab closes or access ends: then it is silent, and the copy is gone.
+   To play while it loads, wrap the copy into `Coming::new(copy, size, part)`, `put` the parts in any order, and ask
+   `next` which one should come: the one that somebody waits for, or else the one after the last. `look_at` says what
+   is in it as soon as the parts are here that it takes. After the last part `finish` gives the copy back.
+3. `View::new(host, focus, id, name, source, kind, cx)` is an entity that draws the film and its controls. Drop it when
+   the tab closes or access ends: then it is silent, and the copy is gone. The source is a copy or a `Coming`. For the
+   second, call `arrived` with the finished copy. A player that couldn't begin with the parts begins then.
 
 `clear(place)` takes away every copy that no app needs any more, such as after a crash. An app holds a lock in each
 folder, and the system ends it with the app. Where nobody can tell, a copy goes after 24 hours. Call it at the start and
@@ -34,9 +38,22 @@ program shows, except from accounts that are still here.
   asks to be sent elsewhere.
 - "Open with another app" uses an ending from the same list, so the file opens as sound or video and never starts.
 
+## While it loads
+
+Each system asks for bytes in threads of its own, and a missing part makes that thread wait. `coming.rs` has the waiting,
+and each player a small adapter: `appsrc` for GStreamer, an `IStream` for Media Foundation, and an
+`AVAssetResourceLoaderDelegate` for AVFoundation. When a player goes, whoever still waits is let go first.
+
+The check for parts that are elsewhere is the same. A film only reaches a player once all of its boxes are known, so one
+in thousands of pieces plays after all of it is here.
+
 ## Tests
 
 With the feature `fixtures`, call `fixtures::played()` first: from then on no system player is used in that thread, and
 the test sees each order and says what the player answers. `fixtures::samples` makes small files.
+
+On each system one test reads a short sound through its adapter while the parts come. On Windows it shows nothing if
+Media Foundation is missing. On Linux it needs GStreamer. CI installs that and sets `AULORA_GSTREAMER`, so the test fails
+if it isn't there.
 
 What only real computers can show: whether each system plays each format, and how smooth a film is.

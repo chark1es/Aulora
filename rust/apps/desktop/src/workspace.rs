@@ -4,6 +4,7 @@
 mod closed;
 mod invite;
 mod menu;
+mod moves;
 #[cfg(test)]
 mod tests;
 mod there;
@@ -132,6 +133,16 @@ impl Screen for WorkspaceScreen {
     fn revision(&self, _: &App) -> u64 {
         0
     }
+    fn part(&self, focus: Option<&FocusHandle>, cx: &App) -> Option<String> {
+        let view = self.0.read(cx);
+        view.chat.as_ref()?.read(cx).part(focus, cx)
+    }
+    fn come_back(&self, part: &str, cx: &mut App) {
+        self.0.update(cx, |view, cx| {
+            view.part = Some(part.to_owned());
+            view.go_back(cx);
+        });
+    }
     fn find(&self, w: &mut Window, cx: &mut App) -> bool {
         let chat = self.0.read(cx).chat.clone();
         chat.is_some_and(|chat| chat.update(cx, |chat, cx| chat.find(w, cx)))
@@ -162,6 +173,9 @@ struct WorkspaceView {
     /// Who is there, beside the names.
     there: Option<There>,
     menu: Option<menu::Shown>,
+    /// Where someone was before the window closed, until that is there again.
+    part: Option<String>,
+    moves: moves::Moves,
     acting: Acting,
     _follows: Vec<Subscription>,
 }
@@ -205,6 +219,11 @@ fn spoken(entry: &Entry, unread: Option<&Unread>, signs: &[String]) -> SharedStr
 /// Mentions, and threads with one, as in the server's own badge.
 fn for_you(unread: &Unread) -> u32 {
     unread.mentions + unread.threads
+}
+
+/// Whether it has channels, whose order is the same for everybody.
+fn is_shared(kind: &GroupKind) -> bool {
+    matches!(kind, GroupKind::Channels | GroupKind::Category(_))
 }
 
 /// Names a group for as long as it is there, also after it got another name.
@@ -308,6 +327,8 @@ impl WorkspaceView {
             closed: None,
             there: None,
             menu: None,
+            part: None,
+            moves: moves::Moves::default(),
             acting: Acting::default(),
         }
     }
@@ -352,6 +373,16 @@ impl WorkspaceView {
         {
             self.go_to(message, cx);
         }
+        self.go_back(cx);
+    }
+
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = &self.chat
+            && let Some(part) = self.part.take()
+        {
+            chat.update(cx, |chat, cx| chat.come_back(&part, cx));
+        }
+        cx.notify();
     }
 
     /// What all tabs of the account share.
@@ -363,6 +394,7 @@ impl WorkspaceView {
         }
         self.look_away(cx);
         self.menu = None;
+        self.moves = moves::Moves::default();
         self.closed = access.map(|access| {
             self.there = Some(There::new(&access, cx));
             let closed = Closed::of(&access, cx);
@@ -387,8 +419,12 @@ impl WorkspaceView {
                 |closed| closed.has(&key),
             )
         };
-        let groups = matching(account.lists.groups(), &phrase).into_iter();
+        let mut groups = matching(account.lists.groups(), &phrase);
+        if self.orders(cx) {
+            groups = self.ordered(account, groups);
+        }
         groups
+            .into_iter()
             .map(|group| {
                 let open = searches || !is_closed(&group);
                 (group, open)
@@ -467,6 +503,7 @@ impl WorkspaceView {
         account: &Account,
         entry: Entry,
         muted: &BTreeSet<Id>,
+        moves: Option<moves::Spot>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let colors = self.host.colors(cx);
@@ -498,7 +535,8 @@ impl WorkspaceView {
         let inside = call.filter(|_| is_voice);
         let inside = inside.map(|call| there::inside(there, account, call, &self.host, cx));
         let channel = entry.id.clone();
-        let row = kit::led(colors, id, lead, entry.title, spoken, look)
+        let title: SharedString = entry.title.into();
+        let row = kit::led(colors, id, lead, title.clone(), spoken, look)
             // Whoever is in a voice channel is below it.
             .when(call.is_some() && !is_voice, |x| {
                 x.child(kit::sign(colors, "headphones", 4))
@@ -507,7 +545,12 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 this.go(&channel, event, w, cx);
             }));
-        let row = self.with_menu(row, Of::Channel(entry.id), cx);
+        let of = Of::Channel(entry.id);
+        let row = match moves {
+            Some(spot) => self.movable(row, account.number, of.clone(), title, spot, cx),
+            None => row,
+        };
+        let row = self.with_menu(row, of, cx);
         match inside {
             Some(inside) => div()
                 .flex()
@@ -578,16 +621,41 @@ impl WorkspaceView {
             .to_lowercase()
             .contains(&phrase.trim().to_lowercase());
         let for_you = named.then(|| self.for_you(account, cx));
-        let groups = groups.into_iter().map(|(group, open)| {
+        let orders = self.orders(cx);
+        let last = groups.iter().rposition(|(group, _)| is_shared(&group.kind));
+        let groups = groups.into_iter().enumerate().map(|(at, (group, open))| {
+            let orders = orders && is_shared(&group.kind);
+            let category = match &group.kind {
+                GroupKind::Category(id) => Some(id.clone()),
+                _ => None,
+            };
+            let first = group.channels.first().map(|entry| entry.id.clone());
             let rows = group.channels.into_iter().filter(|_| open);
             let rows: Vec<_> = rows
-                .map(|entry| self.row(account, entry, &muted, cx))
+                .map(|entry| {
+                    let spot = moves::Spot::Row(category.clone(), entry.id.clone());
+                    self.row(account, entry, &muted, orders.then_some(spot), cx)
+                })
                 .collect();
             let kind = group.kind.clone();
-            let head = kit::fold(colors, id(&key_of(&kind)), group.title, open)
+            let title: SharedString = group.title.into();
+            let head = kit::fold(colors, id(&key_of(&kind)), title.clone(), open)
                 .on_click(cx.listener(move |this, _, _, cx| this.turn(&kind, cx)));
-            let head = self.with_menu(head, Of::Group(group.kind), cx);
-            div().flex().flex_col().child(head).children(rows)
+            let of = Of::Group(group.kind);
+            let head = if orders {
+                let spot = moves::Spot::Head(category.clone(), first);
+                self.movable(head, account.number, of.clone(), title, spot, cx)
+            } else {
+                head
+            };
+            let head = self.with_menu(head, of, cx);
+            let end = orders.then(|| self.end_of(account.number, category, Some(at) == last, cx));
+            div()
+                .flex()
+                .flex_col()
+                .child(head)
+                .children(rows)
+                .children(end)
         });
         let groups: Vec<_> = groups.collect();
         let past = self.people.read(cx).past_work(Some(account.number)).len();

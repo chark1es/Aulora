@@ -15,14 +15,17 @@ use crate::{
 use aulora_account::{Bytes, Do, Event, Kept, Saved, fixtures};
 use aulora_api::{
     Code, Failure, Server,
-    access::Permission,
-    attachments::Discard,
+    access::{Permission, Permissions},
+    attachments::{Discard, PART},
     chat::{ChannelSnapshot, Located, Mentions, Reaction, Replies, ThreadView, Window as Messages},
 };
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_client_chat::{text::Unsendable, unread::Total};
 use aulora_client_update::Phase;
-use aulora_ui_gpui::Shell;
+use aulora_ui_gpui::{
+    Shell,
+    settings::{Settings, System},
+};
 use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
 use jiff::civil::date;
 use serde_json::{Value, json};
@@ -378,13 +381,17 @@ impl Stage {
         self.answer("chat.locate", &located, cx);
     }
 
-    /// Everything that a screen reader finds in the window.
+    /// Everything that a screen reader finds in the window. On every page that a test looks at,
+    /// whatever can be used says what it is and what it does.
     pub(crate) fn page(&self, cx: &mut TestAppContext) -> String {
         let mut view = VisualTestContext::from_window(self.window.into(), cx);
-        view.update(|w, cx| {
+        let page = view.update(|w, cx| {
             w.simulate_next_frame(cx);
             w.debug_a11y_tree_json().unwrap()
-        })
+        });
+        let silent = silent(&page);
+        assert!(silent.is_empty(), "without a role or a name: {silent:#?}");
+        page
     }
 
     pub(crate) fn press(&self, keys: &'static str, cx: &mut TestAppContext) {
@@ -443,6 +450,42 @@ impl Stage {
         let own = self.frames.iter().filter(|frame| frame["name"] == name);
         own.collect()
     }
+}
+
+/// What can be used in this window, and has no role or no name for a screen reader.
+fn silent(page: &str) -> Vec<String> {
+    let page: Value = serde_json::from_str(page).unwrap();
+    let nodes = page["nodes"].as_object().unwrap();
+    let mut silent = vec![];
+    for whole in nodes.values() {
+        let node = &whole["aria"];
+        // A status is empty until it has news.
+        if node["on_action"].is_null() || node["role"] == "Status" {
+            continue;
+        }
+        let role = node["role"].as_str().unwrap_or_default();
+        let name = node["label"].as_str().unwrap_or_default();
+        if name.trim().is_empty() || matches!(role, "" | "GenericContainer" | "Unknown") {
+            // It also says where in the code it comes from.
+            silent.push(whole.to_string());
+        }
+    }
+    silent
+}
+
+#[test]
+fn what_can_be_used_has_a_role_and_a_name() {
+    let node = |role: &str, label: &str, acts: Value| {
+        let page = json!({"nodes": {"1": {"aria": {"role": role, "label": label,
+            "on_action": acts}}}});
+        silent(&page.to_string()).len()
+    };
+    let acts = || json!(["Click"]);
+    assert_eq!(node("Button", "Send", acts()), 0);
+    assert_eq!(node("Button", " ", acts()), 1);
+    assert_eq!(node("GenericContainer", "Send", acts()), 1);
+    assert_eq!(node("Status", "", acts()), 0);
+    assert_eq!(node("GenericContainer", "", Value::Null), 0);
 }
 
 #[test]
@@ -1670,6 +1713,104 @@ fn a_film_plays_in_its_row_until_a_call_begins_or_its_message_goes(cx: &mut Test
     assert!(!player.is_open() && !copy.exists());
 }
 
+/// Somebody plays a film that comes in three parts and describes itself at its end. Its first
+/// part and its last are here now, and it returns the one between them.
+fn half_a_film(stage: &mut Stage, cx: &mut TestAppContext) -> Vec<u8> {
+    use aulora_player::fixtures;
+    // From here on no player of this computer is asked.
+    assert!(fixtures::played().is_empty());
+    let part = usize::try_from(PART).unwrap();
+    let film = fixtures::samples::long_film(2 * part);
+    let theirs = Message {
+        attachments: vec![id("f1")],
+        ..message(1, "theo", "The lake")
+    };
+    stage.has(vec![theirs], 1, cx);
+    stage.name_everyone(cx);
+    let about = json!([{"id": "f1", "uploader": "theo", "size": film.len(), "name": "lake.mp4",
+        "mime": "video/mp4", "dimensions": null, "blurhash": null, "createdAt": 0,
+        "url": "/v2/attachments/content/f1", "thumbnailUrl": null}]);
+    stage.answer("attachments.get", &about, cx);
+    stage.page(cx);
+    stage.tab_to("Message", cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("Play lake.mp4", cx);
+    stage.press("enter", cx);
+    part_comes(stage, 206, film[..part].to_vec(), cx);
+    assert!(fixtures::played().is_empty());
+    // Another part has another length, so it would be refused.
+    part_comes(stage, 206, film[2 * part..].to_vec(), cx);
+    stage.wait("the player", cx, |_, _| !fixtures::played().is_empty());
+    film[part..2 * part].to_vec()
+}
+
+fn part_comes(stage: &mut Stage, status: u16, bytes: Vec<u8>, cx: &mut TestAppContext) {
+    stage.wait("the question for a part", cx, |this, _| {
+        !this.fetches.is_empty()
+    });
+    let event = Event::Fetched {
+        ticket: stage.fetches.remove(0),
+        status,
+        bytes: Some(Bytes(bytes)),
+    };
+    stage.happens(event, cx);
+}
+
+#[gpui::test]
+fn a_film_begins_before_all_of_it_is_here(cx: &mut TestAppContext) {
+    use aulora_player::{Order, fixtures};
+    let mut stage = Stage::new(cx);
+    let rest = half_a_film(&mut stage, cx);
+    let player = fixtures::played().remove(0);
+    assert_eq!(player.orders().last(), Some(&Order::Play));
+    assert!(stage.page(cx).contains("Loading, "));
+    assert_eq!(stage.focused(cx), "Pause lake.mp4");
+    part_comes(&mut stage, 206, rest, cx);
+    stage.wait("the rest of it", cx, |this, cx| {
+        !this.page(cx).contains("Loading, ")
+    });
+    // It goes on as if nothing had happened.
+    assert_eq!((fixtures::played().len(), player.is_open()), (1, true));
+    assert!(player.orders().is_empty());
+}
+
+#[gpui::test]
+fn a_film_that_only_plays_as_a_whole_begins_once_it_is_here(cx: &mut TestAppContext) {
+    use aulora_player::{Look, Order, Problem, fixtures};
+    let mut stage = Stage::new(cx);
+    let rest = half_a_film(&mut stage, cx);
+    let first = fixtures::played().remove(0);
+    first.says(Look {
+        problem: Some(Problem::Missing("H.264 video".into())),
+        ..Look::default()
+    });
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.run_until_parked();
+    // Nobody can say yet whether that is true.
+    let page = stage.page(cx);
+    assert!(!page.contains("nothing that plays") && page.contains("Loading, "));
+    part_comes(&mut stage, 206, rest, cx);
+    stage.wait("another try", cx, |_, _| fixtures::played().len() == 2);
+    let second = fixtures::played().remove(1);
+    assert!(second.orders().contains(&Order::Play) && second.is_open());
+    assert!(second.path().ends_with("Aulora.mp4") && !first.is_open());
+}
+
+#[gpui::test]
+fn a_film_that_breaks_off_says_why(cx: &mut TestAppContext) {
+    use aulora_player::fixtures;
+    let mut stage = Stage::new(cx);
+    half_a_film(&mut stage, cx);
+    let player = fixtures::played().remove(0);
+    let refusal = json!({"code": "denied", "message": "You can’t read this file."});
+    part_comes(&mut stage, 403, refusal.to_string().into_bytes(), cx);
+    stage.wait("the reason", cx, |this, cx| {
+        this.page(cx).contains("You can’t read this file.")
+    });
+    assert_eq!(stage.focused(cx), "Try again lake.mp4");
+    assert!(!player.is_open() && !player.path().exists());
+}
+
 #[gpui::test]
 fn a_pdf_is_read_with_the_keyboard_and_leads_back(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
@@ -1851,4 +1992,73 @@ fn a_link_to_github_has_a_card_below_it(cx: &mut TestAppContext) {
     stage.press("shift-tab", cx);
     stage.press("up", cx);
     stage.tab_to(card, cx);
+}
+
+#[gpui::test]
+fn whoever_may_only_read_still_has_the_keyboard_somewhere(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Where do we meet?")], 1, cx);
+    stage.name_everyone(cx);
+    assert_eq!(stage.focused(cx), "Message");
+    let mut general = fixtures::channel("general", "text", 0);
+    let rights = [Permission::ViewChannel, Permission::ReadHistory];
+    general["permissions"] = json!(Permissions::of(&rights));
+    let workspace = fixtures::workspace(&[], &[general]);
+    stage.snapshot("workspace", 2, workspace, cx);
+    // The field goes while it has the keyboard.
+    stage.page(cx);
+    assert_eq!(stage.focused(cx), "You can't write here.");
+    stage.press("shift-tab", cx);
+    assert!(stage.focused(cx).contains("Where do we meet?"));
+    // Nothing that opens at the side leads into the void either.
+    stage.tab_to("Members of this conversation", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Find people by name");
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "You can't write here.");
+}
+
+/// As in 1.x, whose window was only hidden.
+#[gpui::test]
+fn someone_goes_on_in_the_same_field_after_the_tray(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let root = Message {
+        replies: Some(Replies {
+            count: 1,
+            last_at: 0,
+            people: vec![id("theo")],
+        }),
+        ..message(1, "theo", "Where do we meet?")
+    };
+    stage.has(vec![root], 1, cx);
+    let tray = System {
+        tray: true,
+        ..System::default()
+    };
+    cx.update(|cx| Settings::set_system(tray, cx));
+    let again = |stage: &mut Stage, cx: &mut TestAppContext| {
+        let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+        assert!(view.simulate_close());
+        let closes = |_: &mut Shell, w: &mut Window, _: &mut Context<Shell>| w.remove_window();
+        stage.window.update(cx, closes).unwrap();
+        assert!(windows(&stage.desktop, cx).is_empty());
+        cx.update(|cx| stage.desktop.show(cx));
+        stage.window = windows(&stage.desktop, cx)[0];
+        let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+        view.simulate_accessibility_activation();
+        stage.page(cx);
+        cx.run_until_parked();
+    };
+    stage.press("shift-tab", cx);
+    stage.press("up", cx);
+    stage.tab_to("1 reply", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Reply in the thread");
+    again(&mut stage, cx);
+    assert_eq!(stage.focused(cx), "Reply in the thread");
+    // Everywhere else it begins with the message, and the thread is only open.
+    stage.tab_to("Members of this conversation", cx);
+    again(&mut stage, cx);
+    assert_eq!(stage.focused(cx), "Message");
+    assert!(stage.page(cx).contains("Reply in the thread"));
 }

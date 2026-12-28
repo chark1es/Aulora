@@ -1582,6 +1582,20 @@ impl Talks {
         self.finish(step, now)
     }
 
+    /// The same, but the next part is the one that begins at `from`, a multiple of
+    /// [`PART`](aulora_api::attachments::PART). From then on only the app knows which parts it
+    /// has, so it calls [`Self::stop`] after the last one.
+    pub fn wrote_and_wants(
+        &mut self,
+        accounts: &mut Accounts,
+        load: u64,
+        from: u64,
+        now: Clock,
+    ) -> Step {
+        self.files.choose(load, from);
+        self.wrote(accounts, load, now)
+    }
+
     /// Nobody wants the rest any more.
     pub fn stop(&mut self, load: u64) {
         self.files.stop(load);
