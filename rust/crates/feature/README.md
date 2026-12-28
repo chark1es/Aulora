@@ -25,6 +25,7 @@ let Some(access) = host.account(cx) else { /* nobody is signed in there any more
 | `change(&command, cx)` | One change, as a task. Waits for a connection, and is sent again until there is an answer. Lost if the app ends |
 | `call(request, cx)` | A request that is neither, such as one with a password. Never sent twice |
 | `post(stream, &command, draft, cx)` | A change that survives a crash. The task ends once this device has it |
+| `order(posting, cx)` | The same for a command that a shared crate has put together |
 | `posted(cx)`, `try_again`, `give_up` | What of that the server doesn't have yet, or has refused, with the reason |
 | `store(work, cx)` | Runs `work` on the account's store, in the store's thread |
 | `upload(start, read, cx)` | Sends a file. Observe the `Sending` for its progress, and drop it to stop |
