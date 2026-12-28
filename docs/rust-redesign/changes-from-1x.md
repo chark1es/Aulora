@@ -307,7 +307,8 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 | An open app held back every push, also in a hidden tab. | Only a device that someone is using does. | People who left a tab open. Their phone is woken now. | Nothing |
 | Invisible people were woken while they used the app. | They aren't, like everyone else. | People who are invisible | Nothing |
 | A `#channel` mention also woke people who couldn't read the message. | They have to be able to read it when it is delivered. | Members of a mentioned channel without access to the other one | Nothing |
-| Every reply in a thread woke everyone who had joined the channel. | The same, except for people who unfollowed the thread. They are woken only if the reply names them or their role, and then follow it again. | Nobody, until they unfollow a thread | Nothing |
+| Every reply in a thread woke everyone who had joined the channel. | A reply that names nobody wakes only those who follow the thread: they wrote in it, began it, were named in it or chose to follow it. Levels and mutes of the channel still apply. A mention of the channel wakes its members, except for people who unfollowed the thread. They are woken only if the reply names them or their role, and then follow it again. | People who read threads along without writing in them. They follow the ones that they want to hear of. | Tell people about it, because their phones get quieter |
+| Whoever wrote the first message of a thread had it in their list of threads only if they replied or were named, too. | It is in their list from the next reply on. | People who begin threads | Nothing |
 | Someone who was named in a public channel that they hadn't joined wasn't woken. | They are, if they can read it. | People who are mentioned there | Nothing |
 | `@everyone` asked for `ViewChannel`. | It asks for `ReadHistory`, like all messages. | People who see a channel and can't read it | Nothing |
 | A push to a browser about a call waited for up to four weeks. | It ends with the ringing, after 60 seconds. | People whose browser was closed | Nothing |
@@ -315,6 +316,13 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 | Do Not Disturb silenced only `@everyone` and `@here`. | The same, and people can choose more. | Nobody, until they choose | Nothing |
 | A failed push was tried again even if it may have arrived. | It is tried again only if it surely didn't. | Nobody is woken twice. In rare cases a wake is lost. | Nothing |
 | Pushes for ordinary messages weren't tried again, and dead addresses stayed. | They are tried for up to a day, and dead ones are removed. | People with a bad connection to their push service | Nothing |
+
+### For you
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Only mentions and threads were in a list, and each device knew for itself what it had announced. | Missed calls, meetings, cards, reviews and lost connections are in it, too. What was seen is the same on every device. | Everyone | Nothing |
+| There was no list of missed calls or of cards. | It has the newest 200 entries for up to 90 days. After an import it is empty and fills with what happens from then on. Mentions and threads come from their own marks, so what was unread before the move still is. | Everyone, on the first day | Nothing |
 
 ### Preferences
 

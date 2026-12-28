@@ -51,7 +51,7 @@ fn deed_name(deed: Deed) -> Result<String> {
 pub(crate) async fn add(ctx: &mut Ctx, entry: &Entry<'_>, people: &[Id]) -> Result<()> {
     let mut users: Vec<&str> = people
         .iter()
-        .filter(|user| entry.by != Some(user))
+        .filter(|user| entry.by != Some(*user))
         .map(Id::as_str)
         .collect();
     // Always in one order, so that two of these can't wait for each other.

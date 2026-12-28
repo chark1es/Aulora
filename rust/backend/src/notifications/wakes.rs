@@ -225,12 +225,12 @@ pub(super) async fn wanted(
             NoticeKind::Connection => own.no_connections,
             _ => false,
         };
+        let named = to.people.contains(&user);
+        let elsewhere =
+            to.thread.is_some() && !concerns(reached.reason, follow.get(name).copied(), named);
         let silent = notice.withdrawn.contains(name)
             || unwanted
-            || (to.thread.is_some()
-                && !concerns(reached.reason, follow.get(name), || {
-                    to.people.contains(&user)
-                }))
+            || elsewhere
             || !hears(reached.reason, standing)
             || !Effective::of(&own.workspace, place, now).wants(reason)
             || (standing.dnd && own.dnd.silences(reason));
@@ -244,9 +244,9 @@ pub(super) async fn wanted(
 
 /// Whether a reply in a thread is for someone. If it names nobody, only for whoever follows the
 /// thread. Whoever unfollowed it hears only of their own name.
-fn concerns(reason: Reason, follows: Option<&bool>, named: impl FnOnce() -> bool) -> bool {
+fn concerns(reason: Reason, follows: Option<bool>, named: bool) -> bool {
     match (reason, follows) {
-        (_, Some(false)) => named(),
+        (_, Some(false)) => named,
         (Reason::Message, None) => false,
         _ => true,
     }
@@ -313,14 +313,13 @@ mod tests {
 
     #[test]
     fn a_reply_is_for_those_who_follow_the_thread() {
-        let (yes, no) = (|| true, || false);
-        assert!(concerns(Reason::Message, Some(&true), no));
-        assert!(!concerns(Reason::Message, None, no));
-        assert!(!concerns(Reason::Message, Some(&false), no));
+        assert!(concerns(Reason::Message, Some(true), false));
+        assert!(!concerns(Reason::Message, None, false));
+        assert!(!concerns(Reason::Message, Some(false), false));
         // A mention of the channel names whoever is in it, unless they said no.
-        assert!(concerns(Reason::Mention, None, no));
-        assert!(!concerns(Reason::Mention, Some(&false), no));
-        assert!(concerns(Reason::Mention, Some(&false), yes));
+        assert!(concerns(Reason::Mention, None, false));
+        assert!(!concerns(Reason::Mention, Some(false), false));
+        assert!(concerns(Reason::Mention, Some(false), true));
     }
 
     #[test]

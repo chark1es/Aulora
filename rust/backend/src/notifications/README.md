@@ -58,10 +58,30 @@ narrower circle must name only the people in it.
    mentioned channel hears of it by the settings of that channel.
 4. Do Not Disturb silences broadcasts and comments on cards that one follows, and more if the person
    wants that.
-5. Someone who unfollowed a thread hears only of replies that name them, directly or through a role. Being
-   named makes them follow it again, which chat decides.
+5. A reply in a thread that names nobody is only for those who follow it: they wrote in it, began it, were
+   named in it or chose to. Someone who unfollowed it hears only of replies that name them, directly or
+   through a role. Being named makes them follow it again, which chat decides.
 6. Someone who switched off reviews or lost connections hears nothing of those.
 7. Whoever may see it at that moment.
+
+## For you
+
+[`for_you.rs`](for_you.rs) keeps what waits for someone beside the messages: missed calls, meetings, cards,
+reviews and lost connections. It works without any push settings.
+
+- **An entry** has the kind, the ID of the thing, what happened last, who did it and when. There is one for each
+  thing, and something new about it makes it unseen again. It has no title and no text.
+- **Put something there** with `wait_for(ctx, &Entry { .. }, &people)` in the transaction of what happened, beside
+  `notify`. `withdraw` for everyone takes it away, such as with a deleted card or at the end of a meeting.
+- **Rights** are asked each time that it is read, once for each kind of thing. So there is nothing to clean up
+  when someone loses a board or a channel. After such a change the open lists are sent again.
+- **Read it** as the snapshot of `for_you:<user>` or with `notifications.for_you`. Events are `entry`, `seen` and
+  `list`. Nobody can follow another person's.
+- **Seen** is `notifications.see_for_you`: some entries or all of them, and never what is newer than the time that
+  the client names.
+- **Limits:** the newest 200 for each person, for 90 days. `notifications.trim` removes the rest once an hour.
+- **Not on it:** messages, which have marks of their own, someone at the door of a meeting, which its hosts see for
+  as long as it lasts, and notes, which tell nobody anything.
 
 ## Delivery
 
@@ -121,3 +141,4 @@ next one, also for wakes that are waiting for another try. The other variables b
 | `notificationPrefs` | `notification_preferences`. A `muteUntil` decades away is forever, and its level `nothing` is dropped. `hidden` and `pinned` belong to access |
 | `devices` | `devices` without a session. It is woken once the device has signed in and registered again. An address that two had goes to the one used last |
 | `notificationDeliveryClaims` | Isn't imported, so nobody is notified twice |
+| Nothing | "For you" begins empty. 1.x didn't keep what would be in it |

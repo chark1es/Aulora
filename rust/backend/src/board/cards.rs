@@ -1,6 +1,6 @@
 //! Cards: their fields, their places and their end.
 use super::{
-    Board, activity, card_changed, check_people, column_changed, distinct, files,
+    Board, activity, card_changed, check_people, column_changed, distinct, files, load_boards,
     notices::{self, Kind},
     purge::PurgeCard,
     see, texts_of, timer, viewer,
