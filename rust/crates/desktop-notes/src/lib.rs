@@ -19,7 +19,7 @@ use aulora_client_notes::Which;
 use aulora_feature::account;
 pub(crate) use aulora_notebook::words::named;
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{App, SharedString};
 use jiff::{Timestamp, tz::TimeZone};
 
@@ -81,6 +81,11 @@ impl Feature for Notes {
             Some("search") => Some("Search notes".into()),
             Some(_) => None,
         }
+    }
+
+    /// The IDs are the server's. They tell nothing by themselves.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
     }
 
     fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {
