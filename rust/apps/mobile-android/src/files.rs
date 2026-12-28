@@ -52,7 +52,7 @@ pub struct Chosen {
     pub owner: String,
     pub from: Global<Uri<'static>>,
     /// The largest size that the server takes, as far as it is known.
-    pub most: u64,
+    pub most: Option<u64>,
     /// Names the copy.
     pub random: [u8; 16],
 }

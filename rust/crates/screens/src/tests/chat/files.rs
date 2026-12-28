@@ -85,13 +85,17 @@ impl Phone {
         self.done(&finish, json!(id));
     }
 
-    /// Answers the last question about files.
-    fn described(&mut self, files: Value) {
+    /// Answers the last question of this kind.
+    fn answered(&mut self, query: &str, answer: Value) {
+        let to = format!("/v2/query/{query}");
         let asked = sent(&self.out);
-        let mut asked = asked.iter().rev();
-        let found = asked.find(|(_, path, _)| *path == "/v2/query/attachments.get");
+        let found = asked.iter().rev().find(|(_, path, _)| *path == to);
         let ticket = found.expect("a question").0;
-        self.call(|client, now| client.handle(reply(ticket, 200, files), now));
+        self.call(|client, now| client.handle(reply(ticket, 200, answer), now));
+    }
+
+    fn described(&mut self, files: Value) {
+        self.answered("attachments.get", files);
     }
 }
 
@@ -168,6 +172,35 @@ fn a_file_that_nobody_can_read_is_said_and_can_be_left_out() {
     let file = phone.attach("song.mp3");
     phone.call(|client, now| client.take_out(account, file, now));
     assert!(phone.board().field.files.is_empty());
+}
+
+#[test]
+fn a_file_that_is_too_large_says_how_large_one_can_be() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let account = phone.account;
+    let refused = |phone: &mut Phone| {
+        let file = phone.attach("film.mov");
+        phone.call(|client, now| client.lost(account, file, Lost::TooLarge, now));
+        let own = phone.board().field.files.pop().unwrap();
+        assert!(own.is_stuck && !own.can_retry);
+        own.detail
+    };
+    // Nobody knows the limit yet, so an app copies the file all the same.
+    phone.call(|client, now| client.choosing(account, now));
+    assert_eq!(phone.client.largest(account), None);
+    assert_eq!(refused(&mut phone), "This file is too large.");
+    let limits = |megabytes: u64| {
+        json!({"maxBytes": megabytes * 1024 * 1024, "partSize": 4 * 1024 * 1024,
+            "maxThumbnail": 1024})
+    };
+    phone.answered("attachments.limits", limits(25));
+    assert_eq!(phone.client.largest(account), Some(25 * 1024 * 1024));
+    let words = "This file is too large. The server takes up to 25 MB.";
+    assert_eq!(refused(&mut phone), words);
+    // An owner can change it, so it is asked for each time that someone chooses.
+    phone.call(|client, now| client.choosing(account, now));
+    phone.answered("attachments.limits", limits(50));
+    assert!(refused(&mut phone).ends_with("up to 50 MB."));
 }
 
 #[test]

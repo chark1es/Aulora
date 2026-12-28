@@ -85,12 +85,6 @@ impl Rights<'_> {
         self.need(Permission::SendMessages)
     }
 
-    /// Whether they can add files to what they send.
-    pub fn attach(&self) -> Allowed {
-        self.send()?;
-        self.need(Permission::AttachFiles)
-    }
-
     /// Whether they can reply in the thread of this message.
     pub fn reply(&self, root: &Message) -> Allowed {
         self.send()?;

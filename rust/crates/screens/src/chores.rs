@@ -24,6 +24,9 @@ use crate::{
     stores::Desk,
 };
 
+/// How much of a stream is copied while nobody knows what the server takes. It is only there
+/// so that one without an end doesn't fill the phone.
+const LARGEST_STREAM: u64 = 4 * 1024 * 1024 * 1024;
 /// Of something that is loaded into the memory, such as a small picture.
 const LARGEST: usize = 16 * 1024 * 1024;
 const TOO_LARGE: &str = "This picture is too large.";
@@ -152,21 +155,28 @@ impl Helper {
     }
 
     /// Copies what someone picked, for the file with this number. `owner` is
-    /// [`Client::owner`](crate::Client::owner), and `most` the largest size. Each has a thread
-    /// of its own, because another app can take its time.
+    /// [`Client::owner`](crate::Client::owner), and `most` is what
+    /// [`Client::largest`](crate::Client::largest) says now. Without it the file is copied all
+    /// the same, and whether it can be sent is decided afterwards. Each has a thread of its own,
+    /// because another app can take its time.
     pub fn take(
         &self,
         (account, file): (u64, u64),
         owner: String,
         source: Source,
-        most: u64,
+        most: Option<u64>,
         random: [u8; 16],
     ) {
         let (copies, desk) = (self.copies.clone(), self.desk.clone());
         let started = thread::Builder::new().name("copy".into()).spawn(move || {
             let copy = match source {
-                Source::Stream(stream) => copies.take(&owner, stream, most, random),
+                Source::Stream(stream) => {
+                    let most = most.unwrap_or(LARGEST_STREAM);
+                    copies.take(&owner, stream, most, random)
+                }
                 Source::File(path) => {
+                    // Its size is known before anything is copied.
+                    let most = most.unwrap_or(u64::MAX);
                     let copy = copies.take_file(&owner, &path, most, random);
                     let _ = fs::remove_file(path);
                     copy
@@ -457,7 +467,8 @@ mod tests {
         let picked = phone.0.join("picked");
         fs::write(&picked, b"film").unwrap();
         let file = Source::File(picked.clone());
-        helper.take((1, 2), MIRA.into(), file, 100, [1; 16]);
+        // Nobody knows yet what the server takes.
+        helper.take((1, 2), MIRA.into(), file, None, [1; 16]);
         let Done::Taken { copy: Ok(copy), .. } = wait(&helper) else {
             panic!("no copy")
         };
@@ -469,7 +480,7 @@ mod tests {
             (endless, Lost::TooLarge),
             (Source::File(picked), Lost::Unreadable),
         ] {
-            helper.take((1, 3), MIRA.into(), source, 100, [2; 16]);
+            helper.take((1, 3), MIRA.into(), source, Some(100), [2; 16]);
             let copy = Err(why);
             let taken = Done::Taken {
                 account: 1,

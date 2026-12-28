@@ -788,6 +788,18 @@ impl Talks {
         self.files.with(message)
     }
 
+    /// The largest file that the server takes. Nothing until it has said so.
+    pub fn largest(&self) -> Option<u64> {
+        self.files.largest()
+    }
+
+    /// Asks for it anew, such as when someone begins to choose a file. An owner can change it.
+    pub fn ask_largest(&mut self, accounts: &mut Accounts, now: Clock) -> Step {
+        self.change_files(accounts, now, |files, accounts, step| {
+            files.ask_largest(accounts, step);
+        })
+    }
+
     /// Someone adds a file. It shows at once, and [`Talks::picked`] follows as soon as the app
     /// has it, or [`Talks::lost`]. Nothing if the message is full, which is said.
     pub fn add(
@@ -851,12 +863,6 @@ impl Talks {
         self.change_files(accounts, now, |files, accounts, step| {
             files.read(accounts, read, bytes, now, step);
         })
-    }
-
-    /// The largest file that the server takes. It is asked with the first one that someone adds,
-    /// and whatever is larger fails with words about it.
-    pub fn largest(&self) -> Option<u64> {
-        self.files.largest()
     }
 
     /// All that is still needed, by [`Picked::source`]. Complete after [`Say::Sources`].

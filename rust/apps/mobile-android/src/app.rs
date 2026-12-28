@@ -55,8 +55,6 @@ const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 const COPIED: &str = "Copied";
 const NOT_COPIED: &str = "Couldn’t copy the text";
 const NO_PICKER: &str = "No app on this phone can offer files.";
-/// Until the server has said what it takes. It says so with the first file.
-const MOST: u64 = 2 << 30;
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
 const NO_BROWSER: &str = "No app on this phone opens that link";
@@ -447,7 +445,8 @@ impl App {
         let activity = &window.host.activity;
         if pick(env, activity).is_ok() {
             self.picking.replace(Some(room.clone()));
-            return Ok(());
+            // The server says how large a file can be, while someone chooses.
+            return self.run(env, |client, now| client.choosing(room.account, now));
         }
         env.exception_clear();
         self.run(env, |client, _| {
@@ -481,7 +480,7 @@ impl App {
         self.run(env, |client, now| {
             let mut todo = Vec::new();
             let owner = client.owner(room.account).map(str::to_owned);
-            let most = client.largest(room.account).unwrap_or(MOST);
+            let most = client.largest(room.account);
             for from in found {
                 let (Some(owner), Some(random)) = (&owner, random()) else {
                     break;

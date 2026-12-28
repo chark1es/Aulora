@@ -64,10 +64,12 @@ picked file, `collect` for something that is being loaded.
 
 **Adding.** `Field::may_attach` says whether to offer it.
 
-1. `attach(room, name)` shows the file at once and returns its number. Make a copy meanwhile, because the phone lets the
+1. When someone opens the picker, call `choosing`, which asks what the server takes. For each file that they pick,
+   `largest` is the limit for `Helper::take`. If it isn't known yet, copy the file all the same.
+2. `attach(room, name)` shows the file at once and returns its number. Make a copy meanwhile, because the phone lets the
    app read a picked file only for a moment. `fetching` says how far that is.
-2. Hand it in with `picked`, whose `source` is the name of the copy, or say `lost`.
-3. Answer each `Chore::Read` with `read`, and with nothing if the copy is gone.
+3. Hand it in with `picked`, whose `source` is the name of the copy, or say `lost`.
+4. Answer each `Chore::Read` with `read`, and with nothing if the copy is gone.
 
 `Field::files` has what goes with the next message, and `Said::going` what a sent message still waits for. Each has a
 number for `take_out` and, if `can_retry`, for `try_again`.
