@@ -113,6 +113,7 @@ version = "0.1.0"
 dependencies = [
  "aulora-media",
  "livekit-api",
+ "log",
  "serde",
  "serde_json",
  "sysinfo",

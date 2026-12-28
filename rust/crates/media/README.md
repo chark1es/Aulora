@@ -103,6 +103,10 @@ The engine depends on these rules:
 - After a lost connection the SDK repairs what it can. When it gives up, the
   engine asks the server for a new grant, at once and then after 1, 2, 4 and 8
   seconds, for a minute. It never goes back in with a token it already had.
+- One attempt to connect lasts 20 seconds at most, and so does asking for a new
+  grant. A failed one shows as `Problem::Connection` in the view until the call is
+  live. The phase stays `Connecting` or `Reconnecting`, because the engine goes on
+  trying. After a minute it stops with `Notice::ConnectionLost`.
 - Muting stops the track. Push-to-talk sends silence between words, which costs
   almost nothing and starts without a delay.
 - Three poor samples in a row (about nine seconds) halve the camera, and three

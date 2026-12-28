@@ -3,6 +3,7 @@
 
 mod bench;
 mod control;
+mod logging;
 mod party;
 mod smoke;
 mod usage;
@@ -19,7 +20,8 @@ aulora-m0e join --call NAME --name NAME --media audio|video --seconds N --out DI
                 [--devices real|synthetic] [--path direct|relay] [--index N] [--participants N]
 aulora-m0e worksheet --out DIR --server-per-hour N --egress-per-gib N
                      [--ingress-per-gib N] [--currency NAME]
-The server is LIVEKIT_URL with LIVEKIT_API_KEY and LIVEKIT_API_SECRET.";
+The server is LIVEKIT_URL with LIVEKIT_API_KEY and LIVEKIT_API_SECRET.
+M0E_LOG_FILE names a file for what the SDK logs.";
 
 struct Options(HashMap<String, String>);
 
@@ -128,7 +130,11 @@ async fn run() -> Result<(), String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
+    let result = match logging::start() {
+        Ok(()) => run().await,
+        Err(error) => Err(error),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

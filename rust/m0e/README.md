@@ -28,8 +28,11 @@ Then `bench` runs 15-second cases to exercise the measurements.
 
 Build from `rust/crates/media`, as its README says, with `--release`. Set
 `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET`. Without them it uses
-the public test values in [livekit.yaml](livekit.yaml), whose server listens only
-on its own machine.
+the public test values in [livekit.yaml](livekit.yaml), whose server takes calls
+only from its own machine and needs `--node-ip` with that machine's address.
+
+Warnings go to standard error. `M0E_LOG_FILE=run.log` also keeps what the SDK and
+the engine log in detail. Tokens are cut out, but addresses are not.
 
 **Two devices**, 30 minutes for each pair, started within a minute of each other:
 

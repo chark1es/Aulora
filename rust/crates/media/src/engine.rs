@@ -38,6 +38,10 @@ use crate::{
 /// How often levels, deadlines and retries are looked at.
 const TICK: Duration = Duration::from_millis(100);
 
+/// How long one attempt to connect may take, whatever the SDK waits for inside.
+/// The session then tries again with a new grant.
+const ATTEMPT: Duration = Duration::from_secs(20);
+
 /// The system behind the engine.
 #[derive(Clone)]
 pub struct Hosts {
@@ -135,9 +139,14 @@ pub enum Problem {
     /// because sending the room unblurred is worse.
     BackgroundUnavailable,
     NotPermitted(Source),
+    /// The last attempt to connect failed. The engine keeps trying until it is
+    /// live, which clears this, or gives up with [`Notice::ConnectionLost`].
+    Connection(TransportError),
 }
 
 impl Problem {
+    const CONNECTION: u8 = 5;
+
     /// Problems of the same kind replace each other.
     fn kind(&self) -> u8 {
         match self {
@@ -146,7 +155,8 @@ impl Problem {
             Self::Camera(_) | Self::BackgroundUnavailable => 2,
             Self::Share(_) => 3,
             Self::ShareAudio(_) => 4,
-            Self::NotPermitted(source) => 5 + *source as u8,
+            Self::Connection(_) => Self::CONNECTION,
+            Self::NotPermitted(source) => 6 + *source as u8,
         }
     }
 }
@@ -588,6 +598,9 @@ impl Driver {
                 effects
             }
             Done::Granted(epoch, answer) => {
+                if answer == Err(Refusal::Unreachable) && self.session.call().is_some() {
+                    self.unconnected(TransportError::Unreachable("no new grant".into()));
+                }
                 let server_now = self.server_now();
                 self.session.granted(epoch, answer, server_now, now)
             }
@@ -613,15 +626,17 @@ impl Driver {
                                 job.await;
                             }
                         });
+                        self.solve(Problem::CONNECTION);
                         self.connected();
                         self.session.link_event(epoch, LinkEvent::Connected, now)
                     }
-                    Err(TransportError::Unauthorized) => {
-                        self.session.link_event(epoch, LinkEvent::Unauthorized, now)
-                    }
-                    Err(TransportError::Unreachable(reason)) => {
-                        log::warn!("could not join the media room: {reason}");
-                        self.session.link_event(epoch, LinkEvent::Lost, now)
+                    Err(error) => {
+                        let event = match error {
+                            TransportError::Unauthorized => LinkEvent::Unauthorized,
+                            TransportError::Unreachable(_) => LinkEvent::Lost,
+                        };
+                        self.unconnected(error);
+                        self.session.link_event(epoch, event, now)
                     }
                 }
             }
@@ -740,9 +755,13 @@ impl Driver {
                     Done::Claimed(epoch, answer)
                 }),
                 Effect::FetchGrant { epoch, call, seat } => {
-                    self.spawn(control.grant(call, seat), move |answer| {
-                        Done::Granted(epoch, answer)
-                    });
+                    let answer = control.grant(call, seat);
+                    let answer = async move {
+                        tokio::time::timeout(ATTEMPT, answer)
+                            .await
+                            .unwrap_or(Err(Refusal::Unreachable))
+                    };
+                    self.spawn(Box::pin(answer), move |answer| Done::Granted(epoch, answer));
                 }
                 Effect::Heartbeat { epoch, call, seat } => {
                     self.spawn(control.heartbeat(call, seat), move |answer| {
@@ -787,10 +806,24 @@ impl Driver {
             }
         });
         let media = Arc::clone(&self.shared) as Arc<dyn RemoteMedia>;
-        self.spawn(
-            self.hosts.transport.connect(grant, media, events),
-            move |answer| Done::Connected(epoch, link, answer),
-        );
+        let connecting = self.hosts.transport.connect(grant, media, events);
+        let attempt = async move {
+            tokio::time::timeout(ATTEMPT, connecting)
+                .await
+                .unwrap_or_else(|_| {
+                    let reason = format!("no answer within {} seconds", ATTEMPT.as_secs());
+                    Err(TransportError::Unreachable(reason))
+                })
+        };
+        self.spawn(Box::pin(attempt), move |answer| {
+            Done::Connected(epoch, link, answer)
+        });
+    }
+
+    /// Shows that an attempt failed. The session decides what happens next.
+    fn unconnected(&mut self, error: TransportError) {
+        log::warn!("could not join the call: {error}");
+        self.problem(Problem::Connection(error));
     }
 
     fn drop_connection(&mut self) {
@@ -903,6 +936,7 @@ impl Driver {
         self.shared.tiles.clear();
         self.shown.clear();
         self.follow_voice();
+        self.solve(Problem::CONNECTION);
     }
 
     /// Devices are open during a call and while the settings page tests them.

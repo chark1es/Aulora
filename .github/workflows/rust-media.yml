@@ -204,10 +204,15 @@ jobs:
       - run: cargo build --locked -p aulora-m0e
       - name: Start LiveKit
         run: |
+          # libwebrtc leaves the loopback interface out, so media needs the
+          # address of a real one.
+          address=$(ip -4 route get 1.1.1.1 | sed -nE 's/.* src ([0-9.]+).*/\1/p')
+          test -n "$address"
+          mkdir -p "$RUNNER_TEMP/m0e"
           docker run -d --name m0e-livekit --network host \
             -v "$PWD/../../m0e/livekit.yaml:/livekit.yaml:ro" \
             livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c \
-            --config /livekit.yaml
+            --config /livekit.yaml --node-ip "$address"
           for _ in {1..30}; do
             if curl -fsS http://127.0.0.1:7880/ >/dev/null; then exit 0; fi
             sleep 1
@@ -215,8 +220,12 @@ jobs:
           docker logs m0e-livekit
           exit 1
       - name: Call, share, reconnect, take over, remove and refuse
+        env:
+          M0E_LOG_FILE: ${{ runner.temp }}/m0e/sdk-direct.log
         run: target/debug/aulora-m0e smoke --container m0e-livekit
       - name: The same through forced TURN
+        env:
+          M0E_LOG_FILE: ${{ runner.temp }}/m0e/sdk-relay.log
         run: target/debug/aulora-m0e smoke --path relay
       - name: Run a short benchmark of each kind
         run: |
@@ -229,9 +238,23 @@ jobs:
           done
           target/debug/aulora-m0e worksheet --out "$RUNNER_TEMP/m0e" \
             --server-per-hour 0 --egress-per-gib 0 | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Show the server's log
+      - name: Show what LiveKit and the SDK logged
+        # The artifact has all of it. Here session descriptions are cut and
+        # libwebrtc only warns, or they would hide the rest.
         if: failure()
-        run: docker logs --tail 200 m0e-livekit
+        run: |
+          mkdir -p "$RUNNER_TEMP/m0e"
+          cd "$RUNNER_TEMP/m0e"
+          docker logs m0e-livekit 2>&1 | sed -E \
+            -e 's/eyJ[A-Za-z0-9._-]+/[token]/g' \
+            -e 's/("?(credential|password)"?: ?)"[^"]*"/\1"[secret]"/g' > livekit.log
+          for log in livekit.log sdk-*.log; do
+            if [ ! -f "$log" ]; then continue; fi
+            echo "::group::$log"
+            sed -E 's/"?sdp"?: "[^"]*"/sdp cut/g' "$log" \
+              | grep -vE ' DEBUG libwebrtc ' | cut -c1-300 | tail -n 150 || true
+            echo "::endgroup::"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

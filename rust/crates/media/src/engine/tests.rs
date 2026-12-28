@@ -147,6 +147,8 @@ struct Room {
     media: Mutex<Option<Arc<dyn RemoteMedia>>>,
     events: Mutex<Option<UnboundedSender<LinkEvent>>>,
     refuse: Mutex<Option<TransportError>>,
+    /// Connecting never ends, one way or the other.
+    stall: Mutex<bool>,
     admitted: Mutex<HashSet<SeatIdentity>>,
     loss: Mutex<(u64, u64)>,
     pictures: Mutex<usize>,
@@ -205,6 +207,9 @@ impl Transport for FakeTransport {
             room.note("connect");
             if let Some(error) = room.refuse.lock().unwrap().clone() {
                 return Err(error);
+            }
+            if *room.stall.lock().unwrap() {
+                std::future::pending::<()>().await;
             }
             *room.media.lock().unwrap() = Some(media);
             *room.events.lock().unwrap() = Some(events);
@@ -317,8 +322,17 @@ impl Rig {
     }
 
     async fn until(&mut self, what: &str, wanted: impl Fn(&CallView) -> bool) -> CallView {
+        self.within(20, what, wanted).await
+    }
+
+    async fn within(
+        &mut self,
+        seconds: u64,
+        what: &str,
+        wanted: impl Fn(&CallView) -> bool,
+    ) -> CallView {
         let wait = self.view.wait_for(|view| wanted(view));
-        match tokio::time::timeout(Duration::from_secs(20), wait).await {
+        match tokio::time::timeout(Duration::from_secs(seconds), wait).await {
             Ok(view) => view.unwrap().clone(),
             Err(_) => panic!("{what} never happened: {:#?}", self.engine.view().borrow()),
         }
@@ -572,4 +586,49 @@ async fn no_livekit_means_no_call_and_a_reason() {
     assert_eq!(view.refusal, Some(Refusal::Unavailable));
     assert_eq!(view.phase, Phase::Idle);
     assert_eq!(rig.room.count("connect"), 0);
+}
+
+fn unreachable(view: &CallView) -> bool {
+    matches!(
+        view.problems[..],
+        [Problem::Connection(TransportError::Unreachable(_))]
+    )
+}
+
+// These two run on a paused clock, which jumps ahead while everything waits.
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_that_never_ends_is_a_problem_and_is_tried_again() {
+    let mut rig = Rig::new(plain());
+    let room = Arc::clone(&rig.room);
+    *room.stall.lock().unwrap() = true;
+    rig.engine
+        .send(Command::Join(JoinTarget::Call("c1".into())));
+    let view = rig.within(25, "the problem", unreachable).await;
+    assert_eq!(view.phase, Phase::Connecting, "it goes on trying");
+    *room.stall.lock().unwrap() = false;
+    let view = rig
+        .within(60, "the retry", |view| view.phase == Phase::Live)
+        .await;
+    assert_eq!(view.problems, []);
+    assert!(room.count("connect") >= 2);
+    assert!(rig.server.count("grant") >= 1, "each retry has a new grant");
+}
+
+#[tokio::test(start_paused = true)]
+async fn attempts_that_never_end_give_up_and_say_so() {
+    let mut rig = Rig::new(plain());
+    *rig.room.stall.lock().unwrap() = true;
+    rig.engine
+        .send(Command::Join(JoinTarget::Call("c1".into())));
+    let view = rig
+        .within(150, "giving up", |view| view.notice.is_some())
+        .await;
+    assert_eq!(view.notice, Some(Notice::ConnectionLost));
+    assert_eq!(view.phase, Phase::Idle);
+    assert_eq!(view.problems, [], "the notice says it all");
+    assert!(rig.room.count("connect") >= 3);
+    let server = Arc::clone(&rig.server);
+    rig.seen("the seat freed", || server.count("leave c1 1") == 1)
+        .await;
 }
