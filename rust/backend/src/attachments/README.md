@@ -97,5 +97,9 @@ the sealed object. Names keep the scopes of 1.x, so they aren't sealed again.
 | The logo | `workspace` | A row in `attachment_uses` for the holder `workspace`, `logo` |
 | Neither | `own` | Nothing. It is an unused upload, and goes a day later |
 
+**After a change of the root key** [`reseal.rs`](reseal.rs) reads each object, seals it again and stores it
+under a new name. `attachment_objects.key_version` says which version has sealed it, and is null for what
+nobody has looked at. The old objects go like deleted ones, and the job waits for room when there are many.
+
 Avatars and the logo weren't sealed in 1.x and have no row in `files`. The importer seals them, bound to
 the storage ID, and takes size and type from the stored object.

@@ -143,6 +143,14 @@ pub fn module() -> Module {
             "github",
             include_str!("../../migrations/1120_github.sql"),
         )
+        .sealed("github_queue", "item", queue::ITEM, "connection_id")
+        .sealed("github_cache", "body", read::CACHE, "connection_id")
+        .sealed("github_previews", "shared", share::PREVIEW, "id")
+        .sealed("github_comments", "letter", comment::LETTER, "id")
+        .sealed("github_comments", "outcome", comment::LETTER, "id")
+        .marked_for_now("github_queue", "key")
+        .marked_for_now("github_queue", "repository")
+        .marked_for_now("github_cache", "key")
         .query::<GetQueue>()
         .query::<GetSent>()
         .command::<RefreshQueue>()

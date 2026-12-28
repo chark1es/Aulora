@@ -37,6 +37,7 @@ mod notifications;
 pub mod operations;
 mod outbound;
 mod people;
+mod reseal;
 mod roles;
 mod session;
 mod socket;
@@ -63,6 +64,8 @@ pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
 pub use outbound::{
     Delivering, Exchanging, HttpClient, Outbound, Reply, Request, Sending, Undelivered, Unreachable,
 };
+#[doc(hidden)]
+pub use reseal::unnamed_seals;
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
 pub use waiting::start_serving;
@@ -107,6 +110,7 @@ pub fn modules() -> Vec<Module> {
         mail::module(),
         notifications::module(),
         people::module(),
+        reseal::module(),
         board::module(),
         notes::module(),
         connections::module(),
@@ -445,6 +449,8 @@ async fn build(
         None => router,
     };
     if let Some(settings) = for_keys {
+        let server = Arc::downgrade(&state.0);
+        tokio::spawn(keys::follow(server, settings.clone()));
         tokio::spawn(keys::open_missing(state.clone(), settings));
     }
     Ok((router, state))

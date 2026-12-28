@@ -22,7 +22,7 @@ use std::{
 };
 use url::form_urlencoded::byte_serialize;
 
-const ITEM: &str = "github.queue";
+pub(super) const ITEM: &str = "github.queue";
 /// Webhooks are faster, but they are optional and can get lost.
 const EVERY_MS: i64 = 15 * 60 * 1000;
 

@@ -22,6 +22,7 @@ pub fn module() -> Module {
             "notifications",
             include_str!("../../migrations/0610_notifications.sql"),
         )
+        .sealed("devices", "address", devices::ADDRESS, "id")
         .job::<spread::Deliver>()
         .job::<spread::Sweep>()
         .cleanup::<Personal>()

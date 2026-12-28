@@ -13,7 +13,7 @@ pub(crate) use profiles::{is_avatar, set_avatar, set_bot_name};
 
 use crate::{Cleanup, Ctx, Module, Result, State};
 use aulora_api::{Id, people as api};
-use aulora_crypto::Context;
+use aulora_crypto::{Context, scope};
 use serde_json::json;
 
 const PEOPLE: &str = "people";
@@ -24,6 +24,15 @@ pub fn module() -> Module {
             600,
             "people",
             include_str!("../../migrations/0600_people.sql"),
+        )
+        .sealed("profiles", "bio", scope::MEMBER_BIO, "''")
+        .sealed("presence", "text", scope::PRESENCE_STATUS, "''")
+        // `Context::user_note` in SQL. IDs are ASCII.
+        .sealed(
+            "member_notes",
+            "body",
+            scope::USER_NOTE,
+            "length(author_id) || ':' || author_id || ':' || about_id",
         )
         .stream::<stream::People>()
         .job::<presence::Settle>()

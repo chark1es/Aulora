@@ -19,6 +19,7 @@ use aulora_api::{
     Id,
     bots::{self as api, BotChange, BotsSnapshot},
 };
+use aulora_crypto::scope;
 use axum::{
     Json, Router,
     body::{Body, Bytes, to_bytes},
@@ -59,6 +60,10 @@ pub fn module() -> Module {
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024));
     Module::new()
         .migration(1700, "bots", include_str!("../../migrations/1700_bots.sql"))
+        .sealed("bot_files", "content", scope::BOT_FILE, "bot_id")
+        .sealed("bot_revisions", "env", scope::BOT_ENV, "bot_id")
+        .sealed("bot_logs", "line", scope::BOT_LOG, "bot_id")
+        .sealed("bot_events", "emoji", scope::REACTION, "message_id")
         .stream::<Bots>()
         .job::<Prune>()
         .cleanup::<Personal>()

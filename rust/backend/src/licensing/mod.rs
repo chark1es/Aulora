@@ -14,7 +14,7 @@ use aulora_api::{
     Id,
     licensing::{GetLicense, License, LicenseState, RemoveKey, SetKey, Verified, path},
 };
-use aulora_crypto::Context;
+use aulora_crypto::{Context, scope};
 use axum::{Json, Router, extract::State as Shared, routing::post};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -115,8 +115,10 @@ struct Row {
     problem: Option<String>,
 }
 
+const KEY: &str = "license-key";
+
 fn key_context() -> Context {
-    Context::new("license-key")
+    Context::new(KEY)
 }
 
 async fn load(state: &State, db: &mut PgConnection) -> Result<Row> {
@@ -385,6 +387,13 @@ pub fn module() -> Module {
             1510,
             "licensing",
             include_str!("../../migrations/1510_licensing.sql"),
+        )
+        .sealed("license", "key_sealed", KEY, "''")
+        .sealed(
+            "license_report_keys",
+            "sealed",
+            scope::LICENSE_REPORT_KEY,
+            "license_id",
         )
         .kept("license")
         .query::<GetLicense>()

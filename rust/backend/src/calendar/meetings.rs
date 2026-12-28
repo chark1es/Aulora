@@ -25,7 +25,7 @@ use aulora_api::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-const DRAFT: &str = "calendar.meeting";
+pub(super) const DRAFT: &str = "calendar.meeting";
 
 /// What the copy says.
 #[allow(dead_code)] // The meetings package makes them.

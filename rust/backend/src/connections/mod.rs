@@ -500,6 +500,11 @@ pub fn module() -> Module {
             "connections",
             include_str!("../../migrations/1100_connections.sql"),
         )
+        .sealed("connections", "account_name", ACCOUNT, "id")
+        .sealed("connections", "tokens", GRANT, "id")
+        .sealed("connection_visits", "gift", GIFT, "id")
+        .sealed("connection_revocations", "tokens", REVOCATION, "id")
+        .sealed("connection_apps", "sealed", app::SEALED, "service")
         .query::<Connections>()
         .query::<GetSetup>()
         .command::<RemoveGithubApp>()

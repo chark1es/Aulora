@@ -32,12 +32,15 @@ use crate::{
     stored_id,
 };
 use aulora_api::{Code, Id, chat as api};
+use aulora_crypto::scope;
 use serde_json::json;
 use sqlx::PgConnection;
 
 pub fn module() -> Module {
     Module::new()
         .migration(400, "chat", include_str!("../../migrations/0400_chat.sql"))
+        .sealed("messages", "body", scope::MESSAGE, "channel_id")
+        .sealed("reaction_emojis", "emoji", scope::REACTION, "message_id")
         .stream::<stream::Chat>()
         .stream::<stream::Activity>()
         .job::<cleanup::Forget>()
