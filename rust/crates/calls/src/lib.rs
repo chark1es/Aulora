@@ -4,6 +4,8 @@ mod calls;
 mod control;
 mod convert;
 mod exchange;
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixtures;
 #[cfg(test)]
 mod tests;
 pub mod words;

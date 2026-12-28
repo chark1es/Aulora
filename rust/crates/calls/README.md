@@ -9,6 +9,7 @@ and it doesn't know what draws them.
 | `control` | The engine's side of the server. Each request becomes an `Order` for the thread that has the accounts |
 | `exchange` | One account: follows its stream `calls`, sends what the engine asks for, and finds who waits for an answer |
 | `convert` | The server's types to the engine's, and its refusals |
+| `fixtures` | A room and devices for the tests of apps, behind the feature of that name |
 | `words` | What to say about a call, a refusal, an end and a transcript. Don't write others |
 
 **Nothing here waits.** The engine and the network have threads of their own. An app does this:
@@ -21,9 +22,17 @@ let next = calls.told(&told, accounts, now); // or calls.follow_accounts(account
 let next = calls.work(accounts, now);
 // What someone does. It fails if they are in a call with another account.
 calls.send(number, Command::Join(target))?;
+// After they agreed to leave that one:
+calls.switch(number, target, accounts)?;
 ```
 
 - **The answers of these are `Do`s** for the network, as those of `Accounts`.
+- **Ringing** needs no engine. `ringing` has every call that rings now, for all accounts, and `decline` works during
+  another call too. Look again every second, because a call stops ringing without a word from the server.
+- **Settings** go through `set_settings`, so that the next engine has them too.
+- **Muting or removing someone else** isn't the engine's: `change` sends the command, and `take_refused` says once why
+  it didn't work.
+- **Pictures** are the engine's: `on_picture` says which tile has a new one, and `Engine::picture` has it.
 - **The engine starts with the first command** for an account, and goes once nothing of a call is left to show.
 - **`hosts` is `None`** in a build without LiveKit. `send` then says `NoEngine`.
 - **After each new connection** the stream starts from a fresh snapshot, because a server that got calls in the

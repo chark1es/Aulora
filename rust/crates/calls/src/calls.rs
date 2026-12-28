@@ -10,10 +10,10 @@ use std::{
 };
 
 use aulora_account::{Accounts, Do, Now, Told};
-use aulora_api::Id;
+use aulora_api::{Code, Command as Change, Id, calls as api};
 use aulora_media::{
-    control::CallControl,
-    engine::{CallView, Command, Engine, Hosts, Phase},
+    control::{CallControl, JoinTarget},
+    engine::{CallView, Command, Engine, Hosts, Phase, TileKey},
     settings::Settings,
 };
 use tokio::{
@@ -56,6 +56,11 @@ pub struct Calls {
     orders: Receiver<(u64, Order)>,
     exchanges: BTreeMap<u64, Exchange>,
     line: Option<Line>,
+    /// For every engine that starts.
+    settings: Settings,
+    picture: Arc<dyn Fn(&TileKey) + Send + Sync>,
+    /// Where the person goes once the call that they are leaving is over.
+    next: Option<(u64, JoinTarget)>,
     /// The engine's own threads, from the first call on.
     runtime: Option<Runtime>,
 }
@@ -86,7 +91,29 @@ impl Calls {
             orders,
             exchanges: BTreeMap::new(),
             line: None,
+            settings: Settings::default(),
+            picture: Arc::new(|_| {}),
+            next: None,
             runtime: None,
+        }
+    }
+
+    /// `changed` is told which tile has a new picture, on a media thread. Set it before the
+    /// first call, and only ask the window to draw there. See [`Engine::picture`].
+    pub fn on_picture(&mut self, changed: impl Fn(&TileKey) + Send + Sync + 'static) {
+        self.picture = Arc::new(changed);
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// For the present call and every later one.
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.settings = settings.clone();
+        if let Some(line) = &self.line {
+            line.engine.send(Command::Settings(Box::new(settings)));
         }
     }
 
@@ -145,9 +172,15 @@ impl Calls {
         if let Some(line) = &mut self.line {
             let over = is_over(&line.view.borrow());
             line.used |= !over;
-            if line.used && over {
+            if over && (line.used || self.next.is_some()) {
                 self.line = None;
             }
+        }
+        if self.line.is_none()
+            && let Some((number, target)) = self.next.take()
+        {
+            // It fails only if that account has gone meanwhile.
+            let _ = self.send(number, Command::Join(target), accounts);
         }
         let mut out = vec![];
         while let Ok((number, order)) = self.orders.try_recv() {
@@ -165,6 +198,9 @@ impl Calls {
         command: Command,
         accounts: &Accounts,
     ) -> Result<(), Unsent> {
+        if let Command::Settings(settings) = &command {
+            self.settings = Settings::clone(settings);
+        }
         let present = self.line.as_ref().map(|line| line.number);
         if present != Some(number) {
             if let Some(line) = &self.line
@@ -174,6 +210,11 @@ impl Calls {
             }
             let kept = &accounts.account(number).ok_or(Unsent::NoAccount)?.kept;
             self.start(number, kept.origin.as_str(), &kept.user)?;
+        }
+        if let Command::Join(target) = &command
+            && let Some(exchange) = self.exchanges.get_mut(&number)
+        {
+            exchange.answered(target);
         }
         if let Some(line) = &mut self.line {
             if matches!(command, Command::Join(_) | Command::TakeOver) {
@@ -185,9 +226,79 @@ impl Calls {
         Ok(())
     }
 
+    /// Joins, and leaves a call with another account first. Ask the person before that.
+    pub fn switch(
+        &mut self,
+        number: u64,
+        target: JoinTarget,
+        accounts: &Accounts,
+    ) -> Result<(), Unsent> {
+        self.next = None;
+        match self.send(number, Command::Join(target.clone()), accounts) {
+            Err(Unsent::Busy(other)) => {
+                self.next = Some((number, target));
+                self.send(other, Command::Leave, accounts)
+            }
+            sent => sent,
+        }
+    }
+
+    /// Every call that rings for someone here now, with the account that it rings for. It needs
+    /// no engine. Look again every second, because nobody says when the time is over.
+    #[must_use]
+    pub fn ringing(&self, accounts: &Accounts, now: Now) -> Vec<(u64, api::Call)> {
+        let all = self.exchanges.iter().flat_map(|(number, exchange)| {
+            let user = accounts.account(*number).map(|one| one.kept.user.clone());
+            let calls = user.map(|user| exchange.ringing(&user, now).cloned().collect::<Vec<_>>());
+            let calls = calls.unwrap_or_default().into_iter();
+            calls.map(|call| (*number, call))
+        });
+        all.collect()
+    }
+
+    /// The person doesn't want to answer. Also while they are in another call.
+    pub fn decline(
+        &mut self,
+        number: u64,
+        call: &Id,
+        accounts: &mut Accounts,
+        now: Now,
+    ) -> Vec<Do> {
+        if let Some(exchange) = self.exchanges.get_mut(&number) {
+            exchange.hush(call);
+        }
+        let command = api::DeclineCall { call: call.clone() };
+        self.change(number, &command, accounts, now)
+    }
+
+    /// Something that the engine has no part in, such as muting someone else. If the server
+    /// refuses, [`Self::take_refused`] says why.
+    pub fn change<C: Change>(
+        &mut self,
+        number: u64,
+        command: &C,
+        accounts: &mut Accounts,
+        now: Now,
+    ) -> Vec<Do> {
+        let Some(exchange) = self.exchanges.get_mut(&number) else {
+            return vec![];
+        };
+        let Some((op, out)) = accounts.change(number, command, now) else {
+            return vec![];
+        };
+        exchange.expect(op);
+        out
+    }
+
+    /// Why the last [`Self::change`] with this account didn't work, once.
+    pub fn take_refused(&mut self, number: u64) -> Option<Code> {
+        self.exchanges.get_mut(&number)?.take_refused()
+    }
+
     fn start(&mut self, number: u64, site: &str, user: &Id) -> Result<(), Unsent> {
         let hosts = self.hosts.as_ref().ok_or(Unsent::NoEngine)?;
         let (give, wake) = (self.give.clone(), Arc::clone(&self.wake));
+        let picture = Arc::clone(&self.picture);
         let control = Control {
             give: Box::new(move |order| {
                 // Fails only while the app is ending.
@@ -206,8 +317,8 @@ impl Calls {
             hosts(Arc::new(control)),
             user.as_str().into(),
             self.client.as_str().into(),
-            Settings::default(),
-            |_| {},
+            self.settings.clone(),
+            move |tile| picture(tile),
         );
         let view = engine.view();
         let (mut changes, wake) = (engine.view(), Arc::clone(&self.wake));
