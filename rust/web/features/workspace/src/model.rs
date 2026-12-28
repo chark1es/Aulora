@@ -797,7 +797,7 @@ impl Workspace {
     async fn ask_authors(&self) {
         let round = self.round.get_value();
         loop {
-            let kinds = self.authors.try_update_value(Authors::next);
+            let kinds = self.authors.try_update_value(Authors::due);
             let kinds = kinds.filter(|_| self.round.get_value() == round);
             let Some(kinds) = kinds.filter(|kinds| !kinds.is_empty()) else {
                 return;
