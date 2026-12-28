@@ -616,7 +616,8 @@ class Files(unittest.TestCase):
         out = self.assemble("2.0.0", ready=True)
         server = json.loads((out / "aulora-server.json").read_text())
         self.assertEqual(server["images"]["server"], "ghcr.io/me/aulora-server@sha256:" + "ab" * 32)
-        self.assertEqual(set(server), {"format", "version", "commit", "publishedAt", "notes", "images"})
+        self.assertEqual(
+            set(server) - {"needs"}, {"format", "version", "commit", "publishedAt", "notes", "images"})
         apps = json.loads((out / "aulora-apps.json").read_text())
         self.assertEqual(apps["version"], "2.0.0")
         self.assertEqual(set(apps["platforms"]), {
@@ -646,6 +647,14 @@ class Files(unittest.TestCase):
         (out / "install.sh").write_text("another")
         with self.assertRaises(Refused):
             release.sums(out, check=True)
+
+    def test_the_manifest_asks_only_for_what_auloractl_knows(self):
+        text = (release.RUST / "crates/operator/src/release.rs").read_text()
+        known = re.search(r"^const KNOWN: \[&str; \d+\] = \[(.*?)\];", text, re.M | re.S)[1]
+        self.assertLessEqual(set(release.NEEDS), set(re.findall(r'"([^"]+)"', known)))
+        with mock.patch.object(release, "NEEDS", ("synthetic",)):
+            out = self.assemble("2.0.0", ready=True)
+        self.assertEqual(json.loads((out / "aulora-server.json").read_text())["needs"], ["synthetic"])
 
     def test_the_feed_asks_for_what_the_packages_need(self):
         parts = json.loads((release.HERE / "parts.json").read_text())

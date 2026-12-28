@@ -138,7 +138,8 @@ releases against tags of 2.x.
 
 **The manifest is read by programs that are older than it,** because an update doesn't replace `auloractl`. They leave
 out a field that they don't know. If a release can't be installed without understanding something new, put a word for
-it into `needs`, and into `KNOWN` in [`release.rs`](../../rust/crates/operator/src/release.rs). Whoever doesn't know the
+it into `NEEDS` in [`release.py`](../../rust/deploy/release/release.py), and into `KNOWN` in
+[`release.rs`](../../rust/crates/operator/src/release.rs). Whoever doesn't know the
 word then says that a newer `auloractl` is needed.
 
 **A release of 2.x is never GitHub's "latest", a final one neither.** Otherwise every desktop app of 1.x would be

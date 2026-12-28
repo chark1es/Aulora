@@ -93,6 +93,9 @@ HELD = {
     "erased": "erased",
     "convert_case_extras": "convert_case_extras",
 }
+# What `auloractl` has to understand to install this version, in the words of KNOWN in release.rs.
+# An older one that doesn't know a word says that a newer one is needed.
+NEEDS = ()
 # What `publish` adds to the approved files.
 SIGNATURE = "aulora-server.json.sig"
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?")
@@ -772,6 +775,8 @@ def assemble(given, out, facts, parts):
             for image in IMAGES
         },
     }
+    if NEEDS:
+        manifest["needs"] = list(NEEDS)
     (out / "aulora-server.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     if parts["desktop"]["ready"]:
         update = feed(version, facts["notes"], facts["date"], base, parts["desktop"],
