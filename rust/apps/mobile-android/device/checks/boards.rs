@@ -95,7 +95,15 @@ pub fn carries(phone: &Phone) -> Outcome {
         let event = format!("input motionevent {action} {x} {y}");
         phone.shell(&event).map(drop)
     };
-    let place = || phone.find(&title).map(|card| card.bounds.center());
+    // A finger that comes while the rows still move means what was there before, as the app has it.
+    let place = || {
+        phone.until(&format!("“{title}” that stands still"), 15, || {
+            let before = phone.find(&title)?.bounds;
+            sleep(Duration::from_millis(500));
+            let now = phone.find(&title)?.bounds;
+            Ok((now == before).then(|| now.center()))
+        })
+    };
     // Longer than a long press takes.
     let held = Duration::from_secs(1);
 
@@ -122,9 +130,12 @@ pub fn carries(phone: &Phone) -> Outcome {
     }
     column(phone, "To do")?;
     phone.find(&title)?;
-    // It isn't only shown there.
+    // It isn't only shown there. Whoever opens the board again begins at its first column.
     phone.press("Back")?;
     phone.press(BOARD)?;
+    column(phone, "Backlog")?;
+    let next = phone.find_start("To do, ")?;
+    phone.press(next.label())?;
     column(phone, "To do")?;
     phone.find(&title).map(drop)
 }
