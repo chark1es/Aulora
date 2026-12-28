@@ -400,6 +400,25 @@ both!(
     }
 );
 
+// Whoever is about to link a file is told the same numbers, and looking costs no pin.
+both!(the_history_is_counted_before_a_link, |shared| {
+    let (world, _) = with_history(shared, 3, 98).await;
+    let linked = world.status().await.pins;
+    // In several pages, as Drive may answer.
+    world.fake.state().page_size = 40;
+    let file = world.drive_file.clone();
+    let before = world.engine.depth(GRANT, &file).await.unwrap();
+    assert_eq!(
+        (before.listed, before.pinned, before.unpinned),
+        (linked.listed, linked.pinned, linked.unpinned)
+    );
+    assert_eq!((before.headroom, before.early_purge), (177, false));
+    assert_eq!(world.fake.calls(Kind::Pin), 0);
+    // A grant that never picked the file learns nothing of it.
+    world.fake.share("grant-theo", "syn-nothing-yet");
+    assert!(world.engine.depth("grant-theo", &file).await.is_err());
+});
+
 // With no stable listing there is no count, and with no count no pin.
 both!(a_pin_is_never_asked_for_without_a_count, |shared| {
     let world = World::new(shared).await;

@@ -6,7 +6,7 @@ use aulora_client_connections::{
     github::{FILTERS, filter, matches, parts, queue, reason, spoken, state},
     words::ago,
 };
-use aulora_connections::{GitHub, Services, Shown, Subject};
+use aulora_connections::{GitHub, Services, Shown, Standing, Subject};
 use aulora_ui_gpui::{
     Field,
     features::Host,
@@ -147,6 +147,52 @@ pub fn item(look: &Look, name: &str, item: &Item, now: i64, offset: Offset) -> S
         .on_click(to(look, &page_of(item)))
 }
 
+/// Asks for the person's repositories and for these lists, unless somebody has already.
+pub fn ask(model: &Entity<Model>, lists: Vec<Shown>, cx: &mut App) {
+    let model = model.clone();
+    // The model can be what is changing.
+    cx.defer(move |cx| {
+        let Some(services) = model.read(cx).services(cx) else {
+            return;
+        };
+        if !is_connected(services) {
+            return;
+        }
+        let github = services.github();
+        let owners = !is_asked(github.owners());
+        let missing: Vec<u64> = github
+            .owners()
+            .items()
+            .iter()
+            .filter(|owner| !owner.suspended)
+            .map(|owner| owner.id)
+            .filter(|owner| !github.repositories(*owner).is_some_and(is_asked))
+            .collect();
+        let mut lists = lists;
+        lists.retain(|shown| !github.items(shown).is_some_and(is_asked));
+        if !owners && missing.is_empty() && lists.is_empty() {
+            return;
+        }
+        model.update(cx, |model, cx| {
+            if owners {
+                model.drive(cx, |services, accounts, now| {
+                    services.open_owners(accounts, false, now)
+                });
+            }
+            for owner in missing {
+                model.drive(cx, |services, accounts, now| {
+                    services.open_repositories(accounts, owner, false, now)
+                });
+            }
+            for shown in lists {
+                model.drive(cx, |services, accounts, now| {
+                    services.open_items(accounts, &shown, false, now)
+                });
+            }
+        });
+    });
+}
+
 pub struct HubView {
     model: Option<Entity<Model>>,
     host: Host,
@@ -187,48 +233,9 @@ impl HubView {
 
     /// Asks for what this page shows and nobody has asked for yet.
     fn look(&mut self, cx: &mut Context<Self>) {
-        let Some(model) = self.model.clone() else {
-            return;
-        };
-        let shown = self.shown();
-        // The model can be what is changing.
-        cx.defer(move |cx| {
-            let Some(services) = model.read(cx).services(cx) else {
-                return;
-            };
-            let connected = is_connected(services);
-            let github = services.github();
-            let owners = !is_asked(github.owners());
-            let missing: Vec<u64> = github
-                .owners()
-                .items()
-                .iter()
-                .filter(|owner| !owner.suspended)
-                .map(|owner| owner.id)
-                .filter(|owner| !github.repositories(*owner).is_some_and(is_asked))
-                .collect();
-            let items = shown.filter(|shown| !github.items(shown).is_some_and(is_asked));
-            if !connected || (!owners && missing.is_empty() && items.is_none()) {
-                return;
-            }
-            model.update(cx, |model, cx| {
-                if owners {
-                    model.drive(cx, |services, accounts, now| {
-                        services.open_owners(accounts, false, now)
-                    });
-                }
-                for owner in missing {
-                    model.drive(cx, |services, accounts, now| {
-                        services.open_repositories(accounts, owner, false, now)
-                    });
-                }
-                if let Some(shown) = items {
-                    model.drive(cx, |services, accounts, now| {
-                        services.open_items(accounts, &shown, false, now)
-                    });
-                }
-            });
-        });
+        if let Some(model) = &self.model {
+            ask(model, self.shown().into_iter().collect(), cx);
+        }
     }
 
     fn choose(&mut self, kind: Sort, filter: Filter, cx: &mut Context<Self>) {
@@ -343,6 +350,22 @@ impl HubView {
     }
 
     /// Reviews and work that wait for the person.
+    /// Comments that GitHub didn't take, wherever they were written. Their page can be closed.
+    fn refused(look: &Look, model: &Entity<Model>, services: &Services) -> Option<Div> {
+        let all = services.letters().iter();
+        let all = all.filter(|one| one.wish.is_comment());
+        let refused = all.filter(|one| matches!(one.standing, Standing::Refused(_)));
+        let refused = look.letters(model, refused);
+        (!refused.is_empty()).then(|| {
+            stack()
+                .child(kit::section(
+                    look.id("refused"),
+                    "Comments that didn’t arrive",
+                ))
+                .children(refused)
+        })
+    }
+
     fn home(&self, look: &Look, model: &Entity<Model>, services: &Services, cx: &App) -> Div {
         let (offset, now) = clock(model, cx);
         let github = services.github();
@@ -377,6 +400,7 @@ impl HubView {
                 )
                 .children(look.notice(model, cx)),
             look.body("queue")
+                .children(Self::refused(look, model, services))
                 .when(empty, |x| {
                     x.child(look.text(
                         "nothing",
@@ -546,11 +570,12 @@ impl Render for HubView {
             return alone(kit::column().child(look.status("age", age)));
         }
         if !is_connected(services) {
-            return alone(unconnected(
+            let connect = unconnected(
                 &look,
                 "Connect your GitHub account to see your repositories, issues and pull requests \
                  here.",
-            ));
+            );
+            return alone(connect.children(Self::refused(&look, model, services)));
         }
         let shown = match self.shown() {
             None => self.home(&look, model, services, cx),
