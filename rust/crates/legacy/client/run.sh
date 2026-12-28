@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs each pinned 1.x release's real client against the adapter, then compares
-# its traffic with fixtures/. Needs Bun, jq and the full Git history.
+# its traffic with fixtures/. Needs Bun, Node, Chrome, jq and the full Git history.
 # Usage: run.sh <directory for the new recordings>
 set -euo pipefail
 
@@ -11,8 +11,8 @@ root=$(git -C "$crate" rev-parse --show-toplevel)
 serve=$root/rust/target/debug/examples/serve
 work=$(mktemp -d)
 "$serve" 38200 Harbor >"$work/origin" </dev/null &
-server=$!
-trap 'kill "$server"' EXIT
+started=($!)
+trap 'kill "${started[@]}"' EXIT
 until [[ -s $work/origin ]]; do sleep 0.1; done
 LEGACY_ORIGIN=$(<"$work/origin")
 export LEGACY_ORIGIN
@@ -36,8 +36,16 @@ while read -r version commit; do
       "$captured/$version.json"
   )
   if [[ $version == 1.9.1 ]]; then
-    cp "$crate/client/update-screen.test.tsx" "$tree/apps/web/src/test/"
-    (cd "$tree/apps/web" && bunx vitest run src/test/update-screen.test.tsx)
+    cp "$crate/client/update-screen.spec.ts" "$tree/apps/web/e2e/"
+    cd "$tree/apps/web"
+    bunx vite build
+    bunx vite preview --port 38201 &
+    started+=($!)
+    app=http://127.0.0.1:38201
+    curl --silent --fail --retry 30 --retry-connrefused --retry-delay 1 --output /dev/null "$app"
+    AULORA_E2E_BASE_URL=$app bunx playwright test e2e/update-screen.spec.ts \
+      --output "$captured/browser"
+    cd "$root"
   fi
   diff -u "$crate/fixtures/$version.json" "$captured/$version.json" || failed=1
 done < <(jq -r '.[] | "\(.version) \(.commit)"' "$crate/fixtures/manifest.json")
