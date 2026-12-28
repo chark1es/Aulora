@@ -529,11 +529,23 @@ pub(super) fn pick(phone: &Phone, again: &str) -> Outcome {
     phone.until("the photo in Android’s own files", 90, || {
         let nodes = phone.nodes(None)?;
         let find = |wanted: &dyn Fn(&Node) -> bool| nodes.iter().find(|node| wanted(node));
-        if let Some(photo) = find(&|node| is_files(node) && node.label() == PHOTO) {
+        let entry = |name: &str| find(&|node| is_files(node) && node.label() == name);
+        if let Some(photo) = entry(PHOTO) {
+            if entry("Open from").is_some() {
+                // The menu lies on it, and would get the tap. One beside the menu closes it.
+                let right = nodes
+                    .iter()
+                    .map(|node| node.bounds.right)
+                    .max()
+                    .unwrap_or(0);
+                let (x, y) = (right * 9 / 10, photo.bounds.center().1);
+                phone.shell(&format!("input tap {x} {y}"))?;
+                sleep(Duration::from_secs(1));
+                return Ok(None);
+            }
             phone.picture("photo-picked")?;
             return Ok(phone.tap(photo)?.then_some(()));
         }
-        let entry = |name: &str| find(&|node| is_files(node) && node.label() == name);
         // The question whether to open the files or the camera. Without a camera there can be
         // only one answer, and then some versions don't ask.
         let answer =

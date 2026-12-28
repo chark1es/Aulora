@@ -244,7 +244,7 @@ fn what_plays_stops_with_its_screen() {
     app.with_words("design").tap();
     for (file, kind) in [("Sunrise.mp4", "Video"), ("Waves.wav", "Sound")] {
         let open_file = || {
-            app.with_words(&format!("{file}, {kind}, ")).tap();
+            app.tap_seen(&app.with_words(&format!("{file}, {kind}, ")));
             app.with_words(&format!("Open {file}")).tap();
         };
         let play = app.element(Kind::Button, "Play");

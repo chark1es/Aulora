@@ -262,6 +262,7 @@ struct Inner {
     connections: people::Connections,
     usage: usage::Usage,
     room: notifications::Room,
+    doubts: notifications::Doubts,
     guests: usage::Guests,
     call_address: calls::MediaAddress,
     held: Option<String>,
@@ -319,6 +320,10 @@ impl State {
     /// The places of the wakes that are under way.
     pub(crate) fn room(&self) -> &notifications::Room {
         &self.0.room
+    }
+    /// Wakes that were dropped because somebody seemed to be there.
+    pub(crate) fn doubts(&self) -> &notifications::Doubts {
+        &self.0.doubts
     }
     pub(crate) fn guests(&self) -> &usage::Guests {
         &self.0.guests
@@ -495,6 +500,7 @@ async fn build(
         connections: people::Connections::default(),
         usage: usage::Usage::default(),
         room: notifications::Room::default(),
+        doubts: notifications::Doubts::default(),
         guests: usage::Guests::default(),
         call_address: calls::MediaAddress::default(),
         held,

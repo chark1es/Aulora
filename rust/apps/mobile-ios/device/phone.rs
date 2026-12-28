@@ -231,13 +231,64 @@ impl App {
         }
     }
 
-    /// The first thing of any kind whose name has these words, such as the row of a message.
-    pub fn with_words(&self, words: &str) -> Element {
+    /// Things of any kind.
+    fn everything(&self) -> Retained<AnyObject> {
         /// `XCUIElementTypeAny`.
         const ANY: NSUInteger = 0;
         // SAFETY: a query that every app has.
-        let all: Retained<AnyObject> = unsafe { msg_send![&*self.0, descendantsMatchingType: ANY] };
-        Self::first_of(&all, "label CONTAINS %@", words)
+        unsafe { msg_send![&*self.0, descendantsMatchingType: ANY] }
+    }
+
+    /// The first thing of any kind whose name has these words, such as the row of a message.
+    pub fn with_words(&self, words: &str) -> Element {
+        Self::first_of(&self.everything(), "label CONTAINS %@", words)
+    }
+
+    /// Taps what is in view already, once a finger reaches it. A plain [`Element::tap`] ends the
+    /// whole runner if none ever does, and then nobody knows what was in its way. This says so.
+    pub fn tap_seen(&self, element: &Element) {
+        element.wait();
+        let start = Instant::now();
+        while !element.is_in_view() {
+            assert!(
+                start.elapsed().as_secs_f64() < 5.,
+                "no finger reaches {}. In its middle are, from the outside to the inside: {}",
+                element.described(),
+                self.in_the_middle_of(element)
+            );
+            sleep(PAUSE);
+        }
+        element.tap();
+    }
+
+    /// Everything that has the middle of this one in its frame, containers before what is in them,
+    /// and which of them the system finds under a finger.
+    fn in_the_middle_of(&self, element: &Element) -> String {
+        let NSRect { origin, size } = element.frame();
+        let (x, y) = (origin.x + size.width / 2., origin.y + size.height / 2.);
+        // SAFETY: a property that every query has.
+        let all: Retained<NSArray<AnyObject>> =
+            unsafe { msg_send![&*self.everything(), allElementsBoundByIndex] };
+        let mut found = vec![];
+        for object in all {
+            let name = String::new();
+            let one = Element { object, name };
+            // The other properties fail the check without one.
+            if !one.is_there() {
+                continue;
+            }
+            let NSRect { origin, size } = one.frame();
+            let is_across = (origin.x..origin.x + size.width).contains(&x);
+            if is_across && (origin.y..origin.y + size.height).contains(&y) {
+                let reach = if one.is_in_view() {
+                    "found"
+                } else {
+                    "not found"
+                };
+                found.push(format!("{} ({reach})", one.described()));
+            }
+        }
+        found.join("; ")
     }
 
     /// The button at the beginning of the bar, whose name is that of the screen below.

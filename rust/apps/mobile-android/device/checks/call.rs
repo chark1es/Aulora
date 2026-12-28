@@ -211,7 +211,7 @@ fn steps(one: u32, other: u32) -> u8 {
 
 fn sees_color(phone: &Phone, when: &str, is_it: impl Fn(u32) -> bool) -> Outcome<Node> {
     let mut last = 0;
-    let seen = phone.until(&format!("green of her camera, {when}"), 40, || {
+    let seen = phone.until(&format!("right color of her camera, {when}"), 40, || {
         let mut nodes = phone.app()?.into_iter();
         let Some(place) = nodes.find(|node| node.label() == HER_CAMERA) else {
             return Ok(None);
@@ -299,6 +299,13 @@ pub fn sees(phone: &Phone) -> Outcome {
         "{HER_GREEN:06x}, painted in her browser, is {:06x} on the phone",
         phone.pixel(x, y)?
     ))?;
+
+    // She takes another camera, and the one before says goodbye only after that. The black shows
+    // that pictures still come, because the last one would stay on the screen.
+    mira("second")?;
+    sees_green(phone, "of her other camera")?;
+    mira("only")?;
+    sees_color(phone, "in the dark", |now| steps(now, 0) <= CLOSE)?;
     mira("dark")?;
     leaves(phone)
 }
