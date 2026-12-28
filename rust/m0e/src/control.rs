@@ -193,6 +193,8 @@ impl Server {
             alone_deadline: None,
             alone_timeout_seconds: None,
             ended_because: None,
+            transcript: None,
+            put_out: None,
             codecs: if state.seats.keys().any(|user| state.only_vp8.contains(user)) {
                 vec![VideoCodec::Vp8]
             } else {

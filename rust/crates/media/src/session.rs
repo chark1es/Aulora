@@ -8,11 +8,16 @@ use std::collections::BTreeMap;
 
 use crate::control::{
     CallId, CallSnapshot, CallStatus, ChannelId, ClientId, EndedBecause, Generation, Grant,
-    JoinTarget, Joined, Participant, Refusal, SeatIdentity, ServerEvent, UserId,
+    JoinTarget, Joined, Participant, PutOut, Refusal, SeatIdentity, ServerEvent, TranscriptId,
+    UserId,
 };
 
 /// How often the server hears that the connection works, while it asks.
 pub const REPORT_MS: u64 = 60_000;
+/// How long the notice about a transcript is on screen before the person is
+/// heard, so that they can keep their voice out of it. The server has the same
+/// number in `transcripts::NOTICE_MS`.
+pub const NOTICE_MS: u64 = 3_000;
 /// How long before a solo call ends the warning shows.
 pub const ALONE_WARNING_MS: u64 = 60_000;
 /// How long a lost connection is retried. The server frees a seat that LiveKit
@@ -112,6 +117,30 @@ pub enum Notice {
     Unavailable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscriptNotice {
+    /// The app hasn't said that it is on screen.
+    Missing,
+    /// On screen, but not for long enough yet.
+    Showing,
+    /// It was on screen for [`NOTICE_MS`].
+    Stood,
+}
+
+/// The call is being transcribed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transcription {
+    pub transcript: TranscriptId,
+    pub notice: TranscriptNotice,
+    /// None of our sound leaves until the notice has stood, because we came into
+    /// a call that was already transcribed. If the transcript starts in the
+    /// middle of a call, the call goes on: the server's rule is about the sound
+    /// for the transcriber, and that waits for [`TranscriptNotice::Stood`].
+    pub holds_sound: bool,
+    /// When the app showed the notice.
+    since: Option<u64>,
+}
+
 /// "You're in a call on another device. Switch to this one?"
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Elsewhere {
@@ -134,6 +163,7 @@ struct Active {
     /// When the next report is due, while the server asks for them.
     report_at: Option<u64>,
     alone_at: Option<u64>,
+    transcription: Option<Transcription>,
 }
 
 struct Claim {
@@ -150,6 +180,8 @@ pub struct Session {
     prompt: Option<Elsewhere>,
     notice: Option<Notice>,
     refusal: Option<Refusal>,
+    /// The call that the notice or the refusal is about.
+    about: Option<CallId>,
     calls: BTreeMap<CallId, CallSnapshot>,
 }
 
@@ -164,6 +196,7 @@ impl Session {
             prompt: None,
             notice: None,
             refusal: None,
+            about: None,
             calls: BTreeMap::new(),
         }
     }
@@ -205,6 +238,24 @@ impl Session {
 
     pub fn refusal(&self) -> Option<&Refusal> {
         self.refusal.as_ref()
+    }
+
+    /// Why we were put out or can't come in, and who to ask. The transport can
+    /// remove us before the server's snapshot says this, so it may come later.
+    pub fn put_out(&self) -> Option<&PutOut> {
+        if self.notice != Some(Notice::Removed) && self.refusal != Some(Refusal::Forbidden) {
+            return None;
+        }
+        self.calls.get(self.about.as_ref()?)?.put_out.as_ref()
+    }
+
+    pub fn transcription(&self) -> Option<&Transcription> {
+        self.active.as_ref()?.transcription.as_ref()
+    }
+
+    /// None of our sound may leave yet. See [`Transcription::holds_sound`].
+    pub fn holds_sound(&self) -> bool {
+        self.transcription().is_some_and(|about| about.holds_sound)
     }
 
     /// Calls that ring this member now.
@@ -328,6 +379,22 @@ impl Session {
             .collect()
     }
 
+    /// The notice about this transcript is on screen, or was taken away. Taken
+    /// away too early, it has to stand for the whole time again.
+    pub fn notice_shown(&mut self, transcript: &TranscriptId, shown: bool, now: u64) {
+        let about = self.active.as_mut().and_then(|a| a.transcription.as_mut());
+        if let Some(about) = about
+            && about.transcript == *transcript
+            && about.notice != TranscriptNotice::Stood
+        {
+            about.since = shown.then_some(about.since.unwrap_or(now));
+            about.notice = match shown {
+                true => TranscriptNotice::Showing,
+                false => TranscriptNotice::Missing,
+            };
+        }
+    }
+
     // What came back.
 
     pub fn claimed(
@@ -360,6 +427,11 @@ impl Session {
             Err(refusal) => {
                 // The call we were in, if any, goes on.
                 self.refusal = Some(refusal);
+                self.about = self
+                    .calls
+                    .values()
+                    .find(|call| call.status != CallStatus::Ended && reaches(&claim.target, call))
+                    .map(|call| call.id.clone());
                 return vec![];
             }
         };
@@ -371,7 +443,7 @@ impl Session {
             _ => joined.call,
         };
         self.calls.insert(call.id.clone(), call.clone());
-        self.active = Some(Active {
+        let mut active = Active {
             epoch,
             alone_at: alone_at(&call, now),
             seat: joined.generation,
@@ -384,9 +456,11 @@ impl Session {
             retry_at: None,
             refused_token: false,
             report_at: None,
-        });
-        effects.push(Effect::StartMedia);
-        effects.extend(self.active.as_ref().map(Active::fetch));
+            transcription: None,
+        };
+        active.follow_transcript();
+        effects.extend([Effect::StartMedia, active.fetch()]);
+        self.active = Some(active);
         effects.extend(self.check_seat());
         effects
     }
@@ -493,6 +567,7 @@ impl Session {
             Some(active) if active.call.id == call.id && active.call.version < call.version => {
                 active.alone_at = alone_at(&call, now);
                 active.call = call;
+                active.follow_transcript();
                 self.check_seat()
             }
             _ => vec![],
@@ -503,6 +578,14 @@ impl Session {
         let Some(active) = &mut self.active else {
             return vec![];
         };
+        if let Some(about) = &mut active.transcription
+            // Both times are cut to whole milliseconds, so one more is certain.
+            && about.since.is_some_and(|since| now > since + NOTICE_MS)
+        {
+            about.notice = TranscriptNotice::Stood;
+            about.holds_sound = false;
+            about.since = None;
+        }
         let mut effects = vec![];
         if !active.call.report {
             active.report_at = None;
@@ -543,6 +626,7 @@ impl Session {
     fn close(&mut self, notice: Option<Notice>) -> Vec<Effect> {
         if notice.is_some() {
             self.notice = notice;
+            self.about = self.call().map(|call| call.id.clone());
         }
         match self.active.take() {
             Some(_) => vec![Effect::Disconnect, Effect::StopMedia],
@@ -625,6 +709,22 @@ impl Session {
 }
 
 impl Active {
+    /// Each transcript needs a notice of its own, and so does each time that we
+    /// come into the call.
+    fn follow_transcript(&mut self) {
+        let old = self.transcription.take();
+        let unheard = !self.was_connected;
+        self.transcription = self.call.transcript.clone().map(|transcript| match old {
+            Some(old) if old.transcript == transcript => old,
+            old => Transcription {
+                transcript,
+                notice: TranscriptNotice::Missing,
+                holds_sound: unheard || old.is_some_and(|old| old.holds_sound),
+                since: None,
+            },
+        });
+    }
+
     fn fetch(&self) -> Effect {
         Effect::FetchGrant {
             epoch: self.epoch,

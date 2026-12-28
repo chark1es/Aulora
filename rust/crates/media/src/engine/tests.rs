@@ -6,8 +6,9 @@ use super::*;
 use crate::{
     audio::{Unprocessed, device::Broken},
     camera::NoEffects,
-    control::CallStatus,
+    control::{CallStatus, PutOutBecause},
     quality::StreamStats,
+    session::TranscriptNotice,
     settings::BackgroundEffect,
     synthetic::{ColourCamera, ColourScreen, ToneAudio},
     video::{CameraEncoding, VideoSink},
@@ -29,6 +30,7 @@ struct Server {
     silent: Mutex<bool>,
     /// A join is answered after a second.
     slow: Mutex<bool>,
+    transcript: Mutex<Option<TranscriptId>>,
     /// How many reports about our media still fail.
     deaf: Mutex<u32>,
     log: Mutex<Vec<String>>,
@@ -76,6 +78,8 @@ impl Server {
             alone_deadline: None,
             alone_timeout_seconds: None,
             ended_because: None,
+            transcript: self.transcript.lock().unwrap().clone(),
+            put_out: None,
             codecs: DECODES.to_vec(),
             report: false,
             server_now: 1_000,
@@ -976,5 +980,130 @@ fn a_share_goes_no_lower_than_the_newcomer_needs() {
         rig.server.tell(call);
         rig.until("VP9", |view| view.sharing_codec == Some(VideoCodec::Vp9))
             .await;
+    });
+}
+
+// Calls that are transcribed.
+
+fn waits(view: &CallView) -> bool {
+    let about = view.transcription.as_ref();
+    about.is_some_and(|about| about.holds_sound) && !view.transmitting
+}
+
+fn notice(view: &CallView) -> Option<TranscriptNotice> {
+    view.transcription.as_ref().map(|about| about.notice)
+}
+
+#[test]
+fn nobody_is_heard_before_the_notice_has_stood() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        *rig.server.transcript.lock().unwrap() = Some("t1".into());
+        rig.join().await;
+        let room = Arc::clone(&rig.room);
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.until("sharing", |view| view.sharing_sound.is_some())
+            .await;
+        rig.seen("publishing", || room.count("mic") == 1).await;
+        // Longer than the notice takes, but the app never said that it shows.
+        tokio::time::sleep(Duration::from_millis(3_300)).await;
+        let view = rig.view.borrow().clone();
+        assert!(waits(&view), "and the view says why: {view:#?}");
+        assert_eq!(notice(&view), Some(TranscriptNotice::Missing));
+        assert_eq!(*room.voice.lock().unwrap(), 0);
+
+        let shown = Instant::now();
+        rig.engine.send(Command::NoticeShown("t1".into(), true));
+        rig.until("the notice", |view| {
+            notice(view) == Some(TranscriptNotice::Showing)
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert_eq!(*room.voice.lock().unwrap(), 0, "it has to stand longer");
+        let view = rig.until("being heard", |view| view.transmitting).await;
+        assert!(shown.elapsed() >= Duration::from_secs(3));
+        assert_eq!(notice(&view), Some(TranscriptNotice::Stood));
+        rig.seen("sound", || *room.voice.lock().unwrap() > 0).await;
+
+        // What is left without the microphone is the system's sound.
+        rig.engine.send(Command::Mute(true));
+        rig.until("muting", |view| !view.transmitting).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let before = *room.voice.lock().unwrap();
+        rig.seen("the share", || *room.voice.lock().unwrap() > before + 5)
+            .await;
+    });
+}
+
+#[test]
+fn joining_again_waits_for_the_notice_again() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(plain());
+        *rig.server.transcript.lock().unwrap() = Some("t1".into());
+        rig.join().await;
+        rig.engine.send(Command::NoticeShown("t1".into(), true));
+        rig.until("being heard", |view| view.transmitting).await;
+        rig.engine.send(Command::Leave);
+        let view = rig.until("leaving", |view| view.phase == Phase::Idle).await;
+        assert_eq!(view.transcription, None);
+
+        rig.join().await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let view = rig.view.borrow().clone();
+        assert!(waits(&view), "{view:#?}");
+        assert_eq!(notice(&view), Some(TranscriptNotice::Missing));
+        rig.engine.send(Command::NoticeShown("t1".into(), true));
+        rig.until("being heard again", |view| view.transmitting)
+            .await;
+    });
+}
+
+#[test]
+fn a_transcript_that_starts_in_a_call_asks_for_the_notice_and_the_call_goes_on() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        rig.until("being heard", |view| view.transmitting).await;
+        *rig.server.transcript.lock().unwrap() = Some("t1".into());
+        rig.server.tell(rig.server.call(2));
+        let view = rig
+            .until("the transcript", |view| view.transcription.is_some())
+            .await;
+        assert!(view.transmitting && !waits(&view));
+        assert_eq!(notice(&view), Some(TranscriptNotice::Missing));
+        rig.engine.send(Command::NoticeShown("t1".into(), true));
+        rig.until("standing", |view| {
+            notice(view) == Some(TranscriptNotice::Stood)
+        })
+        .await;
+        *rig.server.transcript.lock().unwrap() = None;
+        rig.server.tell(rig.server.call(3));
+        rig.until("the end of it", |view| view.transcription.is_none())
+            .await;
+    });
+}
+
+#[test]
+fn whoever_is_put_out_learns_why_and_who_to_ask() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        // The media server is often faster than the call's next snapshot.
+        rig.room.event(LinkEvent::Removed);
+        let view = rig.until("removal", |view| view.phase == Phase::Idle).await;
+        assert_eq!((view.notice, view.put_out), (Some(Notice::Removed), None));
+        let reason = PutOut {
+            because: PutOutBecause::Meeting,
+            ask: vec!["ana".into()],
+        };
+        let mut call = rig.server.call(2);
+        call.participants.remove(0);
+        call.put_out = Some(reason.clone());
+        rig.server.tell(call);
+        let view = rig.until("the reason", |view| view.put_out.is_some()).await;
+        assert_eq!(view.put_out, Some(reason));
+        assert_eq!(view.notice, Some(Notice::Removed));
+        rig.engine.send(Command::Dismiss);
+        rig.until("closing it", |view| view.put_out.is_none()).await;
     });
 }

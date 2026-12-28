@@ -23,7 +23,7 @@ macro_rules! id {
         }
     )+};
 }
-id!(CallId, ChannelId, UserId, ClientId);
+id!(CallId, ChannelId, UserId, ClientId, TranscriptId);
 id! {
     /// Who a seat is in LiveKit. The server chooses it, and it says nothing about
     /// the account, so it is only ever compared. The engine plays media only from
@@ -178,6 +178,22 @@ pub enum EndedBecause {
     Lost,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutOutBecause {
+    /// A moderator or a host of the meeting removed them.
+    Removed,
+    /// An invite-only meeting started in this call.
+    Meeting,
+}
+
+/// Why the viewer is no longer in a call, if someone else decided that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PutOut {
+    pub because: PutOutBecause,
+    /// Who can let them in again. Empty when only a moderator can.
+    pub ask: Vec<UserId>,
+}
+
 /// A whole call as the viewer may see it. Snapshots replace each other by
 /// `version`, so they may arrive late or twice.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,6 +213,10 @@ pub struct CallSnapshot {
     pub alone_deadline: Option<u64>,
     pub alone_timeout_seconds: Option<u32>,
     pub ended_because: Option<EndedBecause>,
+    /// The call is being transcribed, and everyone in it has to be told.
+    pub transcript: Option<TranscriptId>,
+    /// Gone again once the viewer is back in it, or the call is over.
+    pub put_out: Option<PutOut>,
     /// What everyone in it can show. It changes as people come and go, and VP8 is
     /// always in it.
     pub codecs: Vec<VideoCodec>,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::control::{CallKind, MediaFlags, Rights};
+use crate::control::{CallKind, MediaFlags, PutOutBecause, Rights};
 
 const SERVER: u64 = 1_000_000;
 
@@ -37,6 +37,8 @@ fn call(version: u64, participants: Vec<Participant>) -> CallSnapshot {
         alone_deadline: None,
         alone_timeout_seconds: None,
         ended_because: None,
+        transcript: None,
+        put_out: None,
         codecs: vec![],
         report: false,
         server_now: SERVER,
@@ -473,4 +475,175 @@ fn only_seats_in_the_roster_are_admitted() {
         0,
     );
     assert_eq!(session.admitted(), [identity("ana", 2)]);
+}
+
+/// The call with seat 3 in it, and with this transcript.
+fn transcribed(version: u64, transcript: Option<&str>) -> CallSnapshot {
+    let mut call = call(version, vec![row("me", 3, Some("here"))]);
+    call.transcript = transcript.map(Into::into);
+    call
+}
+
+/// Joins a call that is already transcribed, and connects.
+fn enter(session: &mut Session, transcript: &str) -> Epoch {
+    let at = epoch(&session.join(target()));
+    let answer = Joined {
+        call: transcribed(1, Some(transcript)),
+        generation: 3,
+    };
+    session.claimed(at, Ok(answer), 0);
+    session.granted(at, Ok(grant(3)), Some(SERVER), 0);
+    session.link_event(at, LinkEvent::Connected, 0);
+    at
+}
+
+fn notice(session: &Session) -> TranscriptNotice {
+    session.transcription().unwrap().notice
+}
+
+#[test]
+fn sound_waits_until_the_notice_has_stood() {
+    let mut session = session();
+    enter(&mut session, "t1");
+    session.notice_shown(&"another".into(), true, 0);
+    session.tick(24 * 3_600_000);
+    assert!(session.holds_sound(), "nobody was told");
+    assert_eq!(notice(&session), TranscriptNotice::Missing);
+
+    let shown = 90_000_000;
+    session.notice_shown(&"t1".into(), true, shown);
+    // Drawing it again doesn't start the time again.
+    session.notice_shown(&"t1".into(), true, shown + 2_000);
+    session.tick(shown + NOTICE_MS);
+    assert!(session.holds_sound());
+    assert_eq!(notice(&session), TranscriptNotice::Showing);
+    session.tick(shown + NOTICE_MS + 1);
+    assert!(!session.holds_sound());
+    assert_eq!(notice(&session), TranscriptNotice::Stood);
+
+    // They have read it. Closing the window doesn't silence them.
+    session.notice_shown(&"t1".into(), false, shown + 4_000);
+    assert_eq!(notice(&session), TranscriptNotice::Stood);
+}
+
+#[test]
+fn a_notice_that_is_taken_away_too_early_starts_over() {
+    let mut session = session();
+    enter(&mut session, "t1");
+    session.notice_shown(&"t1".into(), true, 0);
+    session.notice_shown(&"t1".into(), false, 2_000);
+    session.tick(10_000);
+    assert!(session.holds_sound());
+    session.notice_shown(&"t1".into(), true, 10_000);
+    session.tick(12_000);
+    assert!(session.holds_sound());
+    session.tick(13_001);
+    assert!(!session.holds_sound());
+}
+
+#[test]
+fn a_transcript_in_the_middle_of_a_call_needs_a_notice_but_no_silence() {
+    let (mut session, at) = live();
+    session.server(ServerEvent::Call(transcribed(2, Some("t1"))), 0);
+    assert_eq!(notice(&session), TranscriptNotice::Missing);
+    assert!(!session.holds_sound());
+    session.notice_shown(&"t1".into(), true, 0);
+    session.tick(3_001);
+    assert_eq!(notice(&session), TranscriptNotice::Stood);
+    // A repaired connection is still the same call.
+    session.link_event(at, LinkEvent::Lost, 4_000);
+    session.link_event(at, LinkEvent::Connected, 5_000);
+    assert_eq!(notice(&session), TranscriptNotice::Stood);
+
+    session.server(ServerEvent::Call(transcribed(3, Some("t2"))), 6_000);
+    assert_eq!(notice(&session), TranscriptNotice::Missing, "a new one");
+    session.server(ServerEvent::Call(transcribed(4, None)), 7_000);
+    assert_eq!(session.transcription(), None);
+}
+
+#[test]
+fn a_new_transcript_before_the_first_word_waits_too() {
+    let mut session = session();
+    enter(&mut session, "t1");
+    session.notice_shown(&"t1".into(), true, 0);
+    session.server(ServerEvent::Call(transcribed(2, Some("t2"))), 1_000);
+    session.tick(9_000);
+    assert!(session.holds_sound(), "the notice was about another one");
+    session.server(ServerEvent::Call(transcribed(3, None)), 9_000);
+    assert!(!session.holds_sound(), "nothing is written down any more");
+}
+
+#[test]
+fn a_transcript_that_starts_while_connecting_counts_as_there_before() {
+    let mut session = session();
+    let at = epoch(&session.join(target()));
+    session.claimed(at, Ok(joined(3)), 0);
+    assert!(!session.holds_sound());
+    session.server(ServerEvent::Call(transcribed(2, Some("t1"))), 0);
+    assert!(session.holds_sound());
+}
+
+#[test]
+fn each_time_in_the_call_needs_the_notice_again() {
+    let mut session = session();
+    enter(&mut session, "t1");
+    session.notice_shown(&"t1".into(), true, 0);
+    session.tick(3_001);
+    assert!(!session.holds_sound());
+    session.leave();
+    assert_eq!(session.transcription(), None);
+    enter(&mut session, "t1");
+    session.tick(9_000);
+    assert!(session.holds_sound());
+    assert_eq!(notice(&session), TranscriptNotice::Missing);
+}
+
+/// The call as someone sees it who was put out of it.
+fn put_out(version: u64, because: PutOutBecause, ask: &[&str]) -> CallSnapshot {
+    let mut call = call(version, vec![row("ana", 1, None)]);
+    call.put_out = Some(PutOut {
+        because,
+        ask: ask.iter().map(|user| (*user).into()).collect(),
+    });
+    call
+}
+
+#[test]
+fn being_put_out_says_why_whichever_news_comes_first() {
+    let news = || ServerEvent::Call(put_out(2, PutOutBecause::Removed, &["ana"]));
+    let (mut by_roster, _) = live();
+    by_roster.server(news(), 0);
+    let (mut by_transport, at) = live();
+    by_transport.link_event(at, LinkEvent::Removed, 0);
+    assert_eq!(by_transport.put_out(), None, "not known yet");
+    by_transport.server(news(), 0);
+    for mut session in [by_roster, by_transport] {
+        assert_eq!(session.notice(), Some(Notice::Removed));
+        let reason = session.put_out().unwrap();
+        assert_eq!(reason.because, PutOutBecause::Removed);
+        assert_eq!(reason.ask, [UserId::from("ana")]);
+        // The server takes it back when they may come in again.
+        session.server(ServerEvent::Call(call(3, vec![row("ana", 1, None)])), 0);
+        assert_eq!(session.put_out(), None);
+    }
+}
+
+#[test]
+fn a_meeting_that_keeps_someone_out_says_so_when_they_try() {
+    let mut session = session();
+    session.server(
+        ServerEvent::Call(put_out(1, PutOutBecause::Meeting, &[])),
+        0,
+    );
+    assert_eq!(session.put_out(), None, "nobody asked");
+    let at = epoch(&session.join(target()));
+    session.claimed(at, Err(Refusal::Forbidden), 0);
+    let reason = session.put_out().unwrap();
+    assert_eq!(reason.because, PutOutBecause::Meeting);
+    assert!(reason.ask.is_empty(), "then it is up to moderators");
+
+    let at = epoch(&session.join(target()));
+    assert_eq!(session.put_out(), None, "a new attempt");
+    session.claimed(at, Ok(joined(3)), 0);
+    assert_eq!(session.put_out(), None);
 }

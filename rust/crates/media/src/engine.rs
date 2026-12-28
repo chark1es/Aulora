@@ -5,7 +5,14 @@
 //! microphones. The window reads a [`CallView`] and pictures, and sends
 //! [`Command`]s. It never touches media.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use futures_util::future::BoxFuture;
 use tokio::{
@@ -15,18 +22,18 @@ use tokio::{
 
 use crate::{
     audio::{
-        AudioSink, Mixer, Playback, Voice, VoiceEvent, VoiceOptions, VoiceProcessor,
+        AudioSink, FRAME, Mixer, Playback, Voice, VoiceEvent, VoiceOptions, VoiceProcessor,
         device::{AudioHost, Device, DeviceError, DeviceList},
         isolation::Disabled,
     },
     camera::{CameraHost, CameraPath, EffectProvider, OpenCamera},
     control::{
         CallControl, CallId, CallKind, CallSnapshot, ChannelId, ClientId, Generation, Grant,
-        JoinTarget, Joined, MediaFlags, Participant, Refusal, Rights, SeatIdentity, ServerEvent,
-        UserId, VideoCodec,
+        JoinTarget, Joined, MediaFlags, Participant, PutOut, Refusal, Rights, SeatIdentity,
+        ServerEvent, TranscriptId, UserId, VideoCodec,
     },
     quality::{Governor, LinkMeter, LinkSample, Quality, SAMPLE_MS, Stage},
-    session::{Effect, Elsewhere, Epoch, Link, LinkEvent, Notice, Session},
+    session::{Effect, Elsewhere, Epoch, Link, LinkEvent, Notice, Session, Transcription},
     settings::{Settings, Suppression},
     share::{Capture, ShareError, ShareEvent, ShareHost, SourceId, SystemAudio, SystemSound},
     transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
@@ -80,6 +87,9 @@ pub enum Command {
     EndForEveryone,
     Decline(CallId),
     Stay,
+    /// The notice about this transcript is on screen (`true`), or was taken away.
+    /// Send it when the notice is really drawn, because the time counts from here.
+    NoticeShown(TranscriptId, bool),
     Mute(bool),
     Deafen(bool),
     /// The push-to-talk key went down or up.
@@ -186,6 +196,13 @@ pub struct CallView {
     pub other_device: Option<CallId>,
     pub notice: Option<Notice>,
     pub refusal: Option<Refusal>,
+    /// Why somebody put us out or keeps us out, and who can let us in. It can
+    /// come a moment after [`Notice::Removed`] or [`Refusal::Forbidden`].
+    pub put_out: Option<PutOut>,
+    /// Show the notice for as long as this is there, and answer
+    /// [`TranscriptNotice::Missing`](crate::session::TranscriptNotice::Missing)
+    /// with [`Command::NoticeShown`]. It also says whether our sound waits.
+    pub transcription: Option<Transcription>,
     pub media: MediaFlags,
     /// The microphone is really being sent now.
     pub transmitting: bool,
@@ -340,6 +357,23 @@ impl ShareSlot {
     }
 }
 
+/// The system's sound, silent for as long as `hold` is set.
+struct HeldSound {
+    hold: Arc<AtomicBool>,
+    sink: Arc<dyn AudioSink>,
+}
+
+impl AudioSink for HeldSound {
+    fn push(&self, frame: &[i16]) {
+        const SILENCE: [i16; FRAME * 2] = [0; FRAME * 2];
+        if self.hold.load(Ordering::Relaxed) {
+            self.sink.push(&SILENCE[..frame.len().min(SILENCE.len())]);
+        } else {
+            self.sink.push(frame);
+        }
+    }
+}
+
 struct Sharing {
     _picture: Capture,
     sound: Option<Result<SystemSound, ShareError>>,
@@ -406,6 +440,9 @@ struct Driver {
     voice: Option<Voice>,
     testing_microphone: bool,
     talking: bool,
+    /// None of our sound may leave yet. Each call has its own, so that a capture
+    /// of the last one that is still closing stays silent.
+    hold: Arc<AtomicBool>,
     media: MediaFlags,
     reported: Option<MediaFlags>,
     reports: watch::Sender<Report>,
@@ -467,6 +504,7 @@ impl Driver {
             voice: None,
             testing_microphone: false,
             talking: false,
+            hold: Arc::default(),
             media: MediaFlags::default(),
             reported: None,
             reports: watch::Sender::new(None),
@@ -514,6 +552,7 @@ impl Driver {
                 },
                 _ = tick.tick() => self.tick(),
             }
+            self.follow_notice();
             self.refresh();
         }
         // Every pane is gone. Free the seat before the account signs out.
@@ -586,6 +625,11 @@ impl Driver {
             Command::EndForEveryone => self.session.end(),
             Command::Decline(call) => self.session.decline(&call),
             Command::Stay => self.session.stay(),
+            Command::NoticeShown(transcript, shown) => {
+                let now = self.now();
+                self.session.notice_shown(&transcript, shown, now);
+                vec![]
+            }
             Command::Mute(false) if !self.rights.speak => {
                 self.problem(Problem::NotPermitted(Source::Microphone));
                 vec![]
@@ -1148,6 +1192,7 @@ impl Driver {
         self.problems.clear();
         self.reported = None;
         self.talking = false;
+        self.hold = Arc::default();
         // The first grant says it for certain.
         let rights = self.session.own().and_then(|row| row.rights);
         self.rights = rights.unwrap_or(Rights::ALL);
@@ -1215,9 +1260,21 @@ impl Driver {
 
     fn transmitting(&self) -> bool {
         self.session.call().is_some()
+            && !self.session.holds_sound()
             && !self.media.muted
             && !self.media.deafened
             && (!self.settings.push_to_talk || self.talking)
+    }
+
+    /// Lets our sound go once the notice about a transcript has stood.
+    fn follow_notice(&mut self) {
+        if self.session.call().is_none() {
+            return;
+        }
+        let held = self.session.holds_sound();
+        if self.hold.swap(held, Ordering::Relaxed) != held {
+            self.apply_microphone();
+        }
     }
 
     fn apply_microphone(&mut self) {
@@ -1405,6 +1462,7 @@ impl Driver {
         let profile = self.share_profile();
         let host = Arc::clone(&self.hosts.share);
         let shared = Arc::clone(&self.shared);
+        let hold = Arc::clone(&self.hold);
         let done = self.done.clone();
         self.block(move || {
             drop(old);
@@ -1423,7 +1481,7 @@ impl Driver {
                 _picture: picture,
                 sound: sound.map(|sink| {
                     sink.map_err(|error| ShareError::Failed(error.to_string()))
-                        .and_then(|sink| host.start_audio(sink))
+                        .and_then(|sink| host.start_audio(Arc::new(HeldSound { hold, sink })))
                 }),
             });
             Done::ShareOpen(request, opened)
@@ -1558,6 +1616,8 @@ impl Driver {
             other_device: self.session.on_another_device().map(|call| call.id.clone()),
             notice: self.session.notice(),
             refusal: self.session.refusal().cloned(),
+            put_out: self.session.put_out().cloned(),
+            transcription: self.session.transcription().cloned(),
             media: self.media,
             transmitting,
             sharing_sound: self
