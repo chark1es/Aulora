@@ -9,7 +9,7 @@ use jni::{
 
 use crate::{
     android::{View, WindowInsets},
-    host, older,
+    diagnostics, host, older,
     widgets::{BACK_BUTTON, LINE_BUTTON, fit, to_string},
 };
 
@@ -55,8 +55,10 @@ pub fn on_text_changed<'local>(
     let Some((host, shown)) = host::current(id, screen) else {
         return Ok(());
     };
-    let text = to_string(env, &text)?;
-    shown.text_changed(env, &host, text)
+    diagnostics::timed(|| {
+        let text = to_string(env, &text)?;
+        shown.text_changed(env, &host, text)
+    })
 }
 
 /// Runs after each layout.
@@ -97,7 +99,7 @@ pub fn run<'local>(
     screen: jint,
 ) -> Result<()> {
     match host::current(id, screen) {
-        Some((_, shown)) => shown.later(env),
+        Some((_, shown)) => diagnostics::timed(|| shown.later(env)),
         None => Ok(()),
     }
 }

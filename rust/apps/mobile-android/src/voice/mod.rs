@@ -40,6 +40,7 @@ const END: &str = "end";
 pub const AUDIO_SERVICE: &str = "audio";
 pub const FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK: jint = 2;
 pub const FOREGROUND_SERVICE_TYPE_MICROPHONE: jint = 128;
+pub const FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION: jint = 32;
 /// Whatever the manifest says.
 pub const FOREGROUND_SERVICE_TYPE_MANIFEST: jint = -1;
 const STOP_FOREGROUND_REMOVE: jint = 1;

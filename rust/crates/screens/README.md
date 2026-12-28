@@ -16,12 +16,14 @@ desktop has its own screens.
 | [`notes`](src/notes/mod.rs) | The library of notes, a note to read and to write in, its history, and what others change meanwhile |
 | [`paper`](src/paper.rs) | A screen on which someone writes a text that stays: its fields and its buttons |
 | [`input`](src/input.rs) | A field for a text that others may change at the same time |
+| [`aim`](src/aim.rs) | Which row a finger meant, if the rows of a list have just moved |
 | [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
 | [`board`](src/board/mod.rs) | The boards: their list, one with its columns, a card, and what someone can change there |
 | [`asking`](src/asking.rs) | A question before something happens, and one out of several |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
 | [`reacting`](src/reacting.rs) | All emojis, to react with one |
 | [`calling`](src/calling.rs), [`before`](src/before.rs) | The call that someone is in, and the page before one in a voice channel |
+| [`own_screen`](src/own_screen.rs) | Sharing one's own screen in a call: the system's question, whether its answer still counts, and what every screen says meanwhile |
 | [`camera`](src/camera.rs) | One's own camera in a call: the questions before it goes on, front and back, and when it goes off |
 | [`seeing`](src/seeing.rs) | The pictures of others in a call: where they stand, how large they are loaded, their way to the screen, and the one for a small window |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |

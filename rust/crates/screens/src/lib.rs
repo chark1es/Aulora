@@ -6,6 +6,7 @@
 //! screen is made of, and `panes` what is open.
 
 pub mod account;
+pub mod aim;
 pub mod alerts;
 pub mod apart;
 pub mod arriving;
@@ -28,6 +29,7 @@ mod licences;
 mod log;
 pub mod naming;
 pub mod notes;
+pub mod own_screen;
 pub mod panes;
 pub mod paper;
 pub mod people;

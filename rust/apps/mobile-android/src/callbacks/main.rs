@@ -8,7 +8,7 @@ use jni::{
     errors::Result,
     objects::{JClass, JIntArray, JObjectArray, JString},
     refs::Reference as _,
-    sys::{jint, jlong},
+    sys::{jboolean, jint, jlong},
 };
 
 use crate::{
@@ -96,6 +96,32 @@ pub fn on_start<'local>(
     }
 }
 
+/// Someone goes to another app, or Android puts a question over this one.
+pub fn on_user_leave_hint<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: MainActivity<'local>,
+) -> Result<()> {
+    if let Some(app) = app::running() {
+        app.leaves(env, id);
+    }
+    Ok(())
+}
+
+pub fn on_picture_in_picture_mode_changed<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: MainActivity<'local>,
+    small: jboolean,
+) -> Result<()> {
+    match app::running() {
+        Some(app) => app.small(env, id, small),
+        None => Ok(()),
+    }
+}
+
 pub fn on_stop<'local>(
     env: &mut Env<'local>,
     _: JClass<'local>,
@@ -142,6 +168,7 @@ pub fn on_activity_result<'local>(
     const RESULT_OK: jint = -1;
     match app::running() {
         Some(app) if code == app::PICK => app.picked(env, &intent, result == RESULT_OK),
+        Some(app) if code == app::SCREEN => app.screen_answered(env, result, &intent),
         Some(app) if code == app::PICK_PORTRAIT => app.portrait(env, &intent, result == RESULT_OK),
         _ => Ok(()),
     }

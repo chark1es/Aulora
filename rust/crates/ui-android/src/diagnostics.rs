@@ -1,7 +1,7 @@
 //! Counts what the bridge did, for `adb shell dumpsys activity`. The device tests
 //! read them. Nothing here holds message text.
 
-use std::{cell::Cell, fmt::Write};
+use std::{cell::Cell, fmt::Write, time::Instant};
 
 use jni::sys::jint;
 
@@ -23,6 +23,11 @@ pub struct Counts {
     pub back_taken: Cell<u64>,
     /// Where a new activity last put the cursor back, counted as Android counts.
     pub caret: Cell<u64>,
+    /// How often a change of a text or work that was put off called back, and how many
+    /// microseconds that took in all.
+    works: Cell<u64>,
+    work_micros: Cell<u64>,
+    is_working: Cell<bool>,
     screens: Cell<u64>,
 }
 
@@ -36,6 +41,24 @@ pub fn count(what: impl Fn(&Counts) -> &Cell<u64>) {
         let counter = what(counts);
         counter.set(counter.get() + 1);
     });
+}
+
+/// Does what a callback asks for, and counts how long that takes. If it causes another one, such as
+/// by putting a text into a field, that is a part of it and isn't counted twice.
+pub fn timed<T>(work: impl FnOnce() -> T) -> T {
+    let is_inside = COUNTS.with(|counts| counts.is_working.replace(true));
+    let begun = Instant::now();
+    let done = work();
+    if !is_inside {
+        let micros = u64::try_from(begun.elapsed().as_micros()).unwrap_or(u64::MAX);
+        COUNTS.with(|counts| {
+            counts.is_working.set(false);
+            counts.works.set(counts.works.get() + 1);
+            let all = counts.work_micros.get().saturating_add(micros);
+            counts.work_micros.set(all);
+        });
+    }
+    done
 }
 
 /// Notes where the cursor went. A place says nothing about the text.
@@ -77,6 +100,8 @@ pub fn report(more: &[(&str, u64)]) -> String {
             ("back_cancelled", &counts.back_cancelled),
             ("back_taken", &counts.back_taken),
             ("caret", &counts.caret),
+            ("works", &counts.works),
+            ("work_micros", &counts.work_micros),
         ];
         let known = known.map(|(name, value)| (name, value.get()));
         for (name, value) in known.iter().chain(more) {
@@ -101,5 +126,21 @@ mod tests {
         assert!(report.starts_with("aulora ") && report.ends_with(" rows=4"));
         assert!(report.contains(" screens=1 ") && report.contains(" pages=1 "));
         drop(second);
+    }
+
+    #[test]
+    fn work_that_causes_more_work_is_counted_once() {
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(2));
+        let done = timed(|| {
+            timed(wait);
+            7
+        });
+        assert_eq!(done, 7);
+        timed(wait);
+        let report = report(&[]);
+        assert!(report.contains(" works=2 "), "{report}");
+        let micros = report.split("work_micros=").nth(1).unwrap();
+        let micros = micros.split(' ').next().unwrap();
+        assert!(micros.parse::<u64>().unwrap() >= 4_000, "{report}");
     }
 }

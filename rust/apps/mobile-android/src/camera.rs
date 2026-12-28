@@ -8,6 +8,22 @@ use aulora_media::video::{I420Frame, Rotation};
 /// other, as each phone likes it.
 type Plane<'a> = (&'a [u8], usize, usize);
 
+/// Android's cameras use all of a byte, as a JPEG does. Light goes from 16 to 235 in what the
+/// engine gets, and color from 16 to 240. Without this, whatever is dark would be black for the
+/// others, and whatever is light would be white.
+const LIGHT: [u8; 256] = narrow(219, 16);
+const COLOR: [u8; 256] = narrow(224, 16);
+
+const fn narrow(width: usize, least: usize) -> [u8; 256] {
+    let mut all = [0; 256];
+    let mut at = 0;
+    while at < all.len() {
+        all[at] = (least + (at * width + 127) / 255) as u8;
+        at += 1;
+    }
+    all
+}
+
 /// Copies a picture out of memory that is only there for a moment. False if there is too little
 /// of it, and then the frame isn't a picture any more.
 fn read(frame: &mut I420Frame, (width, height): (u32, u32), planes: [Plane<'_>; 3]) -> bool {
@@ -18,24 +34,25 @@ fn read(frame: &mut I420Frame, (width, height): (u32, u32), planes: [Plane<'_>; 
     }
     frame.reset(width, height);
     let [y, u, v] = planes;
-    copy(&mut frame.y, (wide, high), y)
-        && copy(&mut frame.u, half, u)
-        && copy(&mut frame.v, half, v)
+    copy(&mut frame.y, (wide, high), y, &LIGHT)
+        && copy(&mut frame.u, half, u, &COLOR)
+        && copy(&mut frame.v, half, v, &COLOR)
 }
 
-fn copy(to: &mut [u8], (width, height): (usize, usize), (from, row, step): Plane<'_>) -> bool {
+fn copy(
+    to: &mut [u8],
+    (width, height): (usize, usize),
+    (from, row, step): Plane<'_>,
+    range: &[u8; 256],
+) -> bool {
     // The last row can be shorter than the others, and end with its last point.
     let needed = (width - 1) * step + 1;
     if step == 0 || row < needed || from.len() < row * (height - 1) + needed {
         return false;
     }
     for (to, from) in to.chunks_mut(width).zip(from.chunks(row)) {
-        if step == 1 {
-            to.copy_from_slice(&from[..width]);
-        } else {
-            for (to, from) in to.iter_mut().zip(from.iter().step_by(step)) {
-                *to = *from;
-            }
+        for (to, from) in to.iter_mut().zip(from.iter().step_by(step)) {
+            *to = range[usize::from(*from)];
         }
     }
     true
@@ -69,7 +86,7 @@ fn nearest(sizes: impl Iterator<Item = (u32, u32)>, wanted: (u32, u32)) -> Optio
 }
 
 #[cfg(all(feature = "calls", target_os = "android"))]
-pub use native::{Cameras, begin, turn};
+pub use native::{Cameras, begin, screen_size, turn};
 
 #[cfg(all(feature = "calls", target_os = "android"))]
 mod native {
@@ -96,7 +113,7 @@ mod native {
 
     use super::{Plane, nearest, read, upright};
     use crate::{
-        android::{Context, Display, DisplayManager},
+        android::{Context, Display, DisplayManager, Point},
         net::with_env,
     };
 
@@ -161,6 +178,20 @@ mod native {
             HELD.store(quarters, Ordering::Relaxed);
         }
         turn()
+    }
+
+    /// How many points the phone's display has, as it is held now.
+    pub fn screen_size() -> Option<(u32, u32)> {
+        let display = DISPLAY.get()?;
+        let size = with_env(|env| {
+            env.with_local_frame(4, |env| {
+                let size = Point::new(env)?;
+                display.get_real_size(env, &size)?;
+                Ok::<_, jni::errors::Error>((size.x(env)?, size.y(env)?))
+            })
+        });
+        let (width, height) = size.ok()?;
+        Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
     }
 
     /// For `adb shell dumpsys activity`.
@@ -541,9 +572,10 @@ mod tests {
         // Three wide and three high, with a byte of nothing after each row but the last.
         let luma = [1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9];
         let holds = |frame: &I420Frame| {
-            assert_eq!(frame.y, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
-            assert_eq!(frame.u, [10, 11, 12, 13]);
-            assert_eq!(frame.v, [20, 21, 22, 23]);
+            let light = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(|at: usize| LIGHT[at]);
+            assert_eq!(frame.y, light);
+            assert_eq!(frame.u, [10, 11, 12, 13].map(|at: usize| COLOR[at]));
+            assert_eq!(frame.v, [20, 21, 22, 23].map(|at: usize| COLOR[at]));
         };
         let mut frame = I420Frame::default();
         // One color after the other.
@@ -556,6 +588,16 @@ mod tests {
         let planes = [(&luma[..], 4, 1), (&both[..7], 4, 2), (&both[1..], 4, 2)];
         assert!(read(&mut frame, (3, 3), planes));
         holds(&frame);
+    }
+
+    #[test]
+    fn the_ends_of_light_and_color_stay_apart() {
+        assert_eq!(
+            [0, 1, 128, 254, 255].map(|at: usize| LIGHT[at]),
+            [16, 17, 126, 234, 235]
+        );
+        // Without any color in it, a picture stays gray.
+        assert_eq!([0, 128, 255].map(|at: usize| COLOR[at]), [16, 128, 240]);
     }
 
     #[test]
