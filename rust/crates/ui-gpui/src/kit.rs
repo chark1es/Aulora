@@ -62,6 +62,30 @@ pub fn title(id: impl Into<SharedString>, words: impl Into<SharedString>) -> Sta
         .aria_label(words)
 }
 
+/// A paragraph.
+pub fn text(words: impl Into<SharedString>) -> Div {
+    div().w_full().child(words.into())
+}
+
+/// A line that matters less than the one above it.
+pub fn muted(colors: Colors, words: impl Into<SharedString>) -> Div {
+    text(words)
+        .text_size(fs(FontSize::Tiny))
+        .text_color(c(colors.text_muted))
+}
+
+/// A heading for a part of the page.
+pub fn section(id: impl Into<SharedString>, words: impl Into<SharedString>) -> Stateful<Div> {
+    let (id, words) = (id.into(), words.into());
+    bold(words.clone())
+        .whitespace_normal()
+        .id(id.clone())
+        .stable(id)
+        .role(Role::Heading)
+        .aria_level(2)
+        .aria_label(words)
+}
+
 /// Text that says what happened. Screen readers read it out when it changes, at once if
 /// it is a `problem`.
 pub fn status(

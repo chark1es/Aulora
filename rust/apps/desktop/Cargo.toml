@@ -11,10 +11,16 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-platform-verifier = "0.7"
 gpui.workspace = true
 gpui_platform.workspace = true
+aulora-account = { path = "../../crates/account" }
+aulora-api = { path = "../../crates/api" }
+aulora-api-client = { path = "../../crates/api-client" }
 aulora-preferences = { path = "../../crates/preferences" }
+aulora-storage = { path = "../../crates/storage" }
+aulora-tokens = { path = "../../crates/tokens" }
 aulora-ui-gpui = { path = "../../crates/ui-gpui" }
 aulora-workspace = { path = "../../crates/workspace" }
 async-channel = "2"
+zeroize = "1"
 
 # The tray is a StatusNotifierItem on the session bus.
 [target.'cfg(target_os = "linux")'.dependencies]

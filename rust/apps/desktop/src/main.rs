@@ -1,8 +1,12 @@
+mod account;
 mod desktop;
 mod instance;
 mod motion;
+mod people;
 mod session;
+mod sign_in;
 mod tray;
+mod trust;
 mod window;
 
 use async_channel::Sender;
@@ -145,6 +149,8 @@ fn open(
             remember_theme(theme, &shell, group.windows.clone(), cx);
             let peer = source.or_else(|| group.peer());
             shell.update(cx, |s, cx| s.join_desktop(peer.as_ref(), cx));
+            // Before its layout, which names servers.
+            group.dress(&shell, peer.is_none(), cx);
         }
         let mut refused = vec![];
         // Now, since the last window can have closed while this one opened.

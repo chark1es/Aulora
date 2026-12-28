@@ -1,0 +1,438 @@
+//! Everyone who is signed in, as one model that all windows share. `aulora-account` decides
+//! and does the work. This turns it into what the shell shows.
+use crate::trust::SystemTrust;
+use aulora_account::{
+    Account, Accounts, Act, Desk, Do, Event, Happened, Now, Setup, Status, Step, Told, explain,
+    read,
+};
+use aulora_api::{
+    Id,
+    identity::{Device, GetMe, Me},
+};
+use aulora_api_client::News;
+use aulora_storage::{
+    Account as Owner, CLEAR_FAILED, KeyError, SecretVault, SystemVault, VaultKeys,
+};
+use aulora_ui_gpui::{
+    diagnostics::{Level, record},
+    profile::{self, Presence, Profile, Server},
+};
+use gpui::{App, AppContext, Context, Entity, SharedString, WindowId};
+use std::{collections::BTreeMap, path::PathBuf};
+use zeroize::Zeroizing;
+
+/// What a server's minimum is compared with.
+const VERSION: &str = "2.0.0";
+
+const LOST: &str = "This computer can’t open its saved sign-ins any more. Sign in again.";
+const UNSAVED: &str = "This computer couldn’t save your sign-in. You’ll have to sign in again after \
+    you quit Aulora.";
+const UNTOLD: &str = "You’re signed out on this computer, but the server couldn’t be told. End the \
+    session from another device.";
+
+/// The key store of this computer. Tests leave it alone, and see one that isn't there.
+struct KeyStore;
+
+impl KeyStore {
+    fn there() -> Result<SystemVault, KeyError> {
+        if cfg!(test) {
+            Err(KeyError::Unavailable("a test has none".into()))
+        } else {
+            Ok(SystemVault)
+        }
+    }
+}
+
+impl SecretVault for KeyStore {
+    fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeyError> {
+        Self::there()?.read(name)
+    }
+    fn write(&self, name: &str, secret: &[u8]) -> Result<(), KeyError> {
+        Self::there()?.write(name, secret)
+    }
+    fn delete(&self, name: &str) -> Result<(), KeyError> {
+        Self::there()?.delete(name)
+    }
+}
+
+pub struct People {
+    desk: Desk<VaultKeys<KeyStore>>,
+    /// Who the accounts are, once their servers said so.
+    names: BTreeMap<u64, Me>,
+    /// Questions for that, by ticket.
+    asked: BTreeMap<u64, u64>,
+    /// The window in which someone adds a server, while others are there.
+    adding: Option<WindowId>,
+    /// Windows that show Aulora although nobody is signed in, such as for Diagnostics.
+    lifted: Vec<WindowId>,
+    /// The window that someone has just signed in from, and that server's ID.
+    arrived: Option<(WindowId, SharedString)>,
+    /// To say once.
+    said: Vec<String>,
+}
+
+/// Names the account in links, layouts and the column. It says nothing about whose it is.
+pub fn id_of(account: &Account) -> Option<SharedString> {
+    let owner = Owner::new(account.kept.origin.as_str(), account.kept.user.as_str()).ok()?;
+    Some(owner.storage_name().into())
+}
+
+/// The first letters of the first two words, or else the first two letters.
+fn monogram(name: &str) -> SharedString {
+    let words = name.split(|c: char| !c.is_alphanumeric());
+    let mut words = words.filter(|word| !word.is_empty());
+    let letters: String = match (words.next(), words.next()) {
+        (Some(first), Some(second)) => first
+            .chars()
+            .take(1)
+            .chain(second.chars().take(1))
+            .collect(),
+        (Some(only), None) => only.chars().take(2).collect(),
+        _ => String::new(),
+    };
+    letters.to_uppercase().into()
+}
+
+fn device() -> Device {
+    let (platform, model) = if cfg!(target_os = "macos") {
+        ("macos", "Mac")
+    } else if cfg!(target_os = "windows") {
+        ("windows", "Windows computer")
+    } else {
+        ("linux", "Linux computer")
+    };
+    // Only this person sees it, in the list of their own devices.
+    let name = if cfg!(target_os = "windows") {
+        std::env::var("COMPUTERNAME").ok()
+    } else {
+        std::fs::read_to_string("/etc/hostname").ok()
+    };
+    let name = name.map(|name| name.trim().chars().take(64).collect::<String>());
+    Device {
+        name: name.filter(|name| !name.is_empty()).unwrap_or(model.into()),
+        platform: platform.into(),
+    }
+}
+
+impl People {
+    /// Nothing is kept without a `folder`.
+    pub fn start(folder: Option<PathBuf>, cx: &mut App) -> std::io::Result<Entity<Self>> {
+        let (sender, happened) = async_channel::unbounded();
+        let device = device();
+        let setup = Setup {
+            agent: format!("Aulora/{VERSION} ({})", device.platform),
+            device,
+            version: VERSION,
+            trust: SystemTrust::new,
+            folder: folder.map(|folder| folder.join("accounts")),
+            keys: || VaultKeys(KeyStore),
+            vault: KeyStore,
+        };
+        // Fails only once the app is ending.
+        let desk = Desk::new(setup, move |it| drop(sender.try_send(it)))?;
+        let people = cx.new(|_| Self {
+            desk,
+            names: BTreeMap::new(),
+            asked: BTreeMap::new(),
+            adding: None,
+            lifted: vec![],
+            arrived: None,
+            said: vec![],
+        });
+        let this = people.downgrade();
+        cx.spawn(async move |cx| {
+            while let Ok(happened) = happened.recv().await {
+                let handled = this.update(cx, |this, cx| this.handle(happened, cx));
+                if handled.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        Ok(people)
+    }
+
+    pub fn accounts(&self) -> &Accounts {
+        self.desk.accounts()
+    }
+
+    /// The account that a server of the shell stands for.
+    pub fn account(&self, id: &str) -> Option<&Account> {
+        let mut all = self.accounts().all().iter();
+        all.find(|account| id_of(account).is_some_and(|own| own == id))
+    }
+
+    pub fn me(&self, number: u64) -> Option<&Me> {
+        self.names.get(&number)
+    }
+
+    /// What the shell's frame shows.
+    pub fn profile(&self) -> Profile {
+        let server = |account: &Account| {
+            let me = self.names.get(&account.number);
+            let presence = if account.is_online() {
+                Presence::Online
+            } else {
+                Presence::Offline
+            };
+            Some(Server {
+                id: id_of(account)?,
+                name: account.name().to_owned().into(),
+                monogram: monogram(account.name()),
+                for_you: 0,
+                unread: false,
+                live: true,
+                account: Some(profile::Account {
+                    name: me
+                        .map_or(account.host(), |me| me.name.as_str())
+                        .to_owned()
+                        .into(),
+                    presence,
+                }),
+            })
+        };
+        let mut profile = Profile::nobody();
+        profile.servers = self.accounts().all().iter().filter_map(server).collect();
+        profile
+    }
+
+    fn handle(&mut self, happened: Happened, cx: &mut Context<Self>) {
+        match happened {
+            Happened::Event(event) => self.hear(event, cx),
+            Happened::Opened { how: Ok(_), .. } => {}
+            Happened::Opened {
+                how: Err(error), ..
+            } => {
+                // It names no account and no file.
+                record(Level::Error, "storage", format!("open: {error}"));
+            }
+            Happened::Cleared(true) => {}
+            Happened::Cleared(false) => self.say(CLEAR_FAILED, cx),
+        }
+    }
+
+    fn hear(&mut self, event: Event, cx: &mut Context<Self>) {
+        let step = self.desk.handle(event);
+        self.follow(step, cx);
+    }
+
+    /// Lets the accounts decide something, and follows what comes of it.
+    pub fn run(
+        &mut self,
+        decide: impl FnOnce(&mut Accounts, Now) -> Vec<Do>,
+        cx: &mut Context<Self>,
+    ) {
+        let step = self.desk.act(decide);
+        self.follow(step, cx);
+    }
+
+    pub fn act(&mut self, act: Act<'_>, cx: &mut Context<Self>) {
+        self.run(|accounts, now| accounts.act(act, now), cx);
+    }
+
+    fn follow(&mut self, step: Step, cx: &mut Context<Self>) {
+        for told in step.told {
+            self.take(told, cx);
+        }
+        if let Some(page) = step.browse {
+            cx.open_url(&page);
+        }
+        cx.notify();
+    }
+
+    fn take(&mut self, told: Told, cx: &mut Context<Self>) {
+        match told {
+            Told::Ready { lost } => {
+                if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
+                    self.begin(cx);
+                }
+                if lost {
+                    self.say(LOST, cx);
+                }
+            }
+            Told::SignedIn { number, removed } => {
+                let account = self.accounts().account(number);
+                let id = account.and_then(id_of);
+                self.arrived = self.adding.take().zip(id);
+                self.lifted.clear();
+                if let Some(removed) = removed.as_ref().and_then(explain) {
+                    self.say(&removed, cx);
+                }
+            }
+            Told::Left {
+                number,
+                name,
+                by_server,
+            } => {
+                self.names.remove(&number);
+                if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
+                    self.begin(cx);
+                }
+                if by_server {
+                    let told = format!("You were signed out of {name}. Sign in again to go on.");
+                    self.say(&told, cx);
+                }
+            }
+            // The server takes the account, so it can also say who that is.
+            Told::News {
+                number,
+                news: News::Welcome { .. },
+            } => {
+                let asks = |accounts: &mut Accounts, _| match accounts.ask(number, &GetMe {}) {
+                    Some((ticket, out)) => (Some(ticket), out),
+                    None => (None, vec![]),
+                };
+                let (ticket, step) = self.desk.ask(asks);
+                self.asked.extend(ticket.map(|ticket| (ticket, number)));
+                self.follow(step, cx);
+            }
+            Told::Answer { ticket, answer, .. } => {
+                // It is asked again with the next connection.
+                if let Some(number) = self.asked.remove(&ticket)
+                    && let Ok(answer) = answer
+                    && let Some(me) = read::<GetMe>(&answer)
+                    && self.accounts().account(number).is_some()
+                {
+                    self.names.insert(number, me);
+                }
+            }
+            Told::Unsaved => self.say(UNSAVED, cx),
+            Told::Untold => self.say(UNTOLD, cx),
+            Told::News { .. } => {}
+        }
+    }
+
+    /// On the page for signing in if that is open, and otherwise in a notice.
+    fn say(&mut self, text: &str, cx: &mut Context<Self>) {
+        let alone = self.accounts().all().is_empty();
+        if !alone || !self.say_there(text) {
+            self.said.push(text.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn say_there(&mut self, text: &str) -> bool {
+        let mut there = false;
+        // It sends nothing.
+        self.desk.act(|accounts, _| {
+            there = accounts.say(text);
+            vec![]
+        });
+        there
+    }
+
+    /// What to say in a notice, once.
+    pub fn take_said(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.said)
+    }
+
+    /// The window that has to show this server now, because someone signed in there.
+    pub fn take_arrived(&mut self) -> Option<(WindowId, SharedString)> {
+        self.arrived.take()
+    }
+
+    fn begin(&mut self, cx: &mut Context<Self>) {
+        self.run(|accounts, _| accounts.begin(), cx);
+    }
+
+    /// Someone wants to add a server, in this window.
+    pub fn add(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        self.lifted.retain(|lifted| *lifted != window);
+        if !self.accounts().all().is_empty() {
+            // One at a time, so the latest window takes it over.
+            self.adding = Some(window);
+            self.begin(cx);
+        } else if self.accounts().enter().is_none() && self.accounts().is_ready() {
+            self.begin(cx);
+        }
+        cx.notify();
+    }
+
+    /// One step back. From the first one, back to the servers that are there.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        let mut went = false;
+        self.run(
+            |accounts, _| {
+                let out = accounts.back();
+                went = out.is_some();
+                out.unwrap_or_default()
+            },
+            cx,
+        );
+        if !went && !self.accounts().all().is_empty() {
+            self.adding = None;
+            self.run(|accounts, _| accounts.cancel(), cx);
+        }
+    }
+
+    /// Whether there is anything behind the first step.
+    pub fn has_others(&self) -> bool {
+        !self.accounts().all().is_empty()
+    }
+
+    /// Shows this window without anyone signed in.
+    pub fn lift(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        self.lifted.push(window);
+        cx.notify();
+    }
+
+    /// Whether this window shows the page for signing in.
+    pub fn covers(&self, window: WindowId) -> bool {
+        self.adding == Some(window) || !self.has_others() && !self.lifted.contains(&window)
+    }
+
+    /// The system opened this address, so it can be anything.
+    pub fn returned(&mut self, address: &str, cx: &mut Context<Self>) {
+        self.run(|accounts, now| accounts.returned(address, now), cx);
+    }
+
+    /// Whether any window is there.
+    pub fn shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.run(|accounts, now| accounts.shown(shown, now), cx);
+    }
+
+    /// Someone came back to the app, perhaps with another network.
+    pub fn nudge(&mut self, cx: &mut Context<Self>) {
+        self.run(|accounts, now| accounts.network(true, now), cx);
+    }
+
+    pub fn ask_sessions(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.run(|accounts, _| accounts.ask_sessions(number), cx);
+    }
+
+    pub fn end_session(&mut self, number: u64, session: Id, cx: &mut Context<Self>) {
+        let end = |accounts: &mut Accounts, now| accounts.end_session(number, session, now);
+        self.run(end, cx);
+    }
+
+    /// Ask first if anything there isn't saved or sent.
+    pub fn sign_out(&mut self, number: u64, cx: &mut Context<Self>) {
+        let step = self.desk.sign_out(number);
+        self.follow(step, cx);
+    }
+}
+
+/// How an account is, in words. Nothing while all is well, and none of the lists matter
+/// for that yet.
+pub fn trouble(account: &Account) -> Option<SharedString> {
+    let status = account.status()?;
+    (status != Status::Loading).then(|| status.message().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_without_a_logo_has_two_letters() {
+        for (name, letters) in [
+            ("Ridgeline Studio", "RS"),
+            ("harbor", "HA"),
+            ("chat.example.org", "CE"),
+            ("Österlen — trädgård", "ÖT"),
+            ("", ""),
+        ] {
+            assert_eq!(monogram(name), letters, "{name}");
+        }
+    }
+}

@@ -688,7 +688,12 @@ name = "aulora-desktop"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
  "aulora-preferences",
+ "aulora-storage",
+ "aulora-tokens",
  "aulora-ui-gpui",
  "aulora-workspace",
  "gpui",
@@ -700,6 +705,7 @@ dependencies = [
  "tray-icon",
  "windows 0.62.2",
  "zbus 5.19.0",
+ "zeroize",
 ]
 
 [[package]]
