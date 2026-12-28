@@ -481,6 +481,8 @@ impl Act for api::GetLink {
             holder_of(&mut db, &self.link).await?
         };
         let is_holder = holder.as_deref() == Some(caller.user.as_str());
+        // Only editors get an audience from the engine.
+        let holder = holder.filter(|_| status.audience.is_some());
         let copy = status.copy.map(|copy| {
             Ok::<_, Error>(api::ConflictCopy {
                 drive_file: copy.drive_file,
@@ -500,6 +502,7 @@ impl Act for api::GetLink {
             notices: status.notices,
             waiting_since: status.waiting_since,
             audience: status.audience.filter(|_| is_holder),
+            holder: holder.map(stored_id).transpose()?,
             revision: status.revision,
             gaps: status
                 .gaps

@@ -283,18 +283,38 @@ pub(crate) async fn load_job(db: &mut PgConnection, id: i64) -> Result<Option<Jo
     }))
 }
 
-/// The next due job whose link nobody holds. A capture has a claim of its own. Who
-/// may see a copy comes before all else.
-pub(crate) async fn due(db: &mut PgConnection, now: i64) -> Result<Option<i64>, Error> {
-    Ok(sqlx::query_scalar(
-        "SELECT j.id FROM drive_jobs j LEFT JOIN drive_links l ON l.id=j.link_id
+/// The first job of one person that is due.
+#[derive(Debug)]
+pub(crate) struct Due {
+    pub id: i64,
+    /// Whose Google account it uses.
+    pub holder: String,
+    /// Who may see a copy comes before all else.
+    pub later: bool,
+    pub not_before: i64,
+}
+
+/// For each person the next due job whose link nobody holds. A capture has a claim of its own.
+pub(crate) async fn due(db: &mut PgConnection, now: i64) -> Result<Vec<Due>, Error> {
+    let rows: Vec<(i64, String, bool, i64)> = sqlx::query_as(
+        "SELECT DISTINCT ON (holder) j.id, coalesce(g.member,'') AS holder,
+           j.kind<>'share' AS later, j.not_before
+         FROM drive_jobs j LEFT JOIN drive_links l ON l.id=j.link_id
+         LEFT JOIN drive_grants g ON g.id=coalesce(l.grant_id,j.grant_id)
          WHERE j.state='queued' AND j.not_before<=$1 AND j.lease_until<=$1
          AND (l.id IS NULL OR j.kind='capture' OR l.lease_until<=$1)
-         ORDER BY j.kind<>'share', j.not_before, j.id LIMIT 1",
+         ORDER BY holder, later, j.not_before, j.id",
     )
     .bind(now)
-    .fetch_optional(db)
-    .await?)
+    .fetch_all(db)
+    .await?;
+    let due = |(id, holder, later, not_before)| Due {
+        id,
+        holder,
+        later,
+        not_before,
+    };
+    Ok(rows.into_iter().map(due).collect())
 }
 
 /// Which counter a retry comes out of.

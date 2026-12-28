@@ -289,6 +289,7 @@ async fn new_people_in_a_channel_wait_for_whose_account_it_is() {
     let ask = GetLink { link: link.clone() };
     let seen = world.act("theo", &ask).await.unwrap();
     assert_eq!((seen.state, seen.audience), (LinkState::Stopped, None));
+    assert_eq!(seen.holder, Some(id("mira")), "whom to ask");
     let theirs = approve(waiting.audience.clone());
     let refused = world.act("theo", &theirs).await.unwrap_err();
     assert_eq!(refused.code, Code::Denied);

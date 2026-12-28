@@ -83,6 +83,7 @@ pub struct Engine<D, S> {
     planted: Option<Planted>,
     /// Until when Drive last asked to slow down. In-window reads are skipped.
     limited_until: AtomicI64,
+    turns: worker::Turns,
 }
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
@@ -109,6 +110,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             probe: None,
             planted: None,
             limited_until: AtomicI64::new(0),
+            turns: worker::Turns::default(),
         })
     }
 
