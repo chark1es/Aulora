@@ -1,9 +1,10 @@
-//! One file for each part of the M7 trial.
+//! One file for each part of the M7 trial, and [`server`] for the app with a real server.
 
 mod accessibility;
 mod audio;
 mod lifecycle;
 mod reopen;
+mod server;
 mod timeline;
 mod typing;
 
@@ -18,7 +19,26 @@ use crate::{
 
 type Check = fn(&Phone) -> Outcome;
 
-const CHECKS: &[(&str, Check)] = &[
+/// Each starts with a new app. `refuses` is first, because it needs a phone that doesn't
+/// know the server's authority yet.
+const SERVER: &[(&str, Check)] = &[
+    (
+        "server: a certificate that isn’t good is refused and explained",
+        server::refuses,
+    ),
+    (
+        "server: signing in shows the lists, also after a restart",
+        server::signs_in,
+    ),
+    (
+        "server: the lists come back with the network",
+        server::reconnects,
+    ),
+    ("server: signing out leaves nothing", server::signs_out),
+    ("server: someone joins with an invite", server::joins),
+];
+
+const TRIAL: &[(&str, Check)] = &[
     (
         "timeline: rows are recycled and differ in height",
         timeline::recycles,
@@ -115,10 +135,20 @@ macro_rules! ensure {
 }
 use ensure;
 
-pub fn run(env: &mut Env, instrumentation: Global<Instrumentation<'static>>) -> Result<()> {
+pub fn run(
+    env: &mut Env,
+    instrumentation: Global<Instrumentation<'static>>,
+    suite: &str,
+) -> Result<()> {
+    let checks = match suite {
+        "server" => SERVER,
+        "trial" => TRIAL,
+        // Nothing to run counts as a failure below.
+        _ => &[],
+    };
     let phone = Phone::new(env, &instrumentation)?;
     let mut failed = 0;
-    for (name, check) in CHECKS {
+    for (name, check) in checks {
         let start = Instant::now();
         let outcome = check(&phone);
         let seconds = start.elapsed().as_secs();
@@ -140,18 +170,21 @@ pub fn run(env: &mut Env, instrumentation: Global<Instrumentation<'static>>) -> 
         ] {
             let _ = phone.shell(command);
         }
-        let _ = phone.reopen("").and_then(|()| phone.rotate(0));
+        if suite == "trial" {
+            let _ = phone.reopen("").and_then(|()| phone.rotate(0));
+        }
     }
     let results = Bundle::new(env)?;
     let key = env.new_string("stream")?;
-    let total = CHECKS.len();
-    let summary = env.new_string(if failed == 0 {
+    let total = checks.len();
+    let passed = failed == 0 && total > 0;
+    let summary = env.new_string(if passed {
         format!("\nALL {total} DEVICE CHECKS PASSED\n")
     } else {
-        format!("\n{failed} OF {total} DEVICE CHECKS FAILED\n")
+        format!("\n{failed} OF {total} DEVICE CHECKS FAILED, of the suite “{suite}”\n")
     })?;
     results.put_string(env, &key, &summary)?;
-    instrumentation.finish(env, if failed == 0 { -1 } else { 0 }, &results)
+    instrumentation.finish(env, if passed { -1 } else { 0 }, &results)
 }
 
 /// Prints right away, so that a hang shows where it is.

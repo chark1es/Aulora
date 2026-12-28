@@ -33,11 +33,14 @@ use tokio::{
     time::sleep,
 };
 
+pub use self::trust::report;
 use self::{trust::AndroidTrust, vault::Vault};
 use crate::{
     android::*,
     client::{Do, Event, Timer, VERSION},
 };
+
+const THREAD: &str = "network";
 
 /// The main thread's end.
 pub struct Net {
@@ -65,7 +68,7 @@ impl Net {
         };
         let file = folder.map(|folder| folder.join("accounts"));
         thread::Builder::new()
-            .name("network".into())
+            .name(THREAD.into())
             .spawn(move || {
                 // Without this thread nothing ever happens again, so a crash that Android
                 // reports is better than an app that hangs.

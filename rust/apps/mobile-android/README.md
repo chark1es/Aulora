@@ -207,6 +207,26 @@ the owner's project.
 from source, and the published builds of WebRTC for calls and PDFium for documents, which the app
 doesn't have yet, include it.
 
+## With the real server
+
+CI also starts the app itself, on the same two versions of Android, with the server that this repository
+builds. [start.sh](device/server/start.sh) puts it on the stage of the web client's tests, with HTTPS and a
+certificate authority made for that run, and [people.mjs](device/server/people.mjs) fills it with a made-up
+workspace. The [checks](device/checks/server.rs) then do what a person does:
+
+- An authority that the phone doesn't know, and a certificate for another address, are refused and explained.
+- A wrong password is explained. The right one leads to the channels and conversations, without the private
+  channel of others. They are back after a restart, from what Android's key store sealed.
+- Without a network the app says so, and it goes on by itself once there is one again.
+- After signing out nothing is left, also after a restart.
+- Someone outside the workspace pastes an invite, and the channels appear.
+
+The report says how long Android took to judge each certificate, and the check fails if that ever happens
+outside the network thread.
+
+**Not covered yet:** signing in with a provider in the browser, the code from an authenticator, a new account,
+and a session that is ended from another device while the app is open. Host tests cover their rules.
+
 ## The oldest Android
 
 It is Android 10, and `min_api` in [ndk.sh](ndk.sh) is the only place that says so. What came later is marked

@@ -24,7 +24,7 @@ use crate::{
         Chance, Client, Do, Now,
         view::{Action, Kind, Shape, Typed, View as Described},
     },
-    net::Net,
+    net::{self, Net},
     ui,
 };
 
@@ -280,8 +280,9 @@ impl App {
     }
 
     /// Numbers for `adb shell dumpsys activity`.
-    pub fn report(&self) -> [(&'static str, u64); 2] {
-        self.client.borrow().report()
+    pub fn report(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        let own = self.client.borrow().report();
+        own.into_iter().chain(net::report())
     }
 }
 

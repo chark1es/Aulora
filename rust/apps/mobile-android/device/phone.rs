@@ -28,6 +28,8 @@ use crate::{
 
 pub const APP: &str = "dev.spwnd.aulora.rustspike";
 pub const ACTIVITY: &str = "dev.spwnd.aulora.rustspike/.SpikeActivity";
+/// The app itself. The other one is the trial of M7.
+pub const MAIN: &str = "dev.spwnd.aulora.rustspike/.MainActivity";
 const KEYBOARD_ID: &str = "dev.spwnd.aulora.rustspike.device/.ScriptedKeyboard";
 
 // Values of public constants in the Android SDK.
@@ -583,9 +585,13 @@ impl Phone {
         Ok(pid.trim().parse().ok())
     }
 
-    /// The app's own counters. See `diagnostics.rs`.
     pub fn counters(&self) -> Outcome<HashMap<String, u64>> {
-        let dump = self.shell(&format!("dumpsys activity {ACTIVITY}"))?;
+        self.counters_of(ACTIVITY)
+    }
+
+    /// The app's own counters. See `diagnostics.rs`.
+    pub fn counters_of(&self, activity: &str) -> Outcome<HashMap<String, u64>> {
+        let dump = self.shell(&format!("dumpsys activity {activity}"))?;
         let line = dump
             .lines()
             .map(str::trim)

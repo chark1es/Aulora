@@ -67,6 +67,7 @@ bind! { DisplayMetrics => "android.util.DisplayMetrics",
 bind! { Bundle => "android.os.Bundle",
     constructors { fn new() },
     methods {
+        fn get_string(key: JString) -> JString,
         fn put_char_sequence(key: JString, value: JCharSequence),
         fn put_int(key: JString, value: jint),
         fn put_string(key: JString, value: JString),
