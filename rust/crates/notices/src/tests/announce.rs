@@ -1,7 +1,7 @@
 //! What is announced, and that it is announced once.
 
 use aulora_account::fixtures::id;
-use aulora_api::notifications::Level;
+use aulora_api::notifications::{Level, Mute};
 use serde_json::json;
 
 use super::world::{App, MINUTE, at, preferences};
@@ -499,6 +499,61 @@ fn what_the_app_says_itself_follows_the_same_rules() {
         assert!(place.is_some());
         step
     });
+}
+
+/// What the system would show so many minutes from now.
+fn later(app: &mut App, minutes: u64) -> Option<Notice> {
+    let number = app.number();
+    let mut found = None;
+    app.call(|notices, accounts, now| {
+        let at = now.unix + (minutes * MINUTE) as i64;
+        let said = ("Export", "Done");
+        found = notices.later(&*accounts, number, "mail/letter/l1", said, at, now);
+        notices.tick(accounts, now)
+    });
+    found
+}
+
+#[test]
+fn a_notice_for_later_is_the_one_that_would_come_then() {
+    let mut app = App::start();
+    let early = later(&mut app, 10).unwrap();
+    assert!(app.shown.is_empty());
+    tell(&mut app, "mail/letter/l1", "Done");
+    assert_eq!(app.shown, [early]);
+
+    // It is quiet then, or now and not then.
+    let begins = app.now().unix + 5 * MINUTE as i64;
+    let minute = |unix: i64| (unix.div_euclid(MINUTE as i64).rem_euclid(24 * 60)) as u16;
+    app.set(|settings| {
+        settings.hours.on = true;
+        settings.hours.from = minute(begins);
+        settings.hours.to = minute(begins + 30 * MINUTE as i64);
+    });
+    assert!(later(&mut app, 1).is_some());
+    assert_eq!(later(&mut app, 10), None);
+    assert!(later(&mut app, 60).is_some());
+    app.set(|settings| {
+        settings.hours.on = false;
+        settings.paused_until = Some(begins);
+    });
+    assert_eq!(later(&mut app, 1), None);
+    assert!(later(&mut app, 10).is_some());
+
+    app.set(|settings| settings.content = Content::Nothing);
+    let hidden = later(&mut app, 10).unwrap();
+    assert!(!hidden.title.contains("Export") && !hidden.body.contains("Done"));
+    app.set(|settings| settings.on = false);
+    assert_eq!(later(&mut app, 10), None);
+}
+
+#[test]
+fn a_mute_that_ends_before_it_keeps_nothing_back() {
+    let mut app = App::start();
+    let until = app.server_now() + 5 * MINUTE as i64;
+    app.choose(Edit::Mute(Scope::Workspace, Some(Mute::Until(until))));
+    assert_eq!(later(&mut app, 1), None);
+    assert!(later(&mut app, 10).is_some());
 }
 
 #[test]

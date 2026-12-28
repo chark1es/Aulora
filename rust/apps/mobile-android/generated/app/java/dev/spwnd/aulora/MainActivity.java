@@ -65,6 +65,12 @@ public final class MainActivity extends android.app.Activity {
     }
     private static native void nativeOnRequestPermissionsResult(long session, MainActivity self, int code, java.lang.String[] permissions, int[] results);
 
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent touch) {
+        if (nativeDispatchTouchEvent(session, this, touch)) return true;
+        return super.dispatchTouchEvent(touch);
+    }
+    private static native boolean nativeDispatchTouchEvent(long session, MainActivity self, android.view.MotionEvent touch);
+
     @Override public void dump(java.lang.String prefix, java.io.FileDescriptor file, java.io.PrintWriter writer, java.lang.String[] arguments) {
         nativeDump(session, this, writer);
     }

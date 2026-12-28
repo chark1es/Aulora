@@ -129,6 +129,11 @@ What Android needs around a call is in every build:
   of the trial.
 - Android is asked for the microphone when someone wants to be heard, and for notifications after that. Whoever
   refuses the microphone can listen, and the service is then only for playback.
+- **Nobody answers a call by accident.** Everything that comes by itself waits 0.4 seconds for a finger
+  ([guard.rs](src/ui/guard.rs)): the card of a call that rings, the place where it lay once the caller has given up,
+  other buttons on the page of a call, and a screen that takes another's place without a tap, such as when the others
+  hang up. What counts is when the finger came down, and nobody gets a touch that came too early. What TalkBack presses
+  counts at once. `aulora-screens` decides it and has the tests.
 - **A call that rings** is a card over every screen ([`ring`](src/ui/ring.rs)), and what is below it stays usable.
   It rings only while the app is in front. Behind another app the notice does that. Android's silent mode and "Do not
   disturb" apply, and during a phone call it doesn't ring at all.
@@ -383,6 +388,16 @@ such as `io.netty` and `io.grpc`, belong to Android's Gradle plugin and only bui
 The Android plugin would add a list of these libraries that only Google can read. That is switched off, and
 the checks refuse a package that has it.
 
+**Reminders of someone's own events** need no Google. The app gives them to Android as alarms, in
+[`reminders.rs`](src/reminders.rs), and all of them again at each start.
+
+- From Android 12 on they come in the ten minutes before their moment, because an exact alarm needs a permission that
+  new installs don't have.
+- While the phone sleeps deeply, they wait until it wakes up. One whose event has begun by then isn't shown.
+- After a restart of the phone, the same receiver sets them again as soon as someone has unlocked it. It needs neither
+  the rest of the app nor a network. They are in a file for that, sealed with a key from Android's key store.
+- After a "Force stop" there are none until someone opens Aulora. That is what Android means by it.
+
 **Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
 checks with the real server switch those services off first.
 
@@ -404,6 +419,9 @@ CI also starts the app itself, on the same versions of Android, with the server 
 builds. [start.sh](device/server/start.sh) puts it on the stage of the web client's tests, with HTTPS and a
 certificate authority made for that run, and [people.mjs](device/server/people.mjs) fills it with a made-up
 workspace. [act.mjs](../mobile-ios/device/act.mjs) lets a check have somebody else do something while the app is open.
+The suite `faults` runs some of them once more, each without one step that it has to miss. Start the workflow by hand with
+`faults` for that, once for each new check and its entry in [`checks`](device/checks/mod.rs).
+
 The [checks](device/checks/server.rs) then do what a person does, also [on boards](device/checks/boards.rs):
 
 - An authority that the phone doesn't know, and a certificate for another address, are refused and explained.
@@ -423,6 +441,10 @@ The [checks](device/checks/server.rs) then do what a person does, also [on board
 - [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is
   there after a restart, and starts a conversation. A long press hides a channel, and its button brings it back. The
   owner makes a private channel, which nobody else sees.
+- [Drive](device/checks/drive.rs), with the files of [files.mjs](device/server/files.mjs): someone finds a table by its name,
+  and reads a few columns at a time and a whole row. A photo for a channel stays on the phone until they answer, and
+  what others get says nothing of its place. A file gets another name, opens without a connection after a restart, is
+  deleted and comes back. **Pages of a PDF aren't looked at,** because this server has nothing that draws them.
 
 Google's services are switched off for all of it. The report says how long Android took to judge each certificate, and the check fails if that ever happens
 outside the network thread. LiveKit's are counted apart, because the call engine has threads of its own.
@@ -538,6 +560,17 @@ write the function that the build then asks for.
 - Rows have ids that stay theirs. Older messages go in above without moving the page. If a
   row with keyboard focus scrolls away, the list holds the focus and gives it back when the
   row returns.
+- A tap counts for the row that somebody aimed at, in lists, conversations, boards and among the emojis. If rows moved
+  in the 0.4 seconds before the finger came down, such as when a message comes, somebody types, or the line about the
+  connection goes, it is the row that lay there before, and none if that one is gone. The button of a row and a long
+  press do the same. On a message that has moved, a tap on a link, a reaction or what it answers shows what one can do
+  with the message. `aulora-screens` decides it ([aim.rs](../../crates/screens/src/aim.rs)) and has the tests, and
+  [touches.rs](src/ui/touches.rs) tells it where the rows are. Android's own text opens links, so a touch that isn't
+  for one gets a mark on its way there.
+- A page with fields does the same for its rows and its buttons ([page.rs](src/ui/page.rs)), because "Saved" or another
+  line of text moves them, and one of the buttons can replace what somebody else wrote. A tap where a field was right
+  before counts for no button. While a finger is on the page, its rows and buttons also stay the same ones, and the
+  fields go on. So do questions before something is deleted, and the other forms.
 - The screen keeps clear of the system bars, the cutout and the keyboard. A keyboard can
   claim any height, so each screen says how much it needs at least: 56 dp for a field, and more
   for a bar above it. When there is no room for the title as well, it goes until the keyboard closes.

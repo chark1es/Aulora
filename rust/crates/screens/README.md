@@ -16,6 +16,7 @@ desktop has its own screens.
 | [`notes`](src/notes/mod.rs) | The library of notes, a note to read and to write in, its history, and what others change meanwhile |
 | [`paper`](src/paper.rs) | A screen on which someone writes a text that stays: its fields and its buttons |
 | [`input`](src/input.rs) | A field for a text that others may change at the same time |
+| [`aim`](src/aim.rs) | Which row a finger meant, if the rows of a list have just moved |
 | [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
 | [`board`](src/board/mod.rs) | The boards: their list, one with its columns, a card, and what someone can change there |
 | [`asking`](src/asking.rs) | A question before something happens, and one out of several |
@@ -36,11 +37,13 @@ desktop has its own screens.
 | [`tuning`](src/tuning.rs) | What someone chose for calls on this phone, and what the app keeps of it |
 | [`review`](src/review.rs) | A workspace without a server, for whoever reviews the app for a store |
 | [`licences`](src/licences.rs) | What others made that is in the app |
+| [`services`](src/services/mod.rs) | Planned meetings, the calendar, GitHub, and the accounts at other services |
 | [`account`](src/account/mod.rs), [`setting`](src/setting.rs) | One's own account, and the state of all settings |
 | [`log`](src/log.rs) | What went wrong on this phone |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
 | [`chores`](src/chores.rs) | Does what files need from the disk, in a thread of its own |
-| [`pictures`](src/pictures.rs) | Which pictures of messages are loaded, and which leave the memory |
+| [`drive`](src/drive/mod.rs) | The files of a workspace: finding them, and showing what they hold |
+| [`pictures`](src/pictures.rs) | What an app loads, which pictures are in memory, and which leave it |
 | [`copies`](src/copies.rs) | Copies of the files that someone adds to a message, until the server has them |
 
 An app tells the client what happened, carries out what it returns, and draws what is open:
@@ -50,7 +53,11 @@ An app tells the client what happened, carries out what it returns, and draws wh
 | Drawing | `view()`, the screen on top | `open()`, all of them. A swipe back shows the one below while it lasts |
 | Going back | `back()` closes the top one. If it returns false, the app is left | UIKit does it by itself, and `settle()` says how many screens are left |
 
-`place()` says where someone is, by addresses and IDs, and `resume()` takes that at the next start.
+`place()` says where someone is, by addresses and IDs. [`reopening::Note`](src/reopening.rs) takes that at the next start,
+before anything else, and `Note::follow` comes after every call, once the new place is written down. A page can end the app,
+and it would do so at every start. So the note lies on the disk until the pages were on the screen for ten seconds, or until
+someone went back to a list or left the app. If a start finds it, it opens the lists and says why. The iPhone does this.
+Android begins with the lists at every start, so it needs none.
 
 `view()` is always the one on top in `open()`. Every test checks that each time it looks.
 
@@ -61,7 +68,10 @@ An app tells the client what happened, carries out what it returns, and draws wh
 1. When it wakes the main thread, hand `Disk::found()` to `Client::found_past`.
 2. Call `Disk::look()` whenever the app comes to the front. A phone that nobody has unlocked yet can't read the store of
    1.x, and then this asks again.
-3. Pass `Hint::Leave1x` on to `Disk::leave()`.
+3. Pass `Hint::Leave1x` on to `Disk::leave()`, and `Hint::Forget1x` to `Disk::forget()`. The second one comes when
+   somebody has deleted their account. Hand `Disk::left_behind()` to `Client::say_left_behind`.
+4. Whenever the main thread wakes, hand `Client::signed_in()` to `Disk::signed_in()`. It removes what an earlier start
+   couldn't, but nothing of anybody who is signed in.
 
 The workspaces of 1.x stand by name where someone adds one, and below those where they are signed in. Its unsent messages
 stand in a list, for everybody before the sign-in, and for one person in their workspace. **None is ever sent by itself.**
@@ -204,7 +214,9 @@ number for `take_out` and, if `can_retry`, for `try_again`.
 **Showing.** `Said::files` has the files of a message. `Does::OpenFile` opens one on a screen, whose `Shape::picture`
 names the picture to draw. `File::preview` says what to load for a picture among the messages, and `pictures::Pictures`
 keeps those that are shown. `load` brings the bytes of a file or of its small picture as `Chore::Part`, and `wrote` asks
-for the next ones. `Hint::Save` asks to load a file and to save it where someone finds it.
+for the next ones. `Hint::Save` asks to load a file and to save it where someone finds it: `collect` it with
+`Goal::Hand`. `Done::Holds` then says that a picture of Drive tells where it was taken. Pass it to `ask_before_handing`,
+and nothing leaves the app before the answer.
 
 **Stopping.** `is_busy` says whether something is still on its way. Before the system stops the app, call `pause`, and
 wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.
@@ -258,6 +270,8 @@ Besides its words, a `Row` can have:
 | `more` | What a long press does, and a button at its end |
 | `is_danger` | It takes something away. Say that in its words too |
 | `prose` | It is a piece of a longer text |
+| `wide` | A picture as wide as the list, such as a page of a PDF. Its words are only for a screen reader |
+| `cells` | It is a row of a table, with all of its words in cells beside each other |
 
 - **Before something happens** that can't be undone: `Action::Ask`, with the words and with what happens then.
 - **One out of several:** `Action::Pick`. It opens a list, and a tap there closes it and does what was chosen. For three
@@ -337,6 +351,74 @@ A touched notice about a card opens the card on its board, and none comes for a 
 - `Hint::Share` hands a text to the system, for another app.
 
 [`keeping`](src/keeping.rs) seals words that nobody has saved, for a part whose rules have no draft of their own.
+
+## Meetings
+
+[`services`](src/services/mod.rs) runs one `Services` of [`aulora-connections`](../connections/README.md) for each account,
+also while no screen shows it. Its work goes to the store with everything else, and its orders to the account's outbox.
+
+- **Tell it the time zone** with `use_zone`, at the start and whenever the app comes to the front: its name, and a function
+  that says how far the clocks are ahead of UTC at any moment, also one that is months away.
+- **The form** has fields for its title and description. Everything else is chosen from lists, so nobody writes a day or
+  a time. It is a draft in the account's sealed store until the server has the meeting.
+- **Whoever waits at a door** goes in by themselves when it opens, but only while they look at the phone and have a
+  connection. In another call they are told instead.
+- **Its note** is one of the workspace's, so whoever may see notes can read it, and that stands there before the first
+  one is made. It opens only if someone still looks at the meeting then.
+- **Nothing reminds of a meeting on the phone itself.** The server sends a notice when it opens, and that leads here.
+
+A `Call::question` can also be about a meeting whose channel is in use. `Call::goes_on` says that someone is still in a call,
+whatever there is to say about another one: don't give the sound back then.
+
+## GitHub and connected accounts
+
+The same module has the page for accounts at GitHub and Google. A question with what Aulora may do comes before the
+browser, and another one with the name of the account after it. Nothing is connected without that yes.
+
+- **The browser** opens with `Do::Browse` and comes back as after a sign-in, through `Client::returned`. The app may end
+  meanwhile. Say `visit_closed` or `no_browser` as for a sign-in.
+- **An issue or a pull request** is a list of rows: Markdown is [`prose`](src/prose.rs), and so are the lines of a change.
+  A row with a link opens it.
+- **A comment** is a draft in the sealed store. After that it stands below the others as not sent, until GitHub has it.
+- **Names of repositories** are never in `Client::place`, because that goes into a plain file.
+
+- **What a link to GitHub leads to** stands below its message, in `Said::cards`, for whoever may see it. Someone who
+  writes such a link is asked before others see its title.
+
+## The calendar
+
+It is in the same module too: the person's own events at Google and the meetings between them, by day. Only they see it.
+
+- **Every view is a list.** `Shape::title` says which days it shows. `use_zone` decides where a day begins.
+- **An event** is named by one of its days and by a mark, which says nothing about it. So its page may be in
+  `Client::place`, and in the address of a notice.
+- **The form** works as the one for a meeting: three fields, and rows for the rest. Its draft is in the sealed store. What
+  is saved goes through the outbox, also without a connection, and stands in the calendar until Google has it.
+- **Reminders** are for the system, because nobody else shows them while the app is stopped. `Alert::Later` gives one
+  for a moment and `Alert::TakeBack` takes it away, whenever the event, the settings for notices or the zone change. They
+  reach about two days ahead, so a phone on which nobody opens Aulora for longer says nothing. An event that is
+  moved or deleted elsewhere is still announced at its old time if the app doesn't run before that. Quiet hours count as
+  the clocks were when the reminder was given: after a change to summer or winter time they are an hour off until Aulora
+  runs again. Meetings have none: the
+  server announces those.
+
+## Files of a workspace
+
+[`drive`](src/drive/mod.rs) shows what [`aulora-drive`](../drive/README.md) keeps current. A phone shows files and changes
+nothing in them, so every file says that the desktop app does that.
+
+- **Lists, search and what a file holds** are lists. An app draws only two kinds of rows for them: `Row::wide` and
+  `Row::cells`. `Kind::FindFile` stands above the first screen, and the keyboard waits for a tap there.
+- **A long file** shows its first 400 rows, and more when someone asks. A table shows three columns at a time, and a tap on
+  a row opens all of it.
+- **Adding files.** `Hint::Files` asks for the phone's picker. Give each picked file to `add_file`, and with its number go on
+  as for a message: `Helper::take`, then `picked` or `lost`. Its copy stays as it is, in a folder of its own. If others
+  will read a picture that says where it was taken, someone is asked first, and nothing leaves before the answer. What
+  `Helper` says as `Done::Copied` goes to `copied`. An upload goes on after a restart; a file that still waited for an
+  answer doesn't.
+- **Pictures, pages and whole files** are loaded like those of messages: `Client::load` takes a `pictures::What`, and
+  brings `Chore::Part`. Give it the longest side of the picture on the screen, which decides how large the server draws
+  a page. If the address of a page has ended, a new one is asked for by itself.
 
 ## Notices
 

@@ -3,7 +3,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     sync::Arc,
 };
@@ -281,6 +281,17 @@ impl Texts {
             })
         };
         (0..self.rows.len()).flat_map(row)
+    }
+
+    /// The rows in which anything stands.
+    fn filled(&self) -> impl Iterator<Item = usize> {
+        let end = |cells: usize| cells.checked_sub(1).map_or(0, |last| self.ends[last]);
+        let mut before = 0;
+        let rows = self.rows.iter().enumerate();
+        rows.filter_map(move |(row, cells)| {
+            let from = std::mem::replace(&mut before, end(*cells));
+            (before > from).then_some(row)
+        })
     }
 }
 
@@ -638,6 +649,15 @@ impl Table {
         cells.chain(texts).filter(|(_, text)| !text.is_empty())
     }
 
+    /// The first `most` rows that show anything, in order. Only what is there is looked at: a sheet
+    /// can have a million rows with one cell in the last of them.
+    pub fn filled(&self, most: usize) -> Vec<usize> {
+        let cells = self.cells.iter().filter(|(_, cell)| !cell.shown.is_empty());
+        let mut rows: BTreeSet<usize> = cells.map(|((row, _), _)| *row).collect();
+        rows.extend(self.texts.filled().take(most));
+        rows.into_iter().take(most).collect()
+    }
+
     pub fn get(&self, row: usize, column: usize) -> Option<Cow<'_, TableCell>> {
         if let Some(cell) = self.cells.get(&(row, column)) {
             return Some(Cow::Borrowed(cell));
@@ -843,6 +863,22 @@ mod tests {
             align: None,
             list: None,
         }
+    }
+
+    #[test]
+    fn only_rows_that_show_something_are_filled() {
+        let row = |cells: &[&str]| cells.iter().map(|&own| own.to_owned()).collect();
+        let rows = vec![row(&["", ""]), row(&["", "a"]), row(&[]), row(&["b"])];
+        let grid = Content::Grid(aulora_api::documents::Grid { rows });
+        let table = &mut tables(&grid, Region::default())[0];
+        assert_eq!(table.filled(9), [1, 3]);
+        assert_eq!(table.filled(1), [1]);
+        let cell = TableCell {
+            shown: "c".into(),
+            ..TableCell::default()
+        };
+        table.put(900_000, 3, cell);
+        assert_eq!(table.filled(9), [1, 3, 900_000]);
     }
 
     #[test]

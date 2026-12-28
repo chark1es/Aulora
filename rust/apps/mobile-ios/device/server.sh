@@ -56,7 +56,8 @@ done
 [[ $ready = 200 ]] || { echo "server.sh: the server isn't ready. It said:" >&2; cat "$out/server.txt" >&2; exit 1; }
 cp "$work/ca.pem" "$out/ca.pem"
 export NODE_EXTRA_CA_CERTS=$out/ca.pem
-node "$people"
+node "$people" "$work/conversation.json"
+node "$(dirname "$people")/files.mjs" "$work/conversation.json"
 node "$(dirname "$people")/photo.mjs" "$work/photo.jpg"
 node "$here/sections.mjs" "$out/ids.json" "$work/photo.jpg"
 nohup node "$here/act.mjs" "$out/ids.json" --listen > "$out/act.txt" 2>&1 &

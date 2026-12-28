@@ -30,6 +30,15 @@ pub(crate) fn way_in(kind: ChannelKind, service: Service, channel: &Id) -> Act {
     }
 }
 
+/// Says that a call is being transcribed, if it is.
+pub(crate) fn transcribed(call: Option<&Call>, list: &mut List<'_>) {
+    if call.is_some_and(|call| call.transcript.is_some()) {
+        // No phone sends a voice to the transcriber: see `aulora_media::phone`.
+        let words = format!("{} {}", words::TRANSCRIBED, words::NEVER_WRITTEN);
+        list.row("transcribed", "", words);
+    }
+}
+
 /// Everyone in the call, in the order in which they came.
 fn seats(account: &Account, call: &Call, face: impl Fn(&Id) -> Option<Face>, list: &mut List<'_>) {
     list.heading(format!(
@@ -104,6 +113,7 @@ impl Client {
 
         let mut list = List::new(own, &mut self.numbers, format!("before {channel}"));
         if let Some(known) = known {
+            transcribed(call, &mut list);
             let topic = known.topic.as_deref().map(str::trim);
             let topic = topic.filter(|topic| !topic.is_empty());
             let topic = topic.unwrap_or("Join to talk with everyone here.");

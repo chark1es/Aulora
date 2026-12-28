@@ -30,9 +30,15 @@ reports what a person did. Everything that is the same on both phones is written
 - **Text that is being composed stays in its field.** Nothing redraws, resizes or replaces a field while it
   has marked text, and nothing is sent without it.
 - **Focus, cursor and keyboard stay** through a rotation, another text size and another theme.
-- **A tap in a list counts for the row that was meant.** While a finger is on a list, its rows stay where they are. If
-  they moved in the 0.4 seconds before it came down, as when the line about the connection comes or goes, the row counts
-  that lay there before, and none if that one is gone. `aulora_ui_uikit::rows` decides this, and has the tests.
+- **A tap counts for the row that was meant,** in lists, conversations, boards and the emojis. Pages with fields and
+  forms follow it with their buttons too. While a finger is there, the rows stay. If they moved in the 0.4 seconds
+  before it came down, as when the line about the connection comes or goes, the row counts that lay there before, and
+  none if that one is gone. A part of a message, such as a reaction, only counts if the message hasn't moved.
+  `aulora_screens::aim` decides this for both phones, and `touches` tells it where the rows are.
+- **Nobody answers a call by accident.** What comes by itself gets no finger for its first 0.4 seconds, and lets none
+  through to what lies below: the card of a call that rings, the place where it lay if it goes by itself, a whole screen
+  in place of another, and other buttons on a call's page. The window decides that when the finger comes down, in `gate`.
+  What a tap has asked for waits for nothing, and neither does a screen reader, which has read the button out.
 - **Lost access removes** what it showed at once, on every stack. Only `News::Closed` means that.
 - **Signing out** ends the connection first and asks before unsent work would go.
 - **What waits, says so.** Offline, sending and refused are words on the screen, and VoiceOver hears each
@@ -125,6 +131,9 @@ same title as somebody else, and loses a board in the middle of a sentence. Andr
 
 **Notes** have theirs in [`notes.rs`](../../rust/apps/mobile-ios/device/notes.rs): writing with a button for Markdown and
 "Undo", somebody else who writes at the same time, a draft after the app was ended, a text that grows, and lost access.
+One opens a note before its text has come from the disk, which iOS once took for a page without anything on it. Left to
+luck, that happened in about two of nine starts. So the check holds the disk with a file whose name it gives the app in
+`AULORA_HOLD`, looks at the page, and lets go. Only a debug build knows of this.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends

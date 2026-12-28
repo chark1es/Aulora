@@ -25,7 +25,7 @@ use crate::{
     insets::Edges,
     older,
     registry::{Numbered, Registry},
-    widgets::{MATCH_PARENT, Style, WRAP_CONTENT},
+    widgets::{MATCH_PARENT, Style, WRAP_CONTENT, place_of},
 };
 
 thread_local! {
@@ -63,6 +63,8 @@ pub struct Host {
     bars: Cell<Edges>,
     over: RefCell<Option<Over>>,
     shown: RefCell<Option<Rc<dyn Screen>>>,
+    /// Somebody presses something or goes back, right now.
+    by_hand: Cell<bool>,
 }
 
 impl Numbered for Host {
@@ -90,6 +92,7 @@ impl Host {
             bars: Cell::default(),
             over: RefCell::default(),
             shown: RefCell::default(),
+            by_hand: Cell::new(false),
         });
         HOSTS.with_borrow_mut(|hosts| hosts.insert(id, host.clone()));
         Ok(host)
@@ -163,6 +166,31 @@ impl Host {
         Ok(())
     }
 
+    /// From where to where it reaches, from the top of the window. Nothing if nothing lies there,
+    /// or nobody can see it yet.
+    pub fn over_place(&self, env: &mut Env) -> Result<Option<(jint, jint)>> {
+        let view = match self.over.borrow().as_ref() {
+            Some(over) => env.new_local_ref(&over.view)?,
+            None => return Ok(None),
+        };
+        let height = view.get_height(env)?;
+        let (_, top) = place_of(env, &view)?;
+        Ok((height > 0).then_some((top, top + height)))
+    }
+
+    /// Does what somebody has just pressed.
+    pub(crate) fn act<T>(&self, act: impl FnOnce() -> Result<T>) -> Result<T> {
+        let was = self.by_hand.replace(true);
+        let done = act();
+        self.by_hand.set(was);
+        done
+    }
+
+    /// Whether what happens now comes from that. Otherwise a screen changes by itself.
+    pub fn is_by_hand(&self) -> bool {
+        self.by_hand.get()
+    }
+
     pub fn clear_over(&self, env: &mut Env) -> Result<()> {
         // A value of `android.R.id`.
         const CONTENT: jint = 0x0102_0002;
@@ -202,7 +230,7 @@ impl Host {
         match self.shown() {
             Some(shown) if self.goes_back.get() => {
                 diagnostics::count(|counts| &counts.back_taken);
-                shown.back(env, self)
+                self.act(|| shown.back(env, self))
             }
             _ => self.activity.move_task_to_back(env, true).map(drop),
         }

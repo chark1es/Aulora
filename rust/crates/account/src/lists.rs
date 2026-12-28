@@ -14,7 +14,7 @@ use aulora_api::{
     people::{MAX_LOOKUP, Person},
 };
 use aulora_client_chat::authors::{self, Authors, Kind};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 /// The stream with what every member shares.
@@ -75,10 +75,32 @@ pub struct Entry {
     pub detail: String,
 }
 
+/// What a device keeps of the lists for a start without a connection. It says who is in the
+/// workspace and what its channels are called, so it belongs into a sealed store.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Remembered {
+    workspace: Workspace,
+    me: Option<Me>,
+    categories: Vec<Category>,
+    roles: Vec<Role>,
+    channels: Vec<Channel>,
+    recent: Vec<Id>,
+    preferences: Vec<Preference>,
+    names: BTreeMap<Id, String>,
+}
+
+/// So many names at most, besides those of people in conversations.
+const MOST_NAMES: usize = 1_000;
+
 #[derive(Default)]
 pub struct Lists {
     user: Option<Id>,
     standing: Standing,
+    /// They are from an earlier run, and the server hasn't said anything yet.
+    is_old: bool,
+    /// Grows with whatever may have changed something here.
+    changes: u64,
     about: Option<Workspace>,
     /// Their own rights in the workspace.
     me: Option<Me>,
@@ -153,8 +175,58 @@ impl Lists {
         has_none || self.channel_pages.whole && self.direct_pages.whole
     }
 
+    /// Another number once anything may be different.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// What to keep for a start without a connection. Nothing until all of it is here.
+    pub fn remembered(&self) -> Option<Remembered> {
+        if self.standing != Standing::Member || !self.has_all_channels() {
+            return None;
+        }
+        let talks = self.channels.values().filter(|own| own.kind.is_direct());
+        let close: BTreeSet<&Id> = talks.flat_map(|own| &own.people).collect();
+        let (first, rest): (Vec<_>, Vec<_>) = self.people().partition(|(id, _)| close.contains(id));
+        let names = first.into_iter().chain(rest.into_iter().take(MOST_NAMES));
+        Some(Remembered {
+            workspace: self.about.clone()?,
+            me: self.me.clone(),
+            categories: self.categories.clone(),
+            roles: self.roles.clone(),
+            channels: self.channels.values().cloned().collect(),
+            recent: self.recent.clone(),
+            preferences: self.preferences.values().cloned().collect(),
+            names: names
+                .map(|(id, name)| (id.clone(), name.to_owned()))
+                .collect(),
+        })
+    }
+
+    /// Shows what an earlier run has kept, until the server says something. What it has said
+    /// already counts more. [`Self::has_all_channels`] stays false: a channel that is missing here
+    /// can be a new one.
+    pub fn remember(&mut self, kept: Remembered) {
+        if self.standing != Standing::Unknown {
+            return;
+        }
+        (self.standing, self.is_old) = (Standing::Member, true);
+        (self.about, self.me) = (Some(kept.workspace), kept.me);
+        (self.categories, self.roles) = (kept.categories, kept.roles);
+        let channels = kept.channels.into_iter();
+        self.channels = channels.map(|own| (own.id.clone(), own)).collect();
+        self.recent = kept.recent;
+        let preferences = kept.preferences.into_iter();
+        self.preferences = preferences.map(|p| (p.channel.clone(), p)).collect();
+        for (user, name) in kept.names {
+            // Whoever has another name by now is asked for again once there is a connection.
+            self.call(user, Some(name));
+        }
+    }
+
     /// Everything that is held for `stream` is replaced.
     pub fn snapshot(&mut self, stream: &str, data: &Value) -> Vec<Need> {
+        self.changes += 1;
         match stream {
             WORKSPACE => {
                 let Some(found) = read::<WorkspaceSnapshot>(data) else {
@@ -195,6 +267,7 @@ impl Lists {
     }
 
     pub fn event(&mut self, kind: &str, data: &Value) -> Vec<Need> {
+        self.changes += 1;
         // Whatever was on its way when access ended.
         if self.standing != Standing::Member && kind != "access" {
             return vec![];
@@ -242,10 +315,12 @@ impl Lists {
 
     /// The server took [`WORKSPACE`] away.
     pub fn lost(&mut self) -> Vec<Need> {
+        self.changes += 1;
         self.outside()
     }
 
     pub fn more_channels(&mut self, round: u32, page: Access) -> Vec<Need> {
+        self.changes += 1;
         if round != self.channel_pages.round {
             return vec![];
         }
@@ -261,6 +336,7 @@ impl Lists {
     }
 
     pub fn more_directs(&mut self, round: u32, page: Page<Channel>) -> Vec<Need> {
+        self.changes += 1;
         if round != self.direct_pages.round {
             return vec![];
         }
@@ -312,11 +388,14 @@ impl Lists {
         if self.names.get(&user) != Some(&name) {
             self.names.insert(user, name);
             self.renamed += 1;
+            self.changes += 1;
         }
     }
 
     fn member(&mut self) -> Vec<Need> {
-        if self.standing == Standing::Member {
+        // Nobody follows the streams yet if these lists are from an earlier run.
+        let was_old = std::mem::take(&mut self.is_old);
+        if self.standing == Standing::Member && !was_old {
             return vec![];
         }
         self.standing = Standing::Member;
@@ -324,7 +403,11 @@ impl Lists {
     }
 
     fn outside(&mut self) -> Vec<Need> {
-        let before = self.standing;
+        let before = if self.is_old {
+            Standing::Unknown
+        } else {
+            self.standing
+        };
         // An answer that is on its way must not bring anything back.
         self.channel_pages.restart(vec![]);
         self.direct_pages.restart(vec![]);
@@ -334,6 +417,7 @@ impl Lists {
             channel_pages: std::mem::take(&mut self.channel_pages),
             direct_pages: std::mem::take(&mut self.direct_pages),
             renamed: self.renamed + 1,
+            changes: self.changes,
             ..Self::default()
         };
         match before {
@@ -665,6 +749,48 @@ mod tests {
         let again = lists.event("access", &access(&both, false));
         assert_eq!(again, [Need::Follow(true)]);
         assert_eq!(shown(&lists), ["# Channels", "general", "secret"]);
+    }
+
+    #[test]
+    fn what_was_kept_is_shown_until_the_server_says_something() {
+        let mut lists = Lists::new(id("mira"));
+        lists.snapshot(
+            "user:mira",
+            &user(true, &[direct("d1", &["mira", "theo"])], false),
+        );
+        assert_eq!(lists.remembered(), None, "the channels aren't here yet");
+        let both = [channel("general", "text", 1), channel("secret", "text", 2)];
+        lists.snapshot(WORKSPACE, &workspace(&[], &both));
+        let theo = read(&person("theo", "Theo Park", None)).unwrap();
+        lists.found(&[id("theo")], vec![theo]);
+        let text = serde_json::to_string(&lists.remembered().unwrap()).unwrap();
+        let kept = || serde_json::from_str::<Remembered>(&text).unwrap();
+
+        let mut next = Lists::new(id("mira"));
+        next.remember(kept());
+        assert_eq!(shown(&next), shown(&lists));
+        assert_eq!(
+            (next.name(), next.standing()),
+            (Some("Ridgeline"), Standing::Member)
+        );
+        // A channel can be missing because it is a new one, so nobody may tidy up by this.
+        assert!(!next.has_all_channels());
+        assert_eq!(next.remembered(), None);
+        // The streams are followed all the same, and what someone lost meanwhile goes.
+        let needs = next.snapshot("user:mira", &user(true, &[], false));
+        assert_eq!(needs[0], Need::Follow(true));
+        next.snapshot(WORKSPACE, &workspace(&[], &both[..1]));
+        assert_eq!(shown(&next), ["# Channels", "general"]);
+        // What the server has said counts more.
+        next.remember(kept());
+        assert_eq!(shown(&next), ["# Channels", "general"]);
+
+        // Someone who isn't in the workspace any more keeps nothing of it.
+        let mut next = Lists::new(id("mira"));
+        next.remember(kept());
+        let needs = next.snapshot("user:mira", &user(false, &[], false));
+        assert_eq!(needs, [Need::Joining]);
+        assert!(next.groups().is_empty() && next.name().is_none());
     }
 
     #[test]

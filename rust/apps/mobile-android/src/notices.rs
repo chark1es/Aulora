@@ -4,6 +4,7 @@
 use std::{
     collections::VecDeque,
     fs,
+    mem::MaybeUninit,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError, mpsc::Sender},
 };
@@ -22,6 +23,7 @@ use jni::{
 use crate::{
     android::*,
     app::{self, App},
+    reminders,
 };
 
 /// What Google said in a thread of its own, for the main one.
@@ -67,7 +69,7 @@ const CALLS: &str = "calls";
 const MENTIONS: &str = "mentions";
 /// Begins the action of an intent that a notice opens. Two intents with another action are two
 /// for Android.
-const OPEN: &str = "dev.spwnd.aulora.NOTICE ";
+pub const OPEN: &str = "dev.spwnd.aulora.NOTICE ";
 const EXTRA_ID: &str = "notice";
 const EXTRA_PLACE: &str = "place";
 /// Only with the button that answers a call.
@@ -84,7 +86,7 @@ const IMPORTANCE_DEFAULT: jint = 3;
 const IMPORTANCE_HIGH: jint = 4;
 const FLAG_IMMUTABLE: jint = 0x0400_0000;
 const FLAG_UPDATE_CURRENT: jint = 0x0800_0000;
-const FLAGS: jint = FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT;
+pub const FLAGS: jint = FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT;
 /// The sound goes on until the notice is gone, or someone has looked at it.
 const FLAG_INSISTENT: jint = 0x4;
 const GROUP_ALERT_SUMMARY: jint = 1;
@@ -189,9 +191,35 @@ pub fn allowed(env: &mut Env, context: &Context, files: &Files) -> Result<Allowe
     })
 }
 
+/// How many milliseconds the phone's clocks are ahead of UTC at a moment. Android's C library
+/// knows the same zones as its Java, follows someone who travels, and needs no `Env`.
+#[allow(
+    clippy::useless_conversion,
+    clippy::unnecessary_fallible_conversions,
+    reason = "both have 32 bits on some phones"
+)]
+pub fn offset(at: i64) -> i64 {
+    // After 2038 those phones know no more than what counts at its beginning.
+    let seconds = libc::time_t::try_from(at.div_euclid(1000)).unwrap_or(libc::time_t::MAX);
+    let mut there = MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: both places are valid until it returns, and it keeps neither.
+    let found = unsafe { libc::localtime_r(&seconds, there.as_mut_ptr()) };
+    if found.is_null() {
+        return 0;
+    }
+    // SAFETY: it has just been filled in, and began as zeros, which are valid for all of it.
+    let there = unsafe { there.assume_init() };
+    i64::from(there.tm_gmtoff) * 1000
+}
+
 /// How many minutes the local time is ahead of UTC.
-pub fn zone(env: &mut Env, unix: i64) -> Result<i32> {
-    Ok(TimeZone::get_default(env)?.get_offset(env, unix)? / 60_000)
+pub fn zone(unix: i64) -> i32 {
+    i32::try_from(offset(unix) / 60_000).unwrap_or_default()
+}
+
+/// What the zone is called, such as `Europe/Berlin`.
+pub fn zone_name(env: &mut Env) -> Result<String> {
+    TimeZone::get_default(env)?.get_id(env)?.try_to_string(env)
 }
 
 /// Where a touch leads, if this intent is from a notice. Any app can send one like it. It only
@@ -227,7 +255,7 @@ pub fn named(env: &mut Env, intent: &Intent) -> Result<Option<(String, Option<Pl
     )))
 }
 
-fn extra(env: &mut Env, intent: &Intent, name: &str) -> Result<Option<String>> {
+pub fn extra(env: &mut Env, intent: &Intent, name: &str) -> Result<Option<String>> {
     let name = env.new_string(name)?;
     let found = intent.get_char_sequence_extra(env, &name)?;
     if found.is_null() {
@@ -242,6 +270,8 @@ pub fn carry_out(env: &mut Env, app: &App, alert: Alert) -> Result<()> {
     match alert {
         Alert::Hide(id) => hide(env, context, &id),
         Alert::Show(notice) => show(env, context, &notice),
+        Alert::Later(at, notice) => reminders::give(env, context, app.reminders(), at, &notice),
+        Alert::TakeBack(id) => reminders::take_back(env, context, app.reminders(), &id),
         Alert::Done(wake, outcome) => {
             let said = if outcome == Outcome::Unreachable {
                 show_unknown(env, context)
@@ -313,7 +343,7 @@ fn find(env: &mut Env) -> Result<()> {
     Ok(())
 }
 
-fn hide(env: &mut Env, context: &Context, id: &str) -> Result<()> {
+pub fn hide(env: &mut Env, context: &Context, id: &str) -> Result<()> {
     let tag = env.new_string(id)?;
     manager(env, context)?.cancel(env, &tag, 0)
 }
@@ -369,7 +399,7 @@ fn opens<'local>(
 }
 
 /// An intent for one of our own classes. Two with another `id` are two for Android.
-fn leads<'local, T: Reference>(
+pub fn leads<'local, T: Reference>(
     env: &mut Env<'local>,
     context: &Context,
     id: &str,
@@ -387,7 +417,7 @@ fn leads<'local, T: Reference>(
     Ok(intent)
 }
 
-fn show(env: &mut Env, context: &Context, notice: &Notice) -> Result<()> {
+pub fn show(env: &mut Env, context: &Context, notice: &Notice) -> Result<()> {
     let manager = manager(env, context)?;
     let channel = channel(env, &manager, notice.kind)?;
     let place = serde_json::to_string(&notice.place).unwrap_or_default();

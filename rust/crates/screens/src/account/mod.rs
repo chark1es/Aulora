@@ -33,7 +33,7 @@ use crate::{
     people,
     rows::List,
     sections::Fits,
-    signing_out, state,
+    services, signing_out, state,
     view::{Action, Button, Face, Kind, Row, Shape, Spot, Typed, View},
     with_switch,
 };
@@ -145,6 +145,8 @@ pub(crate) enum Loss {
     Boards,
     /// The same for the text of a note.
     Notes,
+    /// Files, new versions or names that Drive doesn't have yet.
+    Files,
     /// Something isn't saved, or nobody knows yet whether there is anything.
     Perhaps,
     Nothing,
@@ -159,6 +161,7 @@ impl Loss {
                 format!("Changes to boards that aren’t saved yet will be lost. {words}")
             }
             Self::Notes => format!("Changes to notes that aren’t saved yet will be lost. {words}"),
+            Self::Files => format!("Files that aren’t in Drive yet will be lost. {words}"),
             Self::Perhaps => {
                 format!("Whatever you haven’t sent or saved yet will be lost. {words}")
             }
@@ -315,6 +318,13 @@ impl<'a> Seen<'a> {
             "Devices",
             detail,
             self.open(Pane::Devices),
+            "Open",
+        );
+        list.tap(
+            "connections",
+            "Connected accounts",
+            "GitHub, Google Calendar and Google Drive",
+            services::open_connections(number),
             "Open",
         );
         list.heading("This phone");
@@ -510,15 +520,24 @@ impl Client {
     }
 
     /// Looks everywhere for something that the server doesn't have: in the conversations that
-    /// are open, among the files on their way into a message, on every board, in every note, and
-    /// in what the store has said.
+    /// are open, among the files on their way into a message or to Drive, on every board, in every
+    /// note, and in what the store has said. It names one kind only if there is no other.
     fn loss(&self, own: &Account, settings: &Settings) -> Loss {
         let account = own.number;
         let talks = self.rooms.talks(account);
         let writes = talks
             .is_some_and(|talks| !talks.unsent().is_empty() || talks.written().next().is_some());
-        // Only what is for a board goes through the outbox of messages without being one.
-        let posts = talks.is_some_and(|talks| !talks.posted().is_empty());
+        // Two parts use the outbox of messages for something else: comments on GitHub and
+        // changes of events go through it, and what is for a board.
+        let services = self.sections.services.of(account);
+        let letters = services.map_or(&[][..], |desk| desk.services.letters());
+        let posted = talks.map_or(&[][..], |talks| talks.posted());
+        let comments = posted
+            .iter()
+            .filter(|one| letters.iter().any(|own| own.op == one.id));
+        let comments = comments.count();
+        let posts = posted.len() > comments;
+        let comments = comments > 0;
         let on_boards = match self.sections.board.has_unsaved(account) {
             Some(false) if posts => Some(true),
             other => other,
@@ -533,17 +552,27 @@ impl Client {
         // What somebody wrote where they can't be any more waits for them to copy it, and is
         // nowhere else.
         let mut rescued = self.rescued.iter();
-        let may_have_more = !has_none
-            || !settings.changed_pages().is_empty()
+        let has_others = !settings.changed_pages().is_empty()
             || self.sections.people.has_words(account)
+            || self.sections.services.has_words(account) != Some(false)
+            || comments
             || rescued.any(|(number, _)| *number == account);
-        let in_notes = self.sections.notes.has_unsaved(account);
-        match (has_messages, on_boards, in_notes) {
-            (true, Some(false), Some(false)) => Loss::Messages,
-            (false, Some(true), Some(false)) if !may_have_more => Loss::Boards,
-            (false, Some(false), Some(true)) if !may_have_more => Loss::Notes,
-            (false, Some(false), Some(false)) if !may_have_more => Loss::Nothing,
-            // Both, or nobody knows yet.
+        let kinds = [
+            (Some(has_messages), Loss::Messages),
+            (on_boards, Loss::Boards),
+            (self.sections.notes.has_unsaved(account), Loss::Notes),
+            (self.sections.drive.has_unsaved(account), Loss::Files),
+        ];
+        let is_unsure = kinds.iter().any(|(has, _)| has.is_none());
+        let found = kinds.into_iter().filter(|(has, _)| *has == Some(true));
+        let found: Vec<Loss> = found.map(|(_, loss)| loss).collect();
+        match found[..] {
+            // Several kinds, or nobody knows yet.
+            _ if has_others || is_unsure => Loss::Perhaps,
+            // What is found counts, whatever is still missing.
+            [Loss::Messages] => Loss::Messages,
+            [only] if has_none => only,
+            [] if has_none => Loss::Nothing,
             _ => Loss::Perhaps,
         }
     }

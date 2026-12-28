@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aulora_account::{Accounts, Bytes, Do, Now as Clock, Told};
+use aulora_account::{Accounts, Bytes, Do, Now as Clock, Standing, Told};
 use aulora_api::{
     Code, Command, Failure, Id, Query,
     access::Permission,
@@ -180,6 +180,8 @@ pub struct Talks {
     reread: BTreeSet<(Id, Slot)>,
     /// The list of channels has changed, and nobody has compared the store with it yet.
     unsure: bool,
+    /// Everything of the workspace has gone, because this person isn't in it any more.
+    has_left: bool,
     look_at: Option<u64>,
     /// Every channel that the store was allowed to keep the last time.
     readable: Option<BTreeSet<Id>>,
@@ -244,6 +246,7 @@ impl Talks {
             unread: vec![],
             reread: BTreeSet::new(),
             unsure: false,
+            has_left: false,
             look_at: None,
             readable: None,
             asks: BTreeMap::new(),
@@ -444,19 +447,7 @@ impl Talks {
             // Everything about the workspace goes with it. An open conversation has its own
             // words to rescue first, and says itself what the store has to forget.
             if stream == WORKSPACE {
-                let lost = self.closed_channels().into_iter();
-                let lost = lost.map(|channel| (channel.clone(), self.take_words(&channel)));
-                let lost = lost.collect();
-                step.jobs.push(Job(Work::Leave {
-                    own: format!("user:{}", self.me),
-                    open: self.talks.keys().cloned().collect(),
-                    lost,
-                }));
-                (self.readable, self.unsure) = (None, false);
-                // An answer that is on its way is for nobody any more either.
-                self.search.find("", vec![]);
-                self.files.leave(accounts, None, now, step);
-                step.says.push(Say::Found);
+                self.clear_workspace(accounts, now, step);
             } else if let Some(channel) = channel.as_ref().or(counted.as_ref()) {
                 if self.get(channel).is_none() {
                     self.lose(accounts, vec![channel.clone()], now, step);
@@ -487,6 +478,23 @@ impl Talks {
         self.compare(accounts, now, step);
     }
 
+    /// This person isn't in the workspace any more, so nothing of it stays on the device.
+    fn clear_workspace(&mut self, accounts: &mut Accounts, now: Clock, step: &mut Step) {
+        let lost = self.closed_channels().into_iter();
+        let lost = lost.map(|channel| (channel.clone(), self.take_words(&channel)));
+        let lost = lost.collect();
+        step.jobs.push(Job(Work::Leave {
+            own: format!("user:{}", self.me),
+            open: self.talks.keys().cloned().collect(),
+            lost,
+        }));
+        (self.readable, self.unsure, self.has_left) = (None, false, true);
+        // An answer that is on its way is for nobody any more either.
+        self.search.find("", vec![]);
+        self.files.leave(accounts, None, now, step);
+        step.says.push(Say::Found);
+    }
+
     // Channels that nobody may see any more.
 
     /// Whether this person can have other channels after this.
@@ -509,6 +517,16 @@ impl Talks {
         let Some(lists) = account.map(|account| &account.lists) else {
             return;
         };
+        if lists.standing() == Standing::Outside {
+            // That can have happened while the app was closed. Then it follows no stream of the
+            // workspace, and none of them ends.
+            (self.unsure, self.look_at) = (false, None);
+            if !self.has_left {
+                self.clear_workspace(accounts, now, step);
+            }
+            return;
+        }
+        self.has_left = false;
         if !lists.has_all_channels() {
             self.look_at = Some(now.ticks + LOOK);
             return;
