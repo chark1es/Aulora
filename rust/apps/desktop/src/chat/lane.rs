@@ -1035,10 +1035,12 @@ impl Lane {
             .flex_col()
             .w_full()
             .when(new_day, |x| {
-                x.child(rule(colors, day_name(day, today), false))
+                let id = self.id(&format!("day.{}", message.id));
+                x.child(rule(colors, id, day_name(day, today), false))
             })
             .when(fresh, |x| {
-                x.child(rule(colors, "New messages".into(), true))
+                let id = self.id(&format!("new.{}", message.id));
+                x.child(rule(colors, id, "New messages".into(), true))
             })
             .child(
                 kit::item(colors, id, spoken, &focus)
@@ -1312,7 +1314,12 @@ fn extras(message: &Message) -> Option<String> {
 }
 
 /// A line across the list with words in it.
-fn rule(colors: &'static aulora_tokens::Palette, words: String, new: bool) -> Div {
+fn rule(
+    colors: &'static aulora_tokens::Palette,
+    id: SharedString,
+    words: String,
+    new: bool,
+) -> Div {
     let color = kit::color(if new { colors.accent } else { colors.border });
     let line = || div().flex_1().h(px(1.)).bg(color);
     div()
@@ -1330,7 +1337,7 @@ fn rule(colors: &'static aulora_tokens::Palette, words: String, new: bool) -> Di
                 } else {
                     colors.text_muted
                 }))
-                .child(words),
+                .child(gpui::Text::new(id.into(), words.into())),
         )
         .child(line())
 }
@@ -1386,10 +1393,13 @@ impl Render for Lane {
             })
             .when(empty, |x| {
                 x.child(
-                    kit::text(match self.place {
-                        Place::Channel => "Nobody has written here yet.",
-                        Place::Thread(_) => "Nobody has replied yet.",
-                    })
+                    kit::paragraph(
+                        self.id("empty"),
+                        match self.place {
+                            Place::Channel => "Nobody has written here yet.",
+                            Place::Thread(_) => "Nobody has replied yet.",
+                        },
+                    )
                     .absolute()
                     .top_0()
                     .p_6(),
@@ -1419,7 +1429,10 @@ impl Render for Lane {
         let naming = self.naming.as_ref().filter(|_| writes);
         let choice = naming.map(Naming::spoken).unwrap_or_default();
         let writing = match refused {
-            Some(refusal) => kit::text(refusal).px_6().py_3().into_any_element(),
+            Some(refusal) => kit::paragraph(self.id("refusal"), refusal)
+                .px_6()
+                .py_3()
+                .into_any_element(),
             None => div()
                 .id(self.id("writing"))
                 .w_full()
@@ -1467,11 +1480,10 @@ impl Render for Lane {
             }))
             .children(self.edit_panel(w, cx))
             .child(
-                div()
-                    .h(kit::space(5))
-                    .flex_none()
-                    .px_6()
-                    .children(self.typists(cx).map(|line| kit::muted(colors, line))),
+                div().h(kit::space(5)).flex_none().px_6().children(
+                    self.typists(cx)
+                        .map(|line| kit::note(colors, self.id("typists"), line)),
+                ),
             )
             .child(writing)
             .child(kit::spoken(self.id("spoken"), self.spoken.clone()))
@@ -1539,7 +1551,7 @@ impl Lane {
                 .items_center()
                 .gap_2()
                 .pb_1()
-                .child(kit::muted(colors, words).truncate())
+                .child(kit::note(colors, self.id("quoting"), words).truncate())
                 .child(cancel),
         )
     }
