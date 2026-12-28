@@ -130,9 +130,9 @@ pub(super) fn in_a_call(
     ));
     phone.act(&Action::Call(phone.account, Act::Join(id("voice"))));
     phone.until("the wish to join", |phone| {
-        !phone.left("calls.join").is_empty()
+        !phone.left("calls.start").is_empty()
     });
-    let join = phone.left("calls.join").remove(0);
+    let join = phone.left("calls.start").remove(0);
     let entered = fixtures::call(2, &[("theo", 1), ("mira", 4)]);
     let joined = json!({"type": "joined", "call": entered, "generation": 4, "created": false});
     phone.done(&join, joined);
@@ -193,9 +193,9 @@ fn the_camera_goes_off_on_every_way_out() {
         ("they join another call", |phone| {
             phone.camera(Act::Join(id("general")));
             phone.until("the second wish to join", |phone| {
-                phone.left("calls.join").len() == 2
+                phone.left("calls.start").len() == 2
             });
-            let join = phone.left("calls.join").remove(1);
+            let join = phone.left("calls.start").remove(1);
             let mut entered = fixtures::call(1, &[("mira", 1)]);
             (entered["id"], entered["channel"]) = ("c2".into(), "general".into());
             let joined = json!({"type": "joined", "call": entered, "generation": 1,
