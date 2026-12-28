@@ -15,15 +15,17 @@ use super::{
     accessibility::{BUTTON, audit},
     audio::{answer, in_foreground},
     ensure,
-    server::{MESSAGE, field, open, press_button, signed_in},
+    server::{HER_ROW, MESSAGE, field, open, press_button, press_row, signed_in},
 };
 use crate::{
     android::since,
-    phone::{MAIN, Outcome, Phone},
+    phone::{MAIN, Node, Outcome, Phone},
 };
 
 const LINE: &str = "127.0.0.1:38445";
 const HER: &str = "Mira Solen";
+/// What a screen reader says for her picture.
+const HER_CAMERA: &str = "Mira Solen, camera";
 
 /// Has Mira do something.
 fn mira(wish: &str) -> Outcome<Value> {
@@ -126,8 +128,7 @@ pub fn calls(phone: &Phone) -> Outcome {
     mira("leave")?;
     signed_in(phone)?;
     ensure!(!plays(phone)?, "something plays before there is a call");
-    let row = phone.find_start(HER)?;
-    phone.press(row.label())?;
+    press_row(phone, HER_ROW)?;
     field(phone, MESSAGE)?;
     press_button(phone, "Call")?;
     allow(phone)?;
@@ -168,6 +169,63 @@ pub fn calls(phone: &Phone) -> Outcome {
     until_plays(phone, true)?;
     open(phone)?;
     phone.find("Leave call")?;
+    leaves(phone)
+}
+
+/// Waits until her camera's green is on the screen, and not only a place for it.
+fn sees_green(phone: &Phone, when: &str) -> Outcome<Node> {
+    let mut last = 0;
+    let seen = phone.until(&format!("green of her camera, {when}"), 40, || {
+        let mut nodes = phone.app()?.into_iter();
+        let Some(place) = nodes.find(|node| node.label() == HER_CAMERA) else {
+            return Ok(None);
+        };
+        let (x, y) = place.bounds.center();
+        last = phone.pixel(x, y)?;
+        let [_, red, green, blue] = last.to_be_bytes();
+        Ok((green > 150 && red < 90 && blue < 90).then_some(place))
+    });
+    seen.map_err(|error| format!("the last color was {last:06x}: {error}"))
+}
+
+/// Her camera comes, stays when someone turns the phone, and goes.
+pub fn sees(phone: &Phone) -> Outcome {
+    mira("leave")?;
+    signed_in(phone)?;
+    press_row(phone, HER_ROW)?;
+    field(phone, MESSAGE)?;
+    press_button(phone, "Call")?;
+    allow(phone)?;
+    mira("enter")?;
+    sees_her(phone, HER)?;
+    ensure!(
+        !phone.shows(HER_CAMERA)?,
+        "there is a place for a camera that is off"
+    );
+    mira("camera")?;
+    let place = sees_green(phone, "upright")?;
+    phone.picture("camera")?;
+    audit(
+        phone,
+        "a camera",
+        &[(HER_CAMERA, BUTTON), ("Leave call", BUTTON)],
+    )?;
+    // Android makes all views anew then. The buttons have to stay within reach.
+    phone.rotate(1)?;
+    let turned = sees_green(phone, "sideways")?;
+    phone.picture("camera-sideways")?;
+    phone.find("Leave call")?;
+    ensure!(
+        turned.bounds != place.bounds,
+        "the phone wasn’t turned, or the picture stayed where it was"
+    );
+    phone.rotate(0)?;
+    sees_green(phone, "upright again")?;
+    mira("dark")?;
+    phone.until("end of her camera", 20, || {
+        Ok((!phone.shows(HER_CAMERA)?).then_some(()))
+    })?;
+    sees_her(phone, HER)?;
     leaves(phone)
 }
 

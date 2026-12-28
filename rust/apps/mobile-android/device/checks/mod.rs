@@ -83,6 +83,7 @@ const CALL: &[(&str, Check)] = &[
         "call: two people hear each other, also in the background",
         call::calls,
     ),
+    ("call: the other one’s camera is on the screen", call::sees),
     ("call: one that comes in is answered", call::answers),
 ];
 
@@ -219,6 +220,10 @@ pub fn run(
             let _ = phone.shell(command);
         }
         let _ = phone.night("no");
+        if suite == "call" {
+            // One that failed can have left the phone turned.
+            let _ = phone.rotate(0);
+        }
         if suite == "trial" {
             let _ = phone.reopen("").and_then(|()| phone.rotate(0));
         }

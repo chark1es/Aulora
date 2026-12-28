@@ -18,6 +18,7 @@ use std::{
 use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::{Id, attachments::Variant, identity::Device, notifications::PushTarget};
 use aulora_calls::MakeHosts;
+use aulora_media::{engine::TileKey, video::Planes};
 use aulora_screens::{
     Client,
     calling::{Act, Call, Output, Sound},
@@ -46,7 +47,8 @@ use crate::{
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
     notices::{self, Heard, Touch},
-    sounds, ui,
+    sounds,
+    ui::{self, Drawn},
 };
 
 /// What a server's minimum is compared with. Packages name the version of their release when
@@ -101,6 +103,11 @@ pub struct App {
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
     picking: RefCell<Option<(Room, Option<PathBuf>)>>,
+    /// The pictures of others in a call. They outlive the views, which Android makes anew when
+    /// someone turns the phone.
+    stage: RefCell<Vec<Rc<Drawn>>>,
+    /// How many there have been.
+    tiles: Cell<jlong>,
     /// Whose profile someone picks a picture for.
     portrait: Cell<Option<u64>>,
     /// What another app shares, until someone has chosen where it goes.
@@ -251,6 +258,8 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         files,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
+        stage: RefCell::default(),
+        tiles: Cell::new(0),
         portrait: Cell::new(None),
         shared: RefCell::default(),
         photos: photo_folder(env, &context),
@@ -581,6 +590,10 @@ impl App {
         } else {
             ui::show(env, &window.host, self, &view)?;
             window.card.is_gone();
+        }
+        if !view.shape.call && !self.stage.borrow().is_empty() {
+            // Nobody sees them any more.
+            self.see(&[]);
         }
         // The call has all of that on its own screen.
         let call = self.call().filter(|_| !view.shape.call);
@@ -945,6 +958,39 @@ impl App {
     /// The call that someone is in, or what became of the last one.
     pub fn call(&self) -> Option<Call> {
         self.client.borrow().call()
+    }
+
+    /// These pictures of the call are on the screen now, in these sizes in pixels.
+    pub fn see(&self, wanted: &[(TileKey, (u32, u32))]) {
+        let all = self.stage.borrow().clone();
+        self.client.borrow_mut().see(wanted, |tile| {
+            match all.iter().find(|drawn| drawn.tile == *tile) {
+                Some(drawn) => drawn.sink(),
+                None => Box::new(|_: Planes<'_>| {}),
+            }
+        });
+        self.stage
+            .borrow_mut()
+            .retain(|drawn| wanted.iter().any(|(tile, _)| *tile == drawn.tile));
+    }
+
+    /// What draws the pictures of this tile, which may be there from an earlier view.
+    pub fn draws(&self, env: &mut Env, tile: &TileKey) -> Result<Rc<Drawn>> {
+        let mut stage = self.stage.borrow_mut();
+        if let Some(drawn) = stage.iter().find(|drawn| drawn.tile == *tile) {
+            return Ok(drawn.clone());
+        }
+        let last = self.tiles.get() + 1;
+        self.tiles.set(last);
+        let drawn = Rc::new(Drawn::new(env, last, tile.clone())?);
+        stage.push(drawn.clone());
+        Ok(drawn)
+    }
+
+    /// The same by its number.
+    pub fn drawn(&self, number: jlong) -> Option<Rc<Drawn>> {
+        let stage = self.stage.borrow();
+        stage.iter().find(|drawn| drawn.number == number).cloned()
     }
 
     /// The activity that is there, if there is one.

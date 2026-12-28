@@ -128,6 +128,29 @@ async function listens() {
   };
 }
 
+/** In the page: a camera that sees nothing but green. */
+async function shows() {
+  const { Track } = await import("/livekit-client.mjs");
+  const canvas = document.createElement("canvas");
+  Object.assign(canvas, { width: 640, height: 360 });
+  const pen = canvas.getContext("2d");
+  let at = 0;
+  const paint = () => {
+    // A canvas only gives a picture when something in it has changed.
+    pen.fillStyle = `rgb(0 ${200 + (at++ % 2)} 0)`;
+    pen.fillRect(0, 0, 640, 360);
+  };
+  paint();
+  const painting = setInterval(paint, 66);
+  const [track] = canvas.captureStream(15).getVideoTracks();
+  const source = Track.Source.Camera;
+  await window.seat.room.localParticipant.publishTrack(track, { source });
+  window.seat.hides = async () => {
+    clearInterval(painting);
+    await window.seat.room.localParticipant.unpublishTrack(track);
+  };
+}
+
 /** How much of what the emulator's speaker plays is her tone, in thousandths, over a second. */
 async function speaker() {
   const recorder = spawn("parec", [
@@ -174,6 +197,16 @@ const does = {
     return { people: others.length, muted, ...(await page.evaluate(listens)) };
   },
   speaker,
+  async camera() {
+    await page.evaluate(shows);
+    await run("calls.set_media", { ...seat, camera: true });
+    return {};
+  },
+  async dark() {
+    await run("calls.set_media", { ...seat, camera: false });
+    await page.evaluate(() => window.seat.hides());
+    return {};
+  },
   async leave() {
     if (!seat) return {};
     const old = seat;
