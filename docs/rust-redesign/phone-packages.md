@@ -15,8 +15,13 @@ How the apps for iPhone, iPad and Android are built for a release, and how they 
 | Starts over 1.x's data | [`leftovers.sh`](../../rust/apps/mobile-ios/device/leftovers.sh), with files made to look like those of 1.x | [`update.sh`](../../rust/apps/mobile-android/device/update.sh), over the released 1.9.1 |
 
 A pull request builds the same packages: the one for iPhones **isn't signed**, and those for Android have a **test
-key**. The owner's identities are used only when `rust-release.yml` runs on `main` or on a tag `aulora-*`, in the
-environment `release-signing`. Someone has to start that. Nothing here uploads to a store.
+key**. The owner's identities are used only when `rust-release.yml` publishes, or when somebody ticks `signed` there. The
+environment `release-signing` has to allow the branch or tag too. Nothing here uploads to a store.
+
+**Compiling and signing are separate jobs, on separate machines.** Compiling runs the code of hundreds of packages, so it
+gets no secret. The other job checks that it has what was built, signs with Apple's and Android's own tools, and runs
+nothing of it. The Firebase project's values are no key, and have to be there while the package is made: a small job reads
+them from the secret, and hands on only what every published APK contains anyway.
 
 Each run says how large the packages are. The files `symbols-ios` and `symbols-android` turn the addresses in a crash
 report into names. A release keeps them for 90 days, so put them somewhere for longer.

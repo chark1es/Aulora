@@ -3,9 +3,11 @@ name: Rust release part (Android)
 # The APK and the bundle that replace 1.x. docs/rust-redesign/phone-packages.md explains it.
 #
 # A pull request builds the same packages with a test key and puts them over the released 1.x
-# on an emulator. The owner's key is only used if rust-release.yml calls this for `main` or
-# for a tag of a release. Then the job runs in the environment `release-signing`, which holds
-# it. Nothing is published here.
+# on an emulator. The owner's key is only used if rust-release.yml asks for it.
+#
+# Compiling runs hundreds of build scripts and plugins of others, so `build` has no
+# environment and no secret. `sign` has the key, on another machine, and runs nothing that
+# was built. Nothing is published here.
 on:
   workflow_call:
     inputs:
@@ -13,6 +15,18 @@ on:
         description: Such as 2.0.0, without a v
         type: string
         required: true
+      signed:
+        description: With the identity of 1.x. Otherwise nobody can install it as an update
+        type: boolean
+        default: false
+    # They are in the environment `release-signing`. A caller has to name them all the same,
+    # and nothing else of the repository's comes along.
+    secrets:
+      ANDROID_GOOGLE_SERVICES_JSON: { required: true }
+      ANDROID_KEYSTORE_BASE64: { required: true }
+      ANDROID_KEYSTORE_PASSWORD: { required: true }
+      ANDROID_KEY_ALIAS: { required: true }
+      ANDROID_KEY_PASSWORD: { required: true }
   pull_request:
     paths:
       - "rust/apps/mobile-android/*"
@@ -33,14 +47,39 @@ defaults:
     working-directory: rust
 
 jobs:
+  google:
+    # Not a key: which Firebase project the app belongs to. It has to be there while the
+    # package is made, and that is the only reason why compiling gets anything from the
+    # environment. This job reads the file and hands on four values that are in every
+    # published APK. Compiling never sees the secret.
+    if: ${{ inputs.signed }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - env:
+          ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: apps/mobile-android/google.py "$RUNNER_TEMP/google"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-google
+          path: ${{ runner.temp }}/google
+          if-no-files-found: error
+          retention-days: 1
+
   build:
+    needs: google
+    # Without a signature there are no values, and Firebase stays off.
+    if: ${{ !cancelled() && !failure() }}
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    # No name means no environment, and then there are no secrets.
-    environment: ${{ inputs.version != '' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/aulora-')) && 'release-signing' || '' }}
     env:
       RELEASE_VERSION: ${{ inputs.version || '2.0.0-test' }}
-      SIGNED: ${{ inputs.version != '' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/aulora-')) }}
       # The one switch for calls in both phones' packages. The owner sets it.
       CALLS: ${{ vars.AULORA_RELEASE_CALLS == 'true' && '--calls' || '' }}
     steps:
@@ -50,7 +89,7 @@ jobs:
       - run: rustup toolchain install 1.100.0 --profile minimal --target x86_64-linux-android,aarch64-linux-android,armv7-linux-androideabi
       # Not for a release, because another run could have put something into it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: env.SIGNED != 'true'
+        if: inputs.version == ''
         with:
           workspaces: rust
           key: android-ship
@@ -64,12 +103,6 @@ jobs:
           yes | "$manager" --licenses >/dev/null || true
           "$manager" --install "platforms;android-37.0" "build-tools;37.0.0" \
             "ndk;27.1.12297006" >/dev/null
-      - name: Fetch the test key
-        if: env.SIGNED != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: rust/target/android-spike/test.keystore
-          key: android-test-key-v1
       # Gradle compares every file with the reviewed list, wherever it is from.
       - name: Fetch what Gradle downloaded before
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -79,23 +112,80 @@ jobs:
             rust/target/android-spike/gradle-*.zip
           key: gradle-v1-${{ hashFiles('rust/apps/mobile-android/packaging/gradle.lock', 'rust/apps/mobile-android/packaging/gradle/verification-metadata.xml') }}
           restore-keys: gradle-v1-
-      - name: Write the Firebase project's values
-        if: env.SIGNED == 'true'
-        env:
-          ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+      - if: ${{ inputs.signed }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: android-google, path: "${{ runner.temp }}/google" }
+      - name: Build
         run: |
-          apps/mobile-android/google.py "$RUNNER_TEMP/google"
-          echo "GOOGLE_VALUES=$RUNNER_TEMP/google" >> "$GITHUB_ENV"
-      - name: Build, without any key
-        run: |
+          [[ ! -d $RUNNER_TEMP/google ]] || export GOOGLE_VALUES=$RUNNER_TEMP/google
           # 1.x counts its runs from 1, so everything of 2.x is above it.
           export BUILD_NUMBER=$((1000000 + GITHUB_RUN_NUMBER))
           # shellcheck disable=SC2086 # Empty, or one word.
           apps/mobile-android/build.sh --ship $CALLS
-      - name: Sign with the owner's key
-        if: env.SIGNED == 'true'
+      - name: Hand it on, with its checksums
+        id: sums
+        run: |
+          unsigned=$RUNNER_TEMP/unsigned
+          mkdir -p "$unsigned/rules"
+          cp target/android-spike/ship/aulora-spike.{apk,aab} "$unsigned/"
+          # What Rust names in Java, for the checks.
+          cp target/android-spike/ship/made/app/{keep.pro,*.rs} "$unsigned/rules/"
+          {
+            echo "sums<<END"
+            (cd "$unsigned" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+            echo END
+          } | tee -a "$GITHUB_OUTPUT"
+          # In the form that Google Play takes.
+          (cd target/android-spike/ship/symbols && zip -qr "$RUNNER_TEMP/android-symbols.zip" .)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unsigned
+          path: ${{ runner.temp }}/unsigned
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      # What turns the addresses in a crash report into names. Not a part of the release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symbols-android
+          path: ${{ runner.temp }}/android-symbols.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.signed && 90 || 7 }}
+
+  sign:
+    needs: build
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # No name means no environment, and then there are no secrets.
+    environment: ${{ inputs.signed && 'release-signing' || '' }}
+    env:
+      RELEASE_VERSION: ${{ inputs.version || '2.0.0-test' }}
+      CALLS: ${{ vars.AULORA_RELEASE_CALLS == 'true' && '--calls' || '' }}
+      # Then only the owner's key will do.
+      AULORA_RELEASE_BUILD: ${{ inputs.signed && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: android-unsigned, path: "${{ runner.temp }}/unsigned" }
+      - name: Is it what was built?
         env:
-          AULORA_RELEASE_BUILD: "true"
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          cd "$RUNNER_TEMP/unsigned"
+          [[ -n $SUMS ]]
+          diff <(find . -type f -print0 | sort -z | xargs -0 sha256sum) - <<< "$SUMS"
+      - name: Install Android's own tools
+        run: |
+          manager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          yes | "$manager" --licenses >/dev/null || true
+          "$manager" --install "platforms;android-37.0" "build-tools;37.0.0" >/dev/null
+      - name: Sign with the owner's key
+        if: ${{ inputs.signed }}
+        env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -105,45 +195,35 @@ jobs:
           trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
           (umask 077; base64 --decode <<< "$KEYSTORE" > "$ANDROID_KEYSTORE_PATH")
           unset KEYSTORE
-          apps/mobile-android/sign.sh target/android-spike/ship "$RUNNER_TEMP/part"
+          apps/mobile-android/sign.sh "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/part"
       - name: Sign with a test key
-        if: env.SIGNED != 'true'
-        run: apps/mobile-android/sign.sh target/android-spike/ship "$RUNNER_TEMP/part"
+        if: ${{ !inputs.signed }}
+        run: apps/mobile-android/sign.sh "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/part"
       - name: Check what is in the packages
         run: |
-          [[ $SIGNED != true ]] || export AULORA_RELEASE_BUILD=true
           abis=(arm64-v8a armeabi-v7a x86_64)
           name=$RUNNER_TEMP/part/Aulora_${RELEASE_VERSION}_android
           # shellcheck disable=SC2086 # Empty, or one word.
           apps/mobile-android/check-apk.sh --ships $CALLS "$name.apk" \
-            target/android-spike/ship/made/app/keep.pro "${abis[@]}"
+            "$RUNNER_TEMP/unsigned/rules/keep.pro" "${abis[@]}"
           apps/mobile-android/check-aab.sh --ships "$name.aab" "${abis[@]}"
           {
             echo "## Android"
-            [[ $SIGNED = true ]] || echo "Signed with a **test key**. Never distribute it."
+            [[ $AULORA_RELEASE_BUILD = true ]] || echo "Signed with a **test key**. Never distribute it."
             echo
             python3 -B deploy/release/sizes.py "$name.apk" "$name.aab"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          # In the form that Google Play takes.
-          (cd target/android-spike/ship/symbols && zip -qr "$RUNNER_TEMP/android-symbols.zip" .)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-android
           path: ${{ runner.temp }}/part
           if-no-files-found: error
           retention-days: 14
-      # What turns the addresses in a crash report into names. Not a part of the release.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: symbols-android
-          path: ${{ runner.temp }}/android-symbols.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ env.SIGNED == 'true' && 90 || 7 }}
 
   update:
     # Over the released 1.x, with made-up data in it.
-    needs: build
+    needs: sign
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -154,7 +234,6 @@ jobs:
     env:
       IMAGE: system-images;android-${{ matrix.api }};google_apis;x86_64
       RELEASE_VERSION: ${{ inputs.version || '2.0.0-test' }}
-      SIGNED: ${{ inputs.version != '' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/aulora-')) }}
       # The newest 1.x that people have.
       BEFORE: v1.9.1
       BEFORE_SHA256: eeae15d3379db33c56043d78cfacce29ddfd6dd34ec84c7a0e0806932906795c
@@ -178,7 +257,7 @@ jobs:
           "$manager" --install "platform-tools" "emulator" "build-tools;37.0.0" "$IMAGE" >/dev/null
       - name: Give both the same test key
         # A signed release goes over the released 1.x as it is, as on a phone.
-        if: env.SIGNED != 'true'
+        if: ${{ !inputs.signed }}
         run: |
           source apps/mobile-android/signer.sh
           test_key "$RUNNER_TEMP/test.keystore"
