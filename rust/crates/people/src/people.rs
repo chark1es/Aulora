@@ -205,7 +205,8 @@ impl People {
                 ticket,
                 answer,
             } if *number == self.number => {
-                if !self.newest(accounts, *ticket, answer, now, &mut step) {
+                let is_newest = self.newest(accounts, *ticket, answer, now, &mut step);
+                if !is_newest {
                     self.answered(*ticket, answer, now);
                 }
             }

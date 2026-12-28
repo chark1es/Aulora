@@ -111,6 +111,14 @@ pub enum Action {
     Jump(Room, Jump),
     /// Saves a file of a message on the phone, by its account.
     SaveFile(u64, Id),
+    /// The pinned messages of a channel, and more of them.
+    OpenPins(u64, Id),
+    MorePins(u64, Id),
+    /// The threads that someone follows, and more of them.
+    OpenThreads(u64),
+    MoreThreads(u64),
+    /// One of those: its channel, and then its first message.
+    OpenThread(u64, Id, Id),
     /// Something in a call, or to come into one, by its account.
     Call(u64, Act),
     /// The screen of the call that someone is in.
@@ -184,6 +192,7 @@ pub enum Spot {
     Licences(u64),
     Search(u64),
     Members(u64),
+    Threads(u64),
     /// Where something from another app goes.
     Sharing,
 }
@@ -198,7 +207,8 @@ impl Spot {
             | Self::Devices(number)
             | Self::Licences(number)
             | Self::Search(number)
-            | Self::Members(number) => Some(number),
+            | Self::Members(number)
+            | Self::Threads(number) => Some(number),
         }
     }
 }

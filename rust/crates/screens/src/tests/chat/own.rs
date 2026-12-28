@@ -1,5 +1,6 @@
 //! One's own account, from a tap to the server and back. The server says what the test wants.
 
+use aulora_account::Timer;
 use aulora_settings::{Field, Page, Picture};
 
 use super::*;
@@ -191,6 +192,31 @@ fn the_session_can_end_before_the_answer_to_a_deletion() {
     phone.hear(Server::SignInRequired);
     assert_eq!(phone.errands.last(), Some(&format!("clear {account}")));
     assert!(status(&mut phone.client).contains("while your account there was being deleted"));
+
+    // The connection breaks first, and the phone hears it only when it comes back.
+    let mut phone = Phone::at_home();
+    let account = phone.account;
+    phone.press("Delete account");
+    phone.press("Delete account");
+    phone.out.clear();
+    let closed = Event::Closed {
+        socket: phone.socket,
+        refused: None,
+    };
+    phone.call(|client, now| client.handle(closed, now));
+    assert!(phone.client.has(account));
+    let wakes = phone.out.iter().filter_map(|one| match one {
+        Do::Wake { timer, after } => Some((*timer, *after)),
+        _ => None,
+    });
+    let is_live = |(timer, _): &(Timer, u64)| matches!(timer, Timer::Live(_));
+    let (timer, after) = wakes.filter(is_live).next_back().unwrap();
+    phone.ticks += after;
+    phone.out.clear();
+    phone.call(|client, now| client.handle(Event::Woke(timer), now));
+    let socket = socket(&phone.out);
+    phone.call(|client, now| client.handle(Event::Unauthorized { socket }, now));
+    assert_eq!(phone.errands.last(), Some(&format!("clear {account}")));
 
     // While the question for the password is open, nothing was deleted.
     let mut phone = Phone::at_home();

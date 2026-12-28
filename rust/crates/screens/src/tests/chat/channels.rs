@@ -18,16 +18,34 @@ fn general() -> Value {
     general
 }
 
+const MANAGES: [Permission; 3] = [
+    Permission::ManageChannels,
+    Permission::ManageRoles,
+    Permission::SendMessages,
+];
+
+fn plans() -> Value {
+    let mut plans = general();
+    plans["id"] = "c2".into();
+    plans["name"] = "plans".into();
+    plans
+}
+
 impl Phone {
     /// Mira manages the channels.
     fn manager() -> Self {
         let mut this = Self::new();
-        let may = [
-            Permission::ManageChannels,
-            Permission::ManageRoles,
-            Permission::SendMessages,
-        ];
-        this.may(&may, &[general()]);
+        this.may(&MANAGES, &[general()]);
+        this
+    }
+
+    /// Mira writes a name, and the channel is on its way.
+    fn creating(name: &str) -> Self {
+        let paper = Paper::People(Text::NewChannel);
+        let mut this = Self::manager();
+        this.channels(Of::New);
+        this.put(&paper, 0, name);
+        this.button(&paper, "Create channel");
         this
     }
 
@@ -140,15 +158,37 @@ fn a_new_channel_opens_and_a_refused_one_keeps_its_words() {
     assert_eq!(status(&mut phone.client), "Not like this.");
 
     phone.button(&paper, "Create channel");
-    let mut plans = general();
-    plans["id"] = "c2".into();
-    plans["name"] = "plans".into();
-    phone.tell("workspace", "access", access(&[general(), plans], false));
+    phone.may(&MANAGES, &[general(), plans()]);
     phone.finish("access.create_channel", json!("c2"));
     assert_eq!(phone.title(), "plans");
     // The next one begins empty.
     phone.channels(Of::New);
     assert!(phone.sheet(&paper).buttons.is_empty());
+}
+
+#[test]
+fn a_new_channel_opens_also_if_the_list_comes_after_the_answer() {
+    let mut phone = Phone::creating("plans");
+    phone.finish("access.create_channel", json!("c2"));
+    let room = view(&mut phone.client).shape.room.unwrap();
+    assert_eq!(room.channel, id("c2"));
+    phone.may(&MANAGES, &[general(), plans()]);
+    assert_eq!(phone.title(), "plans");
+    // The form is gone, and not only covered.
+    phone.act(&Action::Back);
+    assert_eq!(phone.title(), "Ridgeline");
+}
+
+#[test]
+fn whoever_may_not_make_channels_any_more_keeps_the_words() {
+    let paper = Paper::People(Text::NewChannel);
+    let mut phone = Phone::creating("plans");
+    phone.may(&[], &[general()]);
+    assert_eq!(phone.title(), "New channel");
+    assert!(status(&mut phone.client).contains("Manage channels"));
+    phone.may(&MANAGES, &[general()]);
+    phone.button(&paper, "Create channel");
+    assert_eq!(phone.left("access.create_channel").len(), 2);
 }
 
 #[test]
@@ -204,7 +244,12 @@ fn a_role_gets_a_colour_that_can_be_read() {
     phone.press("guest");
     let paper = Paper::Setting(Page::Role(id("guest")), vec![Field::Color]);
     phone.put(&paper, 0, "#ffff00");
-    assert!(phone.row("guest").detail.contains("Hard to read in light"));
+    assert!(
+        phone
+            .row("guest")
+            .detail
+            .contains("In light, names get a darker shade")
+    );
     phone.press("Teal");
     assert_eq!(phone.row("Teal").check, Some(true));
     let fill = phone.sheet(&paper).fields.remove(0).fill.unwrap();

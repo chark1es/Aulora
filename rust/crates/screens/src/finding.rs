@@ -303,7 +303,7 @@ fn status(search: &Search, finding: &Finding, (done, all): (usize, usize)) -> Op
 }
 
 /// The part of a message around the first word that was searched, on one line.
-fn excerpt(text: &str, words: &str) -> String {
+pub(crate) fn excerpt(text: &str, words: &str) -> String {
     let text: Vec<char> = text
         .split_whitespace()
         .collect::<Vec<_>>()
