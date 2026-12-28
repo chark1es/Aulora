@@ -17,7 +17,7 @@ use aulora_media::{
         AudioHost, Broken, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
     },
     engine::TileKey,
-    settings::{BackgroundEffect, CameraResolution, ShareResolution, Suppression},
+    settings::{BackgroundEffect, BlurStrength, CameraResolution, ShareResolution, Suppression},
     synthetic::{ColourScreen, ToneAudio},
     transcriber::TranscriberState,
 };
@@ -899,6 +899,85 @@ fn someone_says_how_they_sound_and_look(cx: &mut TestAppContext) {
     assert!(!now.echo_cancellation && now.auto_gain_control);
     assert_eq!(now.noise_gate_threshold, 0.1);
     assert_eq!(now.video_resolution, CameraResolution::P360);
+}
+
+#[gpui::test]
+fn someone_chooses_what_is_behind_them(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("More about sound and camera", cx);
+    let now = |stage: &Stage, cx: &mut TestAppContext| {
+        let all = settings(stage, cx);
+        (all.background_effect, all.background_image)
+    };
+    stage.choose("My room, a little blurred", cx);
+    assert_eq!(now(&stage, cx).0, BackgroundEffect::Blur);
+    assert_eq!(settings(&stage, cx).background_blur, BlurStrength::Light);
+    stage.choose("Sand", cx);
+    assert_eq!(now(&stage, cx), (BackgroundEffect::Image, "sand".into()));
+    // Their own one, which isn't on this computer.
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            calling.set(|all| all.background_image = "custom".into(), cx);
+        });
+    });
+    stage.sees("so your room is blurred", cx);
+    stage.choose("My room, as it is", cx);
+    assert_eq!(now(&stage, cx).0, BackgroundEffect::None);
+}
+
+#[gpui::test]
+fn someone_puts_their_own_picture_behind_them(cx: &mut TestAppContext) {
+    let mut stage = Stage::starts(cx);
+    let left = json!({"backgroundEffect": "blur"});
+    stage.finds(Some(&choices(&left)), cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("More about sound and camera", cx);
+    let kept = stage.folder.0.join("ours/calls-background.jpg");
+    let chosen = stage.folder.0.join("lake.png");
+    let pick = |stage: &Stage, cx: &mut TestAppContext| {
+        stage.choose("Use a picture of mine…", cx);
+        assert!(cx.did_prompt_for_paths());
+        let chosen = stage.folder.0.join("lake.png");
+        cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    };
+    stage.sees("it stayed there", cx);
+    fs::write(&chosen, "no picture").unwrap();
+    pick(&stage, cx);
+    stage.sees("This picture can’t be read", cx);
+    assert!(!kept.exists());
+
+    image::RgbImage::from_pixel(1_600, 900, image::Rgb([90, 120, 30]))
+        .save(&chosen)
+        .unwrap();
+    pick(&stage, cx);
+    stage.sees("My own picture", cx);
+    assert!(!stage.page(cx).contains("it stayed there"));
+    let now = settings(&stage, cx);
+    assert_eq!(now.background_effect, BackgroundEffect::Image);
+    assert_eq!(now.background_image, "custom");
+    let drawn = image::open(&kept).unwrap();
+    assert_eq!((drawn.width(), drawn.height()), (1_280, 720));
+    // The next run has it too.
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            calling.cover.set(None);
+            calling.load_cover(cx);
+        });
+    });
+    stage.wait("the picture", cx, |stage, cx| {
+        cx.update(|cx| stage.calling.read(cx).has_cover())
+    });
+
+    // Without it the room is blurred, and never shown.
+    stage.choose("Forget my picture", cx);
+    assert!(!kept.exists());
+    assert_eq!(
+        settings(&stage, cx).background_effect,
+        BackgroundEffect::Blur
+    );
 }
 
 #[gpui::test]

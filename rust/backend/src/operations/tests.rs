@@ -862,6 +862,13 @@ async fn a_restore_finds_every_file_and_key_by_itself() {
     assert!(!found["files/1"].matches("ac", 3) && !found["files/1"].matches("ab", 4));
     // Nothing was recorded about this one, so any content will do.
     assert!(found["files/2"].matches("ac", 4));
+    // Once somebody goes on without a file, no later backup misses it.
+    for _ in 0..2 {
+        let lost = ["files/1".to_owned()];
+        backup::give_up(pool, &lost, server.now()).await.unwrap();
+        let found = backup::references(&mut db).await.unwrap();
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["files/2"]);
+    }
     drop(db);
     server.close().await;
 }

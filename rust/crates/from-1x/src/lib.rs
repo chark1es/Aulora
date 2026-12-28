@@ -200,6 +200,14 @@ impl Past {
         voice.filter(|_| self.waits(Part::Voice))
     }
 
+    /// Whether this person's room was blurred in calls, also after [`Past::chosen`]. 1.x says the
+    /// same if they had a picture of their own there, which it keeps.
+    pub fn was_blurred(&self) -> bool {
+        let voice = self.choices.voice.as_deref();
+        let voice = voice.and_then(|voice| serde_json::from_str::<Value>(voice).ok());
+        voice.is_some_and(|voice| voice["backgroundEffect"] == "blur")
+    }
+
     /// The sounds of notices and calls as 1.x wrote them, for `Sounds::of_1x` of
     /// `aulora-notices`, which checks every value.
     pub fn sounds(&self) -> Option<&Value> {
