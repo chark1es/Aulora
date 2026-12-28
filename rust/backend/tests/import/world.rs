@@ -251,6 +251,9 @@ impl World {
                 "factors" => "- 'totp_secret' - 'backup_codes'",
                 "encryption_keys" => "- 'key_check'",
                 "channels" => "- 'name'",
+                "notes" => "- 'preview'",
+                // Counts on after a batch that was undone.
+                "card_files" => "- 'place'",
                 _ => "",
             };
             let rows: Value = sqlx::query_scalar(&format!(

@@ -7,6 +7,7 @@ mod boards;
 mod cards;
 mod comments;
 mod files;
+mod import;
 mod notices;
 mod purge;
 mod search;
@@ -46,6 +47,12 @@ pub fn module() -> Module {
         .job::<purge::PurgeCard>()
         .job::<purge::PurgeBoard>()
         .cleanup::<timer::Standing>()
+        .import::<import::Boards>()
+        .import::<import::Files>()
+        .import::<import::Cards>()
+        .import::<import::Comments>()
+        .import::<import::ActivityLines>()
+        .import_check::<import::Visible>()
         .command::<api::CreateBoard>()
         .command::<api::UpdateBoard>()
         .command::<api::ShareBoard>()

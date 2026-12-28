@@ -99,7 +99,8 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("reactions", Parts(&["chat"])),
     ("readStates", Parts(&["chat"])),
     ("broadcastMentionJobs", Parts(&["chat"])),
-    ("files", Parts(&["files"])),
+    // The board notes which files are its own.
+    ("files", Parts(&["files", "board"])),
     ("typing", Behind("it lasts for seconds")),
     // People.
     ("userNotes", Parts(&["people"])),
