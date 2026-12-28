@@ -6,6 +6,7 @@ extern crate self as aulora_backend;
 mod access;
 mod address;
 mod base;
+mod calls;
 mod chat;
 mod command;
 mod env;
@@ -32,6 +33,7 @@ mod support;
 mod view;
 
 pub use address::{Address, Proxies};
+pub use calls::{Admission, CallInfo, CallMoment, CallWatch, Silencer, Unheard, without_speak};
 pub use chat::{Happening, MessageHook, Posted};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
@@ -71,6 +73,7 @@ const _: () = assert!(SETTLE.as_millis() >= socket::WRITE.as_millis() + 1000);
 pub fn modules() -> Vec<Module> {
     vec![
         access::module(),
+        calls::module(),
         identity::module(),
         import::module(),
         mail::module(),
@@ -273,7 +276,7 @@ async fn build(
     mut modules: Vec<Module>,
 ) -> anyhow::Result<(Router, State)> {
     let keys = keys::load(&pool, &settings).await?;
-    let registry = Registry::new(&mut modules);
+    let registry = Registry::new(&mut modules, &settings.env);
     let hub = Hub::start(&pool)
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;

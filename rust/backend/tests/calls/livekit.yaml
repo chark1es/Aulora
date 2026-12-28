@@ -1,0 +1,23 @@
+# The LiveKit server of the test in live.rs. The key is a public test value, and
+# only the machine itself can reach the server.
+port: 7880
+bind_addresses: ["127.0.0.1"]
+keys:
+  fixture: fixture-for-tests-only-0123456789
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+# As the deployment sets it.
+token_revocation:
+  enabled: true
+  ttl: 11m10s
+room:
+  auto_create: true
+  empty_timeout: 60
+webhook:
+  api_key: fixture
+  # live.rs listens here and passes it on to the server under test.
+  urls: ["http://127.0.0.1:38299/v2/calls/livekit"]
+logging:
+  level: info
