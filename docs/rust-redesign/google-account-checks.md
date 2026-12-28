@@ -16,7 +16,7 @@ an address with one in it.
 | **A shared drive** that both can use | Needs a Google Workspace |
 | **A Google Cloud project of its own** | With the Drive, Docs, Sheets and Slides APIs, and only the scope `drive.file` |
 | **A test server** | With `GOOGLE_DRIVE_CLIENT_ID` and `GOOGLE_DRIVE_CLIENT_SECRET`, and Calendar connected for A |
-| **Devices** | The desktop app on the systems that you have, Chrome, Firefox and Safari, an iPhone and an Android phone |
+| **Devices** | The desktop app on the systems that you have, Chrome, Firefox and Safari, an iPhone and an Android phone. The browser on a phone counts as a device of its own |
 | **In A's Drive** | A Word file, a PDF, a Google Doc, a Sheet and a presentation. The Word file and the PDF once more on the shared drive |
 
 ## 1. Connecting and picking · 45 min
@@ -24,7 +24,7 @@ an address with one in it.
 | # | Where | Try | Expect | If not |
 | --- | --- | --- | --- | --- |
 | 1 | Browser | Open "Files" before anything is connected | No "Google Drive" in the lists | |
-| **2** | Desktop | A connects Google Drive and picks **one** file | Google asks for the files that you pick, and for no others. Only that one is there afterwards, and nothing is linked | Everything below waits |
+| **2** | Desktop | A connects Google Drive and picks **one** file | Google asks for the files that you pick, and for no others. Only that one is there afterwards, and nothing is linked. In the browser, "Google Drive" is among the lists under "Files" at once, without a reload | Everything below waits |
 | 3 | Desktop | Pick more: the Doc, the Sheet, the presentation and the PDF at once | Exactly these, once each | |
 | 4 | Desktop | Begin again, and cancel on Google's page | It says so, and nothing has changed | |
 | 5 | Desktop | Connect again and choose **B's** account on Google's page | Aulora refuses it, and A's connection goes on | Serious |
@@ -36,7 +36,7 @@ an address with one in it.
 | # | Where | Try | Expect | If not |
 | --- | --- | --- | --- | --- |
 | **8** | Desktop | A opens the Doc, the Sheet and the presentation | Text, cells and slides as in Google | `drive.file` doesn't allow the editors' APIs for picked files. We need another plan |
-| 9 | Browser, phone | The same, to read | Colors and fonts can differ, and it says so | |
+| 9 | Browser, phone | The same, to read. Then B changes the Doc while it is open there | Colors and fonts can differ, and it says so. The new text comes by itself | |
 | **10** | Desktop | **Docs.** A types, makes a list and a table row | In Google within seconds, and undo works there | Tell us the step |
 | 11 | Desktop | A and B change different paragraphs, then the same words, at the same time | Both are in. For the same words Aulora shows the paragraph to look at | How Google merges is a guess of ours |
 | **12** | Desktop | **Sheets.** `=1+1` as text, a formula, a date, a color, a new row | As typed: the text stays text | Tell us the cell |
@@ -71,7 +71,7 @@ First in My Drive, then once more on the shared drive.
 
 | # | Where | Try | Expect | If not |
 | --- | --- | --- | --- | --- |
-| **27** | Desktop | Save a linked file, and disconnect at once | It names every linked file first. Then everything stops. In Google nothing is gone, and the file is still here with its versions | Serious |
+| **27** | Desktop, browser | Save a linked file, and disconnect at once | It names every linked file first. Then everything stops. In Google nothing is gone, and the file is still here with its versions. In a browser that is open meanwhile, "Google Drive" goes away from the lists without a reload, and the file says that its link has ended | Serious |
 | 28 | Both | Look at Calendar, and sign in with Google again | Both still work | Revoking ends too much |
 | **29** | Browser | Connect the same account again | Nothing goes on before it is picked again | Serious |
 | 30 | Desktop | Pick **another** file, and then the right one | Only the right one goes on, and both sides are compared first | |
