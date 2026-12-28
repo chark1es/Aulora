@@ -1,5 +1,5 @@
 //! A package while a structural edit is being worked out: parts as they are to
-//! be, with those that are new and those that go. Each change to a part is made
+//! be, with those that are new. Each change to a part is made
 //! on what the last one left, so an edit can be a row of small steps.
 
 use crate::{
@@ -7,7 +7,7 @@ use crate::{
     parts::{self, Link, Parts},
     xml::{Splices, Xml, escape},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const TYPES: &str = "[Content_Types].xml";
 const MISSING: Refusal = Refusal("a part of the file is missing");
@@ -15,7 +15,6 @@ const MISSING: Refusal = Refusal("a part of the file is missing");
 pub(crate) struct Draft<'p, 'a> {
     pub parts: &'p Parts<'a>,
     replaced: BTreeMap<usize, String>,
-    removed: BTreeSet<usize>,
     added: Vec<(String, Vec<u8>)>,
 }
 
@@ -24,7 +23,6 @@ impl<'p, 'a> Draft<'p, 'a> {
         Self {
             parts,
             replaced: BTreeMap::new(),
-            removed: BTreeSet::new(),
             added: Vec::new(),
         }
     }
@@ -42,9 +40,7 @@ impl<'p, 'a> Draft<'p, 'a> {
     }
 
     pub fn has(&self, name: &str) -> bool {
-        let there = self.parts.find(name);
-        there.is_some_and(|part| !self.removed.contains(&part))
-            || self.added.iter().any(|a| a.0.eq_ignore_ascii_case(name))
+        self.parts.find(name).is_some() || self.added.iter().any(|a| a.0.eq_ignore_ascii_case(name))
     }
 
     /// Gives a part new text, or adds it.
@@ -80,26 +76,6 @@ impl<'p, 'a> Draft<'p, 'a> {
             self.put(name, text);
         }
         Ok(())
-    }
-
-    /// Takes a part away with its relationships and its content type.
-    pub fn remove(&mut self, name: &str) -> Result<(), Refusal> {
-        for name in [name.to_owned(), parts::relationships(name)] {
-            if let Some(part) = self.parts.find(&name) {
-                self.replaced.remove(&part);
-                self.removed.insert(part);
-            }
-        }
-        let own = format!("/{name}");
-        self.change(TYPES, |xml, splices| {
-            for node in xml.children(0) {
-                let named = xml.attribute(node, "PartName");
-                if named.is_some_and(|n| n.eq_ignore_ascii_case(&own)) {
-                    splices.replace(xml.nodes[node].span.clone(), "");
-                }
-            }
-            Ok(())
-        })
     }
 
     pub fn links(&self, source: &str) -> Result<Vec<Link>, Refusal> {
@@ -143,18 +119,6 @@ impl<'p, 'a> Draft<'p, 'a> {
         Ok(id)
     }
 
-    /// Takes a relationship away.
-    pub fn unlink(&mut self, source: &str, id: &str) -> Result<(), Refusal> {
-        self.change(&parts::relationships(source), |xml, splices| {
-            for node in xml.children(0) {
-                if xml.attribute(node, "Id") == Some(id) {
-                    splices.replace(xml.nodes[node].span.clone(), "");
-                }
-            }
-            Ok(())
-        })
-    }
-
     /// Says what a new part holds: the end of its type, after
     /// `application/vnd.openxmlformats-officedocument.`.
     pub fn declare(&mut self, name: &str, kind: &str) -> Result<(), Refusal> {
@@ -194,7 +158,7 @@ impl<'p, 'a> Draft<'p, 'a> {
         }
         Ok(Plan {
             replace,
-            remove: self.removed.into_iter().collect(),
+            remove: Vec::new(),
             add: self.added,
             stale_caches,
             expected,
