@@ -55,6 +55,54 @@ test.describe("without a service worker", () => {
     await expect(heading(page)).toBeFocused();
   });
 
+  test("on a slow connection, one's threads have their place from the beginning", async ({
+    owner,
+    newChannel,
+  }) => {
+    const id = await newChannel("slow");
+    const root = await owner.say(id, "Who brings the ladder?");
+    await owner.say(id, "Theo does", { thread: root.id });
+    // First the part is on its way, and then the list.
+    const letThrough = [];
+    for (const file of [/\/assets\/part-threads\./, /\/v2\/query\/chat\.threads$/]) {
+      const gate = new Promise((open) => letThrough.push(open));
+      await owner.context.route(file, async (route) => {
+        await gate;
+        await route.continue();
+      });
+    }
+    const page = await owner.open("/chat");
+    const threads = view(page).getByRole("region", { name: "Your threads" });
+    await expect(threads.getByRole("heading", { name: "Your threads" })).toBeVisible();
+    await expect(threads.getByText("Loading…")).toBeVisible();
+    await expect(page.locator(`a[href="/chat/${id}"]:visible`)).toHaveCount(1);
+    /** Where everything stands that has to stay there. */
+    const places = () =>
+      page.evaluate(() => {
+        const seen = "[data-view]:not([inert]) :is(h1, h2, .directory a), .pane:not([hidden]) :is(h2, a)";
+        const all = [...document.querySelectorAll(seen)].filter((one) => one.checkVisibility());
+        return all.map((one) => {
+          const { x, y } = one.getBoundingClientRect();
+          // A link gets the number of its messages later, which moves nothing.
+          const name = one.getAttribute("href") ?? one.textContent.trim();
+          return `${name} ${Math.round(x)} ${Math.round(y)}`;
+        });
+      });
+    const words = () => threads.getByText("Loading…").boundingBox();
+    const [before, wait] = [await places(), await words()];
+    expect(before.some((one) => one.startsWith("Your threads"))).toBe(true);
+    const asked = page.waitForRequest(/\/v2\/query\/chat\.threads$/);
+    letThrough[0]();
+    await asked;
+    await expect(threads.getByText("Loading…")).toBeVisible();
+    expect(await words()).toEqual(wait);
+    expect(await places()).toEqual(before);
+    letThrough[1]();
+    await expect(threads).toContainText("Who brings the ladder?");
+    await expect(threads.getByText("Loading…")).toHaveCount(0);
+    expect(await places()).toEqual(before);
+  });
+
   test("a search before its index goes on says so and waits", async ({ owner, newChannel }) => {
     const id = await newChannel("search-early");
     const word = `Lantern${Date.now()}`;

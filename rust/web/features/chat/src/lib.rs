@@ -124,8 +124,11 @@ fn home(shell: Shell) -> AnyView {
             <div class="narrow">
                 <Directory />
             </div>
-            // Opening a channel needs none of this.
-            {piece(shell, parts().threads, "stack")}
+            // The heading holds its place. Opening a channel needs nothing of the rest.
+            <section aria-labelledby="threads-title">
+                <h2 id="threads-title">"Your threads"</h2>
+                {piece(shell, parts().threads, "stack")}
+            </section>
         </div>
     }
     .into_any()
