@@ -1496,6 +1496,7 @@ async fn each_reader_follows_their_own_view_of_the_workspace() {
         assert_eq!(view.workspace.owners, ids(&["owner"]));
         assert_eq!(view.access.channels.len(), 1);
         assert_eq!(view.access.me.unwrap().user, id(user));
+        assert!(view.workspace.pip_video_enabled && view.workspace.video_reduction_enabled);
         sockets.push(socket);
     }
     let [mira, owner] = &mut sockets[..] else {
@@ -1798,6 +1799,7 @@ async fn a_section_says_whether_it_is_off_or_closed_to_you() {
 
     let update = UpdateSettings {
         max_call_participants: Some(500),
+        video_reduction_enabled: Some(false),
         allowed_email_domains: Some(vec!["@Example.com".into(), "example.com".into()]),
         ..settings()
     };
@@ -1809,13 +1811,94 @@ async fn a_section_says_whether_it_is_off_or_closed_to_you() {
     assert_eq!(code(run(&server, "boss", bad).await), Code::Invalid);
     let stored = ask(&server, "boss", GetSettings {}).await.unwrap();
     assert_eq!(stored.max_call_participants, 50);
+    // An app hears of it at once, and the other emergency switch stays as it was.
+    let (_, token) = server.sign_in("mira").await;
+    let mut socket = server.connect(&token).await;
+    let view: WorkspaceSnapshot = snapshot(&mut socket, "workspace").await;
+    assert!(view.workspace.pip_video_enabled && !view.workspace.video_reduction_enabled);
+    let faulty = UpdateSettings {
+        pip_video_enabled: Some(false),
+        ..settings()
+    };
+    assert_eq!(
+        code(run(&server, "mira", faulty.clone()).await),
+        Code::Denied
+    );
+    run(&server, "boss", faulty).await.unwrap();
+    let (kind, data) = event(&mut socket).await;
+    assert_eq!(kind, "workspace");
+    assert_eq!(data.unwrap()["pipVideoEnabled"], false);
     assert_eq!(stored.allowed_email_domains, ["example.com"]);
     assert!(stored.addons.contains(&Addon::Notes) && stored.invite_only);
-    let logged = "SELECT metadata FROM audit_log WHERE action = 'server.updateSettings'";
+    let logged = "SELECT metadata FROM audit_log WHERE action = 'server.updateSettings'
+        AND metadata ? 'maxCallParticipants'";
     let logged: Value = sqlx::query_scalar(logged)
         .fetch_one(server.state.pool())
         .await
         .unwrap();
     assert_eq!(logged["maxCallParticipants"], json!({"from": 10, "to": 50}));
+    server.close().await;
+}
+
+/// Each query holds a connection, and the fixture's pool has twelve. If counting a guess took
+/// a second one meanwhile, these would all wait for each other.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_guesses_at_once_dont_stop_the_server() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let (caller, _) = server.sign_in("stranger").await;
+    let mut asked = tokio::task::JoinSet::new();
+    for _ in 0..60 {
+        let (state, caller) = (server.state.clone(), caller.clone());
+        let args = json!({"code": "no such invite"});
+        asked.spawn(async move { query(&state, &caller, InspectInvite::NAME, args).await });
+    }
+    let all = tokio::time::timeout(Duration::from_secs(20), asked.join_all());
+    let all = all.await.expect("they wait for each other");
+    let refused = all.into_iter().filter_map(|answer| answer.err());
+    let refused: Vec<Code> = refused.map(|e| e.code()).collect();
+    assert_eq!(refused, [Code::RateLimited; 50]);
+    // Whoever is refused has used up a try, and so has somebody with a command.
+    for _ in 0..10 {
+        let wrong = run(&server, "stranger", redeem("no such invite")).await;
+        assert_eq!(code(wrong), Code::NotFound);
+    }
+    let wrong = run(&server, "stranger", redeem("no such invite")).await;
+    assert_eq!(code(wrong), Code::RateLimited);
+    server.close().await;
+}
+
+/// Its channels would lose what the category denies, so this asks for as much as moving them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_category_with_channels_goes_only_by_whoever_may_move_them() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let make = async |name: &str| {
+        let made = run(&server, "owner", CreateCategory { name: name.into() });
+        made.await.unwrap()
+    };
+    let (full, empty) = (make("full").await, make("empty").await);
+    let hidden = CreateChannel {
+        category: Some(full.clone()),
+        ..text("hidden")
+    };
+    run(&server, "owner", hidden).await.unwrap();
+    // Theo manages both categories, and nothing else.
+    for category in [&full, &empty] {
+        let theirs =
+            format!("INSERT INTO overrides VALUES ('{category}', NULL, NULL, 'theo', 2, 0)");
+        sql(&server, &theirs).await;
+    }
+    let delete = |category: &Id| DeleteCategory {
+        category: category.clone(),
+    };
+    assert_eq!(
+        code(run(&server, "theo", delete(&full)).await),
+        Code::Denied
+    );
+    run(&server, "theo", delete(&empty)).await.unwrap();
+    run(&server, "owner", delete(&full)).await.unwrap();
     server.close().await;
 }

@@ -4,7 +4,10 @@
 use std::{
     collections::VecDeque,
     ops::Range,
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    },
 };
 
 use aulora_account::{
@@ -13,13 +16,17 @@ use aulora_account::{
 };
 use aulora_api::{
     Code, Failure, Server,
+    access::{Permission, Permissions},
     attachments::{PART, Variant},
     chat::{self, ChannelSnapshot},
     identity::Device,
 };
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_client_chat::{Names, outbox::Posting};
-use aulora_storage::{Account, MemoryBackend, Options, Store, VaultKeys};
+use aulora_storage::{
+    Account, Error, MemoryBackend, Options, Store, VaultKeys,
+    backend::{Address, Backend, Cell, CommitError, Range as Cells, Table, Tag, Write},
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -40,6 +47,59 @@ fn chance() -> Chance {
             bytes[..8].copy_from_slice(&LAST.fetch_add(1, Relaxed).to_be_bytes());
             Some(bytes)
         },
+    }
+}
+
+/// A disk that can be full. Then it takes nothing, and everything on it can still be read.
+#[derive(Default)]
+struct Disk {
+    cells: MemoryBackend,
+    is_full: Arc<AtomicBool>,
+}
+
+impl Backend for Disk {
+    fn get(&self, at: &Address) -> Result<Option<Cell>, Error> {
+        self.cells.get(at)
+    }
+
+    fn list(&self, table: Table, scope: &Tag, range: Cells) -> Result<Vec<Cell>, Error> {
+        self.cells.list(table, scope, range)
+    }
+
+    fn commit(&mut self, writes: &[Write]) -> Result<(), CommitError> {
+        if self.is_full.load(Relaxed) {
+            let error = Error::Storage("the disk is full".into());
+            return Err(CommitError::Rejected(error));
+        }
+        self.cells.commit(writes)
+    }
+
+    fn scrub(&mut self) -> Result<(), Error> {
+        self.cells.scrub()
+    }
+
+    fn durable(&self) -> bool {
+        self.cells.durable()
+    }
+
+    fn blocked(&self) -> bool {
+        self.cells.blocked()
+    }
+
+    fn block(&mut self) -> Result<(), Error> {
+        self.cells.block()
+    }
+
+    fn erase(&mut self) -> Result<(), Error> {
+        self.cells.erase()
+    }
+
+    fn release(&mut self) -> Result<(), Error> {
+        self.cells.release()
+    }
+
+    fn remove(&mut self) -> Result<(), Error> {
+        self.cells.remove()
     }
 }
 
@@ -65,6 +125,7 @@ struct App {
     retry: Option<Timer>,
     /// The disk is slow, and does nothing until it isn't.
     slow: bool,
+    is_full: Arc<AtomicBool>,
     jobs: VecDeque<Job>,
     says: Vec<Say>,
     /// What went over the connection about conversations.
@@ -94,6 +155,7 @@ impl App {
             user: id("mira"),
             session: id("s1"),
             token: Secret::new("t0ken"),
+            deleting: false,
         };
         let saved = Saved {
             accounts: vec![mira],
@@ -102,8 +164,10 @@ impl App {
         let first = accounts.handle(Event::Recalled(Ok(saved)), now);
         let number = accounts.all()[0].number;
         let time = Time::default();
+        let disk = Disk::default();
+        let is_full = disk.is_full.clone();
         let mut store = Store::open_with_clock(
-            MemoryBackend::default(),
+            disk,
             VaultKeys(Vault::default()),
             Account::new("https://chat.example.org", "mira").unwrap(),
             Options::default(),
@@ -123,6 +187,7 @@ impl App {
             wake: None,
             retry: None,
             slow: false,
+            is_full,
             jobs: VecDeque::new(),
             says: vec![],
             frames: vec![],
@@ -319,6 +384,34 @@ impl App {
                 data,
             });
         }
+    }
+
+    fn close(&mut self, channel: &str) {
+        self.call(|talks, accounts, now| talks.close(accounts, &id(channel), now));
+    }
+
+    /// The server takes a stream away.
+    fn denies(&mut self, stream: &str) {
+        self.hear(Server::Closed {
+            stream: stream.into(),
+            error: refusal(Code::Denied),
+        });
+    }
+
+    /// The words that came back, in order of the alphabet.
+    fn rescued(&self) -> Vec<&str> {
+        let words = self.says.iter().filter_map(|say| match say {
+            Say::Rescue { words, .. } => Some(words),
+            _ => None,
+        });
+        let mut words: Vec<&str> = words.flatten().map(|one| one.text.as_str()).collect();
+        words.sort_unstable();
+        words
+    }
+
+    fn draft(&mut self, channel: &str) -> String {
+        self.open(channel);
+        self.talk(channel).draft(&Slot::Channel).to_owned()
     }
 
     fn lists(&self) -> &Lists {
@@ -607,6 +700,7 @@ fn the_index_takes_its_time_until_someone_searches() {
     let mut app = App::online();
     let channels = || vec![(id("c"), Some(60))];
     app.call(|talks, accounts, now| talks.read_ahead(accounts, channels(), true, now));
+    app.answer("chat.heads", &json!([{"channel": "c", "head": 100}]));
     app.has("c", 100, window(50..=60, true, false));
     app.pass(2_900);
     assert!(!app.is_asked("chat.archive"));
@@ -627,6 +721,7 @@ fn the_search_finds_what_nobody_has_opened() {
     app.call(|talks, accounts, now| {
         talks.read_ahead(accounts, vec![(id("c"), Some(60))], false, now)
     });
+    app.answer("chat.heads", &json!([{"channel": "c", "head": 100}]));
     let follows = |app: &App| {
         let mut frames = app.frames.iter();
         frames.any(|frame| frame["type"] == "subscribe" && frame["stream"] == "chat:c")
@@ -741,6 +836,180 @@ fn lost_access_also_clears_what_isnt_open() {
     assert_eq!(app.talk("c").draft(&Slot::Channel), "");
 }
 
+fn refusal(code: Code) -> Failure {
+    Failure {
+        code,
+        message: "No.".into(),
+        retry_after_ms: None,
+    }
+}
+
+/// Channels that Mira may read.
+fn readable(names: &[&str]) -> Vec<Value> {
+    let may = Permissions::of(&[Permission::ViewChannel, Permission::ReadHistory]);
+    let channel = |name: &&str| {
+        let mut channel = fixtures::channel(name, "text", 0);
+        channel["permissions"] = json!(may.bits().to_string());
+        channel
+    };
+    names.iter().map(channel).collect()
+}
+
+#[test]
+fn whoever_is_removed_from_a_closed_channel_gets_their_words_back() {
+    let mut app = App::online();
+    app.belongs(fixtures::workspace(&[], &readable(&["c", "d"])));
+    let counts = ["c", "d"].map(|channel| {
+        json!({"channel": channel, "read": 0, "unread": 0, "mentions": 0, "massMentions": 0,
+            "threads": 0, "lastAt": null, "lastAuthor": null, "cursor": 1})
+    });
+    app.answer("chat.unread", &json!(counts));
+    for channel in ["d", "c"] {
+        app.open(channel);
+        app.has(channel, 100, window(1..=3, false, false));
+    }
+    app.write("d", "stays");
+    app.close("d");
+    app.send("c", "o1", "on its way");
+    app.write("c", "a thought");
+    app.with("c", |talk, now| {
+        talk.typed(Slot::Thread(id("m1")), "me too".into(), now)
+    });
+    app.with("c", |talk, now| talk.start_edit(&id("m2"), now));
+    app.with("c", |talk, now| {
+        talk.typed(Slot::Edit(id("m2")), "better".into(), now)
+    });
+    app.close("c");
+    app.says.clear();
+    // Nobody follows the channel itself, so only this says it.
+    app.denies("activity:c");
+    assert_eq!(
+        app.rescued(),
+        ["a thought", "better", "me too", "on its way"]
+    );
+    assert!(app.talks.unsent().is_empty());
+    app.says.clear();
+    app.denies("activity:c");
+    assert!(app.rescued().is_empty(), "only once");
+
+    app.restart();
+    assert_eq!(app.draft("c"), "");
+    assert!(app.talk("c").messages().is_empty());
+    assert_eq!(app.draft("d"), "stays");
+    assert_eq!(app.talk("d").messages().len(), 3);
+}
+
+#[test]
+fn a_channel_that_was_lost_while_the_app_was_closed_goes_with_the_list() {
+    let mut app = App::online();
+    for channel in ["c", "d", "e"] {
+        app.open(channel);
+        app.has(channel, 100, window(1..=3, false, false));
+        app.write(channel, &format!("a thought about {channel}"));
+    }
+    app.starts_again();
+    app.open("e");
+    // The list comes in pages. Before the last one, a channel can only seem to be missing.
+    let mut workspace = fixtures::workspace(&[], &readable(&["a"]));
+    workspace["access"]["more"] = true.into();
+    app.belongs(workspace);
+    app.pass(5_000);
+    assert!(app.rescued().is_empty());
+    let last = fixtures::access(&readable(&["d"]), false);
+    app.answer("access.channels", &last);
+    app.pass(5_000);
+    // One that is open hears it on its own stream.
+    assert_eq!(app.rescued(), ["a thought about c"]);
+    assert_eq!(app.draft("c"), "");
+    assert!(app.talk("c").messages().is_empty());
+    assert_eq!(app.draft("d"), "a thought about d");
+    assert_eq!(app.draft("e"), "a thought about e");
+}
+
+#[test]
+fn whoever_loses_the_workspace_gets_the_words_of_closed_channels_too() {
+    let mut app = App::online();
+    app.belongs(fixtures::workspace(&[], &readable(&["c", "d"])));
+    for channel in ["c", "d"] {
+        app.open(channel);
+        app.has(channel, 100, window(1..=3, false, false));
+        app.write(channel, &format!("a thought about {channel}"));
+    }
+    app.close("c");
+    app.says.clear();
+    app.denies("workspace");
+    assert_eq!(app.rescued(), ["a thought about c"]);
+    app.says.clear();
+    app.denies("chat:d");
+    assert_eq!(app.rescued(), ["a thought about d"]);
+    app.restart();
+    assert_eq!((app.draft("c"), app.draft("d")), Default::default());
+}
+
+#[test]
+fn what_couldnt_be_written_is_said_and_tried_again() {
+    let mut app = App::online();
+    app.open("c");
+    app.write("c", "a thought");
+    app.says.clear();
+    app.is_full.store(true, Relaxed);
+    app.write("c", "a thought that");
+    app.write("c", "a thought that goes on");
+    let tells = |app: &App| {
+        let tells = app.says.iter().filter(|say| matches!(say, Say::Tell(_)));
+        tells.count()
+    };
+    assert_eq!(tells(&app), 1, "not with every key");
+    assert!(app.talks.trouble().is_some_and(|why| why.contains("full")));
+    assert!(app.talks.is_busy(), "the app asks before it ends");
+    // It is there for the next view, although the store has an older one.
+    app.close("c");
+    assert_eq!(app.draft("c"), "a thought that goes on");
+    app.pass(20_000);
+    assert_eq!(tells(&app), 1);
+
+    app.is_full.store(false, Relaxed);
+    app.pass(5_000);
+    assert_eq!((tells(&app), app.talks.trouble()), (2, None));
+    assert!(!app.talks.is_busy());
+    app.restart();
+    assert_eq!(app.draft("c"), "a thought that goes on");
+
+    // What was sent meanwhile doesn't come back as a draft.
+    app.is_full.store(true, Relaxed);
+    app.write("c", "and so it goes");
+    app.is_full.store(false, Relaxed);
+    app.send("c", "o1", "and so it goes");
+    app.pass(20_000);
+    app.restart();
+    assert_eq!((app.draft("c").as_str(), app.waits()), ("", vec!["o1"]));
+}
+
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+#[test]
+fn a_draft_that_couldnt_be_read_isnt_lost_for_a_new_one() {
+    let mut app = App::online();
+    app.open("c");
+    app.write("c", "the old one");
+    app.cut();
+    app.time.0.fetch_add(15 * DAY, Relaxed);
+    app.restart();
+    // The device was offline so long that nothing in the store can be read.
+    assert_eq!(app.draft("c"), "");
+    app.write("c", "the new one");
+    assert!(
+        app.talks
+            .trouble()
+            .is_some_and(|why| why.contains("offline"))
+    );
+    app.reconnect(START + 1);
+    assert_eq!(app.rescued(), ["the old one"]);
+    assert_eq!(app.talks.trouble(), None);
+    app.restart();
+    assert_eq!(app.draft("c"), "the new one");
+}
+
 #[test]
 fn a_change_of_another_feature_survives_a_restart_too() {
     let mut app = App::new();
@@ -804,6 +1073,83 @@ fn the_last_emojis_stay_on_this_device() {
     assert_eq!(app.talks.recent().quick(2)[1], ("🎉", "party popper"));
     app.restart();
     assert_eq!(app.talks.recent().emojis(), ["👀", "🎉"]);
+}
+
+impl App {
+    /// Mira answers in the thread of `m1`, and wants it in the channel too.
+    fn reply(&mut self, own: &str, copy: &str) {
+        let slot = Slot::Thread(id("m1"));
+        self.with("c", |talk, now| talk.open_thread(id("m1"), now));
+        self.with("c", |talk, now| {
+            talk.typed(slot.clone(), "both".into(), now)
+        });
+        self.with("c", |talk, now| {
+            let copy = Some(id(copy));
+            talk.send(&slot, id(own), copy, &Names::default(), now)
+                .unwrap()
+        });
+    }
+}
+
+#[test]
+fn a_reply_goes_to_the_channel_once_the_server_has_it() {
+    let mut app = App::in_c();
+    app.reply("o1", "o2");
+    assert_eq!(
+        (app.left("chat.send"), app.waits()),
+        (vec!["o1"], vec!["o1"])
+    );
+    // The thread is gone meanwhile.
+    let refuse = |app: &mut App, op: &str| {
+        let error = Failure {
+            code: Code::NotFound,
+            message: "Not here.".into(),
+            retry_after_ms: None,
+        };
+        app.hear(Server::Failed { op: id(op), error });
+    };
+    refuse(&mut app, "o1");
+    assert_eq!(
+        (app.left("chat.send"), app.waits()),
+        (vec!["o1"], vec!["o1"])
+    );
+    app.call(|talks, accounts, now| talks.retry(accounts, id("o1"), id("o3"), now));
+    app.arrived("o3");
+    assert_eq!(app.waits(), ["o2"]);
+    let sent = app.calls("chat.send");
+    assert_eq!(sent.last().unwrap()["op"], "o2");
+    let args = &sent.last().unwrap()["args"];
+    assert_eq!(
+        (&args["body"], &args["thread"]),
+        (&json!("both"), &Value::Null)
+    );
+    // That one can fail by itself.
+    refuse(&mut app, "o2");
+    assert!(app.talks.unsent()[0].failed.is_some());
+}
+
+/// Both messages have the file, and the second one has no upload of its own.
+#[test]
+fn a_reply_with_a_file_takes_it_to_the_channel_too() {
+    let mut app = App::in_c();
+    let slot = Slot::Thread(id("m1"));
+    let mut file = None;
+    app.call(|talks, accounts, now| {
+        let name = "tiles.png".into();
+        let (added, step) = talks.add(accounts, &id("c"), &slot, name, now);
+        file = added;
+        step
+    });
+    app.reply("o1", "o2");
+    assert!(app.calls("chat.send").is_empty());
+    app.pick(file.unwrap(), "copy-1");
+    app.arrives("a1");
+    app.arrived("o1");
+    let sent = app.calls("chat.send");
+    let files = |at: usize| &sent[at]["args"]["attachments"];
+    assert_eq!((files(0), files(1)), (&json!(["a1"]), &json!(["a1"])));
+    assert_eq!(sent[1]["op"], "o2");
+    assert_eq!(app.frees, ["copy-1"]);
 }
 
 // Files.
@@ -968,8 +1314,11 @@ fn a_message_waits_for_its_files_and_later_ones_go_ahead() {
     let message = app.calls("chat.send")[1].clone();
     assert_eq!(message["op"], "o1");
     assert_eq!(message["args"]["attachments"], json!(["a1"]));
-    assert_eq!(app.frees, ["copy-1"]);
+    // The server can still give the file up before it has the message.
+    assert!(app.frees.is_empty() && app.talks.waits_for(&id("o1")).is_empty());
+    assert_eq!(app.waits(), ["o1"]);
     app.arrived("o1");
+    assert_eq!(app.frees, ["copy-1"]);
     assert!(app.talks.unsent().is_empty() && !app.talks.is_busy());
 }
 
@@ -1390,4 +1739,167 @@ fn what_is_late_of_an_old_upload_doesnt_count_for_the_new_one() {
     app.answer_parts(204);
     app.takes("attachments.finish", json!("a2"));
     assert_eq!(app.added()[0].going, Going::There);
+}
+
+#[test]
+fn a_late_answer_about_files_leaves_the_next_draft_alone() {
+    // Also if it has the same words again.
+    for (next, kept) in [("another", "another"), ("Look", "Look"), ("", "")] {
+        let mut app = App::in_c();
+        app.add("tiles.png");
+        app.slow = true;
+        app.send("c", "o1", "Look");
+        app.write("c", next);
+        app.close("c");
+        app.slow = false;
+        app.settle();
+        assert_eq!(app.waits(), ["o1"]);
+        assert_eq!(app.draft("c"), kept);
+        app.restart();
+        assert_eq!(app.draft("c"), kept);
+    }
+}
+
+#[test]
+fn files_that_couldnt_be_stored_give_the_words_back_also_without_a_view() {
+    for closes in [false, true] {
+        let mut app = App::in_c();
+        app.add("tiles.png");
+        app.slow = true;
+        app.send("c", "o1", "Look");
+        app.write("c", "another");
+        if closes {
+            app.close("c");
+        }
+        app.says.clear();
+        app.is_full.store(true, Relaxed);
+        app.slow = false;
+        app.settle();
+        assert!(app.waits().is_empty());
+        if closes {
+            assert_eq!(app.rescued(), ["Look"]);
+        } else {
+            assert!(app.rescued().is_empty());
+        }
+        let draft = app.draft("c");
+        assert_eq!(draft.contains("Look"), !closes, "{draft}");
+        assert!(draft.contains("another"), "{draft}");
+    }
+}
+
+#[test]
+fn files_that_wait_are_there_after_a_long_time_offline() {
+    let mut app = App::in_c();
+    let file = app.add("tiles.png");
+    app.pick(file, "copy-1");
+    app.send("c", "o1", "Look");
+    app.cut();
+    app.time.0.fetch_add(15 * DAY, Relaxed);
+    app.restart();
+    // Nobody can read what is there. It must not look as if there was nothing.
+    assert!(app.waits().is_empty() && app.talks.sources().next().is_none());
+    app.open("c");
+    app.add("map.pdf");
+    app.says.clear();
+    // A message with it can't be stored now, so it is none yet.
+    app.send("c", "o2", "And this");
+    assert!(app.waits().is_empty());
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "And this");
+    assert_eq!(app.added().len(), 1);
+    // The system stops the app, and doesn't wait for a store that takes nothing.
+    app.call(|talks, accounts, now| talks.pause(accounts, now));
+    assert!(app.says.contains(&Say::Rested));
+    app.call(|talks, accounts, now| talks.go_on(accounts, now));
+
+    app.reconnect(START + 1);
+    assert_eq!(app.waits(), ["o1"]);
+    assert_eq!(app.talks.sources().collect::<Vec<_>>(), ["copy-1"]);
+    assert_eq!(app.added()[0].name, "map.pdf");
+    app.starts_again();
+    assert_eq!(app.waits(), ["o1"]);
+    assert_eq!(app.talks.sources().collect::<Vec<_>>(), ["copy-1"]);
+    assert_eq!(app.added()[0].name, "map.pdf");
+    assert_eq!(app.draft("c"), "And this");
+}
+
+impl App {
+    /// A message whose file is on the server, and nobody knows whether the message is.
+    fn with_a_file_there() -> Self {
+        let mut app = Self::in_c();
+        let file = app.add("tiles.png");
+        app.pick(file, "copy-1");
+        app.send("c", "o1", "Look");
+        app.arrives("a1");
+        assert_eq!(app.left("chat.send"), ["o1"]);
+        app
+    }
+
+    fn fails(&mut self, op: &str, code: Code) {
+        let (op, error) = (id(op), refusal(code));
+        self.hear(Server::Failed { op, error });
+    }
+
+    fn last_message(&self) -> &Value {
+        self.calls("chat.send").pop().unwrap()
+    }
+}
+
+#[test]
+fn a_file_that_the_server_gave_up_goes_up_again_with_its_message() {
+    for restarts in [false, true] {
+        let mut app = App::with_a_file_there();
+        app.cut();
+        app.time.0.fetch_add(2 * DAY, Relaxed);
+        if restarts {
+            app.restart();
+        }
+        app.reconnect(START + 1);
+        // It may have arrived, so nothing goes up before the server has said that it didn't.
+        assert_eq!(
+            app.calls("attachments.start").len(),
+            1 - usize::from(restarts)
+        );
+        app.fails("o1", Code::NotFound);
+        let new = app.waits()[0].to_owned();
+        assert!(app.waits().len() == 1 && new != "o1");
+        assert_eq!(app.talks.unsent()[0].failed, None);
+        assert_eq!(app.talks.sources().collect::<Vec<_>>(), ["copy-1"]);
+        app.arrives("a2");
+        let message = app.last_message();
+        assert_eq!(
+            (&message["op"], &message["args"]["body"]),
+            (&json!(new), &json!("Look"))
+        );
+        assert_eq!(message["args"]["attachments"], json!(["a2"]));
+        app.arrived(&new);
+        assert_eq!(app.frees, ["copy-1"]);
+        assert!(app.talks.unsent().is_empty() && !app.talks.is_busy());
+    }
+}
+
+#[test]
+fn a_message_that_the_server_refused_for_another_reason_waits_for_the_person() {
+    // Something else is gone, such as what it replies to.
+    let mut app = App::with_a_file_there();
+    app.fails("o1", Code::NotFound);
+    assert_eq!(app.waits(), ["o1"]);
+    assert!(app.talks.unsent()[0].failed.is_some());
+    assert_eq!(app.calls("attachments.start").len(), 1);
+    // They try it again. Nobody knows what was gone, so the file goes up again.
+    app.call(|talks, accounts, now| talks.retry(accounts, id("o1"), id("o2"), now));
+    assert_eq!(app.waits(), ["o2"]);
+    app.arrives("a2");
+    assert_eq!(app.last_message()["args"]["attachments"], json!(["a2"]));
+
+    // The server has the file, and only didn't take the message.
+    let mut app = App::with_a_file_there();
+    app.cut();
+    app.time.0.fetch_add(2 * DAY, Relaxed);
+    app.reconnect(START + 1);
+    app.fails("o1", Code::Denied);
+    assert_eq!(app.waits(), ["o1"]);
+    // Whoever gives it up needs its file no more.
+    app.call(|talks, accounts, now| talks.discard(accounts, id("o1"), now));
+    assert!(app.waits().is_empty());
+    assert_eq!(app.frees, ["copy-1"]);
 }

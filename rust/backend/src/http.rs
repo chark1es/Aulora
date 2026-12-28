@@ -16,6 +16,14 @@ use axum::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use sqlx::Connection;
+use tokio::{
+    sync::Mutex,
+    time::{Duration, timeout},
+};
+
+/// Health checks give up after four seconds or five, and this waits twice at most.
+const PATIENCE: Duration = Duration::from_millis(1_500);
 
 /// The browser's session. `__Host-` ties it to this origin over HTTPS.
 pub const COOKIE: &str = "__Host-aulora";
@@ -104,7 +112,10 @@ async fn run_query(
 }
 
 async fn sync(Shared(state): Shared<State>, caller: Caller, ws: WebSocketUpgrade) -> Response {
-    socket::upgrade(ws, state, caller)
+    match state.usage().socket(&caller.user) {
+        Ok(place) => socket::upgrade(ws, state, caller, place),
+        Err(refused) => refused.into_response(),
+    }
 }
 
 async fn config(Shared(state): Shared<State>) -> Json<Config> {
@@ -123,21 +134,40 @@ async fn config(Shared(state): Shared<State>) -> Json<Config> {
 }
 
 /// Ready means that the database answers. Migrations ran before this existed.
-async fn ready(Shared(state): Shared<State>) -> StatusCode {
+/// Busy is well: a server whose connections are all in use gets through that, and one that is
+/// restarted in the middle doesn't. So it is ready as long as the database answers at all.
+async fn ready(Shared(state): Shared<State>) -> (StatusCode, &'static str) {
     if crate::unwell() {
-        return StatusCode::SERVICE_UNAVAILABLE;
+        return (StatusCode::SERVICE_UNAVAILABLE, "unwell");
     }
-    match sqlx::query("SELECT 1").execute(state.pool()).await {
-        Ok(_) => StatusCode::OK,
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+    let asked = sqlx::query("SELECT 1").execute(state.pool());
+    match timeout(PATIENCE, asked).await {
+        Ok(Ok(_)) => return (StatusCode::OK, "ready"),
+        Ok(Err(sqlx::Error::PoolTimedOut)) | Err(_) => {}
+        Ok(Err(_)) => return (StatusCode::SERVICE_UNAVAILABLE, "no database"),
+    }
+    // A connection beside the pool, and never more than one.
+    static BESIDE: Mutex<()> = Mutex::const_new(());
+    let Ok(_alone) = BESIDE.try_lock() else {
+        return (StatusCode::OK, "busy");
+    };
+    let options = state.pool().connect_options();
+    let answers = async {
+        let mut db = sqlx::PgConnection::connect_with(&options).await?;
+        sqlx::query("SELECT 1").execute(&mut db).await?;
+        db.close().await
+    };
+    match timeout(PATIENCE, answers).await {
+        Ok(Ok(())) => (StatusCode::OK, "busy"),
+        _ => (StatusCode::SERVICE_UNAVAILABLE, "no database"),
     }
 }
 
 /// The same for a version on trial, which is well and lets nobody in yet.
-pub(crate) async fn ready_on_trial(state: Shared<State>) -> StatusCode {
+pub(crate) async fn ready_on_trial(state: Shared<State>) -> (StatusCode, &'static str) {
     match ready(state).await {
-        StatusCode::OK => StatusCode::ACCEPTED,
-        status => status,
+        (StatusCode::OK, words) => (StatusCode::ACCEPTED, words),
+        other => other,
     }
 }
 

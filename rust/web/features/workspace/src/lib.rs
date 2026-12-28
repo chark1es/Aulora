@@ -82,6 +82,11 @@ pub fn for_members(shell: Shell, view: impl Fn() -> AnyView + Send + Sync + 'sta
     let standing = workspace().standing();
     // A memo, so that a view isn't built again for the same standing.
     let standing = Memo::new(move |_| standing.get());
+    // Until now the heading was that of the page that waits, and the browser's tab has it.
+    Effect::new(move |_| {
+        standing.track();
+        shell.retitle();
+    });
     (move || match standing.get() {
         Standing::Member => view(),
         // Most accounts see this once.

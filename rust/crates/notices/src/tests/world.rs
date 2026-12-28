@@ -105,6 +105,10 @@ pub(crate) struct World {
     pub queue: Value,
     pub connections: Value,
     pub files: Value,
+    /// What the server keeps for For you.
+    pub waits: Vec<Value>,
+    /// How many threads are on a page.
+    pub page: usize,
     pub calls: BTreeMap<String, Value>,
     pub meetings: BTreeMap<String, Value>,
     pub waiting: Value,
@@ -144,6 +148,8 @@ impl World {
             queue: json!([]),
             connections: json!([]),
             files: json!([]),
+            waits: vec![],
+            page: 50,
             calls: BTreeMap::new(),
             meetings: BTreeMap::new(),
             waiting: json!([]),
@@ -236,6 +242,7 @@ impl World {
         Some(match stream {
             "user:mira" => fixtures::user(!self.removed, &self.directs, false),
             "workspace" => self.workspace(),
+            "for_you:mira" => json!({"entries": self.waits}),
             "calls" => {
                 let calls: Vec<&Value> = self.calls.values().collect();
                 json!({"available": true, "calls": calls})
@@ -293,19 +300,49 @@ impl World {
                 json!(there.collect::<Vec<_>>())
             }
             "chat.threads" => {
-                let mut all: Vec<Value> = vec![];
-                for thread in self.threads.keys() {
-                    let mentioned = self.mentions(thread);
-                    let root = self.root(thread);
-                    all.push(json!({"root": root, "mentioned": mentioned, "replied": true}));
+                let key = |thread: &str| {
+                    let last = self.root(thread).replies.map_or(0, |own| own.last_at);
+                    (self.mentions(thread), last)
+                };
+                let mut all: Vec<&String> = self.threads.keys().collect();
+                all.sort_by_key(|thread| std::cmp::Reverse(key(thread)));
+                let before = &args["before"];
+                if let Some(at) = before["last"]["at"].as_i64() {
+                    let mentioned = before["mentioned"] == true;
+                    all.retain(|own| key(own) < (mentioned, at));
                 }
-                json!({"items": all, "next": null})
+                let page = &all[..all.len().min(self.page)];
+                let items: Vec<Value> = page
+                    .iter()
+                    .map(|own| {
+                        json!({"root": self.root(own), "mentioned": self.mentions(own),
+                            "replied": true})
+                    })
+                    .collect();
+                let next = page.last().filter(|_| all.len() > page.len());
+                let next = next.map(|own| {
+                    let (mentioned, at) = key(own);
+                    json!({"mentioned": mentioned, "last": {"at": at, "id": own}})
+                });
+                json!({"items": items, "next": next})
             }
             "chat.thread" => {
                 let thread = text("thread");
                 let replies = window(self.replies(thread).collect(), limit);
                 let following = self.threads.contains_key(thread);
                 json!({"root": self.root(thread), "replies": replies, "following": following})
+            }
+            "chat.loose_replies" => {
+                let seq = self.messages.last().map_or(0, |one| one.seq);
+                let after = args["after"].as_i64().unwrap_or(i64::MAX);
+                let own = self.messages.iter().filter(|one| {
+                    let thread = one.thread.as_ref();
+                    one.channel.as_str() == text("channel")
+                        && one.seq > after
+                        && one.author.as_str() != "mira"
+                        && thread.is_some_and(|own| !self.threads.contains_key(own.as_str()))
+                });
+                json!({"messages": own.collect::<Vec<_>>(), "seq": seq})
             }
             "notifications.preferences" => self.preferences.clone(),
             "people.status" => json!({
@@ -316,6 +353,14 @@ impl World {
                 let card = text("card");
                 let title = self.cards.get(card).ok_or_else(gone)?;
                 self::card(card, title)
+            }
+            "board.titles" => {
+                let all = args["cards"].as_array().unwrap().iter();
+                let known = all.filter_map(|card| {
+                    let title = self.cards.get(card.as_str()?)?;
+                    Some(json!({"card": card, "board": "b1", "title": title}))
+                });
+                json!(known.collect::<Vec<_>>())
             }
             "github.queue" => json!({"items": self.queue, "syncedAt": START}),
             "github.waiting" => self.queue.get(0).cloned().unwrap_or_default(),
@@ -514,6 +559,7 @@ impl App {
             user: id("mira"),
             session: id("s1"),
             token: Secret::new("t0ken"),
+            deleting: false,
         });
         let saved = Saved {
             accounts: kept.collect(),
@@ -830,6 +876,7 @@ impl App {
                 match apart {
                     Apart::Back(back) => steps.push(notices.back(&mut accounts, back, now)),
                     Apart::Write(text) => left = text,
+                    Apart::Nothing => {}
                 }
             }
             for one in step.dos {
@@ -858,8 +905,33 @@ impl App {
 
     // What others do.
 
+    /// The server puts something on Mira's list. Something new about it takes the old one's place,
+    /// and so does another call of the same person.
+    pub fn waits(&mut self, kind: &str, subject: &str, deed: &str, by: Option<&str>) -> Value {
+        let channel = self.world.calls.get(subject);
+        let channel = channel.map(|call| call["channel"].clone());
+        let calls = kind == "missedCall";
+        let id = match by.filter(|_| calls) {
+            Some(by) => format!("{kind}-of-{by}"),
+            None => format!("{kind}-{subject}"),
+        };
+        let mut old = self.world.waits.iter();
+        let old = old.find(|one| calls && one["id"] == id.as_str());
+        let count = old.map_or(1, |one| one["count"].as_u64().unwrap() + 1);
+        let entry = json!({"id": id, "kind": kind, "subject": subject, "channel": channel,
+            "deed": deed, "by": by, "at": self.server_now(), "seen": false, "count": count});
+        self.world.waits.retain(|one| one["id"] != entry["id"]);
+        self.world.waits.push(entry.clone());
+        self.emit("for_you:mira", "entry", json!({"id": id, "entry": entry}));
+        entry
+    }
+
     /// Something happens on a stream, and everyone who follows it hears of it.
     pub fn emit(&mut self, stream: &str, kind: &'static str, data: Value) {
+        if let Some(deed) = kind.strip_prefix("board.") {
+            let (card, by) = (data["card"].as_str(), data["actor"].as_str());
+            self.waits("card", card.unwrap(), deed, by);
+        }
         let seq = self.world.head(stream) + 1;
         self.world
             .events

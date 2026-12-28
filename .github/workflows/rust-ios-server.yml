@@ -15,6 +15,7 @@ on:
     paths:
       - "rust/apps/mobile-ios/device/**"
       - "rust/apps/mobile-android/device/server/people.mjs"
+      - "rust/apps/mobile-android/device/server/photo.mjs"
       - "rust/web/tests/certificate.sh"
       - "rust/web/tests/real/stage.mjs"
       - ".github/workflows/rust-ios-server.yml"
@@ -57,6 +58,9 @@ jobs:
           AULORA_SERVER: https://localhost:38443
           AULORA_AUTHORITY: ${{ runner.temp }}/ios-server/ca.pem
           AULORA_EVIDENCE: ${{ runner.temp }}/ios-server/evidence
+          # Without this, Rust itself takes most of the time that one check measures. The app
+          # keeps what only a debug build looks at.
+          CARGO_PROFILE_DEV_OPT_LEVEL: "1"
       # Everyone and everything on this server is made up.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

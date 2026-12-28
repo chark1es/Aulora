@@ -1,6 +1,6 @@
 //! The files of a deployment, built into every program that may need them. An
 //! update takes them from the new version's image, which a signature names.
-use crate::env_file::write_private;
+use crate::{env_file::write_private, host::Machine};
 use anyhow::{Context, ensure};
 use std::{collections::BTreeMap, path::Path};
 
@@ -27,6 +27,13 @@ pub fn parse(json: &str) -> anyhow::Result<Files> {
         "this release needs a newer auloractl. Download it from the release page"
     );
     Ok(files)
+}
+
+/// The files that belong to this tools image. Nothing of ours reaches the container, and it
+/// reaches nothing.
+pub fn of_image(machine: &dyn Machine, tools: &str) -> anyhow::Result<Files> {
+    let run = ["run", "--rm", "--network", "none", "--read-only"];
+    parse(&machine.docker(&[&run[..], &[tools, "files"]].concat(), None)?)
 }
 
 pub fn write(files: &Files, folder: &Path) -> anyhow::Result<()> {

@@ -68,10 +68,13 @@ narrower circle must name only the people in it.
 ## For you
 
 [`for_you.rs`](for_you.rs) keeps what waits for someone beside the messages: missed calls, meetings, cards,
-reviews and lost connections. It works without any push settings.
+reviews, lost connections and notices about files. It works without any push settings.
 
 - **An entry** has the kind, the ID of the thing, what happened last, who did it and when. There is one for each
   thing, and something new about it makes it unseen again. It has no title and no text.
+- **Missed calls** of one person in one place are one entry with a `count`, so nobody can push everything else off
+  another person's list. It counts from the last time that they looked. `calls::enter` also limits how often one
+  person can make others' devices ring.
 - **Put something there** with `wait_for(ctx, &Entry { .. }, &people)` in the transaction of what happened, beside
   `notify`. `withdraw` for everyone takes it away, such as with a deleted card or at the end of a meeting.
 - **Rights** are asked each time that it is read, once for each kind of thing. So there is nothing to clean up

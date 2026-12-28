@@ -68,6 +68,8 @@ test("a note and a nickname stay while something else about the person comes", a
   await expect(view(page).getByRole("checkbox", { name: ranger })).toBeChecked();
   await expect(nickname).toHaveValue("The one with the keys");
   await expect(field(view(page), "Your private note")).toHaveValue("Has the keys");
+  // Saving would replace a note that they haven't seen, so it stands beside theirs.
+  await expect(view(page).getByText("Knows the boat house")).toBeVisible();
 
   // This one is about the same words, so both stand there.
   await owner.run("access.set_nickname", { user: theo.user, nickname: "Keys" });

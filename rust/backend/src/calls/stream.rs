@@ -146,6 +146,9 @@ async fn show(
     Ok(rows
         .into_iter()
         .map(|row| Call {
+            unrung: row.unrung
+                && row.initiator == *viewer
+                && participants.get(&row.id).is_some_and(|all| all.len() == 1),
             put_out: reasons.remove(&row.id),
             codecs: codecs.remove(&row.id).unwrap_or_default(),
             participants: participants.remove(&row.id).unwrap_or_default(),

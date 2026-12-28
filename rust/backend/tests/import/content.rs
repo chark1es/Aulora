@@ -85,7 +85,7 @@ pub fn server(export: &mut Export, owners: &[&str]) {
             "settings": {
                 "signupEnabled": true, "inviteOnly": true, "kanbanEnabled": true,
                 "allowedEmailDomains": ["@Example.com", "example.com"], "videoEnabled": false,
-                "maxCallParticipants": 12.0,
+                "maxCallParticipants": 12.0, "disablePipVideo": true, "disableAutoDegrade": false,
             },
         }),
     );

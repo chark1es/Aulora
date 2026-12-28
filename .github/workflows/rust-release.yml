@@ -267,8 +267,11 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.parts), 'desktop')
     uses: ./.github/workflows/rust-release-desktop.yml
+    # GitHub hands on those of an environment only this way.
+    secrets: inherit
     with:
       version: ${{ needs.plan.outputs.version }}
+      signed: ${{ needs.plan.outputs.publish == 'true' || inputs.signed }}
   android:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.parts), 'android')
@@ -395,6 +398,7 @@ jobs:
     uses: ./.github/workflows/rust-release-packages.yml
     with:
       version: ${{ needs.plan.outputs.version }}
+      unsigned: ${{ needs.plan.outputs.publish != 'true' && !inputs.signed }}
 
   publish:
     needs: [plan, assemble, try, packages]
@@ -435,12 +439,20 @@ jobs:
           esac
           python3 -B rust/deploy/release/release.py sums "$RUNNER_TEMP/release" --check
           test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
-          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo true)" != true ]; then
-            echo "::error::$TAG is out already"; exit 1
-          fi
+          python3 -B rust/deploy/release/release.py out "$TAG"
           mkdir -p "$RUNNER_TEMP/images"
           tar -C "$RUNNER_TEMP/images" -xf "$RUNNER_TEMP/images.tar"
+      - name: Go on with a version that is out already
+        # An earlier attempt published it, and then a feed failed. The version stays as it
+        # is, and only the steps after "Publish" are repeated.
+        if: steps.before.outputs.out == 'true'
+        run: |
+          gh release download "$TAG" --dir "$RUNNER_TEMP/public"
+          python3 -B rust/deploy/release/release.py same "$RUNNER_TEMP/release" "$RUNNER_TEMP/public"
+          rm -r -- "${RUNNER_TEMP:?}/release"
+          mv "$RUNNER_TEMP/public" "$RUNNER_TEMP/release"
       - name: Sign what servers look at
+        if: steps.before.outputs.out != 'true'
         env:
           AULORA_RELEASE_PRIVATE_KEY: ${{ secrets.AULORA_RELEASE_PRIVATE_KEY }}
         run: |
@@ -451,12 +463,14 @@ jobs:
       - name: Check it with the key that is built in
         run: |
           cd "$RUNNER_TEMP/release"
+          chmod +x auloractl-linux-x86_64
           # This is what every installed server will do.
           ./auloractl-linux-x86_64 release show --url "file://$PWD/aulora-server.json" | tee shown
           grep -qx "AULORA_VERSION=$VERSION" shown
           rm shown
           python3 -B "$GITHUB_WORKSPACE/rust/deploy/release/release.py" sums .
       - name: Push the images
+        if: steps.before.outputs.out != 'true'
         id: push
         run: |
           skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
@@ -484,28 +498,33 @@ jobs:
             }
           done
       - name: Say where the images come from (server)
+        if: steps.before.outputs.out != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/${{ steps.push.outputs.owner }}/aulora-server
           subject-digest: ${{ steps.push.outputs.server }}
           push-to-registry: false
       - name: Say where the images come from (tools)
+        if: steps.before.outputs.out != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/${{ steps.push.outputs.owner }}/aulora-tools
           subject-digest: ${{ steps.push.outputs.tools }}
           push-to-registry: false
       - name: Say where the images come from (proxy)
+        if: steps.before.outputs.out != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/${{ steps.push.outputs.owner }}/aulora-proxy
           subject-digest: ${{ steps.push.outputs.proxy }}
           push-to-registry: false
       - name: Say where the files come from
+        if: steps.before.outputs.out != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/release/SHA256SUMS
       - name: Publish
+        if: steps.before.outputs.out != 'true'
         run: |
           cd "$RUNNER_TEMP/release"
           if ! gh release view "$TAG" > /dev/null 2>&1; then
@@ -544,15 +563,22 @@ jobs:
             curl -fsSIL --retry 3 -o /dev/null "$url"
           done
       - name: Tell the servers
-        if: needs.plan.outputs.prerelease == 'false'
         run: |
+          # Both names are built into servers that are out, so never rename them.
           cd "$RUNNER_TEMP/release"
-          about="[Aulora $VERSION](https://github.com/$GH_REPO/releases/tag/$TAG) is the newest version for servers. They look here by themselves."
-          if ! gh release view server-stable > /dev/null 2>&1; then
-            gh release create server-stable --latest=false --title 'Aulora 2 for servers' --target "$GITHUB_SHA" --notes "$about"
+          tell() {
+            about="[Aulora $VERSION](https://github.com/$GH_REPO/releases/tag/$TAG) is the newest version $3. They look here by themselves."
+            if ! gh release view "$1" > /dev/null 2>&1; then
+              gh release create "$1" --latest=false --title "$2" --target "$GITHUB_SHA" --notes "$about"
+            fi
+            gh release upload "$1" aulora-server.json.sig aulora-server.json --clobber
+            gh release edit "$1" --latest=false --notes "$about"
+          }
+          if [ "$PRERELEASE" = false ]; then
+            tell server-stable 'Aulora 2 for servers' 'for servers'
           fi
-          gh release upload server-stable aulora-server.json.sig aulora-server.json --clobber
-          gh release edit server-stable --latest=false --notes "$about"
+          # A finished version goes there too. Numbers only go up, so it is always the newest.
+          tell server-beta 'Aulora 2 for servers that take previews' 'for servers with AULORA_UPDATE_CHANNEL=beta'
       - name: 1.x still finds 1.x
         if: always() && steps.before.outputs.latest
         env:

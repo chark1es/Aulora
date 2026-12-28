@@ -8,6 +8,6 @@ pub mod rights;
 
 pub use diff::{Kind, Line, Part, folded, lines};
 pub use edit::{Editing, Next, Text};
-pub use library::{Branch, Shelves, Which};
+pub use library::{Branch, Retag, Shelves, Since, Which};
 pub use marks::{Edit, Mark, mark};
 pub use rights::{Refusal, Rights};
