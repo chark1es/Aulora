@@ -226,6 +226,22 @@ impl Notices {
         self.finish(accounts, step, now)
     }
 
+    /// What [`Notices::tell`] said about this place doesn't hold any more, such as after
+    /// someone lost what it leads to.
+    pub fn take_back(
+        &mut self,
+        accounts: &mut Accounts,
+        number: u64,
+        route: &str,
+        now: Now,
+    ) -> Step {
+        let mut step = Step::default();
+        self.with(accounts, number, &mut step, now, |one, cx| {
+            one.take_back(route, cx);
+        });
+        self.finish(accounts, step, now)
+    }
+
     /// This person doesn't want to answer the call. So they didn't miss it.
     pub fn declined(&mut self, accounts: &mut Accounts, number: u64, call: &Id, now: Now) -> Step {
         let mut step = Step::default();

@@ -306,6 +306,10 @@ impl Settings {
                     this.set(|own| own.on = !own.on, cx)
                 }),
             )
+            .when(!own.on, |x| {
+                let words = "While this is off, nothing is shown or heard here, also no calls.";
+                x.child(kit::status(colors, self.id("off"), words, false))
+            })
             .child(self.answers("content", "What they show", content.into(), cx))
             .child(self.switch(
                 "badge",
@@ -347,12 +351,16 @@ impl Settings {
                 );
             });
             let play = self.id(&format!("play.{id}"));
-            let play = kit::button(colors, play, "Listen", Look::Quiet, true)
+            let heard = sounds.volume > 0;
+            let play = kit::button(colors, play, "Listen", Look::Quiet, heard)
                 .aria_label(format!("Listen to the sound for {}", name.to_lowercase()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let model = this.model.clone();
-                    model.update(cx, |model, cx| model.preview(cue, cx));
-                }));
+                .when(!heard, |x| x.aria_description("The volume is silent."))
+                .when(heard, |x| {
+                    x.on_click(cx.listener(move |this, _, _, cx| {
+                        let model = this.model.clone();
+                        model.update(cx, |model, cx| model.preview(cue, cx));
+                    }))
+                });
             div()
                 .flex()
                 .items_center()
@@ -448,7 +456,16 @@ impl Settings {
                     .flex_col()
                     .gap_1()
                     .child(kit::muted(colors, "They begin on"))
-                    .child(div().flex().flex_wrap().gap_2().children(days)),
+                    .child(
+                        div()
+                            .id(self.id("days"))
+                            .role(Role::Group)
+                            .aria_label("Quiet hours begin on")
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(days),
+                    ),
             );
         }
         let ring = self.switch(
@@ -690,6 +707,11 @@ impl Render for Settings {
             .gap_6()
             .child(kit::title(self.id("title"), NAME))
             .child(self.device(w, cx))
+            .when(account.is_none(), |x| {
+                let words = "Sign in on this server to choose what it tells you.";
+                let colors = self.host.colors(cx);
+                x.child(kit::status(colors, self.id("nobody"), words, false))
+            })
             .children(account.and_then(|account| self.workspace(account, cx)))
             .children(account.and_then(|account| self.channels(account, cx)));
         kit::page(self.id("page"), NAME)

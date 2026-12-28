@@ -38,6 +38,13 @@ impl One {
         self.offer(saying, cx);
     }
 
+    /// What the app said about this place doesn't hold any more, also if it still waits.
+    pub fn take_back(&mut self, route: &str, cx: &mut Cx<'_>) {
+        let id = format!("{OWN}{route}");
+        self.sayings.retain(|one| one.id != id);
+        self.hide(cx, |one| one.id == id);
+    }
+
     pub(super) fn news(&mut self, channel: &Id, window: Window, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
         let Some(watched) = self.watched.get_mut(channel) else {

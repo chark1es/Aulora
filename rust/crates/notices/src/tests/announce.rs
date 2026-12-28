@@ -458,3 +458,29 @@ fn what_the_app_says_itself_follows_the_same_rules() {
         step
     });
 }
+
+#[test]
+fn the_app_can_take_back_what_it_said() {
+    let mut app = App::start();
+    let number = app.number();
+    let take_back = |app: &mut App, route: &str| {
+        app.call(|notices, accounts, now| notices.take_back(accounts, number, route, now));
+    };
+    tell(&mut app, "board/board/b1", "Ready");
+    tell(&mut app, "board/board/b2", "Ready, too");
+    take_back(&mut app, "board/board/b1");
+    assert_eq!(app.sees(), [("Export", "Ready, too")]);
+    // Nothing was said about this one.
+    take_back(&mut app, "board/board/b3");
+    assert_eq!(app.sees().len(), 1);
+    // The choices aren't here yet, so this one waits, and is over before they are.
+    app.quit();
+    app.slow.insert("notifications.preferences");
+    app.launch();
+    let number = app.number();
+    tell(&mut app, "board/board/b1", "Secret");
+    app.call(|notices, accounts, now| notices.take_back(accounts, number, "board/board/b1", now));
+    app.answer_all();
+    app.pass(MINUTE);
+    assert!(app.shown.iter().all(|one| one.body != "Secret"));
+}

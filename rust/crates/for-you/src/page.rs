@@ -350,6 +350,7 @@ impl Render for List {
             Look::Other,
             any,
         )
+        .when(!any, |x| x.aria_description("Nothing here is new."))
         .when(any, |x| {
             x.on_click(cx.listener(move |this, _, _, cx| {
                 this.model
