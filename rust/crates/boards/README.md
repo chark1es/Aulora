@@ -1,0 +1,101 @@
+# Boards in the native apps
+
+`aulora-boards` keeps the boards of one account current: the list, open boards, open cards, searches, files on
+their way to a card, and whatever someone writes or changes there. Desktop, iPhone and Android draw it. It has no
+thread, clock, network, file or view. The rules for cards, columns and rights are those of
+[`aulora-client-board`](../client-board/README.md), which the web client uses too.
+
+**Owner:** the boards worker.
+
+| Part | What it does |
+| --- | --- |
+| [`Carrier`](src/carrier.rs) | One for each account, beside its `Accounts`. An app talks to this one |
+| [`Boards`](src/boards.rs) | Everything there is to show, and everything that someone can do. `Carrier::boards` and `Carrier::with` |
+| [`Open`](src/open.rs) | One open board: `rows` of a column, its settings, and cards that are being made |
+| [`Sheet`](src/card.rs) | One open card: the card with every unsaved change, comments, activity, files |
+| [`Form`](src/forms.rs) | A text that someone writes, and how far it is |
+| [`Setting`](src/settings.rs) | A change of a board itself |
+| [`Search`](src/search.rs) | One search over all boards |
+| [`Cabinet`](src/cabinet.rs) | Does what is wanted of the store, in the store's thread |
+
+## Use it
+
+`Carrier::new` makes one for a signed-in account. Each call returns a `Step`. Do all of it before the next call:
+
+1. `dos` go where those of `Accounts` go.
+2. `jobs` go to `Cabinet::run`, in the store's thread and in their order. What that returns goes to
+   `Carrier::back`.
+3. `says` is for the views, in order.
+4. `wake` says when to call `Carrier::tick`. It replaces the last one, also with none.
+5. `reads` are parts of files to read away from the main thread, for `Boards::read`. `frees` are files that
+   nobody needs any more.
+
+After every use of `Accounts`, pass all of `Accounts::told` on to `Carrier::told`. The app's store has to be
+authorized, which the `Talks` of the same account does.
+
+```rust,ignore
+let step = carrier.with(&mut accounts, now, |boards, now| boards.open(&board, now));
+let step = carrier.with(&mut accounts, now, |boards, now| boards.step(&card, Step::Right, now));
+```
+
+**Views.** `open` and `close` a board, `open_card` and `close_card` a card, as often as there are views. All views
+share one state, so a text that someone writes in one window is in the other one too. Selection, filter, scroll
+position and caret belong to the view.
+
+**A list that only draws what is in view.** `Open::rows` has a key and a revision for each row. The revision is
+another one whenever the row looks different, except for the names of people and how late a card is.
+
+**What is true now.** `fresh()` of the list, a board and a card says `Loading`, `Now`, `Old` with a time, or `Gone`
+with the reason. Show the time of `Old`. With `Loading` and no connection (`is_online`), say that it isn't on this
+device.
+
+**Texts.** `write` on every keystroke, and show `text(spot)`. It is kept on the device after half a second. `save`
+sends it, `comment` a new comment. Then `form(spot)` is there until the server has it, with its state:
+
+| State | Show |
+| --- | --- |
+| `Writing` | That it isn't saved |
+| `Saving` | That it is on its way. Typing goes on |
+| `Contested` | What somebody else wrote (`saved(spot)`) beside it, with `replace` and `discard` |
+| `Refused` | The reason |
+| `Unsure` | That the app ended while it was sent, so it may be there already. Offer to send it, or `discard` |
+
+Texts of a board work the same with `write_board`, `save_board`, `replace_board` and `discard_board`.
+
+**Clicks.** `change`, `go`, `step`, `set`, `archive_card` and the others show at once where that is possible. While
+`Open::is_waiting` is true, a card has a change without an answer: mark it. If it is refused, the change goes back,
+and `Say::Tell` has the reason. `Say::Speak` is for a screen reader.
+
+**What someone may do.** `may`, `may_card` and `may_create` ask the shared rules, and give the reason if not. Every
+call asks them again by itself. The server has the last word.
+
+**Before the app ends,** ask if `is_busy`. **When the system stops it,** call `pause`.
+
+**Opening a file.** `Sheet::file` has its name and size. Its bytes come from `Talks::load`, which takes the ID of
+any attachment.
+
+## What it holds to
+
+Each of these has a test:
+
+- Only `News::Closed` ends access. Then everything of a board goes at once, on screen, in searches and in the store,
+  and `Say::Rescue` hands over the words that nobody received. Offer them for copying, once.
+- A stream that is late, or no connection, costs nobody anything. What is shown says how old it is.
+- A change says what someone wants, and goes over whatever the card has become. Only the same thing changed by two
+  people has to be decided, and nothing is written over unseen.
+- A conflict that isn't about the revision gives the server's reason, and isn't tried forever.
+- One change of a card is on its way at a time. It goes on if its view closes.
+- What was typed is there after a restart, and what was typed while the last text was on its way isn't lost.
+- An event that comes twice counts once, and the answer to an earlier search doesn't show.
+
+## In the store
+
+The stream `boards` has the list, and `board:<id>` everything of a board, also whole cards that were open (the last
+40) and what someone wrote there. Collection 17 has boards, summaries and columns, 18 whole cards, and 19 the time
+at which a stream was last current. Drafts are in the slots `texts` and `<card>/texts`.
+
+## Not in here
+
+- Changes by a click, new cards and files don't survive the end of the app. `is_busy` says that there are some.
+- The words of a card that isn't open go without being offered when access to its board ends.
+- The search needs a connection, because a device only has the boards that were open on it.

@@ -7,6 +7,7 @@ use aulora_conversation::{Picked, Read};
 use std::{
     fs::{self, File, Metadata},
     io::{self, Read as _, Seek as _, SeekFrom, Write as _},
+    ops::Range,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -90,15 +91,19 @@ pub fn pick(path: &Path) -> Result<Picked, String> {
 /// The bytes that an upload needs next. Nothing if the file isn't there any more, or is
 /// another one.
 pub fn read(read: &Read) -> Option<Bytes> {
-    let (path, mut file) = find(&read.source)?;
-    let length = usize::try_from(read.bytes.end - read.bytes.start).ok()?;
-    if read.variant == Variant::Thumbnail {
+    part(&read.source, read.variant, &read.bytes)
+}
+
+fn part(source: &str, variant: Variant, range: &Range<u64>) -> Option<Bytes> {
+    let (path, mut file) = find(source)?;
+    let length = usize::try_from(range.end - range.start).ok()?;
+    if variant == Variant::Thumbnail {
         // The same file makes the same picture.
         let bytes = picture::small(&path)?.bytes?;
         return (bytes.len() == length).then_some(Bytes(bytes));
     }
     let mut bytes = vec![0; length];
-    file.seek(SeekFrom::Start(read.bytes.start)).ok()?;
+    file.seek(SeekFrom::Start(range.start)).ok()?;
     file.read_exact(&mut bytes).ok()?;
     Some(Bytes(bytes))
 }
@@ -142,6 +147,30 @@ impl Drop for Save {
     /// After [`Self::finish`] there is none any more.
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.part);
+    }
+}
+
+/// The same for the files of a card.
+pub struct Cards;
+
+impl aulora_desktop_board::Disk for Cards {
+    fn pick(&self, path: &Path) -> Result<Picked, String> {
+        pick(path)
+    }
+    fn read(&self, source: &str, variant: Variant, bytes: &Range<u64>) -> Option<Bytes> {
+        part(source, variant, bytes)
+    }
+    fn save(&self, target: PathBuf) -> io::Result<Box<dyn aulora_desktop_board::Save>> {
+        Ok(Box::new(Save::begin(target)?))
+    }
+}
+
+impl aulora_desktop_board::Save for Save {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        Self::write(self, bytes)
+    }
+    fn finish(self: Box<Self>) -> io::Result<()> {
+        Self::finish(*self)
     }
 }
 

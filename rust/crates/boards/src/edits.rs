@@ -1,0 +1,1346 @@
+//! What someone changes: cards, the board itself, moves, comments and files. Everything
+//! shows at once, says that it isn't saved yet, and goes back with the server's reason if it
+//! is refused.
+
+use std::collections::VecDeque;
+
+use aulora_account::Bytes;
+use aulora_api::{
+    Code, Failure, Id,
+    attachments::Started,
+    board::{
+        AddComment, ArchiveBoard, ArchiveCard, Card, CardSummary, CreateBoard, CreateCard,
+        DeleteBoard, DeleteCard, DeleteComment, DetachFile, EditComment, GetCard, MoveCard,
+        StartTimer, StopTimer, UpdateCard, github_link,
+    },
+};
+use aulora_client_board::{
+    Change, Detail, ItemChange, Live, Next, Refusal, Rights, Slot, Step, Writing,
+};
+use aulora_client_files::Trouble;
+use aulora_conversation::Picked;
+use serde_json::Value;
+
+use crate::{
+    Act, BoardSpot, Boards, FormState, Fresh, NewCard, Now, Out, Read, Say, Setting, Spot, Want,
+    boards::Asked,
+    open::{Changing, Open, Sent, outline},
+    settings, uploads,
+    uploads::Sending,
+    words,
+};
+
+/// How often others may be quicker before someone is told so.
+const TRIES: u8 = 5;
+/// How long the newer board may take to arrive that a conflict is about.
+const LATE: u64 = 1500;
+
+const REMOVED: &str = "Someone else removed this meanwhile.";
+const NO_TITLE: &str = "A card needs a title.";
+const NO_NAME: &str = "This needs a name.";
+const COLUMN_USED: &str = "That column still has cards, or archived ones. Move them first.";
+const LABEL_USED: &str = "Cards still use that label. Take it off them first.";
+
+/// What an answer is about.
+#[derive(Debug)]
+pub(crate) enum Doing {
+    Move {
+        board: Id,
+        sent: MoveCard,
+    },
+    Edit {
+        board: Id,
+        card: Id,
+    },
+    Setting(Id),
+    NewCard {
+        board: Id,
+        number: u64,
+    },
+    NewBoard,
+    /// A comment, or another text for one.
+    Comment {
+        board: Id,
+        card: Id,
+        spot: Spot,
+        text: String,
+    },
+    /// Nothing but its success matters.
+    Simple {
+        board: Id,
+        card: Option<Id>,
+    },
+    Start(u64),
+    Finish(u64, Id),
+    Attach(u64),
+    /// Nobody waits for it.
+    Discard,
+}
+
+impl Doing {
+    pub(crate) fn is_on(&self, wanted: &Id) -> bool {
+        match self {
+            Self::Move { board, .. }
+            | Self::Edit { board, .. }
+            | Self::Setting(board)
+            | Self::NewCard { board, .. }
+            | Self::Comment { board, .. }
+            | Self::Simple { board, .. } => board == wanted,
+            Self::NewBoard
+            | Self::Start(_)
+            | Self::Finish(..)
+            | Self::Attach(_)
+            | Self::Discard => false,
+        }
+    }
+}
+
+struct Waiting {
+    /// In [`Detail::expect`].
+    number: u32,
+    change: Change,
+    /// The card that the person was looking at.
+    seen: Card,
+    /// Where they wrote it, and what.
+    from: Option<(Spot, String)>,
+}
+
+/// The changes of one card. One is on its way at a time, so that the next one goes over the
+/// revision that it makes.
+pub(crate) struct Edits {
+    pub board: Id,
+    queue: VecDeque<Waiting>,
+    sent: Option<Box<UpdateCard>>,
+    /// The newest card that was asked for, while no view has it open.
+    base: Option<Card>,
+    asking: bool,
+    /// The revision that was too old, and what the server said then.
+    beaten: Option<(i64, String)>,
+    tries: u8,
+}
+
+/// Why something isn't done.
+enum Not {
+    /// Somebody else changed the same.
+    Contested,
+    Refused(String),
+}
+
+/// An answer in the type that it should have.
+fn output<T: serde::de::DeserializeOwned>(value: Value) -> Option<T> {
+    serde_json::from_value(value).ok()
+}
+
+/// Whether any card has this, archived ones too.
+fn any_card(live: &Live, has: impl Fn(&CardSummary) -> bool) -> bool {
+    let columns = live.board().columns.iter();
+    let mut cards = columns.flat_map(|column| live.column(&column.id));
+    cards.any(&has) || live.archived().into_iter().any(has)
+}
+
+impl Boards {
+    fn act(&mut self, doing: Doing, act: impl Into<Act>) {
+        self.send(doing, Box::new(act.into()));
+    }
+
+    fn send(&mut self, doing: Doing, act_on: Box<Act>) {
+        let act = self.number();
+        self.acts.insert(act, (doing, act_on.clone()));
+        self.out.wants.push(Want::Change { act, act_on });
+    }
+
+    /// The board of a card that is open, or on an open board.
+    fn board_of(&self, card: &Id) -> Option<Id> {
+        let sheet = self.cards.get(card).and_then(|sheet| sheet.board.clone());
+        sheet.or_else(|| {
+            let mut boards = self.boards.values();
+            let found = boards.find(|open| open.card(card).is_some())?;
+            Some(found.id.clone())
+        })
+    }
+
+    /// The card that the person sees: whole if it is open, or else its summary.
+    fn seen_card(&self, card: &Id) -> Option<Card> {
+        if let Some(shown) = self.cards.get(card).and_then(|sheet| sheet.card()) {
+            return Some(shown.clone());
+        }
+        let mut boards = self.boards.values();
+        boards.find_map(|open| Some(outline(&open.id, open.card(card)?)))
+    }
+
+    /// Whether this person may do something with a card that is here.
+    ///
+    /// # Errors
+    ///
+    /// The reason, if not.
+    pub fn may_card(
+        &self,
+        card: &Id,
+        now: Now,
+        ask: impl FnOnce(Rights<'_>, &CardSummary) -> Result<(), Refusal>,
+    ) -> Result<(), &'static str> {
+        let seen = self.seen_card(card).ok_or(words::NOT_HERE)?;
+        self.may(&seen.board, now, |rights| ask(rights, &seen.summary))
+    }
+
+    // Moves.
+
+    /// Moves a card one step, as with the arrow keys. It says where the card is then.
+    pub fn step(&mut self, card: &Id, step: Step, now: Now) -> Out {
+        let board = self.board_of(card);
+        let live = board
+            .as_ref()
+            .and_then(|board| self.boards.get(board)?.live());
+        match live.and_then(|live| live.step(card, step)) {
+            Some(to) => self.go(card, to, now),
+            None => {
+                self.out.say(Say::Speak(words::NO_FURTHER.to_owned()));
+                self.finish(now)
+            }
+        }
+    }
+
+    /// Moves a card in front of another one, or to the end of a column.
+    pub fn go(&mut self, card: &Id, to: Slot, now: Now) -> Out {
+        if let Err(why) = self.may_card(card, now, |rights, _| rights.arrange()) {
+            self.out.tell(why);
+            return self.finish(now);
+        }
+        let Some(board) = self.board_of(card) else {
+            return self.finish(now);
+        };
+        let Some(open) = self.boards.get_mut(&board) else {
+            return self.finish(now);
+        };
+        let Some(live) = &mut open.live else {
+            return self.finish(now);
+        };
+        let column = live.board().columns.iter().find(|own| own.id == to.column);
+        let full = column.is_some_and(|column| live.is_full(column, Some(card)));
+        let Some(sent) = live.go(card, to) else {
+            if full {
+                self.out.tell(words::FULL);
+            }
+            return self.finish(now);
+        };
+        let place = words::place(live, card);
+        open.wait(card);
+        if let Some(place) = place {
+            self.out.say(Say::Speak(place));
+        }
+        self.out.say(Say::Board(board.clone()));
+        let doing = Doing::Move {
+            board,
+            sent: sent.clone(),
+        };
+        self.act(doing, sent);
+        self.finish(now)
+    }
+
+    // Changes of a card.
+
+    /// Changes something with a click, also from the board. If somebody else was faster with
+    /// the same thing, [`Say::Tell`] says so.
+    pub fn change(&mut self, card: &Id, change: Change, now: Now) -> Out {
+        if let Err(why) = self.edit(card, change, None, now) {
+            self.out.tell(why);
+        }
+        self.finish(now)
+    }
+
+    /// Puts an address on github.com on the card. Everyone who sees the board sees it.
+    pub fn link(&mut self, card: &Id, url: &str, now: Now) -> Out {
+        let url = url.trim();
+        if github_link(url).is_none() {
+            self.out.tell(words::NOT_A_LINK);
+            return self.finish(now);
+        }
+        self.change(card, Change::GithubLink(url.to_owned(), true), now)
+    }
+
+    fn edit(
+        &mut self,
+        card: &Id,
+        change: Change,
+        from: Option<(Spot, String)>,
+        now: Now,
+    ) -> Result<(), String> {
+        self.may_card(card, now, |rights, card| rights.edit(card))?;
+        let seen = self.seen_card(card).ok_or(words::NOT_HERE)?;
+        let mut number = 0;
+        if let Some(sheet) = self.cards.get_mut(card)
+            && let Some(detail) = &mut sheet.detail
+        {
+            number = detail.expect(change.clone());
+            sheet.redraw();
+            self.out.say(Say::Card(card.clone()));
+        }
+        if let Some(open) = self.boards.get_mut(&seen.board) {
+            open.wait(card);
+            self.out.say(Say::Board(seen.board.clone()));
+        }
+        let edits = self.edits.entry(card.clone()).or_insert_with(|| Edits {
+            board: seen.board.clone(),
+            queue: VecDeque::new(),
+            sent: None,
+            base: None,
+            asking: false,
+            beaten: None,
+            tries: 0,
+        });
+        edits.queue.push_back(Waiting {
+            number,
+            change,
+            seen,
+            from,
+        });
+        self.go_edits(card, now);
+        Ok(())
+    }
+
+    fn go_edits(&mut self, card: &Id, now: Now) {
+        while let Some(edits) = self.edits.get_mut(card) {
+            if edits.sent.is_some() || edits.asking {
+                return;
+            }
+            let Some(first) = edits.queue.front() else {
+                self.edits.remove(card);
+                return;
+            };
+            let sheet = self.cards.get(card);
+            let held = sheet.and_then(|sheet| sheet.detail.as_ref().map(Detail::held));
+            let next = held
+                .or(edits.base.as_ref())
+                .map(|held| first.change.over(&first.seen, held));
+            match next {
+                None => {
+                    edits.asking = true;
+                    self.ask(Asked::Card(card.clone()), GetCard { card: card.clone() });
+                    return;
+                }
+                Some(Next::Send(command)) => {
+                    edits.sent = Some(command.clone());
+                    let (board, card) = (edits.board.clone(), card.clone());
+                    self.act(Doing::Edit { board, card }, *command);
+                    return;
+                }
+                Some(Next::Nothing) => self.edited(card, Ok(()), now),
+                Some(Next::Contested) => self.edited(card, Err(Not::Contested), now),
+            }
+        }
+    }
+
+    /// The first change of a card is over.
+    fn edited(&mut self, card: &Id, result: Result<(), Not>, now: Now) {
+        let Some(edits) = self.edits.get_mut(card) else {
+            return;
+        };
+        (edits.sent, edits.beaten, edits.tries) = (None, None, 0);
+        let Some(over) = edits.queue.pop_front() else {
+            return;
+        };
+        if let Some(open) = self.boards.get_mut(&edits.board) {
+            open.answered(card);
+            self.out.say(Say::Board(edits.board.clone()));
+        }
+        let sheet = self.cards.get_mut(card);
+        if let Some(sheet) = sheet {
+            if let Some(detail) = &mut sheet.detail {
+                detail.settled(over.number);
+                sheet.touch(now.ticks);
+            }
+            self.out.say(Say::Card(card.clone()));
+        }
+        match over.from {
+            Some((spot, text)) => self.written(card, &spot, &text, result, now),
+            None => match result {
+                Ok(()) => {}
+                Err(Not::Contested) => self.out.tell(words::CONTESTED),
+                Err(Not::Refused(why)) => self.out.tell(why),
+            },
+        }
+    }
+
+    /// What became of a text that someone saved.
+    fn written(&mut self, card: &Id, spot: &Spot, text: &str, result: Result<(), Not>, now: Now) {
+        let Some(sheet) = self.cards.get_mut(card) else {
+            // Nobody has it open. The words are kept, and this says why they are still there.
+            if let Err(Not::Refused(why)) = result {
+                self.out.tell(why);
+            }
+            return;
+        };
+        let there = sheet.saved(spot).is_some();
+        let ticks = now.ticks;
+        match result {
+            Ok(()) if matches!(spot, Spot::Comment | Spot::NewItem) => {
+                sheet.forms.sent(spot, text, ticks);
+            }
+            Ok(()) => sheet.forms.saved(spot, text, ticks),
+            Err(Not::Contested) if there => sheet.forms.set(spot, FormState::Contested, ticks),
+            Err(Not::Contested) => {
+                let why = FormState::Refused(REMOVED.to_owned());
+                sheet.forms.set(spot, why, ticks);
+            }
+            Err(Not::Refused(why)) => sheet.forms.set(spot, FormState::Refused(why), ticks),
+        }
+        self.out.say(Say::Card(card.clone()));
+    }
+
+    /// The card as it is now, after somebody else was faster, or for a change from the board.
+    pub(crate) fn card_again(&mut self, card: &Id, answer: Result<Card, Failure>, now: Now) {
+        let Some(edits) = self.edits.get_mut(card) else {
+            return;
+        };
+        edits.asking = false;
+        let beaten = edits.beaten.take();
+        let not = match (&answer, beaten) {
+            (Err(failure), _) => Some(failure.message.clone()),
+            // The conflict is about something else, such as a label that is gone.
+            (Ok(found), Some((revision, why))) if found.summary.revision == revision => Some(why),
+            (Ok(_), Some(_)) => {
+                edits.tries += 1;
+                (edits.tries >= TRIES).then(|| words::BUSY.to_owned())
+            }
+            (Ok(_), None) => None,
+        };
+        if let Ok(found) = answer {
+            let sheet = self.cards.get_mut(card);
+            match sheet.filter(|sheet| sheet.detail.is_some()) {
+                Some(sheet) => {
+                    if let Some(detail) = &mut sheet.detail {
+                        detail.received(found);
+                    }
+                    sheet.touch(now.ticks);
+                }
+                None => edits.base = Some(found),
+            }
+        }
+        if let Some(why) = not {
+            self.edited(card, Err(Not::Refused(why)), now);
+        }
+        self.go_edits(card, now);
+    }
+
+    // Texts of a card.
+
+    /// Someone typed here. It is kept on this device, and [`Boards::save`] sends it.
+    pub fn write(&mut self, card: &Id, spot: &Spot, text: String, now: Now) -> Out {
+        if let Some(sheet) = self.cards.get_mut(card)
+            && !sheet.fresh.is_gone()
+        {
+            let base = sheet.saved(spot).map(str::to_owned);
+            // Nothing can be written over what isn't known.
+            if base.is_some() || sheet.forms.get(spot).is_some() {
+                let base = base.unwrap_or_default();
+                sheet.forms.write(spot.clone(), &base, text, now.ticks);
+                self.out.say(Say::Card(card.clone()));
+            }
+        }
+        self.finish(now)
+    }
+
+    /// Throws away what someone wrote here. What the server has stays.
+    pub fn discard(&mut self, card: &Id, spot: &Spot, now: Now) -> Out {
+        if let Some(sheet) = self.cards.get_mut(card) {
+            sheet.forms.remove(spot, now.ticks);
+            self.out.say(Say::Card(card.clone()));
+        }
+        self.finish(now)
+    }
+
+    /// For a text that is contested: saves it in place of what somebody else wrote. They
+    /// have to have seen that.
+    pub fn replace(&mut self, card: &Id, spot: &Spot, now: Now) -> Out {
+        if let Some(sheet) = self.cards.get_mut(card)
+            && let Some(theirs) = sheet.saved(spot).map(str::to_owned)
+        {
+            sheet.forms.accept(spot, &theirs, now.ticks);
+        }
+        self.save(card, spot, now)
+    }
+
+    /// Sends what someone wrote here, but for a new comment. See [`Boards::comment`].
+    pub fn save(&mut self, card: &Id, spot: &Spot, now: Now) -> Out {
+        if let Err(why) = self.save_text(card, spot, now)
+            && let Some(sheet) = self.cards.get_mut(card)
+        {
+            let why = FormState::Refused(why);
+            sheet.forms.set(spot, why, now.ticks);
+            self.out.say(Say::Card(card.clone()));
+        }
+        self.finish(now)
+    }
+
+    fn save_text(&mut self, card: &Id, spot: &Spot, now: Now) -> Result<(), String> {
+        let Some(sheet) = self.cards.get_mut(card) else {
+            return Ok(());
+        };
+        let Some(form) = sheet.forms.get(spot) else {
+            return Ok(());
+        };
+        // One that is contested needs a decision first.
+        if matches!(form.state, FormState::Saving | FormState::Contested) {
+            return Ok(());
+        }
+        let writing = form.writing.clone();
+        let text = writing.text.clone();
+        let trimmed = Writing {
+            base: writing.base.clone(),
+            text: text.trim().to_owned(),
+        };
+        let change = match spot {
+            Spot::Comment => return Ok(()),
+            Spot::EditComment(comment) => {
+                let command = EditComment {
+                    comment: comment.clone(),
+                    body: text.clone(),
+                };
+                return self.say_comment(card, spot, text, command, now);
+            }
+            Spot::Title if trimmed.text.is_empty() => return Err(NO_TITLE.to_owned()),
+            Spot::Title => Change::Title(trimmed),
+            Spot::Notes => Change::Notes(writing),
+            Spot::Item(id) => Change::Item(ItemChange::Write {
+                id: id.clone(),
+                text: trimmed,
+            }),
+            Spot::NewItem if trimmed.text.is_empty() => return Ok(()),
+            Spot::NewItem => {
+                let id = self.new_id()?;
+                let text = trimmed.text;
+                Change::Item(ItemChange::Add { id, text })
+            }
+        };
+        self.edit(card, change, Some((spot.clone(), text)), now)?;
+        // Unless it is over already, because the card was that way.
+        let waits = self.edits.get(card).is_some_and(|edits| {
+            let mut queue = edits.queue.iter();
+            queue.any(|one| one.from.as_ref().is_some_and(|(own, _)| own == spot))
+        });
+        if waits && let Some(sheet) = self.cards.get_mut(card) {
+            sheet.forms.set(spot, FormState::Saving, now.ticks);
+        }
+        Ok(())
+    }
+
+    // Comments.
+
+    /// Sends the comment that someone wrote. `mentions` are the people whose names are in
+    /// it. It stays in its field until the server has it.
+    pub fn comment(&mut self, card: &Id, mentions: Vec<Id>, now: Now) -> Out {
+        let spot = Spot::Comment;
+        let form = self.cards.get(card).and_then(|sheet| sheet.form(&spot));
+        let Some(form) = form.filter(|form| form.state != FormState::Saving) else {
+            return self.finish(now);
+        };
+        let body = form.writing.text.clone();
+        if body.trim().is_empty() {
+            return self.finish(now);
+        }
+        let command = AddComment {
+            card: card.clone(),
+            body: body.clone(),
+            mentions,
+        };
+        if let Err(why) = self.say_comment(card, &spot, body, command, now)
+            && let Some(sheet) = self.cards.get_mut(card)
+        {
+            let why = FormState::Refused(why);
+            sheet.forms.set(&spot, why, now.ticks);
+        }
+        self.out.say(Say::Card(card.clone()));
+        self.finish(now)
+    }
+
+    fn say_comment(
+        &mut self,
+        card: &Id,
+        spot: &Spot,
+        text: String,
+        command: impl Into<Act>,
+        now: Now,
+    ) -> Result<(), String> {
+        self.may_card(card, now, |rights, own| match spot {
+            Spot::EditComment(id) => {
+                let all = self.cards.get(card).map(crate::Sheet::comments);
+                let comment = all.and_then(|all| all.iter().find(|one| one.id == *id));
+                comment.map_or(Err(Refusal::NotAllowed), |one| {
+                    rights.change_comment(one, own)
+                })
+            }
+            _ => rights.comment(own),
+        })?;
+        let over = text.chars().count();
+        let over = over.saturating_sub(aulora_api::board::MAX_COMMENT);
+        if over > 0 {
+            return Err(format!("This is {over} characters too long."));
+        }
+        let board = self.board_of(card).ok_or(words::NOT_HERE)?;
+        if let Some(sheet) = self.cards.get_mut(card) {
+            sheet.forms.set(spot, FormState::Saving, now.ticks);
+        }
+        let doing = Doing::Comment {
+            board,
+            card: card.clone(),
+            spot: spot.clone(),
+            text,
+        };
+        self.act(doing, command);
+        self.out.say(Say::Card(card.clone()));
+        Ok(())
+    }
+
+    /// A comment was on its way when the app ended. If it is there, nothing is left to do.
+    pub(crate) fn settle_unsure(&mut self, card: &Id, now: Now) {
+        let Some(sheet) = self.cards.get_mut(card) else {
+            return;
+        };
+        let Some(form) = sheet.forms.get(&Spot::Comment) else {
+            return;
+        };
+        if form.state != FormState::Unsure || sheet.fresh != Fresh::Now {
+            return;
+        }
+        let mut comments = sheet.comments().iter();
+        let last = comments.find(|own| own.author == self.me);
+        if last.is_some_and(|last| last.body.as_deref() == Some(form.writing.text.trim())) {
+            sheet.forms.remove(&Spot::Comment, now.ticks);
+            self.out.say(Say::Card(card.clone()));
+        }
+    }
+
+    pub fn delete_comment(&mut self, card: &Id, comment: &Id, now: Now) -> Out {
+        let all = self.cards.get(card).map(crate::Sheet::comments);
+        let own = all.and_then(|all| all.iter().find(|one| one.id == *comment));
+        let Some(own) = own.cloned() else {
+            return self.finish(now);
+        };
+        let may = self.may_card(card, now, |rights, card| rights.change_comment(&own, card));
+        let comment = comment.clone();
+        self.simple(card, may, DeleteComment { comment }, now)
+    }
+
+    // What needs no more than a click.
+
+    /// Marks the card until there is an answer. A second click does nothing.
+    fn simple(
+        &mut self,
+        card: &Id,
+        may: Result<(), &'static str>,
+        act: impl Into<Act>,
+        now: Now,
+    ) -> Out {
+        let act = Box::new(act.into());
+        if let Err(why) = may {
+            self.out.tell(why);
+        } else if let Some(board) = self.board_of(card)
+            && self.acts.values().all(|(_, own)| *own != act)
+        {
+            if let Some(open) = self.boards.get_mut(&board) {
+                open.wait(card);
+            }
+            self.out.say(Say::Board(board.clone()));
+            let card = Some(card.clone());
+            self.send(Doing::Simple { board, card }, act);
+        }
+        self.finish(now)
+    }
+
+    /// Archives a card, or brings it back.
+    pub fn archive_card(&mut self, card: &Id, archived: bool, now: Now) -> Out {
+        let may = self.may_card(card, now, |rights, _| rights.arrange());
+        let own = card.clone();
+        let command = ArchiveCard {
+            card: own,
+            archived,
+        };
+        self.simple(card, may, command, now)
+    }
+
+    /// For good, with its comments and files. Ask first.
+    pub fn delete_card(&mut self, card: &Id, now: Now) -> Out {
+        let may = self.may_card(card, now, |rights, _| rights.manage());
+        self.simple(card, may, DeleteCard { card: card.clone() }, now)
+    }
+
+    /// Starts the person's clock on this card.
+    pub fn start_timer(&mut self, card: &Id, now: Now) -> Out {
+        let may = self.may_card(card, now, |rights, own| rights.start_timer(own));
+        self.simple(card, may, StartTimer { card: card.clone() }, now)
+    }
+
+    pub fn stop_timer(&mut self, card: &Id, now: Now) -> Out {
+        let may = self.may_card(card, now, |rights, own| rights.stop_timer(own));
+        self.simple(card, may, StopTimer { card: card.clone() }, now)
+    }
+
+    /// Takes a file off a card. It is deleted if no other card has it. Ask first.
+    pub fn detach(&mut self, card: &Id, file: &Id, now: Now) -> Out {
+        let may = self.may_card(card, now, |rights, own| rights.edit(own));
+        let command = DetachFile {
+            card: card.clone(),
+            file: file.clone(),
+        };
+        self.simple(card, may, command, now)
+    }
+
+    // Boards.
+
+    /// Makes a board with the usual columns. [`Say::MadeBoard`] follows, or why not.
+    pub fn create_board(&mut self, name: &str, private: bool, members: Vec<Id>, now: Now) -> Out {
+        let name = name.trim().to_owned();
+        let act = Box::new(Act::from(CreateBoard {
+            name: name.clone(),
+            private,
+            members,
+        }));
+        if name.is_empty() {
+            self.out.tell(NO_NAME);
+        } else if let Err(why) = self.may_create(now) {
+            self.out.tell(why);
+        } else if self.acts.values().all(|(_, own)| *own != act) {
+            self.send(Doing::NewBoard, act);
+        }
+        self.finish(now)
+    }
+
+    /// Archives a board, or brings it back.
+    pub fn archive_board(&mut self, board: &Id, archived: bool, now: Now) -> Out {
+        let own = board.clone();
+        let command = ArchiveBoard {
+            board: own,
+            archived,
+        };
+        self.end_board(board, command, now)
+    }
+
+    /// For good, with everything on it. Ask first.
+    pub fn delete_board(&mut self, board: &Id, now: Now) -> Out {
+        let own = board.clone();
+        self.end_board(board, DeleteBoard { board: own }, now)
+    }
+
+    fn end_board(&mut self, board: &Id, act: impl Into<Act>, now: Now) -> Out {
+        let act = Box::new(act.into());
+        if let Err(why) = self.may(board, now, |rights| rights.manage()) {
+            self.out.tell(why);
+        } else if self.acts.values().all(|(_, own)| *own != act) {
+            let (board, card) = (board.clone(), None);
+            self.send(Doing::Simple { board, card }, act);
+        }
+        self.finish(now)
+    }
+
+    /// Changes something about a board with a click. [`Boards::save_board`] is for texts.
+    pub fn set(&mut self, board: &Id, setting: Setting, now: Now) -> Out {
+        if let Err(why) = self.setting(board, setting, None, now) {
+            self.out.tell(why);
+        }
+        self.finish(now)
+    }
+
+    fn setting(
+        &mut self,
+        board: &Id,
+        setting: Setting,
+        spot: Option<BoardSpot>,
+        now: Now,
+    ) -> Result<(), String> {
+        let shares = matches!(setting, Setting::Share { .. });
+        self.may(board, now, |rights| {
+            if shares {
+                rights.share()
+            } else {
+                rights.change_board()
+            }
+        })?;
+        let Some(open) = self.boards.get_mut(board) else {
+            return Ok(());
+        };
+        if let Some(live) = &open.live {
+            // The server says so too, and this is faster.
+            match &setting {
+                Setting::RemoveColumn { id } if any_card(live, |card| card.column == *id) => {
+                    return Err(COLUMN_USED.to_owned());
+                }
+                Setting::RemoveLabel { id } if any_card(live, |card| card.labels.contains(id)) => {
+                    return Err(LABEL_USED.to_owned());
+                }
+                _ => {}
+            }
+        }
+        if let Some(spot) = &spot {
+            open.forms.set(spot, FormState::Saving, now.ticks);
+        }
+        open.changing.push_back(Changing {
+            setting,
+            spot,
+            tries: 0,
+        });
+        self.out.say(Say::Board(board.clone()));
+        self.go_settings(board, now);
+        Ok(())
+    }
+
+    pub(crate) fn go_settings(&mut self, board: &Id, now: Now) {
+        while let Some(open) = self.boards.get_mut(board) {
+            let (Some(live), Some(first)) = (&open.live, open.changing.front()) else {
+                return;
+            };
+            match &open.sent {
+                Sent::Away => return,
+                // What it waits for hasn't come yet.
+                Sent::Beaten { revision, .. } if live.board().revision <= *revision => return,
+                _ => {}
+            }
+            let next = first.setting.over(live.board());
+            open.sent = Sent::Nothing;
+            match next {
+                settings::Next::Send(act) => {
+                    open.sent = Sent::Away;
+                    self.send(Doing::Setting(board.clone()), act);
+                    return;
+                }
+                settings::Next::Nothing => self.was_set(board, Ok(()), now),
+                settings::Next::Contested => self.was_set(board, Err(Not::Contested), now),
+            }
+        }
+    }
+
+    /// The first change of the settings is over.
+    fn was_set(&mut self, board: &Id, result: Result<(), Not>, now: Now) {
+        let Some(open) = self.boards.get_mut(board) else {
+            return;
+        };
+        open.sent = Sent::Nothing;
+        let Some(over) = open.changing.pop_front() else {
+            return;
+        };
+        self.out.say(Say::Board(board.clone()));
+        let Some(spot) = over.spot else {
+            match result {
+                Ok(()) => {}
+                Err(Not::Contested) => self.out.tell(words::CONTESTED),
+                Err(Not::Refused(why)) => self.out.tell(why),
+            }
+            return;
+        };
+        let there = open.saved(&spot).is_some();
+        let text = match open.forms.get(&spot) {
+            Some(form) => form.writing.text.clone(),
+            None => return,
+        };
+        let ticks = now.ticks;
+        match result {
+            Ok(()) => {
+                let sent = match &over.setting {
+                    Setting::Name(own) | Setting::Description(own) => &own.text,
+                    Setting::RenameColumn { name, .. } | Setting::RenameLabel { name, .. } => {
+                        &name.text
+                    }
+                    Setting::AddColumn { name, .. } | Setting::AddLabel { name, .. } => name,
+                    _ => &text,
+                };
+                // Blanks around it don't count as something new.
+                let sent = if text.trim() == sent { &text } else { sent };
+                if matches!(spot, BoardSpot::NewColumn | BoardSpot::NewLabel) {
+                    open.forms.sent(&spot, sent, ticks);
+                } else {
+                    open.forms.saved(&spot, sent, ticks);
+                }
+            }
+            Err(Not::Contested) if there => {
+                open.forms.set(&spot, FormState::Contested, ticks);
+            }
+            Err(Not::Contested) => {
+                let why = FormState::Refused(REMOVED.to_owned());
+                open.forms.set(&spot, why, ticks);
+            }
+            Err(Not::Refused(why)) => {
+                open.forms.set(&spot, FormState::Refused(why), ticks);
+            }
+        }
+    }
+
+    /// A conflict that no newer board followed is about something else.
+    pub(crate) fn give_up_settings(&mut self, now: Now) {
+        let late =
+            |open: &&Open| matches!(open.sent, Sent::Beaten { until, .. } if until <= now.ticks);
+        let late: Vec<Id> = self
+            .boards
+            .values()
+            .filter(late)
+            .map(|o| o.id.clone())
+            .collect();
+        for board in late {
+            let sent = self
+                .boards
+                .get_mut(&board)
+                .map(|o| std::mem::take(&mut o.sent));
+            if let Some(Sent::Beaten { why, .. }) = sent {
+                self.was_set(&board, Err(Not::Refused(why)), now);
+                self.go_settings(&board, now);
+            }
+        }
+    }
+
+    // Texts of a board.
+
+    /// As [`Boards::write`], for a text of the board.
+    pub fn write_board(&mut self, board: &Id, spot: &BoardSpot, text: String, now: Now) -> Out {
+        if let Some(open) = self.boards.get_mut(board)
+            && !open.fresh.is_gone()
+        {
+            let base = open.saved(spot).map(str::to_owned);
+            if base.is_some() || open.forms.get(spot).is_some() {
+                let base = base.unwrap_or_default();
+                open.forms.write(spot.clone(), &base, text, now.ticks);
+                self.out.say(Say::Board(board.clone()));
+            }
+        }
+        self.finish(now)
+    }
+
+    pub fn discard_board(&mut self, board: &Id, spot: &BoardSpot, now: Now) -> Out {
+        if let Some(open) = self.boards.get_mut(board) {
+            open.forms.remove(spot, now.ticks);
+            self.out.say(Say::Board(board.clone()));
+        }
+        self.finish(now)
+    }
+
+    /// As [`Boards::replace`], for a text of the board.
+    pub fn replace_board(&mut self, board: &Id, spot: &BoardSpot, now: Now) -> Out {
+        if let Some(open) = self.boards.get_mut(board)
+            && let Some(theirs) = open.saved(spot).map(str::to_owned)
+        {
+            open.forms.accept(spot, &theirs, now.ticks);
+        }
+        self.save_board(board, spot, now)
+    }
+
+    /// Sends what someone wrote here. For [`BoardSpot::NewCard`] the field is empty at once,
+    /// for the next one, and the card stands at the end of its column.
+    pub fn save_board(&mut self, board: &Id, spot: &BoardSpot, now: Now) -> Out {
+        if let Err(why) = self.save_board_text(board, spot, now)
+            && let Some(open) = self.boards.get_mut(board)
+        {
+            let why = FormState::Refused(why);
+            open.forms.set(spot, why, now.ticks);
+            self.out.say(Say::Board(board.clone()));
+        }
+        self.finish(now)
+    }
+
+    fn save_board_text(&mut self, board: &Id, spot: &BoardSpot, now: Now) -> Result<(), String> {
+        let form = self.boards.get(board).and_then(|open| open.form(spot));
+        let Some(form) = form else {
+            return Ok(());
+        };
+        if matches!(form.state, FormState::Saving | FormState::Contested) {
+            return Ok(());
+        }
+        let writing = Writing {
+            base: form.writing.base.clone(),
+            text: form.writing.text.trim().to_owned(),
+        };
+        if writing.text.is_empty() && *spot != BoardSpot::Description {
+            return Err(NO_NAME.to_owned());
+        }
+        let setting = match spot {
+            BoardSpot::NewCard(column) => return self.add_card(board, column, writing.text, now),
+            BoardSpot::Name => Setting::Name(writing),
+            BoardSpot::Description => Setting::Description(writing),
+            BoardSpot::Column(id) => Setting::RenameColumn {
+                id: id.clone(),
+                name: writing,
+            },
+            BoardSpot::NewColumn => Setting::AddColumn {
+                id: self.new_id()?,
+                name: writing.text,
+            },
+            BoardSpot::Label(id) => Setting::RenameLabel {
+                id: id.clone(),
+                name: writing,
+            },
+            BoardSpot::NewLabel => Setting::AddLabel {
+                id: self.new_id()?,
+                name: writing.text,
+                color: None,
+            },
+        };
+        self.setting(board, setting, Some(spot.clone()), now)
+    }
+
+    // New cards.
+
+    fn add_card(
+        &mut self,
+        board: &Id,
+        column: &str,
+        title: String,
+        now: Now,
+    ) -> Result<(), String> {
+        self.may(board, now, |rights| rights.arrange())?;
+        let number = self.number();
+        let Some(open) = self.boards.get_mut(board) else {
+            return Ok(());
+        };
+        let Some(live) = &open.live else {
+            return Err(words::NOT_HERE.to_owned());
+        };
+        let own = live.board().columns.iter().find(|own| own.id == column);
+        let own = own.ok_or(REMOVED)?;
+        let coming = open.making.iter().filter(|new| new.column == column);
+        let limit = own.wip_limit.map_or(usize::MAX, |limit| limit as usize);
+        if live.column(column).len() + coming.count() >= limit {
+            return Err(words::FULL.to_owned());
+        }
+        let spot = BoardSpot::NewCard(column.to_owned());
+        open.forms.remove(&spot, now.ticks);
+        open.making.push(NewCard {
+            number,
+            column: column.to_owned(),
+            title,
+            problem: None,
+        });
+        self.make_card(board, number);
+        Ok(())
+    }
+
+    fn make_card(&mut self, board: &Id, number: u64) {
+        let Some(open) = self.boards.get_mut(board) else {
+            return;
+        };
+        let Some(new) = open.making.iter_mut().find(|new| new.number == number) else {
+            return;
+        };
+        new.problem = None;
+        // An address of GitHub becomes a card that points there.
+        let link = github_link(&new.title).map(|_| new.title.clone());
+        let command = CreateCard {
+            board: board.clone(),
+            column: new.column.clone(),
+            title: words::github_name(&new.title),
+            github_link: link,
+        };
+        let board = board.clone();
+        self.out.say(Say::Board(board.clone()));
+        self.act(Doing::NewCard { board, number }, command);
+    }
+
+    /// Tries again to make a card that the server didn't take.
+    pub fn retry_card(&mut self, board: &Id, number: u64, now: Now) -> Out {
+        let open = self.boards.get(board);
+        let failed = open.and_then(|open| open.new_card(number));
+        if failed.is_some_and(|new| new.problem.is_some()) {
+            self.make_card(board, number);
+        }
+        self.finish(now)
+    }
+
+    /// Throws such a card away.
+    pub fn drop_card(&mut self, board: &Id, number: u64, now: Now) -> Out {
+        if let Some(open) = self.boards.get_mut(board) {
+            open.making
+                .retain(|new| new.number != number || new.problem.is_none());
+            self.out.say(Say::Board(board.clone()));
+        }
+        self.finish(now)
+    }
+
+    // Files.
+
+    /// Adds a file to a card. [`Boards::uploads`] says how far it is. Nothing if they may not.
+    pub fn attach(&mut self, card: &Id, picked: Picked, now: Now) -> (Option<u64>, Out) {
+        let may = self.may_card(card, now, |rights, own| rights.attach(own));
+        let board = self.board_of(card);
+        let (Ok(()), Some(board)) = (may, board) else {
+            self.out.tell(may.err().unwrap_or(words::NOT_HERE));
+            self.out.wants.push(Want::Free(picked.source));
+            return (None, self.finish(now));
+        };
+        let number = self.number();
+        self.uploads
+            .push(Sending::new(number, board, card.clone(), picked));
+        self.out.say(Say::Card(card.clone()));
+        (Some(number), self.finish(now))
+    }
+
+    /// Stops a file that isn't on its card yet, or takes one away that failed.
+    pub fn stop(&mut self, file: u64, now: Now) -> Out {
+        self.stop_uploads(|own| own.number == file);
+        self.finish(now)
+    }
+
+    /// Sends a file once more that failed.
+    pub fn retry(&mut self, file: u64, now: Now) -> Out {
+        self.with_upload(file, now, Sending::again);
+        self.finish(now)
+    }
+
+    pub(crate) fn stop_uploads(&mut self, which: impl Fn(&Sending) -> bool) {
+        let all = std::mem::take(&mut self.uploads);
+        for mut own in all {
+            if !which(&own) {
+                self.uploads.push(own);
+                continue;
+            }
+            if let Some(discard) = own.on_server() {
+                self.act(Doing::Discard, discard);
+            }
+            self.out.say(Say::Card(own.card));
+            self.out.wants.push(Want::Free(own.picked.source));
+        }
+    }
+
+    pub(crate) fn with_upload(&mut self, file: u64, now: Now, change: impl FnOnce(&mut Sending)) {
+        if let Some(own) = self.uploads.iter_mut().find(|own| own.number == file) {
+            change(own);
+            own.look(now.ticks);
+            self.out.say(Say::Card(own.card.clone()));
+        }
+    }
+
+    pub(crate) fn go_uploads(&mut self, now: Now) {
+        if !self.online {
+            return;
+        }
+        let mut moves = vec![];
+        for own in &mut self.uploads {
+            while let Some(next) = own.next(now.ticks) {
+                moves.push((own.number, next));
+            }
+        }
+        for (number, next) in moves {
+            match next {
+                uploads::Move::Read(read) => self.out.wants.push(Want::Read(read)),
+                uploads::Move::Ask(question) => {
+                    if let crate::Question::GetProgress(own) = &question {
+                        let asked = Asked::Upload(number, own.id.clone());
+                        self.ask(asked, question);
+                    }
+                }
+                uploads::Move::Act(act) => {
+                    let doing = match &*act {
+                        Act::Start(_) => Doing::Start(number),
+                        Act::Finish(own) => Doing::Finish(number, own.id.clone()),
+                        _ => Doing::Attach(number),
+                    };
+                    self.send(doing, act);
+                }
+            }
+        }
+    }
+
+    /// The bytes of a [`Want::Read`], or nothing if they can't be read any more.
+    pub fn read(&mut self, read: Read, bytes: Option<Bytes>, now: Now) -> Out {
+        // A file that is shorter by now is another one.
+        let length = read.bytes.end - read.bytes.start;
+        let bytes = bytes.filter(|bytes| bytes.0.len() as u64 == length);
+        let mut all = self.uploads.iter_mut();
+        let own = all.find(|own| own.number == read.file && own.has(&read.upload));
+        let Some(own) = own else {
+            return self.finish(now);
+        };
+        if let Some(bytes) = bytes {
+            let put = self.number();
+            let path = read.path.clone();
+            self.puts.insert(put, read);
+            self.out.wants.push(Want::Put { put, path, bytes });
+        } else {
+            let gone = own.unreadable();
+            self.out.say(Say::Card(own.card.clone()));
+            if let Some(gone) = gone {
+                self.act(Doing::Discard, gone);
+            }
+        }
+        self.finish(now)
+    }
+
+    /// What came of a [`Want::Put`].
+    pub fn arrived(&mut self, put: u64, result: Result<(), Failure>, now: Now) -> Out {
+        if let Some(read) = self.puts.remove(&put) {
+            self.with_upload(read.file, now, |own| {
+                if let Some(upload) = own.upload(&read.upload) {
+                    match &result {
+                        Ok(()) => upload.arrived(read.piece),
+                        Err(failure) => {
+                            let trouble = Trouble::of(Some(failure));
+                            upload.failed(Some(read.piece), trouble, now.ticks);
+                        }
+                    }
+                }
+            });
+        }
+        self.finish(now)
+    }
+
+    // Answers.
+
+    /// What came of a [`Want::Change`]: what the server returned, or why not.
+    pub fn done(&mut self, act: u64, result: Result<Value, Failure>, now: Now) -> Out {
+        if let Some((doing, act)) = self.acts.remove(&act) {
+            self.did(doing, &act, result, now);
+        }
+        self.finish(now)
+    }
+
+    fn did(&mut self, doing: Doing, act: &Act, result: Result<Value, Failure>, now: Now) {
+        match doing {
+            Doing::Move { board, sent } => {
+                if let Some(open) = self.boards.get_mut(&board) {
+                    if let Some(live) = &mut open.live {
+                        live.answered(&sent, result.is_ok());
+                    }
+                    open.answered(&sent.card);
+                    self.out.say(Say::Board(board));
+                }
+                self.explain(result);
+            }
+            Doing::Edit { card, .. } => self.card_saved(&card, result, now),
+            Doing::Setting(board) => self.board_saved(&board, act, result, now),
+            Doing::NewCard { board, number } => {
+                let Some(open) = self.boards.get_mut(&board) else {
+                    return;
+                };
+                match result {
+                    Ok(_) => open.making.retain(|new| new.number != number),
+                    Err(failure) => {
+                        let mut making = open.making.iter_mut();
+                        if let Some(new) = making.find(|new| new.number == number) {
+                            new.problem = Some(failure.message);
+                        }
+                    }
+                }
+                self.out.say(Say::Board(board));
+            }
+            Doing::NewBoard => match result {
+                Ok(value) => {
+                    if let Some(board) = output::<Id>(value) {
+                        self.out.say(Say::MadeBoard(board));
+                    }
+                }
+                failed => self.explain(failed),
+            },
+            Doing::Comment {
+                card, spot, text, ..
+            } => {
+                let result = result.map(|_| ());
+                let result = result.map_err(|failure| Not::Refused(failure.message));
+                self.written(&card, &spot, &text, result, now);
+            }
+            Doing::Simple { board, card } => {
+                if let (Some(open), Some(card)) = (self.boards.get_mut(&board), card) {
+                    open.answered(&card);
+                }
+                self.out.say(Say::Board(board));
+                self.explain(result);
+            }
+            Doing::Start(number) => {
+                let started = result.map(output::<Started>);
+                self.with_upload(number, now, |own| match started {
+                    Ok(Some(started)) => own.started(&started),
+                    Ok(None) => own.failed(Trouble::Later(None), now.ticks),
+                    Err(failure) => own.failed(Trouble::of(Some(&failure)), now.ticks),
+                });
+            }
+            Doing::Finish(number, id) => self.with_upload(number, now, |own| match &result {
+                Ok(_) => own.finished(&id),
+                Err(failure) => {
+                    if let Some(upload) = own.upload(&id) {
+                        upload.failed(None, Trouble::of(Some(failure)), now.ticks);
+                    }
+                }
+            }),
+            Doing::Attach(number) => match result {
+                Ok(_) => {
+                    let mut all = self.uploads.iter();
+                    if let Some(at) = all.position(|own| own.number == number) {
+                        let own = self.uploads.remove(at);
+                        self.out.say(Say::Card(own.card));
+                        self.out.wants.push(Want::Free(own.picked.source));
+                    }
+                }
+                Err(failure) => self.with_upload(number, now, |own| {
+                    own.failed(Trouble::of(Some(&failure)), now.ticks);
+                }),
+            },
+            Doing::Discard => {}
+        }
+    }
+
+    fn explain(&mut self, result: Result<Value, Failure>) {
+        if let Err(failure) = result {
+            self.out.tell(failure.message);
+        }
+    }
+
+    fn card_saved(&mut self, card: &Id, result: Result<Value, Failure>, now: Now) {
+        let Some(edits) = self.edits.get_mut(card) else {
+            return;
+        };
+        let Some(sent) = edits.sent.take() else {
+            return;
+        };
+        match result {
+            Ok(value) => {
+                // Whoever has it open knows the next revision, and others ask for it.
+                edits.base = None;
+                let sheet = self.cards.get_mut(card);
+                if let (Some(sheet), Some(revision)) = (sheet, output::<i64>(value))
+                    && let Some(detail) = &mut sheet.detail
+                {
+                    detail.saved(&sent, revision);
+                }
+                self.edited(card, Ok(()), now);
+            }
+            Err(failure) if failure.code == Code::Conflict => {
+                edits.beaten = Some((sent.revision, failure.message));
+                edits.asking = true;
+                self.ask(Asked::Card(card.clone()), GetCard { card: card.clone() });
+                return;
+            }
+            Err(failure) => self.edited(card, Err(Not::Refused(failure.message)), now),
+        }
+        self.go_edits(card, now);
+    }
+
+    fn board_saved(&mut self, board: &Id, act: &Act, result: Result<Value, Failure>, now: Now) {
+        let Some(open) = self.boards.get_mut(board) else {
+            return;
+        };
+        let revision = match act {
+            Act::UpdateBoard(change) => change.revision,
+            Act::ShareBoard(change) => change.revision,
+            _ => return,
+        };
+        match result {
+            Ok(value) => {
+                if let (Act::UpdateBoard(change), Some(revision)) = (act, output::<i64>(value)) {
+                    open.board_saved(change, revision);
+                }
+                self.was_set(board, Ok(()), now);
+            }
+            Err(failure) if failure.code == Code::Conflict => {
+                let tries = open.changing.front_mut().map_or(0, |first| {
+                    first.tries += 1;
+                    first.tries
+                });
+                if tries >= TRIES {
+                    let why = Not::Refused(words::BUSY.to_owned());
+                    self.was_set(board, Err(why), now);
+                } else {
+                    open.sent = Sent::Beaten {
+                        revision,
+                        why: failure.message,
+                        until: now.ticks + LATE,
+                    };
+                }
+            }
+            Err(failure) => self.was_set(board, Err(Not::Refused(failure.message)), now),
+        }
+        self.go_settings(board, now);
+    }
+}

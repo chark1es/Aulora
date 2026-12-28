@@ -1,0 +1,369 @@
+//! The boards of one account, for all of its tabs and windows. `aulora-boards` decides what
+//! happens. This carries it out over what the app gives to features.
+
+use std::{
+    collections::BTreeMap,
+    io,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use aulora_account::{Accounts, Bytes, Now as Clock};
+use aulora_api::{
+    Id,
+    attachments::{Get, PART, Variant},
+};
+use aulora_boards::{
+    Boards, Cabinet, Carrier, FileInfo, Now, Out, Picked, Read, Rescued, Say, Step,
+};
+use aulora_feature::Access;
+use gpui::{
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription,
+    Task, WeakEntity,
+};
+
+const NOT_SAVED: &str = "This file couldn’t be saved there.";
+const NOT_LOADED: &str = "This file couldn’t be loaded. Try again.";
+/// How often a part of a file is asked for again. Its address ends after some minutes.
+const TRIES: u32 = 3;
+
+/// What only the app does with files of this computer. All of it can take a while, so it is
+/// called away from the interface.
+pub trait Disk: Send + Sync + 'static {
+    /// Looks at a file that someone chose.
+    ///
+    /// # Errors
+    ///
+    /// Words for the person.
+    fn pick(&self, path: &Path) -> Result<Picked, String>;
+    /// These bytes of it, by [`Picked::source`], or of its small picture. Nothing if it isn't
+    /// there any more, or is another one.
+    fn read(&self, source: &str, variant: Variant, bytes: &Range<u64>) -> Option<Bytes>;
+    /// Begins to write a file.
+    ///
+    /// # Errors
+    ///
+    /// If it can't be written there.
+    fn save(&self, target: PathBuf) -> io::Result<Box<dyn Save>>;
+}
+
+/// A file that appears once all of it is there, and never if this is dropped before.
+pub trait Save: Send {
+    /// # Errors
+    ///
+    /// Such as a disk that is full.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// # Errors
+    ///
+    /// The same.
+    fn finish(self: Box<Self>) -> io::Result<()>;
+}
+
+/// How a file is being saved to this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Saving {
+    Going { done: u64, all: u64 },
+    Done,
+    Failed(SharedString),
+}
+
+/// Something for the views, as `aulora-boards` said it.
+pub struct Said(pub Say);
+
+impl EventEmitter<Said> for Model {}
+
+pub struct Model {
+    access: Access,
+    /// Nothing without the account.
+    carrier: Option<Carrier>,
+    cabinet: Arc<Mutex<Cabinet>>,
+    /// Until something has to be done again.
+    _wake: Option<Task<()>>,
+    disk: Arc<dyn Disk>,
+    /// Files on their way to this computer, or there.
+    saving: BTreeMap<Id, Saving>,
+    /// Words that can't be saved any more, until someone has dealt with them.
+    rescued: Vec<Rescued>,
+    _hears: Subscription,
+}
+
+impl Model {
+    /// The one of this account, which every tab shares.
+    pub fn of(access: &Access, disk: &Arc<dyn Disk>, cx: &mut App) -> Entity<Self> {
+        let (own, disk) = (access.clone(), disk.clone());
+        access.share("boards", cx, move |cx| Self::new(own, disk, cx))
+    }
+
+    fn new(access: Access, disk: Arc<dyn Disk>, cx: &mut Context<Self>) -> Self {
+        let hears = access.hear(cx, |this: &mut Self, told, cx| {
+            this.drive(cx, |carrier, accounts, now| {
+                carrier.told(accounts, told, now)
+            });
+        });
+        let mut this = Self {
+            access,
+            carrier: None,
+            cabinet: Arc::default(),
+            _wake: None,
+            disk,
+            saving: BTreeMap::new(),
+            rescued: vec![],
+            _hears: hears,
+        };
+        let number = this.access.number();
+        let made = this.access.run(cx, |accounts, now| {
+            match Carrier::new(accounts, number, now) {
+                Some((carrier, mut step)) => {
+                    let dos = std::mem::take(&mut step.dos);
+                    (Some((carrier, step)), dos)
+                }
+                None => (None, vec![]),
+            }
+        });
+        if let Some((carrier, step)) = made.flatten() {
+            this.carrier = Some(carrier);
+            this.follow(step, cx);
+        }
+        this
+    }
+
+    pub fn access(&self) -> &Access {
+        &self.access
+    }
+
+    /// Everything there is to show. Nothing once nobody is signed in there any more.
+    pub fn boards(&self, cx: &App) -> Option<&Boards> {
+        self.access.workspace(cx)?;
+        self.carrier.as_ref().map(Carrier::boards)
+    }
+
+    /// The clocks, as the shared rules want them.
+    pub fn now(&self, cx: &App) -> Now {
+        Now {
+            ticks: self.access.now(cx).ticks,
+            server: self.access.server_time(cx),
+        }
+    }
+
+    /// What someone is called, and `…` until that is known.
+    pub fn name(&self, person: &Id, cx: &App) -> SharedString {
+        let account = self.access.workspace(cx);
+        let name = account.map_or("…", |account| account.lists.called(person));
+        name.to_owned().into()
+    }
+
+    /// Whether something would be lost if the app ended now.
+    pub fn busy(&self, cx: &App) -> bool {
+        self.boards(cx).is_some_and(Boards::is_busy)
+    }
+
+    pub fn rescued(&self) -> &[Rescued] {
+        &self.rescued
+    }
+
+    /// Someone has copied them, or doesn't need them.
+    pub fn forget_rescued(&mut self, cx: &mut Context<Self>) {
+        self.rescued.clear();
+        cx.notify();
+    }
+
+    /// Does something with the boards.
+    pub fn with(&mut self, cx: &mut Context<Self>, call: impl FnOnce(&mut Boards, Now) -> Out) {
+        self.drive(cx, |carrier, accounts, now| {
+            carrier.with(accounts, now, call)
+        });
+    }
+
+    fn drive(
+        &mut self,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut Carrier, &mut Accounts, Clock) -> Step,
+    ) {
+        if self.access.workspace(cx).is_none() {
+            // Nobody is signed in there any more, so nothing of it may stay.
+            (self.carrier, self._wake) = (None, None);
+            self.rescued.clear();
+            self.saving.clear();
+            return cx.notify();
+        }
+        let Some(carrier) = &mut self.carrier else {
+            return;
+        };
+        let step = self.access.run(cx, |accounts, now| {
+            let mut step = call(carrier, accounts, now);
+            let dos = std::mem::take(&mut step.dos);
+            (step, dos)
+        });
+        if let Some(step) = step {
+            self.follow(step, cx);
+        }
+    }
+
+    /// Does everything of a step but its requests, which are on their way already.
+    fn follow(&mut self, step: Step, cx: &mut Context<Self>) {
+        if !step.jobs.is_empty() {
+            self.keep(step.jobs, cx);
+        }
+        for read in step.reads {
+            self.read(read, cx);
+        }
+        for say in step.says {
+            if let Say::Rescue(words) = &say {
+                self.rescued.extend(words.iter().cloned());
+            }
+            cx.emit(Said(say));
+        }
+        self._wake = step.wake.map(|after| {
+            cx.spawn(async move |this, cx| {
+                let after = Duration::from_millis(after);
+                cx.background_executor().timer(after).await;
+                let _ = this.update(cx, |this, cx| this.drive(cx, Carrier::tick));
+            })
+        });
+        cx.notify();
+    }
+
+    /// Hands work to the thread of the store.
+    fn keep(&self, jobs: Vec<aulora_boards::Job>, cx: &mut Context<Self>) {
+        let cabinet = self.cabinet.clone();
+        let without: Vec<_> = jobs.iter().filter_map(|job| job.without_store()).collect();
+        let done = self.access.store(
+            move |store| {
+                let mut cabinet = cabinet.lock().unwrap_or_else(PoisonError::into_inner);
+                let backs = jobs.into_iter().filter_map(|job| cabinet.run(store, job));
+                backs.collect::<Vec<_>>()
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            // A device that can't keep anything still shows what the server says.
+            let backs = done.await.unwrap_or(without);
+            for back in backs {
+                let _ = this.update(cx, |this, cx| {
+                    this.drive(cx, |carrier, accounts, now| {
+                        carrier.back(accounts, back, now)
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    // Files.
+
+    /// Reads a part of a file that someone added, away from the interface.
+    fn read(&self, read: Read, cx: &mut Context<Self>) {
+        let (disk, wanted) = (self.disk.clone(), read.clone());
+        let part =
+            cx.background_spawn(
+                async move { disk.read(&wanted.source, wanted.variant, &wanted.bytes) },
+            );
+        cx.spawn(async move |this, cx| {
+            let bytes = part.await;
+            let _ = this.update(cx, |this, cx| {
+                this.with(cx, |boards, now| boards.read(read, bytes, now));
+            });
+        })
+        .detach();
+    }
+
+    /// Puts files of this computer on a card.
+    pub fn attach(&mut self, card: &Id, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for path in paths {
+            let (disk, card) = (self.disk.clone(), card.clone());
+            let picked = cx.background_spawn(async move { disk.pick(&path) });
+            cx.spawn(async move |this, cx| {
+                let picked = picked.await;
+                let _ = this.update(cx, |this, cx| match picked {
+                    Ok(picked) => this.with(cx, |boards, now| {
+                        let (_, out) = boards.attach(&card, picked, now);
+                        out
+                    }),
+                    Err(why) => cx.emit(Said(Say::Tell(why))),
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub fn saving(&self, file: &Id) -> Option<&Saving> {
+        self.saving.get(file)
+    }
+
+    fn saves(&mut self, file: &Id, how: Saving, cx: &mut Context<Self>) {
+        self.saving.insert(file.clone(), how);
+        cx.notify();
+    }
+
+    /// Saves a file of a card where someone chose.
+    pub fn save(&mut self, file: &FileInfo, target: PathBuf, cx: &mut Context<Self>) {
+        let (id, all) = (file.id.clone(), file.size);
+        self.saves(&id, Saving::Going { done: 0, all }, cx);
+        let disk = self.disk.clone();
+        cx.spawn(async move |this, cx| {
+            let how = match saved(&this, &id, all, disk, target, cx).await {
+                Ok(()) => Saving::Done,
+                Err(why) => Saving::Failed(why.into()),
+            };
+            let _ = this.update(cx, |this, cx| this.saves(&id, how, cx));
+        })
+        .detach();
+    }
+}
+
+/// Loads a file part by part, and never has more than one of them in memory.
+async fn saved(
+    model: &WeakEntity<Model>,
+    id: &Id,
+    all: u64,
+    disk: Arc<dyn Disk>,
+    target: PathBuf,
+    cx: &mut AsyncApp,
+) -> Result<(), &'static str> {
+    let begun = cx.background_spawn(async move { disk.save(target) });
+    let mut save = begun.await.map_err(|_| NOT_SAVED)?;
+    let mut address: Option<String> = None;
+    let (mut from, mut tries) = (0, 0);
+    while from < all {
+        let to = (from + PART).min(all);
+        let asks = model.update(cx, |model, cx| {
+            let access = model.access.clone();
+            match &address {
+                Some(address) => Ok(access.fetch(address, Some(from..to), cx)),
+                None => Err(access.ask(
+                    &Get {
+                        ids: vec![id.clone()],
+                    },
+                    cx,
+                )),
+            }
+        });
+        let bytes = match asks.map_err(|_| NOT_LOADED)? {
+            Ok(part) => part.await.ok().filter(|bytes| !bytes.0.is_empty()),
+            Err(asked) => {
+                let found = asked.await.map_err(|_| NOT_LOADED)?;
+                let found = found.into_iter().next().ok_or(NOT_LOADED)?;
+                address = Some(found.url);
+                continue;
+            }
+        };
+        let Some(bytes) = bytes else {
+            // The address can be too old by now.
+            (address, tries) = (None, tries + 1);
+            if tries > TRIES {
+                return Err(NOT_LOADED);
+            }
+            continue;
+        };
+        (from, tries) = (from + bytes.0.len() as u64, 0);
+        let wrote = cx.background_spawn(async move { save.write(&bytes.0).map(|()| save) });
+        save = wrote.await.map_err(|_| NOT_SAVED)?;
+        let done = Saving::Going { done: from, all };
+        let shown = model.update(cx, |model, cx| model.saves(id, done, cx));
+        shown.map_err(|_| NOT_LOADED)?;
+    }
+    let done = cx.background_spawn(async move { save.finish() });
+    done.await.map_err(|_| NOT_SAVED)
+}
