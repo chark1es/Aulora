@@ -6,9 +6,9 @@ use aulora_api::{
     Failure, Id,
     connections::{Connection, Connections, Disconnect, Service, State},
     files::{
-        AddGoogle, AffectedLink, CopyGoogle, FilePlace, Format, GetGoogleFiles, GetNotices,
-        GetPicked, GetTerms, GoogleFile, Import, Link, Notice, Once, Person, Picked,
-        PreviewDisconnect, RefreshCopy, RemoveGoogle, Terms,
+        AddGoogle, AffectedLink, CopyGoogle, DriveHistory, FilePlace, Format, GetDriveHistory,
+        GetGoogleFiles, GetNotices, GetPicked, GetTerms, GoogleFile, Import, Link, Notice, Once,
+        Person, Picked, PreviewDisconnect, RefreshCopy, RemoveGoogle, Terms,
     },
 };
 use aulora_client_files::save::Work;
@@ -31,6 +31,8 @@ pub struct Google {
     picks: Option<Vec<Picked>>,
     picking: bool,
     terms: Option<Terms>,
+    /// Of the picked file that somebody may link, by Drive's ID. Nothing if Drive didn't say.
+    history: Option<(String, Option<DriveHistory>)>,
     affected: Option<Vec<AffectedLink>>,
     notices: Vec<Notice>,
 }
@@ -63,6 +65,13 @@ impl Google {
     /// To be shown in full before a file is linked.
     pub fn terms(&self) -> Option<&Terms> {
         self.terms.as_ref()
+    }
+
+    /// What Drive's history of this picked file holds, once the server has asked. The inner one is
+    /// `None` if Drive didn't answer. Show it with the terms.
+    pub fn history(&self, drive_file: &str) -> Option<Option<&DriveHistory>> {
+        let (own, history) = self.history.as_ref()?;
+        (own == drive_file).then_some(history.as_ref())
     }
 
     /// Links that stop with the connection. Show them before somebody disconnects.
@@ -169,6 +178,25 @@ impl Google {
 
     pub(crate) fn ask_terms(&mut self, hub: &mut Hub) {
         hub.ask(GetTerms {}, Asked::Terms);
+    }
+
+    pub(crate) fn ask_history(&mut self, hub: &mut Hub, pick: &Picked) {
+        self.history = None;
+        let question = GetDriveHistory {
+            connection: pick.connection.clone(),
+            drive_file: pick.drive_file.clone(),
+        };
+        hub.send(question, Asked::DriveHistory(pick.drive_file.clone()));
+    }
+
+    pub(crate) fn said_history(
+        &mut self,
+        hub: &mut Hub,
+        drive_file: String,
+        answer: Result<DriveHistory, Failure>,
+    ) {
+        self.history = Some((drive_file, answer.ok()));
+        hub.say(Say::Google);
     }
 
     pub(crate) fn said_terms(&mut self, hub: &mut Hub, answer: Result<Terms, Failure>) {

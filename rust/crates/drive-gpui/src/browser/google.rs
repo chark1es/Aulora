@@ -6,6 +6,7 @@ use aulora_api::{
     connections::State,
     files::{GoogleFile, Notice, Picked, PickedUse},
 };
+use aulora_client_files::link::depth;
 use aulora_workspace::Route;
 
 use super::*;
@@ -51,7 +52,7 @@ impl Browser {
 
     fn begin_link(&mut self, pick: &Picked, cx: &mut Context<Self>) {
         self.files.update(cx, |files, cx| {
-            files.call(cx, |drive, now| drive.ask_terms(now));
+            files.call(cx, |drive, now| drive.ask_terms(pick, now));
         });
         self.form = Some(Form::Link(pick.clone(), None));
         self.next = Some(self.forms.clone());
@@ -358,6 +359,17 @@ impl Browser {
                 }))
         });
         let ready = terms.is_some() && chosen.is_some();
+        let history = self.drive(cx);
+        let history = history.and_then(|drive| drive.google().history(&pick.drive_file));
+        let history = history.map(|known| {
+            known.map_or_else(
+                || {
+                    "Google Drive doesn’t say right now how many versions of this file it has."
+                        .into()
+                },
+                depth,
+            )
+        });
         let words = "I have read this. Link the file";
         div()
             .flex()
@@ -380,6 +392,7 @@ impl Browser {
                         kit::paragraph(self.id(&format!("terms.{at}")), text.clone())
                     }),
             )
+            .children(history.map(|words| kit::paragraph(self.id("link.history"), words)))
             .child(kit::note(
                 colors,
                 self.id("form-note"),

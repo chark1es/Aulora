@@ -214,6 +214,10 @@ fn a_file_of_google_drive_is_linked_with_the_keyboard_alone(cx: &mut TestAppCont
     let terms = json!({"text": ["Google keeps old versions for a while."], "id": "t1"});
     stage.answer("files.driveTerms", &terms, cx);
     says(&mut stage, "Google keeps old versions for a while.", cx);
+    let history = json!({"versions": 102, "pinned": 3, "unpinned": 99, "headroom": 177,
+        "earlyPurge": false});
+    stage.answer("drive/history", &history, cx);
+    says(&mut stage, "Google Drive has at least 102 versions", cx);
     press_on(&stage, "Private", cx);
     press_on(&stage, "I have read this. Link the file", cx);
     stage.answer("drive/link", &json!("n1"), cx);

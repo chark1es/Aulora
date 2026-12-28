@@ -56,7 +56,7 @@ Nothing is chosen beforehand, and going away means no.
 | **They move or share a picture that is here** | `Say::Asks` with the number of the change. Show `Drive::asks` | `Drive::answer`. After `Take::Clean`, `Say::Saved` names the copy: say that there are two files now |
 | **They have typed something, and others were faster** | `Sheet::stop`, and what they did | `go_on`, or `save_beside` |
 | **Two versions wait** | That they do. Deciding is for the desktop in 2.0 | |
-| **They link a file with Google Drive** | `Google::terms` in full | `link_pick` |
+| **They link a file with Google Drive** | `Google::terms` in full, and `link::depth` of `Google::history`: how many versions there are, and how many more Aulora can keep. `Drive::ask_terms` asks for both | `link_pick` |
 | **A link has stopped** | The reasons in `DriveLink`, and `link::offers` | `decide_link` |
 | **Their words can't be saved any more** (`Drive::rescued`) | The words, on the first page, with a way to copy them | `take_rescued` |
 | **The device can't write** (`Drive::is_unkept`) | That nothing is sent until it can | Nothing. It is tried again |

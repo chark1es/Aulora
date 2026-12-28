@@ -496,9 +496,7 @@ impl Act for api::GetLink {
                     reviewed: gap.reviewed,
                 })
                 .collect(),
-            pinned: count(status.pins.pinned),
-            headroom: count(status.pins.headroom),
-            early_purge: status.pins.early_purge,
+            history: super::picked::history(&status.pins),
             copy: copy.transpose()?,
         })
     }

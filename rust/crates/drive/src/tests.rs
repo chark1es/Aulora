@@ -1045,7 +1045,11 @@ fn a_file_is_linked_only_after_the_terms_were_read() {
     let place = FilePlace::Private;
     app.with(|drive, now| drive.link_pick(&pick, &place, &[], now));
     assert_eq!(app.has("Link"), 0);
-    app.call(Drive::ask_terms);
+    app.call(|drive, now| drive.ask_terms(&pick, now));
+    let history = |app: &App| app.drive.google().history("d").map(|it| it.copied());
+    assert_eq!(history(&app), None);
+    app.answer("GetDriveHistory", no(Code::Unavailable));
+    assert_eq!(history(&app), Some(None), "that keeps nobody from linking");
     app.answer(
         "GetTerms",
         Ok(json!({"text": ["Both stay the same."], "id": "t1"})),
