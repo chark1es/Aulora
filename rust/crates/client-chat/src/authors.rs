@@ -66,7 +66,7 @@ impl Authors {
 
     /// What to ask now, one query for each. Give every answer to
     /// [`answered`](Self::answered), and ask this again then.
-    pub fn next(&mut self) -> Vec<Kind> {
+    pub fn to_ask(&mut self) -> Vec<Kind> {
         let away: BTreeSet<Kind> = self.asked.iter().filter_map(kind).collect();
         let due = |user: &Id| kind(user).is_some_and(|kind| !away.contains(&kind));
         let leaving: Vec<Id> = self
@@ -142,12 +142,12 @@ mod tests {
         let mut authors = Authors::default();
         assert!(!authors.want(&id("mira")));
         assert!(!authors.want(&id("k57botany")));
-        assert!(authors.next().is_empty());
+        assert!(authors.to_ask().is_empty());
         assert!(authors.want(&id("webhook_a")));
         assert!(!authors.want(&id("webhook_a")), "once is enough");
         assert!(authors.want(&id("bot_a")));
-        assert_eq!(authors.next(), [Kind::Bot, Kind::Webhook]);
-        assert!(authors.next().is_empty(), "both are on their way");
+        assert_eq!(authors.to_ask(), [Kind::Bot, Kind::Webhook]);
+        assert!(authors.to_ask().is_empty(), "both are on their way");
     }
 
     #[test]
@@ -156,10 +156,10 @@ mod tests {
         for user in ["webhook_a", "webhook_gone"] {
             authors.want(&id(user));
         }
-        authors.next();
+        authors.to_ask();
         // It was made after the question had left.
         assert!(authors.want(&id("webhook_new")));
-        assert!(authors.next().is_empty());
+        assert!(authors.to_ask().is_empty());
         assert_eq!(authors.name(&id("webhook_a")), None);
         let first = vec![author("webhook_a", "Trail reports")];
         authors.answered(Kind::Webhook, Some(first));
@@ -170,7 +170,7 @@ mod tests {
             !authors.want(&id("webhook_gone")),
             "it isn't asked for ever"
         );
-        assert_eq!(authors.next(), [Kind::Webhook]);
+        assert_eq!(authors.to_ask(), [Kind::Webhook]);
     }
 
     #[test]
@@ -178,22 +178,22 @@ mod tests {
         let mut authors = Authors::default();
         authors.want(&id("bot_a"));
         authors.want(&id("webhook_a"));
-        authors.next();
+        authors.to_ask();
         authors.answered(Kind::Bot, None);
         assert_eq!(authors.name(&id("bot_a")), None);
-        assert_eq!(authors.next(), [Kind::Bot], "the other one is still away");
+        assert_eq!(authors.to_ask(), [Kind::Bot], "the other one is still away");
     }
 
     #[test]
     fn a_new_name_comes_after_a_break() {
         let mut authors = Authors::default();
         authors.want(&id("webhook_a"));
-        authors.next();
+        authors.to_ask();
         authors.answered(Kind::Webhook, Some(vec![author("webhook_a", "Old")]));
-        assert!(authors.next().is_empty());
+        assert!(authors.to_ask().is_empty());
         authors.refresh();
         assert_eq!(authors.name(&id("webhook_a")), Some("Old"));
-        assert_eq!(authors.next(), [Kind::Webhook]);
+        assert_eq!(authors.to_ask(), [Kind::Webhook]);
         authors.answered(Kind::Webhook, Some(vec![author("webhook_a", "New")]));
         assert_eq!(authors.name(&id("webhook_a")), Some("New"));
     }
