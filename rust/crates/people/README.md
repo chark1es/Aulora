@@ -16,6 +16,7 @@ view.
 | [`offers`, `Offer`, `blocked`](src/places.rs) | What someone can do with a channel for themselves: join, leave, hide, pin |
 | [`picture`](src/known.rs) | Whether someone has uploaded a picture, or which one to draw |
 | [`words`](src/words.rs) | Statuses in words that every app shares |
+| [`colors`](src/colors.rs) | Colours for roles, and whether one can be read in light and dark |
 
 ## Use it
 

@@ -5,6 +5,7 @@
 //! with a [`Step`].
 
 mod choosing;
+pub mod colors;
 mod known;
 mod list;
 mod notes;
