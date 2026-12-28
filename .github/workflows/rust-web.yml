@@ -6,6 +6,7 @@ on:
     paths:
       - "rust/web/**"
       - "rust/crates/api/**"
+      - "rust/crates/api-client/**"
       - "rust/crates/chat/**"
       - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
@@ -16,6 +17,7 @@ on:
     paths:
       - "rust/web/**"
       - "rust/crates/api/**"
+      - "rust/crates/api-client/**"
       - "rust/crates/chat/**"
       - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
@@ -56,7 +58,7 @@ jobs:
           relevant=true
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
             files=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- \
-              rust/web/ rust/crates/api/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ \
+              rust/web/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ \
               rust/crates/ui-gpui/assets/fonts/ rust/rust-toolchain.toml \
               .github/workflows/rust-web.yml)
             if [[ -z "$files" ]]; then relevant=false; fi
@@ -88,6 +90,9 @@ jobs:
           cargo clippy --locked --workspace --exclude aulora-web-fake --exclude aulora-web-bundle
           --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --locked --workspace
+      # Part of the client, but a member of the other Cargo workspace.
+      - run: cargo test --locked -p aulora-api-client
+        working-directory: rust
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-deny@0.22.3
