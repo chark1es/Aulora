@@ -7,6 +7,7 @@ use aulora_notebook::{Doing, words};
 
 use super::{
     Act, Name, Pane, Seen, Sure,
+    acts::Change,
     desks::{Desk, Desks, Naming, Writing},
     listed,
 };
@@ -144,12 +145,28 @@ impl Seen<'_> {
     }
 
     fn name_page(&self, naming: &Naming) -> Page {
+        // One's own change can be here before its answer.
+        let asks = match naming.change(self.book) {
+            Change::Contested(words, _) if !naming.waits => Some(words),
+            _ => None,
+        };
+        let buttons = if naming.waits {
+            vec![]
+        } else if asks.is_some() {
+            // None of them is the main one, which the keyboard could press.
+            vec![
+                Button::other(self.act(Act::UseMine), "Use mine"),
+                Button::other(self.act(Act::UseTheirs), "Use theirs"),
+            ]
+        } else {
+            vec![Button::main(self.act(Act::Make), naming.name.does())]
+        };
         let state = if naming.waits {
             Some(("Saving…".into(), false))
         } else {
-            naming.problem.clone().map(|why| (why, true))
+            let why = asks.or_else(|| naming.problem.clone());
+            why.map(|why| (why, true))
         };
-        let make = Button::main(self.act(Act::Make), naming.name.does());
         Page {
             fields: vec![Field {
                 label: naming.name.label(),
@@ -157,7 +174,7 @@ impl Seen<'_> {
                 state,
                 ..Field::default()
             }],
-            buttons: (!naming.waits).then_some(make).into_iter().collect(),
+            buttons,
             has_marks: false,
             starts_in: Some(0),
         }

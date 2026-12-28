@@ -357,7 +357,7 @@ fn a_notice_about_a_card_leads_to_it_on_its_board() {
         board: Some(id("b")),
         card: id("c1"),
     };
-    let touch = Action::GoTo(phone.account, place);
+    let touch = Action::GoTo(phone.account, place, String::new());
     // Whoever can't see boards finds it in the list at least.
     phone.may_on_boards("noAccess", &[]);
     phone.act(&touch);
