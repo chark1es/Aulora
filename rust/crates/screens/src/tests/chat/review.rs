@@ -12,6 +12,7 @@ impl Phone {
             account: 0,
             socket: 0,
             ticks: 0,
+            has_clock: false,
             seqs: BTreeMap::new(),
             out: vec![],
             errands: vec![],
