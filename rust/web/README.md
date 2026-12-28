@@ -399,6 +399,9 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: what a search for files finds | 9 kB (now 8 kB) |
 | Later: Google Drive | 36 kB (now 34 kB) |
 | Later: one file | 28 kB (now 26 kB) |
+| Later: notices | 110 kB (not measured with the others yet) |
+| Later: For you | 20 kB (not measured with the others yet) |
+| Later: settings of notices | 40 kB (not measured with the others yet) |
 | Later: dialogs of channels and messages | 48 kB (39 kB without the search for people) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
