@@ -201,7 +201,7 @@ jobs:
 
   device:
     # Drives the release APK on emulators, from another app: on the oldest Android that
-    # it runs on, which `min_api` in ndk.sh names, and on the newest there is.
+    # it runs on, which `min_api` in ndk.sh names, and on the newest ones.
     needs: [build, server]
     # What the host tests or the linter found doesn't change what a phone shows.
     if: ${{ !cancelled() && needs.build.outputs.packages == 'success' }}
@@ -210,7 +210,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: ["29", "37.2"]
+        # 36.1 is what the app targets. The image of 37.2 can't be used: on a runner its
+        # system process dies every 10 to 20 seconds, before anything of ours is installed.
+        api: ["29", "36.1", "37.0"]
         # The trial of M7, and the app itself with the real server. Apart, because both
         # take a while.
         suite: [trial, server]
