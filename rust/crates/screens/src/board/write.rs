@@ -14,7 +14,7 @@ use aulora_conversation::nameable;
 use super::{Act, List, Pane, Seen, Text, action, desks::Desk, listed, one, words};
 use crate::{
     Numbers,
-    input::Held,
+    input::{Held, one_line},
     naming::Offer,
     paper::{Field, Page, Paper, Typing},
     view::{Button, View},
@@ -264,6 +264,7 @@ impl Seen<'_> {
             }],
             buttons,
             has_marks: matches!(text, Text::Card(_, Spot::Notes)),
+            starts_in: may.then_some(0),
         }
     }
 
@@ -299,7 +300,10 @@ impl Desk {
             self.held = Some((text.clone(), Held::default()));
         }
         let (_, held) = self.held.as_mut()?;
-        let both = held.wrote(typing.text, typing.chosen, typing.is_composing, &known);
+        let mut both = held.wrote(typing.text, typing.chosen, typing.is_composing, &known);
+        if !text.is_long() {
+            both = one_line(both);
+        }
         (both != known).then_some(both)
     }
 

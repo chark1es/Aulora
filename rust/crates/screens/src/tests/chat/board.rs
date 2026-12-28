@@ -454,6 +454,27 @@ fn two_people_write_the_same_title() {
 }
 
 #[test]
+fn only_a_long_text_keeps_the_breaks_in_what_someone_pastes() {
+    let mut phone = Phone::at_card();
+    let title = Text::Card(id("c1"), Spot::Title);
+    phone.opens(Pane::Write(title.clone()));
+    assert_eq!(phone.page(&title).starts_in, Some(0));
+    phone.types(&title, "The\nladder", false);
+    assert_eq!(phone.field_of(&title).fill.unwrap().text, "The ladder");
+    phone.does_board(Act::Save(title));
+    let sent = &phone.left("board.update_card")[0]["args"];
+    assert_eq!(sent["title"], json!("The ladder"));
+
+    let notes = Text::Card(id("c1"), Spot::Notes);
+    phone.opens(Pane::Write(notes.clone()));
+    phone.types(&notes, "Bring:\n- maps", false);
+    assert_eq!(phone.field_of(&notes).fill, None);
+    // Whoever may only look gets no keyboard.
+    phone.may("available", &[Permission::ViewKanban]);
+    assert_eq!(phone.page(&notes).starts_in, None);
+}
+
+#[test]
 fn a_text_that_isnt_saved_says_so_and_can_be_thrown_away() {
     let mut phone = Phone::at_card();
     let text = Text::Card(id("c1"), Spot::Title);
