@@ -166,9 +166,12 @@ impl Tray {
             wish: RwSignal::new(false),
             list: StoredValue::new(fresh_id("tray")),
         };
-        known()
-            .shell
-            .protect(Signal::derive(move || !tray.is_empty()));
+        // A browser keeps no file over a reload, also not one that the part which
+        // uploads hasn't taken yet.
+        known().shell.protect(Signal::derive(move || {
+            tray.news.track();
+            !tray.is_empty() || tray.picked.with_value(|picked| !picked.is_empty())
+        }));
         tray
     }
 

@@ -133,6 +133,11 @@ closes: attachments in messages show only as a number today.
 desktop app. Picking a file is required too, but Google's picker is a script that our policy doesn't allow. It needs
 a page of its own, as the GitHub App's form has.
 
+**7. Writing on while a file is on its way.** In the first version a message stays in its field until its files have
+arrived, and holds up the next one. Before 2.0, after the files pages, it goes into the list at once with its own
+files, their progress and a question if there is one, and later messages go ahead of it, as in the other apps. A
+reload still loses what hasn't been uploaded, and the browser asks before that.
+
 ## Emojis
 
 `client-emoji` (#248) has the list, the search, skin tones, `:codes:` and what someone used last. The web draws it:

@@ -79,6 +79,13 @@ test("a message waits for its files, also over an interruption", async ({ owner,
   // No words are needed.
   await view(page).getByRole("button", { name: "Send", exact: true }).click();
   await expect(view(page).getByText(/^It is sent as soon as the files have arrived/)).toBeVisible();
+  // A reload would lose the file, so the browser asks before the page is left.
+  const asked = page.waitForEvent("dialog");
+  await page.close({ runBeforeUnload: true });
+  const dialog = await asked;
+  expect(dialog.type()).toBe("beforeunload");
+  await dialog.dismiss();
+  await expect(tray(page).getByRole("listitem")).toHaveCount(1);
   await stage(owner.context, "outage", { on: false });
   const files = view(page).getByRole("list", { name: "Files", exact: true });
   await expect(files).toContainText("film.bin", { timeout: 60_000 });
