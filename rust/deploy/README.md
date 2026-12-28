@@ -280,6 +280,39 @@ update from the app: it makes a backup, then sets the commit and image digests o
 deploys. Coolify doesn't stop the server before the backup. It has no trial either: a new version
 starts its work and lets people in at once, and nothing brings the old one back by itself.
 
+**`auloractl` can't look after a server on Coolify.** Its commands run on the machine, in the folder that Coolify
+keeps for the application, `/data/coolify/applications/<its ID>`:
+
+```sh
+docker compose exec server /aulora doctor              # what is wrong, and help lists the rest
+docker compose exec server /aulora setup-token         # for the first owner, if SETUP_TOKEN isn't set
+docker compose run --rm operator backup list
+docker compose run --rm operator restore <name>        # a trial, as above
+```
+
+Coolify's own terminal doesn't open in `server`, because that image has no shell.
+
+**To restore a backup for real,** stop the server first, so that nobody writes meanwhile:
+
+```sh
+docker compose stop server backup
+docker compose run --rm operator restore <name> --replace
+docker compose up -d
+docker compose exec server /aulora go-live             # once you have looked at it
+docker compose restart server
+```
+
+**To go back after an update** that changed the database, do the same with the older version:
+
+1. `docker compose stop server backup`
+2. In Coolify, set the older `AULORA_VERSION`, its three images and its commit, and deploy. This deployment **fails**,
+   and `setup` says that the database is newer. That is right: now the machine has the older version.
+3. Restore the backup from before the update as above. If the app made the update, retention
+   never removes that backup. Before an update by hand, make one, and remember its name.
+
+Everything that people wrote since that backup is lost. If the update didn't change the database, step 2 alone is enough
+and doesn't fail.
+
 ## Changing the root key
 
 1. Put the old key into `AULORA_RETIRED_KEYS`, for example `{"1":{"AULORA_ENCRYPTION_KEY":"<old key>"}}`.
