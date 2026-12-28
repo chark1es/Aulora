@@ -25,11 +25,6 @@ To try a link without registering it, pass it as the only argument:
 
 # Sound and video on Linux
 
-The app looks for GStreamer while it runs and starts without it, so a package never depends on it. The `.deb`
-recommends these, and `apt` installs them unless someone says otherwise:
-
-```text
-libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav
-```
-
-The last one plays H.264 films and M4A recordings. The AppImage brings none of them and uses what the system has.
+The app looks for GStreamer while it runs and starts without it, so a package never depends on it. [The requirements
+of the packages](../../../../docs/rust-redesign/desktop-packages.md#debian-and-ubuntu) name what the `.deb` recommends,
+and what the AppImage must not bring along.
