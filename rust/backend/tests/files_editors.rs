@@ -5,6 +5,8 @@ mod bucket;
 #[path = "files_editors/pages.rs"]
 mod pages;
 mod support;
+#[path = "files_editors/tells.rs"]
+mod tells;
 
 use aulora_api::{
     Code, Failure, Id,

@@ -14,7 +14,7 @@ use jiff::tz::TimeZone;
 use crate::{System, time};
 
 /// How often a call rings.
-const RING: Duration = Duration::from_secs(3);
+pub(crate) const RING: Duration = Duration::from_secs(3);
 
 /// Someone clicked on a notice. Go there: see [`way`](crate::way).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,9 +37,14 @@ pub struct Model {
     shown: Vec<String>,
     /// A notice that someone clicked on before it was known here where it leads.
     clicked: Option<String>,
-    /// Calls that ring now.
-    rings: Vec<String>,
-    ringing: Option<Task<()>>,
+    /// Calls that ring now, with their accounts.
+    rings: Vec<(String, u64)>,
+    /// See [`Self::ringing`].
+    loud: Option<u8>,
+    /// See [`Self::rings_itself`].
+    rings_itself: bool,
+    /// Plays the sound again and again.
+    repeats: Option<Task<()>>,
     wake: Option<Task<()>>,
     _hears: [Option<Subscription>; 3],
 }
@@ -56,7 +61,9 @@ impl Model {
             shown: vec![],
             clicked: None,
             rings: vec![],
-            ringing: None,
+            loud: None,
+            rings_itself: false,
+            repeats: None,
             wake: None,
             _hears: [
                 hear_all(cx, |this: &mut Self, told: &Told, cx| {
@@ -135,8 +142,9 @@ impl Model {
 
     /// The app ends. A click on a notice couldn't lead anywhere then, so they go too. The next
     /// start doesn't announce them again.
-    pub fn close(&mut self, cx: &mut App) {
-        self.ringing = None;
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.rings.clear();
+        self.ring(cx);
         for id in mem::take(&mut self.shown) {
             self.system.hide(&id, cx);
         }
@@ -147,6 +155,53 @@ impl Model {
         self.drive(cx, |notices, accounts, now| {
             notices.declined(accounts, account, call, now)
         });
+    }
+
+    /// How loud a call rings now, in percent. Nothing if none does, or if it has to be silent.
+    /// Observe the model to hear when that changes.
+    pub fn ringing(&self) -> Option<u8> {
+        self.loud
+    }
+
+    /// Whether the app plays [`Self::ringing`] by itself, with the speakers that someone chose for
+    /// calls. Otherwise [`System::play`] does it. If that changes while a call rings, the other
+    /// one goes on at once.
+    pub fn rings_itself(&mut self, itself: bool, cx: &mut Context<Self>) {
+        self.rings_itself = itself;
+        self.ring(cx);
+    }
+
+    /// Begins to ring or ends it, by what is true now.
+    fn ring(&mut self, cx: &mut Context<Self>) {
+        let loud = with_now(cx, |_, now| {
+            let all = self.rings.iter();
+            let all = all.filter_map(|(_, account)| self.notices.ringtone(*account, now));
+            all.max()
+        });
+        let loud = loud.flatten();
+        if self.loud != loud {
+            self.loud = loud;
+            cx.notify();
+        }
+        if self.rings_itself || loud.is_none() {
+            self.repeats = None;
+        } else if self.repeats.is_none() {
+            self.play_ring(cx);
+            self.repeats = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(RING).await;
+                    if this.update(cx, |this, cx| this.play_ring(cx)).is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
+    }
+
+    fn play_ring(&self, cx: &mut Context<Self>) {
+        if let Some(volume) = self.loud {
+            self.system.clone().play(Cue::Ring, volume, cx);
+        }
     }
 
     fn drive(
@@ -189,14 +244,12 @@ impl Model {
         for id in &step.hides {
             system.hide(id, cx);
         }
-        self.rings.retain(|id| !step.hides.contains(id));
+        self.rings.retain(|(id, _)| !step.hides.contains(id));
         self.shown.retain(|id| !step.hides.contains(id));
         for notice in &step.shows {
             self.show(notice, cx);
         }
-        if self.rings.is_empty() {
-            self.ringing = None;
-        }
+        self.ring(cx);
         for words in &step.says {
             system.tell(words, cx);
         }
@@ -221,29 +274,12 @@ impl Model {
         system.show(notice, cx);
         self.shown.retain(|id| *id != notice.id);
         self.shown.push(notice.id.clone());
-        let Some(cue) = notice.cue else { return };
-        system.play(cue, self.settings().sounds.volume, cx);
-        if notice.kind != Kind::Ring {
-            return;
+        if notice.kind == Kind::Ring {
+            self.rings.retain(|(id, _)| *id != notice.id);
+            self.rings.push((notice.id.clone(), notice.account));
+        } else if let Some(cue) = notice.cue {
+            system.play(cue, self.settings().sounds.volume, cx);
         }
-        self.rings.push(notice.id.clone());
-        self.ringing.get_or_insert_with(|| {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(RING).await;
-                    let rings = this.update(cx, |this, cx| {
-                        let sounds = this.settings().sounds;
-                        // Someone may have switched it off meanwhile.
-                        if sounds.has(Cue::Ring) {
-                            this.system.clone().play(Cue::Ring, sounds.volume, cx);
-                        }
-                    });
-                    if rings.is_err() {
-                        return;
-                    }
-                }
-            })
-        });
     }
 
     fn count(&self, cx: &mut Context<Self>) {

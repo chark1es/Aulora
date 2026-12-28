@@ -11,6 +11,7 @@ mod drawer;
 mod files;
 mod line;
 mod naming;
+pub mod offering;
 mod post;
 mod search;
 mod shelf;
@@ -39,7 +40,7 @@ pub use self::{
     naming::{nameable, named},
     post::{Leave, Post},
     search::{Archives, Fill, Find, Found, Index, Next, Search},
-    shelf::{Edge, Keep, Kept, Shelf, Unfinished},
+    shelf::{Edge, Keep, Kept, Shelf, Unfinished, has_unsent_words},
     talks::{Pressed, Say, Step, Talks},
 };
 

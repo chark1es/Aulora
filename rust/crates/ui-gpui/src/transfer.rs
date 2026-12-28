@@ -571,10 +571,11 @@ impl Shell {
         }
     }
 
-    pub(super) fn scroll_like(&self, tab: Tab, scroll: Scroll, cx: &mut App) {
+    pub(super) fn scroll_like(&self, tab: Tab, scroll: Scroll, cx: &mut Context<Self>) {
         match scroll {
             Scroll::Anchor(anchor) => {
                 if let Some(screen) = self.views.screens.get(&tab) {
+                    let _lent = self.lend(self.views.routes[&tab], "Screen::show", cx);
                     screen.show(&anchor, cx);
                 }
             }

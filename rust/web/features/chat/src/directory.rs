@@ -6,7 +6,7 @@ use aulora_api::{
 };
 use aulora_client_chat::unread::{describe, label};
 use aulora_web_shell::Route;
-use aulora_web_ui::{For, Show, fresh_id};
+use aulora_web_ui::{For, Show, fresh_id, icon, icons};
 use aulora_web_workspace::{NewChannel, NewConversation, workspace};
 use leptos::prelude::*;
 
@@ -87,17 +87,19 @@ fn Entry(id: Id) -> impl IntoView {
                 if *c == open)
         })
     });
-    let kind = move || {
-        channel.with(
-            |channel| match channel.as_ref().map(|c| (c.kind, c.private)) {
-                Some((ChannelKind::Dm | ChannelKind::GroupDm, _)) | None => "",
-                Some((ChannelKind::Voice, _)) => "Voice",
-                Some((ChannelKind::Announcement, _)) => "News",
-                Some((_, true)) => "Private",
-                _ => "#",
-            },
-        )
-    };
+    let kind = Memo::new(move |_| {
+        channel.with(|channel| {
+            let channel = channel.as_ref()?;
+            Some(match (channel.kind, channel.private) {
+                (ChannelKind::Dm, _) => icons::PERSON,
+                (ChannelKind::GroupDm, _) => icons::PEOPLE,
+                (ChannelKind::Voice, _) => icons::SPEAKER,
+                (ChannelKind::Announcement, _) => icons::ANNOUNCE,
+                (_, true) => icons::LOCK,
+                _ => icons::HASH,
+            })
+        })
+    });
     let spoken = move || {
         let waiting = unread.with(|u| u.as_ref().and_then(describe));
         match waiting {
@@ -112,9 +114,7 @@ fn Entry(id: Id) -> impl IntoView {
             aria-label=spoken
             aria-current=move || current.get().then_some("page")
         >
-            <span class="kind" aria-hidden="true">
-                {kind}
-            </span>
+            <span class="kind">{move || kind.get().map(icon)}</span>
             <span class="title">{title}</span>
             <span class="badge" aria-hidden="true" hidden=move || for_you() == 0>
                 {move || label(for_you())}
@@ -139,7 +139,7 @@ pub fn Directory() -> impl IntoView {
         <nav class="directory" aria-label="Channels">
             <p class="workspace">{name}</p>
             <button class="button" type="button" on:click=move |_| searching.set(true)>
-                "Search messages"
+                {icon(icons::SEARCH)} "Search messages"
             </button>
             <For
                 each=move || groups.get()
@@ -172,11 +172,11 @@ pub fn Directory() -> impl IntoView {
                 }
             />
             <button class="button" type="button" on:click=move |_| talking.set(true)>
-                "New conversation"
+                {icon(icons::PLUS)} "New conversation"
             </button>
             <Show when=move || workspace().can(Permission::ManageChannels)>
                 <button class="button" type="button" on:click=move |_| making.set(true)>
-                    "New channel"
+                    {icon(icons::PLUS)} "New channel"
                 </button>
             </Show>
             <Search open=searching channel=None />
