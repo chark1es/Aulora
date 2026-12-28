@@ -14,6 +14,7 @@ everything again.
 | [`amount`](src/amount.rs) | Limits in bytes, as people read and write them |
 | [`secret`](src/secret.rs) | Tokens, invites and what an AI client needs, made on the device |
 | [`bot`](src/bot.rs) | Names of files and variables, rights to think about, and what a deployment changes |
+| [`features`](src/features.rs) | The parts of Aulora that a workspace switches on, and what the server lacks for them |
 | [`variables`](src/variables.rs) | Which of the server's variables someone looks for |
 
 It is part of a web page, so it takes no floating point and no tables of letters.

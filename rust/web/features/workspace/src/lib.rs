@@ -5,6 +5,7 @@
 mod admin;
 pub mod asked;
 mod channels;
+mod features;
 mod join;
 mod model;
 mod naming;

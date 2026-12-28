@@ -179,7 +179,9 @@ the message that quotes it.
 ## Administration
 
 [`features/workspace`](features/workspace/src/admin.rs) has the list of the pages, who may see each, and those
-about the workspace. Three more parts are loaded only when somebody opens a page of theirs:
+about the workspace. [One of them](features/workspace/src/features.rs) switches boards, notes and the like on, and
+says what the server lacks for each. A new server leads there from the page about mail. Three more parts are
+loaded only when somebody opens a page of theirs:
 
 - [`features/server`](features/server/src/lib.rs), for owners: how the server is, storage limits, variables,
   backups, updates and the license.

@@ -3,6 +3,7 @@
 
 pub mod amount;
 pub mod bot;
+pub mod features;
 mod grants;
 mod may;
 pub mod secret;

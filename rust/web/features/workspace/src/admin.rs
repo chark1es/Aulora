@@ -2,7 +2,9 @@
 use crate::{
     asked::{NO_CHANCE, origin, random},
     channels::{NewChannel, Overrides},
-    copy, for_members,
+    copy,
+    features::FeaturesPage,
+    for_members,
     roles::Roles,
     workspace,
 };
@@ -16,7 +18,7 @@ use aulora_api::{
         UpdateWorkspace,
     },
 };
-use aulora_client_settings::secret;
+use aulora_client_settings::{features::UNCHANGED, secret};
 use aulora_web_identity::{MailPage, SignInPage, act, moment, run};
 use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
 use aulora_web_ui::{Choice, Confirm, Dialog, Show, TextArea, TextField, Toggle};
@@ -60,10 +62,16 @@ const fn page(
     }
 }
 
-static PAGES: [Page; 17] = [
+static PAGES: [Page; 18] = [
     page(
         "workspace",
         "Workspace",
+        &[Permission::ManageWorkspace],
+        Drawn::Here,
+    ),
+    page(
+        "features",
+        "Features",
         &[Permission::ManageWorkspace],
         Drawn::Here,
     ),
@@ -216,6 +224,7 @@ fn own(shell: Shell, name: &str) -> AnyView {
     match name {
         "workspace" => view! { <WorkspacePage shell /> }.into_any(),
         "channels" => view! { <ChannelsPage shell /> }.into_any(),
+        "features" => view! { <FeaturesPage shell /> }.into_any(),
         "roles" => view! { <Roles shell /> }.into_any(),
         "invites" => view! { <InvitesPage shell /> }.into_any(),
         "bans" => view! { <BansPage shell /> }.into_any(),
@@ -229,6 +238,16 @@ fn menu() -> AnyView {
     view! {
         <div class="page">
             <h1>"Administration"</h1>
+            <Show when=move || {
+                let about = workspace().about();
+                let nothing = about.with(|about| about.as_ref().map(|one| one.addons.is_empty()));
+                nothing == Some(true) && workspace().can(Permission::ManageWorkspace)
+            }>
+                <p role="status">
+                    "Boards, notes and everything else beside chat and calls is still switched off. "
+                    <a href="/admin/features">"Choose what this workspace needs"</a>
+                </p>
+            </Show>
             <ul role="list" class="links">
                 {PAGES
                     .iter()
@@ -280,16 +299,6 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
         };
         run(shell, command, move |()| shell.say("Saved"));
     };
-    const NONE: UpdateSettings = UpdateSettings {
-        signup_enabled: None,
-        invite_only: None,
-        allowed_email_domains: None,
-        voice_enabled: None,
-        video_enabled: None,
-        screen_share_enabled: None,
-        max_call_participants: None,
-        audit_days: None,
-    };
     let change = move |command: UpdateSettings, apply: fn(&mut Settings, bool), on: bool| {
         run(shell, command, move |()| {
             settings.try_update(|settings| {
@@ -311,7 +320,7 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
             .filter(|d| !d.is_empty());
         let command = UpdateSettings {
             allowed_email_domains: Some(list.map(str::to_owned).collect()),
-            ..NONE
+            ..UNCHANGED
         };
         run(shell, command, move |()| shell.say("Saved"));
     };
@@ -330,7 +339,7 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
                     label="People can create an account"
                     checked=read(|s| s.signup_enabled)
                     on_change=Callback::new(move |on| {
-                        let command = UpdateSettings { signup_enabled: Some(on), ..NONE };
+                        let command = UpdateSettings { signup_enabled: Some(on), ..UNCHANGED };
                         change(command, |s, on| s.signup_enabled = on, on);
                     })
                 />
@@ -338,7 +347,7 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
                     label="Only people with an invite can join"
                     checked=read(|s| s.invite_only)
                     on_change=Callback::new(move |on| {
-                        let command = UpdateSettings { invite_only: Some(on), ..NONE };
+                        let command = UpdateSettings { invite_only: Some(on), ..UNCHANGED };
                         change(command, |s, on| s.invite_only = on, on);
                     })
                 />
