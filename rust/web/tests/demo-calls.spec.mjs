@@ -722,7 +722,7 @@ test("a server without calls says so, and they can come at any time", async ({
   // Switched off by somebody, which is no riddle for its owner.
   await rust("calls_switched", false);
   await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
-  await quiet.click();
+  await quiet.click({ force: true });
   await expect(said).toHaveText("Calls are switched off in this workspace.");
   await expect(more).toHaveCount(0);
 });

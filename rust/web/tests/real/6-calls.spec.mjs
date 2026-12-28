@@ -16,7 +16,14 @@ test("a server without LiveKit says that it has no calls", async ({ owner, membe
     const button = strip(page).getByRole("button", { name: "Join" });
     await expect(button).toHaveAttribute("aria-disabled", "true");
     await expect(strip(page).getByRole("link", more)).toHaveCount(0);
-    await button.click();
+    // Playwright waits for a button that isn't quiet. People don't: some press it, and
+    // with a screen reader most use the keyboard.
+    if (owns) {
+      await button.focus();
+      await page.keyboard.press("Enter");
+    } else {
+      await button.click({ force: true });
+    }
     await expect(strip(page).getByRole("status")).toHaveText("Calls aren't set up on this server.");
     await expect(strip(page).getByRole("link", more)).toHaveCount(owns);
   }
