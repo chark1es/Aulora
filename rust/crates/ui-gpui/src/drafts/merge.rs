@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 /// The one part of `old` that `new` replaces, and with what.
-fn change<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
+pub(crate) fn change<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
     let same = |(a, b): &(char, char)| a == b;
     let length = |(it, _): (char, char)| it.len_utf8();
     let start: usize = old

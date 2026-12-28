@@ -2,6 +2,19 @@
 //! Apache-2.0, see GPUI-LICENSE-APACHE. Adds Aulora styling, accessibility,
 //! caret scrolling and composer-specific key bindings.
 use super::*;
+use std::borrow::Cow;
+
+/// These fields shape one line. A break inside other text becomes a space, one
+/// for one, so the offsets that come with the text still fit. `None` if there is
+/// nothing else, since a platform may deliver Return as text.
+fn one_line(text: &str) -> Option<Cow<'_, str>> {
+    const BREAKS: [char; 2] = ['\r', '\n'];
+    if !text.contains(BREAKS) {
+        return Some(text.into());
+    }
+    (!text.trim_matches(BREAKS).is_empty()).then(|| text.replace(BREAKS, " ").into())
+}
+
 impl EntityInputHandler for TextInput {
     fn text_for_range(
         &mut self,
@@ -65,6 +78,8 @@ impl EntityInputHandler for TextInput {
             r.commits += 1;
         }
         self.marked_range = None;
+        self.history
+            .edited(self.content.clone(), &self.content, false);
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -76,10 +91,11 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // These fields shape one line. A platform may deliver Return as text.
-        if new_text.contains(['\r', '\n']) {
+        let Some(new_text) = one_line(new_text) else {
             return;
-        }
+        };
+        let new_text = &*new_text;
+        let before = self.content.clone();
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
@@ -98,6 +114,7 @@ impl EntityInputHandler for TextInput {
             r.commits += 1;
         }
         self.marked_range.take();
+        self.history.edited(before, &self.content, false);
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -110,10 +127,11 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // These fields shape one line. A platform may deliver Return as text.
-        if new_text.contains(['\r', '\n']) {
+        let Some(new_text) = one_line(new_text) else {
             return;
-        }
+        };
+        let new_text = &*new_text;
+        let before = self.content.clone();
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
@@ -143,6 +161,8 @@ impl EntityInputHandler for TextInput {
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
         self.leading = false;
+        let composing = self.marked_range.is_some();
+        self.history.edited(before, &self.content, composing);
 
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();

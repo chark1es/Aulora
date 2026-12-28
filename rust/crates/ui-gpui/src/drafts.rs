@@ -6,7 +6,7 @@
 //! so a frame never pairs one window's rows with another's scroll position.
 use super::*;
 mod merge;
-pub(super) use merge::merge;
+pub(super) use merge::{change, merge};
 pub(super) type DraftKey = (usize, Tab);
 
 /// Committed offline chat state for a group of windows. Every member holds a
