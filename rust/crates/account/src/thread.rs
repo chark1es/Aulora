@@ -382,7 +382,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::{Ask, Refusal};
+    use crate::{Ask, Bytes, Refusal};
 
     /// Trusts nobody.
     #[derive(Debug)]
