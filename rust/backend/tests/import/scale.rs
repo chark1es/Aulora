@@ -100,6 +100,10 @@ async fn a_long_history_goes_on_with_the_channel_where_it_stopped() {
     assert_eq!(left.len(), 4, "{left:?}");
     world.import(&rehearsal(&digest)).await.unwrap();
     fits(&world, MESSAGES).await;
+    // What an operator sees grow during a part: each message once, in blocks of a
+    // thousand for each connection.
+    let written = number(&world, "SELECT last_value FROM message_imports_written").await;
+    assert!((all..all + 10_000).contains(&written), "{written}");
     world.close().await;
 }
 

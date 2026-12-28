@@ -1,7 +1,7 @@
 //! Copies and verifies, one bounded transaction at a time.
 use super::{
     Options, Progress, check,
-    meter::{EVERY, Meter, watched},
+    meter::{EVERY, Meter, Written, watched},
     plain, progress,
     report::Report,
     source::{BATCH_ROWS, Batch, STORAGE, Source},
@@ -437,7 +437,7 @@ async fn copy(
     let failed = || format!("{feature} couldn't finish {table}");
     let mut to = target().await?;
     let what = format!("{feature}: {table}, looking what is left to connect");
-    let parts = watched(&what, (entry.parts)(&mut to)).await;
+    let parts = watched(&what, None, (entry.parts)(&mut to)).await;
     let parts = parts.map_err(plain).with_context(failed)?;
     drop(to);
     let total: u64 = parts.iter().map(|part| part.rows).sum();
@@ -446,7 +446,12 @@ async fn copy(
         let rows = part.rows;
         let what = format!("{feature}: {table}, connecting {rows} rows");
         let mut to = target().await?;
-        let result = watched(&what, (entry.part)(&mut to, part)).await;
+        let so_far = match entry.written {
+            Some(count) => Some(Written::new(pool, count, rows).await?),
+            None => None,
+        };
+        let work = (entry.part)(&mut to, part);
+        let result = watched(&what, so_far.as_ref(), work).await;
         result.map_err(plain).with_context(failed)?;
         commit(to, entry, Some(reached), fuse).await?;
         done += rows;
@@ -457,7 +462,7 @@ async fn copy(
     }
     let mut to = target().await?;
     let what = format!("{feature}: {table}, the last step");
-    let result = watched(&what, (entry.finish)(&mut to)).await;
+    let result = watched(&what, None, (entry.finish)(&mut to)).await;
     result.map_err(plain).with_context(failed)?;
     commit(to, entry, None, fuse).await?;
     let rows = source.manifest.rows(table);
