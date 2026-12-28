@@ -60,8 +60,6 @@ const TOO_LARGE: &str = "This picture is too large to be shown. You can still sa
 pub const RESCUED: &str = "What you typed couldn’t be saved. It is in your clipboard.";
 const BROKEN: &str = "This can’t be shown. You can still save the file.";
 
-type Colors = &'static aulora_tokens::Palette;
-
 /// What is beside the content.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Beside {

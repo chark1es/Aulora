@@ -145,10 +145,6 @@ impl Paper {
         (self.held, self.is_old, self.slide) = (Some(held), false, None);
     }
 
-    pub fn scroll(&self) -> &ScrollHandle {
-        &self.scroll
-    }
-
     pub fn rows(&self) -> &UniformListScrollHandle {
         &self.rows
     }

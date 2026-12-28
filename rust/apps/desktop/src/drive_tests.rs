@@ -400,8 +400,10 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
             .page(cx)
             .contains("Whoever can open the file sees your marks")
     );
-    // Without a selection there is a place at the top of the page.
-    press_on(&stage, "Comment", cx);
+    // Without a selection there is a place at the top of the page. "Comments", which lists them,
+    // begins with the same word.
+    stage.tab_to("Comment", cx);
+    stage.press("enter", cx);
     press_on(&stage, "At the top of page 1", cx);
     assert_eq!(stage.focused(cx), "Comment");
     type_in(stage.window, "Is it deep?", cx);
