@@ -341,7 +341,7 @@ async fn fill(world: &World, count: i64, columns: &str) {
     let filled = format!(
         "INSERT INTO calendar_events (calendar_id, external_id, starts_at, ends_at, recurring,
             cancelled, version, details)
-         SELECT c.id, 'fill' || n, {columns} FROM calendars c, generate_series(1, {count}) n
+         SELECT c.id, 'fill' || n, {columns} FROM calendars c, generate_series(1::bigint, {count}) n
          WHERE c.external_id = '{TEAM}'"
     );
     assert_eq!(world.sql(&filled).await as i64, count);
@@ -368,7 +368,8 @@ async fn a_calendar_with_too_much_keeps_what_is_nearest_to_today() {
         WHERE c.external_id = 'team@group.calendar.example'";
     assert_eq!(world.count(stored).await, 16_000);
     // The furthest ones went, on both sides.
-    let furthest = format!("{stored} AND abs(e.starts_at - {now}) > (100 * 24 + 16000) * {HOUR}");
+    let far = (100 * 24 + 16_000) * HOUR;
+    let furthest = format!("{stored} AND abs(e.starts_at - {now}) > {far}");
     assert_eq!(world.count(&furthest).await, 0);
     let shown = events(&world, &mira).await;
     assert_eq!(titles(&shown), ["Planning", "Team lunch", "New"]);

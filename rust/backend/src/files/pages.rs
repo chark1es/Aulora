@@ -796,7 +796,7 @@ pub(super) async fn picture(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seats::STALLED;
+    use crate::seats::{STALLED, read_all};
 
     fn size(width: f32, height: f32) -> Size {
         Size { width, height }
@@ -939,7 +939,7 @@ mod tests {
         assert!(soon("mira").await.is_err(), "she has no place left");
         let theirs = soon("theo").await.expect("it waited for Mira").unwrap();
         let read = hand_out(Bytes::from_owner(Held(picture.clone())), theirs);
-        let read = axum::body::to_bytes(read, usize::MAX).await.unwrap();
+        let read = read_all(read).await.unwrap();
         assert!(read == *picture);
         // The connections are still there, and nothing of hers is.
         let free = async {

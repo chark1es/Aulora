@@ -242,8 +242,17 @@ async fn nothing_arrives_once_access_is_lost() {
         permissions: Permissions::of(&[Permission::ViewChannel, Permission::SendMessages]),
     };
     run(&server, "owner", set).await.unwrap();
-    closed(&mut theo, "activity:general", Code::Denied).await;
-    closed(&mut theo, "chat:general", Code::Denied).await;
+    // Both end at once, and which of them is first says nothing.
+    let mut ended = Vec::new();
+    for _ in 0..2 {
+        match theo.next().await {
+            Some(Server::Closed { stream, error }) => ended.push((stream, error.code)),
+            other => panic!("a stream is still open: {other:?}"),
+        }
+    }
+    ended.sort_by(|a, b| a.0.cmp(&b.0));
+    let both = ["activity:general", "chat:general"].map(|name| (name.to_owned(), Code::Denied));
+    assert_eq!(ended, both);
     say(&server, "theo", "general", "into the dark").await;
     assert!(theo.quiet(MOMENT).await);
 
