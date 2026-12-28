@@ -18,12 +18,18 @@ desktop has its own screens.
 | [`asking`](src/asking.rs) | A question before something happens, and one out of several |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
 | [`reacting`](src/reacting.rs) | All emojis, to react with one |
-| [`calling`](src/calling.rs) | The call that someone is in |
+| [`calling`](src/calling.rs), [`before`](src/before.rs) | The call that someone is in, and the page before one in a voice channel |
+| [`camera`](src/camera.rs) | One's own camera in a call: the questions before it goes on, front and back, and when it goes off |
+| [`seeing`](src/seeing.rs) | The pictures of others in a call: where they stand, how large they are loaded, and their way to the screen |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
 | [`alerts`](src/alerts.rs), [`reach`](src/reach.rs) | Notices of the system, and whether a server can wake this phone |
 | [`foryou`](src/foryou.rs) | The list of everything that waits for someone |
-| [`finding`](src/finding.rs) | The search for messages |
+| [`finding`](src/finding.rs) | The search for conversations, people and messages |
+| [`searches`](src/searches.rs) | What someone searched for last |
+| [`pins`](src/pins.rs) | The pinned messages of a conversation |
+| [`threads`](src/threads.rs) | The threads that someone follows |
+| [`tuning`](src/tuning.rs) | What someone chose for calls on this phone, and what the app keeps of it |
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`account`](src/account/mod.rs), [`setting`](src/setting.rs) | One's own account, and the state of all settings |
 | [`log`](src/log.rs) | What went wrong on this phone |
@@ -224,10 +230,17 @@ Besides its words, a `Row` can have:
 What changes while a screen is open belongs into its rows or its `Page`, and never into its `Shape`: another shape is
 another screen, and takes the keyboard away. Only the buttons may change.
 
+## A server that never stops sending
+
+An app hands everything of the network to `hear_some`, and never all of `Net::events` at once. If that says that there is
+more, the app comes back after `TURN` milliseconds, and its main thread does everything else before that. Otherwise one
+broken or hostile server would freeze the app for all, and nobody could sign out of it.
+
 ## Search
 
 `Kind::Search` among a list's fields asks for a field above its rows. An app reports every change of it with
-`search`, and `searched` says what is in it. Each result is a row whose `at` says when it was, in the phone's own
+`search`, and `searched` says what is in it. That can change without the keyboard, when someone takes one of their last
+searches, so the field follows it. `Row::marks` are the words in a message that were found. Each result is a row whose `at` says when it was, in the phone's own
 way of writing that.
 
 The index on the phone is filled a channel at a time, the newest first, and only while the app is in front. While the
@@ -284,6 +297,10 @@ anything else, and hands in what `Alert::Keep` had last. After every call it doe
 **Nobody is asked at the start.** If a server can wake this phone, two lines above the channels offer it: one brings the
 system's question, the other ends the offer. Without a relay on any server nobody is asked for anything, and Google
 or Apple hear nothing of this phone.
+
+**A call rings once.** While `ringing()` returns a call and the app is in front, its card makes the sound, and the notice
+for it has no `cue`. Nothing rings into another call, wherever the app is. If that changes while the call rings, the same
+notice is shown again, with its sound or without.
 
 **Where this phone is registered** follows by itself: with every server that has a relay, at each start and after each
 sign-in. It ends there when someone switches notices off here or in the system. Signing out ends the session, and with

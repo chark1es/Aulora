@@ -46,6 +46,8 @@ pub(crate) const SLOT: &str = "drive/names";
 pub(super) const VIEW: u64 = 1;
 const OFFLINE: &str = "This page can’t be loaded without a connection.";
 const NEWER: &str = "There is a newer version of this file.";
+pub(super) const UNKEPT: &str = "This phone can’t save anything right now, so nothing new is sent \
+    either. Make some room on it.";
 const NOT_LOADED: &str = "This page didn’t load.";
 /// So often something is said about a file while one of its pages waits for an address.
 const MOST_TRIES: u8 = 8;
@@ -65,6 +67,14 @@ pub enum Back {
 }
 
 impl Job {
+    /// The answer if there is no store that could do it. Without one, nothing would ever leave.
+    pub(crate) fn lost(&self) -> Option<Back> {
+        match self {
+            Self::Run(job) => job.lost().map(Back::Done),
+            Self::Rest => Some(Back::Rested),
+        }
+    }
+
     pub(crate) fn run(self, keeper: &mut aulora_drive::Keeper, store: &mut Store) -> Option<Back> {
         match self {
             Self::Run(job) => keeper.run(store, job).map(Back::Done),
@@ -298,7 +308,8 @@ impl Desk {
                 };
                 out.chores.extend(self.owner.as_ref().map(free));
             }
-            Disk::Read(_) | Disk::Look { .. } | Disk::Drop { .. } => {}
+            // Whatever a phone loads goes to a view, which has no place on the disk.
+            Disk::Read(_) | Disk::Reserve { .. } | Disk::Look { .. } | Disk::Drop { .. } => {}
         }
         None
     }
@@ -308,9 +319,15 @@ impl Desk {
             Say::Tell(text) => out.tells.push(text),
             Say::Speak(text) => out.hints.push(Hint::Say(text)),
             Say::Rescue(all) => {
-                let words = all.into_iter().map(|one| (self.number, one.text));
-                out.rescued.extend(words);
+                for one in all {
+                    out.rescued.push((self.number, one.text));
+                    // From now on the screen for that has them.
+                    out.join(self.call(accounts, now, |drive, now| {
+                        drive.take_rescued(&one.file, now)
+                    }));
+                }
             }
+            Say::Unkept if self.drive().is_unkept() => out.tells.push(UNKEPT.to_owned()),
             Say::File(file) => {
                 for load in self.loads.waiting(&file) {
                     out.join(self.fetch(accounts, load, now));

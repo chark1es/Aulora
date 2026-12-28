@@ -17,6 +17,7 @@ use objc2_ui_kit::{
 };
 
 use crate::app;
+use crate::pick;
 use crate::screen::{self, Place};
 
 /// How much larger than the screen shows it someone can make a picture.
@@ -156,7 +157,8 @@ impl Look {
     fn dress(&self) {
         let ivars = self.ivars();
         let shape = ivars.view.borrow().shape.clone();
-        self.setTitle(Some(&string(&shape.title)));
+        // Without its ending, as in Apple's own app for files. What it is stands below.
+        self.setTitle(Some(&string(pick::stem(&shape.title))));
         screen::dress(&self.navigationItem(), &shape, ivars.place, self.mtm());
     }
 

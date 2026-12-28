@@ -2,11 +2,8 @@
 //! one out of several, or someone with their picture. A list reuses its rows, so filling one
 //! sets everything each time.
 
-use std::{cell::RefCell, collections::HashMap};
-
 use aulora_api::people::Status;
 use aulora_screens::{
-    pictures::Key,
     prose::{Kind, Prose},
     view::{Cells, Face, Row, Sign, Wide},
 };
@@ -15,11 +12,14 @@ use aulora_ui_android::{Host, widgets::*};
 use jni::{
     Env,
     errors::Result,
-    refs::Global,
     sys::{jint, jlong},
 };
 
-use super::{avatar, parts::mark, written};
+use super::{
+    avatar,
+    parts::{Waiting, mark},
+    written,
+};
 use crate::{android::*, app::App};
 
 // The parts of a row, from its start.
@@ -42,7 +42,7 @@ const PICTURE: jint = 1;
 const STATUS: jint = 2;
 
 // Sizes in dp.
-const FACE_SIDE: f32 = 40.;
+pub const FACE_SIDE: f32 = 40.;
 const STATUS_SIDE: f32 = 12.;
 const BOX_SIDE: f32 = 22.;
 const BAR: f32 = 3.;
@@ -59,7 +59,6 @@ const GRAVITY_CORNER: jint = 0x50 | 0x80_0005;
 const IMPORTANT_FOR_ACCESSIBILITY_YES: jint = 1;
 
 const WHITE: Color = Color(0xff_ffff);
-const NO_PAGE: &str = "This page didn’t load.";
 
 /// The numbers of the controls of a row: all of it, and the button at its end.
 #[derive(Clone, Copy)]
@@ -69,7 +68,7 @@ pub struct Ids {
 }
 
 /// Adds a part of a row, with room behind it.
-fn put_part(
+pub fn put_part(
     env: &mut Env,
     row: &LinearLayout,
     part: &View,
@@ -157,7 +156,7 @@ fn new_page<'local>(env: &mut Env<'local>, host: &Host) -> Result<View<'local>> 
     Ok(page.into())
 }
 
-fn new_face<'local>(env: &mut Env<'local>, host: &Host) -> Result<View<'local>> {
+pub fn new_face<'local>(env: &mut Env<'local>, host: &Host) -> Result<View<'local>> {
     let style = &host.style;
     let context: &Context = host.activity.as_ref();
     let (whole, small) = (style.px(FACE_SIDE), style.px(STATUS_SIDE));
@@ -184,7 +183,7 @@ fn new_face<'local>(env: &mut Env<'local>, host: &Host) -> Result<View<'local>> 
 }
 
 /// `#rrggbb`.
-fn color(text: &str) -> Option<Color> {
+pub fn color(text: &str) -> Option<Color> {
     let digits = text.strip_prefix('#')?;
     let is_whole = digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
     if !is_whole {
@@ -193,54 +192,17 @@ fn color(text: &str) -> Option<Color> {
     u32::from_str_radix(digits, 16).ok().map(Color)
 }
 
-/// A picture that isn't there yet.
-struct Waiting {
-    key: Key,
-    view: Global<ImageView<'static>>,
-    /// Behind a page, for what is to be said if it doesn't come.
-    words: Option<Global<TextView<'static>>>,
-}
-
-/// Pictures that aren't there yet, by the rows that wait for them.
+/// The faces of a list, some of which are still being loaded.
 #[derive(Default)]
-pub struct Faces(RefCell<HashMap<jlong, Waiting>>);
+pub struct Faces(Waiting);
 
 impl Faces {
     pub fn forget(&self, row: jlong) {
-        let old = self.0.borrow_mut().remove(&row);
-        drop(old);
+        self.0.forget(row);
     }
 
-    /// Puts those in place that have come. The rows stay as they are.
     pub fn arrive(&self, env: &mut Env, app: &App) -> Result<()> {
-        // Not while it is borrowed, because these call Android.
-        let mut waiting = self.0.take();
-        let mut shown = Vec::new();
-        for (row, Waiting { key, view, words }) in &waiting {
-            if let Some(picture) = app.picture(key) {
-                view.set_image_bitmap(env, &**picture)?;
-                show_if(env, view.as_ref(), true)?;
-                shown.push(*row);
-            } else if let Some(words) = words.as_ref().filter(|_| app.has_no_picture(key)) {
-                set_text(env, words, NO_PAGE)?;
-                shown.push(*row);
-            }
-        }
-        waiting.retain(|row, _| !shown.contains(row));
-        self.0.replace(waiting);
-        Ok(())
-    }
-
-    fn wait(
-        &self,
-        row: jlong,
-        key: Key,
-        view: Global<ImageView<'static>>,
-        words: Option<Global<TextView<'static>>>,
-    ) {
-        let waiting = Waiting { key, view, words };
-        let old = self.0.borrow_mut().insert(row, waiting);
-        drop(old);
+        self.0.arrive(env, app)
     }
 
     /// Call it after [`Faces::show`], because a row waits for one picture only.
@@ -258,6 +220,8 @@ impl Faces {
         let words = env.cast_local::<TextView>(words)?;
         let picture = parts.get_child_at(env, 1)?;
         let picture = env.cast_local::<ImageView>(picture)?;
+        // It can still be the one of another page.
+        self.0.release(env, &picture)?;
         let Some(page) = page else {
             // It would only take memory.
             return picture.set_image_bitmap(env, Bitmap::null());
@@ -279,12 +243,10 @@ impl Faces {
             return set_text(env, &words, NO_PAGE);
         }
         set_text(env, &words, "Loading…")?;
-        let (picture, words) = (env.new_global_ref(&picture)?, env.new_global_ref(&words)?);
-        self.wait(row, key, picture, Some(words));
-        Ok(())
+        self.0.wait_with(env, row, key, (&picture, Some(&words)))
     }
 
-    fn show(
+    pub fn show(
         &self,
         env: &mut Env,
         host: &Host,
@@ -292,14 +254,16 @@ impl Faces {
         view: &View,
         (row, face): (jlong, Option<&Face>),
     ) -> Result<()> {
-        self.forget(row);
+        let parts = env.new_cast_local_ref::<ViewGroup>(view)?;
+        let picture = parts.get_child_at(env, PICTURE)?;
+        let picture = env.cast_local::<ImageView>(picture)?;
+        self.0.release(env, &picture)?;
         show_if(env, view, face.is_some())?;
         let Some(face) = face else {
             return Ok(());
         };
         let style = &host.style;
         let palette = style.palette;
-        let parts = env.new_cast_local_ref::<ViewGroup>(view)?;
         let side = style.px(FACE_SIDE);
         // The letters stand there only if Android can't paint the generated picture.
         let generated = match avatar::of(env, face, side) {
@@ -319,15 +283,14 @@ impl Faces {
         };
         put(env, &parts, LETTERS, &face.letters)?;
         let letters = parts.get_child_at(env, LETTERS)?;
-        let picture = parts.get_child_at(env, PICTURE)?;
-        for part in [&letters, &picture] {
+        let round_view: &View = picture.as_ref();
+        for part in [&letters, round_view] {
             let shape = style.rounded(env, argb(behind), None)?;
             shape.set_corner_radius(env, round as f32)?;
             part.set_background(env, &shape)?;
         }
         // The picture gets the shape of what is behind it.
-        picture.set_clip_to_outline(env, true)?;
-        let picture = env.cast_local::<ImageView>(picture)?;
+        round_view.set_clip_to_outline(env, true)?;
         let key = face.key(side);
         let found = key.as_ref().and_then(|key| app.picture(key));
         match (&found, &generated) {
@@ -342,8 +305,7 @@ impl Faces {
             found.is_some() || generated.is_some(),
         )?;
         if let Some(key) = key.filter(|_| found.is_none()) {
-            let picture = env.new_global_ref(&picture)?;
-            self.wait(row, key, picture, None);
+            self.0.wait(env, row, key, &picture)?;
         }
         let status = parts.get_child_at(env, STATUS)?;
         show_if(env, &status, face.status.is_some())?;
@@ -579,6 +541,21 @@ fn make_usable(
     row.set_important_for_accessibility(env, importance(!is_silent))
 }
 
+/// Shows a switch as on or off.
+pub fn turn(env: &mut Env, style: &Style, switch: &Switch, is_on: bool) -> Result<()> {
+    let palette = style.palette;
+    let (thumb, track) = if is_on {
+        (palette.accent, palette.accent_soft)
+    } else {
+        (palette.control, palette.surface_3)
+    };
+    let thumb = ColorStateList::value_of(env, argb(thumb))?;
+    let track = ColorStateList::value_of(env, argb(track))?;
+    switch.set_thumb_tint_list(env, &thumb)?;
+    switch.set_track_tint_list(env, &track)?;
+    switch.set_checked(env, is_on)
+}
+
 /// Fills a row that [`build`] made. `faces` has the pictures that it waits for, by `id`.
 pub fn fill(
     env: &mut Env,
@@ -625,13 +602,18 @@ pub fn fill(
         show_prose(env, host, &detail, &content.detail, prose)?;
         show_if(env, detail.as_ref(), !is_rule)?;
     } else {
-        let under = match &when {
+        let before = match &when {
             Some(when) if content.detail.is_empty() => when.clone(),
-            Some(when) => format!("{when} · {}", content.detail),
-            None => content.detail.clone(),
+            Some(when) => format!("{when} · "),
+            None => String::new(),
         };
+        let under = format!("{before}{}", content.detail);
+        // They count from the start of the detail.
+        let moved = units(&before) as usize;
+        let marks: Vec<_> = content.marks.iter().map(|one| one.after(moved)).collect();
+        let marks: Vec<Mark> = marks.iter().map(|one| mark(palette, one)).collect();
         style.dress(env, &detail, Size::Ui, palette.text_muted, &style.body)?;
-        set_text(env, &detail, &under)?;
+        set_rich_text(env, style, &detail, &under, &marks)?;
         show_if(env, detail.as_ref(), !under.is_empty())?;
     }
     let rule = words.get_child_at(env, RULE)?;
@@ -651,16 +633,7 @@ pub fn fill(
     show_if(env, &switch, is_on.is_some())?;
     if let Some(is_on) = is_on {
         let switch = env.cast_local::<Switch>(switch)?;
-        let (thumb, track) = if is_on {
-            (palette.accent, palette.accent_soft)
-        } else {
-            (palette.control, palette.surface_3)
-        };
-        let thumb = ColorStateList::value_of(env, argb(thumb))?;
-        let track = ColorStateList::value_of(env, argb(track))?;
-        switch.set_thumb_tint_list(env, &thumb)?;
-        switch.set_track_tint_list(env, &track)?;
-        switch.set_checked(env, is_on)?;
+        turn(env, style, &switch, is_on)?;
     }
 
     let more = parts.get_child_at(env, MORE)?;

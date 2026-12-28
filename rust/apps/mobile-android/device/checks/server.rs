@@ -188,6 +188,11 @@ pub fn writes(phone: &Phone) -> Outcome {
         "the reply is read as “{}”",
         reply.label()
     );
+    // What a finger finds in the row is in the menu too, for everyone else.
+    phone.press(reply.label())?;
+    phone.press("Go to the message it replies to")?;
+    field(phone, MESSAGE)?;
+    said(phone, "You", SECOND)?;
 
     // The next process shows it all from its own store, and the draft too.
     phone.set_text(MESSAGE, "And the maps")?;
@@ -212,7 +217,18 @@ pub fn writes(phone: &Phone) -> Outcome {
     phone.picture("search")?;
     phone.press(found.label())?;
     said(phone, "Mira Solen", FIRST)?;
-    field(phone, MESSAGE).map(drop)
+    field(phone, MESSAGE)?;
+
+    // It offers the same words again, and a tap puts them into the field.
+    phone.press("Back")?;
+    phone.set_text(SEARCH, "")?;
+    phone.press("october")?;
+    phone.until("the earlier words in the field", 10, || {
+        Ok((field(phone, SEARCH)? == "october").then_some(()))
+    })?;
+    phone
+        .find_start(&format!("Mira Solen · {CHANNEL}, {FIRST}, "))
+        .map(drop)
 }
 
 /// One emoji out of all, found by its name.
@@ -234,7 +250,7 @@ pub fn reacts(phone: &Phone) -> Outcome {
         let mut nodes = phone.app()?.into_iter();
         Ok(nodes.find(|node| {
             let label = node.label();
-            label.contains(FIRST) && label.contains("rocket 1 with yours")
+            label.contains(FIRST) && label.contains("rocket 1 reaction, with yours")
         }))
     })?;
     phone.picture("reaction")?;
@@ -538,7 +554,41 @@ pub(super) fn signed_in(phone: &Phone) -> Outcome {
     lists(phone)
 }
 
-/// Nothing of the account is left, also in the next process.
+/// Two buttons stand beside the title. With letters twice as large they would push it out, so
+/// they go below it.
+pub fn keeps_the_title(phone: &Phone) -> Outcome {
+    signed_in(phone)?;
+    let before = phone.find("Mira Solen")?.bounds.height();
+    phone.shell("settings put system font_scale 2.0")?;
+    // Android builds the screen anew for it, and a press on the old one would be lost.
+    phone.until("her name in larger letters", 15, || {
+        let mut nodes = phone.app()?.into_iter();
+        let name = nodes.find(|node| node.label() == "Mira Solen");
+        Ok(name.filter(|name| name.bounds.height() > before))
+    })?;
+    press_row(phone, HER_ROW)?;
+    field(phone, MESSAGE)?;
+    // Only then the buttons are there.
+    phone.find("Call")?;
+    // "Send" can only be pressed then.
+    phone.set_text(MESSAGE, "On my way")?;
+    sending(phone, true)?;
+    audit(phone, "large text", &[("Call", BUTTON), ("More", BUTTON)])?;
+    phone.picture("large-title")?;
+    let nodes = phone.app()?;
+    let window = nodes.first().ok_or("the app shows nothing")?.bounds;
+    let title = nodes.iter().find(|node| node.heading);
+    let title = title.ok_or("the conversation has no title")?;
+    ensure!(
+        title.bounds.width() * 5 >= window.width() * 2,
+        "“{}” has only {} of {} pixels",
+        title.label(),
+        title.bounds.width(),
+        window.width()
+    );
+    Ok(())
+}
+
 /// This server has no calls, so nobody can come into one here. The button is there once the
 /// server has said so, and a press on it tells why, without taking away what someone writes.
 pub fn explains_calls(phone: &Phone) -> Outcome {
@@ -559,6 +609,7 @@ pub fn explains_calls(phone: &Phone) -> Outcome {
     phone.set_text(MESSAGE, "")
 }
 
+/// Nothing of the account is left, also in the next process.
 pub fn signs_out(phone: &Phone) -> Outcome {
     signed_in(phone)?;
     press_button(phone, "Account")?;

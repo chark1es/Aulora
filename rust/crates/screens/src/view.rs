@@ -11,7 +11,7 @@ use crate::{
     asking::{Ask, Pick},
     calling::Act,
     channels,
-    chat::{Does, Room},
+    chat::{Does, Jump, Room},
     drive,
     paper::Paper,
     people,
@@ -19,6 +19,7 @@ use crate::{
     prose::Prose,
     reacting::in_words,
     setting,
+    text::Mark,
 };
 
 /// What a field is for. It decides the keyboard and what a password manager offers.
@@ -106,18 +107,37 @@ pub enum Action {
     Join,
     OpenChannel(u64, Id),
     OpenSearch(u64),
+    /// Puts these words into the field of the search.
+    SearchFor(u64, String),
+    /// Shows everything of one kind that the search found, or all kinds again.
+    SearchIn(u64, Option<Scope>),
+    /// Forgets what someone searched for last.
+    ForgetSearches(u64),
     /// Puts what another app shares into the field of this conversation.
     ShareIn(u64, Id),
     MoreResults(u64),
     /// A message with those around it: the channel, and then the message.
     OpenMessage(u64, Id, Id),
     Message(Room, Id, Does),
+    /// A button that lies over the messages.
+    Jump(Room, Jump),
     /// Saves a file of a message on the phone, by its account.
     SaveFile(u64, Id),
+    /// The pinned messages of a channel, and more of them.
+    OpenPins(u64, Id),
+    MorePins(u64, Id),
+    /// The threads that someone follows, and more of them.
+    OpenThreads(u64),
+    MoreThreads(u64),
+    /// One of those: its channel, and then its first message.
+    OpenThread(u64, Id, Id),
     /// Something in a call, or to come into one, by its account.
     Call(u64, Act),
     /// The screen of the call that someone is in.
     OpenCall(u64),
+    /// The page with what someone chose for calls on this phone. It is opened in this account,
+    /// and counts for all of them.
+    OpenTuning(u64),
     /// What others made that is in the app.
     OpenLicences(u64),
     /// One of those, by its place in the list.
@@ -201,6 +221,7 @@ pub enum Spot {
     Licences(u64),
     Search(u64),
     Members(u64),
+    Threads(u64),
     ForYou(u64),
     /// Where files are found, a list of them, and one that is open.
     Drive(u64),
@@ -222,6 +243,7 @@ impl Spot {
             | Self::Licences(number)
             | Self::Search(number)
             | Self::Members(number)
+            | Self::Threads(number)
             | Self::ForYou(number)
             | Self::Drive(number)
             | Self::Files(number)
@@ -314,6 +336,9 @@ pub struct Row {
     pub wide: Option<Wide>,
     /// It is a row of a table, and all of its words are in here.
     pub cells: Option<Cells>,
+    /// How parts of `detail` look, such as the words that a search found. Only without `prose`,
+    /// which has its own.
+    pub marks: Vec<Mark>,
 }
 
 /// A picture as wide as the list, such as a page of a PDF.
@@ -413,6 +438,13 @@ impl Row {
     }
 }
 
+/// What a search can be narrowed to. Messages have no limit of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Conversations,
+    People,
+}
+
 /// What a [`Row::check`] is. The row comes back with the other value after a tap, so the app
 /// never turns it by itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -463,6 +495,15 @@ impl Face {
             letters: ends.flat_map(char::to_uppercase).take(2).collect(),
             color: Self::COLORS[sum % Self::COLORS.len()].into(),
             ..Self::default()
+        }
+    }
+
+    /// Beside something that they wrote. Whether they are there now says nothing about that, and
+    /// would stand between their name and the words for whoever listens.
+    pub(crate) fn of_author(self) -> Self {
+        Self {
+            status: None,
+            ..self
         }
     }
 

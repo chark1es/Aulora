@@ -16,7 +16,8 @@ use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_cl
 use objc2_foundation::{NSArray, NSIndexPath, NSInteger, NSRect, NSString, ns_string};
 use objc2_ui_kit::{
     NSIndexPathUIKitAdditions, NSLayoutConstraint, NSObjectUIAccessibility, UIBarButtonItem,
-    UIBarPositioningDelegate, UIButton, UIButtonType, UIControlState, UIDeferredMenuElement,
+    UIBarPositioningDelegate, UIButton, UIButtonType, UIContentSizeCategoryAccessibilityMedium,
+    UIContentSizeCategoryAdjusting, UIControlState, UIDeferredMenuElement, UIFontTextStyleBody,
     UIFontTextStyleTitle1, UILayoutConstraintAxis, UIMenu, UIMenuElement, UIScrollViewDelegate,
     UIScrollViewKeyboardDismissMode, UISearchBar, UISearchBarDelegate, UISearchBarStyle,
     UIStackView, UIStackViewDistribution, UITableView, UITableViewCell,
@@ -136,6 +137,7 @@ impl EmojiLine {
         if let Some(label) = button.titleLabel() {
             // SAFETY: a constant on every iOS, and the property accepts any font.
             unsafe { label.setFont(Some(&font(UIFontTextStyleTitle1))) };
+            label.setAdjustsFontForContentSizeCategory(true);
         }
         button
     }
@@ -354,6 +356,10 @@ impl Emojis {
         let search = UISearchBar::new(mtm);
         search.setPlaceholder(Some(&string(SEARCH)));
         search.setSearchBarStyle(UISearchBarStyle::Minimal);
+        // Apple's field stays as high as it is, and larger letters would be cut off in it.
+        // SAFETY: a constant on every iOS.
+        let largest = unsafe { UIContentSizeCategoryAccessibilityMedium };
+        search.setMaximumContentSizeCategory(Some(largest));
         search.setDelegate(Some(ProtocolObject::from_ref(self)));
         let table =
             UITableView::initWithFrame_style(mtm.alloc(), NSRect::ZERO, UITableViewStyle::Plain);
@@ -456,6 +462,11 @@ impl Emojis {
             let button =
                 UIButton::buttonWithType_primaryAction(UIButtonType::System, Some(&tap), mtm);
             button.setAccessibilityLabel(Some(&string(section.name())), mtm);
+            if let Some(label) = button.titleLabel() {
+                // SAFETY: a constant on every iOS, and the property accepts any font.
+                unsafe { label.setFont(Some(&font(UIFontTextStyleBody))) };
+                label.setAdjustsFontForContentSizeCategory(true);
+            }
             let limits = [
                 button
                     .widthAnchor()

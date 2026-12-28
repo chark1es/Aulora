@@ -48,7 +48,8 @@ SYSTEMS = {
     "windows": ("aulora-desktop", ["x86_64-pc-windows-msvc"]),
 }
 # What people get has calls. The usual build leaves them out.
-FEATURES = {"aulora-desktop": ["--features", "calls"]}
+FEATURES = {package: ["--features", "calls"]
+            for package in ("aulora-desktop", "aulora-mobile-android", "aulora-mobile-ios")}
 PHONES, DESKTOP = {"android", "ios"}, {"linux", "macos", "windows"}
 EVERYWHERE = PHONES | DESKTOP
 

@@ -10,8 +10,9 @@ use std::rc::Rc;
 
 use aulora_account::{Do, Now, shelf, thread::Net};
 use aulora_api::{Id, chat::MAX_ATTACHMENTS, identity::Device};
+use aulora_media::{engine::TileKey, video::PlaneSink};
 use aulora_screens::{
-    Client, Place,
+    Client, Place, TURN,
     calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
@@ -35,11 +36,13 @@ use objc2_foundation::{
 use objc2_ui_kit::{
     UIActivityType, UIActivityViewController, UIApplication, UIBackgroundTaskIdentifier,
     UIBackgroundTaskInvalid, UIDevice, UIImage, UIPasteboard, UIPasteboardOptionLocalOnly,
-    UIWindowScene,
+    UISelectionFeedbackGenerator, UIWindowScene,
 };
 
 use crate::scene::{self, Window};
 use crate::{
+    call::CallScreen,
+    camera,
     emojis::Grid,
     face,
     files::{Done, Files, LARGE, Purpose},
@@ -96,6 +99,8 @@ pub struct App {
     /// Where someone is, for the next run, and what the file has of it.
     file: File,
     written: RefCell<Option<Place>>,
+    /// What someone chose for calls.
+    tuning: File,
     notices: Notices,
     /// Tells about the network for as long as the process lives.
     _network: Option<Network>,
@@ -258,8 +263,15 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     if let Some(place) = file.read() {
         client.resume(place);
     }
+    let tuning = File::new(folder.join("calls"));
+    // One that can't be read isn't the same as none.
+    let kept = tuning.path().exists().then(|| tuning.read::<String>());
+    client.use_call_settings(kept.map(Option::unwrap_or_default).as_deref());
     if let Some(own) = installation(&folder) {
         client.with_calls(own, engine(), || turn::wake(calls_work));
+        if cfg!(feature = "calls") {
+            client.with_camera();
+        }
     }
     sound::prepare();
     let app = Rc::new(App {
@@ -282,6 +294,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         visits: Cell::new(0),
         file,
         written: RefCell::new(None),
+        tuning,
         notices,
         _network: Network::watch(network),
         _interruptions: Interruptions::watch(),
@@ -294,20 +307,24 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     app
 }
 
+/// The rest of what a server has sent, after the main thread had a moment for everything else.
+fn more_news(_: u64) {
+    news();
+}
+
 /// The network, a store or a file has something to say, or a pause is over.
 fn news() {
     let Some(app) = running() else { return };
-    let (events, stored) = (app.net.events(), app.stores.borrow().events());
+    let stored = app.stores.borrow().events();
     let files = app.files.events(&app.client.borrow(), random);
     // UIKit hears of these once the client is done.
     let mut after = Vec::new();
+    let mut has_more = false;
     // Whatever still has to wait sets it again.
     app.pause.at.set(None);
     app.run(|client, now| {
-        let mut todo = Vec::new();
-        for event in events {
-            todo.extend(client.handle(event, now));
-        }
+        let (mut todo, more) = client.hear_some(|most| app.net.some_events(most), now);
+        has_more = more;
         for event in stored {
             todo.extend(client.stored(event, now));
         }
@@ -336,6 +353,9 @@ fn news() {
         todo.extend(client.tick(now));
         todo
     });
+    if has_more {
+        turn::pause(TURN, 0, more_news);
+    }
     for done in after {
         match done {
             Done::Large(look, picture) => {
@@ -523,6 +543,16 @@ pub fn wrote(room: &Room, text: String) {
     if let Some(app) = running() {
         let todo = app.client.borrow_mut().write(room, text, now());
         app.carry_out(todo);
+    }
+}
+
+/// Whether the next reply goes to the channel too.
+pub fn also(room: &Room, on: bool) {
+    if let Some(app) = running() {
+        app.run(|client, _| {
+            client.also(room, on);
+            vec![]
+        });
     }
 }
 
@@ -723,7 +753,21 @@ fn probe() {
 /// can't make calls.
 #[cfg(feature = "calls")]
 fn engine() -> Option<aulora_calls::MakeHosts> {
-    Some(Box::new(aulora_media::phone::hosts))
+    use aulora_media::phone::{Devices, hosts_with};
+
+    // LiveKit's own way looks for certificate authorities in files, which iOS doesn't have. iOS
+    // judges its certificate instead, like the server's. A refusal there isn't one of the
+    // server, so it has a judge of its own.
+    if !aulora_media::livekit::trust::trust(AppleTrust::new) {
+        return None;
+    }
+    Some(Box::new(|control| {
+        let devices = Devices {
+            camera: Some(camera::cameras()),
+            share: None,
+        };
+        hosts_with(control, devices)
+    }))
 }
 #[cfg(not(feature = "calls"))]
 fn engine() -> Option<aulora_calls::MakeHosts> {
@@ -756,6 +800,19 @@ pub fn call() -> Option<Call> {
     running()?.client.borrow().call()
 }
 
+/// The screen of that call, if it is in front.
+pub fn call_screen() -> Option<Retained<CallScreen>> {
+    let window = running()?.window.borrow().clone();
+    window?.call()
+}
+
+/// These pictures of the call are on the screen now, in these sizes in pixels.
+pub fn see(wanted: &[(TileKey, (u32, u32))], sink: impl FnMut(&TileKey) -> PlaneSink) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().see(wanted, sink);
+    }
+}
+
 /// Something else has the phone's sound, or doesn't any more.
 pub fn sound(sound: Sound) {
     if let Some(app) = running() {
@@ -774,6 +831,12 @@ pub fn notice_shown(shown: bool) {
 fn microphone(allowed: bool) {
     if let Some(app) = running() {
         app.run(|client, now| client.microphone(allowed, now));
+    }
+}
+
+fn filming(allowed: bool) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.camera(allowed, now));
     }
 }
 
@@ -1255,8 +1318,14 @@ impl App {
                 | Hint::Save { .. } => {
                     after.push(hint);
                 }
+                Hint::KeepCalls(text) => {
+                    // Without any room left, it counts until the app ends.
+                    let _ = self.tuning.write(&text);
+                }
                 Hint::Rested => self.rest.end(),
-                Hint::Microphone => after.push(hint),
+                Hint::Microphone | Hint::Camera | Hint::Cue(..) | Hint::Tick => {
+                    after.push(hint);
+                }
                 to => self.moves.borrow_mut().push(to),
             }
         }
@@ -1264,8 +1333,12 @@ impl App {
         self.moves.borrow_mut().retain(|hint| is_open(&open, hint));
         window.draw(open, |account| self.client.borrow().has(account));
         let call = self.client.borrow().call();
+        let films = call.as_ref().and_then(|call| call.camera);
+        camera::follow(films.is_some_and(|own| own.is_on), window.window().mtm());
         let line = call.map(|call| (call.account, call.line()));
-        window.show_line(line.filter(|_| !window.shows_call()));
+        window.show_line(line.filter(|_| window.call().is_none()));
+        let ringing = self.client.borrow().ringing();
+        window.show_ringing(ringing.as_ref());
         for hint in after {
             let text = match hint {
                 Hint::Copy(text) => {
@@ -1295,6 +1368,19 @@ impl App {
                 }
                 Hint::Microphone => {
                     sound::ask(microphone);
+                    continue;
+                }
+                Hint::Camera => {
+                    camera::ask(filming);
+                    continue;
+                }
+                Hint::Cue(cue, volume) => {
+                    sound::play(cue, volume);
+                    continue;
+                }
+                Hint::Tick => {
+                    let mtm = window.window().mtm();
+                    UISelectionFeedbackGenerator::new(mtm).selectionChanged();
                     continue;
                 }
                 Hint::Save {

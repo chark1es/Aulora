@@ -33,7 +33,7 @@ pub(crate) use self::{
     loads::is_load,
 };
 use self::{
-    desks::{VIEW, Wanted},
+    desks::{UNKEPT, VIEW, Wanted},
     reading::{COLUMNS, Piece, Reading},
 };
 use crate::{
@@ -355,7 +355,8 @@ fn home(account: &Account, numbers: &mut Numbers, desk: &Desk) -> View {
     };
     let mut view = listing("Drive", Some(Spot::Drive(number)), list);
     view.shape.fields = vec![Kind::FindFile];
-    view.status = status;
+    let unkept = || drive.is_unkept().then(|| UNKEPT.to_owned());
+    view.status = status.or_else(unkept);
     view
 }
 

@@ -1,5 +1,6 @@
 //! What a form and a list have in common: when one is still the same screen, and the bar
 //! above it.
+use aulora_screens::channels;
 use aulora_screens::view::{Action, Button, Shape, Typed, View};
 use aulora_ui_uikit::callback::action;
 use objc2::MainThreadMarker;
@@ -84,6 +85,16 @@ pub fn is_same(old: &Shape, new: &Shape, place: Place) -> bool {
         && (!title_counts || old.title == new.title)
 }
 
+/// What stands in the bar for this button, so that a long title keeps its room. VoiceOver says
+/// the button's own words, and iOS shows them large to whoever needs that.
+fn sign(action: &Action) -> Option<&'static str> {
+    let is_menu = matches!(
+        action,
+        Action::Channels(_, channels::Act::Open(channels::Pane::Menu(_)))
+    );
+    is_menu.then_some("ellipsis.circle")
+}
+
 /// The buttons in the bar. A list and a picture have their own there, and a form below its
 /// fields.
 pub fn dress(item: &UINavigationItem, shape: &Shape, place: Place, mtm: MainThreadMarker) {
@@ -108,7 +119,7 @@ pub fn dress(item: &UINavigationItem, shape: &Shape, place: Place, mtm: MainThre
     let twice = |own: &&Button| place == Place::First && own.action == Action::Switch;
     let buttons = shape.buttons.iter().filter(|own| !twice(own));
     let items: Vec<_> = buttons
-        .map(|own| button(&own.label, None, own.action.clone()))
+        .map(|own| button(&own.label, sign(&own.action), own.action.clone()))
         .collect();
     item.setRightBarButtonItems(Some(&NSArray::from_retained_slice(&items)));
 }

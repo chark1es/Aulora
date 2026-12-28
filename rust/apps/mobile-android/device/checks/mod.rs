@@ -1,7 +1,9 @@
-//! One file for each part of the M7 trial, and [`server`] for the app with a real server.
+//! One file for each part of the M7 trial, [`server`] for the app with a real server, and [`call`]
+//! for calls, which only a build with LiveKit has.
 
 mod accessibility;
 mod audio;
+mod call;
 mod lifecycle;
 mod people;
 mod reopen;
@@ -48,6 +50,10 @@ const SERVER: &[(&str, Check)] = &[
         server::sends_a_photo,
     ),
     (
+        "server: a title keeps its place with the largest text",
+        server::keeps_the_title,
+    ),
+    (
         "server: a server without calls says so",
         server::explains_calls,
     ),
@@ -69,6 +75,20 @@ const SERVER: &[(&str, Check)] = &[
         people::makes_a_channel,
     ),
     ("server: someone joins with an invite", server::joins),
+];
+
+/// With LiveKit and someone on the other side.
+const CALL: &[(&str, Check)] = &[
+    (
+        "call: two people hear each other, also in the background",
+        call::calls,
+    ),
+    ("call: the other one’s camera is on the screen", call::sees),
+    (
+        "call: the phone’s own camera is seen, and goes off with the app",
+        call::shows,
+    ),
+    ("call: one that comes in is answered", call::answers),
 ];
 
 const TRIAL: &[(&str, Check)] = &[
@@ -175,6 +195,7 @@ pub fn run(
 ) -> Result<()> {
     let checks = match suite {
         "server" => SERVER,
+        "call" => CALL,
         "trial" => TRIAL,
         // Nothing to run counts as a failure below.
         _ => &[],
@@ -203,6 +224,10 @@ pub fn run(
             let _ = phone.shell(command);
         }
         let _ = phone.night("no");
+        if suite == "call" {
+            // One that failed can have left the phone turned.
+            let _ = phone.rotate(0);
+        }
         if suite == "trial" {
             let _ = phone.reopen("").and_then(|()| phone.rotate(0));
         }

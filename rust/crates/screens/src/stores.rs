@@ -44,6 +44,16 @@ pub enum Work {
     Words(keeping::Job),
 }
 
+impl Work {
+    /// The answer if there is no store that could do it.
+    fn lost(&self) -> Option<Backs> {
+        match self {
+            Self::Drive(job) => Some(Backs::Drive(job.lost())),
+            _ => None,
+        }
+    }
+}
+
 /// What came of it.
 #[derive(Debug, PartialEq)]
 pub enum Backs {
@@ -154,10 +164,12 @@ impl<K: KeyProvider + 'static> Stores<K> {
         match errand {
             Errand::Open { account, owner } => self.open(account, owner),
             Errand::Run { account, work } => {
-                let Some((owner, hands)) = self.owners.get(&account) else {
-                    return;
-                };
-                let Some(shelf) = self.shelves.get(owner) else {
+                let own = self.owners.get(&account);
+                let own = own.and_then(|(owner, hands)| Some((self.shelves.get(owner)?, hands)));
+                let Some((shelf, hands)) = own else {
+                    if let Some(backs) = work.lost().filter(|backs| !backs.is_empty()) {
+                        self.desk.tell(Stored::Back { account, backs });
+                    }
                     return;
                 };
                 let (hands, desk) = (hands.clone(), self.desk.clone());

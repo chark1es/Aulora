@@ -185,6 +185,16 @@ define_class!(
     }
 
     unsafe impl UITableViewDelegate for PageScreen {
+        /// UIKit makes a cell before it is in view, and what it waited for can have come since.
+        #[unsafe(method(tableView:willDisplayCell:forRowAtIndexPath:))]
+        fn appears(&self, _: &UITableView, cell: &UITableViewCell, path: &NSIndexPath) {
+            if cell.tag() == 1
+                && let Some(row) = self.row(path)
+            {
+                list::fill(cell, &row, self.mtm());
+            }
+        }
+
         #[unsafe(method_id(tableView:contextMenuConfigurationForRowAtIndexPath:point:))]
         fn held(
             &self,
