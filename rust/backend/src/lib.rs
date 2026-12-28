@@ -76,10 +76,10 @@ const _: () = assert!(SETTLE.as_millis() >= socket::WRITE.as_millis() + 1000);
 pub fn modules() -> Vec<Module> {
     vec![
         access::module(),
+        calls::module(),
         identity::module(),
         import::module(),
         mail::module(),
-        calls::module(),
         chat::module(),
         notifications::module(),
         people::module(),
