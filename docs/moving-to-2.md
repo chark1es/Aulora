@@ -132,6 +132,9 @@ Let the public address lead to the new proxy, and the address that 1.x had for i
 into `AULORA_LEGACY_ORIGIN` and `AULORA_LEGACY_HOSTS` if step 3 hasn't. It only tells old apps to update.
 **From now on 1.x apps lead people to the new one**, because this server says that it is a 2.x.
 
+**If the old API had the same name and another port**, such as `:3210`, that port has to lead to the new proxy too.
+`AULORA_LEGACY_HOSTS` stays empty then. [How to add the port](../rust/deploy/README.md#tls-and-addresses).
+
 `auloractl check` has to be free of `BROKEN` now.
 
 **From here on there is only forward.** The old server misses everything that people write. If something
