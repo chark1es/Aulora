@@ -55,6 +55,20 @@ def reader(script, folder):
 
 
 def one(folder):
+    kind = json.loads((folder / "case.json").read_text()).get("kind")
+    if kind == "text":
+        # qpdf reads no text.
+        return {
+            "case": folder.name,
+            "pdfium": reader("text.py", folder),
+            "qpdf": {"problems": []},
+        }
+    if kind == "flat":
+        return {
+            "case": folder.name,
+            "pdfium": reader("flat.py", folder),
+            "qpdf": reader("second.py", folder),
+        }
     return {
         "case": folder.name,
         "pdfium": reader("pdfium.py", folder),

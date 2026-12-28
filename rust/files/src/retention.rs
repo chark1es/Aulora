@@ -23,6 +23,12 @@ impl Hold {
     }
 }
 
+/// Take the file's head lock, for a caller that must have it before rows of its
+/// own (position 4 of the lock order) and holds something only then.
+pub async fn lock_file(db: &mut PgConnection, file: &str) -> Result<(), Error> {
+    lock_head(db, file).await.map(drop)
+}
+
 /// Hold a revision's bytes inside a transaction that already shares the gate.
 /// Takes the file's head lock, as every change to holds does.
 pub async fn hold_in(

@@ -1,21 +1,24 @@
 //! A visit to a provider in the system browser. The verifier never leaves this device
 //! before the exchange, so whoever catches the way back can't use it.
 
-use aulora_api::identity::{Return, VISIT_MS, path};
+use aulora_api::identity::{Connect, Return, VISIT_MS, path};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use url::Url;
+use url::{Url, form_urlencoded};
 
-use crate::{Origin, Secret};
+use crate::{Origin, Secret, request::Request};
 
 /// The way back into a native app. See [`Return::App`].
-const CALLBACK: (&str, &str, &str) = ("aulora", "auth", "/callback");
+const CALLBACK: &str = "aulora://auth/callback";
 
-/// Android can end the app while the browser is in front. Keep this in secure storage
-/// until the browser returns, and give it to [`SignIn::resume`](crate::SignIn::resume).
+/// Android can end the app while the browser is in front, and a page is always gone by
+/// then. Keep this until the browser returns, and give it to
+/// [`SignIn::resume`](crate::sign_in::SignIn::resume). It is plain text with `serde`, for
+/// secure storage in an app and for `sessionStorage` in a page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PendingVisit {
     pub origin: Origin,
+    pub(crate) back: Return,
     pub(crate) tx: String,
     pub(crate) verifier: Secret,
     pub(crate) started_at: i64,
@@ -25,20 +28,48 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn random() -> Option<String> {
-    let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).ok()?;
-    Some(hex(&bytes))
-}
-
 impl PendingVisit {
-    /// `None` if the system has no randomness to give.
-    pub(crate) fn start(origin: &Origin, now: i64) -> Option<Self> {
-        Some(Self {
+    pub(crate) fn start(origin: &Origin, back: Return, now: i64, random: [u8; 64]) -> Self {
+        let (tx, verifier) = random.split_at(32);
+        Self {
             origin: origin.clone(),
-            tx: random()?,
-            verifier: Secret::new(random()?),
+            back,
+            tx: hex(tx),
+            verifier: Secret::new(hex(verifier)),
             started_at: now,
+        }
+    }
+
+    /// Connects a provider to the account that is signed in. Save the visit, then
+    /// open the page as for a sign-in, and give the way back to
+    /// [`PendingVisit::connect`]. Keep it apart from the visit of a sign-in, because
+    /// the way back looks the same. The server wants a recent confirmation for this.
+    pub fn to_connect(
+        origin: &Origin,
+        back: Return,
+        provider: &str,
+        now: i64,
+        random: [u8; 64],
+    ) -> Option<(String, Self)> {
+        let visit = Self::start(origin, back, now, random);
+        Some((visit.page(provider)?, visit))
+    }
+
+    /// The request that finishes [`PendingVisit::to_connect`], or why there is none, in
+    /// words for the person. `None` if the address isn't the way back from this visit.
+    /// The answer to the request is `null`, and the visit works once.
+    pub fn connect(self, address: &str, now: i64) -> Option<Result<Request, &'static str>> {
+        let result = self.returned(address)?;
+        Some(match result {
+            Err(error) => Err(explain(&error)),
+            Ok(_) if self.is_over(now) => Err(explain("auth_expired")),
+            Ok(code) => {
+                let body = Connect {
+                    code: code.expose().to_owned(),
+                    verifier: self.verifier.expose().to_owned(),
+                };
+                Ok(Request::post(path::CONNECT, &body))
+            }
         })
     }
 
@@ -46,7 +77,7 @@ impl PendingVisit {
     pub(crate) fn page(&self, provider: &str) -> Option<String> {
         let mut page = Url::parse(self.origin.as_str()).ok()?;
         page.set_path(path::START);
-        let back = serde_json::to_value(Return::App).ok()?;
+        let back = serde_json::to_value(self.back).ok()?;
         page.query_pairs_mut()
             .append_pair("provider", provider)
             .append_pair("return", back.as_str()?)
@@ -66,13 +97,19 @@ impl PendingVisit {
     /// back from this visit. Any app or page can open such an address.
     pub(crate) fn returned(&self, address: &str) -> Option<Result<Secret, String>> {
         let address = Url::parse(address).ok()?;
-        let (scheme, host, path) = CALLBACK;
-        if address.scheme() != scheme || address.host_str() != Some(host) || address.path() != path
-        {
+        let place = &address[..url::Position::AfterPath];
+        // A fragment stays in the browser, so no server on the way can log it.
+        let (expected, result) = match self.back {
+            Return::App => (CALLBACK.to_owned(), address.query()?),
+            Return::Link => (format!("{}/auth/return", self.origin), address.fragment()?),
+            Return::Web => (format!("{}/", self.origin), address.fragment()?),
+        };
+        if place != expected {
             return None;
         }
         let only = |name: &str| {
-            let mut values = address.query_pairs().filter(|(key, _)| key == name);
+            let mut values =
+                form_urlencoded::parse(result.as_bytes()).filter(|(key, _)| key == name);
             let value = values.next()?.1.into_owned();
             values.next().is_none().then_some(value)
         };
@@ -105,9 +142,14 @@ mod tests {
 
     const NOW: i64 = 1_800_000_000_000;
 
-    fn visit() -> PendingVisit {
+    fn visit_by(back: Return, seed: u8) -> PendingVisit {
         let origin = Origin::parse("chat.example.org").unwrap();
-        PendingVisit::start(&origin, NOW).unwrap()
+        let random = std::array::from_fn(|i| seed.wrapping_add(i as u8));
+        PendingVisit::start(&origin, back, NOW, random)
+    }
+
+    fn visit() -> PendingVisit {
+        visit_by(Return::App, 1)
     }
 
     fn back(visit: &PendingVisit, more: &str) -> String {
@@ -135,7 +177,35 @@ mod tests {
         assert_eq!(query, expected);
         assert!(!page.as_str().contains(visit.verifier.expose()));
         assert!((22..=64).contains(&visit.tx.len()));
-        assert_ne!(visit.tx, self::visit().tx);
+        assert_ne!(visit.tx, visit_by(Return::App, 2).tx);
+        assert_ne!(visit.tx, visit.verifier.expose());
+    }
+
+    #[test]
+    fn a_provider_is_connected_with_the_code_and_the_verifier() {
+        let origin = Origin::parse("chat.example.org").unwrap();
+        let random = std::array::from_fn(|i| i as u8);
+        let (page, visit) =
+            PendingVisit::to_connect(&origin, Return::App, "google", NOW, random).unwrap();
+        assert!(page.contains(&visit.tx) && !page.contains(visit.verifier.expose()));
+        let request = visit.clone().connect(&back(&visit, "code=abc"), NOW + 1);
+        let request = request.unwrap().unwrap();
+        assert_eq!(request.path, path::CONNECT);
+        let body: serde_json::Value =
+            serde_json::from_str(request.body.as_ref().unwrap().expose()).unwrap();
+        assert_eq!(body["code"], "abc");
+        assert_eq!(body["verifier"], visit.verifier.expose());
+
+        let late = NOW + VISIT_MS;
+        for (more, now) in [("code=abc", late), ("error=auth_cancelled", NOW)] {
+            let refused = visit.clone().connect(&back(&visit, more), now);
+            assert!(refused.unwrap().is_err(), "{more}");
+        }
+        assert!(
+            visit
+                .connect("aulora://auth/callback?code=abc", NOW)
+                .is_none()
+        );
     }
 
     #[test]
@@ -152,7 +222,7 @@ mod tests {
             good.replace("aulora://", "https://"),
             good.replace("auth/callback", "auth/other"),
             good.replace("chat.example.org", "evil.example"),
-            good.replace(&visit.tx, &self::visit().tx),
+            good.replace(&visit.tx, &visit_by(Return::App, 2).tx),
             // A second value could win in another reader.
             format!("{good}&tx=other"),
             format!("{good}&code=other"),
@@ -161,6 +231,37 @@ mod tests {
             "not an address".into(),
         ] {
             assert_eq!(visit.returned(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_page_and_a_verified_link_find_the_result_in_the_fragment() {
+        for (back, name, place) in [
+            (Return::Web, "web", "https://chat.example.org/"),
+            (Return::Link, "link", "https://chat.example.org/auth/return"),
+        ] {
+            let visit = visit_by(back, 1);
+            assert!(
+                visit
+                    .page("google")
+                    .unwrap()
+                    .contains(&format!("return={name}&"))
+            );
+            let result = format!(
+                "code=abc&server=https%3A%2F%2Fchat.example.org&tx={}",
+                visit.tx
+            );
+            let address = format!("{place}#{result}");
+            let code = Secret::new("abc");
+            assert_eq!(visit.returned(&address), Some(Ok(code)), "{name}");
+            for bad in [
+                format!("{place}?{result}"),
+                format!("{place}more#{result}"),
+                format!("https://evil.example/#{result}"),
+                format!("aulora://auth/callback?{result}"),
+            ] {
+                assert_eq!(visit.returned(&bad), None, "{bad}");
+            }
         }
     }
 

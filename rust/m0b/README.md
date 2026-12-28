@@ -3,6 +3,50 @@
 Use the [runbook](../server/README.md#trial-registration-and-backend-traces)
 for fresh databases and synthetic fixtures. Run commands from `rust/`.
 
+## Recording when a group of milestones has settled
+
+`benchmark` and `identity-archive` compare three recordings with the code: the M0b
+series, the Identity-100 comparison and the licence record. Any change to an app,
+crate, `server`, `m0b`, `licenses` or the lockfile outdates them, so they are made
+once, after the last change of a group of milestones and the fixes from its reviews.
+
+1. **Stop merging** into `main` until step 5. A merge that changes one of those paths
+   in between makes the series stale, and it can't be repeated on the same commit.
+2. Start **Rust recordings** by hand on `main`:
+   `gh workflow run rust-recordings.yml --ref main`. It takes about an hour.
+3. Branch from the recorded commit, download the three patches and apply them:
+
+   ```sh
+   git switch -c rust/recordings-<name> <recorded commit>
+   gh run download <run> --pattern 'recording-*' --dir ~/.cache/aulora-scratch/recordings
+   git apply --index --allow-empty ~/.cache/aulora-scratch/recordings/*/*.patch
+   ```
+
+4. Commit all three together in **one** commit. The ledger allows the archived pair and
+   its successor only in the same one. Add the results from `series.md`, with a link to the
+   run, to [the M0b evidence](../evidence/m0b/README.md), and the new commit and run to
+   [the M0c evidence](../evidence/m0c/README.md).
+5. Open a pull request. `benchmark` and `identity-archive` must pass on it. Merge it with a
+   merge commit, then go on merging.
+
+**Register the series whatever it shows.** A build without a clean trial in both
+directions has no qualifying pair. The check passes and says so, and the earlier pair
+stays as history. The workflow refuses a second series on a commit, so a disappointing
+one can't be replaced. To try the workflow itself, use an earlier commit of `main`.
+
+**What a GitHub runner can and can't show.** The runner is a virtual machine that nothing
+else uses, but its physical host may be shared. The rules don't assume a quiet host. The
+gate measures it before each trial, and the scheduler counters judge every half second
+of it. All trials of a series run on one runner, so they share one build with one pair of
+hashes. `benchmark` compares its executables with a capture of its own, because another
+host can link other system libraries. On 28 December 2026 nine ordinary `benchmark` captures on
+Ubuntu 24.04 joined all 1,000 messages to screen samples in both clients. None was clean:
+three had warnings and six were contended. So a runner can record a series honestly, and may
+well find no qualifying pair. It is never evidence for Checkpoint B.
+
+[`archive.py`](archive.py) copies every attempt into the evidence and writes the ledger.
+The workflow then verifies the result strictly on the same runner before it uploads it.
+
 ## Reproducing the executables
 
 In a full clone on the same host, run

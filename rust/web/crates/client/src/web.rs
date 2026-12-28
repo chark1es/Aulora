@@ -1,0 +1,497 @@
+//! Carries out what [`Connection`] decides, in a page.
+use crate::{Connection, Effect, Fetch, Link, News, Reply};
+use aulora_api::{
+    Code, Command, Failure, Id, MAX_CLIENT_FRAME, QUERY, Query, SYNC, Server, identity::GetMe,
+};
+use aulora_api_client::Reader;
+use futures_channel::oneshot;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, VecDeque},
+    rc::{Rc, Weak},
+};
+use wasm_bindgen::{JsCast, closure::Closure};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{
+    AbortSignal, Document, Headers, MessageEvent, RequestCache, RequestCredentials, RequestInit,
+    RequestRedirect, Response, VisibilityState, WebSocket, Window,
+};
+
+const REQUEST_LIMIT: u32 = 20_000;
+
+fn window() -> Window {
+    web_sys::window().expect("the client runs in a page")
+}
+
+/// Same-origin requests. The browser adds the session's `__Host-aulora`
+/// cookie. No script can read it, so nothing here has a token.
+#[derive(Clone, Copy)]
+pub struct Http {
+    credentials: RequestCredentials,
+}
+
+impl Http {
+    pub const fn session() -> Self {
+        Self {
+            credentials: RequestCredentials::SameOrigin,
+        }
+    }
+
+    /// For guests: a member's cookie stays out of their requests.
+    pub const fn anonymous() -> Self {
+        Self {
+            credentials: RequestCredentials::Omit,
+        }
+    }
+
+    async fn send(&self, method: &str, path: &str, body: Option<&str>) -> Option<Reply> {
+        let options = RequestInit::new();
+        options.set_method(method);
+        options.set_credentials(self.credentials);
+        options.set_redirect(RequestRedirect::Error);
+        options.set_cache(RequestCache::NoStore);
+        options.set_signal(Some(&AbortSignal::timeout_with_u32(REQUEST_LIMIT)));
+        if let Some(body) = body {
+            let headers = Headers::new().ok()?;
+            headers.set("content-type", "application/json").ok()?;
+            options.set_headers_headers(&headers);
+            options.set_body_opt_str(Some(body));
+        }
+        let asked = window().fetch_with_str_and_init(path, &options);
+        let response: Response = JsFuture::from(asked).await.ok()?.dyn_into().ok()?;
+        let text = JsFuture::from(response.text().ok()?).await.ok()?;
+        Some(Reply {
+            status: response.status(),
+            body: text.as_string()?,
+        })
+    }
+
+    pub async fn post(&self, path: &str, body: &str) -> Option<Reply> {
+        self.send("POST", path, Some(body)).await
+    }
+
+    /// A read that needs no stream.
+    pub async fn ask<Q: Query>(&self, query: &Q) -> Result<Q::Output, Failure> {
+        let body = serde_json::to_string(query).map_err(|_| unreadable())?;
+        let path = format!("{QUERY}/{}", Q::NAME);
+        let Some(reply) = self.post(&path, &body).await else {
+            return Err(failure(
+                Code::Unavailable,
+                "The server can't be reached. Try again.",
+            ));
+        };
+        if reply.status == 200 {
+            read(&reply.body)
+        } else {
+            Err(serde_json::from_str(&reply.body).unwrap_or_else(|_| unreadable()))
+        }
+    }
+}
+
+impl Fetch for Http {
+    async fn get(&self, path: &str) -> Option<Reply> {
+        self.send("GET", path, None).await
+    }
+}
+
+fn failure(code: Code, message: &str) -> Failure {
+    Failure {
+        code,
+        message: message.into(),
+        retry_after_ms: None,
+    }
+}
+
+fn unreadable() -> Failure {
+    failure(Code::Unavailable, "The answer couldn't be read. Try again.")
+}
+
+fn read<T: DeserializeOwned>(text: &str) -> Result<T, Failure> {
+    serde_json::from_str(text).map_err(|_| unreadable())
+}
+
+/// A new operation ID.
+pub fn new_id() -> Id {
+    let id = window().crypto().map(|c| c.random_uuid()).ok();
+    id.and_then(Id::new).expect("crypto.randomUUID")
+}
+
+/// What a stream's subscriber gets, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    /// Replaces everything held.
+    Snapshot(Value),
+    /// `data` is missing when this account may not see the event.
+    Event {
+        seq: i64,
+        kind: String,
+        data: Option<Value>,
+    },
+    Ready,
+    Signal {
+        kind: String,
+        data: Value,
+    },
+    /// Access ended. Purge what was held, here and in storage.
+    Closed(Failure),
+}
+
+type Listener = Rc<dyn Fn(&Update)>;
+type Watcher = Rc<dyn Fn(&News)>;
+type Answer = oneshot::Sender<Result<Value, Failure>>;
+
+struct Socket {
+    socket: WebSocket,
+    _message: Closure<dyn FnMut(MessageEvent)>,
+    _close: Closure<dyn FnMut()>,
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        self.socket.set_onmessage(None);
+        self.socket.set_onclose(None);
+        let _ = self.socket.close();
+    }
+}
+
+struct Timer {
+    id: i32,
+    _callback: Closure<dyn FnMut()>,
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        window().clear_timeout_with_handle(self.id);
+    }
+}
+
+fn after(milliseconds: i32, work: impl FnMut() + 'static) -> Option<Timer> {
+    let callback = Closure::new(work);
+    let id = window()
+        .set_timeout_with_callback_and_timeout_and_arguments_0(
+            callback.as_ref().unchecked_ref(),
+            milliseconds,
+        )
+        .ok()?;
+    Some(Timer {
+        id,
+        _callback: callback,
+    })
+}
+
+struct Inner {
+    connection: RefCell<Connection>,
+    effects: RefCell<VecDeque<Effect>>,
+    running: Cell<bool>,
+    socket: RefCell<Option<Socket>>,
+    timer: RefCell<Option<Timer>>,
+    listeners: RefCell<BTreeMap<String, Vec<(u64, Listener)>>>,
+    watchers: RefCell<Vec<Watcher>>,
+    answers: RefCell<BTreeMap<Id, Answer>>,
+    next: Cell<u64>,
+}
+
+/// The page's one connection. A clone is the same connection.
+#[derive(Clone)]
+pub struct Live(Rc<Inner>);
+
+/// Keeps a subscription until it is dropped.
+#[must_use = "dropping this ends the subscription"]
+pub struct Subscription {
+    live: Weak<Inner>,
+    stream: String,
+    id: u64,
+    reader: Option<Reader>,
+}
+
+fn now() -> u64 {
+    js_sys::Date::now() as u64
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Live {
+    pub fn new() -> Self {
+        let live = Self(Rc::new(Inner {
+            connection: RefCell::new(Connection::new(js_sys::Math::random)),
+            effects: RefCell::default(),
+            running: Cell::new(false),
+            socket: RefCell::default(),
+            timer: RefCell::default(),
+            listeners: RefCell::default(),
+            watchers: RefCell::default(),
+            answers: RefCell::default(),
+            next: Cell::new(0),
+        }));
+        // The page has one of these for its whole life, so its listeners stay.
+        let returned = live.clone();
+        let nudge = Closure::<dyn FnMut()>::new(move || {
+            let shown = document().visibility_state() == VisibilityState::Visible;
+            if shown {
+                returned.act(|c, now| c.nudge(now));
+            }
+        });
+        let callback = nudge.as_ref().unchecked_ref();
+        let _ = window().add_event_listener_with_callback("online", callback);
+        let _ = document().add_event_listener_with_callback("visibilitychange", callback);
+        nudge.forget();
+        let lost = live.clone();
+        let offline = Closure::<dyn FnMut()>::new(move || lost.act(Connection::offline));
+        let _ =
+            window().add_event_listener_with_callback("offline", offline.as_ref().unchecked_ref());
+        offline.forget();
+        live
+    }
+
+    /// Call once the version gate is open.
+    pub fn start(&self) {
+        self.act(|c, _| c.start());
+    }
+
+    /// Call after the server has set the session's cookie.
+    pub fn signed_in(&self) {
+        self.act(|c, now| c.signed_in(now));
+    }
+
+    /// Doesn't wait for the next try, and checks a quiet connection.
+    pub fn retry(&self) {
+        self.act(|c, now| c.nudge(now));
+    }
+
+    pub fn link(&self) -> Link {
+        self.0.connection.borrow().link()
+    }
+
+    /// Hears everything, for the frame around the features and for the outbox.
+    pub fn watch(&self, watcher: impl Fn(&News) + 'static) {
+        self.0.watchers.borrow_mut().push(Rc::new(watcher));
+    }
+
+    /// Follows a stream. Views of the same stream share one subscription.
+    pub fn subscribe(&self, stream: &str, listener: impl Fn(&Update) + 'static) -> Subscription {
+        let id = self.0.next.get();
+        self.0.next.set(id + 1);
+        self.0
+            .listeners
+            .borrow_mut()
+            .entry(stream.into())
+            .or_default()
+            .push((id, Rc::new(listener)));
+        let mut reader = None;
+        self.act(|c, _| {
+            let (new, effects) = c.subscribe(stream, None);
+            reader = Some(new);
+            effects
+        });
+        Subscription {
+            live: Rc::downgrade(&self.0),
+            stream: stream.into(),
+            id,
+            reader,
+        }
+    }
+
+    pub fn signal(&self, stream: &str, kind: &str, data: Value) {
+        self.act(|c, _| c.signal(stream, kind, data));
+    }
+
+    /// Runs a command and waits for its one answer, across reconnects. It
+    /// doesn't survive the page: send the reader's own words through the
+    /// outbox instead.
+    pub async fn run<C: Command>(&self, command: &C) -> Result<C::Output, Failure> {
+        let args = serde_json::to_value(command).map_err(|_| unreadable())?;
+        let output = self.send(new_id(), C::NAME, args).await?;
+        serde_json::from_value(output).map_err(|_| unreadable())
+    }
+
+    /// For the outbox, which has its own IDs.
+    pub async fn send(&self, op: Id, name: &str, args: Value) -> Result<Value, Failure> {
+        if args.to_string().len() > MAX_CLIENT_FRAME / 2 {
+            return Err(failure(Code::Invalid, "This is too large to send."));
+        }
+        let (answer, answered) = oneshot::channel();
+        self.0.answers.borrow_mut().insert(op.clone(), answer);
+        self.act(|c, now| c.command(op, name, args, now));
+        answered.await.unwrap_or_else(|_| Err(unreadable()))
+    }
+
+    /// Lets the connection decide, then does what it says. What a listener
+    /// causes meanwhile waits its turn.
+    fn act(&self, decide: impl FnOnce(&mut Connection, u64) -> Vec<Effect>) {
+        let effects = decide(&mut self.0.connection.borrow_mut(), now());
+        self.0.effects.borrow_mut().extend(effects);
+        if self.0.running.replace(true) {
+            return;
+        }
+        loop {
+            let next = self.0.effects.borrow_mut().pop_front();
+            let Some(effect) = next else { break };
+            self.carry_out(effect);
+        }
+        self.0.running.set(false);
+    }
+
+    fn carry_out(&self, effect: Effect) {
+        match effect {
+            Effect::Open => self.open(),
+            Effect::Close => self.close(),
+            Effect::Send(frame) => {
+                if let Some(socket) = &*self.0.socket.borrow()
+                    && let Ok(text) = serde_json::to_string(&frame)
+                {
+                    // A failure closes the socket, which says so by itself.
+                    let _ = socket.socket.send_with_str(&text);
+                }
+            }
+            Effect::Probe => {
+                let live = self.clone();
+                spawn_local(async move {
+                    let signed_in = match Http::session().ask(&GetMe {}).await {
+                        Ok(_) => Some(true),
+                        Err(failure) if failure.code == Code::SignInRequired => Some(false),
+                        // A proxy without its server isn't an answer.
+                        Err(_) => None,
+                    };
+                    live.act(|c, now| c.probed(signed_in, now));
+                });
+            }
+            Effect::Wake(milliseconds) => {
+                let live = self.clone();
+                let timer = after(milliseconds.min(i32::MAX as u64) as i32, move || {
+                    live.act(Connection::tick);
+                });
+                let old = self.0.timer.replace(timer);
+                later(old);
+            }
+            Effect::Tell(news) => self.tell(news),
+        }
+    }
+
+    fn open(&self) {
+        self.close();
+        let place = window().location();
+        let (Ok(protocol), Ok(host)) = (place.protocol(), place.host()) else {
+            return;
+        };
+        // A policy that forbids the socket throws here. The answer that never
+        // comes then ends the attempt.
+        let scheme = if protocol == "https:" { "wss" } else { "ws" };
+        let Ok(socket) = WebSocket::new(&format!("{scheme}://{host}{SYNC}")) else {
+            return;
+        };
+        let live = self.clone();
+        let message = Closure::new(move |event: MessageEvent| {
+            let frame = event
+                .data()
+                .as_string()
+                .and_then(|text| serde_json::from_str::<Server>(&text).ok());
+            // A frame from a newer server that this can't read is skipped.
+            if let Some(frame) = frame {
+                live.act(|c, now| c.received(frame, now));
+            }
+        });
+        let live = self.clone();
+        let close = Closure::new(move || {
+            live.close();
+            live.act(Connection::closed);
+        });
+        socket.set_onmessage(Some(message.as_ref().unchecked_ref()));
+        socket.set_onclose(Some(close.as_ref().unchecked_ref()));
+        *self.0.socket.borrow_mut() = Some(Socket {
+            socket,
+            _message: message,
+            _close: close,
+        });
+    }
+
+    fn close(&self) {
+        let old = self.0.socket.take();
+        later(old);
+    }
+
+    fn tell(&self, news: News) {
+        match &news {
+            News::Done { op, output } => self.answer(op, Ok(output.clone())),
+            News::Failed { op, error } => self.answer(op, Err(error.clone())),
+            News::Snapshot { stream, data, .. } => {
+                self.update(stream, &Update::Snapshot(data.clone()));
+            }
+            News::Event {
+                stream,
+                seq,
+                kind,
+                data,
+            } => {
+                let (seq, kind, data) = (*seq, kind.clone(), data.clone());
+                self.update(stream, &Update::Event { seq, kind, data });
+            }
+            News::Ready { stream } => self.update(stream, &Update::Ready),
+            News::Signal { stream, kind, data } => {
+                let (kind, data) = (kind.clone(), data.clone());
+                self.update(stream, &Update::Signal { kind, data });
+            }
+            News::Closed { stream, error } => {
+                self.update(stream, &Update::Closed(error.clone()));
+            }
+            // An operation from the outbox, which watches for its answers.
+            News::Absent { .. } => {}
+            News::Link(_) | News::Welcome { .. } => {}
+        }
+        let watchers = self.0.watchers.borrow().clone();
+        for watcher in watchers {
+            watcher(&news);
+        }
+    }
+
+    fn answer(&self, op: &Id, result: Result<Value, Failure>) {
+        let waiting = self.0.answers.borrow_mut().remove(op);
+        if let Some(waiting) = waiting {
+            let _ = waiting.send(result);
+        }
+    }
+
+    fn update(&self, stream: &str, update: &Update) {
+        let listeners = self.0.listeners.borrow().get(stream).cloned();
+        for (_, listener) in listeners.unwrap_or_default() {
+            listener(update);
+        }
+    }
+}
+
+/// Drops something after the callback that may belong to it has returned.
+fn later<T: 'static>(old: Option<T>) {
+    if old.is_some() {
+        spawn_local(async move { drop(old) });
+    }
+}
+
+fn document() -> Document {
+    window().document().expect("a page has a document")
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let Some(inner) = self.live.upgrade() else {
+            return;
+        };
+        let live = Live(inner);
+        {
+            let mut listeners = live.0.listeners.borrow_mut();
+            if let Some(of_stream) = listeners.get_mut(&self.stream) {
+                of_stream.retain(|(id, _)| *id != self.id);
+                if of_stream.is_empty() {
+                    listeners.remove(&self.stream);
+                }
+            }
+        }
+        if let Some(reader) = self.reader.take() {
+            live.act(|c, now| c.unsubscribe(reader, now));
+        }
+    }
+}

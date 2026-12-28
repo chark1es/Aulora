@@ -2,16 +2,24 @@
 # and server builds and their lockfile. See the README.
 [workspace]
 resolver = "3"
-members = ["crates/*", "trial/state", "trial/leptos"]
+members = ["apps/*", "crates/*", "trial/state", "trial/leptos"]
 
 [workspace.package]
-version = "0.1.0"
+# What the version gate compares with the server's minimum.
+version = "2.0.0"
 edition = "2024"
 publish = false
 
 [workspace.dependencies]
+aulora-api = { path = "../crates/api" }
+aulora-api-client = { path = "../crates/api-client" }
 aulora-chat = { path = "../crates/chat" }
+aulora-storage = { path = "../crates/storage" }
 aulora-tokens = { path = "../crates/tokens" }
+aulora-web-client = { path = "crates/client" }
+aulora-web-shell = { path = "crates/shell" }
+aulora-web-storage = { path = "crates/storage" }
+aulora-web-theme = { path = "crates/theme" }
 aulora-web-trial = { path = "trial/state" }
 aulora-web-ui = { path = "crates/ui" }
 js-sys = "0.3"

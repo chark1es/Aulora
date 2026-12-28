@@ -208,7 +208,7 @@ jobs:
 
   benchmark:
     # Stale after any app, crate or server change until the series is recorded
-    # again, once per milestone. Kept apart so that it can't hide a failing test.
+    # again, once for a group of milestones. Kept apart so that it can't hide a failing test.
     needs: [changes, quick]
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04

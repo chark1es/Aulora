@@ -1,11 +1,11 @@
-//! One HTTP request to the server, and what came back.
+//! One HTTP request to the server, and how to read what came back.
 
 use std::fmt;
 
 use aulora_api::{Code, Failure};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::Secret;
+use crate::{Reply, Secret};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -13,8 +13,9 @@ pub enum Method {
     Post,
 }
 
-/// Send it to the server's own origin and follow no redirect. Send no `Origin` header:
-/// the server takes a client with one for a browser, and keeps the token to itself.
+/// Send it to the server's own origin and follow no redirect. A native client sends no
+/// `Origin` header: the server takes a client with one for a browser, and keeps the
+/// token to itself.
 #[derive(Clone)]
 pub struct Request {
     pub method: Method,
@@ -49,13 +50,6 @@ impl Request {
     }
 }
 
-/// What the server answered, or `None` in its place when nothing did.
-pub struct Reply {
-    pub status: u16,
-    /// It can hold a token.
-    pub body: Secret,
-}
-
 fn failed(code: Code, message: &str) -> Failure {
     Failure {
         code,
@@ -72,6 +66,8 @@ pub(crate) fn read<T: DeserializeOwned>(reply: Option<Reply>) -> Result<T, Failu
             "Can’t reach the server. Check your connection and try again.",
         ));
     };
+    // It can hold a token.
+    let body = Secret::new(reply.body);
     let unreadable = || {
         failed(
             Code::Unavailable,
@@ -79,8 +75,8 @@ pub(crate) fn read<T: DeserializeOwned>(reply: Option<Reply>) -> Result<T, Failu
         )
     };
     if reply.status == 200 {
-        return serde_json::from_str(reply.body.expose()).map_err(|_| unreadable());
+        return serde_json::from_str(body.expose()).map_err(|_| unreadable());
     }
     // A proxy in front of the server answers with a page of its own.
-    Err(serde_json::from_str(reply.body.expose()).unwrap_or_else(|_| unreadable()))
+    Err(serde_json::from_str(body.expose()).unwrap_or_else(|_| unreadable()))
 }

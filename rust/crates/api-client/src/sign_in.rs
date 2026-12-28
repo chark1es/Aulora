@@ -1,16 +1,22 @@
 //! Signing in, one step at a time. Each method is something that a person did, and
 //! gives at most one thing to do about it. The answer to a request comes back through
 //! [`SignIn::reply`], with the ticket of the request that it belongs to.
+//!
+//! Nothing here prints a password, code or token, not even with `Debug`.
 
 use aulora_api::{
     Code, Id,
     identity::{
         Answer, Device, Exchange, Forgot, Mailed, Methods, Password, Register, Removed, Resend,
-        SignIn as Progress, Verify, path,
+        Return, SignIn as Progress, Verify, path,
     },
 };
 
-use crate::{Origin, PendingVisit, Reply, Request, Secret, request::read, visit::explain};
+use crate::{Origin, Reply, Secret, request::read, visit::explain};
+pub use crate::{
+    request::{Method, Request},
+    visit::PendingVisit,
+};
 
 /// Tells the answers of different requests apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,12 +51,13 @@ pub enum Step {
 #[derive(Debug)]
 pub enum Effect {
     Send(Ticket, Request),
-    /// Save the visit in secure storage, then open the page in the system browser.
+    /// Save the visit in secure storage, then open the page in the system browser. A
+    /// page of the web client saves it in `sessionStorage`, and goes there itself.
     Open {
         page: String,
         visit: PendingVisit,
     },
-    /// Save it in secure storage. This is over.
+    /// Someone is signed in, and this is over. Save it in secure storage.
     Done(Box<Session>),
 }
 
@@ -60,8 +67,9 @@ pub struct Session {
     pub origin: Origin,
     pub user: Id,
     pub id: Id,
-    /// Sent as `Authorization: Bearer` with every request.
-    pub token: Secret,
+    /// Sent as `Authorization: Bearer` with every request. A page has none: its
+    /// browser keeps the session in a cookie that no script can read.
+    pub token: Option<Secret>,
     /// Older ways into the account that the server removed. Show this once.
     pub removed: Option<Removed>,
 }
@@ -80,6 +88,7 @@ enum Purpose {
 pub struct SignIn {
     origin: Origin,
     device: Device,
+    back: Return,
     methods: Option<Methods>,
     step: Step,
     /// What the server gave to go with the next code. It is as good as half of it.
@@ -92,11 +101,14 @@ pub struct SignIn {
 }
 
 impl SignIn {
-    /// `device` is what the person sees in the list of sessions.
-    pub fn new(origin: Origin, device: Device) -> (Self, Effect) {
+    /// `device` is what the person sees in the list of sessions. `back` is how the
+    /// system browser returns, and [`Return::Web`] is for a page of the web client.
+    /// First let [`check`](crate::check) see whether this client can use the server.
+    pub fn new(origin: Origin, device: Device, back: Return) -> (Self, Effect) {
         let mut this = Self {
             origin,
             device,
+            back,
             methods: None,
             step: Step::Asking,
             pass: None,
@@ -110,10 +122,10 @@ impl SignIn {
         (this, effect)
     }
 
-    /// After the app was ended while the browser was in front. The way back goes to
-    /// [`SignIn::returned`] as usual.
+    /// After the app or page was ended while the browser was elsewhere. The way back
+    /// goes to [`SignIn::returned`] as usual.
     pub fn resume(visit: PendingVisit, device: Device) -> (Self, Effect) {
-        let (mut this, effect) = Self::new(visit.origin.clone(), device);
+        let (mut this, effect) = Self::new(visit.origin.clone(), device, visit.back);
         this.step = Step::Browser;
         this.visit = Some(visit);
         (this, effect)
@@ -296,14 +308,15 @@ impl SignIn {
     }
 
     /// Signs in with a provider that [`SignIn::methods`] lists. Times are Unix
-    /// milliseconds of this device.
-    pub fn provider(&mut self, id: &str, now: i64) -> Option<Effect> {
+    /// milliseconds of this device. `random` has to come from the system's source for
+    /// secrets, and be new each time.
+    pub fn provider(&mut self, id: &str, now: i64, random: [u8; 64]) -> Option<Effect> {
         let offered = self.methods.as_ref()?.providers.iter().any(|p| p.id == id);
         if self.step != Step::Ways || self.is_busy() || !offered {
             return None;
         }
-        let visit = PendingVisit::start(&self.origin, now);
-        let Some((page, visit)) = visit.and_then(|visit| Some((visit.page(id)?, visit))) else {
+        let visit = PendingVisit::start(&self.origin, self.back, now, random);
+        let Some(page) = visit.page(id) else {
             return self.refuse("This device couldn’t start a secure sign-in.");
         };
         self.go(Step::Browser);
@@ -311,8 +324,9 @@ impl SignIn {
         Some(Effect::Open { page, visit })
     }
 
-    /// The system opened `address` in the app. Anyone can make it do that, so an
-    /// address that isn't the way back from this visit changes nothing.
+    /// The system opened `address` in the app, or the page began at it. Anyone can make
+    /// it do that, so an address that isn't the way back from this visit changes
+    /// nothing.
     pub fn returned(&mut self, address: &str, now: i64) -> Option<Effect> {
         let visit = self.visit.as_ref()?;
         let result = visit.returned(address)?;
@@ -403,13 +417,13 @@ impl SignIn {
                 self.step = Step::Factor;
                 None
             }
-            Progress::Session { token: None, .. } => {
+            Progress::Session { token: None, .. } if self.back != Return::Web => {
                 self.refuse("The server took this app for a browser.")
             }
             Progress::Session {
                 user,
                 session,
-                token: Some(token),
+                token,
                 removed,
             } => {
                 self.go(Step::Done);
@@ -417,7 +431,7 @@ impl SignIn {
                     origin: self.origin.clone(),
                     user,
                     id: session,
-                    token: Secret::new(token),
+                    token: token.map(Secret::new),
                     // The server says it once, and it can be before the second factor.
                     removed: removed.or(self.removed.take()),
                 })))
@@ -431,14 +445,19 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::Method;
 
     const NOW: i64 = 1_800_000_000_000;
+    /// Its halves differ, so that one can't pass for the other.
+    const RANDOM: [u8; 64] = {
+        let mut bytes = [7; 64];
+        bytes[0] = 1;
+        bytes
+    };
 
     fn answer(status: u16, body: Value) -> Option<Reply> {
         Some(Reply {
             status,
-            body: Secret::new(body.to_string()),
+            body: body.to_string(),
         })
     }
 
@@ -473,8 +492,12 @@ mod tests {
     }
 
     fn ready() -> SignIn {
+        ready_for(Return::App)
+    }
+
+    fn ready_for(back: Return) -> SignIn {
         let origin = Origin::parse("chat.example.org").unwrap();
-        let (mut flow, effect) = SignIn::new(origin, device());
+        let (mut flow, effect) = SignIn::new(origin, device(), back);
         let (ticket, path, _) = sent(Some(effect));
         assert_eq!(path, "/v2/auth/methods");
         assert!(flow.reply(ticket, methods()).is_none());
@@ -522,7 +545,7 @@ mod tests {
         let session = done(flow.reply(ticket, answer(200, session())));
         assert_eq!(session.origin.as_str(), "https://chat.example.org");
         assert_eq!(
-            (session.user.as_str(), session.token.expose()),
+            (session.user.as_str(), session.token.unwrap().expose()),
             ("u1", "t0ken")
         );
         // Said before the second factor, and shown after it.
@@ -590,8 +613,8 @@ mod tests {
     #[test]
     fn a_provider_signs_in_even_if_the_app_was_ended_meanwhile() {
         let mut flow = ready();
-        assert!(flow.provider("unknown", NOW).is_none());
-        let Some(Effect::Open { page, visit }) = flow.provider("google", NOW) else {
+        assert!(flow.provider("unknown", NOW, RANDOM).is_none());
+        let Some(Effect::Open { page, visit }) = flow.provider("google", NOW, RANDOM) else {
             panic!("no page");
         };
         assert!(page.starts_with("https://chat.example.org/v2/auth/start?provider=google"));
@@ -620,6 +643,28 @@ mod tests {
     }
 
     #[test]
+    fn a_page_signs_in_without_a_token() {
+        let session = || json!({"type": "session", "user": "u1", "session": "s1"});
+        let mut flow = ready_for(Return::Web);
+        let (ticket, ..) = sent(flow.password("a@example.org", "secret"));
+        assert_eq!(done(flow.reply(ticket, answer(200, session()))).token, None);
+
+        // The page is gone while its browser is at the provider.
+        let mut flow = ready_for(Return::Web);
+        let Some(Effect::Open { page, visit }) = flow.provider("google", NOW, RANDOM) else {
+            panic!("no page");
+        };
+        assert!(page.contains("return=web&"));
+        let kept = serde_json::to_string(&visit).unwrap();
+        let (mut flow, _) = SignIn::resume(serde_json::from_str(&kept).unwrap(), device());
+        let address = way_back(&visit, "code=abc")
+            .replace("aulora://auth/callback?", "https://chat.example.org/#");
+        let (ticket, path, body) = sent(flow.returned(&address, NOW + 1));
+        assert_eq!((path, &body["code"]), ("/v2/auth/exchange", &json!("abc")));
+        assert_eq!(done(flow.reply(ticket, answer(200, session()))).token, None);
+    }
+
+    #[test]
     fn a_cancelled_or_late_visit_explains_itself() {
         for (more, now, words) in [
             ("error=auth_cancelled", NOW, "cancelled"),
@@ -627,7 +672,7 @@ mod tests {
             ("code=abc", NOW + 11 * 60_000, "too long"),
         ] {
             let mut flow = ready();
-            let Some(Effect::Open { visit, .. }) = flow.provider("google", NOW) else {
+            let Some(Effect::Open { visit, .. }) = flow.provider("google", NOW, RANDOM) else {
                 panic!("no page");
             };
             assert!(flow.returned(&way_back(&visit, more), now).is_none());
@@ -652,7 +697,7 @@ mod tests {
     #[test]
     fn a_silent_or_strange_server_can_be_tried_again() {
         let origin = Origin::parse("chat.example.org").unwrap();
-        let (mut flow, effect) = SignIn::new(origin, device());
+        let (mut flow, effect) = SignIn::new(origin, device(), Return::App);
         let (ticket, ..) = sent(Some(effect));
         assert!(flow.retry().is_none());
         assert!(flow.reply(ticket, None).is_none());
@@ -660,7 +705,7 @@ mod tests {
         let (ticket, ..) = sent(flow.retry());
         let page = Some(Reply {
             status: 502,
-            body: Secret::new("<html>Bad gateway</html>"),
+            body: "<html>Bad gateway</html>".into(),
         });
         flow.reply(ticket, page);
         assert!(!flow.problem().unwrap().contains("html"));
@@ -685,7 +730,7 @@ mod tests {
         let (ticket, ..) = sent(flow.code("123456"));
         printed += &format!("{:?}", flow.reply(ticket, answer(200, session())));
         let mut flow = ready();
-        let effect = flow.provider("google", NOW);
+        let effect = flow.provider("google", NOW, RANDOM);
         printed += &format!("{flow:?}");
         let Some(Effect::Open { visit, .. }) = effect else {
             panic!("no page");

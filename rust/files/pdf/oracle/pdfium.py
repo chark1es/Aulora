@@ -81,6 +81,23 @@ def annotation(page, index):
     return made
 
 
+SUBTYPES = {
+    "highlight": raw.FPDF_ANNOT_HIGHLIGHT,
+    "ink": raw.FPDF_ANNOT_INK,
+    "comment": raw.FPDF_ANNOT_TEXT,
+}
+
+
+def kind_of(asked):
+    """Cases of highlights alone don't say so."""
+    return asked.get("kind", "highlight")
+
+
+def around(asked):
+    xs, ys = asked["quads"][0::2], asked["quads"][1::2]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
 def close(a, b, within=0.01):
     return len(a) == len(b) and all(abs(x - y) <= within for x, y in zip(a, b))
 
@@ -119,11 +136,10 @@ def read_back(old, new, index, highlights, problems):
             problems.append(f"page {index}: annotation {i} differs")
     for i, asked in enumerate(highlights):
         found = annotation(now_page, was + i)
-        xs, ys = asked["quads"][0::2], asked["quads"][1::2]
-        wanted = [min(xs), min(ys), max(xs), max(ys)]
-        if found["subtype"] != raw.FPDF_ANNOT_HIGHLIGHT:
-            problems.append(f"page {index}: not a highlight")
-        if not close(found["quads"], asked["quads"]):
+        wanted = around(asked)
+        if found["subtype"] != SUBTYPES[kind_of(asked)]:
+            problems.append(f"page {index}: not {kind_of(asked)}")
+        if kind_of(asked) == "highlight" and not close(found["quads"], asked["quads"]):
             problems.append(f"page {index}: quadrilaterals {found['quads']}")
         if not close(found["rect"], wanted):
             problems.append(f"page {index}: rectangle {found['rect']}")
@@ -366,8 +382,30 @@ def upright(highlight):
     )
 
 
+def drawn(files, index, asked, problems):
+    """Ink and comments, whose `quads` are the rectangle they stand in: they
+    change something there and nothing elsewhere on the page."""
+    before, after = files
+    was, _, _ = rendered(before, index)
+    now, (width, height, channels), polys = rendered(after, index, asked)
+    near, _ = masks(polys, width, height)
+    stray = outside_differs(was, now, near, channels)
+    if stray:
+        problems.append(f"page {index}: pixels outside the marks differ, such as {stray}")
+    taken = 0
+    for mark in asked:
+        count = len(mark["quads"]) // 8
+        own, _ = masks(polys[taken : taken + count], width, height)
+        taken += count
+        if not any(a != b for a, b in inside_values(was, now, own, channels)):
+            problems.append(f"page {index}: {kind_of(mark)} {mark['name']} doesn't show")
+
+
 def compare_page(old, new, files, index, highlights, problems, notes):
     read_back(old, new, index, highlights, problems)
+    if any(kind_of(mark) != "highlight" for mark in highlights):
+        drawn(files, index, highlights, problems)
+        return
     before, after = files
     was, _, _ = rendered(before, index)
     now, (width, height, channels), polys = rendered(after, index, highlights)

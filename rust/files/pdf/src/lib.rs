@@ -1,5 +1,6 @@
-//! Highlights added to a PDF as an incremental update: the output is the file
-//! given, byte for byte, followed by the new objects and a cross-reference.
+//! Highlights, ink and comments added to a PDF, or drawn into its pages, as an
+//! incremental update: the output is the file given, byte for byte, followed by
+//! the new objects and a cross-reference. It also reads a page's text.
 //! Bytes in, bytes out. See `../../README.md`.
 #![forbid(unsafe_code)]
 
@@ -7,25 +8,35 @@ mod annot;
 mod checks;
 mod edit;
 mod filter;
+mod flatten;
 mod highlight;
 mod history;
 mod lex;
 mod limits;
+mod listed;
+mod mark;
 mod objects;
 mod page;
 mod parents;
 mod parse;
 mod scan;
 mod section;
+mod session;
+mod text;
 mod tree;
 mod update;
 mod value;
 mod verify;
 mod xref;
 
-pub use highlight::{Date, Highlight, Point, Quad, Seen};
+pub use flatten::{Flatten, Flattened};
+pub use highlight::{Date, Highlight, Point, Quad};
 pub use limits::Limits;
+pub use listed::Annotation;
+pub use mark::{Comment, Ink, Mark, Seen};
 pub use page::{Page, Rect};
+pub use session::Session;
+pub use text::{Glyph, PageText};
 pub use value::ObjectId;
 
 use objects::Reader;
@@ -53,13 +64,13 @@ fn header(bytes: &[u8]) -> Result<(), Refusal> {
 #[derive(Debug)]
 pub struct Applied {
     pub bytes: Vec<u8>,
-    /// Objects the update adds, and those it writes anew: the highlighted
+    /// Objects the update adds, and those it writes anew: the marked
     /// pages.
     pub added: Vec<ObjectId>,
     pub replaced: Vec<ObjectId>,
 }
 
-/// A file that may be highlighted.
+/// A file that may be added to.
 pub struct Document<'a> {
     reader: Reader<'a>,
     pages: Vec<Page>,
@@ -101,18 +112,24 @@ impl<'a> Document<'a> {
         &self.pages
     }
 
-    /// All the highlights or none. No highlights give the file back as it is.
+    /// `annotate` for highlights alone.
     pub fn highlight(&self, seen: &Seen, highlights: &[Highlight]) -> Result<Applied, Refusal> {
-        if highlights.is_empty() {
+        let marks: Vec<Mark> = highlights.iter().cloned().map(Mark::Highlight).collect();
+        self.annotate(seen, &marks)
+    }
+
+    /// All the marks or none. No marks give the file back as it is.
+    pub fn annotate(&self, seen: &Seen, marks: &[Mark]) -> Result<Applied, Refusal> {
+        if marks.is_empty() {
             return Ok(Applied {
                 bytes: self.reader.data.to_vec(),
                 added: Vec::new(),
                 replaced: Vec::new(),
             });
         }
-        highlight::check(highlights, seen, &self.pages, &self.reader.limits)?;
+        mark::check(marks, seen, &self.pages, &self.reader.limits)?;
         self.reader.budget.reset();
-        let changes = edit::plan(&self.reader, &self.pages, highlights, self.next)?;
+        let changes = edit::plan(&self.reader, &self.pages, marks, self.next)?;
         let mut changes = changes;
         let objects = std::mem::take(&mut changes.objects);
         let written = update::append(&self.reader, objects, changes.next)?;
@@ -125,7 +142,7 @@ impl<'a> Document<'a> {
         let mut added = changes.added.clone();
         added.extend(written.xref_object);
         let declared = [added.as_slice(), &replaced].concat();
-        verify::check(self, &written.bytes, &changes, &declared, highlights)?;
+        verify::check(self, &written.bytes, &changes, &declared, marks)?;
         Ok(Applied {
             bytes: written.bytes,
             added,

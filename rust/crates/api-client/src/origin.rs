@@ -1,5 +1,6 @@
 //! The address of a server, as one canonical origin.
 
+use aulora_api::SYNC;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,12 @@ impl Origin {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Where the socket of the live connection opens.
+    pub fn socket(&self) -> String {
+        // `http` becomes `ws`, and `https` becomes `wss`.
+        self.0.replacen("http", "ws", 1) + SYNC
+    }
 }
 
 /// Nothing leaves the device then, so it needs no encryption.
@@ -116,6 +123,9 @@ mod tests {
         }
         let other = Origin::parse("chat.example.org:8443").unwrap();
         assert_eq!(other.as_str(), "https://chat.example.org:8443");
+        assert_eq!(other.socket(), "wss://chat.example.org:8443/v2/sync");
+        let local = Origin::parse("http://localhost:38200").unwrap();
+        assert_eq!(local.socket(), "ws://localhost:38200/v2/sync");
         assert_eq!(
             Origin::parse("bücher.example").unwrap().as_str(),
             "https://xn--bcher-kva.example"

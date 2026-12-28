@@ -75,12 +75,73 @@ VoiceOver, NVDA, Orca and TalkBack. Real input methods, above all on phones. Sel
 momentum scrolling and the on-screen keyboard in iOS Safari and Android Chrome. Playwright's WebKit
 isn't Safari, and CI machines have no graphics hardware.
 
+## Add a feature
+
+Each feature is a crate of its own in `features/<name>`, so packages can work side by side.
+
+1. Implement [`Feature`](crates/client/src/feature.rs): its name, its label on the rail, its home and
+   whether this server offers it. It draws every [`Route`](../crates/api-client/src/route.rs) whose
+   `feature()` is its name. The routes already exist.
+2. Implement [`View`](crates/shell/src/lib.rs): `view(shell, place)` draws one view with one `<h1>`,
+   and `badge(shell)` says what waits.
+3. Add one line to `features()` in [`apps/web`](apps/web/src/lib.rs).
+
+[`Shell`](crates/shell/src/shell.rs) gives a feature what it needs:
+
+| | |
+| --- | --- |
+| `live()` | Streams, commands and signals over the page's one socket. Views of the same stream share it |
+| `http()` | Queries |
+| `local()`, `storage()` | The account's encrypted store: drafts, cached records, the outbox. It is open, or known not to work, before the first view is drawn |
+| `go`, `replace`, `route()` | Addresses. Plain links to a `Route` work by themselves |
+| `protect(unsaved)` | Keeps the view and asks before the page closes |
+| `say(text)` | Speaks through the shell's live region |
+| `offers(capability)`, `user()`, `link()` | The server, the account and the connection |
+
+The shell drops all views when the session ends, keeps the five most recent ones mounted while they
+are hidden, moves focus to a new view's heading, and purges what was cached for a stream that this
+account may no longer read. `place.visible` says whether anyone sees the view.
+
+[`crates/demo`](crates/demo/src/room.rs) has a conversation written this way. The identity package
+replaces `sign_in` in `apps/web` and calls `shell.signed_in()` once the cookie is set.
+
+## An account in memory
+
+IndexedDB answers only later, so [`crates/storage`](crates/storage/src/lib.rs) holds the whole
+account in memory and stores its changes. Synthetic messages of about 80 characters, searchable, in
+channels of 500, on CI machines (runs 52207788757 and 52209709123):
+
+| Messages | Browser | Open | Wasm memory | JS memory | Newest page of a channel |
+| --- | --- | --- | --- | --- | --- |
+| 10,000 | Chromium | 91 ms | 6.3 MB | 16.1 MB | 1 ms |
+| 10,000 | Firefox | 62 ms | 6.3 MB | not reported | 3 ms |
+| 10,000 | WebKit | 107 ms | 6.3 MB | not reported | 3 ms |
+| 100,000 | Chromium | 953 ms | 48.9 MB | 53.5 MB | 1 ms |
+| 100,000 | Firefox | 531 ms | 48.9 MB | not reported | 2 ms |
+| 100,000 | WebKit | 922 ms | 48.9 MB | not reported | 2 ms |
+
+Every run of `rust-web.yml` prints these for each browser. Phones still need measuring.
+
+Views wait for the store to open. When a page is hidden or goes away, the writes that IndexedDB
+hasn't confirmed go to `localStorage`, still encrypted, and the next start applies them unless
+something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
+
 ## Layout
 
 | Path | What it is |
 | --- | --- |
+| [`apps/web`](apps/web/src/lib.rs) | The signed-in client: the shell and the list of features |
+| [`apps/guest`](apps/guest/src/lib.rs) | The guest page. A separate program: no member cookie, no stored data, none of the client |
+| [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
+| [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
+| [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
 | [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens` |
 | [`crates/ui`](crates/ui/src/lib.rs) | The components, with the [timeline](crates/ui/src/rows.rs) |
-| [`trial`](trial/leptos/src/lib.rs) | The trial's screens, which the [browser checks](trial/tests/trial.spec.mjs) run on |
+| [`crates/bundle`](crates/bundle/src/main.rs) | Assembles the pages, the service worker and `headers.json`, which says what a server sends with each file |
+| [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |
+| [`trial`](trial/leptos/src/lib.rs) | The trial's screens, which the [component checks](trial/tests/trial.spec.mjs) run on |
 
-`trial/build.sh` writes `dist/`. `rust-web.yml` fails when any check fails in any browser.
+`./build.sh <package> <name>` writes `dist/<name>`, and `trial/build.sh` writes the trial to `dist/`.
+The [platform checks](tests/harness.spec.mjs) cover storage, the connection, the gate, the worker and
+the guest page. The [shell checks](tests/demo.spec.mjs) cover everything around the features.
+`rust-web.yml` fails when any check fails in any browser.

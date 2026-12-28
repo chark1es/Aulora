@@ -1,20 +1,21 @@
-//! What every client of the 2.0 server has to get right, without doing any I/O.
-//!
-//! [`Origin`] reads the address that someone types. [`SignIn`] walks through signing
-//! in: it says which request to send or which page to open, and takes the answers. The
-//! app sends requests, opens the browser, draws the [`Step`] and keeps the [`Session`]
-//! in the platform's secure storage.
-//!
-//! Nothing here prints a password, code or token, not even with `Debug`.
-
+//! What every client does with a 2.0 server, on any platform. No network code, no
+//! views and no storage: the caller passes in what happened and does what it is told.
+//! See the README for a client that drives it.
+mod connection;
+mod gate;
 mod origin;
 mod request;
+mod route;
 mod secret;
-mod sign_in;
+pub mod sign_in;
 mod visit;
-
+pub use connection::{Connection, Effect, Link, News, Reader};
+pub use gate::{Fetch, Gate, OLD_SERVER, Reply, check};
 pub use origin::{BadAddress, Origin};
-pub use request::{Method, Reply, Request};
+pub use route::{Day, Name, Restore, Route, Section};
 pub use secret::Secret;
-pub use sign_in::{Effect, Session, SignIn, Step, Ticket};
-pub use visit::PendingVisit;
+
+/// Keeps the example in the README working.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct Readme;

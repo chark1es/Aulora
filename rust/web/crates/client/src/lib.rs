@@ -1,0 +1,14 @@
+//! The web client without its views: the page's socket and requests, and what a
+//! feature is. Nothing here depends on the renderer. Which server can be used,
+//! what to say on the socket and where every object is are the same on every
+//! platform, so they come from `aulora-api-client`.
+mod feature;
+#[cfg(target_family = "wasm")]
+mod web;
+pub use aulora_api_client::{
+    Connection, Day, Effect, Fetch, Gate, Link, Name, News, OLD_SERVER, Reply, Restore, Route,
+    Section, check,
+};
+pub use feature::{Badge, Feature, Owner, mistakes, owner};
+#[cfg(target_family = "wasm")]
+pub use web::{Http, Live, Subscription, Update, new_id};
