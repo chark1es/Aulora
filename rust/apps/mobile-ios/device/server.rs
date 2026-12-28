@@ -4,6 +4,12 @@
 //! A simulator keeps what the check before has left: the app is only signed out for the first
 //! sign-in. `prove.sh` runs them in their order, and each also where it has to fail.
 
+use std::{
+    io::{Read, Write},
+    net::TcpStream,
+    time::Duration,
+};
+
 use crate::{
     check::{ADDRESS, given, open},
     phone::{App, Kind},
@@ -15,6 +21,31 @@ const CHANNEL: &str = "north-ridge";
 /// What everybody in the workspace finds in the channel.
 const FIRST: &str = "The hut is open until October.";
 const ANSWER: &str = "We come on Friday";
+
+/// Somebody else does something on the server while the app is open: `act.mjs` says who there
+/// is and what `args` are, as JSON. Returns what the server did, and fails if it refused.
+pub fn does(who: &str, command: &str, args: &str) -> String {
+    let body = format!(r#"{{"who": "{who}", "command": "{command}", "args": {args}}}"#);
+    let length = body.len();
+    let mut answer = String::new();
+    let mut ask = || {
+        let mut line = TcpStream::connect("127.0.0.1:38444")?;
+        line.set_read_timeout(Some(Duration::from_secs(20)))?;
+        // It ends the connection after its answer, so that is all there is to read.
+        write!(
+            line,
+            "POST /act HTTP/1.0\r\nContent-Length: {length}\r\n\r\n{body}"
+        )?;
+        line.read_to_string(&mut answer)
+    };
+    ask().expect("act.mjs listens on this Mac");
+    let (head, said) = answer.split_once("\r\n\r\n").expect("an answer in HTTP");
+    assert!(
+        head.split(' ').nth(1) == Some("200"),
+        "{who} can't do {command}: {said}"
+    );
+    said.into()
+}
 
 /// To the way in of the server.
 fn choose(app: &App) {
@@ -57,4 +88,15 @@ pub fn writes() {
     app.element(Kind::Button, "Send").tap();
     // Once it isn't on its way any more, which its row would say.
     app.ends(Kind::Row, ANSWER).wait();
+}
+
+/// Somebody writes while the app shows the channel.
+pub fn hears() {
+    const NEWS: &str = "The path along the lake is dry";
+    let app = open();
+    app.begins(Kind::Row, "lake-path").tap();
+    app.element(Kind::Area, "Message").wait();
+    let args = format!(r#"{{"channel": "@lake", "body": "{NEWS}"}}"#);
+    does("mira", "chat.send", &args);
+    app.contains(Kind::Row, NEWS).wait();
 }

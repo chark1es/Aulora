@@ -4,7 +4,8 @@
 # which are thrown away. Files have no storage here.
 # Usage: apps/mobile-ios/device/server.sh <server binary> <output directory>
 # Afterwards the output directory has ca.pem, the authority that no simulator knows yet, and
-# ids.json, with which act.mjs does something there as one of its people.
+# ids.json, with which act.mjs does something there as one of its people. It also listens on
+# this Mac, so that a check can have somebody else do something while the app is open.
 set -euo pipefail
 
 if [[ "$(uname -s)" != Darwin ]]; then
@@ -49,3 +50,11 @@ cp "$work/ca.pem" "$out/ca.pem"
 export NODE_EXTRA_CA_CERTS=$out/ca.pem
 node "$people"
 node "$here/sections.mjs" "$out/ids.json"
+nohup node "$here/act.mjs" "$out/ids.json" --listen > "$out/act.txt" 2>&1 &
+for _ in {1..20}; do
+  grep -q listens "$out/act.txt" && exit 0
+  sleep 0.5
+done
+echo "server.sh: act.mjs doesn't listen. It said:" >&2
+cat "$out/act.txt" >&2
+exit 1

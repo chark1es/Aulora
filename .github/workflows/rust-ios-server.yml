@@ -50,7 +50,7 @@ jobs:
       - run: cargo build --locked -p aulora-backend --bin aulora
       - name: Start the server
         run: apps/mobile-ios/device/server.sh target/debug/aulora "$RUNNER_TEMP/ios-server"
-      - name: Sign in, start again, and answer a message
+      - name: Every check that needs the server
         run: apps/mobile-ios/device/prove.sh 26.2
         env:
           AULORA_SERVER: https://localhost:38443

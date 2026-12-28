@@ -102,7 +102,8 @@ each check once where it has to fail: before the simulator knows the server's au
 A new check goes into [`server.rs`](../../rust/apps/mobile-ios/device/server.rs) and into `check_server` in `prove.sh`.
 [`sections.mjs`](../../rust/apps/mobile-ios/device/sections.mjs) adds a library of notes and a board, and
 [`act.mjs`](../../rust/apps/mobile-ios/device/act.mjs) does something there as somebody else, such as changing a note or
-taking a right away. Files have no storage there yet, so those checks are only on Android.
+taking a right away. It also listens on the Mac, so that a check can have somebody do that while the app is open, with
+`does` in `server.rs`. Files have no storage there yet, so those checks are only on Android.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends

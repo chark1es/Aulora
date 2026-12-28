@@ -1,5 +1,5 @@
 // Fills the sections of the checks' workspace, after people.mjs has made it: a library of
-// notes and a board. Mira may do everything there. Theo may only read notes, and that through
+// notes, a board, and another channel. Mira may do everything there. Theo may only read notes, and that through
 // a role of his own, so that a check can take it away.
 //
 // usage: sections.mjs <file for the IDs>, which act.mjs reads
@@ -26,6 +26,9 @@ await run("access.set_role_permissions", { role: "everyone", permissions: bits(U
 const role = { name: "Readers", permissions: bits([VIEW_NOTES]) };
 ids.notes = await run("access.create_role", role);
 await run("access.assign_role", { user: theo, role: ids.notes });
+
+// Where somebody writes while a check looks on.
+ids.lake = await run("access.create_channel", { kind: "text", name: "lake-path" });
 
 ids.trips = await run("notes.create_folder", { name: "Trips" });
 ids.autumn = await run("notes.create_folder", { name: "Autumn", parent: ids.trips });

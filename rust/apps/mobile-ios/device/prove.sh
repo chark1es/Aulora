@@ -201,10 +201,12 @@ check_server() {
   step "no reason to refuse it is made up" "${run[@]}" testServerRefused 0/1 || true
   step "nobody is signed in before they do it" "${run[@]}" testServerStays 0/1 || true
   step "there is nowhere to write before that" "${run[@]}" testServerMessage 0/1 || true
+  step "there is nobody to hear from either" "${run[@]}" testServerNews 0/1 || true
   # The others need it.
   step "someone signs in and sees the lists" "${run[@]}" testServerSignIn 1/0 || return 0
   step "they are still signed in after a restart" "${run[@]}" testServerStays 1/0 || true
   step "they read and answer a message" "${run[@]}" testServerMessage 1/0 || true
+  step "what somebody else writes comes in" "${run[@]}" testServerNews 1/0 || true
 }
 
 # <simulator> <app>. Without the test runner, to tell the app's faults from the runner's.

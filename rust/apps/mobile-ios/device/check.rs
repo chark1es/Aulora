@@ -60,6 +60,7 @@ extern "C" fn register() {
         testServerSignIn: server::signs_in,
         testServerStays: server::stays,
         testServerMessage: server::writes,
+        testServerNews: server::hears,
     }
 }
 
