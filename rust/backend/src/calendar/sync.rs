@@ -17,10 +17,14 @@ use crate::{
     connections::{Access, Answer, GOOGLE_API, Trouble, Whose, call, open, personal, seal},
     new_id, stored_id,
 };
-use aulora_api::{Id, access::Addon, calendar::Role};
+use aulora_api::{
+    Id,
+    access::Addon,
+    calendar::{MAX_SELECTED, Role},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 use url::form_urlencoded::byte_serialize;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -162,9 +166,22 @@ impl Job for List {
         .fetch_optional(ctx.db())
         .await?;
         let Some(owner) = owner else { return Ok(()) };
+        let owner = stored_id(owner)?;
+        // New ones are shown as at Google, as long as there is room. The main one comes first.
+        let mut selected = super::selected(&mut ctx, &owner).await?;
+        let known: Vec<String> =
+            sqlx::query_scalar("SELECT external_id FROM calendars WHERE connection_id = $1")
+                .bind(id)
+                .fetch_all(ctx.db())
+                .await?;
+        let known: HashSet<String> = known.into_iter().collect();
+        found.sort_by_key(|one| !one.primary);
         let names: Vec<String> = found.iter().map(|one| one.external.clone()).collect();
         for one in found {
             let readable = one.role != Role::FreeBusy;
+            let is_new = !known.contains(&one.external);
+            let shows = is_new && one.shown && readable && selected < MAX_SELECTED;
+            selected += usize::from(shows);
             let calendar = new_id(now);
             // The details are bound to the row's own ID, so they come second.
             let (calendar, due) = sqlx::query_as::<_, (String, bool)>(
@@ -183,7 +200,7 @@ impl Job for List {
             .bind(&one.zone)
             .bind(role_name(one.role))
             .bind(one.primary)
-            .bind(one.shown && readable)
+            .bind(shows)
             .bind(now)
             .bind(readable)
             .fetch_one(ctx.db())
@@ -213,7 +230,7 @@ impl Job for List {
         .bind(now + LIST_MS)
         .execute(ctx.db())
         .await?;
-        ctx.emit(personal(&stored_id(owner)?), "calendar", json!({}));
+        ctx.emit(personal(&owner), "calendar", json!({}));
         ctx.commit().await
     }
 }

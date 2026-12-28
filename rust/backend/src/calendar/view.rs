@@ -280,9 +280,11 @@ impl Answer for Events {
         .bind(user.as_str())
         .fetch_all(view.db())
         .await?;
-        let since = rows.iter().filter_map(|row| row.3.max(row.4)).max();
-        // Later ones were left out.
-        let ends = rows.iter().filter_map(|row| row.5).min();
+        let since = rows.iter().filter_map(|row| row.3).max();
+        let limited = rows.iter().any(|row| {
+            let kept = row.4.zip(row.5);
+            kept.is_some_and(|(from, to)| from > range.0 || to < range.1)
+        });
         let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
         let mut calendars = HashMap::new();
         for (id, zone, name, _, from, to) in rows {
@@ -309,7 +311,7 @@ impl Answer for Events {
             .bind(LIMIT)
             .fetch_all(view.db())
             .await?;
-        let mut more = recurring.len() > MAX_EVENTS || ends.is_some_and(|ends| ends < range.1);
+        let mut more = recurring.len() > MAX_EVENTS;
         let mut earliest = Earliest::new(MAX_EVENTS);
         for (number, row) in single.iter().enumerate() {
             earliest.add(row.2, number);
@@ -390,6 +392,7 @@ impl Answer for Events {
         Ok(EventList {
             events: events.into_iter().map(|(_, event)| event).collect(),
             more,
+            limited,
             since,
         })
     }
