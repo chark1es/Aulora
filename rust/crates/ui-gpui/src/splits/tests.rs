@@ -198,3 +198,80 @@ fn moving_a_whole_pane_at_capacity_reuses_its_slot() {
         });
     });
 }
+
+/// Everything that a drag does with panes, without one.
+#[test]
+fn four_panes_are_made_and_joined_from_the_keyboard() {
+    let (mut v, s) = shell();
+    v.simulate_resize(size(px(2000.), px(900.)));
+    let run = |v: &mut VisualTestContext, id: &'static str| {
+        v.update(|w, cx| s.update(cx, |s, cx| s.run_command(id, w, cx)));
+        v.run_until_parked();
+    };
+    let panes = |v: &mut VisualTestContext| {
+        v.update(|_, cx| {
+            let s = s.read(cx);
+            let leaves = s.workspace.root().leaves();
+            let names = |leaf: &&aulora_workspace::Leaf| leaf.tabs().to_vec();
+            let tabs: Vec<_> = leaves.iter().map(names).collect();
+            (tabs, s.feedback.announcement)
+        })
+    };
+    let (all, drive) = ([DESIGN, BOARD, THEO, NOTES], vec![ROADMAP, GUIDE]);
+    assert_eq!(panes(&mut v).0, [all.to_vec(), drive.clone()]);
+    run(&mut v, "split-left");
+    run(&mut v, "split-right");
+    assert_eq!(panes(&mut v).1, "This pane has only one tab");
+    v.update(|w, cx| s.update(cx, |s, cx| s.command(Command::Activate(THEO), w, cx)));
+    run(&mut v, "split-right");
+    let four = [vec![DESIGN], vec![BOARD, NOTES], vec![THEO], drive.clone()];
+    assert_eq!(panes(&mut v).0, four);
+    v.update(|w, cx| s.update(cx, |s, cx| s.command(Command::Activate(BOARD), w, cx)));
+    run(&mut v, "split-right");
+    let (now, said) = panes(&mut v);
+    assert_eq!(
+        (now, said),
+        (four.to_vec(), "Four panes are the most. Try a new window")
+    );
+    // The menu and Jump offer only what can be done.
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            let offered = |s: &Shell, tab| s.pane_actions(tab);
+            assert_eq!(
+                offered(s, BOARD),
+                ["Move tab to left pane", "Move tab to right pane"]
+            );
+            assert_eq!(offered(s, DESIGN), ["Move tab to right pane"]);
+            s.command(Command::Activate(DESIGN), w, cx);
+        })
+    });
+    run(&mut v, "pane-left");
+    assert_eq!(panes(&mut v).1, "There is no pane on that side");
+    run(&mut v, "pane-right");
+    run(&mut v, "pane-right");
+    let joined = [vec![BOARD, NOTES], vec![THEO, DESIGN], drive];
+    assert_eq!(panes(&mut v).0, joined);
+    v.update(|_, cx| {
+        let s = s.read(cx);
+        assert_eq!(s.workspace.current().active(), DESIGN);
+    });
+}
+
+#[test]
+fn panes_are_named_by_their_place() {
+    let (mut v, s) = shell();
+    v.simulate_resize(size(px(2000.), px(900.)));
+    let names = |v: &mut VisualTestContext| -> Vec<String> {
+        v.run_until_parked();
+        let page = tree(v);
+        let nodes = crate::tests::manifest::controls(&page);
+        ["left", "right", "pane.2"]
+            .iter()
+            .filter_map(|id| Some(nodes.get(id)?["label"].as_str()?.to_owned()))
+            .collect()
+    };
+    assert_eq!(names(&mut v), ["Left pane, focused", "Right pane"]);
+    // The new one opens at the far left.
+    v.update(|w, cx| s.update(cx, |s, cx| s.split_tab(THEO, CHAT, true, w, cx)));
+    assert_eq!(names(&mut v), ["Pane 2", "Pane 3", "Pane 1, focused"]);
+}

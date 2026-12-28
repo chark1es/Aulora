@@ -7,6 +7,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 /// Matches the iOS preview, and stays apart from 1.x's `dev.spwnd.aulora`.
@@ -163,12 +164,23 @@ impl SavedPlace {
     }
 }
 
+/// How a window filled its display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SavedState {
+    #[default]
+    Windowed,
+    Maximized,
+    FullScreen,
+}
+
 /// The window as it was last left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedWindow {
     /// Logical pixels, when neither maximized nor full screen.
     pub width: u32,
     pub height: u32,
+    /// How to open it. The size and place are for when it leaves that state.
+    pub state: SavedState,
     /// `None` where the compositor places windows, and in files written
     /// before places were saved.
     pub place: Option<SavedPlace>,
@@ -180,14 +192,19 @@ impl SavedWindow {
     fn parse(saved: &str) -> Option<Self> {
         let (header, layout) = saved.split_once('\n')?;
         let mut words = header.split(' ');
-        let placed = match words.next()? {
-            "1" => false,
-            "3" => true,
-            _ => return None,
-        };
+        let version = words.next()?;
         let width: u32 = words.next()?.parse().ok()?;
         let height: u32 = words.next()?.parse().ok()?;
-        let place = if placed {
+        let state = match version {
+            "1" | "3" => SavedState::Windowed,
+            "4" | "5" => match words.next()? {
+                "maximized" => SavedState::Maximized,
+                "full" => SavedState::FullScreen,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let place = if matches!(version, "3" | "5") {
             Some(SavedPlace {
                 x: words.next()?.parse().ok()?,
                 y: words.next()?.parse().ok()?,
@@ -199,6 +216,7 @@ impl SavedWindow {
         let window = Self {
             width,
             height,
+            state,
             place,
             layout: (!layout.is_empty()).then(|| layout.to_owned()),
         };
@@ -215,11 +233,14 @@ impl SavedWindow {
 }
 
 /// A record starts with `1 width height`, or `3 width height x y display` when
-/// the place is known, and the layout follows. One window is a lone record.
-/// Version 2 groups several: a count, then a byte length before each record,
-/// as layouts may contain newlines.
+/// the place is known, and the layout follows. Records 4 and 5 are the same for
+/// a window that filled its display, with `maximized` or `full` after the height.
+/// One window is a lone record. Version 2 groups several: a count, then a byte
+/// length before each record, as layouts may contain newlines.
 pub struct WindowFile {
     dir: PathBuf,
+    /// See [`Self::is_kept`].
+    kept: AtomicBool,
 }
 
 impl WindowFile {
@@ -230,17 +251,53 @@ impl WindowFile {
 
     /// For tests, which must stay out of the real config directory.
     pub fn in_dir(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            kept: AtomicBool::new(false),
+        }
     }
 
+    /// Puts the file aside as `window.old`, for when something in it can't be
+    /// used. The next save would remove every trace of it. If this fails, the
+    /// file stays, and nothing is saved over it for the rest of this run.
+    pub fn set_aside(&self) -> io::Result<()> {
+        let moved = fs::rename(self.dir.join("window"), self.dir.join("window.old"));
+        match moved {
+            // Without a file there is nothing to keep.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => {
+                self.kept.store(true, Ordering::Relaxed);
+                Err(error)
+            }
+            Ok(()) => Ok(()),
+        }
+    }
+
+    /// Whether the file has something that could be neither used nor put aside,
+    /// so that it is left alone.
+    pub fn is_kept(&self) -> bool {
+        self.kept.load(Ordering::Relaxed)
+    }
+
+    /// Sets the file aside if any of it is damaged. See [`Self::is_kept`].
     pub fn load(&self) -> io::Result<Vec<SavedWindow>> {
+        let result = self.read_windows();
+        let whole = result.as_ref().is_ok_and(|(_, whole)| *whole);
+        if !whole {
+            let _ = self.set_aside();
+        }
+        result.map(|(windows, _)| windows)
+    }
+
+    /// The windows, and whether the file had no others.
+    fn read_windows(&self) -> io::Result<(Vec<SavedWindow>, bool)> {
         let limit = MAX_HEADER + MAX_WINDOWS * (2 * MAX_HEADER + MAX_LAYOUT);
         let Some(saved) = read(&self.dir.join("window"), limit)? else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), true));
         };
         let bad = || invalid("invalid saved window");
         let Some(group) = saved.strip_prefix("2 ") else {
-            return Ok(vec![SavedWindow::parse(&saved).ok_or_else(bad)?]);
+            return Ok((vec![SavedWindow::parse(&saved).ok_or_else(bad)?], true));
         };
         let (count, mut records) = group.split_once('\n').ok_or_else(bad)?;
         let count = count.parse::<usize>().map_err(|_| bad())?;
@@ -252,17 +309,25 @@ impl WindowFile {
             let (length, tail) = records.split_once('\n').ok_or_else(bad)?;
             let length = length.parse().map_err(|_| bad())?;
             let (record, rest) = tail.split_at_checked(length).ok_or_else(bad)?;
-            windows.push(SavedWindow::parse(record).ok_or_else(bad)?);
+            // One damaged window costs only itself.
+            windows.extend(SavedWindow::parse(record));
             records = rest;
         }
-        if !records.is_empty() {
+        if !records.is_empty() || windows.is_empty() {
             return Err(bad());
         }
-        Ok(windows)
+        let whole = windows.len() == count;
+        Ok((windows, whole))
     }
 
+    /// Leaves out a window that couldn't be read back. Without any other, the
+    /// file stays as it was.
     pub fn save(&self, windows: &[SavedWindow]) -> io::Result<()> {
-        if !(1..=MAX_WINDOWS).contains(&windows.len()) || !windows.iter().all(SavedWindow::valid) {
+        if self.is_kept() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let windows: Vec<_> = windows.iter().filter(|it| it.valid()).collect();
+        if !(1..=MAX_WINDOWS).contains(&windows.len()) {
             return Err(invalid("window count, size, place or layout out of range"));
         }
         let mut contents = String::new();
@@ -272,15 +337,22 @@ impl WindowFile {
         for SavedWindow {
             width,
             height,
+            state,
             place,
             layout,
-        } in windows
+        } in &windows
         {
             let layout = layout.as_deref().unwrap_or_default();
+            // Versions that don't know the state can still read the others.
+            let (plain, placed, state) = match state {
+                SavedState::Windowed => (1, 3, ""),
+                SavedState::Maximized => (4, 5, " maximized"),
+                SavedState::FullScreen => (4, 5, " full"),
+            };
             let record = match place {
-                None => format!("1 {width} {height}\n{layout}"),
+                None => format!("{plain} {width} {height}{state}\n{layout}"),
                 Some(SavedPlace { x, y, display }) => {
-                    format!("3 {width} {height} {x} {y} {display}\n{layout}")
+                    format!("{placed} {width} {height}{state} {x} {y} {display}\n{layout}")
                 }
             };
             if windows.len() > 1 {
@@ -352,10 +424,23 @@ pub fn is_link(argument: &OsStr) -> bool {
         .is_some_and(|start| start.eq_ignore_ascii_case(START))
 }
 
+static IN_MEMORY: AtomicBool = AtomicBool::new(false);
+
+/// Leaves the files alone for the rest of this run. Two apps that write the
+/// same ones would undo each other's changes.
+pub fn run_in_memory() {
+    IN_MEMORY.store(true, Ordering::Relaxed);
+}
+
+/// Whether [`run_in_memory`] was called.
+pub fn saves_nothing() -> bool {
+    IN_MEMORY.load(Ordering::Relaxed)
+}
+
 /// Where this run keeps its files, or `None` in the same cases as
-/// [`ThemeFile::for_this_run`].
+/// [`ThemeFile::for_this_run`] and after [`run_in_memory`].
 pub fn run_dir() -> Option<PathBuf> {
-    if diagnostic_run() {
+    if diagnostic_run() || saves_nothing() {
         return None;
     }
     config_dir(|name| std::env::var_os(name))
@@ -520,6 +605,7 @@ mod tests {
             let window = SavedWindow {
                 width: MAX_SIDE,
                 height: 676,
+                state: SavedState::Windowed,
                 place: None,
                 layout,
             };
@@ -533,19 +619,21 @@ mod tests {
     }
 
     #[test]
-    fn windows_restore_together_or_not_at_all() {
+    fn windows_restore_together_and_a_damaged_one_costs_only_itself() {
         let scratch = Scratch::new("group");
         let file = scratch.window();
         let windows = [
             SavedWindow {
                 width: 1024,
                 height: 800,
+                state: SavedState::Windowed,
                 place: SavedPlace::new(-12.4, 30.6, u16::MAX),
                 layout: Some("a\n🗺️".into()),
             },
             SavedWindow {
                 width: 1190,
                 height: 840,
+                state: SavedState::Windowed,
                 place: None,
                 layout: None,
             },
@@ -554,9 +642,65 @@ mod tests {
         assert_eq!(file.load().unwrap(), windows);
         let path = file.dir.join("window");
         let mut data = fs::read(&path).unwrap();
+        let damaged = String::from_utf8(data.clone()).unwrap();
+        let damaged = damaged.replace("1 1190 840", "1 1190 nil");
+        fs::write(&path, damaged).unwrap();
+        assert_eq!(file.load().unwrap(), windows[..1]);
+        // What couldn't be used is still there after the next save.
+        let aside = || fs::read_to_string(file.dir.join("window.old")).unwrap();
+        assert!(aside().contains("1190 nil"));
+        file.save(&windows[..1]).unwrap();
+        file.load().unwrap();
+        assert!(aside().contains("1190 nil"));
+        let long = SavedWindow {
+            layout: Some("x".repeat(MAX_LAYOUT + 1)),
+            ..windows[0].clone()
+        };
+        file.save(&[long, windows[1].clone()]).unwrap();
+        assert_eq!(file.load().unwrap(), windows[1..]);
+        // A file that was cut off has no end to trust.
         data.pop();
         fs::write(&path, data).unwrap();
         assert!(file.load().is_err());
+    }
+
+    /// Something else has the name that it would be put aside under.
+    #[test]
+    fn a_file_that_can_not_be_put_aside_is_left_alone() {
+        let scratch = Scratch::new("kept");
+        let file = scratch.window();
+        let path = file.dir.join("window");
+        fs::create_dir_all(file.dir.join("window.old/in-the-way")).unwrap();
+        fs::write(&path, "2 damaged").unwrap();
+        assert!(file.load().is_err() && file.is_kept());
+        let window = SavedWindow {
+            width: 1000,
+            height: 700,
+            state: SavedState::Windowed,
+            place: None,
+            layout: None,
+        };
+        assert!(file.save(&[window]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "2 damaged");
+    }
+
+    #[test]
+    fn a_window_that_filled_its_display_does_so_again() {
+        let scratch = Scratch::new("filled");
+        let file = scratch.window();
+        for state in [SavedState::Maximized, SavedState::FullScreen] {
+            for place in [None, SavedPlace::new(40., -8., 7)] {
+                let window = SavedWindow {
+                    width: 1024,
+                    height: 800,
+                    state,
+                    place,
+                    layout: Some("tabs\n".into()),
+                };
+                file.save(std::slice::from_ref(&window)).unwrap();
+                assert_eq!(file.load().unwrap(), [window]);
+            }
+        }
     }
 
     #[test]
@@ -567,6 +711,7 @@ mod tests {
             let window = SavedWindow {
                 width: MAX_SIDE,
                 height: MAX_SIDE,
+                state: SavedState::Windowed,
                 place: Some(SavedPlace {
                     x,
                     y,
@@ -594,6 +739,7 @@ mod tests {
         let window = |width, height, layout: Option<&str>| SavedWindow {
             width,
             height,
+            state: SavedState::Windowed,
             place: None,
             layout: layout.map(Into::into),
         };
@@ -633,6 +779,10 @@ mod tests {
             b"3 800 700 65537 0 0\n",
             b"3 800 700 0 -2147483648 0\n",
             b"4 800 700\n",
+            b"4 800 700 wide\n",
+            b"4 800 700 maximized 0 0 0\n",
+            b"5 800 700 full\n",
+            b"6 800 700\n",
             b"1 800 700\n\xff",
             too_long.as_bytes(),
             &[b'x'; 2 * MAX_LAYOUT],
@@ -650,6 +800,7 @@ mod tests {
         let good = SavedWindow {
             width: 800,
             height: 700,
+            state: SavedState::Windowed,
             place: None,
             layout: Some("good".into()),
         };
@@ -686,6 +837,16 @@ mod tests {
         assert!(run(1, &["HOME"]));
         assert!(run(0, &["HOME", "M0B_ORIGIN"]));
         assert!(run(0, &["AULORA_X11_SMOKE"]));
+    }
+
+    /// No other test here asks for the real directory.
+    #[test]
+    fn a_run_in_memory_has_no_files() {
+        run_in_memory();
+        assert!(run_dir().is_none());
+        assert!(ThemeFile::for_this_run().is_none());
+        assert!(SettingsFile::for_this_run().is_none());
+        assert!(WindowFile::for_this_run().is_none());
     }
 
     #[test]
