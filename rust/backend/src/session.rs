@@ -91,7 +91,10 @@ impl Caller {
             };
             return Err(match (disabled, reason) {
                 (true, _) => Error::signed_out(Some(SessionOver::Ended)),
-                (false, reason) => Error::signed_out(since(db, &user, reason).await?),
+                (false, reason) => {
+                    let at = revoked_at.unwrap_or(now);
+                    Error::signed_out(since(db, &user, at, reason).await?)
+                }
             });
         }
         Ok(Self {
@@ -103,22 +106,30 @@ impl Caller {
 }
 
 /// The account can have been removed or banned after its session ended by itself. Then there is
-/// nothing to come back to. Without a reason there is none now either: that session is from a
-/// backup, and so is who was a member then.
+/// nothing to come back to.
+///
+/// That counts only for a session that ended (`at`) after the last restore. For an older one, who
+/// is a member is as old as the backup too, and somebody can have come back since. Then the first
+/// reason stands, and without one there is none.
 async fn since(
     db: &mut PgConnection,
     user: &str,
+    at: i64,
     reason: Option<SessionOver>,
 ) -> Result<Option<SessionOver>> {
     if matches!(reason, None | Some(SessionOver::Ended)) {
         return Ok(reason);
     }
-    let member: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE user_id = $1)")
-            .bind(user)
-            .fetch_one(db)
-            .await?;
-    Ok(reason.filter(|_| member).or(Some(SessionOver::Ended)))
+    // Every restore writes its time into `streams_from`.
+    let stands: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM members WHERE user_id = $1)
+            OR EXISTS (SELECT 1 FROM installation WHERE streams_from >= $2)",
+    )
+    .bind(user)
+    .bind(at)
+    .fetch_one(db)
+    .await?;
+    Ok(reason.filter(|_| stands).or(Some(SessionOver::Ended)))
 }
 
 /// An ID read back from the database.

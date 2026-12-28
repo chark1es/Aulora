@@ -68,7 +68,8 @@ that its scripts can't read.
 | none | The server doesn't know, or a second factor was recovered | Keeps them |
 
 - **A restore gives no reason,** because it can't tell what has happened since the backup. Whatever ends sessions
-  without saying why does the same, so forgetting it costs nobody their drafts.
+  without saying why does the same, so forgetting it costs nobody their drafts. A reason from before the backup
+  stands, also if its account has no place in the workspace any more: it can have come back since.
 - **It is known for 90 days after the end,** for a phone that lay in a drawer. Meanwhile the row says whose it was, when
   it began and ended, and why, and no longer which device it was. After that the server doesn't know the token any more.
 - **Only whoever shows the token hears it.** A made-up one is answered like none at all, and so is the cookie of an
