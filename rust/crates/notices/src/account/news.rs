@@ -79,7 +79,7 @@ impl One {
             } else if message.mentions.everyone || message.mentions.here {
                 Reason::Broadcast
             } else if joined {
-                Reason::Message
+                Reason::unnamed(place.kind.is_direct(), false)
             } else {
                 continue;
             };
@@ -95,7 +95,7 @@ impl One {
             return;
         }
         for (message, reason) in fresh {
-            let kind = if reason == Reason::Message {
+            let kind = if reason.is_unnamed() {
                 Kind::Message
             } else {
                 Kind::Mention
@@ -127,14 +127,14 @@ impl One {
                 book.is_some_and(|book| !book.is_decided(&id, server))
             })
             .collect();
-        let (Some((first, _)), Some((last, _))) = (new.first(), new.last()) else {
+        let (Some((first, _)), Some((last, reason))) = (new.first(), new.last()) else {
             return;
         };
-        let named = new.iter().any(|(_, reason)| *reason != Reason::Message);
+        let named = new.iter().any(|(_, reason)| !reason.is_unnamed());
         let (kind, reason) = if named {
             (Kind::Mention, Reason::Mention)
         } else {
-            (Kind::Message, Reason::Message)
+            (Kind::Message, *reason)
         };
         let place = Place::Channel {
             channel: channel.clone(),

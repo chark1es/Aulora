@@ -6,6 +6,7 @@ and which number the app's icon has. It has no view, thread, clock, network or f
 
 **Owner:** the notices worker. Rules about levels, mutes and Do Not Disturb are in
 [`aulora_api::notifications`](../api/src/notifications.rs), and the server uses the same ones for pushes.
+[`heard.json`](../api/fixtures/heard.json) says who hears of which message, and both are tested with it.
 
 | Part | What it does |
 | --- | --- |
