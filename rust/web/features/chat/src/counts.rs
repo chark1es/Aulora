@@ -6,6 +6,7 @@ use aulora_api::{
 };
 use aulora_client_chat::unread::{Total, total};
 use aulora_web_client::{Link, StreamUpdate, Subscription};
+use aulora_web_shell::Shared;
 use aulora_web_workspace::{Workspace, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
@@ -24,9 +25,9 @@ const SOON: Duration = Duration::from_millis(300);
 #[derive(Clone, Copy)]
 pub struct Counts {
     workspace: Workspace,
-    unread: RwSignal<BTreeMap<Id, Unread>>,
+    unread: Shared<BTreeMap<Id, Unread>>,
     /// Grows when this account saw or followed a thread somewhere.
-    threads: RwSignal<u32>,
+    threads: Shared<u32>,
     following: StoredValue<BTreeMap<Id, Subscription>, LocalStorage>,
     asking: StoredValue<bool>,
 }
@@ -43,8 +44,8 @@ pub(crate) fn begin() {
     let workspace = workspace();
     let counts = Counts {
         workspace,
-        unread: RwSignal::new(BTreeMap::new()),
-        threads: RwSignal::new(0),
+        unread: Shared::new(BTreeMap::new()),
+        threads: Shared::new(0),
         following: StoredValue::new_local(BTreeMap::new()),
         asking: StoredValue::new(false),
     };
@@ -89,7 +90,7 @@ pub(crate) fn begin() {
 
 impl Counts {
     pub fn unread(&self) -> Signal<BTreeMap<Id, Unread>> {
-        self.unread.into()
+        self.unread.signal()
     }
 
     pub fn of(&self, channel: &Id) -> Option<Unread> {
@@ -98,7 +99,7 @@ impl Counts {
 
     /// Ask for the list of threads again when this changes.
     pub fn threads_changed(&self) -> Signal<u32> {
-        self.threads.into()
+        self.threads.signal()
     }
 
     /// For the rail. What the reader hid doesn't count.

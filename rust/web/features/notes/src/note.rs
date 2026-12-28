@@ -5,7 +5,7 @@ use crate::{
     write::{Form, Writer},
 };
 use aulora_api::{
-    Code, Id,
+    Code, Failure, Id,
     notes::{GetNote, Note},
 };
 use aulora_client_chat::document::Tick;
@@ -93,11 +93,17 @@ impl Page {
         });
     }
 
-    pub async fn ask(&self) -> Result<Note, aulora_api::Failure> {
-        let question = GetNote {
-            note: self.id.get_value(),
+    /// The note as it is now. It can be asked for after an earlier answer, and
+    /// the view can be gone by then.
+    pub async fn ask(&self) -> Result<Note, Failure> {
+        let Some(note) = self.id.try_get_value() else {
+            return Err(Failure {
+                code: Code::NotFound,
+                message: "This note isn't open any more.".into(),
+                retry_after_ms: None,
+            });
         };
-        self.shelf.shell.http().ask(&question).await
+        self.shelf.shell.http().ask(&GetNote { note }).await
     }
 
     /// Takes a note that is as new as the one here, or newer.
