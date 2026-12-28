@@ -31,6 +31,8 @@ pub enum Tool {
     Notes {
         whole: Whole,
         writing: RwSignal<Option<Writing>>,
+        /// What is on its way.
+        sent: RwSignal<Option<String>>,
         notes: Memo<String>,
         may: Memo<bool>,
         node: NodeRef<Textarea>,
@@ -103,10 +105,11 @@ pub fn tools(picker: Part) -> AnyView {
         Tool::Notes {
             whole,
             writing,
+            sent,
             notes,
             may,
             node,
-        } => view! { <NotesForm whole writing notes may node /> }.into_any(),
+        } => view! { <NotesForm whole writing sent notes may node /> }.into_any(),
         Tool::Item {
             whole,
             items,

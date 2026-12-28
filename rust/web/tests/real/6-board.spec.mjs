@@ -407,6 +407,75 @@ withBoard("comments call people, and are changed and deleted", async ({ owner, m
   await expect(card(theirs, "Paint the signs")).toHaveCount(0);
 });
 
+withBoard("what is typed after a save stays when the answer comes", async ({ owner, trail }) => {
+  const id = trail.cards["Buy tar"];
+  await owner.run("board.add_comment", { card: id, body: "Which color?", mentions: [] });
+  const comment = async () => (await owner.ask("board.comments", { card: id })).comments[0].body;
+  const page = await owner.open(`/board/${trail.id}/card/${id}`);
+  const own = sheet(page, "Buy tar");
+  const dialog = page.getByRole("dialog");
+  const field = dialog.getByRole("textbox", { name: "Comment" });
+  const edit = own.getByRole("button", { name: /^Edit the comment/ });
+  await edit.click();
+  await field.fill("Which green?");
+  await stage(owner.context, "slow", { ms: 2_000 });
+  await press(dialog, "Save");
+  await field.fill("Which green or blue?");
+  await expect.poll(comment, { timeout: 15_000 }).toBe("Which green?");
+  await expect(dialog.getByText(/^The comment is saved\./)).toBeVisible();
+  await expect(field).toHaveValue("Which green or blue?");
+  await press(dialog, "Save");
+  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
+  expect(await comment()).toBe("Which green or blue?");
+  // The dialog can be closed before the answer. Then the draft has the newer words.
+  await edit.click();
+  await field.fill("Which red?");
+  await press(dialog, "Save");
+  await field.fill("Which red or white?");
+  await press(dialog, "Close");
+  await expect.poll(comment, { timeout: 15_000 }).toBe("Which red?");
+  await expect(own.getByText("Which red?", { exact: true })).toBeVisible();
+  await edit.click();
+  await expect(field).toHaveValue("Which red or white?");
+  await press(dialog, "Discard my changes");
+  await expect(field).toHaveValue("Which red?");
+  await press(dialog, "Close");
+
+  // The same with the title. The sheet has the name of the card, so it is found by its place.
+  const open = view(page).locator("section.sheet");
+  const title = open.getByRole("textbox", { name: "Title", exact: true });
+  const named = async () => (await ask(owner, id)).summary.title;
+  await press(open, "Rename");
+  await title.fill("Buy black tar");
+  await press(open, "Save");
+  await title.fill("Buy much black tar");
+  await expect.poll(named, { timeout: 15_000 }).toBe("Buy black tar");
+  await expect(open.getByText(/^That is saved\./)).toBeVisible();
+  await expect(title).toHaveValue("Buy much black tar");
+  await press(open, "Save");
+  await expect(title).toHaveCount(0, { timeout: 15_000 });
+  expect(await named()).toBe("Buy much black tar");
+  await stage(owner.context, "slow");
+});
+
+withBoard("a column keeps what is typed after its name was saved", async ({ owner, trail }) => {
+  const page = await owner.open(`/board/${trail.id}`);
+  await press(view(page), "Board settings");
+  const dialog = page.getByRole("dialog");
+  const own = dialog.getByRole("listitem").filter({ hasText: "To do" });
+  await own.locator("summary").click();
+  // The row has another name in a moment, and stays the same one.
+  const place = dialog.locator("details[open]");
+  const name = place.getByRole("textbox", { name: "Name of the column" });
+  await name.fill("Soon");
+  await stage(owner.context, "slow", { ms: 2_000 });
+  await press(place, "Save column");
+  await name.fill("Very soon");
+  await expect(place.locator("summary")).toHaveText("Soon", { timeout: 15_000 });
+  await expect(name).toHaveValue("Very soon");
+  await stage(owner.context, "slow");
+});
+
 withBoard("a board gets its columns, labels and members", async ({ owner, member, trail }) => {
   const theo = await worker(owner, member);
   const [page, theirs] = [
