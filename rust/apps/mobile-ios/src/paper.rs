@@ -131,7 +131,7 @@ define_class!(
         #[unsafe(method(textViewDidChange:))]
         fn typed(&self, text: &UITextView) {
             let Some(at) = self.at(text) else { return };
-            self.fit();
+            self.fit(false);
             let ivars = self.ivars();
             app::wrote_page((ivars.account, &ivars.paper, at), typing(text));
             self.follow(text);
@@ -268,10 +268,21 @@ impl Field {
 
     fn put(&self, fill: &Fill) {
         self.text.setText(Some(&string(&fill.text)));
-        // Whoever comes here first goes on at the end, where UIKit puts the caret.
-        if let Some(chosen) = &fill.chosen {
-            input::choose(&self.text, chosen.clone());
-        }
+        // Whoever comes here first goes on at the end. UIKit can leave the caret in front of the
+        // text, and a tap behind it would find it there.
+        let end = fill.text.encode_utf16().count();
+        let chosen = fill.chosen.clone().unwrap_or(end..end);
+        input::choose(&self.text, chosen);
+    }
+
+    /// What is below the text now, and has a height of its own there.
+    fn below(&self) -> (Option<String>, bool, bool) {
+        let state = self.state.text().filter(|_| !self.state.isHidden());
+        (
+            state.map(|state| state.to_string()),
+            self.theirs.frame.isHidden(),
+            self.names.isHidden(),
+        )
     }
 
     /// Everything but the text itself. Returns what someone has to hear.
@@ -499,19 +510,25 @@ impl PageScreen {
         let Some(parts) = parts else { return };
         let status = ivars.view.borrow().status.clone();
         let mut says = vec![];
-        if parts.status.say(status.as_deref()) {
+        let mut is_other = parts.status.say(status.as_deref());
+        if is_other {
             says.extend(status);
         }
+        let buttons = parts.buttons.borrow().len();
         for (at, (field, new)) in parts.fields.iter().zip(&page.fields).enumerate() {
             if let Some(fill) = &new.fill {
                 field.put(fill);
                 app::filled_page((ivars.account, &ivars.paper, at), typing(&field.text));
             }
+            let below = field.below();
+            let said = says.len();
             says.extend(field.show(new));
             self.offer(at, field, &new.offers, &mut says);
+            is_other |= field.below() != below || says.len() != said;
         }
         self.show_buttons(&parts, &page.buttons);
-        self.fit();
+        is_other |= parts.buttons.borrow().len() != buttons;
+        self.fit(is_other);
         let is_seen = self.view().is_some_and(|own| own.window().is_some());
         for words in says.iter().filter(|_| is_seen) {
             speech::say(words, self.mtm());
@@ -584,12 +601,12 @@ impl PageScreen {
         }
     }
 
-    /// Lets the cell grow or shrink with its texts. The keyboard stays.
-    fn fit(&self) {
+    /// Lets the cell grow or shrink with its texts, or if something else in it `is_other`. The
+    /// table keeps the old height otherwise, and squeezes everything into it. The keyboard stays.
+    fn fit(&self, mut is_other: bool) {
         let (Some(parts), Some(table)) = (self.parts(), self.tableView()) else {
             return;
         };
-        let mut is_other = false;
         for field in &parts.fields {
             let height = field.wanted();
             is_other |= field.height.replace(height) != height;

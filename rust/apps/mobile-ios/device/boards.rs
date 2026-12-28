@@ -58,7 +58,11 @@ pub fn two_write() {
     field.tap();
     app.types(" and gas");
     let own = format!("{title} and gas");
+    // The tap was behind the text, so they go on there.
     assert_eq!(field.text(), own);
+    // Both came with the first letter, and need room below the field.
+    app.shows("Not saved yet");
+    app.element(Kind::Button, "Discard").wait();
     let args = format!(r#"{{"card": {card}, "revision": 0, "title": "{theirs}"}}"#);
     does("mira", "board.update_card", &args);
     app.contains(Kind::Text, &theirs).wait();
