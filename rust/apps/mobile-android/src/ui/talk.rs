@@ -37,6 +37,8 @@ const NAMES: jint = 8;
 /// The buttons that take a file out, and those that try it again.
 const FIRST_FILE: jint = 300;
 const FIRST_RETRY: jint = 400;
+/// Those that send a file although it says where it was taken.
+const FIRST_ANSWER: jint = 500;
 
 /// Text, several lines, capital letters at the start of a sentence.
 const MESSAGE_INPUT: jint = 0x1 | 0x2_0000 | 0x4000;
@@ -97,10 +99,16 @@ impl Line {
 
 /// A file above the field.
 struct FileLine {
-    row: Global<LinearLayout<'static>>,
+    /// All of it, with the question below.
+    whole: Global<LinearLayout<'static>>,
     text: Global<TextView<'static>>,
     retry: Global<Button<'static>>,
     remove: Global<Button<'static>>,
+    /// What someone has to answer before the file leaves, with both answers.
+    question: Global<LinearLayout<'static>>,
+    question_text: Global<TextView<'static>>,
+    send: Global<Button<'static>>,
+    give_up: Global<Button<'static>>,
 }
 
 pub struct Talk {
@@ -127,6 +135,9 @@ pub struct Talk {
     files: RefCell<Vec<Going>>,
     file_lines: RefCell<Vec<FileLine>>,
     file_list: Global<LinearLayout<'static>>,
+    /// Around them. Many scroll in here, so that the field stays in view.
+    file_scroll: Global<ScrollView<'static>>,
+    file_height: Cell<jint>,
     attach: Global<Button<'static>>,
     may_attach: Cell<bool>,
     /// Rows whose picture isn't there yet, by their IDs.
@@ -200,7 +211,12 @@ impl Talk {
 
         let file_list = LinearLayout::new(env, context)?;
         file_list.set_orientation(env, VERTICAL)?;
-        add(env, &composer, &file_list, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let file_scroll = ScrollView::new(env, context)?;
+        let layout = LayoutParams::new(env, MATCH_PARENT, WRAP_CONTENT)?;
+        let group: &ViewGroup = file_scroll.as_ref();
+        let child: &View = file_list.as_ref();
+        group.add_view(env, child, &layout)?;
+        add(env, &composer, &file_scroll, MATCH_PARENT, 0, 0.)?;
 
         let names = HorizontalScrollView::new(env, context)?;
         let line_of_names = LinearLayout::new(env, context)?;
@@ -256,6 +272,8 @@ impl Talk {
             files: RefCell::default(),
             file_lines: RefCell::default(),
             file_list: env.new_global_ref(&file_list)?,
+            file_scroll: env.new_global_ref(&file_scroll)?,
+            file_height: Cell::new(0),
             attach: env.new_global_ref(&attach)?,
             may_attach: Cell::new(false),
             pictures: RefCell::default(),
@@ -372,7 +390,7 @@ impl Talk {
         let palette = host.style.palette;
         for (at, line) in self.file_lines.borrow().iter().enumerate() {
             let file = new.get(at);
-            show_if(env, line.row.as_ref(), file.is_some())?;
+            show_if(env, line.whole.as_ref(), file.is_some())?;
             let Some(file) = file else { continue };
             if self.files.borrow().get(at) == Some(file) {
                 continue;
@@ -389,10 +407,43 @@ impl Talk {
             name(env, line.retry.as_ref(), &words)?;
             let words = format!("Remove {}", file.name);
             name(env, line.remove.as_ref(), &words)?;
+            // Beside a question, taking it out is one of the answers.
+            show_if(env, line.remove.as_ref(), file.question.is_none())?;
+            show_if(env, line.question.as_ref(), file.question.is_some())?;
+            if let Some(question) = file.question {
+                set_text(env, &line.question_text, question)?;
+                name(env, line.give_up.as_ref(), &words)?;
+                let words = format!("{}: {}", files::SEND, file.name);
+                name(env, line.send.as_ref(), &words)?;
+            }
         }
-        let changed = self.files.borrow().len() != new.len();
         self.files.replace(new);
-        Ok(changed)
+        self.fit_files(env, host)
+    }
+
+    /// Gives the files as much room as they need, and never more than a few lines. Whether that
+    /// is another height than before.
+    fn fit_files(&self, env: &mut Env, host: &Host) -> Result<bool> {
+        // The half line shows that there is more below.
+        const MOST: f32 = 3.5;
+        // Up to three lines of text, and the answers.
+        const QUESTION: f32 = 2.5;
+        let line = |file: &Going| {
+            if file.question.is_some() {
+                1. + QUESTION
+            } else {
+                1.
+            }
+        };
+        let lines: f32 = self.files.borrow().iter().map(line).sum();
+        let height = host.style.px(TARGET * lines.min(MOST));
+        if self.file_height.replace(height) == height {
+            return Ok(false);
+        }
+        let layout = LinearLayoutParams::new(env, MATCH_PARENT, height, 0.)?;
+        let scroll: &View = self.file_scroll.as_ref();
+        scroll.set_layout_params(env, &layout)?;
+        Ok(true)
     }
 
     /// The first picture of a message, in a place that has the right size at once.
@@ -461,20 +512,54 @@ impl Talk {
         style.pad(env, row.as_ref(), 2, 0)?;
         let text = style.text(env, context, Size::Ui, style.palette.text, &style.body)?;
         style.pad(env, text.as_ref(), 2, 1)?;
-        text.set_max_lines(env, 2)?;
-        let end = TruncateAt::end(env)?;
+        // Each line has the same height, also with large text.
+        text.set_single_line(env, true)?;
+        let end = TruncateAt::middle(env)?;
         text.set_ellipsize(env, &end)?;
         add(env, &row, &text, 0, WRAP_CONTENT, 1.)?;
         let retry = style.button(env, context, FIRST_RETRY + at, "Try again", None, &click)?;
         add(env, &row, &retry, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
         let remove = style.button(env, context, FIRST_FILE + at, "Remove", None, &click)?;
         add(env, &row, &remove, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
-        add(env, &self.file_list, &row, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let question = LinearLayout::new(env, context)?;
+        question.set_orientation(env, VERTICAL)?;
+        style.pad(env, question.as_ref(), 2, 0)?;
+        let question_text =
+            style.text(env, context, Size::Ui, style.palette.danger, &style.body)?;
+        style.pad(env, question_text.as_ref(), 2, 1)?;
+        // The focus goes to the question, and not to an answer that Enter would give at once.
+        let view: &View = question_text.as_ref();
+        view.set_focusable_in_touch_mode(env, true)?;
+        add(
+            env,
+            &question,
+            &question_text,
+            MATCH_PARENT,
+            WRAP_CONTENT,
+            0.,
+        )?;
+        let answers = LinearLayout::new(env, context)?;
+        // Both look the same, because nothing is chosen for anyone.
+        let send = style.button(env, context, FIRST_ANSWER + at, files::SEND, None, &click)?;
+        add(env, &answers, &send, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+        let give_up = style.button(env, context, FIRST_FILE + at, files::REMOVE, None, &click)?;
+        add(env, &answers, &give_up, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+        add(env, &question, &answers, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+
+        let whole = LinearLayout::new(env, context)?;
+        whole.set_orientation(env, VERTICAL)?;
+        add(env, &whole, &row, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        add(env, &whole, &question, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        add(env, &self.file_list, &whole, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         Ok(FileLine {
-            row: env.new_global_ref(&row)?,
+            whole: env.new_global_ref(&whole)?,
             text: env.new_global_ref(&text)?,
             retry: env.new_global_ref(&retry)?,
             remove: env.new_global_ref(&remove)?,
+            question: env.new_global_ref(&question)?,
+            question_text: env.new_global_ref(&question_text)?,
+            send: env.new_global_ref(&send)?,
+            give_up: env.new_global_ref(&give_up)?,
         })
     }
 
@@ -499,6 +584,15 @@ impl Talk {
                     self.list.hold_at(env, &host.style, id, position)?;
                 }
                 Hint::End(_) => self.list.follow_end(env, self.rows())?,
+                Hint::Ask(_, file) => {
+                    let at = self.files.borrow().iter().position(|one| one.file == file);
+                    let lines = self.file_lines.borrow();
+                    if let Some(line) = at.and_then(|at| lines.get(at)) {
+                        // It scrolls there too, and a screen reader follows.
+                        let question: &View = line.question_text.as_ref();
+                        question.request_focus(env)?;
+                    }
+                }
                 Hint::Write(_) => {
                     self.writes.set(true);
                     self.list.soon(env)?;
@@ -509,7 +603,6 @@ impl Talk {
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)
-                | Hint::Ask(..)
                 | Hint::Rested => {}
             }
         }
@@ -573,7 +666,7 @@ impl Screen for Talk {
         if !self.offers.borrow().is_empty() {
             room += style.px(TARGET);
         }
-        room + style.px(TARGET) * self.files.borrow().len() as jint
+        room + self.file_height.get()
     }
 
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
@@ -633,7 +726,11 @@ impl Screen for Talk {
                 None => Ok(()),
             },
             ATTACH_BUTTON => self.app.attach(env, &self.room),
-            FIRST_RETRY.. => match self.file(id - FIRST_RETRY) {
+            FIRST_ANSWER.. => match self.file(id - FIRST_ANSWER) {
+                Some(file) => self.app.send_anyway(env, &self.room, file),
+                None => Ok(()),
+            },
+            FIRST_RETRY..FIRST_ANSWER => match self.file(id - FIRST_RETRY) {
                 Some(file) => self.app.try_again(env, &self.room, file),
                 None => Ok(()),
             },
