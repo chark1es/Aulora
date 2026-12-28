@@ -108,6 +108,8 @@ A native client gets a token and keeps it in the system's secure storage. The we
 with `Return::Web` and gets none, because its session is in a cookie. A visit to a provider can
 outlive the app or page: save its `PendingVisit`, and go on with `SignIn::resume` and `returned`.
 
+Someone who is signed in connects another provider with `PendingVisit::to_connect` and `connect`.
+
 ## Checks
 
 `cargo test -p aulora-api-client` runs the tests and the example above. CI does so in the

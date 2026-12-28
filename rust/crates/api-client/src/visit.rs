@@ -1,12 +1,12 @@
 //! A visit to a provider in the system browser. The verifier never leaves this device
 //! before the exchange, so whoever catches the way back can't use it.
 
-use aulora_api::identity::{Return, VISIT_MS, path};
+use aulora_api::identity::{Connect, Return, VISIT_MS, path};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::{Url, form_urlencoded};
 
-use crate::{Origin, Secret};
+use crate::{Origin, Secret, request::Request};
 
 /// The way back into a native app. See [`Return::App`].
 const CALLBACK: &str = "aulora://auth/callback";
@@ -38,6 +38,39 @@ impl PendingVisit {
             verifier: Secret::new(hex(verifier)),
             started_at: now,
         }
+    }
+
+    /// Connects a provider to the account that is signed in. Save the visit, then
+    /// open the page as for a sign-in, and give the way back to
+    /// [`PendingVisit::connect`]. Keep it apart from the visit of a sign-in, because
+    /// the way back looks the same. The server wants a recent confirmation for this.
+    pub fn to_connect(
+        origin: &Origin,
+        back: Return,
+        provider: &str,
+        now: i64,
+        random: [u8; 64],
+    ) -> Option<(String, Self)> {
+        let visit = Self::start(origin, back, now, random);
+        Some((visit.page(provider)?, visit))
+    }
+
+    /// The request that finishes [`PendingVisit::to_connect`], or why there is none, in
+    /// words for the person. `None` if the address isn't the way back from this visit.
+    /// The answer to the request is `null`, and the visit works once.
+    pub fn connect(self, address: &str, now: i64) -> Option<Result<Request, &'static str>> {
+        let result = self.returned(address)?;
+        Some(match result {
+            Err(error) => Err(explain(&error)),
+            Ok(_) if self.is_over(now) => Err(explain("auth_expired")),
+            Ok(code) => {
+                let body = Connect {
+                    code: code.expose().to_owned(),
+                    verifier: self.verifier.expose().to_owned(),
+                };
+                Ok(Request::post(path::CONNECT, &body))
+            }
+        })
     }
 
     /// The page to open in the system browser, never in a view of the app.
@@ -146,6 +179,33 @@ mod tests {
         assert!((22..=64).contains(&visit.tx.len()));
         assert_ne!(visit.tx, visit_by(Return::App, 2).tx);
         assert_ne!(visit.tx, visit.verifier.expose());
+    }
+
+    #[test]
+    fn a_provider_is_connected_with_the_code_and_the_verifier() {
+        let origin = Origin::parse("chat.example.org").unwrap();
+        let random = std::array::from_fn(|i| i as u8);
+        let (page, visit) =
+            PendingVisit::to_connect(&origin, Return::App, "google", NOW, random).unwrap();
+        assert!(page.contains(&visit.tx) && !page.contains(visit.verifier.expose()));
+        let request = visit.clone().connect(&back(&visit, "code=abc"), NOW + 1);
+        let request = request.unwrap().unwrap();
+        assert_eq!(request.path, path::CONNECT);
+        let body: serde_json::Value =
+            serde_json::from_str(request.body.as_ref().unwrap().expose()).unwrap();
+        assert_eq!(body["code"], "abc");
+        assert_eq!(body["verifier"], visit.verifier.expose());
+
+        let late = NOW + VISIT_MS;
+        for (more, now) in [("code=abc", late), ("error=auth_cancelled", NOW)] {
+            let refused = visit.clone().connect(&back(&visit, more), now);
+            assert!(refused.unwrap().is_err(), "{more}");
+        }
+        assert!(
+            visit
+                .connect("aulora://auth/callback?code=abc", NOW)
+                .is_none()
+        );
     }
 
     #[test]
