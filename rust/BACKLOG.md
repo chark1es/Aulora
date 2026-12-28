@@ -130,6 +130,12 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - **A full workbook of 10,000 × 100 cells can't be opened.** A million numbers are 78 MiB as the server sends them, and
   [a view holds at most 64](backend/src/files/engines/view.rs). It says so, and to save the file and open it in another
   app. Sending the cells of a file in parts, as those of a Google Sheet come, would solve it.
+- **Fonts, styles and rules for colours** can't be chosen or made in Aulora. What a file has of them stays, and rules for
+  colours aren't drawn. The engine can set a font already.
+- **Widths and heights** change by a step with a button. Pulling the edge of a column would be quicker, and so would choosing
+  a whole column by its letter.
+- **What is typed into a cell with a format** is taken as it is: `25%` and `2026-05-31` are text. Excel makes a number of
+  both.
 - **Pictures in a Google presentation** are boxes with their names. Google gives only addresses to them that end soon, so
   the server would have to fetch each one and pass it on.
 - **Drawings of Windows (EMF, WMF), GIFs and turned pictures** on a slide are boxes with their names too.

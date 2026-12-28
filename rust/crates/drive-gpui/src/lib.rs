@@ -5,6 +5,7 @@ mod adding;
 mod album;
 mod browser;
 mod canvas;
+mod cells;
 mod doc;
 mod find;
 mod grid;

@@ -28,6 +28,7 @@ use gpui::{
 use crate::{
     album::Album,
     canvas::{Slides as _, Stage},
+    cells::Forms as _,
     grid::{Grid, Grids as _, Part},
 };
 
@@ -855,12 +856,11 @@ pub trait Shows: Sized + 'static {
                 let place = (*row, *column);
                 let all = at_cell(&held.content, table, place);
                 let row = self.field_row(field, w, cx);
-                let looks = format::at_cell(&held.content, table, place);
                 Some(
                     div()
                         .w_full()
                         .child(row)
-                        .child(self.styles(looks, cx))
+                        .child(self.drawn_form(held, table, cx))
                         .child(self.offers(all, cx)),
                 )
             }
@@ -868,14 +868,20 @@ pub trait Shows: Sized + 'static {
             _ => None,
         };
         let extent = self.extent(held, cx);
+        // Once for a cell that somebody changes, and here for all others.
+        let is_cell = matches!(paper.editing, Some(Editing::Cell(..)));
+        let form = (self.has_form() && !is_cell).then(|| self.drawn_form(held, table, cx));
         let body = if extent.0 == 0 || extent.1 == 0 {
             let words = "There is nothing in it.";
             vec![kit::status(colors, self.part("body"), words, false).into_any_element()]
         } else {
-            vec![
-                self.drawn_chosen(held, table, cx).into_any_element(),
-                self.drawn_grid(held, table, w, cx).into_any_element(),
-            ]
+            let chosen = self.drawn_chosen(held, table, cx).into_any_element();
+            let form = form.map(IntoElement::into_any_element);
+            let grid = self.drawn_grid(held, table, w, cx).into_any_element();
+            [Some(chosen), form, Some(grid)]
+                .into_iter()
+                .flatten()
+                .collect()
         };
         div()
             .flex()

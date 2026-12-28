@@ -13,6 +13,11 @@ pub fn small() -> Pixels {
     fs(FontSize::Tiny)
 }
 
+/// The size of text that says nothing else of itself.
+pub fn usual() -> Pixels {
+    fs(FontSize::Ui)
+}
+
 pub fn color(color: Color) -> Rgba {
     c(color)
 }

@@ -69,7 +69,8 @@ Where the tests are:
 | A result that no longer holds is dropped, and none is kept that is stale | Proved: `random_cell_edits_drop_exactly_the_dependents_and_reverse`; `oracle`, LibreOffice works every edit out again |
 | Lists on other sheets, small charts and newer rules follow a renamed or shifted sheet | Proved: `what_stands_beside_the_cells_of_another_sheet_goes_along` ◦ |
 | An unsafe edit is refused with a reason | Proved: signed, protected, tracked, locked, merged, and markup that reads two ways |
-| What the app offers less than the engine can | **Missing in the app:** bold and the like for a part of a line, sizes, colours, fonts and number formats, widths and heights, and merging cells |
+| Number formats, colours, sizes, widths, heights and showing cells as one, in Excel and Google Sheets | Proved: `rules`, `formats_are_for_all_that_is_chosen_and_said_of_the_first` ◦, `lines_grow_from_what_is_on_screen` ◦, `nothing_goes_unasked_when_cells_become_one` ◦; `window`, `cells_get_a_format_and_become_one_with_the_keyboard_alone` ◦, `cells_are_chosen_with_the_pointer` ◦; for Google `cells_are_emptied_and_shown_as_one_in_one_step` ◦ |
+| What the app offers less than the engine can | **Missing in the app:** bold and the like for a part of a line. Fonts can't be chosen in 2.0 |
 | Undo, and making it again | Proved for Word, Excel, PowerPoint and CSV files: `rules`, `several_steps_go_back_and_forth_again` ◦, `nothing_of_somebody_else_is_taken_away` ◦; `window`, `a_change_is_taken_back_and_nothing_of_others_with_it` ◦. A step is what was saved at once. Not for Google documents, which have their own history |
 | **Opened in Word, Excel and PowerPoint without a repair** | **Nothing.** Owner evidence. LibreOffice is the only program that has opened an edited file |
 
@@ -273,7 +274,7 @@ and the steps in [the checks with real accounts](google-account-checks.md).
 | --- | --- |
 | **Missing in the app** | |
 | Zoom for pictures | Small |
-| Formats for a part of a line, sizes, colours, number formats, widths and merging cells | Medium. The server can do all of them |
+| Formats for a part of a line in Word files and Google Docs, and links | Medium. The server can do all but links |
 | A PDF with its marks drawn into the pages | Small: the engine has it, and the server doesn't ask it |
 | Pins, headroom and unpinned versions of a linked file, and the numbers before linking | A small change on the server, and a line on the desktop |
 | Merging two versions by hand, or dropping it from 2.0 | Needs a decision: 1.x has no such thing for files |

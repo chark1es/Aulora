@@ -22,6 +22,7 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`canvas`](src/canvas.rs) | A presentation, one slide at a time: choosing, moving, resizing, turning and painting its shapes |
 | [`album`](src/album.rs) | The pictures of an open presentation: loading those of the slide on screen, and letting go of others |
 | [`grid`](src/grid.rs) | A table that scrolls in both directions to its real end, and draws only the cells in view |
+| [`cells`](src/cells.rs) | How the chosen cells look, and changing that: bold and the like, number formats, colours, sizes, and showing them as one |
 | [`open/undo`](src/open/undo.rs) | Taking back one's own last change of an Office file or a table, and making it again |
 | [`open/frame`](src/open/frame.rs) | Turning a picture and keeping a part of it |
 
@@ -57,6 +58,10 @@ what is in a chart, and the screen says so. A picture is a box with its name if 
 or if the presentation is Google's. A shape is saved when somebody lets go of it. With the
 keyboard that is a moment after the last key, so that ten presses are one step.
 
+**Several cells are chosen** with Shift and the arrow keys, with Shift and a click, or by pulling. “Format” opens what can be
+changed about them. Before cells become one, the screen says how many others hold something, since only the first is kept.
+Nobody can choose a font or make a rule for colours: what the file has of those stays.
+
 **A Google Sheet comes in pieces.** The cells in view are asked for once nobody scrolls any more. Until they are here they
 say so, and nobody can type over them.
 
@@ -85,7 +90,7 @@ done
 
 ## Not here yet
 
-- Formats for a part of a line. A whole line or cell can be bold, a heading, a list and so on.
+- Formats for a part of a line, and of a cell. A whole one can be bold, and a line a heading, a list and so on.
 
 Later, in [the backlog](../../BACKLOG.md#files-section-of-the-native-apps): managing the tabs of a Google Doc, and two versions
 side by side.

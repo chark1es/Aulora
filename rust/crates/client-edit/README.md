@@ -14,6 +14,7 @@ What isn't saved yet, and when others were faster, is in [`aulora-client-files`]
 | [`canvas`](src/canvas.rs) | The shapes of a slide: which one is under the pointer, how it moves, grows, turns and is painted, by the pointer or the keyboard, and what to say about it |
 | [`dates`](src/dates.rs) | Which numbers of a workbook are a day or a time, by the format of their cell, and how they are shown |
 | [`numbers`](src/numbers.rs) | How the format of a cell shows a number: decimals, thousands, percent and currency |
+| [`cells`](src/cells.rs) | Several cells at once: number formats, colours, sizes, widths and heights, showing them as one, and what would go by that |
 | [`format`](src/format.rs) | How a whole line or cell looks: bold and the like, headings, lists, and which side it is on |
 | [`marks`](src/marks.rs) | Highlights, comments and drawings in a PDF: from a place on the shown page to that in the file and back, for all four turns, and the list of comments |
 | [`picture`](src/picture.rs) | Turning a picture and keeping a part of it, and what to say before that is saved |

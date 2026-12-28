@@ -7,7 +7,8 @@ use aulora_api::documents::{
 };
 
 use crate::{
-    look::{Spot, Table, name_of},
+    grid::Area,
+    look::{Spot, Table},
     structure::{Offer, find},
 };
 
@@ -273,16 +274,23 @@ pub fn at_line(content: &Content, spot: Spot) -> Vec<Toggle> {
     all
 }
 
-/// The same for a cell of a workbook, counted from zero. A CSV file has no formats.
-pub fn at_cell(content: &Content, table: &Table, (row, column): (usize, usize)) -> Vec<Toggle> {
+/// The same for some cells of a workbook, counted from zero. The one at `at` says how it is now.
+/// A CSV file has no formats.
+pub fn at_cells(
+    content: &Content,
+    table: &Table,
+    (row, column): (usize, usize),
+    area: &Area,
+) -> Vec<Toggle> {
     if !matches!(content, Content::Workbook(_)) {
         return vec![];
     }
     let own = table.get(row, column);
     let own = own.as_deref();
     let marks = own.map(|cell| cell.marks).unwrap_or_default();
+    let now = own.and_then(|cell| cell.format.as_ref()?.align);
     let change = |format| {
-        let range = name_of(row, column);
+        let range = area.name();
         let sheet = table.name.clone();
         let edit = SheetEdit::FormatCells {
             sheet,
@@ -307,7 +315,7 @@ pub fn at_cell(content: &Content, table: &Table, (row, column): (usize, usize)) 
             align: Some(side),
             ..CellFormat::default()
         };
-        toggle(key, words, false, change(format))
+        toggle(key, words, now == Some(side), change(format))
     });
     marked.into_iter().chain(sides).collect()
 }

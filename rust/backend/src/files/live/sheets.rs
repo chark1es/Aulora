@@ -223,7 +223,7 @@ fn wanted(needs: &Needs, seen: &[Arc<Window>]) -> Vec<(i64, Area)> {
             areas.push((*sheet, one(*row, *column)));
         }
     }
-    areas.extend(needs.merged.iter().copied());
+    areas.extend(needs.merged.iter().map(|(sheet, area, _)| (*sheet, *area)));
     areas
 }
 
@@ -354,10 +354,11 @@ fn same(book: &Book, needs: &Needs, seen: &[Arc<Window>], now: &[Window]) -> Res
             return moved(CHANGED);
         }
     }
-    for (sheet, area) in &needs.merged {
+    for (sheet, area, emptied) in &needs.merged {
         let window = now.iter().find(|it| it.sheet == *sheet && it.area == *area);
         let held = window.into_iter().flat_map(|window| &window.cells);
-        let mut held = held.filter(|(place, _)| **place != (area.top, area.left));
+        let first = (area.top, area.left);
+        let mut held = held.filter(|(place, _)| **place != first && !emptied.contains(*place));
         if held.any(|(_, held)| held.content != CellContent::Empty) {
             let why = "only the first of merged cells keeps what it holds. Empty the others";
             return Err(Refusal::No(why.into()));

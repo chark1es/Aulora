@@ -1,7 +1,7 @@
 //! What a file holds, as lines and tables that can be drawn, and what a change on screen is for
 //! the server. Nothing here draws.
 
-use std::{borrow::Cow, collections::HashMap, ops::Range};
+use std::{borrow::Cow, collections::HashMap, ops::Range, sync::Arc};
 
 use crate::{
     dates::{EARLY, Moment, moment},
@@ -11,8 +11,8 @@ use crate::{
 };
 
 use aulora_api::documents::{
-    Block, CellContent, CellResult, Content, Edits, GridEdit, ListKind, Paragraph, SheetEdit,
-    SlideEdit, TextEdit, Word, WordEdit,
+    Block, CellContent, CellFormat, CellResult, Content, Edits, GridEdit, Horizontal, ListKind,
+    Paragraph, SheetEdit, SlideEdit, TextEdit, Word, WordEdit,
 };
 
 /// Where a line is, in the words of an edit.
@@ -213,6 +213,10 @@ pub struct TableCell {
     pub note: Option<String>,
     pub locked: bool,
     pub marks: Marks,
+    /// All that is said of its look, for a workbook.
+    pub format: Option<Arc<CellFormat>>,
+    /// Which side it is on. Without a word it is the left.
+    pub side: Option<Horizontal>,
 }
 
 /// `B7` as the row and column, from zero.
@@ -293,6 +297,12 @@ fn cell(
             }
         }
     }
+    // Where the format doesn't say it, numbers are to the right.
+    let side = match value {
+        Some(CellContent::Number(_)) => Some(Horizontal::Right),
+        Some(CellContent::Bool(_) | CellContent::Error(_)) => Some(Horizontal::Center),
+        _ => None,
+    };
     TableCell {
         shown,
         typed,
@@ -300,6 +310,8 @@ fn cell(
         note,
         locked: *holds == CellContent::Unreadable,
         marks: Marks::default(),
+        format: None,
+        side,
     }
 }
 
@@ -308,6 +320,8 @@ pub fn tables(content: &Content) -> Vec<Table> {
     match content {
         Content::Workbook(book) => {
             let sheets = book.sheets.iter().enumerate();
+            // Many cells have the same one.
+            let formats: Vec<_> = book.formats.iter().cloned().map(Arc::new).collect();
             let shown = sheets.filter(|(_, sheet)| sheet.cells && !sheet.hidden);
             let table = |(at, sheet): (usize, &aulora_api::documents::Sheet)| {
                 let mut table = Table::new(sheet.name.clone());
@@ -316,16 +330,19 @@ pub fn tables(content: &Content) -> Vec<Table> {
                     let Some((row, column)) = place(&own.at) else {
                         continue;
                     };
-                    let format = book.formats.get(own.format as usize);
-                    let cell = TableCell {
-                        marks: of_cell(format),
-                        ..cell(
-                            &own.holds,
-                            own.result.as_ref(),
-                            format.and_then(|format| format.number.as_deref()),
-                            book.from_1904,
-                        )
-                    };
+                    let format = formats.get(own.format as usize);
+                    let mut cell = cell(
+                        &own.holds,
+                        own.result.as_ref(),
+                        format.and_then(|format| format.number.as_deref()),
+                        book.from_1904,
+                    );
+                    cell.marks = of_cell(format.map(|format| &**format));
+                    let side = format.and_then(|format| format.align);
+                    cell.side = side
+                        .filter(|side| *side != Horizontal::General)
+                        .or(cell.side);
+                    cell.format = format.cloned();
                     table.put(row, column, cell);
                 }
                 table
@@ -379,6 +396,24 @@ impl Table {
                 }
             }
         }
+    }
+
+    /// The cells of a sheet that hold something there, from the first to the last.
+    pub fn filled(&self, area: &Area) -> Vec<((usize, usize), &TableCell)> {
+        let is = |cell: &TableCell| !matches!(cell.holds, None | Some(CellContent::Empty));
+        let mut all: Vec<_> = if area.count() <= self.cells.len() {
+            let rows = area.rows.clone();
+            let places = rows.flat_map(|row| area.columns.clone().map(move |column| (row, column)));
+            let cells = places.filter_map(|place| Some((place, self.cells.get(&place)?)));
+            cells.filter(|(_, cell)| is(cell)).collect()
+        } else {
+            let cells = self.cells.iter().map(|(place, cell)| (*place, cell));
+            cells
+                .filter(|(place, cell)| area.has(*place) && is(cell))
+                .collect()
+        };
+        all.sort_unstable_by_key(|(place, _)| *place);
+        all
     }
 
     pub fn get(&self, row: usize, column: usize) -> Option<Cow<'_, TableCell>> {

@@ -4,8 +4,11 @@ use crate::{chat::tests::Stage, desktop::tests::type_in};
 use aulora_account::{Bytes, Event, fixtures::id};
 use aulora_api::{
     Server,
-    documents::{Block, CellContent, Content, Paragraph, Text, TextKind, Word},
+    documents::{
+        Block, CellContent, CellFormat, Content, Paragraph, SheetEdit, Text, TextKind, Word,
+    },
 };
+use aulora_ui_gpui::kit;
 use gpui::{
     Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, point, px,
@@ -418,6 +421,115 @@ fn a_sheet_looks_as_its_file_says(cx: &mut TestAppContext) {
     all.sort();
     all.dedup();
     assert_eq!(all.len(), count);
+}
+
+#[gpui::test]
+fn cells_get_a_format_and_become_one_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut file = file(1);
+    (file["name"], file["format"]) = (json!("costs.xlsx"), json!("xlsx"));
+    let opened = json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    let has = |revision: i64| {
+        let content = costs(&[("A1", "month"), ("B2", "May"), ("C2", "June")]);
+        json!({"revision": revision, "parts": 1, "content": content})
+    };
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &opened, cx);
+    stage.answer("files/view", &has(1), cx);
+    says(&mut stage, "A1: month", cx);
+
+    // Shift chooses more, and Escape goes back to the first of them.
+    tab_until(&stage, "Table Costs", cx);
+    stage.press("down right shift-right shift-down", cx);
+    says(&mut stage, "B2 to C3: 4 cells are chosen.", cx);
+    stage.press("escape", cx);
+    assert!(!stage.page(cx).contains("cells are chosen"));
+    stage.press("shift-right", cx);
+    says(&mut stage, "B2 to C2: 2 cells are chosen.", cx);
+    press_on(&stage, "Format", cx);
+    press_on(&stage, "Number format", cx);
+    press_on(&stage, "12%", cx);
+    let steps = |edits: &Value| -> Vec<SheetEdit> {
+        assert_eq!(edits["kind"], "workbook");
+        serde_json::from_value(edits["steps"].clone()).unwrap()
+    };
+    let number = SheetEdit::FormatCells {
+        sheet: "Costs".into(),
+        range: "B2:C2".into(),
+        format: CellFormat {
+            number: Some("0%".into()),
+            ..CellFormat::default()
+        },
+    };
+    assert_eq!(steps(&saves(&mut stage, &has(2), cx)), [number]);
+
+    // They are still chosen. What would go is said before it goes.
+    says(&mut stage, "B2 to C2: 2 cells are chosen.", cx);
+    press_on(&stage, "Show them as one cell", cx);
+    says(
+        &mut stage,
+        "One other cell holds something, and that goes.",
+        cx,
+    );
+    press_on(&stage, "Leave them", cx);
+    settles(cx);
+    assert!(!stage.page(cx).contains("One other cell"));
+    assert!(stage.question("files/edit").is_none());
+    press_on(&stage, "Show them as one cell", cx);
+    press_on(&stage, "Empty them and show all as one", cx);
+    let mut now = has(3);
+    now["content"]["holds"]["sheets"][0]["merged"] = json!(["B2:C2"]);
+    now["content"]["holds"]["cells"][0]["cells"][2]["holds"] = json!(CellContent::Empty);
+    let wanted = [
+        SheetEdit::Set {
+            sheet: "Costs".into(),
+            cell: "C2".into(),
+            seen: CellContent::Text("June".into()),
+            content: CellContent::Empty,
+        },
+        SheetEdit::MergeCells {
+            sheet: "Costs".into(),
+            range: "B2:C2".into(),
+        },
+    ];
+    assert_eq!(steps(&saves(&mut stage, &now, cx)), wanted);
+    says(&mut stage, "B2 to C2: May", cx);
+    press_on(&stage, "Split the cells", cx);
+    let apart = SheetEdit::UnmergeCells {
+        sheet: "Costs".into(),
+        range: "B2:C2".into(),
+    };
+    assert_eq!(steps(&saves(&mut stage, &has(4), cx)), [apart]);
+}
+
+#[gpui::test]
+fn cells_are_chosen_with_the_pointer(cx: &mut TestAppContext) {
+    let mut stage = open_costs([30, 9], &[], cx);
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    // Rows have two digits here. A frame of two pixels is around everything.
+    let grid = view.debug_bounds("grid").unwrap();
+    let there = |row: u16, column: u16| {
+        let (x, y) = (
+            kit::space(8 + 30 * column + 15),
+            kit::space(7 + 8 * row + 4),
+        );
+        grid.origin + point(x + px(2.), y + px(2.))
+    };
+    let (left, plain) = (MouseButton::Left, Modifiers::default());
+    view.simulate_mouse_down(there(2, 2), left, plain);
+    view.simulate_mouse_move(there(1, 1), left, plain);
+    view.simulate_mouse_move(there(0, 1), left, plain);
+    view.simulate_mouse_up(there(0, 1), left, plain);
+    says(&mut stage, "B1 to C3: 6 cells are chosen.", cx);
+    // It has let go, so nothing more is chosen on the way.
+    view.simulate_mouse_move(there(4, 0), None::<MouseButton>, plain);
+    says(&mut stage, "B1 to C3: 6 cells are chosen.", cx);
+    view.simulate_click(there(0, 0), plain);
+    says(&mut stage, "A1: first", cx);
+    assert!(!stage.page(cx).contains("cells are chosen"));
+    view.simulate_click(there(3, 1), Modifiers::shift());
+    says(&mut stage, "A1 to B4: 8 cells are chosen.", cx);
 }
 
 #[gpui::test]
@@ -864,19 +976,25 @@ fn settles(cx: &TestAppContext) {
     }
 }
 
-/// The only step that is saved now. The server takes it, and has this then.
+/// The only step that is saved now, of a presentation. The server takes it, and has this then.
 fn takes(stage: &mut Stage, now: &Value, cx: &mut TestAppContext) -> Value {
+    let edits = saves(stage, now, cx);
+    assert_eq!(edits["kind"], "deck");
+    assert_eq!(edits["steps"].as_array().unwrap().len(), 1, "{edits}");
+    edits["steps"][0].clone()
+}
+
+/// What is saved now. The server takes it, and has this then.
+fn saves(stage: &mut Stage, now: &Value, cx: &mut TestAppContext) -> Value {
     settles(cx);
     let revision = now["revision"].clone();
     let saved = json!({"is": "saved", "merged": false, "staleCharts": false,
         "saved": {"revision": revision, "head": revision, "conflict": null, "fork": null}});
     stage.wait("an edit", cx, |this, _| this.is_asked("files/edit", &saved));
     let edits = stage.question("files/edit").unwrap()["edits"].clone();
-    assert_eq!(edits["kind"], "deck");
-    assert_eq!(edits["steps"].as_array().unwrap().len(), 1, "{edits}");
     stage.answer("files/edit", &saved, cx);
     stage.answer("files/view", now, cx);
-    edits["steps"][0].clone()
+    edits
 }
 
 #[gpui::test]

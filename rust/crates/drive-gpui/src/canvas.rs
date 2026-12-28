@@ -34,6 +34,8 @@ use crate::{
     paper::{Held, Shows},
 };
 
+type Colors = &'static aulora_tokens::Palette;
+
 /// Room around the slide for what is taken hold of, in pixels.
 const EDGE: f32 = 28.;
 /// Half of a grip, and how far the one for turning stands off.
@@ -148,7 +150,7 @@ impl Stage {
     }
 }
 
-fn shade(color: &str) -> Option<Hsla> {
+pub fn shade(color: &str) -> Option<Hsla> {
     let number = u32::from_str_radix(color, 16).ok()?;
     let part = |shift: u32| ((number >> shift) & 0xff) as f32 / 255.;
     let (r, g, b) = (part(16), part(8), part(0));
@@ -172,13 +174,35 @@ const INK: Hsla = Hsla {
 /// on a background that isn't shown here.
 ///
 /// Nobody knows what a picture looks like behind them, so there they keep their own colour.
-fn legible(own: Option<Hsla>, behind: Option<Hsla>) -> Hsla {
+pub fn legible(own: Option<Hsla>, behind: Option<Hsla>) -> Hsla {
     let Some(behind) = behind else {
         return own.unwrap_or(INK);
     };
     let plain = if behind.l > 0.5 { INK } else { WHITE };
     own.filter(|own| (own.l - behind.l).abs() > 0.25)
         .unwrap_or(plain)
+}
+
+/// A button with a colour on it, as a full square or as a ring.
+pub fn swatch(colors: Colors, id: SharedString, look: &Look, is_ring: bool) -> Stateful<Div> {
+    let color = look.color.and_then(shade);
+    let inside = div()
+        .size(kit::space(5))
+        .rounded(kit::space(1))
+        .border_color(color.unwrap_or(kit::color(colors.control).into()))
+        .map(|x| match (is_ring, color) {
+            (true, _) => x.border_3(),
+            (false, Some(color)) => x.border_1().bg(color),
+            (false, None) => x.border_1(),
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(color.is_none(), |x| x.child("×"));
+    kit::frame(colors, id, look.words.clone())
+        .size(kit::space(9))
+        .when(look.on, |x| x.border_color(kit::color(colors.focus)))
+        .child(inside)
 }
 
 /// A picture that fills a shape or the slide, and what is cut off at its four sides.
@@ -1081,24 +1105,7 @@ pub trait Slides: Shows {
             kit::button(colors, id, look.words, kind, true)
         } else {
             let is_line = look.key.starts_with("line.");
-            let color = look.color.and_then(shade);
-            let inside = div()
-                .size(kit::space(5))
-                .rounded(kit::space(1))
-                .border_color(color.unwrap_or(kit::color(colors.control).into()))
-                .map(|x| match (is_line, color) {
-                    (true, _) => x.border_3(),
-                    (false, Some(color)) => x.border_1().bg(color),
-                    (false, None) => x.border_1(),
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(color.is_none(), |x| x.child("×"));
-            kit::frame(colors, id, look.words)
-                .size(kit::space(9))
-                .when(look.on, |x| x.border_color(kit::color(colors.focus)))
-                .child(inside)
+            swatch(colors, id, &look, is_line)
         };
         let edits = look.edits;
         button
