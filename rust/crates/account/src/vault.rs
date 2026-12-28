@@ -408,7 +408,11 @@ pub(crate) mod tests {
     fn no_entry_is_ever_left_without_its_name() {
         let mira = kept("https://chat.example.org", "mira");
         let theo = kept("https://chat.example.org", "theo");
-        let steps = [saved(&[mira.clone()]), saved(&[theo]), Saved::default()];
+        let steps = [
+            saved(std::slice::from_ref(&mira)),
+            saved(&[theo]),
+            Saved::default(),
+        ];
         for calls in 0..12 {
             let (keys, mark) = (Fake::default(), Mark::new("steps"));
             keys.0.lock().unwrap().left = Some(calls);

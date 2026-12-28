@@ -250,7 +250,7 @@ impl Stage {
         })
     }
 
-    fn press(&self, keys: &str, cx: &mut TestAppContext) {
+    fn press(&self, keys: &'static str, cx: &mut TestAppContext) {
         let mut view = VisualTestContext::from_window(self.window.into(), cx);
         for key in keys.split(' ') {
             view.simulate_keystrokes(key);

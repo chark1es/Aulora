@@ -407,6 +407,12 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The tab was chosen before its conversation was here.
+        if self.focus.is_focused(w)
+            && let Some(chat) = &self.chat
+        {
+            w.focus(&chat.focus_handle(cx), cx);
+        }
         let colors = self.host.colors(cx);
         let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));
         let waits = |words: SharedString| {
