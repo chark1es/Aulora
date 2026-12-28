@@ -4,7 +4,10 @@ use crate::{
     desktop::tests::type_in,
 };
 use aulora_account::{Bytes, Event, fixtures};
-use aulora_api::Server;
+use aulora_api::{
+    Server,
+    access::{Permission, Permissions},
+};
 use aulora_ui_gpui::profile::Drawing;
 use gpui::TestAppContext;
 use serde_json::{Value, json};
@@ -284,4 +287,38 @@ fn jump_finds_someone_without_a_conversation(cx: &mut TestAppContext) {
         let mut asked = this.asked.iter();
         asked.any(|(_, to)| to.ends_with("/people.profile"))
     });
+}
+
+#[gpui::test]
+fn whoever_can_read_a_private_channel_is_listed_beside_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let mut general = fixtures::channel("general", "text", 0);
+    let rights = [Permission::ViewChannel, Permission::ReadHistory];
+    general["permissions"] = json!(Permissions::of(&rights));
+    general["private"] = true.into();
+    stage.snapshot("workspace", 2, fixtures::workspace(&[], &[general]), cx);
+    stage.has(vec![], 0, cx);
+    stage.tab_to("Members of this conversation", cx);
+    stage.press("enter", cx);
+    stage.page(cx);
+    stage.answer("access.readers", &json!(["mira", "theo", "ana"]), cx);
+    let mut ana = fixtures::person("ana", "Ana Holm", None);
+    ana["presence"]["status"] = "offline".into();
+    let all = json!([fixtures::person("theo", "Theo Park", None), ana]);
+    answer_later(&mut stage, "people.by_id", &all, cx);
+    let shown = stage.page(cx);
+    assert!(
+        shown.contains("Online (1)") && shown.contains("Offline (1)"),
+        "{shown}"
+    );
+    assert!(shown.contains("Ana Holm, Offline"));
+    assert_eq!(stage.focused(cx), "Find people by name");
+    type_in(stage.window, "park", cx);
+    let shown = stage.page(cx);
+    assert!(shown.contains("Theo Park, Online") && !shown.contains("Ana Holm"));
+    // Mira may only read here. So Escape leads to where the message field would be.
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "You can't write here.");
+    stage.press("shift-tab", cx);
+    assert!(!stage.focused(cx).is_empty());
 }

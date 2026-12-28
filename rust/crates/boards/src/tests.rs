@@ -1191,6 +1191,64 @@ fn a_comment_that_was_changed_elsewhere_is_never_written_over_unseen() {
     assert_eq!(rig.sheet().saved(&spot), Some("Mine, best"));
 }
 
+/// Whoever signs out is asked about it, wherever it is.
+#[test]
+fn what_someone_wrote_is_known_until_the_server_has_it() {
+    let mark = |rig: &Rig| rig.boards.unsaved_mark();
+    let kept = |rig: &Rig| has_unsaved(&rig.store).unwrap();
+    let mut rig = Rig::ready();
+    rig.open_card();
+    assert_eq!((mark(&rig), kept(&rig)), (None, false));
+    rig.write(Spot::Notes, "Bring tar");
+    let first = mark(&rig);
+    assert!(first.is_some());
+    rig.waits(500);
+    // The device has it now. That is no other text.
+    assert_eq!((mark(&rig), kept(&rig)), (first, true));
+    rig.write(Spot::Comment, "I have a ladder");
+    let both = mark(&rig);
+    assert!(both.is_some() && both != first);
+
+    // Nobody looks at it any more, and then the app starts again.
+    rig.call(|boards, now| boards.close_card(&id("c1"), now));
+    rig.call(|boards, now| boards.close(&id("b"), now));
+    assert!(rig.boards.card(&id("c1")).is_none());
+    assert_eq!(mark(&rig), both);
+    rig.restart();
+    assert_eq!((mark(&rig), kept(&rig)), (both, true));
+    rig.open();
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    assert_eq!(mark(&rig), both);
+    for spot in [Spot::Notes, Spot::Comment] {
+        rig.call(|boards, now| boards.discard(&id("c1"), &spot, now));
+    }
+    assert_eq!(mark(&rig), None);
+    rig.waits(500);
+    assert!(!kept(&rig));
+
+    // A comment counts until the outbox has it, which names it from then on.
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Comment, "I have a ladder");
+    rig.call(|boards, now| boards.comment(&id("c1"), vec![], now));
+    assert!(mark(&rig).is_some());
+    rig.posts();
+    rig.waits(500);
+    assert_eq!((mark(&rig), kept(&rig)), (None, false));
+
+    // What was written on the board itself goes with the access to it.
+    let new_card = BoardSpot::NewCard("todo".into());
+    rig.call(|boards, now| boards.write_board(&id("b"), &new_card, "Paint".into(), now));
+    rig.waits(500);
+    assert!(mark(&rig).is_some() && kept(&rig));
+    rig.closes("board:b");
+    assert_eq!((mark(&rig), kept(&rig)), (None, false));
+
+    // Nobody knows what is in a store that can't be read.
+    let _ = rig.store.deny();
+    assert!(has_unsaved(&rig.store).is_err());
+}
+
 // Access that ends.
 
 #[test]

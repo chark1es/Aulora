@@ -8,7 +8,7 @@ pub use self::{
     plays::Play,
     transfers::{NO_DIALOG, Picture, Saving},
 };
-use crate::{spare, trust::SystemTrust};
+use crate::{spare, trust::SystemTrust, unsaved};
 use aulora_account::{
     Account, Accounts, Act, Desk, Do, Gone, Happened, Now, Setup, Standing, Status, Step, Told,
     Trouble, explain, read,
@@ -93,8 +93,7 @@ impl SecretVault for KeyStore {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Unsaved {
     pub messages: Option<bool>,
-    /// Those of the notebook, and those about people.
-    pub notes: Option<bool>,
+    pub places: unsaved::Kept,
 }
 
 const UNOPENED: &str = "What Aulora has kept of one of your servers on this computer can’t be \
@@ -756,21 +755,15 @@ impl People {
         if let Some(account) = self.accounts().account(number) {
             // Only the server names the channels, and one of those that are missing can have some.
             let whole = account.lists.has_all_channels();
-            let own = format!("user:{}", account.kept.user);
+            let me = account.kept.user.clone();
             let channels = account.lists.channels().map(|channel| channel.id.clone());
             let channels: Vec<Id> = channels.collect();
             let look = move |store: &mut Store| {
+                let own = format!("user:{me}");
                 let messages = aulora_conversation::has_unsent_words(store, &own, &channels);
-                let notes = aulora_desktop_notes::has_unsaved(store);
-                let about = aulora_desktop_people::has_unsaved(store, &own);
                 Unsaved {
                     messages: messages.ok().filter(|has| *has || whole),
-                    // One of them is enough to know.
-                    notes: match (notes, about) {
-                        (Ok(true), _) | (_, Ok(true)) => Some(true),
-                        (Ok(false), Ok(false)) => Some(false),
-                        _ => None,
-                    },
+                    places: unsaved::kept(store, &me),
                 }
             };
             self.desk.store(number, look, move |found| {

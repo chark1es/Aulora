@@ -1,41 +1,53 @@
 //! Sound and video in messages. A player needs a copy on this computer, which is here as long
-//! as a tab has it open.
+//! as a tab has it open. It begins as soon as the parts are here that it needs for that.
 use super::{People, id_of, transfers::Sink};
-use aulora_api::{Id, attachments::Variant};
-use aulora_conversation::{About, Part};
-use aulora_player::{Kind, LocalCopy, look_at};
-use gpui::Context;
-use std::{
-    collections::btree_map::Entry,
-    sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+use aulora_api::{
+    Id,
+    attachments::{PART, Variant},
 };
+use aulora_conversation::{About, Part};
+use aulora_player::{Coming, Kind, LocalCopy, Problem};
+use gpui::Context;
+use std::{collections::btree_map::Entry, time::Duration};
 
 const NO_ROOM: &str = "This computer has no room for a copy to play.";
 
 /// A sound or a film that a tab has open.
 pub enum Play {
-    Loading { done: u64, all: u64 },
+    Loading {
+        done: u64,
+        all: u64,
+    },
+    /// Enough is here to begin, and the rest is on its way.
+    Coming {
+        coming: Coming,
+        kind: Kind,
+        done: u64,
+        all: u64,
+    },
     Here(LocalCopy, Kind),
     Failed(String),
 }
 
-/// Writes a part, and says what there is to play after the last one.
-fn write(
-    copy: &Mutex<Option<LocalCopy>>,
-    bytes: &[u8],
-    is_last: bool,
-) -> Result<Option<(LocalCopy, Kind)>, String> {
-    let mut place = copy.lock().unwrap_or_else(PoisonError::into_inner);
-    let own = place.take().ok_or(NO_ROOM)?;
-    own.add(bytes).map_err(|_| NO_ROOM)?;
-    if !is_last {
-        *place = Some(own);
-        return Ok(None);
+enum Written {
+    /// More has to come. It says what is in the file once that is known.
+    Part(Option<Kind>),
+    All(LocalCopy, Kind),
+}
+
+/// Writes a part, and says what there is to play. `kind` is what is known already.
+fn write(coming: &Coming, from: u64, bytes: &[u8], kind: Option<Kind>) -> Result<Written, String> {
+    coming.put(from, bytes).map_err(|_| NO_ROOM)?;
+    let kind = match kind {
+        Some(kind) => Some(kind),
+        None => coming.look_at().map_err(|problem| problem.to_string())?,
+    };
+    if !coming.is_whole() {
+        return Ok(Written::Part(kind));
     }
-    let kind = look_at(own.path()).map_err(|problem| problem.to_string())?;
-    let own = own.finish(kind.ending).map_err(|_| NO_ROOM)?;
-    Ok(Some((own, kind)))
+    let kind = kind.ok_or_else(|| Problem::Unread.to_string())?;
+    let copy = coming.finish(kind.ending).map_err(|_| NO_ROOM)?;
+    Ok(Written::All(copy, kind))
 }
 
 impl People {
@@ -65,7 +77,10 @@ impl People {
         cx.notify();
         let place = self.copies.clone();
         let executor = cx.background_executor();
-        let begins = executor.spawn(async move { LocalCopy::begin(&place) });
+        let begins = executor.spawn(async move {
+            let copy = LocalCopy::begin(&place)?;
+            Coming::new(copy, all, PART)
+        });
         let file = file.clone();
         cx.spawn(async move |this, cx| {
             let begun = begins.await;
@@ -74,10 +89,10 @@ impl People {
                     return;
                 }
                 match begun {
-                    Ok(copy) => {
+                    Ok(coming) => {
                         let sink = Sink::Play {
                             file: file.clone(),
-                            copy: Arc::new(Mutex::new(Some(copy))),
+                            coming,
                         };
                         this.load(number, &file, Variant::Original, sink, cx);
                     }
@@ -134,48 +149,75 @@ impl People {
         }
     }
 
+    /// The rest of this file never comes, or nothing plays it.
+    fn breaks_off(
+        &mut self,
+        number: u64,
+        (load, file): (u64, &Id),
+        coming: &Coming,
+        why: String,
+        cx: &mut Context<Self>,
+    ) {
+        coming.cut();
+        self.forget_load(number, load);
+        self.now_plays(number, file, Play::Failed(why), cx);
+    }
+
     pub(super) fn copy_part(
         &mut self,
         number: u64,
         file: Id,
-        copy: Arc<Mutex<Option<LocalCopy>>>,
+        coming: Coming,
         part: Part,
         cx: &mut Context<Self>,
     ) {
         let Part {
-            load,
-            from,
-            bytes,
-            is_last,
+            load, from, bytes, ..
         } = part;
         let bytes = match bytes {
             Ok(bytes) => bytes,
-            Err(why) => {
-                self.forget_load(number, load);
-                return self.now_plays(number, &file, Play::Failed(why), cx);
-            }
+            Err(why) => return self.breaks_off(number, (load, &file), &coming, why, cx),
         };
-        let done = from + bytes.0.len() as u64;
+        let kind = match self.playing(number, &file) {
+            Some(Play::Coming { kind, .. }) => Some(kind.clone()),
+            _ => None,
+        };
         let executor = cx.background_executor();
-        let writes = executor.spawn(async move { write(&copy, &bytes.0, is_last) });
+        let own = coming.clone();
+        let writes = executor.spawn(async move { write(&own, from, &bytes.0, kind) });
         cx.spawn(async move |this, cx| {
             let written = writes.await;
             let _ = this.update(cx, |this, cx| {
-                let now = match written {
-                    Ok(None) => {
-                        if let Some(Play::Loading { all, .. }) = this.playing(number, &file) {
-                            let all = *all;
-                            this.now_plays(number, &file, Play::Loading { done, all }, cx);
-                        }
-                        return this.talk(number, cx, |talks, accounts, now| {
-                            talks.wrote(accounts, load, now)
-                        });
+                let kind = match written {
+                    Ok(Written::Part(kind)) => kind,
+                    Ok(Written::All(copy, kind)) => {
+                        this.forget_load(number, load);
+                        return this.now_plays(number, &file, Play::Here(copy, kind), cx);
                     }
-                    Ok(Some((copy, kind))) => Play::Here(copy, kind),
-                    Err(why) => Play::Failed(why),
+                    Err(why) => return this.breaks_off(number, (load, &file), &coming, why, cx),
                 };
-                this.forget_load(number, load);
-                this.now_plays(number, &file, now, cx);
+                let done = coming.done();
+                // Whoever waits for a part decides which one is next.
+                let next = coming.next();
+                if let Some(Play::Loading { all, .. } | Play::Coming { all, .. }) =
+                    this.playing(number, &file)
+                {
+                    let all = *all;
+                    let now = match kind {
+                        Some(kind) => Play::Coming {
+                            coming,
+                            kind,
+                            done,
+                            all,
+                        },
+                        None => Play::Loading { done, all },
+                    };
+                    this.now_plays(number, &file, now, cx);
+                }
+                let Some(next) = next else { return };
+                this.talk(number, cx, |talks, accounts, now| {
+                    talks.wrote_and_wants(accounts, load, next, now)
+                });
             });
         })
         .detach();

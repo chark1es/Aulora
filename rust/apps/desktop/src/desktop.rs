@@ -10,7 +10,7 @@ use crate::{
     saving::Saving,
     session,
     sign_in::SignIn,
-    tray,
+    tray, unsaved,
     update::{UpdatesFeature, Updating, Wish},
     window::Windows,
     workspace::WorkspaceFeature,
@@ -122,9 +122,9 @@ struct Loss {
     /// Unsent messages, which all windows share. `crates/account` will store
     /// them, and then this goes away.
     drafts: bool,
-    /// Text of notes that isn't saved. Only for leaving a server: everywhere else it is there
-    /// again after a restart.
-    notes: bool,
+    /// What features keep and no server has. Only for leaving a server: everywhere else it is
+    /// there again after a restart.
+    places: unsaved::There,
     /// Something of a feature is on its way to a server.
     busy: bool,
 }
@@ -146,8 +146,8 @@ impl Stake {
     /// What else to say in the question.
     fn detail(&self) -> Option<String> {
         let own = self.loss.detail().into_iter();
-        let notes = "Changes to notes that aren’t saved yet will be lost.";
-        let own = own.chain(self.loss.notes.then_some(notes));
+        let places = unsaved::words(self.loss.places);
+        let own = own.chain(places.as_deref());
         let all: Vec<&str> = own.chain(self.busy.iter().map(|words| &**words)).collect();
         (!all.is_empty()).then(|| all.join(" "))
     }
@@ -206,7 +206,7 @@ impl Loss {
             work: has.work,
             stuck: has.stuck,
             drafts: has.drafts && last,
-            notes: has.notes && last,
+            places: if last { has.places } else { Default::default() },
             busy: has.busy && last,
         }
     }
@@ -958,15 +958,15 @@ impl Desktop {
         }
         stake.loss.work = !stake.work.is_empty();
         stake.loss.drafts = !stake.texts.is_empty();
-        let faces = self.faces.borrow();
-        let known = faces.get(server).map(|(known, _)| known.read(cx));
-        let number = known.map(Known::number);
-        let notes = [
-            known.and_then(Known::unsaved_mark),
-            number.and_then(|number| aulora_desktop_notes::unsaved_mark(number, cx)),
-        ];
-        stake.loss.notes = notes.iter().any(Option::is_some);
-        stake.texts.extend(notes.into_iter().flatten());
+        let account = self
+            .people
+            .get()
+            .and_then(|people| people.read(cx).account(server));
+        if let Some(account) = account {
+            let (there, marks) = unsaved::now(account.number, cx);
+            stake.loss.places = there;
+            stake.texts.extend(marks);
+        }
         stake.busy = features::busy(server, cx);
         stake.loss.busy = !stake.busy.is_empty();
         stake
@@ -1029,7 +1029,9 @@ impl Desktop {
         }
         let mut asked = self.lost_with(&server, cx);
         asked.loss.drafts |= unsaved.messages == Some(true);
-        asked.loss.notes |= unsaved.notes == Some(true);
+        for (lost, kept) in asked.loss.places.iter_mut().zip(unsaved.places) {
+            *lost |= kept == Some(true);
+        }
         let deletes = leaves == AccountRequest::Delete;
         let kept = if deletes {
             "Your account, its sessions and your personal settings are gone for good, also from \
@@ -1041,7 +1043,9 @@ impl Desktop {
         // Nobody knows, and nothing is found yet. The phones say the same.
         let anything = "Whatever you haven’t sent or saved yet will be lost.";
         let unknown = unsaved.messages.is_none() && !asked.loss.drafts
-            || unsaved.notes.is_none() && !asked.loss.notes;
+            || (unsaved.places.iter())
+                .zip(asked.loss.places)
+                .any(|(kept, lost)| kept.is_none() && !lost);
         let lost = if unknown {
             // What is still on its way is certain all the same.
             let busy = asked.busy.iter().map(|words| &**words);
@@ -1106,6 +1110,8 @@ impl Desktop {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        // A question can take the keyboard.
+        shell.update(cx, |shell, cx| shell.rest(window, cx));
         // The last look can be a few seconds old. Never vanish into a tray
         // that has gone since.
         #[cfg(target_os = "windows")]
@@ -1166,7 +1172,7 @@ impl Desktop {
             work: !work.is_empty(),
             stuck: any(Shell::stuck, false),
             drafts: any(|shell, _| shell.unsent(), true),
-            notes: false,
+            ..Loss::default()
         };
         if closing.is_some() {
             loss = Loss::closing(last, quits, loss);
