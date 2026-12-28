@@ -2,7 +2,7 @@
 //! do about it.
 use crate::{
     door::{door, waiting},
-    form, guests, has,
+    guests, has,
     list::place as takes_place,
     model::{Book, Draft, book, on_change},
     time::{moment, zone},
