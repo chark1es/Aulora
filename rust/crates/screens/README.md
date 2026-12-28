@@ -114,6 +114,9 @@ keeps one `aulora-settings` for each account, for these screens and for every ot
   Going back gives it up.
 - **An account that is deleted** leaves nothing on the phone, also if the server ends the session before it answers.
 
+The page for notifications draws what [`alerts`](src/alerts.rs) knows. A switch there is an `Act::Turn` for this phone or
+an `Act::Wish` for all of someone's devices. The volume counts only for the sounds of calls, which the app plays itself.
+
 An app also does this:
 
 | When | What |
@@ -122,6 +125,7 @@ An app also does this:
 | `Hint::Authenticator` | Open the address in an app for codes, or say that there is none |
 | `Hint::Picture` | Let someone choose one picture, make it ready with `chores::portrait` in a thread of its own, and hand it to `Client::portrait` |
 | A provider's page was closed | Call `Client::visit_closed` |
+| At the start, after an update from 1.x | Hand the text of `choices.json` to `Client::sounds_from_1x` until `Client::has_sounds_of_1x` is true, which it is from the next start on |
 | At the start | Say with `Client::version` which version this is, for a copy of the error log |
 
 The error log only takes words that stand in the code, names of questions and commands, and numbers. So no message, name,
