@@ -16,6 +16,12 @@ pub(crate) struct Running {
 pub(crate) fn start(program: &Path, argument: Option<&str>, _: u64) -> io::Result<Started> {
     let (theirs, input) = io::pipe()?;
     let (output, ours) = io::pipe()?;
+    // It starts in another folder, where a relative path would lead somewhere else. A name
+    // alone is looked up as a shell does it.
+    let program = match program.components().count() {
+        0 | 1 => program.to_owned(),
+        _ => std::path::absolute(program)?,
+    };
     let child = Command::new(program)
         .args(argument)
         // The app's variables can hold secrets, and it needs none of them. With a time

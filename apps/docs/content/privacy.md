@@ -18,7 +18,7 @@ Mobile notifications send device tokens and routing information through the conf
 
 Voice/video uses WebRTC. Media travels between participants or through TURN when required by network conditions. STUN/TURN servers receive network information; peers may learn each other's public IP addresses. Operators can configure their own ICE servers.
 
-Desktop and server update checks contact the configured release feed, normally GitHub. External key managers and external object storage receive requests when the operator enables them.
+Desktop and server update checks, and a phone whose server has moved to a new major version, contact the configured release feed, normally GitHub. External key managers and external object storage receive requests when the operator enables them.
 
 ## Retention, deletion, and backups
 

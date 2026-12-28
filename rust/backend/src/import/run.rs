@@ -6,7 +6,7 @@ use super::{
     report::Report,
     source::{BATCH_ROWS, Batch, STORAGE, Source},
     tables::Plan,
-    target::{Entry, Import, Missing, Note, Old, Outcome, Raw, Reference, Target, refused},
+    target::{Entry, Import, Kind, Missing, Note, Old, Outcome, Raw, Reference, Target, refused},
 };
 use crate::{
     Module, Result, Settings, build,
@@ -28,6 +28,9 @@ use std::{
 
 /// One import or verification at a time on one database.
 const LOCK: i64 = 0x696d_706f_7274;
+/// After so many differences the comparison of a table stops. A few examples are enough to
+/// find the reason, and one for each of millions of rows would fill the memory.
+const MOST_DIFFERENCES: usize = 1000;
 /// What a migration writes by itself, and how to see that nobody used it.
 const SEEDED: [(&str, &str); 13] = [
     ("workspace", "id IS NOT NULL"),
@@ -581,10 +584,15 @@ fn repeated(id: &str, number: u64) -> String {
 }
 
 /// Which of these IDs an earlier batch had already.
+///
+/// **A lookup of many IDs is planned anew each time** where the table grows with the
+/// import. Postgres would keep a plan from when the table was small, and that one can
+/// read all of it for each batch.
 async fn known(to: &mut Target, entry: &Entry, ids: &[&str]) -> Result<HashSet<String>> {
     let known: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM import_rows WHERE feature = $1 AND source = $2 AND id = ANY($3)",
     )
+    .persistent(false)
     .bind(entry.feature)
     .bind(entry.table)
     .bind(ids)
@@ -702,6 +710,7 @@ fn without(row: &mut Value, field: &str, found: &HashSet<String>) {
 /// gets a closed one: 1.x had deleted them, and shared history names them.
 async fn anyone(to: &mut Target, ids: &[String], storing: bool) -> Result<HashSet<String>> {
     let found: Vec<String> = sqlx::query_scalar("SELECT id FROM users WHERE id = ANY($1)")
+        .persistent(false)
         .bind(ids)
         .fetch_all(to.db())
         .await?;
@@ -817,7 +826,7 @@ pub async fn verify(
     result
 }
 
-/// Compares every row of one part.
+/// Compares the rows of one part, until so many differ that the rest says nothing new.
 async fn compare(
     pool: &PgPool,
     settings: &Settings,
@@ -828,7 +837,7 @@ async fn compare(
     let mut to = Target::new(pool.begin().await?, source.clone(), settings.clock.now());
     let mut meter = stored_files(source, table, "comparing", 0).await?;
     let mut batches = source.batches(table, 0, entry.batch);
-    let mut seen = 0;
+    let (mut seen, mut stopped) = (0, false);
     while let Some(batch) = batches.recv().await {
         let batch = batch?;
         seen += batch.lines.len() as i64;
@@ -879,6 +888,11 @@ async fn compare(
         if let Some(meter) = &mut meter {
             meter.add(bytes);
         }
+        let differs = |note: &&Note| note.kind == Kind::Difference;
+        if to.notes.iter().filter(differs).count() > MOST_DIFFERENCES {
+            stopped = true;
+            break;
+        }
     }
     let recorded: i64 =
         sqlx::query_scalar("SELECT count(*) FROM import_rows WHERE feature = $1 AND source = $2")
@@ -886,7 +900,12 @@ async fn compare(
             .bind(table)
             .fetch_one(to.db())
             .await?;
-    if recorded != seen {
+    if stopped {
+        to.differs(
+            "all",
+            format!("so much is different that only the first {seen} rows were compared"),
+        );
+    } else if recorded != seen {
         to.differs(
             "all",
             format!("the export has {seen} rows, and the import saw {recorded}"),

@@ -510,14 +510,17 @@ impl Import for Reactions {
         let messages: Vec<&str> = rows.iter().map(|r| r.row.message_id.as_str()).collect();
         let live: Vec<String> =
             sqlx::query_scalar("SELECT id FROM messages WHERE id = ANY($1) AND deleted_at IS NULL")
+                .persistent(false)
                 .bind(&messages)
                 .fetch_all(to.db())
                 .await?;
         let live: HashSet<String> = live.into_iter().collect();
-        // What earlier batches brought.
+        // What earlier batches brought. These tables grow with each batch, so the lookups
+        // are planned anew.
         let known: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT id, message_id, emoji FROM reaction_emojis WHERE message_id = ANY($1)",
         )
+        .persistent(false)
         .bind(&messages)
         .fetch_all(to.db())
         .await?;
@@ -525,6 +528,7 @@ impl Import for Reactions {
             "SELECT r.emoji_id, r.user_id FROM reactions r
              JOIN reaction_emojis e ON e.id = r.emoji_id WHERE e.message_id = ANY($1)",
         )
+        .persistent(false)
         .bind(&messages)
         .fetch_all(to.db())
         .await?;

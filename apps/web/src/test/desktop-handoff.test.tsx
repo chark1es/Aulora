@@ -1,6 +1,13 @@
-import { createMemoryProfileStore, type ServerProfile } from "@aulora/core";
+import {
+  createMemoryProfileStore,
+  DEFAULT_VOICE_SETTINGS,
+  type ServerProfile,
+  SOUND_SETTINGS_KEY,
+  VOICE_SETTINGS_KEY,
+} from "@aulora/core";
 import { act, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { THEME_STORAGE_KEY } from "../lib/theme";
 import { ProfileProvider, useProfiles } from "../providers/ProfileProvider";
 
 const PROFILE: ServerProfile = {
@@ -69,5 +76,51 @@ describe("profile handoff", () => {
       await store.setActive(PROFILE.id);
     });
     expect(written().at(-1)?.activeAddress).toBe("https://chat.example.com");
+  });
+});
+
+describe("choices for this device", () => {
+  function desktop() {
+    const invoke = vi.fn(async (_command: string, _args?: unknown) => undefined);
+    vi.stubGlobal("__TAURI__", { core: { invoke } });
+    return () =>
+      invoke.mock.calls
+        .filter(([command]) => command === "write_choices_handoff")
+        .map(([, args]) => (args as { handoff: unknown }).handoff);
+  }
+
+  it("are written on desktop at startup, without IDs of devices or anything else", async () => {
+    const written = desktop();
+    localStorage.setItem(THEME_STORAGE_KEY, "dark");
+    localStorage.setItem("aulora.session.token", "synthetic-token");
+    const voice = { ...DEFAULT_VOICE_SETTINGS, inputDeviceId: "synthetic-mic", pushToTalk: true };
+    localStorage.setItem(VOICE_SETTINGS_KEY, JSON.stringify(voice));
+    localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({ volume: 0.2 }));
+    render(<ProfileProvider store={createMemoryProfileStore([PROFILE])}>app</ProfileProvider>);
+    await waitFor(() => {
+      expect(written()).toHaveLength(1);
+    });
+    expect(written()[0]).toMatchObject({
+      theme: "dark",
+      messageAlignment: null,
+      voice: { pushToTalk: true },
+      sounds: { volume: 0.2 },
+    });
+    expect(JSON.stringify(written())).not.toMatch(/synthetic|DeviceId/);
+  });
+
+  it("are written again when the window is hidden", async () => {
+    const written = desktop();
+    render(<ProfileProvider store={createMemoryProfileStore([PROFILE])}>app</ProfileProvider>);
+    await waitFor(() => {
+      expect(written()).toHaveLength(1);
+    });
+    localStorage.setItem(THEME_STORAGE_KEY, "light");
+    const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => {
+      expect(written().at(-1)).toMatchObject({ theme: "light" });
+    });
+    hidden.mockRestore();
   });
 });
