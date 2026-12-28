@@ -140,6 +140,26 @@ pub fn declined(call: &Id) {
     }
 }
 
+/// Something that is heard in the call that this person is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallSound {
+    /// Someone else came in.
+    Joined,
+    /// Someone else left.
+    Left,
+    /// This person is in it now.
+    Connected,
+}
+
+/// Plays it, if it is switched on here. Quiet hours don't count, because the person is in the
+/// call. Nothing is heard before the first click in the page, and two of a kind within a moment
+/// are one.
+pub fn call_sound(sound: CallSound) {
+    if let Some(rules) = begun().rules.get_untracked() {
+        rules.call_sound(sound);
+    }
+}
+
 /// Notices and one question, above every view.
 pub fn above(shell: Shell) -> AnyView {
     let above = begun().above;

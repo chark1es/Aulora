@@ -2,16 +2,16 @@
 use crate::{
     device, goal,
     page::{self, Page},
-    rules::Rules,
+    rules::{Rules, Sound},
     sound,
     stage::{self, Stage},
-    start::begun,
+    start::{CallSound, begun},
 };
 use aulora_account::{Now, Told};
 use aulora_api::{Id, Query, board::GetCard, notifications::GetWake};
 use aulora_client_chat::unread;
 use aulora_client_notices::{
-    Apart, Choices, Chosen, Cue, Edit, Notices, Outcome, Scope, Settings, Step, View,
+    Apart, Choices, Chosen, Edit, Notices, Outcome, Scope, Settings, Step, View,
 };
 use aulora_web_client::News;
 use aulora_web_shell::{Place, Route, Shared, Shell};
@@ -527,8 +527,24 @@ impl Rules for Own {
         channels()
     }
 
-    fn play(&self, cue: Cue) {
-        sound::play(cue, untrack(settings).sounds.volume);
+    fn play(&self, sound: Sound) {
+        let volume = untrack(settings).sounds.volume;
+        match sound {
+            Sound::Notice(cue) => sound::play(cue, volume),
+            Sound::Call(sound) => sound::call(sound, volume),
+        }
+    }
+
+    fn call_sound(&self, sound: CallSound) {
+        let own = untrack(settings);
+        let is_on = match sound {
+            CallSound::Joined => own.sounds.joined,
+            CallSound::Left => own.sounds.left,
+            CallSound::Connected => own.sounds.connected,
+        };
+        if own.on && is_on {
+            sound::call(sound, own.sounds.volume);
+        }
     }
 
     fn state(&self) -> device::State {

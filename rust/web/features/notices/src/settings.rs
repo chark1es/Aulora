@@ -3,10 +3,12 @@ use crate::{
     choose::{place, summary},
     device::{ON_IPHONE, State},
     engine::unix,
-    goal, rules,
+    goal,
+    rules::{self, Sound},
+    start::CallSound,
 };
 use aulora_api::notifications::{Devices, Dnd, PushDevice, RevokeDevice};
-use aulora_client_notices::{Content, Cue, Edit, Scope};
+use aulora_client_notices::{Content, Cue, Edit, Scope, Sounds};
 use aulora_web_identity::{moment, run};
 use aulora_web_shell::{Place, Route, Shell};
 use aulora_web_ui::{Choice, For, Show, TextField, Toggle};
@@ -142,28 +144,31 @@ fn device() -> AnyView {
     .into_any()
 }
 
+fn switch(sounds: &mut Sounds, sound: Sound) -> &mut bool {
+    match sound {
+        Sound::Notice(Cue::Message) => &mut sounds.message,
+        Sound::Notice(Cue::Mention) => &mut sounds.mention,
+        Sound::Notice(Cue::Ring) => &mut sounds.ring,
+        Sound::Call(CallSound::Joined) => &mut sounds.joined,
+        Sound::Call(CallSound::Left) => &mut sounds.left,
+        Sound::Call(CallSound::Connected) => &mut sounds.connected,
+    }
+}
+
 fn sounds() -> AnyView {
+    // Named as in the desktop app.
     let rows = [
-        ("Messages", "Listen to the sound for messages", Cue::Message),
-        ("Mentions", "Listen to the sound for mentions", Cue::Mention),
-        ("Calls", "Listen to the sound for calls", Cue::Ring),
+        ("Messages", Sound::Notice(Cue::Message)),
+        ("Mentions", Sound::Notice(Cue::Mention)),
+        ("Incoming call", Sound::Notice(Cue::Ring)),
+        ("Call connects", Sound::Call(CallSound::Connected)),
+        ("Someone joins", Sound::Call(CallSound::Joined)),
+        ("Someone leaves", Sound::Call(CallSound::Left)),
     ];
-    let row = |(name, listen, cue): (&'static str, &'static str, Cue)| {
-        let on = move || {
-            let own = rules::settings().sounds;
-            match cue {
-                Cue::Message => own.message,
-                Cue::Mention => own.mention,
-                Cue::Ring => own.ring,
-            }
-        };
-        let set = move |on: bool| {
-            rules::set(|own| match cue {
-                Cue::Message => own.sounds.message = on,
-                Cue::Mention => own.sounds.mention = on,
-                Cue::Ring => own.sounds.ring = on,
-            });
-        };
+    let row = |(name, sound): (&'static str, Sound)| {
+        let on = move || *switch(&mut rules::settings().sounds, sound);
+        let set = move |on: bool| rules::set(|own| *switch(&mut own.sounds, sound) = on);
+        let listen = format!("Listen to the sound for: {name}");
         view! {
             <li class="row">
                 <Toggle label=name checked=Signal::derive(on) on_change=set />
@@ -172,7 +177,7 @@ fn sounds() -> AnyView {
                     type="button"
                     aria-label=listen
                     disabled=|| rules::settings().sounds.volume == 0
-                    on:click=move |_| rules::play(cue)
+                    on:click=move |_| rules::play(sound)
                 >
                     "Listen"
                 </button>

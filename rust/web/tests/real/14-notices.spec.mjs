@@ -105,8 +105,14 @@ test("choices for this browser stay, and only what they allow is shown", async (
   const device = section(page, "In this browser");
   await device.getByLabel("What they show").selectOption({ label: "Only who and where" });
   await section(page, "Sounds in this browser").getByLabel("Volume").selectOption("25");
+  const left = section(page, "Sounds in this browser").getByLabel("Someone leaves", {
+    exact: true,
+  });
+  await expect(left).toBeChecked();
+  await left.uncheck();
   await section(page, "Quiet times in this browser").getByLabel("Quiet hours").check();
   await page.reload();
+  await expect(left).not.toBeChecked();
   await expect(device.getByLabel("What they show")).toHaveValue("who");
   await expect(section(page, "Sounds in this browser").getByLabel("Volume")).toHaveValue("25");
   const quiet = section(page, "Quiet times in this browser");

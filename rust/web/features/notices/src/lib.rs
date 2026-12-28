@@ -31,5 +31,8 @@ pub use {
     choose::channel,
     engine::engine,
     settings::settings,
-    start::{ChannelNotices, Parts, above, begin, declined, feed, in_chat, silence},
+    start::{
+        CallSound, ChannelNotices, Parts, above, begin, call_sound, declined, feed, in_chat,
+        silence,
+    },
 };

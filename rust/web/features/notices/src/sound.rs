@@ -1,16 +1,27 @@
 //! Short sounds, made here from a few tones, so that there is no file to load. They are those
 //! of the desktop app.
+use crate::start::CallSound;
 use aulora_client_notices::Cue;
-use leptos::prelude::*;
-use std::{cell::RefCell, time::Duration};
+use leptos::{prelude::*, task::spawn_local};
+use std::{
+    cell::{Cell, RefCell},
+    time::Duration,
+};
 use wasm_bindgen::JsValue;
+use wasm_bindgen_futures::JsFuture;
 use web_sys::AudioContext;
 
 const RING_AGAIN: Duration = Duration::from_secs(4);
+/// In milliseconds, as those below.
+const MOMENT: f64 = 500.;
+/// A sound that can only begin after this is no news any more.
+const LATE: f64 = 1_000.;
 
 thread_local! {
     /// The page has one. A browser lets it play after the first click or key.
     static CONTEXT: RefCell<Option<AudioContext>> = const { RefCell::new(None) };
+    /// When each sound of a call was last played.
+    static LAST: Cell<[f64; 3]> = const { Cell::new([0.; 3]) };
     static RINGING: RefCell<Rings> = const {
         RefCell::new(Rings {
             calls: vec![],
@@ -37,19 +48,29 @@ impl Rings {
     }
 }
 
-/// Pitch in hertz and length in seconds. Without a pitch it is a pause.
-fn tones(cue: Cue) -> &'static [(f32, f64)] {
+/// Pitch in hertz, when it begins and how long it lasts, both in seconds.
+type Notes = &'static [(f32, f64, f64)];
+
+fn notes(cue: Cue) -> Notes {
     match cue {
-        Cue::Message => &[(660., 0.12)],
-        Cue::Mention => &[(660., 0.1), (880., 0.18)],
+        Cue::Message => &[(660., 0., 0.12)],
+        Cue::Mention => &[(660., 0., 0.1), (880., 0.1, 0.18)],
         Cue::Ring => &[
-            (587., 0.18),
-            (740., 0.18),
-            (880., 0.32),
-            (0., 0.12),
-            (740., 0.18),
-            (880., 0.4),
+            (587., 0., 0.18),
+            (740., 0.18, 0.18),
+            (880., 0.36, 0.32),
+            (740., 0.8, 0.18),
+            (880., 0.98, 0.4),
         ],
+    }
+}
+
+/// The figures of `crates/media/src/audio/ring.rs`, which the desktop and the phones have.
+fn in_call(sound: CallSound) -> Notes {
+    match sound {
+        CallSound::Joined => &[(783.99, 0., 0.24)],
+        CallSound::Left => &[(659.25, 0., 0.3), (440., 0.12, 0.26)],
+        CallSound::Connected => &[(659.25, 0., 0.3), (987.77, 0.12, 0.26)],
     }
 }
 
@@ -75,22 +96,50 @@ fn tone(
 
 /// `volume` is in percent. A browser that plays nothing before a click stays silent.
 pub(crate) fn play(cue: Cue, volume: u8) {
+    start(notes(cue), volume);
+}
+
+/// The same in a call. Two of a kind within a moment are one.
+pub(crate) fn call(sound: CallSound, volume: u8) {
+    let now = js_sys::Date::now();
+    let again = LAST.with(|last| {
+        let mut all = last.get();
+        let at = &mut all[sound as usize];
+        let again = (0. ..MOMENT).contains(&(now - *at));
+        if !again {
+            *at = now;
+        }
+        last.set(all);
+        again
+    });
+    if !again {
+        start(in_call(sound), volume);
+    }
+}
+
+fn start(notes: Notes, volume: u8) {
     if volume == 0 {
         return;
     }
-    CONTEXT.with_borrow_mut(|own| {
+    let context = CONTEXT.with_borrow_mut(|own| {
         if own.is_none() {
             *own = AudioContext::new().ok();
         }
-        let Some(context) = own else { return };
-        let _ = context.resume();
+        own.clone()
+    });
+    let Some(context) = context else { return };
+    let Ok(ready) = context.resume() else { return };
+    let asked = js_sys::Date::now();
+    spawn_local(async move {
+        // Before the first click it waits here. Then all that was missed would come at once.
+        let ready = JsFuture::from(ready).await;
+        if ready.is_err() || js_sys::Date::now() - asked > LATE {
+            return;
+        }
         let loud = f32::from(volume.min(100)) / 100. * 0.3;
-        let mut at = context.current_time();
-        for (pitch, length) in tones(cue) {
-            if *pitch > 0. {
-                let _ = tone(context, *pitch, at, *length, loud);
-            }
-            at += length;
+        let now = context.current_time();
+        for (pitch, begin, length) in notes {
+            let _ = tone(&context, *pitch, now + begin, *length, loud);
         }
     });
 }

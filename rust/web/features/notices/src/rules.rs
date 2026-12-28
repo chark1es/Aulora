@@ -5,11 +5,21 @@
 //! here: the engine leaves [`Rules`] behind when it begins.
 //!
 //! Everything that returns something tracks, so read it inside a view.
-use crate::{device::State, start::begun};
+use crate::{
+    device::State,
+    start::{CallSound, begun},
+};
 use aulora_api::Id;
 use aulora_client_notices::{Choices, Chosen, Cue, Edit, Scope, Settings};
 use aulora_web_shell::{Shell, piece};
 use leptos::prelude::*;
+
+/// Every sound that someone can switch off.
+#[derive(Clone, Copy)]
+pub(crate) enum Sound {
+    Notice(Cue),
+    Call(CallSound),
+}
 
 pub(crate) trait Rules: Send + Sync {
     fn settings(&self) -> Settings;
@@ -22,7 +32,9 @@ pub(crate) trait Rules: Send + Sync {
     /// Every channel and conversation, by what this person calls it.
     fn channels(&self) -> Vec<(Id, String)>;
     /// So that someone hears it before they choose.
-    fn play(&self, cue: Cue);
+    fn play(&self, sound: Sound);
+    /// Only if it is switched on.
+    fn call_sound(&self, sound: CallSound);
 
     // Push in this browser.
     fn state(&self) -> State;
@@ -83,8 +95,8 @@ pub(crate) fn channels() -> Vec<(Id, String)> {
     here().channels()
 }
 
-pub(crate) fn play(cue: Cue) {
-    here().play(cue);
+pub(crate) fn play(sound: Sound) {
+    here().play(sound);
 }
 
 pub(crate) fn state() -> State {
