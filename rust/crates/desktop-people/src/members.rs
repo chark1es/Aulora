@@ -23,7 +23,7 @@ use gpui::{
 use crate::{
     PEOPLE, begin, channels,
     model::Model,
-    parts::{NOBODY, OfAccount, is_attached, line, place_of},
+    parts::{NOBODY, OfAccount, hold_focus, is_attached, line, place_of},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -429,10 +429,11 @@ impl Render for MembersView {
             let words = kit::status(colors, self.id("nobody"), NOBODY, false);
             div().p_6().child(words).into_any_element()
         };
-        div()
+        let page = div()
             .id(self.id("page"))
             .size_full()
-            .bg(kit::color(colors.chat))
+            .bg(kit::color(colors.chat));
+        hold_focus(page, shown.is_none(), &self.focus_handle(cx))
             .child(shown.unwrap_or_else(nobody))
     }
 }

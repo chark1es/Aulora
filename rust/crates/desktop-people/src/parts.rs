@@ -6,7 +6,9 @@ use aulora_feature::HostAccount as _;
 use aulora_people::{colors, name, words};
 use aulora_tokens::Palette;
 use aulora_ui_gpui::features::{Host, Place};
-use gpui::{App, ClickEvent, Context, Entity, Rgba, SharedString, rgb};
+use gpui::{
+    App, ClickEvent, Context, Entity, FocusHandle, InteractiveElement, Rgba, SharedString, rgb,
+};
 
 use crate::model::Model;
 
@@ -44,6 +46,16 @@ pub fn is_attached<V: OfAccount>(page: &V, cx: &mut Context<V>) -> bool {
         });
     });
     false
+}
+
+/// The field of a page has the keyboard from the beginning, and the first frame has no field yet:
+/// it only finds the account. What isn't drawn loses the keyboard, so the page keeps it meanwhile.
+pub fn hold_focus<E: InteractiveElement>(page: E, is_empty: bool, field: &FocusHandle) -> E {
+    if is_empty {
+        page.track_focus(field)
+    } else {
+        page
+    }
 }
 
 /// Where a click opens something.

@@ -14,6 +14,17 @@ fn page(people: &[Value]) -> Value {
     json!({"items": people, "next": null})
 }
 
+/// Whoever is shown is asked about a moment later, together with others. That moment passes on
+/// the clock of the computer, and the timer for it on that of the test.
+fn answer_later(stage: &mut Stage, query: &str, answer: &Value, cx: &mut TestAppContext) {
+    let path = format!("/{query}");
+    stage.wait(query, cx, |this, cx| {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        this.asked.iter().any(|(_, to)| to.ends_with(&path))
+    });
+    stage.answer(query, answer, cx);
+}
+
 fn opens(stage: &Stage, stream: &str) -> bool {
     let mut frames = stage.frames.iter();
     frames.any(|frame| frame["type"] == "subscribe" && frame["stream"] == stream)
@@ -85,8 +96,10 @@ fn a_group_begins_with_whoever_is_chosen(cx: &mut TestAppContext) {
 fn everybody_is_listed_and_has_a_page_with_a_note(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.has(vec![message(1, "theo", "Hello")], 1, cx);
-    stage.go("people", cx);
+    stage.tab_to("People", cx);
+    stage.press("enter", cx);
     stage.page(cx);
+    assert_eq!(stage.focused(cx), "Find people by name");
     let online = json!({"type": "online"});
     let sections = json!([{"section": online, "count": 2}]);
     stage.answer("people.sections", &sections, cx);
@@ -177,9 +190,8 @@ fn whoever_wrote_a_message_has_a_page(cx: &mut TestAppContext) {
     stage.has(vec![message(1, "theo", "Ready?")], 1, cx);
     stage.name_everyone(cx);
     stage.page(cx);
-    // Their picture is asked for a moment later, together with that of others.
-    cx.executor().advance_clock(Duration::from_millis(200));
-    stage.name_everyone(cx);
+    let theo = json!([fixtures::person("theo", "Theo Park", None)]);
+    answer_later(&mut stage, "people.by_id", &theo, cx);
     stage.press("shift-tab", cx);
     stage.tab_to("Open the profile of the author", cx);
     stage.press("enter", cx);
@@ -244,11 +256,8 @@ fn a_conversation_of_two_says_whether_the_other_one_is_there(cx: &mut TestAppCon
     stage.name_everyone(cx);
     stage.go("chat/channel/d1", cx);
     stage.page(cx);
-    // Whoever is shown is asked about a moment later.
-    cx.executor().advance_clock(Duration::from_millis(200));
-    cx.run_until_parked();
     let mut theo = fixtures::person("theo", "Theo Park", None);
     theo["presence"]["text"] = json!({"text": "On the roof", "until": null});
-    stage.answer("people.by_id", &json!([theo]), cx);
+    answer_later(&mut stage, "people.by_id", &json!([theo]), cx);
     assert!(stage.reads("Online · On the roof", cx));
 }

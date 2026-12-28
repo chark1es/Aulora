@@ -16,7 +16,7 @@ use gpui::{
 use crate::{
     chat,
     model::Model,
-    parts::{NOBODY, OfAccount, is_attached, now, place_of},
+    parts::{NOBODY, OfAccount, hold_focus, is_attached, now, place_of},
 };
 
 pub const TITLE: &str = "Channels to join";
@@ -167,6 +167,8 @@ impl Render for ChannelsView {
         let shown = model.and_then(|model| self.page(model.read(cx), w, cx));
         let colors = self.host.colors(cx);
         let nobody = || kit::status(colors, self.id("nobody"), NOBODY, false).into_any_element();
-        kit::page(self.id("page"), TITLE).child(shown.unwrap_or_else(nobody))
+        let page = kit::page(self.id("page"), TITLE);
+        hold_focus(page, shown.is_none(), &self.focus_handle(cx))
+            .child(shown.unwrap_or_else(nobody))
     }
 }

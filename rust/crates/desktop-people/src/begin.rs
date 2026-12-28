@@ -15,7 +15,7 @@ use gpui::{
 use crate::{
     chat,
     model::Model,
-    parts::{Line, NOBODY, OfAccount, is_attached, line},
+    parts::{Line, NOBODY, OfAccount, hold_focus, is_attached, line},
 };
 
 pub const TITLE: &str = "New conversation";
@@ -314,8 +314,8 @@ impl Render for BeginView {
         let shown = model.and_then(|model| self.page(model.read(cx), w, cx));
         let colors = self.host.colors(cx);
         let nobody = || kit::status(colors, self.id("nobody"), NOBODY, false).into_any_element();
-        kit::page(self.id("page"), TITLE)
-            .on_key_down(cx.listener(Self::key))
+        let page = kit::page(self.id("page"), TITLE).on_key_down(cx.listener(Self::key));
+        hold_focus(page, shown.is_none(), &self.focus_handle(cx))
             .child(shown.unwrap_or_else(nobody))
     }
 }
