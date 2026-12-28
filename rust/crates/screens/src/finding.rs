@@ -215,8 +215,7 @@ pub(crate) fn view(
             goes_back: true,
             is_list: true,
             spot: Some(Spot::Search(account.number)),
-            room: None,
-            picture: None,
+            ..Shape::default()
         },
         status: None,
         busy: false,

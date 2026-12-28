@@ -93,8 +93,7 @@ fn screen(title: String, spot: Option<Spot>, rows: Vec<Row>) -> View {
             goes_back: true,
             is_list: true,
             spot,
-            room: None,
-            picture: None,
+            ..Shape::default()
         },
         status: None,
         busy: false,

@@ -11,6 +11,8 @@ desktop has its own screens.
 | [`view`](src/view.rs) | What a screen is made of: a form with fields and buttons, or a list with rows |
 | [`panes`](src/panes.rs) | What is open in every workspace |
 | [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
+| [`sections`](src/sections.rs) | The parts of a workspace beside its conversations, and what the client needs from each |
+| [`input`](src/input.rs) | A field for a text that others may change at the same time |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
@@ -95,6 +97,18 @@ wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.
 come before the accounts are here. After a tap, the text stands below whatever was written there, and `Hint::Shared`
 names the conversation for the files: add each with `attach`, as if it had been picked there. Nothing is sent by
 itself. Keep the files while `is_sharing()`, and until the hint has come.
+
+## Sections
+
+The first screen of a workspace has a row for each of its sections, above the channels: those that the server calls
+available for this person and that this version has. Everything about one is in a module of its own. How to add one is
+at the top of [`sections`](src/sections.rs).
+
+A text that stays, such as a note or the title of a card, can be changed by others while someone types in it. The app
+says what its field has with every change, what is selected, and whether the keyboard is composing. It gets an
+[`input::Fill`](src/input.rs) back only if the field needs another text, and never while it composes: what others
+wrote then waits, and both become one text afterwards. After a `Fill`, the app says that the field has it, in the same
+way as if someone had typed it.
 
 ## Search
 

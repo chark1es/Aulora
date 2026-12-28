@@ -1131,8 +1131,7 @@ impl Client {
                 goes_back: true,
                 is_list: true,
                 spot: None,
-                room: None,
-                picture: None,
+                ..Shape::default()
             },
             status,
             busy: false,
@@ -1176,7 +1175,7 @@ impl Client {
                 is_list: true,
                 spot: None,
                 room: Some(room.clone()),
-                picture: None,
+                ..Shape::default()
             },
             status: notice.or(status).or(own),
             busy: false,
@@ -1219,8 +1218,7 @@ fn form(title: &str, text: String, buttons: Vec<Button>) -> View {
             goes_back: true,
             is_list: false,
             spot: None,
-            room: None,
-            picture: None,
+            ..Shape::default()
         },
         status: None,
         busy: false,
