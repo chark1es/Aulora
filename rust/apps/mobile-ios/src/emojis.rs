@@ -16,8 +16,8 @@ use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_cl
 use objc2_foundation::{NSArray, NSIndexPath, NSInteger, NSRect, NSString, ns_string};
 use objc2_ui_kit::{
     NSIndexPathUIKitAdditions, NSLayoutConstraint, NSObjectUIAccessibility, UIBarButtonItem,
-    UIButton, UIButtonType, UIControlState, UIDeferredMenuElement, UIFontTextStyleTitle1,
-    UILayoutConstraintAxis, UIMenu, UIMenuElement, UIScrollViewDelegate,
+    UIBarPositioningDelegate, UIButton, UIButtonType, UIControlState, UIDeferredMenuElement,
+    UIFontTextStyleTitle1, UILayoutConstraintAxis, UIMenu, UIMenuElement, UIScrollViewDelegate,
     UIScrollViewKeyboardDismissMode, UISearchBar, UISearchBarDelegate, UISearchBarStyle,
     UIStackView, UIStackViewDistribution, UITableView, UITableViewCell,
     UITableViewCellSelectionStyle, UITableViewCellSeparatorStyle, UITableViewCellStyle,
@@ -254,6 +254,8 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Emojis {}
     unsafe impl UIScrollViewDelegate for Emojis {}
+
+    unsafe impl UIBarPositioningDelegate for Emojis {}
 
     unsafe impl UISearchBarDelegate for Emojis {
         #[unsafe(method(searchBar:textDidChange:))]
