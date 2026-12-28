@@ -107,6 +107,7 @@ describe_run() {
 			<key>AULORA_APP</key><string>$(plutil -extract CFBundleIdentifier raw -o - "$2/Info.plist")</string>
 			<key>AULORA_LOOK_FOR</key><string>$3</string>
 			<key>AULORA_SERVER</key><string>${AULORA_SERVER:-}</string>
+			<key>AULORA_PICTURES</key><string>$(cd "$evidence" && pwd)/$version-run-$runs</string>
 		</dict>
 		<key>TestingEnvironmentVariables</key>
 		<dict>

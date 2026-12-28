@@ -147,7 +147,11 @@ fn everyone_can_use_the_first_screen() {
     let app = open();
     app.element(Kind::Field, ADDRESS).wait();
     for held in [Held::Sideways, Held::Upright] {
-        hold(held);
-        app.audit();
+        app.turn(held, "Add a workspace");
+        let way = match held {
+            Held::Sideways => "sideways",
+            Held::Upright => "upright",
+        };
+        app.audit(&format!("{}-{way}", given("AULORA_PICTURES")));
     }
 }

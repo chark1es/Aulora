@@ -92,7 +92,8 @@ for the simulator too. `simulator.sh` adds them.
 
 **What the job checks today:** the keychain, that a check can fail, that the app opens and goes on, the keyboard of
 the address field, typing while the phone is turned, a server that is away, and Apple's accessibility audit in both
-directions. If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
+directions, each once the screen has come to rest. What the audit finds fails the check, with the element, its place and a
+picture. If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
 seven days. The other rows of the table are still to come.
 
 **With a server** there is a job of its own, [Rust iPhone app with a server](../../.github/workflows/rust-ios-server.yml),
