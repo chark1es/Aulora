@@ -31,19 +31,19 @@ pub const GROUPS: [(&str, &str); 14] = [
     ("Mail", "email."),
 ];
 
-/// Something in the workspace that has a name now, or had one.
+/// What an ID in the log belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Thing<'a> {
-    Person(&'a Id),
-    Role(&'a Id),
-    Channel(&'a Id),
-    Category(&'a Id),
+pub enum Kind {
+    Person,
+    Role,
+    Channel,
+    Category,
 }
 
 /// How an app says these. It knows the names, and the clock of whoever reads it.
 pub trait Speaker {
     /// Nothing if it isn't there any more.
-    fn name(&self, thing: Thing<'_>) -> Option<String>;
+    fn name(&self, kind: Kind, id: &Id) -> Option<String>;
     fn time(&self, at: i64) -> String;
 }
 
@@ -51,13 +51,14 @@ pub trait Speaker {
 pub fn about(entry: &AuditEntry, speaker: &impl Speaker) -> Option<String> {
     let id = Id::new(entry.target.as_deref()?)?;
     let (group, _) = entry.action.split_once('.')?;
-    speaker.name(match group {
-        "member" | "owner" | "account" | "factor" => Thing::Person(&id),
-        "role" => Thing::Role(&id),
-        "channel" => Thing::Channel(&id),
-        "category" => Thing::Category(&id),
+    let kind = match group {
+        "member" | "owner" | "account" | "factor" => Kind::Person,
+        "role" => Kind::Role,
+        "channel" => Kind::Channel,
+        "category" => Kind::Category,
         _ => return None,
-    })
+    };
+    speaker.name(kind, &id)
 }
 
 /// A line for each thing that the entry says besides. It never leaves out what it doesn't know.
@@ -86,9 +87,9 @@ fn change(action: &str, from: &Value, to: &Value, speaker: &impl Speaker) -> Vec
             .map(|(words, rights)| format!("{words}: {}", list(rights)))
             .collect();
     }
-    let place: Option<fn(&Id) -> Thing<'_>> = match action {
-        "channel.move" => Some(Thing::Category),
-        "webhook.update" => Some(Thing::Channel),
+    let place = match action {
+        "channel.move" => Some(Kind::Category),
+        "webhook.update" => Some(Kind::Channel),
         _ => None,
     };
     let say = |value: &Value| {
@@ -97,7 +98,7 @@ fn change(action: &str, from: &Value, to: &Value, speaker: &impl Speaker) -> Vec
         };
         match value.as_str().and_then(Id::new) {
             Some(id) => {
-                let found = speaker.name(place(&id));
+                let found = speaker.name(place, &id);
                 found.unwrap_or_else(|| "one that is gone".into())
             }
             None => "none".into(),
@@ -155,15 +156,15 @@ fn label(key: &str) -> String {
 }
 
 fn text(key: &str, value: &Value, speaker: &impl Speaker) -> String {
-    let named = |thing: fn(&Id) -> Thing<'_>| {
+    let named = |kind: Kind| {
         let id = Id::new(value.as_str()?)?;
-        speaker.name(thing(&id))
+        speaker.name(kind, &id)
     };
     let known = match key {
-        "user" | "createdBy" => named(Thing::Person),
-        "role" => named(Thing::Role),
-        "channel" => named(Thing::Channel),
-        "category" => named(Thing::Category),
+        "user" | "createdBy" => named(Kind::Person),
+        "role" => named(Kind::Role),
+        "channel" => named(Kind::Channel),
+        "category" => named(Kind::Category),
         "expiresAt" | "until" => Some(
             value
                 .as_i64()
@@ -214,11 +215,11 @@ mod tests {
     struct Names;
 
     impl Speaker for Names {
-        fn name(&self, thing: Thing<'_>) -> Option<String> {
-            Some(match thing {
-                Thing::Person(id) if id.as_str() == "theo" => "Theo Park".into(),
-                Thing::Role(id) if id.as_str() == "r1" => "Scouts".into(),
-                Thing::Category(id) if id.as_str() == "c1" => "Trails".into(),
+        fn name(&self, kind: Kind, id: &Id) -> Option<String> {
+            Some(match (kind, id.as_str()) {
+                (Kind::Person, "theo") => "Theo Park".into(),
+                (Kind::Role, "r1") => "Scouts".into(),
+                (Kind::Category, "c1") => "Trails".into(),
                 _ => return None,
             })
         }
