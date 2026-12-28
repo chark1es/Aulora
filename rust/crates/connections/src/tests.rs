@@ -877,7 +877,7 @@ fn a_reader_without_an_account_sees_only_what_the_author_showed() {
     app.event("chat:general", "github", json!({"message": "m1"}));
     let shared = json!([{"message": "m1", "shared": pull("Faster maps")}]);
     app.answer("github.cards", shared);
-    assert_eq!(under(&app, "m1"), [("Faster maps".into(), true)]);
+    assert_eq!(under(&app, "m1"), [(String::from("Faster maps"), true)]);
 }
 
 #[test]
@@ -889,7 +889,7 @@ fn what_an_account_sees_goes_with_it() {
         "github/resolve",
         json!([{"url": PULL, "now": pull("Secret plan")}]),
     );
-    assert_eq!(under(&app, "m1"), [("Secret plan".into(), false)]);
+    assert_eq!(under(&app, "m1"), [(String::from("Secret plan"), false)]);
     app.event("user:mira", "connection", json!({"service": "github"}));
     app.links(&[github("c9")]);
     assert!(under(&app, "m1").is_empty());
