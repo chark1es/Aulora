@@ -59,6 +59,10 @@ ask -D - -o /dev/null https://team.example.com:8443/ | has -i '^strict-transport
 [ "$(status http://localhost:8080/v2/config)" = 308 ]
 if ask --tls-max 1.1 https://team.example.com:8443/ 2>/dev/null; then fail 'it speaks TLS 1.1'; fi
 
+step 'the health check goes through the same door'
+proxy_asks_itself
+wait_for 60 'the health of the proxy' proxy_healthy
+
 step 'the live socket over TLS'
 # The server answers 401 itself, so the upgrade reached it.
 [ "$(code --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \

@@ -30,6 +30,8 @@ ctl install --yes --no-start --answers "$work/answers"
 new=$(setting AULORA_ENCRYPTION_KEY)
 {
   echo 'SITE_URL=http://localhost:8080/'
+  # One name and two ports, as 1.x has it by default.
+  echo 'CONVEX_CLOUD_ORIGIN=http://localhost:3210'
   cat "$old/answers"
   "$ctl" push-keys
   echo 'POSTGRES_PASSWORD=synthetic-of-the-old-server'
@@ -40,6 +42,7 @@ ctl import --old-env "$work/old.env" < /dev/null | tee "$work/compared"
 cmp "$site/.env" "$work/before" || fail 'it changed something without an answer'
 grep -q 'missing here: .*BETTER_AUTH_SECRET' "$work/compared"
 grep -q 'different here: .*AULORA_ENCRYPTION_KEY' "$work/compared"
+grep -q 'API had a port of its own' "$work/compared"
 for name in AULORA_ENCRYPTION_KEY BETTER_AUTH_SECRET VAPID_PRIVATE_KEY; do
   if grep -qF -- "$(of_old $name)" "$work/compared"; then fail "it showed $name"; fi
 done
@@ -50,6 +53,9 @@ for name in AULORA_ENCRYPTION_KEY AULORA_ENCRYPTION_KEY_VERSION BETTER_AUTH_SECR
   [ "$(setting $name)" = "$(of_old $name)" ] || fail "it didn't take over $name"
 done
 [ "$(setting AULORA_ENCRYPTION_KEY)" != "$new" ]
+[ "$(setting AULORA_LEGACY_ORIGIN)" = http://localhost:3210 ]
+[ -z "$(setting AULORA_LEGACY_HOSTS)" ] || fail 'the server would lose its own address'
+printf 'services: {proxy: {ports: ["127.0.0.1:3210:8080"]}}\n' > "$site/compose.override.yaml"
 move() { ctl import "$old" --digest "$digest" --rehearsal; }
 
 step 'another digest is refused'
@@ -106,6 +112,21 @@ proxy_ready
 [ "$(status $api/health/ready)" = 200 ]
 [ "$(sql 'SELECT name FROM workspace')" = Ridgeline ]
 
+step 'one name with two ports: the server and its old addresses answer at both'
+json=(-H 'content-type: application/json')
+for at in http://localhost:8080 http://localhost:3210; do
+  get "$at/" | has '<title>' || fail "$at has no page"
+  get "$at/v2/config" | has '"apiVersion":2' || fail "$at has no server"
+  [ "$(status "$at/health/ready")" = 200 ]
+  # Programs that somebody set up for 1.x go on.
+  get "${json[@]}" -d '{"content":"synthetic"}' "$at/api/webhooks/none/none" | has unknown_webhook
+  [ "$(status "$at/api/auth/get-session")" = 401 ]
+  get "$at/.well-known/aulora.json" | has '"convexUrl":"http://localhost:3210"'
+  get "${json[@]}" -d '{"path":"server:publicConfig","format":"json","args":[{}]}' "$at/api/query" |
+    has '"minClientVersion":"2.0.0"'
+done
+wait_for 60 'the health of the proxy' proxy_healthy
+
 step 'a link that a guest got from the old server still leads to its meeting'
 code=agu_$(printf '0123456789abcdef%.0s' 1 2 3 4)
 follow() {
@@ -133,6 +154,24 @@ has 'it is a rehearsal of the move from 1.x' < "$work/doctor"
 step 'once it is open, nothing is imported any more, and it goes on'
 if move 2> "$work/errors"; then fail 'it imported over what people may have written'; fi
 server_ready
+
+step "its own name among the old ones is refused, and wouldn't harm it either"
+echo AULORA_LEGACY_HOSTS=localhost >> "$site/.env"
+if ctl install --yes 2> "$work/errors"; then fail 'it took its own name for an old one'; fi
+grep -q 'AULORA_LEGACY_HOSTS has the host name of AULORA_SITE_URL' "$work/errors"
+compose up -d proxy
+proxy_ready
+compose logs --no-color proxy | has "this server's own address"
+get "$api/v2/config" | has '"apiVersion":2'
+wait_for 60 'the health of the proxy' proxy_healthy
+
+step 'the health check sees a server that lost its address'
+# The fault itself, which nothing above lets through any more.
+compose exec -T proxy sh -c 'echo "server { listen 8080; server_name localhost; include /etc/nginx/aulora/legacy-host.conf; }" \
+  > /tmp/aulora/a.conf && nginx -s reload'
+lost() { [ "$(status "$api/")" = 404 ]; }
+wait_for 20 'the fault' lost
+if proxy_asks_itself 2> /dev/null; then fail 'the health check stays green'; fi
 
 step 'nothing stays behind'
 docker rm --force "$relay"

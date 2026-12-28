@@ -54,8 +54,17 @@ if it owns its tables, or if the database has other migrations than its own.
   address of the `front` network, `172.31.238.1`. Without it everyone shares one rate limit.
 - **Coming from 1.x:** put the host names of the old Convex addresses into `AULORA_LEGACY_HOSTS` and the
   one that apps used for the API into `AULORA_LEGACY_ORIGIN`. Keep their DNS and certificates. They only
-  tell old apps to update. If the old address had a port, such as `:3210`, publish it for the proxy in
-  `compose.override.yaml`.
+  tell old apps to update. **Never put the server's own name there.** If both had one name and the API
+  another port, as 1.x has it by default, `AULORA_LEGACY_HOSTS` stays empty. A port of the old address, such as
+  `:3210`, has to lead to the proxy. Publish it in `compose.override.yaml`, with `8443` instead of `8080` if
+  the bundled proxy has the certificate:
+
+  ```yaml
+  services:
+    proxy:
+      ports: ["3210:8080"]
+  ```
+
   Also copy `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` from the old server's `.env`.
   Browsers know the server by that key, and with another one everyone's browser notifications end
   without a word. The installer refuses to go on without the pair. If the old server had none, add
