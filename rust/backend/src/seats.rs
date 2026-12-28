@@ -215,6 +215,9 @@ impl AsRef<[u8]> for Piece {
 }
 
 /// A body, and where its bytes go in.
+///
+/// Each piece has to go before the ones after it can come, as a connection lets go of what it has
+/// written. Whoever collects the whole body keeps them, which looks like a reader that has stopped.
 pub(crate) fn tap() -> (Tap, Body) {
     let (give, take) = mpsc::unbounded_channel();
     let ahead = Arc::new(Semaphore::new(AHEAD));
@@ -263,6 +266,18 @@ impl Tap {
         }
         true
     }
+}
+
+/// Reads all of it as a connection does. `axum::body::to_bytes` keeps every piece until the end,
+/// so the third one of a [`tap`] never comes.
+#[cfg(test)]
+pub(crate) async fn read_all(body: Body) -> Result<Vec<u8>, axum::Error> {
+    let mut from = body.into_data_stream();
+    let mut read = Vec::new();
+    while let Some(piece) = from.next().await {
+        read.extend_from_slice(&piece?);
+    }
+    Ok(read)
 }
 
 #[cfg(test)]
@@ -374,7 +389,7 @@ mod tests {
         let part: Vec<u8> = (0..5 * PIECE + 3).map(|at| (at / 1000) as u8).collect();
         let sent = part.clone();
         let pours = tokio::spawn(async move { tap.pour(&sent).await });
-        let found = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        let found = read_all(body).await.unwrap();
         assert!(found == part);
         assert!(pours.await.unwrap());
     }
