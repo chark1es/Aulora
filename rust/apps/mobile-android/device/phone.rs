@@ -629,7 +629,8 @@ impl Phone {
     pub fn connect(&self) -> Outcome<Typist> {
         self.until("connection from the keyboard to the app", 15, || {
             android(|env| {
-                let Some(service) = &*KEYBOARD.lock().unwrap() else {
+                let keyboard = KEYBOARD.lock().unwrap();
+                let Some(service) = keyboard.as_ref() else {
                     return Ok(None);
                 };
                 let editor = service.get_current_input_editor_info(env)?;
