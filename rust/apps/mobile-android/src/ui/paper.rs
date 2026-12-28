@@ -219,6 +219,10 @@ pub struct PaperScreen {
     faces: Faces,
     later: Global<Later<'static>>,
     waiting: Cell<bool>,
+    /// Someone has just opened it, and wasn't sent into a field yet.
+    is_new: Cell<bool>,
+    /// The field to go to, once the window can open the keyboard.
+    goes_to: Cell<Option<usize>>,
 }
 
 impl PaperScreen {
@@ -284,6 +288,8 @@ impl PaperScreen {
             faces: Faces::default(),
             later: env.new_global_ref(&later)?,
             waiting: Cell::new(false),
+            is_new: Cell::new(true),
+            goes_to: Cell::new(None),
             base: Base::new(env, frame)?,
         })
     }
@@ -307,6 +313,34 @@ impl PaperScreen {
             }
         }
         Ok(())
+    }
+
+    /// The field that someone is in.
+    fn focused(&self, env: &mut Env) -> Result<Option<usize>> {
+        for (at, field) in self.fields.iter().enumerate() {
+            let view: &View = field.edit.as_ref();
+            if view.is_focused(env)? {
+                return Ok(Some(at));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Goes to the end of this field and opens the keyboard. Whoever has gone to a field by
+    /// themselves meanwhile stays there.
+    fn go_to(&self, env: &mut Env, at: usize) -> Result<()> {
+        let Some(field) = self.fields.get(at) else {
+            return Ok(());
+        };
+        if self.focused(env)?.is_some() {
+            return Ok(());
+        }
+        let view: &View = field.edit.as_ref();
+        view.request_focus(env)?;
+        let end = units(&text_of(env, field.edit.as_ref())?);
+        field.edit.set_selection(env, end)?;
+        let context = view.get_context(env)?;
+        show_keyboard(env, &context, view)
     }
 
     /// The caret and the word that is being composed come after the text, so this waits for
@@ -407,24 +441,21 @@ impl Screen for PaperScreen {
             text.add_text_changed_listener(env, &listener)?;
         }
         // Before the texts come, because the focus moves the caret.
-        if let Some((at, keyboard)) = self.app.take_field(&self.at)
-            && let Some(field) = self.fields.get(at)
-        {
-            let view: &View = field.edit.as_ref();
-            view.request_focus(env)?;
-            host.open_keyboard_at_start(env, keyboard)?;
+        if let Some((at, keyboard)) = self.app.take_field(&self.at) {
+            self.is_new.set(false);
+            if let Some(field) = at.and_then(|at| self.fields.get(at)) {
+                let view: &View = field.edit.as_ref();
+                view.request_focus(env)?;
+                host.open_keyboard_at_start(env, keyboard)?;
+            }
         }
         self.refresh(env, host)
     }
 
     fn collect(&self, env: &mut Env, host: &Host) -> Result<()> {
         self.tell(env)?;
-        for (at, field) in self.fields.iter().enumerate() {
-            let view: &View = field.edit.as_ref();
-            if view.is_focused(env)? {
-                self.app.leave_field(&self.at, at, host.has_keyboard());
-            }
-        }
+        let focused = self.focused(env)?;
+        self.app.leave_field(&self.at, focused, host.has_keyboard());
         Ok(())
     }
 
@@ -480,6 +511,9 @@ impl Screen for PaperScreen {
 
     fn later(&self, env: &mut Env) -> Result<()> {
         self.waiting.set(false);
+        if let Some(at) = self.goes_to.take() {
+            self.go_to(env, at)?;
+        }
         self.tell(env)?;
         self.app.load_pictures(env)
     }
@@ -500,6 +534,10 @@ impl Screen for PaperScreen {
         }
         for (field, new) in self.fields.iter().zip(page.fields) {
             field.show(env, host, new)?;
+        }
+        // It can come later than the page, such as while a note is loading.
+        if page.starts_in.is_some() && self.is_new.replace(false) {
+            self.goes_to.set(page.starts_in);
         }
         self.buttons.show(env, host, &page.buttons)?;
         if self.has_formats.replace(page.has_marks) != page.has_marks {

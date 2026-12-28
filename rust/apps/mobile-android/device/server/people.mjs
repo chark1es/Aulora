@@ -70,6 +70,7 @@ const ridge = await run(owner, "access.create_channel", {
 });
 await run(owner, "access.create_channel", { kind: "text", name: "owners-only", private: true });
 await run(owner, "access.open_direct", { users: [theo.user] });
+await run(owner, "access.set_addon", { addon: "notes", enabled: true });
 
 await run(owner, "chat.send", { channel: ridge, body: "The hut is open until October." });
 

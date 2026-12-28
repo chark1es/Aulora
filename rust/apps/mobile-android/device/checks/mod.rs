@@ -47,6 +47,10 @@ const SERVER: &[(&str, Check)] = &[
         server::sends_a_photo,
     ),
     (
+        "server: a note is written, marked and read",
+        server::writes_a_note,
+    ),
+    (
         "server: a server without calls says so",
         server::explains_calls,
     ),
