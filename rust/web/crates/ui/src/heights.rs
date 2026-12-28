@@ -23,7 +23,7 @@ impl Heights {
         self.sums = vec![0.; self.rows.len() + 1];
         for i in 1..self.sums.len() {
             self.sums[i] += self.rows[i - 1];
-            let parent = i + (i & i.wrapping_neg());
+            let parent = i + i.isolate_lowest_one();
             if parent < self.sums.len() {
                 self.sums[parent] += self.sums[i];
             }
@@ -62,7 +62,7 @@ impl Heights {
         let mut i = row + 1;
         while i < self.sums.len() {
             self.sums[i] += change;
-            i += i & i.wrapping_neg();
+            i += i.isolate_lowest_one();
         }
     }
 

@@ -719,12 +719,14 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("home", Home, scope),
         KeyBinding::new("end", End, scope),
     ]);
-    for modifier in ["ctrl", "cmd"] {
-        cx.bind_keys([
-            KeyBinding::new(&format!("{modifier}-a"), SelectAll, scope),
-            KeyBinding::new(&format!("{modifier}-c"), Copy, scope),
-            KeyBinding::new(&format!("{modifier}-x"), Cut, scope),
-            KeyBinding::new(&format!("{modifier}-v"), Paste, scope),
-        ]);
-    }
+    cx.bind_keys([
+        KeyBinding::new("ctrl-a", SelectAll, scope),
+        KeyBinding::new("ctrl-c", Copy, scope),
+        KeyBinding::new("ctrl-x", Cut, scope),
+        KeyBinding::new("ctrl-v", Paste, scope),
+        KeyBinding::new("cmd-a", SelectAll, scope),
+        KeyBinding::new("cmd-c", Copy, scope),
+        KeyBinding::new("cmd-x", Cut, scope),
+        KeyBinding::new("cmd-v", Paste, scope),
+    ]);
 }
