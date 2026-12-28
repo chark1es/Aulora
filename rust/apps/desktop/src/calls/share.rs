@@ -3,6 +3,7 @@ use super::{page::CallsView, pictures};
 use aulora_calls::words;
 use aulora_media::{
     engine::Command,
+    settings::ShareResolution,
     share::{Permission, ShareError, SourceId, SourceKind, SystemAudio},
 };
 use aulora_ui_gpui::kit::{self, Kind};
@@ -10,6 +11,13 @@ use gpui::{
     AnyElement, App, Context, ObjectFit, RenderImage, SharedString, Task, div, img, prelude::*,
 };
 use std::sync::Arc;
+
+/// What matters more, in words, and what that means for the picture. Whoever brought other
+/// values from 1.x keeps them until they choose.
+const QUALITIES: [(&str, &str, ShareResolution, u32); 2] = [
+    ("text", "Sharp text", ShareResolution::P1440, 15),
+    ("film", "Smooth motion", ShareResolution::P1080, 60),
+];
 
 struct Choice {
     id: SourceId,
@@ -136,7 +144,30 @@ impl CallsView {
                 all
             }
         };
-        let on = self.calling.read(cx).settings(cx).stream_audio;
+        let settings = self.calling.read(cx).settings(cx);
+        let now = (settings.stream_resolution, settings.stream_frame_rate);
+        let qualities = QUALITIES.map(|(id, words, size, rate)| {
+            let id = format!("share.quality.{id}");
+            let chosen = now == (size, rate);
+            self.toggle(&id, words, chosen, cx, move |this, _, cx| {
+                this.calling.update(cx, |calling, cx| {
+                    calling.set(
+                        |settings| {
+                            settings.stream_resolution = size;
+                            settings.stream_frame_rate = rate;
+                        },
+                        cx,
+                    );
+                });
+            })
+        });
+        let qualities = self
+            .group("share.quality", "What matters more")
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(qualities);
+        let on = settings.stream_audio;
         let has_sound = picker.sound != SystemAudio::Unsupported;
         let sound = has_sound.then(|| {
             let words = "Share the computer’s sound";
@@ -153,6 +184,7 @@ impl CallsView {
             kit::muted(colors, words)
         });
         self.panel("Share your screen", cx)
+            .child(qualities)
             .children(sound)
             .children(echo)
             .children(choices)

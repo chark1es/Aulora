@@ -12,6 +12,7 @@ use aulora_calls::fixtures::{Room, call, hosts};
 use aulora_media::{
     audio::device::Broken,
     engine::TileKey,
+    settings::ShareResolution,
     synthetic::{ColourScreen, ToneAudio},
     transcriber::TranscriberState,
 };
@@ -449,6 +450,11 @@ fn someone_chooses_what_to_share(cx: &mut TestAppContext) {
     stage.join(None, cx);
     stage.choose("Share screen", cx);
     stage.sees("Share Synthetic screen", cx);
+    stage.choose("Sharp text", cx);
+    let settings = cx.update(|cx| stage.calling.read(cx).settings(cx).clone());
+    let sharp = (ShareResolution::P1440, 15);
+    let chosen = (settings.stream_resolution, settings.stream_frame_rate);
+    assert_eq!(chosen, sharp);
     stage.choose("Share Synthetic screen", cx);
     stage.wait("the share", cx, |stage, cx| {
         stage.view(cx).unwrap().media.sharing
