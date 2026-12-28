@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { asSaved, expect, heading, measure, stage, test, view } from "./people.mjs";
-import { png } from "./pictures.mjs";
+import { png, quiet } from "./pictures.mjs";
 
 const press = (within, name) => within.getByRole("button", { name, exact: true }).click();
 const pick = (page, label, files) => view(page).getByLabel(label, { exact: true }).setInputFiles(files);
@@ -160,6 +160,30 @@ test("two versions of the same moment are both kept", async ({ owner, member }) 
   await expect(buttons).toHaveCount(2);
   const both = [await saved(page, buttons.first()), await saved(page, buttons.last())];
   expect(both.map((one) => one.body).sort()).toEqual(["From Mira", "From Theo"]);
+});
+
+test("a sound plays in its file, also after its address has ended", async ({ owner }) => {
+  const page = await owner.open("/drive");
+  const waves = { name: fresh("Waves", "wav"), mimeType: "audio/wav", buffer: quiet(2) };
+  // As the server answers for an address that is some minutes old.
+  const old = (route) => route.fulfill({ status: 403 });
+  await owner.context.route(/\/v2\/files\/content\//, old, { times: 1 });
+  await added(page, waves);
+  const player = view(page).getByLabel(waves.name, { exact: true });
+  await expect.poll(() => player.evaluate((sound) => Math.round(sound.duration))).toBe(2);
+  await expect(view(page).getByText(/can't be played here/)).toHaveCount(0);
+});
+
+test("a file of any other kind has its name, its size and Save", async ({ owner }) => {
+  const page = await owner.open("/drive");
+  const body = Buffer.from([0, 255, 1, 254, 2, 253, 3, 252]);
+  const tiles = { name: fresh("Tiles", "blend"), mimeType: "", buffer: body };
+  await added(page, tiles);
+  await expect(view(page).getByText("Files of this kind have no preview.")).toBeVisible();
+  const button = view(page).getByRole("button", { name: "Save to disk" }).first();
+  const [download] = await Promise.all([page.waitForEvent("download"), button.click()]);
+  expect(download.suggestedFilename()).toBe(asSaved(tiles.name));
+  expect(readFileSync(await download.path()).equals(body)).toBe(true);
 });
 
 test("whoever saves while someone chooses a file isn't overwritten", async ({ owner, member }) => {

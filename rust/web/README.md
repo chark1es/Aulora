@@ -257,8 +257,12 @@ the message that quotes it.
   browser offers and leaves out the rest if that is no picture, because Firefox without a window may keep
   only text on its clipboard. So with the keys this was never proven in Firefox, and not at all in Safari. What
   the client does with a pasted file is tested in all three.
+- **Every kind of file.** The server decides by the content what a file is. One that nothing here shows has its name,
+  its size and "Save to disk", and is never opened.
 - **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Two versions that wait
   for a decision are shown with author and time. The desktop app decides.
+- **Films and sounds** play in [the browser's own player](features/files/src/player.rs), which begins before all of it is
+  here. If its address ends meanwhile, it goes on at the same place with a new one. Which kinds play is up to the browser.
 - **Documents, slides and tables.** The server reads them out of the file, and [one part](features/files/src/paper.rs)
   draws them, with [another](features/files/src/sheet.rs) for tables. The answer is
   [read by hand](../crates/client-edit/src/read.rs), because the decoders of all types of a document weighed more than

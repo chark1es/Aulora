@@ -7,6 +7,7 @@ use crate::{
     library::mark,
     may, name,
     paper::{Reads, Source},
+    player::{Kind, player},
     saving::{Changes, once},
     size,
 };
@@ -402,20 +403,26 @@ fn Content(
         Some((revision.get()?, named?))
     });
     let plain = move || {
-        let (_, named) = version.get()?;
+        let (revision, named) = version.get()?;
         // The address changes each time that somebody asks, so it isn't followed.
         let (address, size) = page.opened.with_untracked(|opened| {
             let opened = opened.as_ref()?;
             Some((opened.url.clone()?, opened.file.size))
         })?;
+        let play = |address, named, kind| {
+            let version = (page.id.get_value(), revision);
+            player(shell, version, address, named, kind)
+        };
         Some(match viewer.get_untracked()? {
             Viewer::Picture => picture(address, named),
+            Viewer::Film => play(address, named, Kind::Film),
+            Viewer::Sound => play(address, named, Kind::Sound),
             Viewer::Text(kind) => text(shell, address, size, kind == TextKind::Markdown),
             _ => return None,
         })
     };
     let drawn = move || match viewer.get()? {
-        Viewer::Picture | Viewer::Text(_) => Some(plain.into_any()),
+        Viewer::Picture | Viewer::Film | Viewer::Sound | Viewer::Text(_) => Some(plain.into_any()),
         // These follow the versions by themselves, so whoever reads them keeps their place.
         Viewer::Word | Viewer::Workbook | Viewer::Deck | Viewer::Grid => {
             provide_context(Reads {
@@ -430,11 +437,6 @@ fn Content(
             let (file, revision) = (page.id.try_get_value()?, revision.get()?);
             Some(PageSource::File { file, revision })
         }))),
-        // The browser could play it, but nothing here asks it to yet.
-        Viewer::Film | Viewer::Sound => {
-            let words = "Save this file to play it in another app.";
-            Some(view! { <p class="hint">{words}</p> }.into_any())
-        }
         Viewer::Nothing => None,
     };
     view! { <div class="content">{hints} {drawn}</div> }
