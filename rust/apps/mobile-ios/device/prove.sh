@@ -107,6 +107,7 @@ describe_run() {
 			<key>AULORA_APP</key><string>$(plutil -extract CFBundleIdentifier raw -o - "$2/Info.plist")</string>
 			<key>AULORA_LOOK_FOR</key><string>$3</string>
 			<key>AULORA_SERVER</key><string>${AULORA_SERVER:-}</string>
+			<key>AULORA_PICTURES</key><string>$(cd "$evidence" && pwd)/$version-run-$runs</string>
 		</dict>
 		<key>TestingEnvironmentVariables</key>
 		<dict>
@@ -213,7 +214,11 @@ check_server() {
   # The others need it.
   step "someone signs in and sees the lists" "${run[@]}" testServerSignIn 1/0 || return 0
   step "they are still signed in after a restart" "${run[@]}" testServerStays 1/0 || true
+  step "nobody comes back to a conversation that they never opened" \
+    "${run[@]}" testServerReturns 0/1 || true
   step "they read and answer a message" "${run[@]}" testServerMessage 1/0 || true
+  step "the app opens there again, and the lists are behind it" \
+    "${run[@]}" testServerReturns 1/0 || true
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "what somebody else writes comes in" "${run[@]}" testServerNews 1/0 || true
   step "a note doesn't have what nobody typed" "${run[@]}" testNoteWrite 0/1 type || true

@@ -10,7 +10,7 @@ use std::{
 use crate::{
     check::open,
     phone::{App, Element, Kind},
-    server::{does, leaves_out},
+    server::{does, leaves_out, lists},
 };
 
 /// The field with the text of a note.
@@ -37,7 +37,7 @@ fn allow() {
 
 /// The app with this note open, to read. `place` is a row of the library that leads to it.
 fn read(place: &str, title: &str) -> App {
-    let app = open();
+    let app = lists();
     app.begins(Kind::Row, "Notes").tap();
     app.begins(Kind::Row, place).tap();
     app.begins(Kind::Row, title).tap();

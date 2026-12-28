@@ -2,22 +2,26 @@
 //! Android app has the same names.
 //!
 //! A simulator keeps what the check before has left: the app is only signed out for the first
-//! sign-in. `prove.sh` runs them in their order, and each also where it has to fail.
+//! sign-in, and opens where it was then. So begin with [`lists`], and not with `open`.
+//! `prove.sh` runs them in their order, and each also where it has to fail.
 
 use std::{
     io::{Read, Write},
     net::TcpStream,
-    time::Duration,
+    thread::sleep,
+    time::{Duration, Instant},
 };
 
 use crate::{
     check::{ADDRESS, given, open},
-    phone::{App, Kind},
+    phone::{App, Kind, PATIENCE, PAUSE},
 };
 
 const THEO: &str = "theo@example.test";
 const PASSWORD: &str = "a-long-Fixture-passphrase-1";
 const CHANNEL: &str = "north-ridge";
+/// From `sections.mjs`.
+const LAKE: &str = "lake-path";
 /// What everybody in the workspace finds in the channel.
 const FIRST: &str = "The hut is open until October.";
 const ANSWER: &str = "We come on Friday";
@@ -56,6 +60,32 @@ pub fn does(who: &str, command: &str, args: &str) -> String {
     said.into()
 }
 
+/// The app with the lists of the workspace. It opens in the conversation, or whatever else it
+/// was in when it ended, and then goes back from there as a person does.
+pub fn lists() -> App {
+    let app = open();
+    go_back(&app);
+    app
+}
+
+fn go_back(app: &App) {
+    let list = app.begins(Kind::Row, CHANNEL);
+    // UIKit's own name for it, whatever it says.
+    let back = app.element(Kind::Button, "BackButton");
+    let start = Instant::now();
+    while !list.is_there() {
+        assert!(
+            start.elapsed().as_secs_f64() < PATIENCE,
+            "the app doesn't show “{CHANNEL}”, and there is no way back to it"
+        );
+        if back.is_there() {
+            back.tap();
+        } else {
+            sleep(PAUSE);
+        }
+    }
+}
+
 /// To the way in of the server.
 fn choose(app: &App) {
     app.element(Kind::Field, ADDRESS).tap();
@@ -89,7 +119,7 @@ pub fn stays() {
 }
 
 pub fn writes() {
-    let app = open();
+    let app = lists();
     app.begins(Kind::Row, CHANNEL).tap();
     app.contains(Kind::Row, FIRST).wait();
     app.element(Kind::Area, "Message").tap();
@@ -99,11 +129,19 @@ pub fn writes() {
     app.ends(Kind::Row, ANSWER).wait();
 }
 
+/// The app was ended in a conversation, and opens there again. Everything else is behind it.
+pub fn returns() {
+    let app = open();
+    app.ends(Kind::Row, ANSWER).wait();
+    go_back(&app);
+    app.begins(Kind::Row, LAKE).wait();
+}
+
 /// Somebody writes while the app shows the channel.
 pub fn hears() {
     const NEWS: &str = "The path along the lake is dry";
-    let app = open();
-    app.begins(Kind::Row, "lake-path").tap();
+    let app = lists();
+    app.begins(Kind::Row, LAKE).tap();
     app.element(Kind::Area, "Message").wait();
     let args = format!(r#"{{"channel": "@lake", "body": "{NEWS}"}}"#);
     does("mira", "chat.send", &args);

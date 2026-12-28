@@ -11,7 +11,7 @@ use objc2::{
     runtime::{AnyClass, AnyObject, ClassBuilder, Sel},
     sel,
 };
-use objc2_foundation::{NSInteger, NSString};
+use objc2_foundation::{NSInteger, NSString, NSUInteger};
 
 use crate::{
     notes,
@@ -61,6 +61,7 @@ extern "C" fn register() {
         testServerSignIn: server::signs_in,
         testServerStays: server::stays,
         testServerMessage: server::writes,
+        testServerReturns: server::returns,
         testServerNews: server::hears,
         testNoteWrite: notes::writes,
         testNoteTwoWrite: notes::two_write,
@@ -74,6 +75,18 @@ extern "C" fn register() {
 fn run(case: &AnyObject, check: fn()) {
     if let Err(why) = catch_unwind(AssertUnwindSafe(check)) {
         fail(case, &words(&*why));
+    }
+    // XCTest notices some failures by itself.
+    // SAFETY: a test that runs has a run, which counts them.
+    let failures: NSUInteger = unsafe {
+        let run: Option<Retained<AnyObject>> = msg_send![case, testRun];
+        run.map_or(0, |run| msg_send![&*run, failureCount])
+    };
+    if failures > 0 {
+        // Another panic would end the runner, and with it the reason for this failure.
+        let kept = catch_unwind(|| App::keep(&given("AULORA_APP"), &given("AULORA_PICTURES")));
+        let kept = kept.unwrap_or_else(|why| words(&*why));
+        eprintln!("checks: the screen of this failure is {kept}");
     }
 }
 
@@ -153,7 +166,11 @@ fn everyone_can_use_the_first_screen() {
     let app = open();
     app.element(Kind::Field, ADDRESS).wait();
     for held in [Held::Sideways, Held::Upright] {
-        hold(held);
-        app.audit();
+        app.turn(held, "Add a workspace");
+        let way = match held {
+            Held::Sideways => "sideways",
+            Held::Upright => "upright",
+        };
+        app.audit(&format!("{}-{way}", given("AULORA_PICTURES")));
     }
 }
