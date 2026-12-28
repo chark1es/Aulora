@@ -25,5 +25,8 @@ Backups, restores, updates and what an operator asks at the machine. The
   server's backups out.
 - **Requests are rows that the runner claims,** with a beat. A silent one counts as failed after two
   minutes, and a missed night is made up for.
+- **A new version is on trial** until `auloractl` accepts it (`installation.trial_since`). The server
+  itself refuses people and starts no workers, so it doesn't matter if the proxy forgets to. Coolify
+  can't accept anything, so it has no trial.
 - **The server never migrates in a deployment.** It checks the list of migrations and refuses a
   database that is behind or ahead.

@@ -160,6 +160,9 @@ jobs:
           # A version whose server never answers.
           printf 'FROM %s\nENTRYPOINT ["/aulora", "health"]\n' "$REGISTRY/aulora-server:next" |
             docker build -q -t "$REGISTRY/aulora-server:broken" -
+          # One that is ready at first, and fails while it is on trial.
+          printf 'FROM %s\nENV AULORA_REHEARSE_UNWELL=1\n' "$REGISTRY/aulora-server:next" |
+            docker build -q -t "$REGISTRY/aulora-server:unwell" -
           docker image ls "$REGISTRY/*"
       - name: Push and sign them
         run: |

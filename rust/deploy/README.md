@@ -76,10 +76,12 @@ auloractl rollback
 
 1. The release's signature and the images' digests are checked, and the images are fetched.
 2. The proxy tells visitors to wait, the server stops, and a backup is made.
-3. The new version migrates the database and starts. If it isn't ready within three minutes, the old
-   version **and its database** come back by themselves. Nobody could write in between, so nothing is
-   lost.
-4. Then visitors get in again.
+3. The new version migrates the database and starts **on trial**: it answers only health checks, runs
+   no jobs and sends nothing. If it isn't well within three minutes, and stays so for some seconds, the
+   old version **and its database** come back by themselves. Nobody could write in between, so nothing
+   is lost, and nothing was sent twice.
+4. Then it is accepted: it starts its work and lets people in, without a restart. From here on
+   `auloractl resume` only finishes the update and never goes back.
 
 **Migrations only go forward.** `rollback` after an accepted update costs nothing if the version didn't
 change the database. If it did, the only way back is the backup from step 2, and what people wrote
@@ -125,7 +127,8 @@ line says what to do. `docker compose exec server /aulora help` lists the rest, 
 [compose.coolify.yaml](compose.coolify.yaml) says at its top what to set. Coolify makes the passwords.
 With `AULORA_COOLIFY_URL`, `AULORA_COOLIFY_API_TOKEN` and `AULORA_COOLIFY_APPLICATION_UUID`, owners can
 update from the app: it makes a backup, then sets the commit and image digests of the signed release and
-deploys. Coolify itself doesn't stop the server before the backup or go back by itself.
+deploys. Coolify doesn't stop the server before the backup. It has no trial either: a new version
+starts its work and lets people in at once, and nothing brings the old one back by itself.
 
 ## The bundled Vault
 

@@ -255,6 +255,8 @@ impl<'a> Restore<'a> {
         .bind(&manifest.name)
         .execute(&pool)
         .await?;
+        // Whoever restores has decided already.
+        installation::set_trial(&pool, None).await?;
         if mode == Mode::Replace {
             quiet(&pool, &manifest.name).await?;
             report.notes.push(

@@ -55,6 +55,7 @@ pub(super) async fn examine(state: &State) -> Vec<Finding> {
         relays(state),
     );
     let mut findings = vec![version(state)];
+    findings.extend(trial(state).await);
     findings.extend(database(state).await);
     findings.extend(encryption(state));
     findings.push(queue(state).await);
@@ -80,6 +81,38 @@ fn version(state: &State) -> Finding {
             ),
         ),
     }
+}
+
+/// A version that was never accepted does no work, which is easy to miss.
+async fn trial(state: &State) -> Option<Finding> {
+    const WHAT: &str = "update";
+    if state.env().get("AULORA_UPDATE_PROVIDER") == Some("coolify") {
+        return Some(finding(
+            WHAT,
+            Level::Off,
+            "updates through Coolify have no trial. A new version starts its work at once, and \
+             nothing brings the old one back by itself",
+        ));
+    }
+    let since = crate::installation::trial_since(state.pool()).await;
+    let minutes = (state.now() - since.ok()??) / 60_000;
+    Some(if minutes < 10 {
+        finding(
+            WHAT,
+            Level::Warning,
+            "this version is on trial. Until the update is accepted it answers nobody and runs \
+             no jobs",
+        )
+    } else {
+        finding(
+            WHAT,
+            Level::Broken,
+            format!(
+                "this version has been on trial for {minutes} minutes, so it answers nobody and \
+                 runs no jobs. Run `auloractl resume`"
+            ),
+        )
+    })
 }
 
 async fn database(state: &State) -> Vec<Finding> {

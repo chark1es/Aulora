@@ -21,6 +21,8 @@ use std::{
 /// How long a new version may take from its start to its first good answer,
 /// not counting the migrations.
 const PATIENCE_MS: i64 = 180_000;
+/// How often in a row a new version must say that it is well.
+const STEADY: u32 = 5;
 /// What [`Release::variables`] sets.
 const VERSION_SETTINGS: [&str; 4] = [
     "AULORA_VERSION",
@@ -37,8 +39,12 @@ pub enum Stage {
     Ready,
     /// The server is stopped. The old files are still in place.
     Stopped,
-    /// The new files are in place, and the backup is made.
+    /// The new files are in place, and the backup is made. The new version is
+    /// on trial: it does no work and lets nobody in, so going back loses nothing.
     Switched,
+    /// The new version has proven itself. People may have used it since, so
+    /// from here on there is only forward.
+    Accepted,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -117,6 +123,10 @@ impl Updater<'_> {
     }
     fn operator(&self, args: &[&str]) -> anyhow::Result<String> {
         self.compose(&[&["run", "--rm", "-T", "operator"][..], args].concat())
+    }
+    /// Lets the server do its work and people in. Harmless without a trial.
+    fn end_trial(&self) -> anyhow::Result<()> {
+        self.operator(&["trial", "end"]).map(drop)
     }
 
     /// The newest release, if its signature is good.
@@ -216,9 +226,14 @@ impl Updater<'_> {
         self.write(journal)
     }
 
-    /// From the switch to a server that answers. Running it again is safe.
-    fn finish(&self, journal: Journal) -> anyhow::Result<()> {
-        let result = self.switch(&journal).and_then(|()| self.gate());
+    /// From the switch to a server that is well. Running it again is safe.
+    fn finish(&self, mut journal: Journal) -> anyhow::Result<()> {
+        // Before every switch, because a database that came back from the backup
+        // isn't on trial.
+        let result = self
+            .operator(&["trial", "begin"])
+            .and_then(|_| self.switch(&journal))
+            .and_then(|()| self.wait(&["health"], STEADY));
         if let Err(e) = result {
             self.step("The new version doesn't work. Going back");
             self.rewind(&journal)
@@ -228,11 +243,19 @@ impl Updater<'_> {
                 journal.release.version, journal.from
             )));
         }
-        let schema = self.operator(&["schema"]);
-        let schema = schema.context("run auloractl resume to finish the update")?;
-        let schema_changed = Some(schema) != journal.schema;
-        self.step("Starting everything else");
+        journal.stage = Stage::Accepted;
+        self.write(&journal)?;
+        self.accept(journal)
+            .context("the new version is accepted. Run auloractl resume to finish the update")
+    }
+
+    /// Opens the new version. Running it again is safe, and it never goes back.
+    fn accept(&self, journal: Journal) -> anyhow::Result<()> {
+        let schema_changed = Some(self.operator(&["schema"])?) != journal.schema;
+        self.step("The new version is well. Starting everything else");
+        self.end_trial()?;
         self.compose(&["up", "-d", "--remove-orphans"])?;
+        self.gate()?;
         let last = Last {
             from: journal.from,
             to: journal.release.version.clone(),
@@ -259,24 +282,33 @@ impl Updater<'_> {
         self.compose(&["up", "-d", "server"]).map(drop)
     }
 
-    /// Waits until the server says that it is ready.
+    /// Waits until the server is ready and lets people in.
     pub fn gate(&self) -> anyhow::Result<()> {
+        self.wait(&["health", "--open"], 1)
+    }
+
+    /// Asks the server until it has said yes this often in a row.
+    fn wait(&self, question: &[&str], often: u32) -> anyhow::Result<()> {
         let until = self.machine.now() + PATIENCE_MS;
+        let ask = [&["exec", "-T", "server", "/aulora"][..], question].concat();
+        let mut well = 0;
         loop {
-            let answer = self.compose(&["exec", "-T", "server", "/aulora", "health"]);
-            match answer {
-                Ok(_) => return Ok(()),
-                Err(_) if self.machine.now() < until => {
-                    self.machine.pause(Duration::from_secs(2));
+            if self.compose(&ask).is_ok() {
+                well += 1;
+                if well >= often {
+                    return Ok(());
                 }
-                Err(_) => {
-                    let log = self.compose(&["logs", "--no-color", "--tail=15", "server"]);
-                    bail!(
-                        "the server isn't ready after three minutes. Its last words:\n{}",
-                        log.unwrap_or_default()
-                    );
-                }
+            } else {
+                well = 0;
             }
+            if self.machine.now() >= until {
+                let log = self.compose(&["logs", "--no-color", "--tail=15", "server"]);
+                bail!(
+                    "the server isn't ready after three minutes. Its last words:\n{}",
+                    log.unwrap_or_default()
+                );
+            }
+            self.machine.pause(Duration::from_secs(2));
         }
     }
 
@@ -300,8 +332,8 @@ impl Updater<'_> {
     }
 
     /// Puts the old files back, and the old data too if the new version
-    /// changed the shape of the database. The proxy still turns visitors away,
-    /// so nothing was written since the backup.
+    /// changed the shape of the database. A version on trial does no work and
+    /// lets nobody in, so nothing was written since the backup.
     fn rewind(&self, journal: &Journal) -> anyhow::Result<()> {
         // It may not exist, or not stop in time.
         let _ = self.compose(&["rm", "--stop", "--force", "server"]);
@@ -314,6 +346,7 @@ impl Updater<'_> {
             self.operator(&["restore", backup, "--rewind"])?;
         }
         self.compose(&["up", "-d", "--remove-orphans"])?;
+        self.end_trial()?;
         self.gate()?;
         self.maintenance(false);
         std::fs::remove_file(self.journal_path())?;
@@ -350,6 +383,10 @@ impl Updater<'_> {
                 self.step("The update was interrupted halfway. Finishing it");
                 self.maintenance(true);
                 self.finish(journal)?;
+            }
+            Stage::Accepted => {
+                self.step("The new version was accepted already. Finishing the update");
+                self.accept(journal)?;
             }
         }
         Ok(true)
@@ -464,6 +501,9 @@ mod tests {
     struct World {
         /// Versions that never become ready.
         broken: Vec<&'static str>,
+        /// Versions that are well this often, and then never again.
+        unwell: Option<(&'static str, u32)>,
+        trial: bool,
         /// The version whose files are in place when `up` runs.
         schema: String,
         migrates: bool,
@@ -497,13 +537,27 @@ mod tests {
             }
             if call.contains("restore ") {
                 world.schema = "1601:9".into();
+                world.trial = false;
+            }
+            if let Some((_, word)) = call.split_once("operator trial ") {
+                world.trial = word == "begin";
+            }
+            if call.contains("up -d server") {
+                assert!(world.trial, "a new version always starts on trial");
             }
             if call.contains("up -d server") && running() == "2.1.0" && world.migrates {
                 world.schema = "1700:10".into();
             }
-            if call.ends_with("/aulora health") {
+            if call.contains("/aulora health") {
                 let version = running();
                 ensure!(!world.broken.contains(&version.as_str()), "not ready");
+                ensure!(!(world.trial && call.ends_with("--open")), "on trial");
+                if let Some((unwell, left)) = &mut world.unwell
+                    && *unwell == version
+                {
+                    ensure!(*left > 0, "not ready any more");
+                    *left -= 1;
+                }
             }
             Ok(String::new())
         });
@@ -534,13 +588,17 @@ mod tests {
             "touch /tmp/aulora/maintenance",
             "stop server backup",
             "backup run --update",
+            "trial begin",
             "up -d server",
             "/aulora health",
+            "trial end",
             "up -d --remove-orphans",
+            "/aulora health --open",
             "rm -f /tmp/aulora/maintenance",
         ]
         .map(|part| fake.position(part));
         assert!(order.is_sorted(), "{order:?}");
+        assert_eq!(fake.count("/aulora health"), STEADY as usize + 1);
         let env = place.0.load().unwrap();
         assert_eq!(env.get("AULORA_VERSION"), Some("2.1.0"));
         assert!(env.get("AULORA_SERVER_IMAGE").unwrap().contains("@sha256:"));
@@ -589,6 +647,7 @@ mod tests {
             assert_eq!(updater.current().unwrap(), "2.0.0");
             assert_eq!(compose(&place), "old");
             assert_eq!(world.borrow().schema, "1601:9");
+            assert!(!world.borrow().trial, "the old version does its work");
             let restored = fake.count("restore 20261228T030000Z --rewind");
             assert_eq!(restored, usize::from(migrates));
             assert!(updater.journal().unwrap().is_none());
@@ -597,8 +656,48 @@ mod tests {
     }
 
     #[test]
+    fn a_version_must_stay_well_to_be_accepted() {
+        let world = Rc::new(RefCell::new(World {
+            unwell: Some(("2.1.0", STEADY - 1)),
+            ..World::default()
+        }));
+        let (place, fake) = stage(world.clone());
+        let updater = updater(&place, &fake);
+        updater.download(release::example("2.1.0")).unwrap();
+        assert!(updater.install().is_err());
+        assert_eq!(updater.current().unwrap(), "2.0.0");
+        assert!(!world.borrow().trial);
+        assert!(updater.journal().unwrap().is_none());
+    }
+
+    #[test]
+    fn an_accepted_version_never_goes_back() {
+        // It is accepted, and breaks before the update is finished.
+        let world = Rc::new(RefCell::new(World {
+            unwell: Some(("2.1.0", STEADY)),
+            migrates: true,
+            ..World::default()
+        }));
+        let (place, fake) = stage(world.clone());
+        let updater = updater(&place, &fake);
+        updater.download(release::example("2.1.0")).unwrap();
+        let error = format!("{:#}", updater.install().unwrap_err());
+        assert!(error.contains("auloractl resume"), "{error}");
+        assert!(updater.resume().is_err());
+        assert_eq!(updater.current().unwrap(), "2.1.0");
+        assert_eq!(fake.count("restore "), 0);
+        assert!(updater.interrupted().unwrap());
+
+        world.borrow_mut().unwell = None;
+        assert!(updater.resume().unwrap());
+        assert!(updater.journal().unwrap().is_none());
+        assert!(updater.last().unwrap().unwrap().schema_changed);
+    }
+
+    #[test]
     fn an_interrupted_update_is_undone_or_finished() {
-        let (place, fake) = stage(Rc::default());
+        let world = Rc::<RefCell<World>>::default();
+        let (place, fake) = stage(world.clone());
         let updater = updater(&place, &fake);
         assert!(!updater.resume().unwrap());
         updater.download(release::example("2.1.0")).unwrap();
@@ -619,6 +718,8 @@ mod tests {
         std::fs::write(place.0.compose(), "new").unwrap();
         assert!(updater.download(release::example("2.2.0")).is_err());
         assert!(updater.rollback(false).is_err());
+        // Also if it went while the update was undone, and the database is back.
+        world.borrow_mut().trial = false;
         assert!(updater.resume().unwrap());
         assert_eq!(updater.current().unwrap(), "2.1.0");
         assert!(updater.journal().unwrap().is_none());

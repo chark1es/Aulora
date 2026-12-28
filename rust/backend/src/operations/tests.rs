@@ -241,6 +241,49 @@ async fn a_sealed_vault_is_waited_for_and_a_wrong_token_is_not() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_version_on_trial_does_nothing_until_it_is_accepted() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let pool = place.connect().await;
+    installation::set_trial(&pool, Some(1)).await.unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+    let status = async |path: &str| {
+        let reply = reqwest::get(format!("http://{address}{path}")).await.ok()?;
+        Some(reply.status().as_u16())
+    };
+    let waiting = async || {
+        let count = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM jobs");
+        count.fetch_one(&place.server).await.unwrap()
+    };
+    let meanwhile = async {
+        while status("/health/ready").await.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(status("/health/ready").await, Some(202));
+        assert_eq!(status("/health/live").await, Some(200));
+        for path in ["/v2/config", "/v2/setup", "/.well-known/aulora.json"] {
+            assert_eq!(status(path).await, Some(503), "{path}");
+        }
+        assert_eq!(waiting().await, 0, "not even the regular jobs");
+        installation::set_trial(&place.server, None).await.unwrap();
+    };
+    let settings = place.settings("https://team.example");
+    let serving = start_serving(&pool, &settings, modules, &address);
+    let (started, ()) = tokio::join!(serving, meanwhile);
+    let (router, _, listener) = started.unwrap().unwrap();
+    assert!(waiting().await > 0);
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    assert_eq!(status("/health/ready").await, Some(200));
+    assert_eq!(status("/v2/config").await, Some(200));
+    pool.close().await;
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_older_key_in_a_sealed_vault_comes_back_without_a_restart() {
     let Some(place) = installation().await else {
         return;
