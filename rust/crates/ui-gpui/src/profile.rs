@@ -173,6 +173,8 @@ impl Shell {
         let count = self.profile.read(cx).servers.len();
         self.fit_servers(count, cx);
         self.leave_samples(cx);
+        // A server that went live has other things to find.
+        self.lookup.dirty = true;
     }
 
     /// A new tab for a server that isn't necessarily the one on screen.

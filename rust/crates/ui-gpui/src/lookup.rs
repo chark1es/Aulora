@@ -170,9 +170,11 @@ impl Shell {
                 let query = content.trim().to_lowercase();
                 let mut rows: Vec<_> = CHATS
                     .into_iter()
+                    .filter(|route| self.has_sample(*route, cx))
                     .filter_map(|route| self.conversation_result(route, &query))
                     .collect();
                 self.work_results(&query, &mut rows, cx);
+                Self::feature_results(&query, &mut rows, cx);
                 let search = &mut self.lookup;
                 search.index = if search.query == content {
                     search

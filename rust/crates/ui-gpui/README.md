@@ -42,8 +42,9 @@ register(Board { /* … */ });
   `aulora://open/<server>/board/card/7?at=<place>`. IDs use letters, digits and
   `-._~`.
 - **Replacing a sample.** A feature with the ID `chat`, `meetings`, `board`,
-  `notes`, `github`, `calendar` or `drive` takes over that rail tile and the
-  sample's entries in Jump. Any other ID appears in Jump only.
+  `notes`, `github`, `calendar` or `drive` takes over that rail tile. The sample
+  and its records then disappear from Jump and search, and the feature's
+  destinations take their place. Any other ID appears in Jump only.
 - **Restart.** `Feature::restore` says whether a tab reopens on the same object
   (the default), on the feature's home, or not at all. A tab that moves to
   another window keeps its object either way. Rights can change while

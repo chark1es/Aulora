@@ -191,3 +191,61 @@ fn find_and_search_follow_an_edited_message() {
         }
     }
 }
+
+/// What the title bar's search finds.
+fn found(s: &mut Shell, phrase: &str, w: &mut Window, cx: &mut Context<Shell>) -> Vec<String> {
+    let phrase = SharedString::from(phrase.to_owned());
+    s.search.update(cx, |f, cx| f.restore(phrase, cx));
+    w.focus(&s.search.focus_handle(cx), cx);
+    s.refresh_lookup(w, cx);
+    let rows = s.lookup.rows.iter();
+    rows.map(|row| format!("{}: {}", row.target.label(), row.preview))
+        .collect()
+}
+
+#[test]
+fn search_and_jump_offer_no_samples_on_a_live_server() {
+    let (mut v, s) = shell();
+    let phrases = ["map", "trail", "general", "roadmap", "launch", "offline"];
+    let old = v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            for phrase in phrases {
+                assert!(!found(s, phrase, w, cx).is_empty(), "{phrase}");
+            }
+            // A result from just before the server went live.
+            found(s, "map", w, cx);
+            let old: Vec<_> = s.lookup.rows.iter().map(|row| row.target).collect();
+            assert!(old.iter().any(|it| matches!(it, Destination::Card(_))));
+            assert!(old.iter().any(|it| matches!(it, Destination::Note(_))));
+            assert!(old.iter().any(|it| matches!(it, Destination::Schedule(..))));
+            let mut profile = profile::Profile::default();
+            profile.servers[0].live = true;
+            s.set_profile(profile, cx).unwrap();
+            old
+        })
+    });
+    v.run_until_parked();
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            for target in old {
+                s.reveal_result(target, w, cx);
+            }
+            for phrase in phrases {
+                assert_eq!(found(s, phrase, w, cx), [""; 0], "{phrase}");
+            }
+        })
+    });
+    keys(&mut v, "escape ctrl-k");
+    for phrase in ["", "g e n e r a l"] {
+        if !phrase.is_empty() {
+            keys(&mut v, phrase);
+        }
+        let page = crate::tests::tree(&mut v);
+        let nodes = crate::tests::manifest::controls(&page);
+        let offered = nodes.iter().filter(|it| it.0.starts_with("option."));
+        let offered: Vec<_> = offered.map(|it| it.1["label"].as_str().unwrap()).collect();
+        for sample in ["Theo Park", "design-review", "Launch board", "general"] {
+            assert!(!offered.contains(&sample), "{sample} after {phrase:?}");
+        }
+    }
+}

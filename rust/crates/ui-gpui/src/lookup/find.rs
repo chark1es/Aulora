@@ -53,7 +53,10 @@ impl Shell {
         }
         let tab = self.workspace.current().active();
         let route = self.views.routes[&tab];
-        if route != ROADMAP && (self.live.is_some() || !CHATS.contains(&route)) {
+        // A registered feature's screen brings its own Find.
+        if self.views.screens.contains_key(&tab)
+            || route != ROADMAP && (self.live.is_some() || !CHATS.contains(&route))
+        {
             return;
         }
         self.directory_overlay = None;

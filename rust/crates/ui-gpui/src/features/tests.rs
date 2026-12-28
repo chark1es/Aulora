@@ -182,6 +182,36 @@ fn a_registered_feature_takes_over_its_rail_tile() {
 }
 
 #[test]
+fn a_registered_feature_replaces_its_sample_in_search() {
+    let mut rig = rig();
+    let s = rig.s.clone();
+    let mut names = |phrase: &'static str| -> String {
+        rig.v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                s.search.update(cx, |f, cx| f.restore(phrase.into(), cx));
+                w.focus(&s.search.focus_handle(cx), cx);
+                cx.notify();
+            })
+        });
+        rig.v.run_until_parked();
+        let page = tree(&mut rig.v);
+        let nodes = crate::tests::manifest::controls(&page);
+        let results = nodes
+            .iter()
+            .filter(|it| it.0.starts_with("conversation-result."));
+        results
+            .map(|(_, node)| node["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let live = names("live boards");
+    assert!(live.starts_with("Live boards"), "{live}");
+    // The sample's own title and one of its cards.
+    let launch = names("launch");
+    assert!(!launch.contains("Launch board"), "{launch}");
+}
+
+#[test]
 fn links_reuse_a_tab_and_open_the_place_they_name() {
     let mut rig = rig();
     rig.follow("aulora://open/RS/board/card/7?at=comment-2")

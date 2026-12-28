@@ -378,6 +378,12 @@ impl Shell {
             ] {
                 items.push(Item::new(navigation::title(route), Action::Route(route)));
             }
+        }
+        items.retain(
+            |item| !matches!(item.action, Action::Route(route) if !self.has_sample(route, cx)),
+        );
+        // Without samples, these are all there is to offer.
+        if !q.is_empty() || self.server_info(cx).live {
             let features = features::destinations(cx);
             items.extend(
                 features

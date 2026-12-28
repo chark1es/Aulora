@@ -386,6 +386,12 @@ pub(super) fn open(
 }
 
 impl Shell {
+    /// Whether this server has the sample behind a destination. A live server
+    /// has none, and a registered feature replaces its own.
+    pub(super) fn has_sample(&self, route: Tab, cx: &App) -> bool {
+        typed(route).is_none() && current(route) == route && !self.server_info(cx).live
+    }
+
     /// The screen for a tab, or `None` for a sample screen. A live server has
     /// no sample screens, so what isn't registered yet says so.
     pub(super) fn open_screen(

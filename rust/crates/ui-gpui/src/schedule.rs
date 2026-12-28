@@ -962,7 +962,9 @@ impl Shell {
             return;
         };
         let date = entry.date;
-        let view = &self.views.schedules[&tab];
+        let Some(view) = self.views.schedules.get(&tab) else {
+            return;
+        };
         let tab = if self.views.routes[&tab] == MEETINGS {
             if !entry.matches(&view.filter.read(cx).content) {
                 view.filter.update(cx, |f, cx| f.reset(w, cx));
@@ -980,7 +982,9 @@ impl Shell {
         } else {
             tab
         };
-        let view = self.views.schedules.get_mut(&tab).unwrap();
+        let Some(view) = self.views.schedules.get_mut(&tab) else {
+            return;
+        };
         if self.views.routes[&tab] == MEETINGS {
             view.past |= date < TODAY;
         } else {
