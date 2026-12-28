@@ -6,8 +6,8 @@
 import { WEBHOOK_RATE_LIMIT } from "@aulora/core";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalMutation } from "./_generated/server";
 import { emitBotEvent } from "./lib/botEvents";
+import { internalMutation } from "./lib/functions";
 import { enforceRateLimit, userRateLimitKey } from "./lib/rateLimit";
 import { sealString } from "./lib/sse";
 

@@ -5,7 +5,7 @@
  */
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { internalMutation, internalQuery } from "./_generated/server";
+import { internalMutation, internalQuery } from "./lib/functions";
 import { enforceRateLimit } from "./lib/rateLimit";
 
 /** The non-secret identity the token-exchange route needs. */

@@ -8,6 +8,7 @@ import { isDmKind } from "./channels";
 import { randomToken } from "./crypto";
 import { getCallAloneTimeoutSeconds } from "./env";
 import { loadEffectiveEnv } from "./envOverrides";
+import { assertCallsOpen } from "./freeze";
 import {
   endGuestSessionsForCall,
   openGuestParticipantName,
@@ -684,6 +685,7 @@ export async function insertNewCall(
   channel: Doc<"channels"> | null,
   userId: string,
 ): Promise<{ callId: Id<"calls">; ringing: boolean }> {
+  await assertCallsOpen(ctx);
   const ringingUserIds =
     channel === null ? [] : await ringingTargets(ctx, channel, userId, args.ringingUserIds);
   const now = Date.now();

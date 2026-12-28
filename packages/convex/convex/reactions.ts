@@ -1,10 +1,10 @@
 import { Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { mutation, query } from "./_generated/server";
 import { assertMayParticipate } from "./lib/bans";
 import { emitBotEvent } from "./lib/botEvents";
 import { requireChannelAccess } from "./lib/channels";
+import { mutation, query } from "./lib/functions";
 import { openContent } from "./lib/sealed";
 import { sealString } from "./lib/sse";
 
