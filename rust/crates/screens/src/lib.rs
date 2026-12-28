@@ -1030,7 +1030,6 @@ impl Client {
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
             _ => {}
         }
-        let several = self.has_several();
         let account = self.accounts.account(account)?;
         Some(match pane {
             // Their screens are above.
