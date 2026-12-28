@@ -11,7 +11,7 @@ use super::{Name, Pane};
 use crate::{
     Errand,
     chat::Hint,
-    input::Held,
+    input::{Held, one_line},
     paper::{At, Page, Paper, Typing},
     prose::{Line, lines},
     sections::{Outcome, Part},
@@ -635,7 +635,11 @@ impl Part for Desks {
             chosen,
             is_composing,
         } = typing;
-        let both = held.wrote(text, chosen, is_composing, &known);
+        let mut both = held.wrote(text, chosen, is_composing, &known);
+        if field == 0 {
+            // The title of a note, or a name.
+            both = one_line(both);
+        }
         if both == known || !writes {
             return Outcome::default();
         }

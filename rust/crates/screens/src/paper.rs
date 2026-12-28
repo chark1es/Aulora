@@ -52,6 +52,10 @@ pub struct Page {
     pub buttons: Vec<Button>,
     /// Whether to offer [`FORMATS`] above the keyboard, for the last field.
     pub has_marks: bool,
+    /// The field that someone begins in, with the keyboard open and the caret at its end.
+    /// Follow the first one that comes after the screen was opened, and no other, also not
+    /// after a rotation. Nothing while nobody can write.
+    pub starts_in: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
