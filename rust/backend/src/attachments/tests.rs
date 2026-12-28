@@ -624,6 +624,8 @@ async fn what_nothing_holds_goes_and_its_bytes_wait_for_the_backups() {
         .execute(&mut *backup)
         .await
         .unwrap();
+    // The end of the test waits for every connection.
+    drop(backup);
     // The store refuses once. The next sweep does it.
     world.bucket.fault("DELETE", Fault::Refused);
     world
