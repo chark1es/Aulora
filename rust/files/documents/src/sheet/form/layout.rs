@@ -101,8 +101,10 @@ pub(crate) fn widths(
     let mut free = first;
     let mut own = Vec::new();
     for node in listed(xml, "cols", "col") {
-        let (Some(low), Some(high)) = (number::<u32>(xml, node, "min"), number(xml, node, "max"))
-        else {
+        let (Some(low), Some(high)) = (
+            number::<u32>(xml, node, "min"),
+            number::<u32>(xml, node, "max"),
+        ) else {
             return Err(Refusal("the sheet's columns are unreadable"));
         };
         own.push((low, high, node));
