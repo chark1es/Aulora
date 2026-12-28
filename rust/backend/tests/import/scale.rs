@@ -185,8 +185,8 @@ async fn explained(world: &World, text: &str) -> String {
 }
 
 /// Returns only if nothing has moved for a while: no other statement and not one more
-/// message written. It cancels the statement then, and says which one it was.
-async fn stuck(world: &World, slow: Duration, limit: Duration) -> String {
+/// message written. It says then which statement it was, and which connection has it.
+async fn stuck(world: &World, slow: Duration, limit: Duration) -> (String, Option<i32>) {
     let written = "SELECT last_value FROM message_imports_written";
     let mut last = (0, String::new());
     let mut since = Instant::now();
@@ -210,30 +210,36 @@ async fn stuck(world: &World, slow: Duration, limit: Duration) -> String {
         }
         if since.elapsed() >= limit {
             let Some(now) = now else {
-                return format!("no statement ran for {limit:?}");
+                return (format!("no statement ran for {limit:?}"), None);
             };
-            sqlx::query("SELECT pg_cancel_backend($1)")
-                .bind(now.pid)
-                .execute(&world.pool)
-                .await
-                .unwrap();
-            return format!(
+            let why = format!(
                 "no progress for {limit:?}. This has been running for {:.0} s\n{}",
                 now.seconds, told.1
             );
+            return (why, Some(now.pid));
         }
     }
 }
 
+/// Only once nobody waits for the statement any more. Its error could otherwise be heard
+/// before the reason, and look like a fault of the import.
+async fn cancel(world: &World, pid: Option<i32>) {
+    sqlx::query("SELECT pg_cancel_backend($1)")
+        .bind(pid)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+}
+
 /// Waits for a part of the import, but not for one that hangs.
 async fn guarded<T>(world: &World, work: impl Future<Output = T>) -> T {
-    tokio::select! {
-        done = work => done,
-        why = stuck(world, SLOW, STUCK) => {
-            println!("scale: stopped, {why}");
-            panic!("{why}");
-        }
-    }
+    let (why, pid) = tokio::select! {
+        done = work => return done,
+        why = stuck(world, SLOW, STUCK) => why,
+    };
+    println!("scale: stopped, {why}");
+    cancel(world, pid).await;
+    panic!("{why}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -246,10 +252,11 @@ async fn a_statement_that_hangs_is_stopped_and_shows_its_plan() {
         sqlx::query("SELECT pg_sleep(600) FROM message_imports WHERE channel_id = ANY($1) LIMIT 1")
             .bind(vec!["c0".to_owned()])
             .execute(&world.pool);
-    let why = tokio::select! {
+    let (why, pid) = tokio::select! {
         done = hangs => panic!("{done:?}"),
         why = stuck(&world, Duration::ZERO, Duration::from_secs(2)) => why,
     };
+    cancel(&world, pid).await;
     assert!(why.contains("no progress for 2s"), "{why}");
     assert!(why.contains("pg_sleep"), "{why}");
     // With the first part's channel instead of the parameter.

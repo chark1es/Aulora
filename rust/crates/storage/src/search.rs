@@ -2,12 +2,12 @@
 //! each. They are decrypted into memory when a stream is first searched, so no
 //! token, token hash or word count is visible at rest.
 use crate::{
-    Error, Result, Store,
-    backend::Write,
+    Error, Result, Store, Unicode,
+    backend::{Address, Write},
     cipher::jitter,
     codec::{Reader, Writer},
     projection::{Backfill, Stream},
-    store::SEGMENT,
+    store::{META, SEGMENT},
     tokens::{self, Term},
 };
 use std::{
@@ -362,12 +362,16 @@ pub(crate) struct IndexUpdate {
     added: Vec<(i64, Segment)>,
 }
 
-fn entry(document: Document) -> Entry {
+fn entry(unicode: &dyn Unicode, document: Document) -> Entry {
     let (order, thread, words) = match document.text {
         Some(text) => (
             text.order,
             text.thread,
-            Some(tokens::words(&text.text).into_iter().collect::<Vec<_>>()),
+            Some(
+                tokens::words(unicode, &text.text)
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            ),
         ),
         None => (i64::MIN, None, None),
     };
@@ -384,6 +388,47 @@ fn entry(document: Document) -> Entry {
 }
 
 impl Store {
+    /// What decides which words a text has.
+    fn rules(&self) -> String {
+        let (letters, own) = (self.unicode.version(), tokens::RULES);
+        // Lowercase, and what a letter is, come from the standard library.
+        format!("{own} {:?} {letters}", char::UNICODE_VERSION)
+    }
+
+    fn rules_at(&self) -> Result<Address> {
+        self.address(META, self.scope("device", "")?, "search rules")
+    }
+
+    pub(crate) fn rules_write(&self) -> Result<Write> {
+        self.put(self.rules_at()?, 0, self.rules().as_bytes())
+    }
+
+    /// Drops every index that was built under other rules. A search splits its
+    /// text by the present ones, and would miss messages without saying so.
+    /// The archives start again, so [`Store::search_progress`] says it.
+    pub(crate) fn check_rules(&mut self) -> Result<()> {
+        let stored = self.read(&self.rules_at()?);
+        if matches!(stored, Ok(Some((_, rules))) if rules == self.rules().as_bytes()) {
+            return Ok(());
+        }
+        let mut writes = vec![self.rules_write()?];
+        let names: Vec<String> = self.streams.keys().cloned().collect();
+        for name in names {
+            let state = Stream {
+                backfill: Backfill::default(),
+                ..self.streams[&name].clone()
+            };
+            writes.push(Write::DeleteScope(self.scope("search", &name)?));
+            writes.push(self.stream_write(&name, &state)?);
+            // It is empty in memory from here on, so the old one isn't read,
+            // even if this can't be stored. Then the next start tries again.
+            self.search.reset(&name);
+            self.streams.insert(name, state);
+        }
+        let _ = self.commit(writes);
+        Ok(())
+    }
+
     /// Decrypts the stream's index into memory. The first search does this
     /// too, so call it from a background task to avoid that delay.
     pub fn load_index(&mut self, stream: &str) -> Result<()> {
@@ -468,7 +513,10 @@ impl Store {
         for number in &removed {
             groups.push(channel.segments[number].entries(&replaced));
         }
-        let mut fresh: Vec<Entry> = newest.into_values().map(entry).collect();
+        let mut fresh: Vec<Entry> = newest
+            .into_values()
+            .map(|document| entry(&*self.unicode, document))
+            .collect();
         let mut others: Vec<_> = channel
             .segments
             .iter()
@@ -527,7 +575,7 @@ impl Store {
         limit: usize,
     ) -> Result<Results> {
         self.readable()?;
-        let terms = tokens::query(text);
+        let terms = tokens::query(&*self.unicode, text);
         let limit = limit.min(MAX_HITS);
         let mut results = Results::default();
         if terms.is_empty() || limit == 0 {

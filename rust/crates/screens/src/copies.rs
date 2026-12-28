@@ -11,18 +11,32 @@
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    io::{self, Read as _, Seek as _, SeekFrom},
+    io::{self, Read as _, Seek as _, SeekFrom, Write as _},
     ops::Range,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
+use aulora_client_clean::{Outcome, Piece, Plan, plan};
+
 /// More than anyone asks for at once, so that a wrong number can't fill the memory.
 const LARGEST_PART: u64 = 8 * 1024 * 1024;
 /// While a file is being copied.
 const UNFINISHED: &str = "part";
+/// While a photo or a film is written again without the place where it was taken.
+const CLEANED: &str = "clean";
 /// The small picture of a file.
 const SMALL: &str = "small";
+
+/// A file that is here to stay until the server has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// Its name here.
+    pub source: String,
+    pub size: u64,
+    /// It may say where it was taken, and that couldn't be taken out.
+    pub asks: bool,
+}
 
 pub struct Copies {
     root: PathBuf,
@@ -41,6 +55,79 @@ fn too_large() -> io::Error {
 
 fn wrong() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidInput)
+}
+
+/// Takes the place and the camera out of a photo or a film, and says how large it is then, and
+/// whether someone has to be asked because that didn't work.
+fn clean(path: &Path) -> io::Result<(u64, bool)> {
+    let mut file = File::options().read(true).write(true).open(path)?;
+    let size = file.metadata()?.len();
+    let plan = match plan(&mut file)? {
+        Outcome::Other | Outcome::Clean(_) => return Ok((size, false)),
+        Outcome::Uncleanable(..) => return Ok((size, true)),
+        Outcome::Cleaned(plan) => plan,
+    };
+    if plan.size() == size && stays_in_place(&plan) {
+        // A long film isn't written twice.
+        replace(&mut file, &plan)?;
+    } else {
+        let cleaned = path.with_extension(CLEANED);
+        let written = write(&mut file, &plan, &cleaned).and_then(|()| fs::rename(&cleaned, path));
+        if written.is_err() {
+            let _ = fs::remove_file(&cleaned);
+        }
+        written?;
+    }
+    // Nobody should have to believe that it worked.
+    let again = aulora_client_clean::plan(&mut File::open(path)?)?;
+    Ok((plan.size(), !matches!(again, Outcome::Clean(_))))
+}
+
+/// Whether everything that is kept is where it was.
+fn stays_in_place(plan: &Plan) -> bool {
+    let mut at = 0;
+    plan.pieces().iter().all(|piece| {
+        let stays = !matches!(piece, Piece::Keep(range) if range.start != at);
+        at += piece.size();
+        stays
+    })
+}
+
+fn replace(file: &mut File, plan: &Plan) -> io::Result<()> {
+    let mut at = 0;
+    for piece in plan.pieces() {
+        if !matches!(piece, Piece::Keep(_)) {
+            file.seek(SeekFrom::Start(at))?;
+            put(file, piece)?;
+        }
+        at += piece.size();
+    }
+    Ok(())
+}
+
+fn write(from: &mut File, plan: &Plan, path: &Path) -> io::Result<()> {
+    let mut to = File::create(path)?;
+    for piece in plan.pieces() {
+        if let Piece::Keep(range) = piece {
+            from.seek(SeekFrom::Start(range.start))?;
+            let copied = io::copy(&mut io::Read::by_ref(from).take(piece.size()), &mut to)?;
+            if copied != piece.size() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        } else {
+            put(&mut to, piece)?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes what isn't of the original.
+fn put(to: &mut File, piece: &Piece) -> io::Result<()> {
+    match piece {
+        Piece::Keep(_) => Ok(()),
+        Piece::New(bytes) => to.write_all(bytes),
+        Piece::Zeros(count) => io::copy(&mut io::repeat(0).take(*count), to).map(|_| ()),
+    }
 }
 
 /// Also fine if it wasn't there.
@@ -70,8 +157,8 @@ impl Copies {
         is_name(source).then(|| folder.join(source))
     }
 
-    /// Copies what another app hands over, and returns its name here and its size. `owner` is
-    /// the name of the account's store. `random` makes the name, so that no copy ever takes the
+    /// Copies what another app hands over, without the place where a photo or a film was taken.
+    /// `owner` is the name of the account's store. `random` makes the name, so that no copy ever takes the
     /// place of another. Fails with [`io::ErrorKind::FileTooLarge`] after `most` bytes, because
     /// a stream can be endless.
     pub fn take(
@@ -80,7 +167,7 @@ impl Copies {
         from: impl io::Read,
         most: u64,
         random: [u8; 16],
-    ) -> io::Result<(String, u64)> {
+    ) -> io::Result<Kept> {
         self.make(owner, random, |part| {
             // One more, to tell a file that just fits from one that doesn't.
             let mut from = from.take(most.saturating_add(1));
@@ -101,7 +188,7 @@ impl Copies {
         from: &Path,
         most: u64,
         random: [u8; 16],
-    ) -> io::Result<(String, u64)> {
+    ) -> io::Result<Kept> {
         self.make(owner, random, |part| {
             if fs::metadata(from)?.len() > most {
                 return Err(too_large());
@@ -115,22 +202,24 @@ impl Copies {
         owner: &str,
         random: [u8; 16],
         copy: impl FnOnce(&Path) -> io::Result<u64>,
-    ) -> io::Result<(String, u64)> {
+    ) -> io::Result<Kept> {
         let source: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let path = self.path(owner, &source).ok_or_else(wrong)?;
         fs::create_dir_all(path.parent().ok_or_else(wrong)?)?;
         // Before the file is there, so that nobody takes it for an old one.
         self.fresh().insert(source.clone());
         let part = path.with_extension(UNFINISHED);
-        let copied = copy(&part).and_then(|size| {
+        let copied = copy(&part).and_then(|_| {
+            let cleaned = clean(&part)?;
             fs::rename(&part, &path)?;
-            Ok(size)
+            Ok(cleaned)
         });
         if copied.is_err() {
             let _ = fs::remove_file(&part);
             self.fresh().remove(&source);
         }
-        Ok((source, copied?))
+        let (size, asks) = copied?;
+        Ok(Kept { source, size, asks })
     }
 
     /// Keeps the small picture of a copy.
@@ -253,7 +342,7 @@ mod tests {
     fn a_copy_is_read_in_parts_after_the_original_is_gone() {
         let (phone, content) = (Phone::new("parts"), b"a film in three parts");
         let (copies, picked) = (phone.copies(), phone.picked(content));
-        let (source, size) = copies.take_file(MIRA, &picked, MOST, [7; 16]).unwrap();
+        let Kept { source, size, .. } = copies.take_file(MIRA, &picked, MOST, [7; 16]).unwrap();
         assert_eq!(size, content.len() as u64);
         fs::remove_file(picked).unwrap();
         // Another run of the app finds it by its name.
@@ -272,13 +361,96 @@ mod tests {
         assert_eq!(copies.read(THEO, &source, false, 0..8), None);
     }
 
+    const PLACE: &[u8] = b"52.5163 north, 13.3777 east";
+
+    fn joined(parts: &[&[u8]]) -> Vec<u8> {
+        parts.concat()
+    }
+
+    fn png(notes: &[&[u8]]) -> Vec<u8> {
+        // Nobody looks at the checksums of what stays as it is.
+        let chunk = |name: &[u8], body: &[u8]| {
+            joined(&[&(body.len() as u32).to_be_bytes(), name, body, &[0; 4]])
+        };
+        let notes: Vec<u8> = notes.iter().flat_map(|one| chunk(b"tEXt", one)).collect();
+        joined(&[
+            b"\x89PNG\r\n\x1a\n",
+            &chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]),
+            &notes,
+            &chunk(b"IDAT", b"pixels"),
+            &chunk(b"IEND", b""),
+        ])
+    }
+
+    fn film(notes: &[u8]) -> Vec<u8> {
+        let part = |name: &[u8], body: &[u8]| {
+            joined(&[&(body.len() as u32 + 8).to_be_bytes(), name, body])
+        };
+        let movie = joined(&[&part(b"mvhd", &[0; 100]), &part(b"udta", notes)]);
+        joined(&[
+            &part(b"ftyp", b"isom\0\0\0\0isom"),
+            &part(b"moov", &movie),
+            &part(b"mdat", b"every picture"),
+        ])
+    }
+
+    /// Whether anything in this folder still says the place, whatever its name is.
+    fn says_the_place(phone: &Phone) -> bool {
+        let folder = phone.0.join("app").join(MIRA);
+        let files = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap());
+        let mut contents = files.map(|entry| fs::read(entry.path()).unwrap());
+        contents.any(|content| content.windows(PLACE.len()).any(|part| part == PLACE))
+    }
+
+    #[test]
+    fn a_copy_doesnt_say_where_it_was_made() {
+        let phone = Phone::new("place");
+        let copies = phone.copies();
+        let note = joined(&[&9_u16.to_be_bytes(), b"\xa9xyz", PLACE]);
+        // A picture gets shorter. In a film, everything stays where it was.
+        let (photo, movie) = (png(&[PLACE]), film(&note));
+        for (at, content, size) in [(1, &photo, png(&[]).len()), (2, &movie, movie.len())] {
+            let picked = phone.picked(content);
+            let kept = copies.take_file(MIRA, &picked, u64::MAX, [at; 16]).unwrap();
+            assert_eq!((kept.size, kept.asks), (size as u64, false));
+            let there = copies.read(MIRA, &kept.source, false, 0..kept.size);
+            assert!(
+                there
+                    .unwrap()
+                    .windows(6)
+                    .any(|part| part == b"pixels" || part == b"pictur")
+            );
+            // The original is somebody else's, and stays as it is.
+            assert_eq!(&fs::read(picked).unwrap(), content);
+        }
+        assert!(!says_the_place(&phone));
+        assert_eq!(phone.count(MIRA), 2);
+        // The same from another app.
+        let kept = copies.take(MIRA, &photo[..], u64::MAX, [3; 16]).unwrap();
+        assert!(!kept.asks && !says_the_place(&phone));
+    }
+
+    #[test]
+    fn someone_is_asked_about_what_can_not_be_cleaned() {
+        let phone = Phone::new("asks");
+        let photo = png(&[PLACE]);
+        let cut = phone.picked(&photo[..photo.len() - 20]);
+        let kept = phone.copies().take_file(MIRA, &cut, u64::MAX, [1; 16]);
+        assert!(kept.unwrap().asks);
+        // Nobody has to answer for a text.
+        let text = phone.picked(b"a letter");
+        let kept = phone.copies().take_file(MIRA, &text, u64::MAX, [2; 16]);
+        assert!(!kept.unwrap().asks);
+    }
+
     #[test]
     fn a_small_picture_goes_with_its_file() {
         let phone = Phone::new("small");
         let copies = phone.copies();
-        let (source, _) = copies
+        let source = copies
             .take_file(MIRA, &phone.picked(b"large"), MOST, [1; 16])
-            .unwrap();
+            .unwrap()
+            .source;
         copies.add_small(MIRA, &source, b"small").unwrap();
         assert_eq!(copies.read(MIRA, &source, true, 0..5).unwrap(), b"small");
         assert_eq!(copies.read(MIRA, &source, false, 0..5).unwrap(), b"large");
@@ -293,15 +465,22 @@ mod tests {
         let phone = Phone::new("start");
         let earlier = phone.copies();
         let picked = phone.picked(b"film");
-        let [kept, left] =
-            [1, 2].map(|n| earlier.take_file(MIRA, &picked, MOST, [n; 16]).unwrap().0);
+        let [kept, left] = [1, 2].map(|n| {
+            earlier
+                .take_file(MIRA, &picked, MOST, [n; 16])
+                .unwrap()
+                .source
+        });
         earlier.add_small(MIRA, &left, b"small").unwrap();
         // The app ended in the middle of this one.
         let half = format!("{}.{UNFINISHED}", "ab".repeat(16));
         fs::write(phone.0.join("app").join(MIRA).join(half), b"fi").unwrap();
 
         let copies = phone.copies();
-        let (new, _) = copies.take_file(MIRA, &picked, MOST, [3; 16]).unwrap();
+        let new = copies
+            .take_file(MIRA, &picked, MOST, [3; 16])
+            .unwrap()
+            .source;
         copies.keep_only(MIRA, &BTreeSet::from([kept.clone()]));
         assert_eq!(phone.count(MIRA), 2);
         for source in [&kept, &new] {
@@ -354,7 +533,7 @@ mod tests {
     fn a_stream_is_copied_up_to_the_largest_size() {
         let phone = Phone::new("stream");
         let copies = phone.copies();
-        let (source, size) = copies.take(MIRA, &b"film"[..], 4, [1; 16]).unwrap();
+        let Kept { source, size, .. } = copies.take(MIRA, &b"film"[..], 4, [1; 16]).unwrap();
         assert_eq!(size, 4);
         assert_eq!(copies.read(MIRA, &source, false, 0..4).unwrap(), b"film");
         // An endless one, and a file that is one byte too large.

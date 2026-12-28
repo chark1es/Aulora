@@ -6,6 +6,7 @@ bind! { Context => "android.content.Context",
     methods {
         fn get_application_context() -> Context,
         fn get_assets() -> AssetManager,
+        fn get_cache_dir() -> File,
         fn get_content_resolver() -> ContentResolver,
         fn get_main_executor() -> Executor,
         fn get_no_backup_files_dir() -> File,
@@ -22,20 +23,36 @@ bind! { Executor => "java.util.concurrent.Executor", }
 
 bind! { ComponentName => "android.content.ComponentName", }
 
+bind! { Parcelable => "android.os.Parcelable", }
+
 bind! { Intent => "android.content.Intent",
+    is_instance_of = { Parcelable },
     constructors { fn new() },
     methods {
         fn add_category(category: JString) -> Intent,
+        fn add_flags(flags: jint) -> Intent,
+        static fn create_chooser(target: Intent, title: JCharSequence) -> Intent,
         fn get_action() -> JString,
         fn get_clip_data() -> ClipData,
         fn get_data() -> Uri,
+        fn get_char_sequence_extra(name: JString) -> JCharSequence,
         fn get_data_string() -> JString,
+        fn get_flags() -> jint,
         fn get_int_extra(name: JString, missing: jint) -> jint,
         fn put_flag {
             sig = (name: JString, value: jboolean) -> Intent,
             name = "putExtra",
         },
+        fn put_item {
+            sig = (name: JString, value: Parcelable) -> Intent,
+            name = "putExtra",
+        },
+        fn put_items {
+            sig = (name: JString, value: Parcelable[]) -> Intent,
+            name = "putExtra",
+        },
         fn set_action(action: JString) -> Intent,
+        fn set_clip_data(clip: ClipData),
         fn set_class_name(package: Context, class: JString) -> Intent,
         fn set_data(address: Uri) -> Intent,
         fn set_type(mime: JString) -> Intent,
@@ -43,6 +60,7 @@ bind! { Intent => "android.content.Intent",
 }
 
 bind! { Uri => "android.net.Uri",
+    is_instance_of = { Parcelable },
     methods {
         fn get_authority() -> JString,
         fn get_scheme() -> JString,
@@ -91,6 +109,7 @@ bind! { ClipData => "android.content.ClipData",
     methods {
         fn get_item_at(place: jint) -> ClipDataItem,
         fn get_item_count() -> jint,
+        static fn new_raw_uri(label: JCharSequence, address: Uri) -> ClipData,
         static fn new_plain_text(label: JCharSequence, text: JCharSequence) -> ClipData,
     },
 }

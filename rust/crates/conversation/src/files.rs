@@ -461,6 +461,10 @@ impl Files {
         self.files.iter_mut().find(|file| file.number == number)
     }
 
+    pub(crate) fn has(&self, number: u64) -> bool {
+        self.files.iter().any(|file| file.number == number)
+    }
+
     pub(crate) fn picked(&mut self, number: u64, picked: Picked, step: &mut Step) {
         let largest = self.largest;
         // An answer to an earlier start is about another file.

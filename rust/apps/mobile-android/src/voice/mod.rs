@@ -35,6 +35,7 @@ const END: &str = "end";
 
 // Values of public constants in the Android SDK.
 const AUDIO_SERVICE: &str = "audio";
+const FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK: jint = 2;
 const FOREGROUND_SERVICE_TYPE_MICROPHONE: jint = 128;
 /// Whatever the manifest says.
 const FOREGROUND_SERVICE_TYPE_MANIFEST: jint = -1;
@@ -180,7 +181,7 @@ pub fn begin(env: &mut Env, id: jlong, service: &Service) -> Result<()> {
     let started = notification::build(env, context, Phase::Live).and_then(|notification| {
         // Android 11 brought the type for the microphone.
         let kind = if since(30) {
-            FOREGROUND_SERVICE_TYPE_MICROPHONE
+            FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK | FOREGROUND_SERVICE_TYPE_MICROPHONE
         } else {
             FOREGROUND_SERVICE_TYPE_MANIFEST
         };

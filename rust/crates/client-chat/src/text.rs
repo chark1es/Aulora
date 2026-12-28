@@ -10,13 +10,26 @@ pub enum Unsendable {
     TooLong(usize),
 }
 
-/// The server's rule for a message without attachments.
+/// The server's idea of a blank.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// What of a draft to send or to save, as in 1.x: without the blanks at its
+/// end. Completing a name leaves one. Those at the start can mean code. Keep
+/// the draft as it was typed until the server has the text.
+pub fn trimmed(draft: &str) -> &str {
+    draft.trim_end_matches(is_blank)
+}
+
+/// The server's rule for a message without attachments. Give it what
+/// [`trimmed`] left.
 pub fn check(body: &str) -> Result<(), Unsendable> {
     let length = body.encode_utf16().count();
     if length > MAX_BODY {
         return Err(Unsendable::TooLong(length - MAX_BODY));
     }
-    if body.chars().all(|c| c.is_whitespace() || c == '\u{feff}') {
+    if body.chars().all(is_blank) {
         return Err(Unsendable::Empty);
     }
     Ok(())
@@ -194,6 +207,23 @@ mod tests {
             // A link takes the comma with it here, as on the server.
             assert_eq!(found.trim_end(), prose_of.trim_end(), "{body:?}");
         }
+    }
+
+    #[test]
+    fn blanks_at_the_end_arent_sent() {
+        for (draft, body) in [
+            ("hi @Theo Park ", "hi @Theo Park"),
+            ("  code \n\n", "  code"),
+            ("a\u{a0}\u{feff}", "a"),
+            ("a  b", "a  b"),
+            (" \u{feff}\n", ""),
+        ] {
+            assert_eq!(trimmed(draft), body, "{draft:?}");
+        }
+        assert_eq!(check(trimmed(" \n ")), Err(Unsendable::Empty));
+        // They don't make a text too long either.
+        let long = format!("{}  ", "a".repeat(MAX_BODY));
+        assert_eq!(check(trimmed(&long)), Ok(()));
     }
 
     #[test]

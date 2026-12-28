@@ -47,13 +47,21 @@ const OFTEN: u64 = 4 << 20;
 const DOWNLOADS: &str = "content://media/external/downloads";
 const UNSAVED: &str = "Couldn’t save the file. This phone may have no room for it.";
 
+/// Who has a file that someone picked.
+pub enum Held {
+    /// Another app has it.
+    App(Global<Uri<'static>>),
+    /// The camera app has just written it for this one. It goes as soon as it is read.
+    Camera(PathBuf),
+}
+
 /// A file that someone picked, and for whom.
 pub struct Chosen {
     pub account: u64,
     /// The number that the client gave it.
     pub file: u64,
     pub owner: String,
-    pub from: Global<Uri<'static>>,
+    pub from: Held,
     /// The largest size that the server takes, as far as it is known.
     pub most: Option<u64>,
     /// Names the copy.
@@ -73,6 +81,8 @@ pub struct Saving {
 pub enum Done {
     Fetching(u64, u64, Fetched),
     Picked(u64, u64, Picked),
+    /// It may say where it was taken, so someone has to decide.
+    Asks(u64, u64, Picked),
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
@@ -205,7 +215,10 @@ impl Files {
                 let about = self.picks.borrow_mut().remove(&(account, file));
                 let about = about.unwrap_or_default();
                 match copy {
-                    Ok((source, size)) => Done::Picked(account, file, about.picked(source, size)),
+                    Ok(kept) => {
+                        let done = if kept.asks { Done::Asks } else { Done::Picked };
+                        done(account, file, about.picked(kept.source, kept.size))
+                    }
                     Err(lost) => Done::Lost(account, file, lost),
                 }
             }
@@ -385,7 +398,11 @@ impl Desk {
 
     /// Opens a file. A picture is read at once, for a small one that others see first.
     fn prepare(self: &Arc<Self>, chosen: &Chosen) -> std::result::Result<(About, Source), Lost> {
-        let (mut about, file) = self.open(&chosen.from).ok_or(Lost::Unreadable)?;
+        let opened = match &chosen.from {
+            Held::App(from) => self.open(from),
+            Held::Camera(path) => taken(path),
+        };
+        let (mut about, file) = opened.ok_or(Lost::Unreadable)?;
         let mime = about.mime.clone().unwrap_or_default();
         let is_small = about.size.is_some_and(|size| size < LARGEST_PICTURE);
         let mut from = Foreign {
@@ -498,6 +515,20 @@ impl Desk {
         found.close(env)?;
         Ok(about)
     }
+}
+
+/// Opens a photo that has been taken. Its name goes at once, and the photo itself once it has
+/// been read.
+fn taken(path: &Path) -> Option<(About, File)> {
+    let file = File::open(path).ok()?;
+    let _ = fs::remove_file(path);
+    let about = About {
+        name: Some("Photo.jpg".into()),
+        size: Some(file.metadata().ok()?.len()),
+        mime: Some("image/jpeg".into()),
+        ..About::default()
+    };
+    Some((about, file))
 }
 
 /// The name of a photo once it is a JPEG.

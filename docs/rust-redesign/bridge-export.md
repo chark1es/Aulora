@@ -48,7 +48,8 @@ file, see [If a backup fails](../../apps/docs/content/backups.md#if-a-backup-fai
 
 **A 1.x server restored from `convex.zip` starts frozen,** because the snapshot contains the
 freeze. Run `bridge unfreeze` on it before `setup` or any sign-in. The
-[rehearsal](bridge-rehearsal.md) shows the whole path.
+[rehearsal](bridge-rehearsal.md) shows the whole path, and [the first real move](first-move.md) is a
+checklist for a server that people use.
 
 To go back before traffic has switched, run `bridge gate off`, `bridge unfreeze` and
 `docker compose up -d`. Writes reopen and held jobs return with their original time. A job
@@ -95,6 +96,9 @@ without any:
    (900 seconds), it warns and holds them. New pushes and emails never count.
 2. It pauses scheduled actions. New ones wait, and running ones finish. Writes still work.
 3. It freezes the server, then holds every job that is left.
+
+Each of these reads the list of jobs, in which Convex keeps the finished ones for a week. That is one for each
+message and more, and it is read in pages of 200 inside the engine.
 
 **No held job is lost by a rollback.** A mutation that the freeze refuses left nothing behind,
 so it is held and runs again. Scheduled actions are waiting, not cut short, so no push or email

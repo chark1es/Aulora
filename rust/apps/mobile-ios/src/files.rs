@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
@@ -15,6 +16,7 @@ use aulora_account::Bytes;
 use aulora_screens::{
     Client,
     chores::{Done as Helped, Goal, Helper, Loaded, Source},
+    copies::Kept,
     files::{Chore, Fetched, Lost, Picked, Read},
     pictures::{Key, Pictures},
 };
@@ -41,6 +43,8 @@ type Number = (u64, u64);
 /// For the main thread, which hands it to the client or shows it.
 pub enum Done {
     Picked(u64, u64, Picked),
+    /// It may say where it was taken, so someone has to decide.
+    Asks(u64, u64, Picked),
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
@@ -83,6 +87,20 @@ struct Pick {
     said: Option<u8>,
     /// Once it is in the app: its kind, its shape, and the size of its small picture.
     about: Option<(String, Option<(u32, u32)>, Option<u64>)>,
+}
+
+/// A film keeps its form. Where it was taken goes when `Helper` makes the copy that stays.
+fn take_film(from: &Path, into: &Path) -> Result<About, Lost> {
+    // Both share their place on the disk, so even a long one takes no time.
+    fs::copy(from, into).map_err(|why| match why.kind() {
+        ErrorKind::StorageFull => Lost::Full,
+        _ => Lost::Unreadable,
+    })?;
+    Ok(About {
+        mime: kind_of(from),
+        shape: None,
+        small: None,
+    })
 }
 
 impl Pick {
@@ -130,12 +148,15 @@ fn kind_of(name: &Path) -> String {
     )
 }
 
-/// The name of a photo with the ending that fits what became of it.
+/// The name of a photo or a film with the ending that fits what became of it.
 fn with_ending(name: &str, mime: &str) -> String {
     let ending = match mime {
         "image/png" => "png",
         "image/gif" => "gif",
         "image/webp" => "webp",
+        "video/mp4" => "mp4",
+        "video/x-m4v" => "m4v",
+        mime if mime.starts_with("video/") => "mov",
         _ => "jpg",
     };
     format!("{name}.{ending}")
@@ -198,12 +219,15 @@ impl Files {
 
     // Files on their way into a message.
 
-    /// Gets a photo out of the library, or out of iCloud first.
+    /// Gets a photo or a film out of the library, or out of iCloud first.
     pub fn take_photo(&self, number: Number, name: String, photo: &NSItemProvider) {
-        let kind = NSString::from_str(pick::PICTURE);
+        // What moves in a Live Photo isn't sent, so that one is a picture.
+        let has = |kind: &str| photo.hasItemConformingToTypeIdentifier(&NSString::from_str(kind));
+        let is_film = !has(pick::PICTURE);
+        let kind = if is_film { pick::FILM } else { pick::PICTURE };
         let into = self.fresh();
         let mut pick = Pick::new(name);
-        if !photo.hasItemConformingToTypeIdentifier(&kind) {
+        if !has(kind) {
             self.picks.borrow_mut().insert(number, pick);
             let taken = Found::Taken(number, into, Err(Lost::Unreadable));
             let _ = self.sender.send(taken);
@@ -215,13 +239,16 @@ impl Files {
             // SAFETY: a valid URL or null, for the whole call. Its file is gone after that.
             let from = unsafe { url.as_ref() }.and_then(|url| url.to_file_path());
             let about = match from {
-                Some(from) => image::take_photo(&from, &into).ok_or(Lost::Unreadable),
+                Some(from) if is_film => take_film(&from, &into),
+                Some(from) => image::take_photo(&from, &into)
+                    .map(About::from)
+                    .ok_or(Lost::Unreadable),
                 None => Err(Lost::Unreachable),
             };
-            let about = about.map(About::from);
             let _ = sender.send(Found::Taken(number, into.clone(), about));
             turn::wake(wake);
         });
+        let kind = NSString::from_str(kind);
         // SAFETY: the block has only what can go to another thread, and it is copied.
         let progress = unsafe {
             photo.loadFileRepresentationForTypeIdentifier_completionHandler(&kind, &ready)
@@ -327,9 +354,9 @@ impl Files {
         None
     }
 
-    fn picked(&self, number: Number, copy: Result<(String, u64), Lost>) -> Option<Done> {
+    fn picked(&self, number: Number, copy: Result<Kept, Lost>) -> Option<Done> {
         let pick = self.picks.borrow_mut().remove(&number);
-        let (source, size) = match copy {
+        let Kept { source, size, asks } = match copy {
             Ok(copy) => copy,
             Err(lost) => return Some(Done::Lost(number.0, number.1, lost)),
         };
@@ -337,7 +364,8 @@ impl Files {
         let (name, about) = pick.map_or((String::new(), None), |pick| (pick.name, pick.about));
         let (mime, shape, thumbnail_size) =
             about.unwrap_or_else(|| ("application/octet-stream".into(), None, None));
-        let is_photo = Path::new(&name).extension().is_none() && mime.starts_with("image/");
+        let is_seen = mime.starts_with("image/") || mime.starts_with("video/");
+        let is_photo = Path::new(&name).extension().is_none() && is_seen;
         let picked = Picked {
             source,
             name: if is_photo {
@@ -351,7 +379,8 @@ impl Files {
             dimensions: shape.map(|(wide, high)| format!("{wide}x{high}")),
             thumbnail_size,
         };
-        Some(Done::Picked(number.0, number.1, picked))
+        let done = if asks { Done::Asks } else { Done::Picked };
+        Some(done(number.0, number.1, picked))
     }
 
     // Files of messages.
