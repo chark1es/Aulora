@@ -468,8 +468,9 @@ Compose starts a short root bootstrap to assign the discovery directory, setup
 state directory and their existing output files to the image's `aulora` user,
 UID/GID 10001. It then drops to that user, removes all capabilities and prevents
 privilege escalation before running deployment or initialization. The image
-defaults to `aulora` when run directly. After building it, check volume access
-and the worker's privileges:
+defaults to `aulora` when run directly. The backup runner starts the same way to
+take over its volume. After building the setup image, check volume access and
+the worker's privileges:
 
 ```sh
 bash infra/docker/setup/test/volume-permissions.sh aulora-setup:local

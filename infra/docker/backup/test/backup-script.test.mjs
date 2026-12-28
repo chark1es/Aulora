@@ -8,6 +8,21 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
+test("both Compose files let the bootstrap give the volume to the runner", () => {
+  const read = (file) => readFileSync(join(root, "infra/docker", file), "utf8");
+  for (const file of ["docker-compose.yml", "docker-compose.coolify.yml"]) {
+    const [, service] = /^ {2}backup:\n((?: {4}.*\n| *\n)+)/m.exec(read(file));
+    assert.match(service, /^ {4}user: "0:0"$/m, file);
+    assert.match(service, /^ {6}- backup-data:\/backup$/m, file);
+    // Another entrypoint would run the backup itself as root.
+    assert.doesNotMatch(service, /^ {4}(entrypoint|command):/m, file);
+  }
+  assert.match(
+    read("backup/backup.Dockerfile"),
+    /^ENTRYPOINT \["\/app\/backup\/bootstrap\.sh", "\/app\/backup\/entrypoint\.sh"\]$/m,
+  );
+});
+
 test("a volume the runner cannot write to is reported by name", {
   skip: process.platform === "win32",
 }, () => {

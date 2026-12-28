@@ -43,13 +43,8 @@ docker run --rm --entrypoint cp -v aulora_backup-data:/from:ro -v "$PWD/export:/
   postgres:17-alpine -a "/from/bridge/<time>/." /to/
 ```
 
-A `backup-data` volume made by an older release belongs to root, and the export then stops with
-a permission error. Give it to the runner once:
-
-```sh
-docker compose --profile backups run --rm --no-deps --user 0 --entrypoint chown backup \
-  -R aulora:aulora /backup
-```
+The runner takes over a `backup-data` volume that an older release made. With your own Compose
+file, see [If a backup fails](../../apps/docs/content/backups.md#if-a-backup-fails).
 
 **A 1.x server restored from `convex.zip` starts frozen,** because the snapshot contains the
 freeze. Run `bridge unfreeze` on it before `setup` or any sign-in.

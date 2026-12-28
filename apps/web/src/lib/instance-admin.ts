@@ -138,7 +138,7 @@ export interface BackupProblem {
 export function backupProblemText(problem: BackupProblem): string {
   const since = formatTimestamp(problem.since);
   if (problem.kind === "missed") {
-    return `No result from the backup runner since the night of ${since}. There may be no backup from then on. On the server, check: docker compose logs backup`;
+    return `No result from the backup runner since the night of ${since}. There may be no backup from then on. On the server, run "docker compose --profile backups up -d --no-deps backup", which also updates an old runner, and check "docker compose logs backup".`;
   }
   const reason = problem.message ?? "the runner gave no reason; see docker compose logs backup";
   return `The backup of ${since} failed: ${reason}`;
@@ -178,7 +178,7 @@ export function backupRequestState(
   if (runner.seenAt === null) {
     return {
       allowed: false,
-      note: "No backup runner takes requests here. Start it, or update it together with the server: docker compose --profile backups up -d",
+      note: "No backup runner takes requests here. Start it, or update it together with the server: docker compose --profile backups up -d --no-deps backup",
     };
   }
   if (now - runner.seenAt > RUNNER_SILENT_MS) {
