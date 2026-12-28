@@ -143,7 +143,7 @@ impl FileView {
         self.call(cx, |drive, now| drive.read_version(&id, base, now));
     }
 
-    pub(super) fn close_both(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_both(&mut self, cx: &mut App) {
         let Some(both) = self.both.take() else { return };
         if let Sides::Pictures(views) = both.sides {
             self.files.update(cx, |files, cx| {

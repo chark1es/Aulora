@@ -10,6 +10,7 @@ What isn't saved yet, and when others were faster, is in [`aulora-client-files`]
 | --- | --- |
 | [`look`](src/look.rs) | What a file holds as lines and tables, and which step a change of a line, a cell or a text is |
 | [`find`](src/find.rs) | Where words are in a text, in lines and in cells, and how far somebody is among them |
+| [`compare`](src/compare.rs) | Two versions side by side: where they differ, who has changed it since the version that both come from, and the steps that make one of both |
 | [`grid`](src/grid.rs) | Where the rows and columns of a table are: sizes, hidden ones, those that stay in sight, cells shown as one, and where scrolling and the keyboard lead |
 | [`canvas`](src/canvas.rs) | The shapes of a slide: which one is under the pointer, how it moves, grows, turns and is painted, by the pointer or the keyboard, and what to say about it |
 | [`format`](src/format.rs) | How a whole line or cell looks: bold and the like, headings, lists, and which side it is on |
@@ -31,3 +32,17 @@ What isn't saved yet, and when others were faster, is in [`aulora-client-files`]
 
 **A turned or cut picture** makes one version, however often somebody turned it. Say `picture::EARLIER` before they save:
 what they cut away can still be seen in the history by whoever can open the file.
+
+## One version of two
+
+`Comparison::new` takes both versions as wholes, and the one that both come from, `Compared::base`. Without that one
+nobody can say who has changed something, so every place needs a choice.
+
+1. Begin with `first_picks`. A change that only one side has made is chosen, so whoever just saves loses nobody's work.
+   Where both have changed the same, somebody has to say.
+2. Read out `spoken` for the change that somebody is at. It has the number, the place, who has changed it, both sides
+   and the choice.
+3. `decision` is what to send, or what is missing. If all is taken from one side, that very version is kept, with
+   everything that isn't compared. Otherwise it is `Decision::Edited`: the server puts the steps over one side.
+4. Name exactly the two versions that were compared. If either has moved on, the server changes nothing. Compare the
+   newest ones then, and `carry` the choices over: they stay where both sides still say the same.

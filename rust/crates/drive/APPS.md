@@ -55,7 +55,7 @@ Nothing is chosen beforehand, and going away means no.
 | **They add a file where others can read it** (`others_read`), or over one that others read | Look at the original first, with `aulora-client-clean`. Give what it says to `Telling`, and show `Telling::ask` until it is `None` | Send what `Telling::takes` says. No byte leaves before that |
 | **They move or share a picture that is here** | `Say::Asks` with the number of the change. Show `Drive::asks` | `Drive::answer`. After `Take::Clean`, `Say::Saved` names the copy: say that there are two files now |
 | **They have typed something, and others were faster** | `Sheet::stop`, and what they did | `go_on`, or `save_beside` |
-| **Two versions wait** | That they do. Deciding is for the desktop in 2.0 | |
+| **Two versions wait** | That they do. Deciding is for the desktop in 2.0. For another app: `Drive::read_both` and the version that both come from, then `aulora_client_edit::compare` | `Drive::decide` |
 | **They link a file with Google Drive** | `Google::terms` in full, and `link::depth` of `Google::history`: how many versions there are, and how many more Aulora can keep. `Drive::ask_terms` asks for both | `link_pick` |
 | **A link has stopped** | The reasons in `DriveLink`, and `link::offers` | `decide_link` |
 | **They end a link** | Only if `link::ends` gives something: a button `link::END`, and then all of `Ends::text` with its two buttons. Ask `Drive::look_at_link` when it opens, and draw it again when `Say::File` comes. If the server refuses, more is open by now: leave it on screen | `decide_link` with `Ends::step` of what is on screen. Afterwards say `link::HAS_ENDED` |

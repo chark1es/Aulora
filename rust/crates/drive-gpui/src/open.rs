@@ -191,6 +191,7 @@ impl FileView {
             cx.subscribe(&files, |this, _, heard: &Heard, cx| this.hear(&heard.0, cx)),
             cx.on_release(|this, cx| {
                 this.forget_frame(cx);
+                this.close_both(cx);
                 this.give_up(cx);
                 let (id, picture) = (this.id.clone(), this.picture);
                 this.files.update(cx, |files, cx| {
