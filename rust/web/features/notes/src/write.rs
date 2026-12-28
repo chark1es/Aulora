@@ -284,15 +284,64 @@ impl Writer {
     }
 }
 
-const MARKS: [(Icon, &str, Mark); 7] = [
-    (icons::BOLD, "Bold", Mark::Bold),
-    (icons::ITALIC, "Italic", Mark::Italic),
-    (icons::TYPE, "Heading", Mark::Heading),
-    (icons::LIST, "List", Mark::List),
-    (icons::CHECK, "Checklist", Mark::Ticks),
-    (icons::QUOTE, "Quote", Mark::Quote),
-    (icons::CODE, "Code", Mark::Code),
+/// The icon on the button, its name, what it does, and its key together with
+/// Control or Command. Those of 1.x.
+const MARKS: [(Icon, &str, Mark, &str); 9] = [
+    (icons::BOLD, "Bold", Mark::Bold, "B"),
+    (icons::ITALIC, "Italic", Mark::Italic, "I"),
+    (icons::TYPE, "Heading", Mark::Heading, ""),
+    (icons::LIST, "List", Mark::List, "Shift+8"),
+    (icons::NUMBERED, "Numbered list", Mark::Numbers, "Shift+7"),
+    (icons::CHECK, "Checklist", Mark::Ticks, ""),
+    (icons::QUOTE, "Quote", Mark::Quote, ""),
+    (icons::CODE, "Code", Mark::Code, "E"),
+    (icons::LINK, "Link", Mark::Link, "K"),
 ];
+/// The browser has the keys for these itself.
+const STEPS: [(Icon, &str, &str, &str); 2] = [
+    (icons::UNDO, "Undo", "undo", "Z"),
+    (icons::REDO, "Redo", "redo", "Shift+Z"),
+];
+
+fn key_of(event: &KeyboardEvent) -> String {
+    // Shift changes what a digit writes, and the keyboard decides into what.
+    let code = event.code();
+    let key = match code.strip_prefix("Digit") {
+        Some(digit) => digit.to_owned(),
+        None => event.key().to_uppercase(),
+    };
+    let shift = if event.shift_key() { "Shift+" } else { "" };
+    format!("{shift}{key}")
+}
+
+/// `aria-keyshortcuts` and the tip of a button.
+fn shown_key(name: &str, key: &str) -> (Option<String>, String) {
+    if key.is_empty() {
+        return (None, name.to_owned());
+    }
+    let mac = window()
+        .navigator()
+        .platform()
+        .is_ok_and(|platform| platform.starts_with("Mac"));
+    let (spoken, short) = if mac {
+        ("Meta", "Cmd")
+    } else {
+        ("Control", "Ctrl")
+    };
+    (
+        Some(format!("{spoken}+{key}")),
+        format!("{name} ({short}+{key})"),
+    )
+}
+
+type Act = Box<dyn Fn(&HtmlTextAreaElement)>;
+
+/// The browser's own undo and redo, for those who have no keys for them.
+fn step(area: &HtmlTextAreaElement, command: &str) {
+    let _ = area.focus();
+    let page: HtmlDocument = leptos::prelude::document().unchecked_into();
+    let _ = page.exec_command(command);
+}
 
 /// Changes the text in the field as if it had been typed, so that the browser's
 /// own undo takes it back.
@@ -390,35 +439,55 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
         if !(event.ctrl_key() || event.meta_key()) || event.alt_key() || event.is_composing() {
             return;
         }
-        let sign = match event.key().as_str() {
-            "b" => Some(Mark::Bold),
-            "i" => Some(Mark::Italic),
-            "s" => None,
-            _ => return,
-        };
+        let key = key_of(&event);
+        let own = MARKS.iter().find(|(.., own)| *own == key);
+        let sign = own.map(|(_, _, sign, _)| *sign);
+        if sign.is_none() && key != "S" {
+            return;
+        }
         event.prevent_default();
         match (sign, node.get_untracked()) {
             (Some(sign), Some(area)) => put(&area, sign),
             _ => writer.save(),
         }
     };
-    let buttons = MARKS
-        .map(|(face, name, sign)| {
-            view! {
-                <button
-                    class="icon-button"
-                    type="button"
-                    aria-label=name
-                    data-tip=name
-                    on:click=move |_| {
-                        if let Some(area) = node.get_untracked() {
-                            put(&area, sign);
-                        }
+    let button = move |face: Icon, name: &'static str, key: &'static str, act: Act| {
+        let (keys, tip) = shown_key(name, key);
+        view! {
+            <button
+                class="icon-button"
+                type="button"
+                aria-label=name
+                aria-keyshortcuts=keys
+                data-tip=tip
+                on:click=move |_| {
+                    if let Some(area) = node.get_untracked() {
+                        act(&area);
                     }
-                >
-                    {icon(face)}
-                </button>
-            }
+                }
+            >
+                {icon(face)}
+            </button>
+        }
+    };
+    let buttons = MARKS
+        .map(|(face, name, sign, key)| {
+            button(
+                face,
+                name,
+                key,
+                Box::new(move |area: &HtmlTextAreaElement| put(area, sign)),
+            )
+        })
+        .collect_view();
+    let steps = STEPS
+        .map(|(face, name, command, key)| {
+            button(
+                face,
+                name,
+                key,
+                Box::new(move |area: &HtmlTextAreaElement| step(area, command)),
+            )
         })
         .collect_view();
     view! {
@@ -430,7 +499,7 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
         </Show>
         <TextField label="Title" value=title />
         <div class="actions" role="group" aria-label="Formatting">
-            {buttons}
+            {buttons} {steps}
             <button
                 class="button"
                 type="button"

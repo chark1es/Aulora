@@ -275,6 +275,11 @@ class Files(unittest.TestCase):
         for assets in release.ASSETS.values():
             for path in assets.values():
                 self.assertTrue((release.RUST / path).is_file(), path)
+        parts, texts = release.attributed(crates, [("A Font", "OFL\n")])
+        self.assertEqual([part["texts"] for part in parts], [[0, 1], [0], [0], [2]])
+        self.assertEqual(texts[1:], ["MIT of a", "OFL"])
+        self.assertEqual([part.get("note") for part in parts], [None, None, "under Apache-2.0", None])
+        self.assertEqual(parts[0]["license"], "MIT OR Apache-2.0")
         with self.assertRaisesRegex(Refused, "d 1.0.0"):
             release.notices([*crates, self.crate("d", "MIT", {})])
         listed = release.bill(crates, "aulora", "2.0.0", {("a", "1.0.0"): "ff"})["components"]
