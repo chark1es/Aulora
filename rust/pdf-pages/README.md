@@ -102,6 +102,30 @@ into its summary. The runners are virtual and shared, so a missed time asks for 
 
 Then the app shows no pages: it lists marks and text from our own engine, and offers to save the file.
 
+## As a small server
+
+The web, iOS and Android could get pages from the server and not bring PDFium along. The example
+[`small_server`](examples/small_server.rs) measures that in the server's base image, with 2 processors, 4 GB and
+no network. The numbers are from 28 December 2026, commit `15948541`. The middle of 20 tries, 1,600 pixels wide:
+
+| Page | New process, file, picture and text | Next page of an open file | Memory of the process |
+| --- | --- | --- | --- |
+| Text of a report, 0.4 MB | 36 ms | 30 ms | 18 MiB |
+| Scan, 1.1 MB | 75 ms | 40 ms | 40 MiB |
+| 60 scans, 68 MB | 157 ms | 78 ms | 104 to 133 MiB |
+| Map of 100,000 lines, 2.2 MB | 566 ms | 528 ms | 47 MiB |
+
+| Format of the picture | Report | Scan | Map |
+| --- | --- | --- | --- |
+| PNG | 1,048 kB, 15 ms | 7,961 kB, 33 ms | 10,870 kB, 40 ms |
+| JPEG, quality 85 | 564 kB, 81 ms | 1,072 kB, 95 ms | 2,266 kB, 111 ms |
+| WebP without loss | 333 kB, 20 ms | 3,421 kB, 37 ms | 3,043 kB, 27 ms |
+
+- **WebP for text, JPEG for scans and maps.** Lossless WebP is a third of the size of PNG, and as fast.
+- **Two at once.** With two processes the server draws 30 pages of the report in a second, 13 scans or 2 maps. With
+  four or eight it is the same number, and each only waits longer.
+- The process is as closed there as on the runner itself, also in a container without any capability.
+
 ## Not tried yet
 
 - The packaged app: signing PDFium's library on macOS, and the rights for the container on Windows in an

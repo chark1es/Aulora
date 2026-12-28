@@ -86,7 +86,8 @@ fn page(pages: &mut Pages, number: u32, width: u32) -> Result<Tile> {
 }
 
 fn rgb(tile: &Tile) -> Vec<u8> {
-    let each = tile.pixels.chunks_exact(4);
+    let (each, _) = tile.pixels.as_chunks::<4>();
+    let each = each.iter();
     each.flat_map(|it| [it[2], it[1], it[0]]).collect()
 }
 
@@ -252,6 +253,7 @@ fn main() -> Result<()> {
     };
     let setup = Setup {
         worker,
+        argument: None,
         library,
         limits: Limits::default(),
     };

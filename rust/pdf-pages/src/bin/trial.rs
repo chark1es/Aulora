@@ -219,6 +219,7 @@ fn run() -> Result<bool> {
     let name = format!("aulora-pdf-worker{}", std::env::consts::EXE_SUFFIX);
     let setup = Setup {
         worker: std::env::current_exe()?.with_file_name(name),
+        argument: None,
         library: std::path::absolute(library)?,
         limits: Limits::default(),
     };

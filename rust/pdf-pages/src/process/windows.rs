@@ -205,7 +205,7 @@ fn job(memory: u64) -> io::Result<OwnedHandle> {
 }
 
 /// `memory` is in MiB.
-pub(crate) fn start(program: &Path, memory: u64) -> io::Result<Started> {
+pub(crate) fn start(program: &Path, argument: Option<&str>, memory: u64) -> io::Result<Started> {
     let (theirs, input) = io::pipe()?;
     let (output, ours) = io::pipe()?;
     let job = job(memory)?;
@@ -234,7 +234,11 @@ pub(crate) fn start(program: &Path, memory: u64) -> io::Result<Started> {
     startup.lpAttributeList = attributes.0.as_mut_ptr().cast();
     let variables = variables();
     let (path, folder) = (wide(program), program.parent().map(wide));
-    let mut command = wide("\"aulora-pdf-worker\"");
+    // The argument is a word of ours, never something with spaces or quotes.
+    let mut command = wide(format!(
+        "\"aulora-pdf-worker\" {}",
+        argument.unwrap_or_default()
+    ));
     let mut made = PROCESS_INFORMATION::default();
     // SAFETY: every text ends with a zero, the variables with two, and everything that is
     // pointed to lives until this returns.
