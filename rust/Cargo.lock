@@ -642,6 +642,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-legacy"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "tower-http",
+]
+
+[[package]]
 name = "aulora-mobile-android"
 version = "0.1.0"
 dependencies = [
