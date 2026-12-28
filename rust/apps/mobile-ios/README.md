@@ -1,7 +1,8 @@
 # Aulora for iOS
 
 The app for 2.0, by the plan in [ios-client.md](../../../docs/rust-redesign/ios-client.md). It adds a workspace
-by its address, signs in, and shows workspaces, channels, conversations, threads and signed-in devices.
+by its address, signs in, and shows workspaces, channels, conversations, threads and signed-in devices. It
+searches messages, and names what others made that is in it.
 
 [`aulora-screens`](../../crates/screens/README.md) decides what is shown and what a tap means, for Android too.
 What is here draws that and carries it out, on the foundation of

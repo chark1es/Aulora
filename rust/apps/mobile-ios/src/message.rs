@@ -73,6 +73,15 @@ fn written(at: i64, day: NSDateFormatterStyle, time: NSDateFormatterStyle) -> Re
     NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(&date, day, time)
 }
 
+/// The day and the time, in short.
+pub fn when(at: i64) -> String {
+    let (day, time) = (
+        NSDateFormatterStyle::MediumStyle,
+        NSDateFormatterStyle::ShortStyle,
+    );
+    written(at, day, time).to_string()
+}
+
 fn day_of(at: i64) -> String {
     let (day, none) = (
         NSDateFormatterStyle::FullStyle,

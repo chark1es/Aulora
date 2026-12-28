@@ -6,6 +6,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 
 use aulora_screens::{
     chat::{Does, Field, Hint, Key, Room},
+    naming::Offer,
     view::{Action, Typed, View},
 };
 use aulora_tokens as tokens;
@@ -18,7 +19,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{
-    NSArray, NSIndexPath, NSInteger, NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSIndexPath, NSInteger, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
 };
 use objc2_ui_kit::{
     NSDirectionalEdgeInsets, NSIndexPathUIKitAdditions, NSLayoutConstraint,
@@ -89,6 +90,9 @@ struct Parts {
     problem: Line,
     /// What the text is for, with a button that gives it up.
     cue: Line,
+    /// Names for what someone is typing, in one line that scrolls sideways.
+    names: Retained<UIScrollView>,
+    names_row: Retained<UIStackView>,
     /// The field and its button.
     bar: Retained<UIStackView>,
     field: Retained<UITextView>,
@@ -110,6 +114,9 @@ pub struct TalkIvars {
     /// The rows that it should have. They differ while someone scrolls.
     latest: RefCell<Vec<Key>>,
     is_edit: Cell<bool>,
+    offers: RefCell<Vec<Offer>>,
+    /// Where the caret was, as it was said.
+    caret: Cell<Option<usize>>,
     /// Newer messages exist that aren't in the list, so its end isn't where new ones come.
     behind: Cell<bool>,
     reading: Cell<Reading>,
@@ -196,6 +203,11 @@ define_class!(
             self.fit();
             app::write(&self.ivars().room, field.text().to_string());
         }
+
+        #[unsafe(method(textViewDidChangeSelection:))]
+        fn selected_text(&self, _: &UITextView) {
+            app::soon();
+        }
     }
 
     unsafe impl UITableViewDataSource for Talk {
@@ -240,6 +252,33 @@ fn paths(rows: &[usize]) -> Retained<NSArray<NSIndexPath>> {
     NSArray::from_retained_slice(&paths)
 }
 
+/// A line of buttons that scrolls sideways, and what the buttons go into.
+fn names(mtm: MainThreadMarker) -> (Retained<UIScrollView>, Retained<UIStackView>) {
+    let scroll = UIScrollView::new(mtm);
+    scroll.setShowsHorizontalScrollIndicator(false);
+    scroll.setHidden(true);
+    let row = UIStackView::new(mtm);
+    row.setTranslatesAutoresizingMaskIntoConstraints(false);
+    scroll.addSubview(&row);
+    let (content, frame) = (scroll.contentLayoutGuide(), scroll.frameLayoutGuide());
+    let edge = f64::from(tokens::space(2));
+    let limits = [
+        row.topAnchor()
+            .constraintEqualToAnchor(&content.topAnchor()),
+        row.bottomAnchor()
+            .constraintEqualToAnchor(&content.bottomAnchor()),
+        row.leadingAnchor()
+            .constraintEqualToAnchor_constant(&content.leadingAnchor(), edge),
+        row.trailingAnchor()
+            .constraintEqualToAnchor_constant(&content.trailingAnchor(), -edge),
+        // As high as its buttons, so that it only scrolls sideways.
+        row.heightAnchor()
+            .constraintEqualToAnchor(&frame.heightAnchor()),
+    ];
+    NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
+    (scroll, row)
+}
+
 impl Talk {
     pub fn new(view: &View, room: &Room, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(TalkIvars {
@@ -249,6 +288,8 @@ impl Talk {
             keys: RefCell::default(),
             latest: RefCell::default(),
             is_edit: Cell::new(false),
+            offers: RefCell::default(),
+            caret: Cell::new(None),
             behind: Cell::new(false),
             reading: Cell::new(None),
             size: Cell::new((0., 0.)),
@@ -367,10 +408,13 @@ impl Talk {
         bar.addArrangedSubview(&send);
 
         let cue = Line::new(|p| p.text, 2, mtm);
-        let cancel = self.button("Cancel", false, |talk| app::cancel(&talk.ivars().room));
+        let cancel = self.button("Cancel", false, |talk: &Self| {
+            app::cancel(&talk.ivars().room)
+        });
         cancel.setContentHuggingPriority_forAxis(1000., across);
         cancel.setContentCompressionResistancePriority_forAxis(1000., across);
         cue.frame.addArrangedSubview(&cancel);
+        let (names, names_row) = names(mtm);
         let parts = Parts {
             status: Line::new(|p| p.accent_text, 0, mtm),
             table,
@@ -378,6 +422,8 @@ impl Talk {
             refusal: Line::new(|p| p.text_muted, 0, mtm),
             problem: Line::new(|p| p.danger, 0, mtm),
             cue,
+            names,
+            names_row,
             bar,
             field,
             hint,
@@ -395,13 +441,14 @@ impl Talk {
         root.setBackgroundColor(Some(&color(|p| p.surface_1)));
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
-        let rows: [&UIView; 7] = [
+        let rows: [&UIView; 8] = [
             &parts.status.frame,
             &parts.table,
             &parts.typing.frame,
             &parts.refusal.frame,
             &parts.problem.frame,
             &parts.cue.frame,
+            &parts.names,
             &parts.bar,
         ];
         for row in rows {
@@ -436,7 +483,7 @@ impl Talk {
         NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
     }
 
-    fn button(&self, title: &str, main: bool, run: fn(&Self)) -> Retained<UIButton> {
+    fn button(&self, title: &str, main: bool, run: impl Fn(&Self) + 'static) -> Retained<UIButton> {
         let mtm = self.mtm();
         let look = if main {
             let look = UIButtonConfiguration::filledButtonConfiguration(mtm);
@@ -464,6 +511,46 @@ impl Talk {
         let room = &self.ivars().room;
         app::write(room, parts.field.text().to_string());
         app::send(room);
+    }
+
+    /// Shows the names that fit what someone types.
+    fn offer(&self, new: Vec<Offer>) {
+        let Some(parts) = self.parts() else { return };
+        let old = self.ivars().offers.replace(new.clone());
+        if old == new {
+            return;
+        }
+        for button in parts.names_row.arrangedSubviews().to_vec() {
+            button.removeFromSuperview();
+        }
+        for (at, offer) in new.iter().enumerate() {
+            let take = move |talk: &Self| {
+                if let Some(parts) = talk.parts() {
+                    // The name takes the place of what a keyboard still composes.
+                    parts.field.unmarkText();
+                }
+                app::complete(&talk.ivars().room, at);
+            };
+            let button = self.button(&offer.name, false, take);
+            let spoken = string(&format!("{}, {}", offer.name, offer.kind));
+            button.setAccessibilityLabel(Some(&spoken), self.mtm());
+            parts.names_row.addArrangedSubview(&button);
+        }
+        parts.names.setHidden(new.is_empty());
+        parts.names.setContentOffset(NSPoint::new(0., 0.));
+        if let Some(best) = new.first().filter(|_| old.is_empty()) {
+            // Someone who can't see them has to know that they are there.
+            let count = new.len();
+            let words = format!("{count} names above the field, first {}", best.name);
+            speech::say(&words, self.mtm());
+        }
+    }
+
+    /// The caret, in UTF-16 units. Nothing is completed in a selection.
+    fn caret(&self) -> Option<usize> {
+        let field = &self.parts()?.field;
+        let range = field.selectedRange();
+        (field.isFirstResponder() && range.length == 0).then_some(range.location)
     }
 
     /// Makes the field as high as its text, within bounds.
@@ -513,6 +600,8 @@ impl Talk {
             is_edit,
             refusal,
             problem,
+            caret,
+            offers,
         } = board.field;
         let is_new = parts.problem.say(problem.as_deref());
         say(problem.as_ref(), is_new);
@@ -528,8 +617,13 @@ impl Talk {
         let is_new = parts.refusal.say(refusal.as_deref());
         say(refusal.as_ref(), is_new);
         parts.bar.setHidden(refusal.is_some());
+        self.offer(offers);
         if let Some(text) = fill {
-            parts.field.setText(Some(&NSString::from_str(&text)));
+            let words = NSString::from_str(&text);
+            parts.field.setText(Some(&words));
+            let end = words.len_utf16();
+            let caret = caret.map_or(end, |caret| caret.min(end));
+            parts.field.setSelectedRange(NSRange::new(caret, 0));
             self.fit();
             app::wrote(&ivars.room, text);
         }
@@ -715,6 +809,10 @@ impl Talk {
         }
         if ivars.writes.take() {
             parts.field.becomeFirstResponder();
+        }
+        let caret = self.caret();
+        if ivars.caret.replace(caret) != caret {
+            app::caret(&ivars.room, caret);
         }
     }
 

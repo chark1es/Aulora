@@ -362,6 +362,36 @@ pub fn send(room: &Room) {
     }
 }
 
+/// Where the caret is in the field, or nothing if someone has selected something or left it.
+pub fn caret(room: &Room, caret: Option<usize>) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.caret(room, caret, now));
+    }
+}
+
+/// Takes one of the names that are offered.
+pub fn complete(room: &Room, at: usize) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.complete(room, at, now));
+    }
+}
+
+/// What the search of this workspace looks for.
+pub fn searched() -> String {
+    let app = running();
+    app.map_or_else(String::new, |app| app.client.borrow().searched().into())
+}
+
+/// The field of the search has this text now. UIKit also says so when nothing has changed.
+pub fn search(words: &str) {
+    if searched() == words {
+        return;
+    }
+    if let Some(app) = running() {
+        app.run(|client, now| client.search(words, now));
+    }
+}
+
 /// Gives up a reply or an edit.
 pub fn cancel(room: &Room) {
     if let Some(app) = running() {
