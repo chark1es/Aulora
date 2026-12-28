@@ -8,6 +8,7 @@ use crate::{
     asking::{Ask, Pick},
     calling::Act,
     chat::{Does, Room},
+    notes,
     paper::Paper,
     pictures::Key,
     prose::Prose,
@@ -26,6 +27,8 @@ pub enum Kind {
     Invite,
     /// Above a list, which shows what [`Client::search`](crate::Client::search) finds.
     Search,
+    /// The same for notes.
+    SearchNotes,
 }
 
 impl Kind {
@@ -38,12 +41,13 @@ impl Kind {
             Self::Code => "Code",
             Self::Invite => "Invite link or code",
             Self::Search => "Search messages",
+            Self::SearchNotes => "Search notes",
         }
     }
 
     /// Whether it stands above a list, which then shows what is found.
     pub fn is_search(self) -> bool {
-        self == Self::Search
+        matches!(self, Self::Search | Self::SearchNotes)
     }
 
     /// Whether the app may put it back into its field after a rotation.
@@ -91,7 +95,9 @@ pub enum Action {
     OpenLicences(u64),
     /// One of those, by its place in the list.
     OpenLicence(u64, usize),
-    /// What someone wrote for a conversation that is gone.
+    /// Something of the notes, by its account.
+    Notes(u64, notes::Act),
+    /// What someone wrote for something that they can't see any more.
     CopyRescued,
     /// Asks before something happens, in the workspace of this account.
     Ask(u64, Box<Ask>),

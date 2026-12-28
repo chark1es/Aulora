@@ -48,18 +48,24 @@ pub(crate) struct Finding {
 }
 
 impl Client {
-    /// What was typed in the field of [`Kind::Search`], in the workspace that is shown.
+    /// What was typed in the field above the list that is shown, such as [`Kind::Search`].
     pub fn searched(&self) -> &str {
+        if let Some(words) = self.searched_notes() {
+            return words;
+        }
         let here = self.panes.here();
         let finding = here.and_then(|here| self.finding.get(here));
         finding.map_or("", |finding| &finding.words)
     }
 
-    /// The field of [`Kind::Search`] has this text now.
+    /// The field above the list that is shown has this text now.
     pub fn search(&mut self, words: &str, now: Now) -> Vec<Do> {
         let Some(here) = self.panes.here().copied() else {
             return vec![];
         };
+        if self.searched_notes().is_some() {
+            return self.search_notes(here, words, now);
+        }
         let finding = self.finding.entry(here).or_default();
         if finding.words == words {
             return vec![];

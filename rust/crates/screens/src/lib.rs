@@ -16,6 +16,7 @@ mod finding;
 pub mod input;
 mod licences;
 pub mod naming;
+pub mod notes;
 pub mod panes;
 pub mod paper;
 pub mod pictures;
@@ -100,6 +101,8 @@ enum Pane {
     Licences,
     /// One of those.
     Licence(usize),
+    /// Something of the notes.
+    Notes(notes::Pane),
     /// Whether something should happen. Neither this nor the next one is ever in a file.
     #[serde(skip)]
     Ask(Box<Ask>),
@@ -114,6 +117,7 @@ impl Pane {
     fn lasts(&self) -> bool {
         match self {
             Self::Account | Self::Room(_) => true,
+            Self::Notes(pane) => pane.lasts(),
             Self::End(_)
             | Self::Message(..)
             | Self::Delete(..)
@@ -391,6 +395,11 @@ impl Client {
         let mut out = match stored {
             Stored::Back { account, backs } => match backs {
                 Backs::Chat(backs) => self.rooms.back(&mut self.accounts, account, backs, now),
+                Backs::Notes(backs) => {
+                    let accounts = &mut self.accounts;
+                    let outcome = self.sections.notes.back(accounts, account, backs, now);
+                    self.take(outcome)
+                }
             },
             Stored::Unopened(account) => {
                 self.rooms.unopened.insert(account);
@@ -718,6 +727,7 @@ impl Client {
                 self.hints.extend(hint);
                 return vec![];
             }
+            Action::Notes(account, act) => return self.notes_act(*account, act, now),
             Action::CopyRescued => {
                 let here = self.panes.here();
                 let own = self.rescued.iter().filter(|(own, _)| Some(own) == here);
@@ -788,6 +798,9 @@ impl Client {
     pub fn settle(&mut self, account: u64, screens: usize) {
         if !self.panes.settle(&account, screens).is_empty() {
             self.notice = None;
+            // Such as saving what someone wrote on the screen that is gone.
+            let out = self.follow_notes(self.now);
+            self.owed.extend(out);
         }
     }
 
@@ -880,6 +893,9 @@ impl Client {
 
     /// What is open on top of the first screen of a workspace.
     fn opened(&mut self, account: u64, pane: &Pane, notice: Option<String>) -> Option<View> {
+        if let Pane::Notes(pane) = pane {
+            return self.notes_view(account, pane, notice);
+        }
         let several = self.accounts.all().len() > 1;
         let account = self.accounts.account(account)?;
         Some(match pane {
@@ -906,6 +922,7 @@ impl Client {
                 licences::page(notices, *at)
             }
             Pane::Delete(..) => chat::deleting(),
+            Pane::Notes(_) => return None,
             Pane::Ask(ask) => asking::question(ask),
             Pane::Pick(pick) => asking::choices(pick),
             Pane::Emoji(..) => reacting::view(notice),

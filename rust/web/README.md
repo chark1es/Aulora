@@ -163,17 +163,29 @@ the message that quotes it.
 - **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
   changed it, their text stands beside it.
 
+## Notes
+
+[`aulora-client-notes`](../crates/client-notes/README.md) has the rules that every client shares.
+[`features/notes`](features/notes/src/lib.rs) adds what a browser needs:
+
+- **The library.** One [list](features/notes/src/shelf.rs) of all notes makes every view of it. A note goes
+  into a folder by dragging or in its dialog.
+- **Writing.** The [editor](features/notes/src/write.rs) is the browser's own text field. Buttons and keys
+  change its text as typing does, so the browser's undo takes them back. It saves after a pause, and what
+  isn't saved is a draft.
+- **Together.** Where nobody typed, the other person's changes show up at once. Where both did, their
+  version stands beside it, line by line.
+
 ## Budget
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
 [`Show` and `For`](crates/ui/src/once.rs) from `aulora-web-ui`, commands through `act` and `run`, and no
 `parse::<f64>()`, which brings 13 kB of tables. `tests/weigh.sh` shows what a part consists of.
 
-
 | Part | Limit, Brotli |
 | --- | --- |
 | First screen of the signed-in client, Wasm | 550 kB (now 523 kB) |
-| Guest page, Wasm | 60 kB (now 43 kB) |
+| Guest page, Wasm | 60 kB (now 52 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 33 kB (now 22 kB) |
@@ -184,7 +196,9 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | With the first call: its stage | 18 kB (now 15 kB) |
 | Later: what calls and their stage share | 62 kB (now 60 kB) |
 | Later: boards | 80 kB (now 76 kB) |
-| Later: one card | 85 kB (now 81 kB) |
+| Later: one card | 85 kB (now 76 kB) |
+| Later: the library of notes | 70 kB (not measured yet) |
+| Later: one note | 70 kB (not measured yet) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
@@ -192,9 +206,9 @@ what someone waits for who opens a page first: the first screen, its part, and w
 | Opened first | Limit, Brotli |
 | --- | --- |
 | Signing in | 660 kB (now 600 kB) |
-| One card, by its link, with its board | 750 kB (now 710 kB) |
+| One card, by its link, with its board | 750 kB (now 715 kB) |
 | A call, by its link, with its stage and engine | 750 kB |
-| Any other page | 700 kB (now at most 627 kB, for a board) |
+| Any other page | 700 kB (now at most 631 kB, for a board) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.

@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use aulora_account::{
     Kept, Saved, Unopened,
     fixtures::{access, channel, direct, person, user, workspace},
@@ -24,10 +26,16 @@ fn later(ticks: u64) -> Now {
     Now { ticks, ..NOW }
 }
 
+/// Never the same twice, so that every change has an ID of its own.
 fn chance() -> Chance {
+    static LAST: AtomicU64 = AtomicU64::new(0);
     Chance {
         unit: || 1.,
-        bytes: || Some(std::array::from_fn(|at| at as u8)),
+        bytes: || {
+            let mut bytes = [0; 64];
+            bytes[..8].copy_from_slice(&LAST.fetch_add(1, Relaxed).to_be_bytes());
+            Some(bytes)
+        },
     }
 }
 

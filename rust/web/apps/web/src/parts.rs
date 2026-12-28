@@ -92,3 +92,11 @@ pub const CALL_ENGINE: Engine = || {
 pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards { card: CARD };
 part!(board, draw_board, BOARD, feature!(BOARDS));
 part!(card, draw_card, CARD, |_, _| aulora_web_board::card());
+pub const LIBRARY: aulora_web_notes::Notes = aulora_web_notes::Notes { note: NOTE };
+part!(notes, draw_notes, NOTES, feature!(LIBRARY));
+part!(note, draw_note, NOTE, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_notes::one(shell, place),
+    )
+});

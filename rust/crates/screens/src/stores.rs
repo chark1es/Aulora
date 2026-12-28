@@ -36,12 +36,14 @@ pub enum Stored {
 #[derive(Debug, PartialEq)]
 pub enum Work {
     Chat(Job),
+    Notes(aulora_notebook::Job),
 }
 
 /// What came of it.
 #[derive(Debug, PartialEq)]
 pub enum Backs {
     Chat(Vec<Back>),
+    Notes(Vec<aulora_notebook::Back>),
 }
 
 impl Backs {
@@ -49,6 +51,7 @@ impl Backs {
     fn is_empty(&self) -> bool {
         match self {
             Self::Chat(backs) => backs.is_empty(),
+            Self::Notes(backs) => backs.is_empty(),
         }
     }
 }
@@ -57,12 +60,14 @@ impl Backs {
 #[derive(Default)]
 pub struct Hands {
     drawer: Drawer,
+    keeper: aulora_notebook::Keeper,
 }
 
 impl Hands {
     pub fn run(&mut self, store: &mut Store, work: Work) -> Backs {
         match work {
             Work::Chat(job) => Backs::Chat(self.drawer.run(store, job)),
+            Work::Notes(job) => Backs::Notes(self.keeper.run(store, job)),
         }
     }
 }
