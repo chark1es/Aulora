@@ -162,15 +162,15 @@ impl FileView {
             let made = made.await;
             let _ = this.update(cx, |this, cx| {
                 let made = made.map(|made| (turns, made));
-                let mut gone = None;
-                match &mut this.frame {
+                let gone = match &mut this.frame {
                     Some(frame) if frame.framing.turns() == turns => {
-                        gone = frame.own();
+                        let gone = frame.own();
                         frame.drawn = made;
+                        gone
                     }
                     // Nothing has drawn it yet, so nothing keeps it.
-                    _ => {}
-                }
+                    _ => None,
+                };
                 let_go(gone, cx);
                 cx.notify();
             });

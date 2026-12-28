@@ -620,7 +620,8 @@ mod tests {
     fn a_sheet_gets_only_a_name_that_excel_takes() {
         let content = book(&["Costs", "Plan"]);
         let named = |name| rename_sheet(&content, "Costs", name);
-        for bad in ["", "  ", "PLAN", "a/b", "’x'", "History", &"x".repeat(32)] {
+        let long = "x".repeat(32);
+        for bad in ["", "  ", "PLAN", "a/b", "’x'", "History", long.as_str()] {
             assert!(named(bad).is_err(), "{bad}");
         }
         assert_eq!(named("Costs"), Ok(None));

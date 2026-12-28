@@ -486,11 +486,11 @@ impl Docs {
             Ok(edited) => session.answered_google(Ok(edited.clone()), now.ticks),
             Err(why) => session.answered_google(Err(Some(why)), now.ticks),
         };
-        if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, revision_of(session)) {
-            // Nothing but this person's own changes lies between the two.
-            if !moves {
-                doc.own.insert(old, new);
-            }
+        // Nothing but this person's own changes lies between the two.
+        if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, revision_of(session))
+            && !moves
+        {
+            doc.own.insert(old, new);
         }
         let gone = session.stop() == Some(&Stop::Gone);
         doc.write_down(hub);
