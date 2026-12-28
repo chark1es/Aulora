@@ -189,9 +189,46 @@ impl Past {
         self.more && self.meetings.len() == before
     }
 
+    /// Takes over a change of one that is here. False if it isn't.
+    pub fn replace(&mut self, meeting: &Meeting) -> bool {
+        let known = self.meetings.iter_mut().find(|one| one.id == meeting.id);
+        known.map(|one| one.clone_from(meeting)).is_some()
+    }
+
     /// Keeps only these.
     pub fn retain(&mut self, keep: impl Fn(&Meeting) -> bool) {
         self.meetings.retain(keep);
+    }
+}
+
+/// The way to the note of a meeting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    Open(Id),
+    /// There is none yet. Show [`NOTE_FOR_ALL`] beside the button.
+    Make,
+}
+
+/// Whoever reads notes doesn't have to be invited, so this comes before the first word.
+pub const NOTE_FOR_ALL: &str =
+    "Everyone who may see notes can read it, with the title of this meeting.";
+
+impl Note {
+    /// Nothing for people who see no notes, or who may not make the first one. The server
+    /// checks both again.
+    pub fn of(meeting: &Meeting, sees: bool, makes: bool) -> Option<Self> {
+        match &meeting.note {
+            _ if !sees => None,
+            Some(note) => Some(Self::Open(note.clone())),
+            None => makes.then_some(Self::Make),
+        }
+    }
+
+    pub fn words(&self) -> &'static str {
+        match self {
+            Self::Open(_) => "Open the note",
+            Self::Make => "Make a note",
+        }
     }
 }
 
@@ -616,6 +653,26 @@ mod tests {
         assert!(!planned.hear("lobby", &json!({})));
         assert!(!planned.hear("meeting", &json!({"id": 7})));
         assert_eq!(names(&planned, 0), ["two"]);
+    }
+
+    #[test]
+    fn a_note_is_made_once_and_only_with_the_rights() {
+        let mut one = meeting("one", at("2027-06-24", 600), 30);
+        assert_eq!(Note::of(&one, false, true), None);
+        assert_eq!(Note::of(&one, true, false), None);
+        assert_eq!(Note::of(&one, true, true), Some(Note::Make));
+        one.note = Some(id("n"));
+        assert_eq!(Note::of(&one, true, false), Some(Note::Open(id("n"))));
+        assert_eq!(Note::of(&one, false, true), None);
+        assert!(NOTE_FOR_ALL.contains("Everyone"));
+
+        let mut past = Past::default();
+        assert!(!past.replace(&one));
+        let mut old = one.clone();
+        old.note = None;
+        past.take(vec![old], one.ends_at);
+        assert!(past.replace(&one));
+        assert_eq!(past.get(&one.id).unwrap().note, one.note);
     }
 
     #[test]
