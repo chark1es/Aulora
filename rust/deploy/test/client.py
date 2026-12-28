@@ -3,13 +3,14 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import struct
 import sys
 import time
 import urllib.error
 import urllib.request
 
-PASSWORD = "a long synthetic password 7391"
+PASSWORD = os.environ.get("CI_PASSWORD", "a long synthetic password 7391")
 EMAIL = "owner@example.com"
 
 
@@ -47,6 +48,13 @@ class Client:
         now = int(time.time() * 1000)
         call = {"op": f"ci-{time.time_ns()}", "epoch": now, "name": name, "args": args}
         return self.post("/v2/command", call)
+
+    def content(self, file):
+        opened = self.query("files.open", {"file": file})
+        with urllib.request.urlopen(self.site + opened["url"], timeout=60) as answer:
+            content = answer.read()
+        assert content, "an empty document"
+        return hashlib.sha256(content).hexdigest()
 
     def query(self, name, args=None):
         return self.post(f"/v2/query/{name}", args or {})
@@ -100,6 +108,32 @@ def main():
         # A code works once, and the one before may have been this one.
         time.sleep(31)
         print(client.sign_in(rest[0]))
+    elif what == "addon":
+        client.token, addon, enabled = rest
+        client.command("access.set_addon", {"addon": addon, "enabled": enabled == "on"})
+    elif what == "try-summaries":
+        # As the form does before it is saved.
+        client.token, address, key = rest
+        form = {"provider": "openai_compatible", "baseUrl": address, "key": key, "model": "m"}
+        try:
+            client.post("/v2/transcription/test", form)
+        except Refused as error:
+            sys.exit(str(error))
+    elif what == "make-file":
+        # An empty document. It prints the digest of what the server gives back.
+        client.token, file = rest
+        once = {"save": f"ci-{time.time_ns()}", "epoch": int(time.time() * 1000)}
+        new = {"file": file, "once": once, "name": "Later.docx", "format": "docx"}
+        client.post("/v2/files/new", {**new, "place": {"kind": "private"}})
+        print(client.content(file))
+    elif what == "query-file":
+        client.token, file = rest
+        print(json.dumps(client.query("files.open", {"file": file})["file"]))
+    elif what == "open-file":
+        client.token, file = rest
+        print(client.content(file))
+    elif what == "password":
+        print(client.sign_in())
     elif what == "alive":
         client.token = rest[0]
         print(client.query("identity.me")["email"])

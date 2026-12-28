@@ -11,7 +11,11 @@ use aulora_api::{Id, notifications::NoticeKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgConnection;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::task::JoinSet;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -31,10 +35,11 @@ const LONGEST_PAUSE_MS: i64 = 60 * 60 * 1000;
 /// devices are woken, so it does no harm to name someone who can't see it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-#[allow(dead_code)] // For the features that send notices.
 pub(crate) struct Audience {
     /// Named by hand or through a role, or it is only for them.
     pub people: Vec<Id>,
+    /// Those who only follow the card. See [`told_since`].
+    pub followers: Vec<Id>,
     /// Everyone who has joined the channel of the notice.
     pub members: bool,
     /// Everyone who has joined one of these, as `#channel` mentions do.
@@ -44,13 +49,15 @@ pub(crate) struct Audience {
     pub everyone: bool,
     /// Only those who are connected.
     pub here: bool,
+    /// The thread that it happened in. Of those who unfollowed it, only the
+    /// `people` hear of it.
+    pub thread: Option<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // For the features that send notices.
 pub(crate) struct Notice {
     pub kind: NoticeKind,
-    /// The message, call, meeting or card.
+    /// The message, call, meeting, card, connection or entry of the GitHub queue.
     pub subject: Id,
     /// Where it happens. Only who sees this is woken, and its preferences apply.
     pub channel: Option<Id>,
@@ -66,6 +73,8 @@ fn kind_name(kind: NoticeKind) -> &'static str {
         NoticeKind::MissedCall => "missed_call",
         NoticeKind::Meeting => "meeting",
         NoticeKind::Card => "card",
+        NoticeKind::Review => "review",
+        NoticeKind::Connection => "connection",
     }
 }
 
@@ -76,6 +85,8 @@ pub(super) fn parse_kind(name: &str) -> Result<NoticeKind> {
         "missed_call" => NoticeKind::MissedCall,
         "meeting" => NoticeKind::Meeting,
         "card" => NoticeKind::Card,
+        "review" => NoticeKind::Review,
+        "connection" => NoticeKind::Connection,
         _ => return Err(anyhow::anyhow!("a stored notice is of an unknown kind").into()),
     })
 }
@@ -83,7 +94,6 @@ pub(super) fn parse_kind(name: &str) -> Result<NoticeKind> {
 /// Wakes the devices of these people soon after the transaction commits, and
 /// never if it doesn't. It takes no lock and works out nobody yet, so it is
 /// cheap. Without any push settings it does nothing.
-#[allow(dead_code)] // For the features that send notices.
 pub(crate) async fn notify(ctx: &mut Ctx, notice: &Notice) -> Result<()> {
     let state = ctx.state.clone();
     if Push::load(&state, ctx.db()).await?.is_off() {
@@ -112,10 +122,27 @@ pub(crate) async fn notify(ctx: &mut Ctx, notice: &Notice) -> Result<()> {
     ctx.enqueue(&job, Some(id.as_str()), now).await
 }
 
+/// The followers whom a notice about this subject named since then. Leave them
+/// out of the next one, so that a lively card doesn't wake them every minute.
+pub(crate) async fn told_since(
+    db: &mut PgConnection,
+    subject: &Id,
+    since: i64,
+) -> Result<HashSet<Id>> {
+    let told: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT f FROM notices n, jsonb_array_elements_text(n.audience->'followers') f
+         WHERE n.subject = $1 AND n.created_at > $2",
+    )
+    .bind(subject.as_str())
+    .bind(since)
+    .fetch_all(db)
+    .await?;
+    told.into_iter().map(stored_id).collect()
+}
+
 /// Takes back what these messages, calls, meetings or cards announced, for
 /// everyone or only for some. Wakes that haven't left aren't sent, and a device
 /// that was woken learns from `GetWake` that there is nothing to show.
-#[allow(dead_code)] // For the features that send notices.
 pub(crate) async fn withdraw(ctx: &mut Ctx, subjects: &[Id], people: Option<&[Id]>) -> Result<()> {
     let subjects: Vec<&str> = subjects.iter().map(Id::as_str).collect();
     match people {
@@ -142,6 +169,7 @@ pub(crate) async fn withdraw(ctx: &mut Ctx, subjects: &[Id], people: Option<&[Id
 /// A stored notice.
 pub(super) struct Stored {
     pub kind: NoticeKind,
+    pub subject: Id,
     pub channel: Option<Id>,
     pub sender: Option<String>,
     pub audience: Audience,
@@ -152,6 +180,7 @@ pub(super) struct Stored {
 }
 
 type Row = (
+    String,
     String,
     Option<String>,
     Option<String>,
@@ -165,7 +194,7 @@ type Row = (
 /// Locks a notice. `None` if it was taken back or has ended.
 async fn open(db: &mut PgConnection, notice: &Id, now: i64) -> Result<Option<Stored>> {
     let row = sqlx::query_as::<_, Row>(
-        "SELECT kind, channel_id, sender, audience, withdrawn, expires_at, reached, spread
+        "SELECT kind, subject, channel_id, sender, audience, withdrawn, expires_at, reached, spread
          FROM notices WHERE id = $1 AND NOT done AND expires_at > $2 FOR UPDATE",
     )
     .bind(notice.as_str())
@@ -173,9 +202,10 @@ async fn open(db: &mut PgConnection, notice: &Id, now: i64) -> Result<Option<Sto
     .fetch_optional(db)
     .await?;
     row.map(
-        |(kind, channel, sender, audience, withdrawn, expires_at, reached, spread)| {
+        |(kind, subject, channel, sender, audience, withdrawn, expires_at, reached, spread)| {
             Ok(Stored {
                 kind: parse_kind(&kind)?,
+                subject: stored_id(subject)?,
                 channel: channel.map(stored_id).transpose()?,
                 sender,
                 audience: serde_json::from_value(audience)?,
@@ -199,16 +229,12 @@ impl Job for Deliver {
 
     async fn run(self, run: &Run) -> Result<()> {
         write_page(run, &self.notice).await?;
-        let push = {
-            let mut db = run.state.pool().acquire().await?;
-            Arc::new(Push::load(&run.state, &mut db).await?)
-        };
         for _ in 0..ROUNDS {
-            let batch = claim(run, &self.notice, &push).await?;
+            let batch = claim(run, &self.notice).await?;
             if batch.found == 0 {
                 break;
             }
-            send(run, &push, batch.wakes).await?;
+            send(run, batch).await?;
         }
         self.go_on(run).await
     }
@@ -276,18 +302,23 @@ struct Batch {
     /// How many were due, also those that turned out to be unwanted.
     found: usize,
     wakes: Vec<Claimed>,
+    /// The settings of this moment. They can change while the server runs, so
+    /// every batch reads them again.
+    push: Arc<Push>,
 }
 
 type Due = (String, String, String, String, String, Option<String>, i32);
 
 /// Takes the wakes that are due, and decides for each person at this moment
 /// whether they may see it and want to hear of it.
-async fn claim(run: &Run, id: &Id, push: &Push) -> Result<Batch> {
+async fn claim(run: &Run, id: &Id) -> Result<Batch> {
     let mut ctx = run.begin().await?;
     let now = ctx.now;
+    let push = Arc::new(Push::load(&run.state, ctx.db()).await?);
     let nothing = Batch {
         found: 0,
         wakes: Vec::new(),
+        push: push.clone(),
     };
     let Some(notice) = open(ctx.db(), id, now).await? else {
         return Ok(nothing);
@@ -352,7 +383,7 @@ async fn claim(run: &Run, id: &Id, push: &Push) -> Result<Batch> {
     .execute(ctx.db())
     .await?;
     ctx.commit().await?;
-    Ok(Batch { found, wakes })
+    Ok(Batch { found, wakes, push })
 }
 
 fn address(state: &State, device: &str, sealed: &str) -> Option<String> {
@@ -367,10 +398,10 @@ fn address(state: &State, device: &str, sealed: &str) -> Option<String> {
 }
 
 /// Holds no transaction, because the other side may take its time.
-async fn send(run: &Run, push: &Arc<Push>, wakes: Vec<Claimed>) -> Result<()> {
+async fn send(run: &Run, batch: Batch) -> Result<()> {
     let mut sending = JoinSet::new();
-    for claimed in wakes {
-        let (state, push) = (run.state.clone(), push.clone());
+    for claimed in batch.wakes {
+        let (state, push) = (run.state.clone(), batch.push.clone());
         sending.spawn(async move {
             let outcome = push.send(&state, &claimed.wake).await;
             (claimed, outcome)

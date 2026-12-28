@@ -5,6 +5,7 @@ mod change;
 mod cleanup;
 mod history;
 mod hook;
+mod import;
 mod mentions;
 mod react;
 mod send;
@@ -19,6 +20,7 @@ mod unread;
 pub(crate) use cleanup::channel_deleted;
 pub(crate) use hook::HookEntry;
 pub use hook::{Happening, MessageHook, Posted};
+pub(crate) use threads::unfollowed;
 #[allow(unused_imports)] // The same.
 pub(crate) use {
     hook::recall,
@@ -38,6 +40,16 @@ use sqlx::PgConnection;
 pub fn module() -> Module {
     Module::new()
         .migration(400, "chat", include_str!("../../migrations/0400_chat.sql"))
+        .migration(
+            401,
+            "message imports",
+            include_str!("../../migrations/0401_message_imports.sql"),
+        )
+        .migration(
+            402,
+            "message imports written",
+            include_str!("../../migrations/0402_message_imports_written.sql"),
+        )
         .stream::<stream::Chat>()
         .stream::<stream::Activity>()
         .job::<cleanup::Forget>()
@@ -61,6 +73,11 @@ pub fn module() -> Module {
         .query::<api::Reactors>()
         .query::<api::UnreadCounts>()
         .query::<api::Threads>()
+        .import::<import::Messages>()
+        .import::<import::Participants>()
+        .import::<import::Reactions>()
+        .import::<import::ReadStates>()
+        .import_check::<import::Places>()
 }
 
 /// The feed with the content of a channel.

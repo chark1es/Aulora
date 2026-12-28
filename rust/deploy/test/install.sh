@@ -15,6 +15,16 @@ if ctl install --yes --set WORKSPACE_NAME=x 2> "$work/errors"; then fail 'it acc
 grep -q 'AULORA_SITE_URL is missing' "$work/errors"
 grep -q 'SMTP_HOST is missing' "$work/errors"
 
+step 'a job that fails before the start is quoted'
+# Compose alone would say that `setup` "didn't complete successfully".
+if ctl install --yes --answers "$work/answers" --set AULORA_MIGRATION_DATABASE_URL=nonsense \
+  2> "$work/errors"; then
+  fail 'it started without a database'
+fi
+cat "$work/errors"
+grep -q "AULORA_MIGRATION_DATABASE_URL isn't a valid Postgres address" "$work/errors"
+sed -i '/^AULORA_MIGRATION_DATABASE_URL=/d' "$site/.env"
+
 step 'without mail the setup is not complete'
 code=0
 ctl install --yes --answers "$work/answers" --set SMTP_HOST=nowhere.invalid \
@@ -59,15 +69,50 @@ step 'the proxy'
 get http://localhost:8080/v2/config | has '"apiVersion":2'
 # Only LiveKit may tell about calls, and it doesn't come through here. nginx
 # itself has to refuse, however the path is spelt.
-for path in v2/calls/livekit v2/calls/%6civekit v2//calls/livekit v2/x/../calls/livekit; do
+# The same goes for what the transcriber heard.
+for path in v2/calls/livekit v2/calls/%6civekit v2//calls/livekit v2/x/../calls/livekit \
+  transcription/ingest transcription/model transcription/hello %74ranscription/ingest \
+  v2/../transcription/ingest transcribe/admin/model transcribe/health transcribe/ws/ transcribe/ \
+  %74ranscribe/admin/model transcribe//admin/model transcribe/ws/../admin/model transcribe/WS; do
   get --path-as-is -X POST -d '{}' "http://localhost:8080/$path" | has '<center>nginx</center>' ||
     fail "the proxy passes on /$path"
 done
+# Its one address for clients is there, and nobody answers behind it yet.
+[ "$(status http://localhost:8080/transcribe/ws)" = 503 ]
 headers=$(get -D - -o /dev/null http://localhost:8080/)
 for header in content-security-policy x-content-type-options x-frame-options referrer-policy permissions-policy; do
   grep -qi "^$header:" <<<"$headers" || fail "no $header"
 done
 if grep -qi '^server: nginx/' <<<"$headers"; then fail 'it tells its version'; fi
+# Each feature's addresses reach the server, whose answers are never the client's page.
+# The test of settings.rs compares all of them, and this shows that nginx agrees.
+for path in oauth/github oauth/google/calendar oauth/google/picker oauth/github/app \
+  bots/v1/api/query bots/token api/webhooks/a/b api/mcp api/auth/callback/github \
+  v2/connections/go v2/github/webhook v2/calendar/notify v2/files/content/x v2/guest/preview \
+  .well-known/aulora-v2.json .well-known/aulora.json; do
+  if get "http://localhost:8080/$path" | has 'This server runs Aulora'; then
+    fail "/$path shows the client"
+  fi
+done
+# And these are the client's own.
+for path in '' invite/code reset auth/return; do
+  get "http://localhost:8080/$path" | has 'This server runs Aulora' || fail "/$path isn't the client"
+done
+
+# Links of guests, as 2.0 and 1.x write them. A browser keeps the code to itself.
+for path in call/guest call/guest/ 'call/guest?from=mail'; do
+  get -D "$work/headers" "http://localhost:8080/$path" > "$work/page"
+  grep -q '<title>Join a call' "$work/page" || fail "/$path isn't the page for guests"
+  if grep -q 'This server runs Aulora' "$work/page"; then fail "/$path shows the client"; fi
+  for header in 'cache-control: no-store' 'referrer-policy: no-referrer' 'content-type: text/html' \
+    "content-security-policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self';"; do
+    [ "$(grep -ci "^$header" "$work/headers")" = 1 ] || { cat "$work/headers"; fail "/$path lacks $header"; }
+  done
+  if grep -i '^content-security-policy' "$work/headers" | has "unsafe-inline\|http"; then
+    fail 'the policy for guests is loose'
+  fi
+done
+[ "$(status http://localhost:8080/guest.html)" = 404 ] || fail 'the page for guests has an address with other headers'
 # Without a session the server itself says 401, so the upgrade reached it.
 upgrade=(-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
 [ "$(status --http1.1 "${upgrade[@]}" http://localhost:8080/v2/sync)" = 401 ]
@@ -89,12 +134,37 @@ grep -q '<form method="post" action="https://github.com/settings/apps/new' "$wor
 tr -d '\r' < "$work/page.headers" | grep -i '^content-security-policy:' > "$work/policies"
 [ -s "$work/policies" ]
 if grep -vq "form-action https://github.com;" "$work/policies"; then fail 'a policy stops the form'; fi
+# Its style is allowed by its digest, and nothing else inside the page is.
+style=$(python3 -I -c 'import base64, hashlib, re, sys
+found = re.search("<style>(.*?)</style>", open(sys.argv[1]).read(), re.S)[1]
+print(base64.b64encode(hashlib.sha256(found.encode()).digest()).decode())' "$work/page")
+if grep -vqF "style-src 'sha256-$style';" "$work/policies"; then fail 'the page has lost its style'; fi
+if grep -q unsafe-inline "$work/policies"; then fail 'the page allows any style'; fi
+for header in 'referrer-policy: strict-origin' 'x-frame-options: DENY'; do
+  [ "$(tr -d '\r' < "$work/page.headers" | grep -cix "$header")" = 1 ] || fail "the page needs $header, once"
+done
 rm -f -- "$work/page" "$work/page.headers"
 for path in '' v2/config v2/connections/github-app/start v2/connections/github-app/go/ v2/connections/go oauth/github; do
   policies "http://localhost:8080/$path" > "$work/policies"
-  grep -q "form-action 'self'" "$work/policies" || fail "/$path has no policy for forms"
+  grep -q "form-action 'none'" "$work/policies" || fail "/$path has no policy for forms"
   if grep -q 'github' "$work/policies"; then fail "/$path may send forms to GitHub"; fi
 done
+
+step 'the web client gets the headers that it asks for, and an old tab hears what is gone'
+# Two versions, by the real bundler and with next to nothing in them.
+client() {
+  printf 'services: {proxy: {volumes: ["%s:/srv/aulora:ro"]}}\n' "$WEB/$1" > "$site/compose.override.yaml"
+  compose up -d proxy
+  wait_for 60 "the $1 client" eval 'get http://localhost:8080/ | cmp -s - "$WEB/'"$1"'/index.html"'
+}
+: "${WEB:?the bundles of the quick job}"
+client first
+python3 -I "$here/web.py" http://localhost:8080 "$WEB/first"
+client next
+python3 -I "$here/web.py" http://localhost:8080 "$WEB/next" "$WEB/first"
+rm -f -- "$site/compose.override.yaml"
+compose up -d proxy
+proxy_ready
 
 step 'uploads over the limit stop at the proxy'
 truncate -s 105000000 "$work/large"
@@ -106,7 +176,61 @@ cp "$site/.env" "$work/before"
 ctl install --yes
 cmp "$site/.env" "$work/before"
 
+step 'changed settings reach exactly what needs them'
+named() { sed -n 's/^warning *changed settings: .*: \(.*\)\. Run.*/\1/p' "$work/check"; }
+looks() { ctl check > "$work/check" || { cat "$work/check"; fail 'something is broken'; }; }
+looks
+[ -z "$(named)" ] || fail "they are called old in a fresh installation: $(named)"
+before=$(compose ps -q proxy postgres minio | sort)
+echo SEND_RATE_LIMIT=25 >> "$site/.env"
+looks
+[ "$(named)" = server ] || fail "expected the server: $(named)"
+# It keeps what it was made with.
+compose restart server
+server_ready
+looks
+[ "$(named)" = server ]
+ctl install --yes
+looks
+[ -z "$(named)" ]
+[ "$(compose ps -q proxy postgres minio | sort)" = "$before" ] || fail 'others were started again'
+
+step 'and so do new passwords, also those that a service reads only once'
+for name in POSTGRES_PASSWORD AULORA_DB_OWNER_PASSWORD AULORA_DB_SERVER_PASSWORD \
+  AULORA_DB_BACKUP_PASSWORD S3_SECRET_KEY; do
+  sed -i "s/^$name=.*/$name=$(openssl rand -hex 32)/" "$site/.env"
+done
+ctl install --yes
+proxy_ready
+ctl backup
+
+step 'a model on this machine writes summaries once the operator lists it'
+python3 -I "$here/model.py" 18080 synthetic-key > "$work/model" &
+model=$!
+wait_for 10 'the model' grep -q listening "$work/model"
+session=$(cat "$work/session")
+address=http://host.docker.internal:18080/v1
+try_model() { python3 -I "$here/client.py" http://localhost:8080 try-summaries "$session" "$address" synthetic-key; }
+python3 -I "$here/client.py" http://localhost:8080 addon "$session" transcription on
+if try_model 2> "$work/errors"; then fail 'an address inside was allowed to everybody'; fi
+grep -q SUMMARY_ALLOWED_HOSTS "$work/errors" || { cat "$work/errors"; fail 'it was refused for another reason'; }
+echo SUMMARY_ALLOWED_HOSTS=host.docker.internal:18080 >> "$site/.env"
+ctl install --yes
+proxy_ready
+try_model
+grep -qx asked "$work/model" || fail 'the model was never asked'
+# The import from 1.x runs as the operator, and says whether the entry is missing.
+compose --profile operator config --format json |
+  python3 -I -c 'import json, sys; print(json.load(sys.stdin)["services"]["operator"]["environment"]["SUMMARY_ALLOWED_HOSTS"])' |
+  has -x host.docker.internal:18080
+aulora doctor > "$work/doctor" || { cat "$work/doctor"; fail 'the addon broke something'; }
+grep 'transcripts: .*auloractl transcriber on' "$work/doctor"
+python3 -I "$here/client.py" http://localhost:8080 addon "$session" transcription off
+aulora doctor | has '^off *transcripts: '
+kill "$model"
+
 step 'the doctor'
 aulora doctor || fail 'something is broken in a fresh installation'
 aulora jobs
-ctl check
+ctl check | tee "$work/check"
+grep -q '^ok *public address' "$work/check"

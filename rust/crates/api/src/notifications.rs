@@ -14,7 +14,8 @@ pub const REGISTER_DEVICE: &str = "/v2/push/device";
 pub enum Level {
     #[default]
     All,
-    /// Mentions, calls and what else is meant for this person.
+    /// Mentions, calls and what else is meant for this person. Not the comments
+    /// on a card that they follow.
     Mentions,
     Nothing,
 }
@@ -52,7 +53,7 @@ pub struct Preference {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Dnd {
-    /// Only `@everyone` and `@here`, as in 1.x.
+    /// Only `@everyone` and `@here`, as in 1.x, and [`Reason::Follow`].
     #[default]
     Broadcasts,
     AllButCalls,
@@ -68,6 +69,8 @@ pub enum Reason {
     Mention,
     /// `@everyone` or `@here`, and nothing else names them.
     Broadcast,
+    /// Something new on a card that they have or made. The quietest of all.
+    Follow,
     Call,
 }
 
@@ -103,7 +106,7 @@ impl Effective {
         }
         match self.level {
             Level::All => true,
-            Level::Mentions => reason != Reason::Message,
+            Level::Mentions => !matches!(reason, Reason::Message | Reason::Follow),
             Level::Nothing => false,
         }
     }
@@ -113,7 +116,7 @@ impl Dnd {
     /// Whether this is silent while the person has chosen Do Not Disturb.
     pub fn silences(self, reason: Reason) -> bool {
         match self {
-            Self::Broadcasts => reason == Reason::Broadcast,
+            Self::Broadcasts => matches!(reason, Reason::Broadcast | Reason::Follow),
             Self::AllButCalls => reason != Reason::Call,
             Self::Everything => true,
         }
@@ -132,6 +135,10 @@ pub struct ChannelPreference {
 pub struct Preferences {
     pub workspace: Preference,
     pub dnd: Dnd,
+    /// Whether [`NoticeKind::Review`] is left out.
+    pub no_reviews: bool,
+    /// Whether [`NoticeKind::Connection`] is left out.
+    pub no_connections: bool,
     /// Only channels and conversations with a setting of their own, by ID.
     pub channels: Vec<ChannelPreference>,
     pub next: Option<Id>,
@@ -217,6 +224,10 @@ pub enum NoticeKind {
     Meeting,
     /// A card on the board.
     Card,
+    /// Someone on GitHub waits for this person's review. Ask `github.waiting`.
+    Review,
+    /// A connected account that has to be connected again.
+    Connection,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -225,7 +236,8 @@ pub struct Woken {
     /// To ask for the same one again, for example after signing in.
     pub wake: Id,
     pub kind: NoticeKind,
-    /// The message, call, meeting or card. Its own feature has the content.
+    /// The message, call, meeting, card, connection or entry of the GitHub queue.
+    /// Its own feature has the content.
     pub subject: Id,
     pub channel: Option<Id>,
     pub at: i64,
@@ -249,7 +261,7 @@ macro_rules! requests {
 }
 
 // `channel` is a channel or a conversation, and without one it is the whole
-// workspace. After each of the first three the caller's other devices get the
+// workspace. After each but the last the caller's other devices get the
 // event `notifications` on `user:<id>`, with the channel's ID.
 requests! { Command:
     /// Without a level, a channel follows the workspace and the workspace is
@@ -268,6 +280,15 @@ requests! { Command:
     }
     SetDnd("notifications.set_dnd") -> () {
         silences: Dnd,
+    }
+    /// Reviews that GitHub waits for. They are wanted unless someone says no, and
+    /// then still follow the level, the mute and Do Not Disturb.
+    SetReviews("notifications.set_reviews") -> () {
+        no_reviews: bool,
+    }
+    /// Connected accounts that have to be connected again. The same rules.
+    SetConnections("notifications.set_connections") -> () {
+        no_connections: bool,
     }
     /// Stops the wakes of one device. It stays signed in.
     RevokeDevice("notifications.revoke_device") -> () {
@@ -304,6 +325,18 @@ mod tests {
             level: Some(level),
             ..Preference::default()
         }
+    }
+
+    #[test]
+    fn what_someone_only_follows_is_the_first_to_go() {
+        let wants = |level: Level| Effective::of(&self::level(level), None, NOW);
+        assert!(Effective::of(&Preference::default(), None, NOW).wants(Reason::Follow));
+        assert!(wants(Level::All).wants(Reason::Follow));
+        assert!(!wants(Level::Mentions).wants(Reason::Follow));
+        assert!(wants(Level::Mentions).wants(Reason::Mention));
+        // Do Not Disturb silences it without any setting, and not a mention.
+        assert!(Dnd::default().silences(Reason::Follow));
+        assert!(!Dnd::default().silences(Reason::Mention));
     }
 
     #[test]

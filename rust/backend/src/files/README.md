@@ -12,7 +12,8 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | [`act.rs`](act.rs) | Create, save, view, edit, restore, resolve, and downloads |
 | [`edit.rs`](edit.rs), [`engines`](engines/README.md) | What an editor is, and the document engines in their worker process |
 | [`change.rs`](change.rs) | Rename, move, share, delete and bring back |
-| [`list.rs`](list.rs), [`stream.rs`](stream.rs) | Queries and live news |
+| [`list.rs`](list.rs), [`search.rs`](search.rs), [`stream.rs`](stream.rs) | Queries, finding by name, and live news |
+| [`picked.rs`](picked.rs) | What somebody picked in Drive, and copies of it |
 | [`drive.rs`](drive.rs), [`grants.rs`](grants.rs) | Google Drive, and the connection to it |
 | [`keep.rs`](keep.rs) | Retention, purging and deleted accounts |
 | [`restore.rs`](restore.rs) | What a restore calls |
@@ -98,8 +99,12 @@ once it has been picked again.
 `file_notice` on `user:<id>`. A notice names versions and reasons, never content.
 
 **Operations.** `stored_objects_files` lists the objects that a backup needs. On a restored copy that is
-held, the Drive jobs don't run: the adapter doesn't use `state.outbound()`, so a client that reaches
+held, files can be read and not changed, and the Drive jobs don't run: the adapter doesn't use `state.outbound()`, so a client that reaches
 nobody wouldn't stop it. `turn` and `sync` in `drive.rs` ask `state.held()` first.
+
+**The switch.** They also ask whether the `drive` addon is on. While it is off, the engine rests, its links
+and its journal stay, and nobody links or decides anything. See
+[Turning a service off](../connections/README.md#turning-a-service-off).
 
 ## After a restore
 
@@ -127,14 +132,19 @@ files. Run it again.
   the backup. Going back **later**, when people have written, needs both.
 - `mark_restored` says that this is a restored database, so never call it on a live one.
 - Both databases use one bucket, and what the restored one doesn't know counts as left over. So no object
-  may be deleted while the replaced database exists. `NoBackup::hold` is the place for that rule, and
-  every deletion here goes through it.
+  may be deleted while the replaced database exists. `NoBackup::hold` keeps that rule, and every deletion
+  here goes through it. `files::measure` then gives those objects their size, so that the quota sees them.
 
 ## Google Drive
 
 Before a file is linked, a client shows the text of `files.driveTerms` in full: what is pinned in Drive
 for good, what can't be detected, and that a conflicted copy can stay visible for up to 90 minutes to
 somebody who lost access. The link carries the ID of that text, and an old one is refused.
+
+What somebody picked is theirs alone. `GetPicked` asks Drive for each name and says whether the file can be
+linked, copied or neither. A pick ends after a day, and `Link` and `Import` refuse a file without one.
+`Import` makes a copy that has nothing to do with Drive afterwards. A repeat of it gets the first answer, also
+if the file in Drive is another one by then. Google Docs, Sheets and Slides are neither linked nor copied.
 
 The engine's jobs run in the server's queue: `files.drive` once a minute, and `files.drive.now` after a
 save or a decision. The engine has claims and a journal of its own, so two turns at once do no harm.
@@ -147,6 +157,11 @@ The adapter has HTTP connections of its own. An upload to Drive must never be se
 and the server's shared client can't promise that.
 
 `AULORA_DRIVE_ENDPOINT` names a stand-in for Google in tests. It works only for `http://127.0.0.1:`.
+
+## Search
+
+Names are sealed, so there is no index of them. `files.search` opens up to 2,000 names a request, latest
+files first, and says where the next one goes on. Nothing opened is kept.
 
 ## What goes away
 

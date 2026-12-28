@@ -70,7 +70,8 @@ impl Connection {
             .await
             .with_context(|| {
                 format!(
-                    "Postgres refused {} on the database {}",
+                    "Postgres refused {} on the database {}. If its password was changed in the \
+                     settings, run auloractl install",
                     self.user, self.database
                 )
             })

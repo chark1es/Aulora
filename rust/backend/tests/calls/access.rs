@@ -82,7 +82,11 @@ async fn a_token_is_for_one_seat_and_allows_what_its_holder_may_send() {
     let (call, generation, token) = world.arrive(&mira, "voice").await;
     let now = world.server.now() / 1000;
     let read = claims(&token);
-    assert_eq!(read["sub"], format!("mira#{generation}"));
+    // Guests see each other's identities in LiveKit, so there is no account in it.
+    let own = world.see(&mira, &call).await.participants.remove(0);
+    assert_eq!(read["sub"], own.identity);
+    assert!(own.identity.ends_with(&format!("#{generation}")));
+    assert!(!own.identity.contains("mira"));
     assert_eq!(
         (read["nbf"].clone(), read["exp"].clone()),
         (json!(now), json!(now + 600))

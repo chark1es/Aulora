@@ -21,9 +21,9 @@ use aulora_api::{
 use sqlx::{PgConnection, Row as _, postgres::PgRow};
 use std::collections::HashMap;
 
-const PAGE: i64 = 50;
+pub(super) const PAGE: i64 = 50;
 
-const FILE: &str =
+pub(super) const FILE: &str =
     "SELECT f.id, f.name, f.format, d.owner, d.channel_id, d.created_at, d.deleted_at,
         h.revision_id, v.length, v.author, v.created_at AS saved_at, p.editor AS mine,
         (SELECT count(*) FROM file_conflicts c WHERE c.file_id = f.id AND c.resolved_by IS NULL)
@@ -39,7 +39,7 @@ const FILE: &str =
     WHERE d.purged_at IS NULL";
 
 /// One reader, and what they may do in the channels seen so far.
-struct Eyes {
+pub(super) struct Eyes {
     user: Id,
     now: i64,
     active: bool,
@@ -48,7 +48,7 @@ struct Eyes {
 
 impl Eyes {
     /// Refuses whoever isn't a member.
-    async fn open(db: &mut PgConnection, user: &Id, now: i64) -> Result<Self> {
+    pub(super) async fn open(db: &mut PgConnection, user: &Id, now: i64) -> Result<Self> {
         access::member(db, user, false, now).await?;
         let active = match access::member(db, user, true, now).await {
             Ok(_) => true,
@@ -83,7 +83,7 @@ impl Eyes {
     }
 
     /// `None` for a file that they may not know of.
-    async fn see(
+    pub(super) async fn see(
         &mut self,
         state: &State,
         db: &mut PgConnection,
@@ -161,7 +161,7 @@ pub(super) async fn one(
 }
 
 /// The place in a list after its last file.
-fn cursor(text: Option<&str>) -> Result<(i64, String)> {
+pub(super) fn cursor(text: Option<&str>) -> Result<(i64, String)> {
     let Some(text) = text else {
         return Ok((i64::MAX, String::from("~")));
     };
@@ -170,6 +170,12 @@ fn cursor(text: Option<&str>) -> Result<(i64, String)> {
         Some((at.parse().ok()?, id.to_string()))
     });
     read.ok_or_else(|| Error::invalid("That isn't a page of this list."))
+}
+
+/// The channels whose files somebody may read.
+pub(super) async fn reach(db: &mut PgConnection, user: &Id, now: i64) -> Result<Vec<String>> {
+    let seen = access::visible_channels(db, user, now).await?;
+    Ok(seen.into_iter().map(|(id, _)| id.to_string()).collect())
 }
 
 impl Answer for List {
@@ -211,6 +217,11 @@ pub(super) async fn page(
                 vec![id.to_string()],
             )
         }
+        Shelf::Recent => (
+            "d.deleted_at IS NULL
+                AND (d.owner = $1 OR p.user_id IS NOT NULL OR d.channel_id = ANY($4))",
+            reach(db, user, now).await?,
+        ),
         Shelf::Deleted => {
             let seen = access::visible_channels(db, user, now).await?;
             let managed = seen

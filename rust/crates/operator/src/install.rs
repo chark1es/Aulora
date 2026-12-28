@@ -4,10 +4,10 @@ use crate::{
     check,
     env_file::EnvFile,
     files,
-    host::{Folder, Machine, ask, ask_secret},
-    import,
+    host::{Folder, Machine, ask, ask_secret, download},
+    import, push,
     release::{self, Release},
-    settings,
+    settings, transcriber,
     update::{self, Updater},
     vault::add_profile,
 };
@@ -15,6 +15,9 @@ use anyhow::{Context, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{net::TcpListener, path::PathBuf};
+
+/// What the server prints once it has made the account of `OWNER_EMAIL`.
+const OWNER_MADE: &str = "the owner's account was created";
 
 /// The setup ran and the server isn't open yet.
 #[derive(Debug)]
@@ -42,10 +45,14 @@ pub struct Options {
     pub certificate: Option<(PathBuf, PathBuf)>,
     pub calls: bool,
     pub relay: bool,
+    pub transcriber: bool,
+    /// Another key pair for browser notifications, although there is one or
+    /// should be one.
+    pub new_push_keys: bool,
 }
 
 /// Letters and digits only, so that it fits into an address unchanged.
-fn password() -> anyhow::Result<String> {
+pub fn password() -> anyhow::Result<String> {
     let mut bytes = [0; 32];
     fill(&mut bytes)?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
@@ -150,18 +157,12 @@ fn encryption(text: &str) -> anyhow::Result<String> {
     Ok(text.trim().to_owned())
 }
 
-const QUESTIONS: [Question; 6] = [
+const QUESTIONS: [Question; 5] = [
     Question {
         name: "AULORA_SITE_URL",
         text: "The public address, such as https://team.example.com",
         default: "",
         check: check::site_url,
-    },
-    Question {
-        name: "WORKSPACE_NAME",
-        text: "The workspace's name",
-        default: "Aulora",
-        check: anything,
     },
     Question {
         name: "OWNER_EMAIL",
@@ -189,9 +190,64 @@ const QUESTIONS: [Question; 6] = [
     },
 ];
 
+/// Whoever opens the server in the app names the workspace and themselves there,
+/// so without a password both would be asked for nothing.
+const OWNER: [Question; 2] = [
+    Question {
+        name: "OWNER_NAME",
+        text: "Your name, as others see it",
+        default: "",
+        check: anything,
+    },
+    Question {
+        name: "WORKSPACE_NAME",
+        text: "The workspace's name",
+        default: "Aulora",
+        check: anything,
+    },
+];
+
+/// Asks until the answer is a good one.
+fn answered(question: &Question, machine: &dyn Machine) -> anyhow::Result<String> {
+    loop {
+        let answer = ask(question.text, Some(question.default))?;
+        match (question.check)(&answer) {
+            Ok(value) => return Ok(value),
+            Err(e) => machine.say(&format!("{e:#}")),
+        }
+    }
+}
+
+/// The first owner's account, for whoever wants it now and not in the app.
+fn ask_owner(env: &mut EnvFile, machine: &dyn Machine) -> anyhow::Result<()> {
+    let password = loop {
+        let text = "A password for your account, or nothing to make the account in the app";
+        let password = ask_secret(text)?;
+        if password.trim().is_empty() {
+            return Ok(());
+        }
+        if let Err(e) = check::owner_password(&password) {
+            machine.say(&format!("{e:#}"));
+        } else if ask_secret("The same password again")? == password {
+            break password;
+        } else {
+            machine.say("these two aren't the same");
+        }
+    };
+    env.set("OWNER_PASSWORD", &password);
+    for question in &OWNER {
+        if env.get(question.name).is_none() {
+            env.set(question.name, &answered(question, machine)?);
+        }
+    }
+    Ok(())
+}
+
 /// Fills in what is missing, from the terminal if there may be questions.
 fn complete(env: &mut EnvFile, unattended: bool, machine: &dyn Machine) -> anyhow::Result<()> {
     let resend = env.get("RESEND_API_KEY").is_some();
+    // Only at the first time. Later there is an account already.
+    let first = env.get("OWNER_EMAIL").is_none() && env.get("OWNER_PASSWORD").is_none();
     for question in QUESTIONS {
         if env.get(question.name).is_some() || (resend && question.name.starts_with("SMTP")) {
             continue;
@@ -203,16 +259,13 @@ fn complete(env: &mut EnvFile, unattended: bool, machine: &dyn Machine) -> anyho
             }
             continue;
         }
-        loop {
-            let answer = ask(question.text, Some(question.default))?;
-            match (question.check)(&answer) {
-                Ok(value) => {
-                    env.set(question.name, &value);
-                    break;
-                }
-                Err(e) => machine.say(&format!("{e:#}")),
-            }
+        env.set(question.name, &answered(&question, machine)?);
+        if first && question.name == "OWNER_EMAIL" {
+            ask_owner(env, machine)?;
         }
+    }
+    if env.get("WORKSPACE_NAME").is_none() {
+        env.set("WORKSPACE_NAME", "Aulora");
     }
     let plain = env.get("SMTP_TLS") == Some("none");
     if !unattended && !resend && !plain && env.get("SMTP_USER").is_none() {
@@ -371,17 +424,30 @@ impl Installer<'_> {
                 settings::find(name).is_some(),
                 "there is no setting called {name}"
             );
-            env.set(name, options.answers.get(name).unwrap_or_default());
+            env.set(name, options.answers.exact(name).unwrap_or_default());
         }
         complete(&mut env, options.unattended, machine)?;
         if let Some(certificate) = &options.certificate {
+            // The proxy that runs has read the old one, and nothing would start it
+            // again for a file that changed.
+            let starts = !options.dry_run && !options.no_start;
+            if starts && old.get("AULORA_TLS") == Some("on") && self.runs("proxy") {
+                renew_certificate(machine, self.folder, Some(certificate))?;
+            }
             take_certificate(&mut env, self.folder, certificate, !options.dry_run)?;
             offer_tls(&mut env);
         }
         if options.calls || options.relay {
             make_calls(&mut env, options.relay)?;
         }
+        if options.transcriber {
+            transcriber::add(machine, &mut env)?;
+        }
         make_secrets(&mut env)?;
+        push::fill_in(&mut env, options.new_push_keys)?;
+        if let Some(warning) = push::changed(&old, &env) {
+            machine.say(warning);
+        }
         let problems = check::problems(&env);
         if !problems.is_empty() {
             bail!("the settings aren't complete:\n- {}", problems.join("\n- "));
@@ -400,7 +466,7 @@ impl Installer<'_> {
                 check::root_key(&env).unwrap_or("it")
             ));
             for name in env.names() {
-                header.set(name, env.get(name).unwrap_or_default());
+                header.set(name, env.exact(name).unwrap_or_default());
             }
             env = header;
         }
@@ -417,8 +483,45 @@ impl Installer<'_> {
         {
             bail!("{why}");
         }
+        if !old.is_empty() {
+            self.pass_on_the_password()?;
+        }
         self.start()?;
         self.open(env)
+    }
+
+    fn runs(&self, service: &str) -> bool {
+        let running = ["compose", "ps", "--status", "running", "-q", service];
+        let running = self.machine.docker(&running, None);
+        running.is_ok_and(|id| !id.is_empty())
+    }
+
+    /// Postgres takes its administrator's password from the settings only for an
+    /// empty volume. Afterwards somebody has to tell it, and inside its container it
+    /// asks for none. The other roles get theirs from `setup`.
+    fn pass_on_the_password(&self) -> anyhow::Result<()> {
+        let machine = self.machine;
+        machine.docker(&["compose", "up", "-d", "--wait", "postgres"], None)?;
+        // Its container has the setting, so the password is in no argument.
+        let sql = "SET log_min_error_statement = panic; SET log_statement = 'none';\n\
+                   \\getenv new POSTGRES_PASSWORD\n\
+                   ALTER ROLE postgres PASSWORD :'new';\n";
+        let psql = [
+            "compose",
+            "exec",
+            "-T",
+            "postgres",
+            "psql",
+            "-U",
+            "postgres",
+            "-qX",
+            "-v",
+            "ON_ERROR_STOP=1",
+        ];
+        machine
+            .docker(&psql, Some(sql))
+            .context("Postgres didn't take POSTGRES_PASSWORD")?;
+        Ok(())
     }
 
     /// New secrets for old volumes would lock the server out of its own data.
@@ -500,29 +603,16 @@ impl Installer<'_> {
     fn start(&self) -> anyhow::Result<()> {
         if self.options.local_images.is_none() {
             self.machine.say("Downloading the images");
-            self.machine.show(&["compose", "pull", "--quiet"])?;
+            download(self.machine, &["compose", "pull", "--quiet"])?;
         }
         self.machine.say("Starting. The first time takes a minute");
-        if let Err(e) = self.machine.show(&["compose", "up", "-d"]) {
-            // The reason is in the log of the setup or the server.
-            let args = [
-                "compose",
-                "logs",
-                "--no-color",
-                "--tail=20",
-                "setup",
-                "server",
-            ];
-            let log = self.machine.docker(&args, None).unwrap_or_default();
-            return Err(e.context(format!(
-                "the server didn't start. Its log ends with:\n{log}"
-            )));
-        }
         let updater = Updater {
             machine: self.machine,
             folder: self.folder,
             progress: &|_| {},
         };
+        let started = self.machine.show(&["compose", "up", "-d"]);
+        started.map_err(|e| updater.explained(e))?;
         updater.gate()
     }
 
@@ -535,12 +625,20 @@ impl Installer<'_> {
     fn open(&self, mut env: EnvFile) -> anyhow::Result<()> {
         let machine = self.machine;
         if env.get("OWNER_PASSWORD").is_some() {
+            // The server says so once, when it makes the account.
+            let log = ["compose", "logs", "--no-color", "server"];
+            let made = machine.docker(&log, None)?.contains(OWNER_MADE);
             // The account exists now, so nothing needs its password here.
             env.set("OWNER_PASSWORD", "");
             env.save(&self.folder.env())?;
             machine.docker(&["compose", "up", "-d", "server"], None)?;
             self.gate()?;
-            machine.say("The first owner can sign in");
+            machine.say(if made {
+                "The first owner can sign in with that password"
+            } else {
+                "This server had an owner already, so OWNER_PASSWORD changed nothing. Sign in as \
+                 before"
+            });
         } else {
             let token = self.server(&["setup-token"])?;
             if !token.is_empty() {
@@ -659,11 +757,13 @@ mod tests {
             "AULORA_DB_BACKUP_PASSWORD",
             "S3_SECRET_KEY",
             "AULORA_ENCRYPTION_KEY",
+            "VAPID_PRIVATE_KEY",
         ]
         .map(|name| env.get(name).unwrap())
         .into();
-        assert_eq!(secrets.len(), 6, "two secrets are the same");
-        assert!(secrets.iter().all(|secret| secret.len() >= 44));
+        assert_eq!(secrets.len(), 7, "two secrets are the same");
+        assert!(secrets.iter().all(|secret| secret.len() >= 43));
+        assert_eq!(env.get("VAPID_SUBJECT"), Some("https://team.example.com"));
         let said = fake.said.borrow().join("\n");
         assert!(said.contains("the-token"));
         assert!(!secrets.iter().any(|secret| said.contains(secret)));
@@ -675,7 +775,12 @@ mod tests {
     fn a_server_from_1x_keeps_its_oldest_root_key() {
         let fake = docker(Rc::new(Cell::new(true)));
         let place = Temporary::create();
-        let options = answers(&[("INSTANCE_SECRET", "a synthetic old secret")]);
+        let (public, private) = push::new_keys().unwrap();
+        let options = answers(&[
+            ("INSTANCE_SECRET", "a synthetic old secret"),
+            (push::PUBLIC, &public),
+            (push::PRIVATE, &private),
+        ]);
         run(&fake, &place.0, &options).unwrap();
         let env = place.0.load().unwrap();
         assert_eq!(env.get("AULORA_ENCRYPTION_KEY"), None);
@@ -751,6 +856,48 @@ mod tests {
         assert_eq!(place.0.load().unwrap().get("OWNER_PASSWORD"), None);
         assert_eq!(fake.count("setup-token"), 0);
         assert!(fake.position("up -d server") < fake.position("test-mail"));
+        // Nobody may believe in a password that nobody took.
+        assert!(
+            fake.said
+                .borrow()
+                .join("\n")
+                .contains("had an owner already")
+        );
+        let takes = Fake::new(|call| {
+            Ok(if call.starts_with("compose version") {
+                "2.30.1".into()
+            } else if call.contains("logs") {
+                format!("server-1  | {OWNER_MADE}\n")
+            } else {
+                String::new()
+            })
+        });
+        run(&takes, &Temporary::create().0, &options).unwrap();
+        assert!(takes.said.borrow().join("\n").contains("can sign in with"));
+    }
+
+    #[test]
+    fn what_was_given_is_written_as_it_was_given() {
+        const PASSWORD: &str = r#" it's $HOME #1 "quoted" `id` \"#;
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        let mut options = answers(&[
+            ("OWNER_PASSWORD", PASSWORD),
+            ("OWNER_NAME", "Zoë O'Neil"),
+            ("SMTP_USER", "me"),
+            ("SMTP_PASSWORD", PASSWORD),
+        ]);
+        options.no_start = true;
+        run(&fake, &place.0, &options).unwrap();
+        let env = place.0.load().unwrap();
+        assert_eq!(env.exact("OWNER_PASSWORD"), Some(PASSWORD));
+        assert_eq!(env.exact("SMTP_PASSWORD"), Some(PASSWORD));
+        assert_eq!(env.exact("OWNER_NAME"), Some("Zoë O'Neil"));
+        // One that the server would refuse stops the installer before it starts.
+        let weak = answers(&[("OWNER_PASSWORD", "short")]);
+        let error = run(&fake, &Temporary::create().0, &weak).unwrap_err();
+        assert!(error.to_string().contains("OWNER_PASSWORD"), "{error}");
+        assert!(!error.to_string().contains("short"), "{error}");
     }
 
     #[test]
@@ -807,6 +954,39 @@ mod tests {
         let folder = PathBuf::from(env.get("AULORA_TLS_DIR").unwrap());
         assert!(folder.is_absolute());
         crate::env_file::check_private(&folder.join("tls.key")).unwrap();
+    }
+
+    #[test]
+    fn a_second_run_reaches_what_reads_a_value_only_once() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        let source = Temporary::create();
+        let (chain, key) = (source.0.path().join("c.pem"), source.0.path().join("k.pem"));
+        std::fs::write(&chain, "-----BEGIN CERTIFICATE-----\n").unwrap();
+        std::fs::write(&key, "-----BEGIN PRIVATE KEY-----\n").unwrap();
+        let mut options = answers(&[]);
+        options.certificate = Some((chain, key));
+        run(&fake, &place.0, &options).unwrap();
+        assert_eq!(fake.count("psql"), 0, "it is new");
+        assert_eq!(fake.count("-s reload"), 0);
+
+        let runs = Fake::new(|call| {
+            Ok(if call.starts_with("compose version") {
+                "2.30.1".into()
+            } else if call.contains("ps --status running -q proxy") {
+                "id".into()
+            } else {
+                String::new()
+            })
+        });
+        run(&runs, &place.0, &options).unwrap();
+        assert_eq!(runs.count("-s reload"), 1);
+        let whole = |call: &String| call == "compose up -d";
+        let start = runs.calls.borrow().iter().position(whole).unwrap();
+        assert!(runs.position("psql") < start);
+        let password = place.0.load().unwrap();
+        let password = password.get("POSTGRES_PASSWORD").unwrap();
+        assert!(!runs.calls.borrow().join(" ").contains(password));
     }
 
     #[test]
