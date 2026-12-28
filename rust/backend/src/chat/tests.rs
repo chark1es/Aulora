@@ -385,5 +385,7 @@ async fn asking_for_all_channels_agrees_with_asking_for_each() {
         assert_eq!(at_once["channel"], key.as_str());
         assert_eq!(at_once, alone);
     }
+    // The end of the test waits for every connection.
+    drop(view);
     server.close().await;
 }
