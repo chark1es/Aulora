@@ -278,16 +278,20 @@ fn a_field_is_left_alone_while_someone_types() {
     let mut phone = Phone::with(vec![message(1, "theo")]);
     // Android fills a new field once, also with nothing.
     assert_eq!(phone.board().field.fill.as_deref(), Some(""));
+    assert!(!phone.board().field.can_send);
     phone.write("he");
+    assert!(phone.board().field.can_send);
     phone.event(2, &message(2, "theo"));
     assert_eq!(phone.board().field.fill, None);
     phone.write(&"a".repeat(4_001));
     let problem = phone.board().field.problem;
     assert_eq!(problem.as_deref(), Some("This is one character too long."));
+    assert!(!phone.board().field.can_send);
     phone.send();
     assert!(phone.left("chat.send").is_empty());
     phone.write("  ");
     assert_eq!(phone.board().field.problem, None);
+    assert!(!phone.board().field.can_send);
     phone.client.hints();
     phone.send();
     let said = Hint::Say("Write a message first".into());

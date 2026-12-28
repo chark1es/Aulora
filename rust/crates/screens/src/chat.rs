@@ -114,6 +114,8 @@ pub struct Field {
     pub refusal: Option<String>,
     /// What is wrong with the text.
     pub problem: Option<String>,
+    /// Whether the button beside the field does anything now. Show it as disabled otherwise.
+    pub can_send: bool,
     /// Where the caret goes with `fill`, in UTF-16 units. Otherwise it goes to the end.
     pub caret: Option<usize>,
     /// Names for what someone is typing. [`Client::complete`] takes one.
@@ -604,6 +606,7 @@ impl Client {
             is_edit,
             refusal,
             problem: self.problems.get(room).cloned(),
+            can_send: aulora_client_chat::text::check(text).is_ok(),
             caret: self.carets.get(room).copied().filter(|_| !is_there),
             offers: self.offers(room, now),
         })
