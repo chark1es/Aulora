@@ -202,6 +202,8 @@ struct Views {
     tabs: HashMap<Tab, FocusHandle>,
     closes: HashMap<Tab, FocusHandle>,
     routes: HashMap<Tab, Tab>,
+    /// What screens have named their tabs. See [`Shell::tab_title`].
+    titles: HashMap<Tab, SharedString>,
     screens: HashMap<Tab, std::rc::Rc<dyn features::Screen>>,
     editors: HashMap<Tab, drafts::Editor>,
     drafts: HashMap<drafts::DraftKey, SharedString>,

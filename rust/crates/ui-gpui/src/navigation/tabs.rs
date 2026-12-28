@@ -40,8 +40,7 @@ impl Shell {
             cx.stop_propagation();
         }
     }
-    fn tab_title(colors: Colors, button: Control, route: Tab) -> Control {
-        let name = features::title_of(route);
+    fn tab_label(colors: Colors, button: Control, route: Tab, name: SharedString) -> Control {
         button
             .when(route == THEO, |x| x.child(presence(colors, "theo", 4)))
             .when(route != THEO, |x| {
@@ -69,8 +68,9 @@ impl Shell {
         let end = leaf.tabs().len();
         let active = tab == leaf.active();
         let route = self.views.routes[&tab];
-        let name = features::title_of(route);
-        Self::tab_title(
+        let name = self.tab_title(tab);
+        let dragged = name.clone();
+        Self::tab_label(
             colors,
             control(
                 colors,
@@ -78,7 +78,7 @@ impl Shell {
                 if route == THEO {
                     "Theo Park, 1 direct message".into()
                 } else {
-                    name
+                    name.clone()
                 },
             )
             .stable(format!("tab.{}", tab.0))
@@ -108,6 +108,7 @@ impl Shell {
                 }))
             }),
             route,
+            name,
         )
         .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
             this.command(Command::SelectTab(tab), w, cx);
@@ -133,13 +134,13 @@ impl Shell {
             },
             move |drag, _, _, cx| {
                 transfer::begin(drag, cx);
-                cx.new(|_| Drag(route, colors))
+                cx.new(|_| Drag(dragged.clone(), colors))
             },
         )
     }
     fn close_button(&self, tab: Tab, active: bool, w: &Window, cx: &Context<Self>) -> Control {
         let colors = self.colors();
-        let name = features::title_of(self.views.routes[&tab]);
+        let name = self.tab_title(tab);
         control(colors, "close", format!("Close {name}"))
             .stable(format!("close.{}", tab.0))
             .debug_selector(|| format!("close.{}", tab.0))

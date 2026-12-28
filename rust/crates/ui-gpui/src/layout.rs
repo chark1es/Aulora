@@ -163,7 +163,7 @@ impl Shell {
             return col()
                 .flex_1()
                 .min_h_0()
-                .child(self.landmark(tab, route, screen.view()));
+                .child(self.landmark(tab, screen.view()));
         }
         match route {
             ROADMAP => return self.document(tab, w, cx),
@@ -202,12 +202,12 @@ impl Shell {
         self.preview(tab, cx)
     }
     /// Names a feature's view for readers, as the sample views name theirs.
-    fn landmark(&self, tab: Tab, route: Tab, view: AnyView) -> Control {
+    fn landmark(&self, tab: Tab, view: AnyView) -> Control {
         col()
             .id(("screen", tab.0 as usize))
             .stable(format!("screen.{}", tab.0))
             .role(Role::Group)
-            .aria_label(features::title_of(route))
+            .aria_label(self.tab_title(tab))
             .size_full()
             .child(view)
     }

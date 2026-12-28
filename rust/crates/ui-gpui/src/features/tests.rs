@@ -135,6 +135,20 @@ impl Rig {
         self.v
             .update(|_, cx| s.read(cx).workspace.current().active())
     }
+    /// What the active tab's screen was opened with.
+    fn host(&mut self) -> Host {
+        let s = self.s.clone();
+        self.v.update(|_, cx| {
+            let shell = s.read(cx);
+            let tab = shell.workspace.current().active();
+            Host {
+                shell: s.downgrade(),
+                server: shell.server,
+                tab,
+                route: shell.views.routes[&tab],
+            }
+        })
+    }
     /// The name the active tab's screen gives itself.
     fn screen(&mut self) -> String {
         let id = format!("live-board.view.{}", self.active().0);
@@ -436,12 +450,8 @@ fn a_screen_opens_other_destinations_and_renames_its_tab() {
     let mut rig = rig();
     rig.follow("aulora://open/RS/board/card/7").unwrap();
     let s = rig.s.clone();
+    let host = rig.host();
     rig.v.update(|_, cx| {
-        let host = Host {
-            shell: s.downgrade(),
-            server: 0,
-            tab: s.read(cx).workspace.current().active(),
-        };
         host.set_title("Print the maps", cx);
         assert_eq!(host.server(cx).as_deref(), Some("RS"));
         let route = "board/card/7".parse().unwrap();
@@ -455,6 +465,45 @@ fn a_screen_opens_other_destinations_and_renames_its_tab() {
     let to = rig.v.update(|_, cx| s.read(cx).workspace.focused());
     assert_ne!(from, to);
     assert_eq!(rig.title(), "Loading…");
+}
+
+#[test]
+fn a_title_stays_with_its_own_tab_and_server() {
+    let mut rig = rig();
+    register(Boards {
+        id: "chat",
+        opened: rig.opened.clone(),
+        dirty: rig.dirty.clone(),
+    });
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let first = rig.host();
+    rig.follow("aulora://open/NB/board/card/7").unwrap();
+    let second = rig.host();
+    rig.v
+        .update(|_, cx| first.set_title("Ridgeline's plans", cx));
+    rig.v.run_until_parked();
+    // The same ID names another card on the other server.
+    assert_eq!(rig.title(), "Loading…");
+    rig.v.update(|_, cx| second.set_title("Harbor map", cx));
+    rig.v.run_until_parked();
+    assert_eq!(rig.title(), "Harbor map");
+    // An answer for a screen that its tab has left changes nothing.
+    rig.follow("aulora://open/NB/chat/channel/one").unwrap();
+    let left = rig.host();
+    rig.follow("aulora://open/NB/chat/channel/two").unwrap();
+    assert_eq!(rig.host().tab, left.tab);
+    let s = rig.s.clone();
+    rig.v.update(|w, cx| {
+        left.set_title("one", cx);
+        left.close(w, cx);
+    });
+    rig.v.run_until_parked();
+    assert_eq!(rig.title(), "Loading…");
+    rig.v.update(|_, cx| {
+        let views = &s.read(cx).views;
+        assert!(views.routes.contains_key(&left.tab));
+        assert_eq!(views.titles.len(), 2);
+    });
 }
 
 #[test]

@@ -124,6 +124,7 @@ impl Shell {
         self.views.previews.remove(&tab);
         self.views.reviews.remove(&tab);
         self.views.screens.remove(&tab);
+        self.views.titles.remove(&tab);
         if tab.0 > 10 {
             self.views.tabs.remove(&tab);
             self.views.closes.remove(&tab);
@@ -309,6 +310,7 @@ impl Shell {
     /// Shows another destination of the same feature in a tab.
     fn set_route(&mut self, tab: Tab, route: Tab, cx: &mut Context<Self>) {
         self.views.routes.insert(tab, route);
+        self.views.titles.remove(&tab);
         match self.open_screen(route, tab, cx) {
             Some(screen) => {
                 self.views.screens.insert(tab, screen);

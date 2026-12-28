@@ -96,6 +96,9 @@ pub struct Host {
     shell: WeakEntity<Shell>,
     server: usize,
     tab: Tab,
+    /// What the tab showed when this screen opened. An answer can come after
+    /// the tab has moved on, and then it is no business of this one.
+    route: Tab,
 }
 
 impl Host {
@@ -133,11 +136,18 @@ impl Host {
         }
     }
 
+    /// Whether the tab still shows this screen.
+    fn has_tab(&self, shell: &Shell) -> bool {
+        shell.views.routes.get(&self.tab) == Some(&self.route)
+    }
+
+    /// Names the tab, also for readers. Another tab on the same object, here or
+    /// on another server, has its own name.
     pub fn set_title(&self, title: impl Into<SharedString>, cx: &mut App) {
         let (tab, title) = (self.tab, title.into());
         let _ = self.shell.update(cx, |shell, cx| {
-            if let Some(route) = shell.views.routes.get(&tab) {
-                set_title(*route, title);
+            if self.has_tab(shell) {
+                shell.views.titles.insert(tab, title);
                 cx.notify();
             }
         });
@@ -165,7 +175,7 @@ impl Host {
         cx.defer(move |cx| {
             let _ = w.update(cx, |_, w, cx| {
                 host.shell.update(cx, |shell, cx| {
-                    if shell.workspace.root().owner(host.tab).is_some() {
+                    if host.has_tab(shell) && shell.workspace.root().owner(host.tab).is_some() {
                         shell.command(Command::Discard(host.tab), w, cx);
                     }
                 })
@@ -310,21 +320,12 @@ pub(super) fn current(tab: Tab) -> Tab {
         .unwrap_or(tab)
 }
 
+/// What a destination is called before its screen says more.
 pub(super) fn title_of(tab: Tab) -> SharedString {
     if let Some((_, title)) = SAMPLES.get(tab.0 as usize) {
         return (*title).into();
     }
     with(|registry| registry.entry(tab).map(|(_, title)| title.clone())).unwrap_or_default()
-}
-
-fn set_title(tab: Tab, title: SharedString) {
-    with(|registry| {
-        if let Some(index) = tab.0.checked_sub(FIRST)
-            && let Some(entry) = registry.routes.get_mut(index as usize)
-        {
-            entry.1 = title;
-        }
-    })
 }
 
 /// The rail tile of a registered feature's route, or its own home when it has
@@ -384,11 +385,18 @@ pub(super) fn open(
         shell: cx.weak_entity(),
         server,
         tab,
+        route,
     };
     Some(feature.open(&entry, host, cx))
 }
 
 impl Shell {
+    /// The name of an open tab.
+    pub(super) fn tab_title(&self, tab: Tab) -> SharedString {
+        let own = self.views.titles.get(&tab).cloned();
+        own.unwrap_or_else(|| title_of(self.views.routes[&tab]))
+    }
+
     /// Whether this server has the sample behind a destination. A live server
     /// has none, and a registered feature replaces its own.
     pub(super) fn has_sample(&self, route: Tab, cx: &App) -> bool {
@@ -411,6 +419,7 @@ impl Shell {
                 shell: cx.weak_entity(),
                 server: self.server,
                 tab,
+                route,
             };
             let focus = cx.focus_handle().tab_stop(true);
             Rc::new(Unavailable(cx.new(|_| UnavailableView { host, focus }))) as Rc<dyn Screen>

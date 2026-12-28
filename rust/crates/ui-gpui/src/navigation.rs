@@ -41,11 +41,11 @@ pub fn glyph(tab: Tab) -> &'static str {
         _ => "chat",
     }
 }
-struct Drag(Tab, Colors);
+struct Drag(SharedString, Colors);
 impl Render for Drag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let colors = self.1;
-        label(features::title_of(self.0))
+        label(self.0.clone())
             .p_2()
             .rounded_md()
             .bg(c(colors.accent))

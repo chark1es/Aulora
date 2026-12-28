@@ -355,9 +355,11 @@ impl Shell {
                 let mut items = vec![];
                 let mut add = |pane, group| {
                     let leaf = self.workspace.root().leaf(pane).unwrap();
-                    items.extend(leaf.tabs().iter().map(|t| {
-                        Item::new(features::title_of(self.views.routes[t]), Tab(*t, group))
-                    }));
+                    items.extend(
+                        leaf.tabs()
+                            .iter()
+                            .map(|t| Item::new(self.tab_title(*t), Tab(*t, group))),
+                    );
                 };
                 add(p, None);
                 let width = self.width(w);
