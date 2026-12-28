@@ -383,8 +383,17 @@ jobs:
       && needs.server.outputs.built != ''
     strategy:
       fail-fast: false
+      # Each has a workspace of its own and should end within 25 minutes. WebKit is slower, so it
+      # does half of the files at a time. Playwright's Firefox can't be a phone.
       matrix:
-        browser: [chromium, firefox, webkit]
+        include:
+          - { browser: chromium, size: desktop }
+          - { browser: chromium, size: phone }
+          - { browser: firefox, size: desktop }
+          - { browser: webkit, size: desktop, half: 1 }
+          - { browser: webkit, size: desktop, half: 2 }
+          - { browser: webkit, size: phone, half: 1 }
+          - { browser: webkit, size: phone, half: 2 }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -423,28 +432,23 @@ jobs:
         if: matrix.browser != 'webkit'
         working-directory: rust/web/tests/real
         run: ./livekit.sh
-      - name: Test in one browser, with a new workspace for each size
+      - name: Test in one browser and one size
         working-directory: rust/web/tests/real
         env:
-          BROWSER: ${{ matrix.browser }}
+          PROJECT: ${{ matrix.browser }}-${{ matrix.size }}
+          HALF: ${{ matrix.half }}
         run: |
           chmod +x ../../server/aulora
           ../trust.sh ../../results
           export NODE_EXTRA_CA_CERTS="$PWD/../../results/ca.pem"
-          projects=("$BROWSER-desktop")
-          if [[ $BROWSER != firefox ]]; then projects+=("$BROWSER-phone"); fi
-          status=0
-          for project in "${projects[@]}"; do
-            PROJECT=$project ../../node_modules/.bin/playwright test --project "$project" || status=1
-          done
-          exit $status
+          ../../node_modules/.bin/playwright test --project "$PROJECT" ${HALF:+--shard="$HALF/2"}
       - name: Print the measurements
         if: always()
         run: node rust/web/tests/report.mjs rust/web/results rust/web/dist/web | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: real-${{ matrix.browser }}
+          name: real-${{ matrix.browser }}-${{ matrix.size }}${{ matrix.half }}
           path: rust/web/results/files/
           retention-days: 7
 
