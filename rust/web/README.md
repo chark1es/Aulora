@@ -275,7 +275,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | When chosen: the noise network | 160 kB (not measured yet) |
 | When chosen: what finds a person | 211 kB (now 205 kB) |
 | When chosen: what covers a room | 12 kB (not measured yet) |
-| Later: signing in | 30 kB (now 27 kB) |
+| Later: signing in | 31 kB (now 30 kB) |
 | Later: people and invites | 37 kB (now 35 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
 | Later: going somewhere by name | 18 kB (now 14 kB) |

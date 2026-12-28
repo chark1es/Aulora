@@ -214,9 +214,10 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
     };
     let program = named("cover-program").ok_or(JsValue::UNDEFINED)?;
     let stream = stream(&covered.raw);
-    let pump = match &stream {
-        Some(_) => None,
-        None => Some(Pump::new(&covered.worker, &covered.raw)?),
+    let pump = if stream.is_some() {
+        None
+    } else {
+        Some(Pump::new(&covered.worker, &covered.raw)?)
     };
 
     let is_ready = Rc::new(Cell::new(false));
@@ -309,7 +310,7 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
 }
 
 fn covering(behind: Behind, told: Told) -> Covering {
-    Rc::new(move |raw| {
+    Rc::new(move |raw: MediaStreamTrack| {
         let (behind, told) = (behind.clone(), Rc::clone(&told));
         Box::pin(async move {
             // Another handle to the same track. Wherever it failed, the camera is off.
