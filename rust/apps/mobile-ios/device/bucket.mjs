@@ -21,11 +21,12 @@ function listing(prefix) {
   );
 }
 
-/** The start of an object, up to the last byte that was asked for. */
+/** The part of an object that was asked for, or all of it. */
 function ranged(bytes, range) {
-  const last = /^bytes=0-(\d+)$/.exec(range ?? "")?.[1];
-  if (last === undefined) return [200, bytes];
-  return bytes.length === 0 ? [416] : [206, bytes.subarray(0, Number(last) + 1)];
+  const asked = /^bytes=(\d+)-(\d+)$/.exec(range ?? "");
+  if (!asked) return [200, bytes];
+  const [from, last] = asked.slice(1).map(Number);
+  return from >= bytes.length ? [416] : [206, bytes.subarray(from, last + 1)];
 }
 
 async function answer(request) {

@@ -545,6 +545,30 @@ pub struct Terms {
 pub struct GetPicked {}
 action!(GetPicked, "/v2/files/drive/picked", Vec<Picked>);
 
+/// What Drive's history of a picked file holds. **Show it with [`Terms`] before somebody links the
+/// file.** The pick must not have ended.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetDriveHistory {
+    pub connection: Id,
+    pub drive_file: String,
+}
+action!(GetDriveHistory, "/v2/files/drive/history", DriveHistory);
+
+/// Drive can leave versions out when it lists them, so there are at least so many.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveHistory {
+    pub versions: u32,
+    /// Those that are kept for good, by anybody. A file has room for 200.
+    pub pinned: u32,
+    pub unpinned: u32,
+    /// Aulora pins no more than so many others.
+    pub headroom: u32,
+    /// The next upload can make Drive delete old versions before their 30 days are over.
+    pub early_purge: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Picked {
@@ -1015,17 +1039,20 @@ pub struct DriveLink {
     pub state: LinkState,
     pub reasons: Vec<String>,
     pub notices: Vec<String>,
+    /// Since when a version waits for its turn, once that has taken ten minutes. Nobody has to do
+    /// anything about it.
+    #[serde(default)]
+    pub waiting_since: Option<i64>,
     /// Who reads and edits the file now, for [`LinkStep::Approve`]. Only for editors.
     pub audience: Option<String>,
+    /// Whose Google account it uses, so that others know whom to ask. Only for editors.
+    #[serde(default)]
+    pub holder: Option<Id>,
     /// The version that both sides have.
     pub revision: i64,
     pub gaps: Vec<Gap>,
-    /// At least this many versions are pinned in Drive, and Aulora pins no more than
-    /// `headroom` others.
-    pub pinned: u32,
-    pub headroom: u32,
-    /// The next upload can make Drive delete old versions early.
-    pub early_purge: bool,
+    #[serde(default)]
+    pub history: DriveHistory,
     pub copy: Option<ConflictCopy>,
 }
 
@@ -1067,6 +1094,15 @@ pub struct AffectedLink {
     /// from then on.
     pub copy: bool,
 }
+
+/// Those of these files that this person can still read. A device that keeps files for reading
+/// without a connection asks at each new one, and forgets the rest. Up to 200.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Readable {
+    pub files: Vec<Id>,
+}
+query!(Readable, "files.readable", Vec<Id>);
 
 /// What the file side has told somebody, newest first.
 #[derive(Clone, Debug, Serialize, Deserialize)]

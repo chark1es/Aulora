@@ -30,6 +30,9 @@ reports what a person did. Everything that is the same on both phones is written
 - **Text that is being composed stays in its field.** Nothing redraws, resizes or replaces a field while it
   has marked text, and nothing is sent without it.
 - **Focus, cursor and keyboard stay** through a rotation, another text size and another theme.
+- **A tap in a list counts for the row that was meant.** While a finger is on a list, its rows stay where they are. If
+  they moved in the 0.4 seconds before it came down, as when the line about the connection comes or goes, the row counts
+  that lay there before, and none if that one is gone. `aulora_ui_uikit::rows` decides this, and has the tests.
 - **Lost access removes** what it showed at once, on every stack. Only `News::Closed` means that.
 - **Signing out** ends the connection first and asks before unsent work would go.
 - **What waits, says so.** Offline, sending and refused are words on the screen, and VoiceOver hears each
@@ -115,7 +118,7 @@ these Macs, so [`bucket.mjs`](../../rust/apps/mobile-ios/device/bucket.mjs) keep
 **Conversations** have their checks in [`talk.rs`](../../rust/apps/mobile-ios/device/talk.rs): answering, an emoji found by
 its name, a photo from the library, the search and its way back, and a server without calls. Apple's audit then looks at
 each of those screens. That it can find something at all, it shows on the probe, which has two faults on purpose. One check runs with
-the largest letters and keeps pictures of four screens, for people to look at.
+the largest letters, also while someone writes, and keeps pictures for people to look at.
 
 **Boards** have theirs in [`boards.rs`](../../rust/apps/mobile-ios/device/boards.rs): it makes and moves a card, writes the
 same title as somebody else, and loses a board in the middle of a sentence. Android's checks do the same.
@@ -137,10 +140,12 @@ picture-in-picture, but the owner wants every feature. Each part is a pull reque
 2. **Seeing others:** their cameras and shared screens, on the stage of `client-calls`. A shared screen can be made
    larger, and each picture is only loaded as large as its tile.
 3. **The own camera,** front and back. It is off while the app is in the background, and the others see that.
-4. **Picture-in-picture** while another app is in front, unless `Workspace::pip_video_enabled` is off.
-5. **Sharing the phone's screen.** iOS runs this in a process of its own, a broadcast extension, which may use about
-   50 MB of memory and reaches the app only through a shared folder. A proposal comes before the work. If it can't be
-   done well for 2.0, the owner decides on this one point.
+4. **Picture-in-picture** while another app is in front. It opens by itself for whoever leaves the app while they see
+   the call, and with a button. It shows what is in front, or a shared screen, or the first other person with a camera,
+   and nothing else is loaded meanwhile. The own camera stays off there. iOS wouldn't let it film either, without the
+   background mode "voip" or a permission from Apple. Without `Workspace::pip_video_enabled` there is no such window, and
+   an open one closes.
+5. **Sharing the phone's screen.** See [the proposal](#sharing-the-screen), which the owner decides on first.
 
 Two rules for the pictures of calls, from a freeze on the desktop. `aulora_screens::seeing` keeps both, for both phones,
 with a test for each that forces the bad order. On an iPhone the pictures go from the engine's threads straight to iOS,
@@ -167,6 +172,41 @@ part, on both phones. 1.9.2 leaves the choices for calls in `migration/v1/choice
 - Until an app has said what 1.x left, with `Client::choices_from_1x`, the camera asks as well, and also if that can't be
   read. "Nothing" is an answer too, so an app says it at every start. Only without 1.x, or if nobody hid anything there,
   does the camera go on without this question.
+
+### Sharing the screen
+
+**A proposal, not decided yet.** Since iOS 27 there are two ways, and Apple has marked the older one as deprecated.
+
+| | iOS 27 and later: [ScreenCaptureKit][sck] | iOS 12 to 26: [a broadcast extension][picker] |
+| --- | --- | --- |
+| Where it runs | In the app, as on a Mac | In a second process, with a limit of about 50 MB |
+| How pictures get into the call | Straight to the engine | Through a shared folder of both, made smaller first |
+| How someone begins | iOS's own picker: this app, another one, or everything | iOS's own button and sheet |
+| What Apple wants | The background mode `screen-capture` | A new app ID, its profile, and the app group |
+| Future | Apple's way from now on | Deprecated since iOS 27, and still there |
+
+**Proposed: only the first way.** Whoever has an older iOS reads "Sharing your screen needs iOS 27." when they press the
+button. They still see what others share. The second way would be a second program for iPhones that become fewer, with
+the most fragile part of all: iOS ends that process without a word if it uses too much memory.
+
+- **1.x:** by its code, an iPhone has the button there, and no extension that iOS would need for it. So probably nobody
+  could share an iPhone's screen with 1.x. Somebody with 1.x on an iPhone can confirm that in a minute.
+- **The person decides each time.** Only iOS's picker starts it. The app shows that the screen is shared for as long as it
+  is, with a button to end it, also in the line above other screens. It ends with the call, whichever way that ends, and
+  a test goes through all ways out as for the camera.
+- **No sound of other apps at first.** It would go into the call beside the voice, and nobody hears yet how that sounds.
+
+What nobody knows before it is tried on a real iPhone with iOS 27:
+
+- whether the app can be built with the Xcode that we use now (26.2), which doesn't know this part of iOS 27. If not,
+  the build needs Xcode 27 first
+- whether Apple's review accepts the background mode `screen-capture` for calls without a question
+- how warm the phone gets, and whether the call's sound suffers
+
+If older versions of iOS have to be able to share as well, the second way comes on top of the first, not instead of it.
+
+[sck]: https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-on-ios
+[picker]: https://developer.apple.com/documentation/replaykit/rpsystembroadcastpickerview
 
 ### When the app isn't in front
 

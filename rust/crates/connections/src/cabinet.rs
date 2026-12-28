@@ -47,6 +47,11 @@ pub(crate) enum Came {
     Lost,
 }
 
+/// Everything here is in the person's own stream.
+pub(crate) fn stream(me: &Id) -> String {
+    format!("user:{me}")
+}
+
 /// Lives beside the store of one account.
 pub struct Cabinet {
     stream: String,
@@ -56,7 +61,7 @@ pub struct Cabinet {
 impl Cabinet {
     pub fn new(me: &Id) -> Self {
         Self {
-            stream: format!("user:{me}"),
+            stream: stream(me),
             revisions: BTreeMap::new(),
         }
     }
