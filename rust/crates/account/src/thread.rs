@@ -276,9 +276,14 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
 
 #[cfg(test)]
 mod tests {
-    use std::{net::TcpListener, sync::atomic::AtomicUsize, time::Instant};
+    use std::{
+        io::{Read as _, Write as _},
+        net::TcpListener,
+        sync::atomic::AtomicUsize,
+        time::Instant,
+    };
 
-    use aulora_api_client::sign_in::Method;
+    use aulora_api_client::{Secret, sign_in::Method};
     use rustls::{
         DigitallySignedStruct, Error, SignatureScheme,
         client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -433,6 +438,71 @@ mod tests {
         assert!(matches!(events[1], Event::Woke(Timer::Again(1))));
     }
 
+    /// Reads one request, waits for the word, and answers with `body`. Returns the request.
+    fn serve(body: &'static str) -> (Origin, Sender<()>, thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = Origin::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        let (go, wait) = channel();
+        let asked = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            wait.recv().unwrap();
+            let length = body.len();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+            stream.write_all((head + body).as_bytes()).unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        (origin, go, asked)
+    }
+
+    #[test]
+    fn a_late_answer_keeps_its_ticket_and_no_token_goes_to_another_server() {
+        let net = start(|| true);
+        let (first, go_first, asked_first) = serve("first");
+        let (second, go_second, asked_second) = serve("second");
+        for (ticket, origin, token) in [(1, first, "mira"), (2, second, "theo")] {
+            net.order(Do::Send {
+                ticket,
+                origin,
+                token: Some(Secret::new(token)),
+                ask: Ask {
+                    method: Method::Get,
+                    path: "/v2/config".into(),
+                    body: None,
+                },
+            });
+        }
+        // The one that was asked last answers first.
+        for (go, own, text) in [(go_second, 2, "second"), (go_first, 1, "first")] {
+            go.send(()).unwrap();
+            let events = wait(&net, 1);
+            let [
+                Event::Replied {
+                    ticket,
+                    reply: Some(reply),
+                    ..
+                },
+            ] = &events[..]
+            else {
+                panic!("no answer to {text}")
+            };
+            assert_eq!((*ticket, reply.body.as_str()), (own, text));
+        }
+        for (asked, own, other) in [
+            (asked_first, "mira", "theo"),
+            (asked_second, "theo", "mira"),
+        ] {
+            let request = asked.join().unwrap();
+            assert!(request.contains(&format!("Bearer {own}")) && !request.contains(other));
+        }
+    }
+
     #[test]
     fn a_server_that_is_not_there_is_no_reply_and_a_closed_socket() {
         // Nobody listens on it once this is dropped.
@@ -464,7 +534,7 @@ mod tests {
         net.order(Do::Open {
             socket: 2,
             origin,
-            token: aulora_api_client::Secret::new("t0ken"),
+            token: Secret::new("t0ken"),
         });
         assert!(matches!(
             wait(&net, 1)[..],
