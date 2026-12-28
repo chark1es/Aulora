@@ -27,12 +27,14 @@ impl Kept {
         self.views.len() > KEPT_VIEWS
     }
 
-    /// Drops the least recent views. Don't call it while something is unsaved,
-    /// because it could be in one of them.
-    pub fn trim(&mut self) {
+    /// Drops the least recent views, but never the last one, nor those in `held`: something in
+    /// them isn't saved. They count, so the others give way to them.
+    pub fn trim(&mut self, held: &[Route]) {
         while self.too_many() {
-            let oldest = self.views.iter().map(|(_, used)| *used).min();
-            self.views.retain(|(_, used)| Some(*used) != oldest);
+            let goes = |(view, used): &&(Route, u64)| *used != self.clock && !held.contains(view);
+            let oldest = self.views.iter().filter(goes).map(|(_, used)| *used);
+            let Some(oldest) = oldest.min() else { return };
+            self.views.retain(|(_, used)| *used != oldest);
         }
     }
 
@@ -66,7 +68,7 @@ mod tests {
         assert!(!kept.too_many());
         kept.show(route(9));
         assert!(kept.too_many());
-        kept.trim();
+        kept.trim(&[]);
         let left = [
             "/notes/n1",
             "/notes/n3",
@@ -78,6 +80,31 @@ mod tests {
     }
 
     #[test]
+    fn only_views_with_something_unsaved_stay_longer() {
+        let mut kept = Kept::default();
+        for n in 1..=20 {
+            kept.show(route(n));
+            kept.trim(&[route(2)]);
+            assert!(kept.views().count() <= KEPT_VIEWS);
+        }
+        let left = ["2", "17", "18", "19", "20"].map(|n| format!("/notes/n{n}"));
+        assert_eq!(paths(&kept), left);
+        // It is saved now.
+        kept.show(route(21));
+        kept.trim(&[]);
+        assert!(!paths(&kept).contains(&"/notes/n2".into()));
+        // More of them than may stay, and the one on screen stays too.
+        let held: Vec<Route> = (30..40).map(route).collect();
+        for n in 30..41 {
+            kept.show(route(n));
+            kept.trim(&held);
+        }
+        assert_eq!(kept.views().count(), 11);
+        kept.trim(&[]);
+        assert_eq!(kept.views().count(), KEPT_VIEWS);
+    }
+
+    #[test]
     fn nothing_goes_until_it_is_trimmed() {
         let mut kept = Kept::default();
         for n in 0..=KEPT_VIEWS {
@@ -85,7 +112,7 @@ mod tests {
         }
         assert_eq!(kept.views().count(), KEPT_VIEWS + 1);
         kept.show(route(0));
-        kept.trim();
+        kept.trim(&[]);
         assert_eq!(kept.views().count(), KEPT_VIEWS);
         assert_eq!(paths(&kept)[0], "/notes/n0");
         kept.clear();

@@ -105,6 +105,10 @@ pub fn begin(shell: Shell, parts: Parts) {
     });
     let (account, link) = (shell.account(), shell.link());
     Effect::new(move |_| {
+        if account.with(Option::is_none) && start.chosen.with_untracked(Option::is_some) {
+            // It went with whoever chose it.
+            start.chosen.set(None);
+        }
         // After a failure, the next connection tries again.
         let ready = link.get() == Link::Online && account.with(Option::is_some);
         if !ready || start.loading.get_value() {

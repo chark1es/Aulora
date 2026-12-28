@@ -21,7 +21,8 @@ fn storage() -> Option<Storage> {
     window().local_storage().ok().flatten()
 }
 
-/// Without storage everything is as the browser has it.
+/// Without storage everything is as the browser has it. The shell takes it away when somebody
+/// signs out.
 pub(super) fn kept() -> Devices {
     let kept = storage().and_then(|store| store.get_item(KEY).ok().flatten());
     Devices::read(kept.as_deref())

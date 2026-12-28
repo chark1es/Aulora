@@ -117,10 +117,16 @@ fn begin(shell: Shell) {
     let account = shell.account();
     let account = Memo::new(move |_| account.get());
     let own = engine.clone();
-    Effect::new(move |_| {
-        own.page.borrow_mut().enter(account.get());
+    Effect::new(move |before: Option<Option<Id>>| {
+        let now = account.get();
+        own.page.borrow_mut().enter(now.clone());
         own.look();
-        device::begin(shell, account.get());
+        device::begin(shell, now.clone());
+        if before.is_some_and(|before| before != now) {
+            // What the last one chose here went with them.
+            take(device::load());
+        }
+        now
     });
 
     // What nobody tells, but the rules look at.

@@ -361,6 +361,8 @@ impl Desk {
         let user = Memo::new(move |_| user.get());
         on_change(move || {
             desk.clear();
+            // Whoever is here now has their own.
+            desk.devices.set(devices::kept());
             if let Some(user) = user.get() {
                 spawn_local(desk.start(user));
             }
