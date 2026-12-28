@@ -7,6 +7,8 @@
 #[cfg(target_os = "ios")]
 pub mod app;
 #[cfg(target_os = "ios")]
+mod disk;
+#[cfg(target_os = "ios")]
 mod entry;
 #[cfg(target_os = "ios")]
 mod files;

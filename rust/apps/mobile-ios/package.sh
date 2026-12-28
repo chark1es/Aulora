@@ -34,6 +34,9 @@ rustup target add "$triple"
 # Slower to build, and smaller to download. Which function and which line goes to the dSYM.
 export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed
+# SQLite asks what kind of drive a store is on. Apple wants a reason for each such question, and
+# has none that is true here. disk.rs has the answer, so the system isn't asked.
+export LIBSQLITE3_FLAGS="-DSQLITE_ENABLE_LOCKING_STYLE=0 -Dfstatfs=aulora_fstatfs"
 cargo build --release --locked -p "$name" --bin "$name" --target "$triple"
 built=$CARGO_TARGET_DIR/$triple/release
 

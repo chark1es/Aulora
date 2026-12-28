@@ -20,6 +20,7 @@ REASONS = {
         "stat", "fstat", "fstatat", "lstat", "getattrlist", "fgetattrlist", "getattrlistat",
         "getattrlistbulk",
     },
+    # Rust's own clock is `clock_gettime`, which isn't in Apple's list.
     "NSPrivacyAccessedAPICategorySystemBootTime": {"mach_absolute_time"},
     "NSPrivacyAccessedAPICategoryDiskSpace": {"statfs", "statvfs", "fstatfs", "fstatvfs"},
     "NSPrivacyAccessedAPICategoryUserDefaults": {"OBJC_CLASS_$_NSUserDefaults"},

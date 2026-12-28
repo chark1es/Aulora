@@ -102,8 +102,6 @@ By name only. Never send a value to anybody.
       also encrypts what it keeps on the phone. The answer is yours
 - [ ] Apple, privacy: 1.x says that the app collects nothing, because everything goes to a server that somebody else
       runs. If you run servers for other people, look at it again
-- [ ] Apple's privacy manifest: SQLite asks on which kind of file system a store is. No reason of Apple's names that, so
-      the manifest gives the nearest one, E174.1
 - [ ] iOS 18 and Android 10 as the oldest systems
 - [ ] Google: the data safety form below, and the address where people ask for their account to be deleted
 
