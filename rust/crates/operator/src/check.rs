@@ -6,6 +6,7 @@ use crate::{
     import, settings,
 };
 use anyhow::{Context, bail, ensure};
+use serde_json::Value;
 use std::path::Path;
 use url::Url;
 
@@ -208,26 +209,60 @@ fn backups(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<()> {
 }
 
 /// The address from outside: name, certificate, proxy and the right server.
-fn reached(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<()> {
+/// `Some` if it leads to this server, which isn't ready, and says why.
+fn reached(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<Option<String>> {
     let site = env.get("AULORA_SITE_URL").unwrap_or_default();
-    if site.starts_with("http://") {
-        return Ok(());
-    }
-    let answer = machine
-        .fetch(&format!("{site}/v2/config"))
-        .with_context(|| {
-            format!(
-                "{site} can't be reached from here. Check its DNS, certificate, firewall and the \
-             proxy in front"
+    let reply = machine
+        .ask(&format!("{site}/v2/config"))
+        .map_err(|e| anyhow::anyhow!("{site} can't be reached from here: {e:#}"))?;
+    let body: Value = serde_json::from_slice(&reply.body).unwrap_or_default();
+    match reply.status {
+        200 if body["apiVersion"] == 2 => Ok(None),
+        // Our proxy and our server both say it like this.
+        503 if body["code"] == "unavailable" => {
+            let ready = machine.ask(&format!("{site}/health/ready"));
+            let ready = ready
+                .ok()
+                .and_then(|r| serde_json::from_slice(&r.body).ok());
+            let ready: Value = ready.unwrap_or_default();
+            let why = [&ready, &body]
+                .into_iter()
+                .find_map(|v| v["message"].as_str());
+            Ok(Some(why.unwrap_or("it gives no reason").to_owned()))
+        }
+        300..=399 => {
+            let to = reply.location.as_deref().unwrap_or("another address");
+            bail!(
+                "{site} sends visitors on to {to}. Apps don't follow that, because they would send \
+                 passwords there. Set AULORA_SITE_URL to the address that answers itself"
             )
-        })?;
-    let config: serde_json::Value =
-        serde_json::from_slice(&answer).context("something else answers at that address")?;
-    ensure!(
-        config["apiVersion"] == 2,
-        "something else answers at that address"
-    );
-    Ok(())
+        }
+        status @ (502..=504 | 520..=527) => bail!(
+            "a proxy in front of Aulora answers with {status}, because it doesn't reach the \
+             server behind it. It must send visitors to the bundled proxy, at {}",
+            bound(env)
+        ),
+        status @ (401 | 403 | 407) => bail!(
+            "something in front of Aulora refuses with {status}, such as a firewall for websites or \
+             a sign-in page. Apps can't pass that, so let them through to everything"
+        ),
+        status => bail!(
+            "something else answers at {site}, with {status}. Either another website has this \
+             address, or a proxy in front passes only a part of it. It must pass everything, also \
+             /v2/ and WebSockets"
+        ),
+    }
+}
+
+/// Where the bundled proxy listens, for whoever stands in front of it.
+fn bound(env: &EnvFile) -> &str {
+    let tls = env.get("AULORA_TLS") == Some("on");
+    let (name, default) = if tls {
+        ("AULORA_HTTPS_BIND", "127.0.0.1:8443")
+    } else {
+        ("AULORA_HTTP_BIND", "127.0.0.1:8080")
+    };
+    env.get(name).unwrap_or(default)
 }
 
 /// Runs every check, says each result, and returns whether nothing is broken.
@@ -257,7 +292,14 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
     tell("settings", list(problems(&env), ""), true);
     tell("names", list(unknown(&env), "nothing reads these: "), false);
     tell("backup disk", backups(machine, &env), false);
-    tell("public address", reached(machine, &env), true);
+    let address = reached(machine, &env);
+    if let Ok(Some(why)) = &address {
+        machine.say(&format!(
+            "warning  public address: it leads here, and the server isn't ready: {why}"
+        ));
+    } else {
+        tell("public address", address.map(drop), true);
+    }
     let mut inside = machine.show(&["compose", "exec", "-T", "server", "/aulora", "doctor"]);
     if inside.is_err()
         && let Some(why) = import::refusal(machine)
@@ -271,6 +313,59 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_answer_of_the_public_address_has_its_own_words() {
+        use crate::host::{Reply, fake::Fake};
+        const SITE: &str = "https://team.example.com";
+        let mut env = EnvFile::default();
+        env.set("AULORA_SITE_URL", SITE);
+        let fake = Fake::new(|_| Ok(String::new()));
+        let answer = |path: &str, status, body: &str, location: Option<&str>| {
+            let reply = Reply {
+                status,
+                location: location.map(str::to_owned),
+                body: body.into(),
+            };
+            fake.replies
+                .borrow_mut()
+                .insert(format!("{SITE}{path}"), reply);
+        };
+        let silent = reached(&fake, &env).unwrap_err().to_string();
+        assert!(silent.contains("can't be reached") && silent.contains("in time"));
+        answer("/v2/config", 200, r#"{"apiVersion": 2}"#, None);
+        assert_eq!(reached(&fake, &env).unwrap(), None);
+
+        let waiting = r#"{"code": "unavailable", "message": "The server is starting."}"#;
+        answer("/v2/config", 503, waiting, None);
+        let why = reached(&fake, &env).unwrap().unwrap();
+        assert!(why.contains("is starting"));
+        let sealed = r#"{"code": "unavailable", "message": "Vault is sealed"}"#;
+        answer("/health/ready", 503, sealed, None);
+        assert_eq!(reached(&fake, &env).unwrap().unwrap(), "Vault is sealed");
+
+        for (status, body, location, words) in [
+            (503, "<h1>Service Unavailable</h1>", None, "doesn't reach"),
+            (502, "", None, "127.0.0.1:8080"),
+            (504, "", None, "doesn't reach"),
+            (522, "", None, "doesn't reach"),
+            (403, "", None, "firewall for websites"),
+            (404, "<h1>Not Found</h1>", None, "another website"),
+            (200, "<h1>Welcome</h1>", None, "another website"),
+            (200, r#"{"apiVersion": 1}"#, None, "another website"),
+            (
+                301,
+                "",
+                Some("https://www.example.com/"),
+                "https://www.example.com/",
+            ),
+        ] {
+            answer("/v2/config", status, body, location);
+            let error = reached(&fake, &env).unwrap_err().to_string();
+            assert!(error.contains(words), "{status}: {error}");
+            assert!(!error.contains("can't be reached"), "{error}");
+        }
+    }
 
     #[test]
     fn compose_versions() {

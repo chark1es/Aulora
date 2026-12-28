@@ -95,4 +95,5 @@ cmp "$site/.env" "$work/before"
 step 'the doctor'
 aulora doctor || fail 'something is broken in a fresh installation'
 aulora jobs
-ctl check
+ctl check | tee "$work/check"
+grep -q '^ok *public address' "$work/check"

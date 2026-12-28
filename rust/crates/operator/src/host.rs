@@ -19,10 +19,22 @@ pub trait Machine {
     fn show(&self, args: &[&str]) -> anyhow::Result<()>;
     /// Follows redirects over HTTPS only.
     fn fetch(&self, url: &str) -> anyhow::Result<Vec<u8>>;
+    /// Asks as an app would: it follows no redirect, and every answer counts.
+    /// The error says in plain words why none came.
+    fn ask(&self, url: &str) -> anyhow::Result<Reply>;
     fn say(&self, text: &str);
     fn pause(&self, time: Duration);
     /// Milliseconds since 1970.
     fn now(&self) -> i64;
+}
+
+/// What an address answered.
+#[derive(Clone, Debug, Default)]
+pub struct Reply {
+    pub status: u16,
+    /// Where a redirect points.
+    pub location: Option<String>,
+    pub body: Vec<u8>,
 }
 
 pub struct Host {
@@ -43,6 +55,55 @@ impl Host {
             command.current_dir(&self.folder);
         }
         command
+    }
+}
+
+fn on_a_runtime<T>(work: impl Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?
+        .block_on(work)
+}
+
+/// The body, if it isn't too large.
+async fn body_of(mut reply: reqwest::Response, url: &str) -> anyhow::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = reply.chunk().await? {
+        body.extend_from_slice(&chunk);
+        ensure!(body.len() <= MAX_DOWNLOAD, "the file at {url} is too large");
+    }
+    Ok(body)
+}
+
+/// Why no answer came. The libraries say it only in the text of a cause.
+fn silence(error: &reqwest::Error) -> String {
+    let mut causes = Vec::new();
+    let mut next = std::error::Error::source(error);
+    while let Some(cause) = next {
+        causes.push(cause.to_string());
+        next = cause.source();
+    }
+    why_silent(error.is_timeout(), &causes)
+}
+
+fn why_silent(late: bool, causes: &[String]) -> String {
+    let all = causes.join(": ").to_lowercase();
+    let last = causes.last().map_or("", String::as_str);
+    if all.contains("dns error") || all.contains("failed to lookup") {
+        "its name isn't in DNS, or not yet everywhere".into()
+    } else if all.contains("certificate") {
+        format!("its certificate isn't accepted: {last}")
+    } else if all.contains("tls") || all.contains("handshake") || all.contains("corrupt message") {
+        format!("no encrypted connection comes about: {last}. Does the port speak HTTPS?")
+    } else if late {
+        "nothing answers in time. A firewall may drop the connection".into()
+    } else if all.contains("refused") {
+        "the connection is refused, so nothing listens there. Is the proxy running, and does the \
+         port lead to it?"
+            .into()
+    } else {
+        format!("no connection comes about: {last}")
     }
 }
 
@@ -102,23 +163,32 @@ impl Machine for Host {
             url.starts_with("https://"),
             "{url} must start with https://"
         );
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()?;
-        runtime.block_on(async {
+        on_a_runtime(async {
             let client = reqwest::Client::builder()
                 .https_only(true)
                 .timeout(Duration::from_secs(30))
                 .user_agent("Aulora")
                 .build()?;
-            let mut reply = client.get(url).send().await?.error_for_status()?;
-            let mut body = Vec::new();
-            while let Some(chunk) = reply.chunk().await? {
-                body.extend_from_slice(&chunk);
-                ensure!(body.len() <= MAX_DOWNLOAD, "the file at {url} is too large");
-            }
-            Ok(body)
+            let reply = client.get(url).send().await?.error_for_status()?;
+            body_of(reply, url).await
+        })
+    }
+
+    fn ask(&self, url: &str) -> anyhow::Result<Reply> {
+        on_a_runtime(async {
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(20))
+                .user_agent("Aulora")
+                .build()?;
+            let reply = client.get(url).send().await;
+            let reply = reply.map_err(|e| anyhow!(silence(&e)))?;
+            let location = reply.headers().get(reqwest::header::LOCATION);
+            Ok(Reply {
+                status: reply.status().as_u16(),
+                location: location.and_then(|to| to.to_str().ok()).map(str::to_owned),
+                body: body_of(reply, url).await?,
+            })
         })
     }
 
@@ -258,6 +328,7 @@ pub mod fake {
         pub clock: Cell<i64>,
         answer: Answer,
         pub pages: RefCell<std::collections::BTreeMap<String, Vec<u8>>>,
+        pub replies: RefCell<std::collections::BTreeMap<String, Reply>>,
     }
 
     impl Fake {
@@ -269,6 +340,7 @@ pub mod fake {
                 clock: Cell::new(1_800_000_000_000),
                 answer: Box::new(answer),
                 pages: RefCell::default(),
+                replies: RefCell::default(),
             }
         }
         pub fn count(&self, part: &str) -> usize {
@@ -300,6 +372,10 @@ pub mod fake {
         fn fetch(&self, url: &str) -> anyhow::Result<Vec<u8>> {
             let pages = self.pages.borrow();
             pages.get(url).cloned().context("no such page")
+        }
+        fn ask(&self, url: &str) -> anyhow::Result<Reply> {
+            let replies = self.replies.borrow();
+            replies.get(url).cloned().context("nothing answers in time")
         }
         fn say(&self, text: &str) {
             self.said.borrow_mut().push(text.into());
@@ -337,7 +413,34 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::Temporary;
+    use super::{fake::Temporary, why_silent};
+
+    #[test]
+    fn silence_has_a_reason() {
+        let why = |late, causes: &[&str]| {
+            let causes: Vec<String> = causes.iter().map(|&cause| cause.into()).collect();
+            why_silent(late, &causes)
+        };
+        let lookup = [
+            "client error (Connect)",
+            "dns error",
+            "Name or service not known",
+        ];
+        assert!(why(false, &lookup).contains("DNS"));
+        let expired = [
+            "client error (Connect)",
+            "invalid peer certificate: Expired",
+        ];
+        assert!(why(false, &expired).contains("Expired"));
+        let plain = [
+            "client error (Connect)",
+            "received corrupt message of type InvalidContentType",
+        ];
+        assert!(why(false, &plain).contains("speak HTTPS"));
+        let refused = ["tcp connect error", "Connection refused (os error 111)"];
+        assert!(why(false, &refused).contains("nothing listens"));
+        assert!(why(true, &["operation timed out"]).contains("firewall"));
+    }
 
     #[test]
     fn a_lock_ends_even_if_a_starting_process_has_a_copy_of_it() {

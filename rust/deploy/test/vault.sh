@@ -80,6 +80,11 @@ get $api/v2/config | has '"code":"unavailable"'
 [ "$(compose logs --no-color --since "$started" server | grep -c 'Vault is sealed')" = 1 ] ||
   fail 'it says so at every try'
 
+step 'the check knows that the address is right, and what the server waits for'
+if ctl check > "$work/check"; then fail 'the check saw nothing wrong'; fi
+cat "$work/check"
+grep -q "public address: it leads here, and the server isn't ready: .*Vault is sealed" "$work/check"
+
 step 'meanwhile the doctor says what is wrong, and backups go on'
 if aulora doctor > "$work/doctor"; then fail 'the doctor saw nothing wrong'; fi
 has "active version 2 from vault can't be used: Vault is sealed" < "$work/doctor"
