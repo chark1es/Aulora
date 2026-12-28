@@ -27,7 +27,9 @@ use libwebrtc::{
 use livekit::{
     // The room's events use the protocol's reasons, not the prelude's.
     DisconnectReason,
-    options::{AudioEncoding, TrackPublishOptions, VideoCodec, VideoEncoding, VideoPreset},
+    options::{
+        AudioEncoding, FecProtection, TrackPublishOptions, VideoCodec, VideoEncoding, VideoPreset,
+    },
     prelude::*,
     rtc_engine::EngineError,
 };
@@ -465,6 +467,9 @@ impl Connection for Joined {
                         })
                         .collect(),
                 ),
+                // It can't protect simulcast, and the SDK warns about it for
+                // every camera. Lost packets are sent again instead.
+                fec: FecProtection::DISABLED,
                 ..TrackPublishOptions::default()
             };
             self.publish(Source::Camera, LocalTrack::Video(track), options)

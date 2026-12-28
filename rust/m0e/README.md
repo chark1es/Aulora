@@ -24,6 +24,29 @@ colour, after which:
 
 Then `bench` runs 15-second cases to exercise the measurements.
 
+### The short run's numbers
+
+**Not Checkpoint evidence.** Two synthetic participants and the server shared one
+GitHub-hosted `ubuntu-24.04` runner for 15 seconds a case, in a development build.
+From [this run](https://github.com/chark1es/Aulora/actions/runs/52205901890) of
+`0668d563` on 2026-12-28:
+
+| | 2 audio, direct | 2 video, direct | 2 video, relay |
+| --- | --- | --- | --- |
+| Each client's peak memory | not kept | 113 and 104 MiB | 109 and 105 MiB |
+| Each client's mean CPU, of one core | not kept | 27% and 26% | 30% and 28% |
+| Server's peak memory | 99 MiB | 99 MiB | 93 MiB |
+| Server's CPU, of all cores | 1% | 2% | 3% |
+| Into the server, everyone together | 0.13 Mbps | 3.10 Mbps | 3.14 Mbps |
+| Out of the server, everyone together | 0.12 Mbps | 0.26 Mbps | 0.28 Mbps |
+| Disconnects | 0 | 0 | 0 |
+
+- **The traffic says nothing about real cameras.** The synthetic one shows a plain
+  colour with a moving bar, which compresses to almost nothing. That is also true
+  of a long `bench` run, so its worksheet understates what video costs.
+- `bench` reports nearly every picture as dropped, because no window draws them.
+  The count of pictures is the one to read: 25 to 28 a second here.
+
 ## Run it
 
 Build from `rust/crates/media`, as its README says, with `--release`. Set
