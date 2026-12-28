@@ -990,10 +990,19 @@ Not hidden in that result:
 
 ## Encryption
 
-XChaCha20-Poly1305 with a random nonce per object. The associated data binds
-the key, file ID, plaintext digest and key version. `KeyProvider` supplies the
-current version and old ones for reading. Objects are not re-encrypted on
+XChaCha20-Poly1305 over segments of 1 MB (`AUF2`). A segment's nonce is 19 random
+bytes of the object, the segment's number and whether it is the last. The associated
+data binds the key, file ID, plaintext digest and key version. `KeyProvider` supplies
+the current version and old ones for reading. Objects are not re-encrypted on
 rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
+
+`parts` gives a segment out before the rest was read, so it can't compare the digest of
+the whole file. It doesn't have to: the digest was compared when the object was stored,
+and each segment opens only with that digest, in its own place. A download that fails
+on the way ends early and never with other bytes. `bytes` compares the digest as well.
+
+Objects in one piece (`AUF1`) are from before that and were in no release. They are still
+read, and [`crypto.rs`](src/crypto.rs) says what has to go before 2.0.
 
 ## In the server
 

@@ -5,8 +5,10 @@
 //! Each segment's nonce ends with its number and with whether it is the last. So none opens in
 //! another place, and an object that was cut off doesn't open as a shorter one.
 //!
-//! Before that, `"AUF1" | key version | nonce | ciphertext and tag` was one piece. It is still
-//! read.
+//! Before that, `"AUF1" | key version | nonce | ciphertext and tag` was one piece. No release
+//! ever wrote it. It is still read for test servers with files from then, and has to go before
+//! 2.0 is released, once none of them needs it: here [`WHOLE`] with what asks for it, and
+//! `Body::Whole` in `read.rs`.
 
 use crate::Error;
 use chacha20poly1305::{KeyInit, Tag, XChaCha20Poly1305, XNonce, aead::AeadInPlace};
