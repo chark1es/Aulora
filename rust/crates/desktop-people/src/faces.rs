@@ -4,10 +4,11 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
     sync::Arc,
+    time::Duration,
 };
 
 use aulora_api::{
-    Id,
+    Code, Id,
     attachments::{Attachment, Get},
 };
 use aulora_client_avatars::{person, svg};
@@ -25,6 +26,10 @@ use crate::model::Model;
 const LOADS: usize = 4;
 /// So many stay. The largest one is as large as `SIDE` allows.
 const MOST: usize = 200;
+/// How often one is asked for again that didn't come, such as from a busy server, and how long
+/// after the first try. Each pause is twice as long.
+const TRIES: u32 = 5;
+const PAUSE: Duration = Duration::from_secs(2);
 /// The longest side, for the largest face on a sharp screen.
 const SIDE: u32 = 192;
 /// The server makes no small picture of a face, so a large file isn't loaded at all.
@@ -177,15 +182,25 @@ impl Model {
             ids: vec![file.clone()],
         };
         let access = self.access.clone();
-        let about = access.ask(&question, cx);
+        let mut about = access.ask(&question, cx);
         cx.spawn(async move |this, cx| {
-            let about = about.await.ok().and_then(|found| found.into_iter().next());
-            let bytes = match about.as_ref().and_then(address) {
-                Some((url, range)) => {
-                    let bytes = cx.update(|cx| access.fetch(url, range, cx));
-                    bytes.await.ok()
+            let mut tries = 0;
+            let bytes = loop {
+                let found = about.await.ok().and_then(|found| found.into_iter().next());
+                let Some((url, range)) = found.as_ref().and_then(address) else {
+                    break None;
+                };
+                let bytes = cx.update(|cx| access.fetch(url, range, cx)).await;
+                match bytes {
+                    Err(failure) if failure.code == Code::Unavailable && tries < TRIES => {
+                        let pause = PAUSE * 2_u32.pow(tries);
+                        cx.background_executor().timer(pause).await;
+                        tries += 1;
+                        // Its address can have ended meanwhile.
+                        about = cx.update(|cx| access.ask(&question, cx));
+                    }
+                    bytes => break bytes.ok(),
                 }
-                None => None,
             };
             let picture = match bytes {
                 Some(bytes) => {

@@ -17,7 +17,7 @@ use aulora_files::{
 };
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, postgres::PgConnectOptions};
+use sqlx::{AssertSqlSafe, PgPool, postgres::PgConnectOptions};
 use std::{
     io::Write,
     sync::{
@@ -165,7 +165,7 @@ impl Env {
             .unwrap();
         let database = format!("t{:032x}", rand::random::<u128>());
         // Only locally generated hexadecimal names are interpolated.
-        sqlx::query(&format!("CREATE DATABASE {database}"))
+        sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {database}")))
             .execute(&admin)
             .await
             .unwrap();
@@ -216,7 +216,7 @@ impl Env {
     }
 
     pub async fn count(&self, query: &str) -> i64 {
-        sqlx::query_scalar(query)
+        sqlx::query_scalar(AssertSqlSafe(query))
             .fetch_one(&self.pool)
             .await
             .unwrap()
@@ -276,10 +276,13 @@ impl Env {
 
     pub async fn drop_database(self) {
         within(self.pool.close()).await;
-        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
-            .execute(&self.admin)
-            .await
-            .unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP DATABASE {} WITH (FORCE)",
+            self.database
+        )))
+        .execute(&self.admin)
+        .await
+        .unwrap();
     }
 }
 

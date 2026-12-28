@@ -2,7 +2,7 @@
 //! connects as another one, so that a mistake or an injected statement can't
 //! switch off the triggers that protect second factors.
 use anyhow::{Context, ensure};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 
 /// What a feature said about its tables.
 pub(crate) struct Limits {
@@ -49,7 +49,7 @@ pub(crate) async fn grant(owner: &PgPool, role: &str, limits: &Limits) -> anyhow
                 .bind(table)
                 .fetch_one(&mut *tx)
                 .await?;
-        sqlx::raw_sql(&sql)
+        sqlx::raw_sql(AssertSqlSafe(sql))
             .execute(&mut *tx)
             .await
             .context("couldn't grant the server its rights")?;

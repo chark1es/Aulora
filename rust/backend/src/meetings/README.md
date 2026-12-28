@@ -41,7 +41,8 @@ the call: whoever made one of its links and is in it, or holds `ManageGuestAcces
 - **The client makes the code and the token,** and the server stores only hashes. A lost answer can
   therefore be asked for again, and no answer that the server keeps has a secret in it.
 - **Guests have routes of their own** in [`page.rs`](guests/page.rs), and no commands, queries or streams.
-  Each request reads their token again. `watch` waits up to 25 seconds for news.
+  Each request reads their token again. `watch` waits up to 25 seconds for news, and looks again only
+  after a change of its own call or meeting: `ctx.guests_look` says so.
 - **They see one call.** No account ID, channel name or ID of the call is in what they get. Everyone's
   LiveKit identity is random.
 - **One answer for every link that can't be used,** whatever the reason.
@@ -53,6 +54,8 @@ the call: whoever made one of its links and is in it, or holds `ManageGuestAcces
 | Knocks | 10 a minute for a link, 60 a minute from one address |
 | In the lobby | 10 for a link, for 10 minutes each |
 | In a call | 8 guests, for 4 hours each |
+| Waiting for news | 3 requests of one guest. One more ends the oldest |
+| At the database at once | 2 requests of one guest, 6 of all guests, on each server |
 
 ## Transcripts
 

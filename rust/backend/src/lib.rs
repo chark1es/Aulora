@@ -40,8 +40,10 @@ mod outbound;
 mod people;
 mod reseal;
 mod roles;
+mod seats;
 mod session;
 mod socket;
+pub mod stopping;
 // Once for all unit tests, because Clippy refuses a file that is two modules.
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
@@ -77,12 +79,13 @@ pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
 pub use waiting::start_serving;
 
+use aulora_api::MAX_CLIENT_FRAME;
 use aulora_crypto::Keyring;
-use axum::Router;
+use axum::{Router, extract::DefaultBodyLimit};
 use hub::Hub;
 use module::Registry;
 use sqlx::{
-    PgPool,
+    PgPool, SqlStr,
     migrate::{Migration, MigrationType, Migrator},
 };
 use std::{
@@ -254,8 +257,12 @@ struct Inner {
     keys: Keyring,
     providers: identity::Cache,
     files: files::Cache,
+    attachments: attachments::Cache,
+    bodies: seats::Seats,
     connections: people::Connections,
     usage: usage::Usage,
+    room: notifications::Room,
+    guests: usage::Guests,
     call_address: calls::MediaAddress,
     held: Option<String>,
 }
@@ -298,9 +305,23 @@ impl State {
     pub(crate) fn files(&self) -> &files::Cache {
         &self.0.files
     }
+    pub(crate) fn attachments(&self) -> &attachments::Cache {
+        &self.0.attachments
+    }
+    /// The places for requests that aren't small. Uploads have their own.
+    pub(crate) fn bodies(&self) -> &seats::Seats {
+        &self.0.bodies
+    }
     /// What each account is doing at this moment, for its limits.
     pub(crate) fn usage(&self) -> &usage::Usage {
         &self.0.usage
+    }
+    /// The places of the wakes that are under way.
+    pub(crate) fn room(&self) -> &notifications::Room {
+        &self.0.room
+    }
+    pub(crate) fn guests(&self) -> &usage::Guests {
+        &self.0.guests
     }
     /// The sockets of this process, for presence.
     pub(crate) fn connections(&self) -> &people::Connections {
@@ -332,7 +353,7 @@ fn migrations(modules: &[Module]) -> anyhow::Result<Vec<Migration>> {
                 version,
                 name.into(),
                 MigrationType::Simple,
-                sql.into(),
+                SqlStr::from_static(sql),
                 false,
             )
         })
@@ -469,8 +490,12 @@ async fn build(
         keys,
         providers: identity::Cache::default(),
         files: files::Cache::default(),
+        attachments: attachments::Cache::default(),
+        bodies: seats::Seats::new(http::BODIES, http::BODIES_EACH),
         connections: people::Connections::default(),
         usage: usage::Usage::default(),
+        room: notifications::Room::default(),
+        guests: usage::Guests::default(),
         call_address: calls::MediaAddress::default(),
         held,
     }));
@@ -479,6 +504,8 @@ async fn build(
         .into_iter()
         .filter_map(|m| m.routes)
         .fold(http::router(), Router::merge)
+        // For every route that names no other limit. The framework's own is eight times that.
+        .layer(DefaultBodyLimit::max(MAX_CLIENT_FRAME))
         .with_state(state.clone());
     let router = match legacy::router(&state).await? {
         Some(notice) => router.merge(notice),

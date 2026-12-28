@@ -1,7 +1,7 @@
 //! The first owner. Until someone claims the server with the setup token, and
 //! until a relay has accepted a test mail, nobody else can make an account.
 use super::{
-    Client, accounts, digest, limited, password, secret,
+    Client, accounts, digest, limited, limited_from, password, secret,
     sessions::{self, Proof},
     settings,
 };
@@ -12,7 +12,7 @@ use aulora_api::{
 };
 use axum::{Json, extract::State as Shared, response::Response};
 use serde_json::json;
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use subtle::ConstantTimeEq;
 
 const TOKEN_MS: i64 = 24 * 60 * 60 * 1000;
@@ -34,7 +34,7 @@ async fn read(db: &mut PgConnection, lock: bool) -> Result<Row> {
         if lock { " FOR UPDATE" } else { "" }
     );
     let (token_hash, token_expires_at, claimed) =
-        sqlx::query_as::<_, (Option<Vec<u8>>, Option<i64>, bool)>(&sql)
+        sqlx::query_as::<_, (Option<Vec<u8>>, Option<i64>, bool)>(AssertSqlSafe(sql))
             .fetch_one(db)
             .await?;
     Ok(Row {
@@ -145,7 +145,7 @@ fn check(state: &State, row: &Row, token: &str, now: i64) -> Result<(), Refused>
 /// operator out. Returns what the client hears.
 async fn refuse(state: &State, address: &Address, refused: Refused) -> Error {
     let limits = async {
-        limited(state, &format!("claim:{}", address.as_str()), 10, 2).await?;
+        limited_from(state, "claim", address, 10, 2).await?;
         limited(state, "claim", 300, 20).await
     };
     let allowed = limits.await;

@@ -6,7 +6,7 @@ use crate::{
     restore::why_gone,
     tx,
 };
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +69,7 @@ const REVISION: &str = "SELECT v.id, v.author, v.digest, v.length, v.created_at,
 const PAGE: i64 = 100;
 
 async fn one(db: &mut PgConnection, file: &str, id: i64) -> Result<Revision, Error> {
-    sqlx::query_as::<_, RevisionRow>(&format!("{REVISION} AND v.id=$2"))
+    sqlx::query_as::<_, RevisionRow>(AssertSqlSafe(format!("{REVISION} AND v.id=$2")))
         .bind(file)
         .bind(id)
         .fetch_optional(db)
@@ -135,7 +135,7 @@ impl<S: ObjectStore> Files<S> {
     ) -> Result<Vec<Revision>, Error> {
         self.reader(db, actor, file, false).await?;
         let query = format!("{REVISION} AND v.id>$2 ORDER BY v.id LIMIT $3");
-        let rows = sqlx::query_as::<_, RevisionRow>(&query)
+        let rows = sqlx::query_as::<_, RevisionRow>(AssertSqlSafe(query))
             .bind(file)
             .bind(after)
             .bind(PAGE)
@@ -250,28 +250,21 @@ impl<S: ObjectStore> Files<S> {
             digest: &meta.digest,
         };
         let mut start = self.part_of(&key, 0..crypto::largest(SEGMENT)).await?;
-        let body = match crypto::Segments::of(&*self.keys, &binding, &start, length)? {
-            Some(object) => {
-                let first = object.stored(0);
-                if start.len() < first.end {
-                    return Err(Error::Altered);
-                }
-                start.truncate(first.end);
-                start.drain(..first.start);
-                let first = Some(object.open(0, start)?);
-                Body::Segments { object, first }
-            }
-            None => {
-                let all = self.load(&key, file, &meta.digest, meta.length).await?;
-                Body::Whole(all.bytes)
-            }
-        };
+        let object = crypto::Segments::of(&*self.keys, &binding, &start, length)?;
+        let first = object.stored(0);
+        if start.len() < first.end {
+            return Err(Error::Altered);
+        }
+        start.truncate(first.end);
+        start.drain(..first.start);
+        let first = Some(object.open(0, start)?);
         Ok(PartStream {
             files: self.clone(),
             actor: actor.clone(),
             file: file.to_owned(),
             key,
-            body,
+            object,
+            first,
             left: 0..length,
         })
     }
@@ -289,23 +282,15 @@ impl<S: ObjectStore> Files<S> {
     }
 }
 
-enum Body {
-    Segments {
-        object: crypto::Segments,
-        /// Opened already.
-        first: Option<Vec<u8>>,
-    },
-    /// An object from before there were segments. All of it had to be opened.
-    Whole(Vec<u8>),
-}
-
 /// See [`Files::parts`].
 pub struct PartStream<S> {
     files: Files<S>,
     actor: Actor,
     file: String,
     key: String,
-    body: Body,
+    object: crypto::Segments,
+    /// Opened already.
+    first: Option<Vec<u8>>,
     /// What is still to come, as places in the revision.
     left: Range<usize>,
 }
@@ -350,21 +335,15 @@ impl<S: ObjectStore> PartStream<S> {
         let index = self.left.start / SEGMENT;
         let from = index * SEGMENT;
         let end = self.left.end.min(from + SEGMENT);
-        let part = match &mut self.body {
-            Body::Whole(bytes) => bytes[self.left.start..end].to_vec(),
-            Body::Segments { object, first } => {
-                let mut part = match first.take().filter(|_| index == 0) {
-                    Some(first) => first,
-                    None => {
-                        let sealed = self.files.part_of(&self.key, object.stored(index));
-                        object.open(index, sealed.await?)?
-                    }
-                };
-                part.truncate(end - from);
-                part.drain(..self.left.start - from);
-                part
+        let mut part = match self.first.take().filter(|_| index == 0) {
+            Some(first) => first,
+            None => {
+                let sealed = self.files.part_of(&self.key, self.object.stored(index));
+                self.object.open(index, sealed.await?)?
             }
         };
+        part.truncate(end - from);
+        part.drain(..self.left.start - from);
         self.left.start = end;
         Ok(Some(part))
     }

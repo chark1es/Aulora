@@ -31,6 +31,10 @@ picture within a day.
 - A connection is one row, written when it opens, when it closes and when someone comes to the device or
   leaves it. **No sign of life is written for a person.** Each server process renews one row of its own
   every 20 seconds, for all of its connections together.
+- **One write for each person at a time,** and at most one every 3 seconds, however many devices they have and
+  however often they come and go. It tells the state of that moment, so the last one always arrives. It counts
+  as one of the account's changes. Closing doesn't, so that nobody stays online because of a limit.
+- Whoever isn't a member has no presence. Their open socket gets one when they join.
 - Someone is online while any device is active, idle while devices are only connected, and offline 20
   seconds after the last one closed. A device that reconnects within that time never left.
 - After a crash, another process finds the row that isn't renewed. Those people are offline within 90 to

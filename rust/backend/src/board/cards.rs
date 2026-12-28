@@ -22,7 +22,7 @@ use aulora_api::{
 use aulora_crypto::scope;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{FromRow, PgConnection, Row as _, postgres::PgRow};
+use sqlx::{AssertSqlSafe, FromRow, PgConnection, Row as _, postgres::PgRow};
 use std::collections::HashSet;
 
 /// The latest time that a date in a browser can hold.
@@ -215,7 +215,7 @@ pub(super) fn whole(state: &State, card: Card) -> Whole {
 
 pub(super) async fn load(db: &mut PgConnection, wanted: &[Id]) -> Result<Vec<Card>> {
     let sql = format!("{SELECT} WHERE c.id = ANY($1)");
-    Ok(sqlx::query_as(&sql)
+    Ok(sqlx::query_as(AssertSqlSafe(sql))
         .bind(texts_of(wanted))
         .fetch_all(db)
         .await?)
@@ -226,7 +226,7 @@ pub(super) async fn of_board(db: &mut PgConnection, board: &Id) -> Result<Vec<Ca
     let sql = format!(
         "{SELECT} WHERE c.board_id = $1 ORDER BY c.column_id, c.position, c.created_at, c.id"
     );
-    Ok(sqlx::query_as(&sql)
+    Ok(sqlx::query_as(AssertSqlSafe(sql))
         .bind(board.as_str())
         .fetch_all(db)
         .await?)

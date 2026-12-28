@@ -855,6 +855,8 @@ waits, retries, drain time and failed calls separately.
 
 At M2 and M5 compare [Postgres NOTIFY](https://www.postgresql.org/docs/current/sql-notify.html) per write, coalesced wakeups and polling with identical hot-channel and many-stream loads. Record hardware, dataset, clients, message and heartbeat rates, fan-out, rows and bytes, queue usage, lock waits, retries, p95/p99 commit and delivery latency, CPU and memory. Include slow listeners and reconnect storms. Stop if contention stalls unrelated streams or backlog fails to drain. Retain durable replay in every variant.
 
+[Many devices at once](../../rust/evidence/m5/devices.md) has the first numbers of M5: what a change for everybody costs, and what opening everything after an update does.
+
 ## Owner review
 
 D1–D17 are binding. Resolve the [remaining questions](feature-audit.md#open-questions-for-the-product-owner) before the affected work. Neither runtime decision blocks the synthetic M0 packages.

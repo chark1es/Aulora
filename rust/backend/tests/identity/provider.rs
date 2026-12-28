@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Instant};
 
 const MIRA: &str = "mira@example.com";
-const IDP: &str = "https://idp.example";
+pub const IDP: &str = "https://idp.example";
 const GOOGLE: &str = "https://accounts.google.com";
 const VERIFIER: &str = "a-verifier-that-only-this-client-knows";
 const TX: &str = "transaction-0000000001";
@@ -81,7 +81,7 @@ impl World {
         self.post(path::EXCHANGE, json!({"code": code, "verifier": verifier}))
             .await
     }
-    async fn provider_sign_in(&self, provider: &str, idp: &Idp, person: Value) -> Answer {
+    pub async fn provider_sign_in(&self, provider: &str, idp: &Idp, person: Value) -> Answer {
         let back = self.browse(provider, idp, person).await;
         let back = result(&back);
         let code = back.get("code").unwrap_or_else(|| panic!("{back:?}"));
@@ -98,13 +98,13 @@ fn route(provider: &str) -> &'static str {
     }
 }
 
-async fn with_idp(extra: &[(&str, &str)]) -> Option<(World, String, Arc<Idp>)> {
+pub async fn with_idp(extra: &[(&str, &str)]) -> Option<(World, String, Arc<Idp>)> {
     let (world, owner) = World::new(&[&OIDC[..], extra].concat()).await?;
     let idp = world.net.add(Idp::new(IDP, "client"));
     Some((world, owner, idp))
 }
 
-fn mira() -> Value {
+pub fn mira() -> Value {
     json!({"sub": "m-1", "email": MIRA, "email_verified": true, "name": "Mira"})
 }
 
@@ -439,7 +439,7 @@ const OLD_HASH: &str = "4bea8f2b18ff7d8cbc9896467467ccff:6ab2ca6c6c2b40e0711f5a3
 impl World {
     /// Mira's account as 1.x left it: a scrypt hash, and an address that
     /// nobody ever checked.
-    async fn imported(&self) {
+    pub async fn imported(&self) {
         let token = self.account(MIRA).await;
         let sql = format!(
             "UPDATE accounts SET password_hash = '{OLD_HASH}', email_verified_at = NULL
@@ -448,7 +448,7 @@ impl World {
         self.sql(&sql).await.unwrap();
         self.post_as(path::SIGN_OUT, &token, json!({})).await.ok();
     }
-    async fn link_by_hand(&self, issuer: &str, subject: &str, provider: &str) {
+    pub async fn link_by_hand(&self, issuer: &str, subject: &str, provider: &str) {
         let sql = format!(
             "INSERT INTO logins (issuer, subject, provider, user_id, created_at)
              SELECT '{issuer}', '{subject}', '{provider}', user_id, 1 FROM accounts
@@ -456,7 +456,7 @@ impl World {
         );
         self.sql(&sql).await.unwrap();
     }
-    async fn connect(&self, token: &str, idp: &Idp, person: Value) -> Answer {
+    pub async fn connect(&self, token: &str, idp: &Idp, person: Value) -> Answer {
         let back = self.browse("oidc", idp, person).await;
         let wire = json!({"code": result(&back)["code"], "verifier": VERIFIER});
         self.post_as(path::CONNECT, token, wire).await
@@ -631,6 +631,31 @@ async fn a_reset_removes_providers_that_came_before_any_proof() {
     assert!(reset().await.body.is_null());
     let token = world.sign_in(MIRA, PASSWORD).await.ok().token();
     assert_eq!(world.me(&token).await.providers, ["oidc"]);
+    world.server.close().await;
+}
+
+/// Somebody else had connected their provider before. Their sign-in is almost through when
+/// the reset removes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_that_goes_leaves_no_session_behind() {
+    let Some((world, _, idp)) = with_idp(&[]).await else {
+        return;
+    };
+    world.imported().await;
+    world.link_by_hand(IDP, "m-1", "oidc").await;
+    world.post(path::RESET, json!({"email": MIRA})).await.ok();
+    let token = world.letter(MIRA).await.token().unwrap();
+    let back = result(&world.browse("oidc", &idp, mira()).await);
+    let wire = json!({"token": token, "password": PASSWORD});
+    let (late, reset) = world
+        .while_held(
+            MIRA,
+            world.exchange(&back["code"], VERIFIER),
+            world.post(path::RESET_FINISH, wire),
+        )
+        .await;
+    assert_eq!(reset.ok().body["providers"], json!(["oidc"]));
+    assert!(!world.works(&late.ok().token()).await);
     world.server.close().await;
 }
 
@@ -882,5 +907,25 @@ async fn a_visit_starts_only_with_what_it_needs() {
         last = world.start("oidc").await.location.unwrap();
     }
     assert_eq!(result(&last)["error"], "rate_limited");
+
+    // With IPv6, a whole /48 has four places' worth, however many it has.
+    let start = async |from: &str| {
+        let query = format!(
+            "{}?provider=oidc&return=app&challenge={good}&tx={TX}",
+            path::START
+        );
+        let url = format!("http://{}{query}", world.server.address);
+        let request = world.http.get(url).header("x-forwarded-for", from);
+        world.send(request).await.location.unwrap()
+    };
+    assert!(start("2001:db8:1:1::1").await.starts_with(IDP));
+    world
+        .sql("UPDATE rate_limits SET tokens = 1 WHERE key = 'visit:2001:db8:1::/48'")
+        .await
+        .unwrap();
+    assert!(start("2001:db8:1:200::1").await.starts_with(IDP));
+    let last = start("2001:db8:1:300::1").await;
+    assert_eq!(result(&last)["error"], "rate_limited");
+    assert!(start("2001:db8:2:300::1").await.starts_with(IDP));
     world.server.close().await;
 }

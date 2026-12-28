@@ -66,6 +66,7 @@ First in My Drive, then once more on the shared drive.
 | 24 | Desktop | Decide | Both sides are the same again, and the browser says so too | |
 | 25 | Drive | Look at who can see the second file | Exactly those who see the first one. Share the first one with somebody, and take that away again: the second one follows within 90 minutes | Serious |
 | 26 | Desktop | Somebody new comes into the private channel of a linked file | Nothing goes to Google before A agrees | Serious |
+| **31** | Desktop, Drive | Last of all, end the link of the PDF. Then save it on both sides | Before that you read what it does. Afterwards each side keeps its own, and nothing arrives on the other one | Serious |
 
 ## 5. Disconnecting · 15 min
 

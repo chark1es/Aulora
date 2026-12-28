@@ -17,7 +17,7 @@ use aulora_api::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{PgConnection, Row as _, postgres::PgRow};
+use sqlx::{AssertSqlSafe, PgConnection, Row as _, postgres::PgRow};
 
 /// How long the last words may take after a stop, or after someone has left.
 pub(super) const GRACE_MS: i64 = 30_000;
@@ -79,8 +79,8 @@ pub(super) fn row(raw: &PgRow) -> Result<Row> {
     })
 }
 
-async fn one(db: &mut PgConnection, end: &str, id: &Id) -> Result<Option<Row>> {
-    let found = sqlx::query(&format!("{ROW} {end}"))
+async fn one(db: &mut PgConnection, end: &'static str, id: &Id) -> Result<Option<Row>> {
+    let found = sqlx::query(AssertSqlSafe(format!("{ROW} {end}")))
         .bind(id.as_str())
         .fetch_optional(db)
         .await?;

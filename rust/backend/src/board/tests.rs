@@ -11,6 +11,7 @@ use aulora_api::{
         ArchiveBoard, AttachFile, CreateBoard, CreateCard, DeleteBoard, DeleteCard, DetachFile,
     },
 };
+use sqlx::AssertSqlSafe;
 
 fn id(name: &str) -> Id {
     Id::new(name).unwrap()
@@ -30,14 +31,14 @@ async fn workspace() -> Option<Fixture> {
     for name in ["owner", "mira", "theo", "vera"] {
         server.sign_in(name).await;
     }
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(AssertSqlSafe(format!(
         "UPDATE workspace SET id = 'w', claimed_at = 1, settings = '{{\"addons\":[\"kanban\"]}}';
          INSERT INTO roles (id, name, position, permissions) VALUES
             ('everyone', 'everyone', 0, {view}), ('editors', 'editors', 1, {edit});
          INSERT INTO members (user_id, owner, joined_at) VALUES ('owner', true, 1),
             ('mira', false, 2), ('theo', false, 3), ('vera', false, 4);
          INSERT INTO member_roles VALUES ('mira', 'editors'), ('theo', 'editors');"
-    ))
+    )))
     .execute(server.state.pool())
     .await
     .unwrap();

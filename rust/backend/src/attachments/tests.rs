@@ -6,6 +6,7 @@ pub(crate) mod bucket;
 use super::*;
 use crate::{
     Caller, chat, execute, modules, query, run_next,
+    seats::{PATIENCE, STALLED},
     support::{Fixture, call, server_with},
 };
 use aulora_api::{
@@ -19,9 +20,18 @@ use aulora_api::{
     chat::{Delete, SendMessage},
     people::{GetProfile, RemoveAvatar},
 };
+use axum::{
+    extract::{Path, State as Shared},
+    http::HeaderMap,
+};
 use bucket::{Bucket, Fault};
+use futures_util::future::join_all;
 use serde_json::json;
-use std::sync::Arc;
+use sqlx::AssertSqlSafe;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic picture";
 const HOUR: i64 = 60 * 60 * 1000;
@@ -94,14 +104,14 @@ pub(crate) struct Got {
 
 impl World {
     pub(crate) async fn sql(&self, text: &str) {
-        sqlx::raw_sql(text)
+        sqlx::raw_sql(AssertSqlSafe(text))
             .execute(self.server.state.pool())
             .await
             .unwrap();
     }
 
     pub(crate) async fn count(&self, text: &str) -> i64 {
-        sqlx::query_scalar(text)
+        sqlx::query_scalar(AssertSqlSafe(text))
             .fetch_one(self.server.state.pool())
             .await
             .unwrap()
@@ -287,6 +297,187 @@ async fn a_file_goes_in_sealed_and_comes_out_whole() {
     assert_eq!(world.bucket.count("GET"), before + 1);
     let got = world.get(&seen.url, Some("bytes=999999999-")).await;
     assert_eq!(got.status, 416);
+    world.server.close().await;
+}
+
+/// Until this is so. Nobody waits for it longer than for a place.
+async fn until(what: &str, so: impl Fn() -> bool) {
+    let begun = Instant::now();
+    while !so() {
+        assert!(begun.elapsed() < PATIENCE, "it takes too long until {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// What the server has in memory is what it read from the storage, a part for each place.
+#[tokio::test(flavor = "multi_thread")]
+async fn readers_that_stop_fill_no_memory_and_keep_nobody_from_a_photo() {
+    let Some(world) = world().await else { return };
+    let film = long(PART as usize);
+    let film = world.upload("mira", Place::Own, "video/mp4", &film).await;
+    let photo = world.upload("theo", Place::Own, "image/png", PNG).await;
+    let url = world.see("mira", &film).await.unwrap().url;
+    let theirs = world.see("theo", &photo).await.unwrap().url;
+    let token = url.rsplit('/').next().unwrap();
+    let before = world.bucket.count("GET");
+    let begun = Instant::now();
+    let readers = (0..600).map(|_| {
+        let (state, token) = (world.server.state.clone(), token.to_owned());
+        tokio::spawn(async move {
+            // They have the headers, and never take a byte.
+            let headers = HeaderMap::new();
+            let answer = serve::download(Shared(state), Path(token), headers).await;
+            std::future::pending::<()>().await;
+            drop(answer);
+        })
+    });
+    let readers: Vec<_> = readers.collect();
+    let parts = || world.bucket.count("GET") - before;
+    until("all of their places are taken", || {
+        parts() >= DOWNLOADS_EACH
+    })
+    .await;
+    // Somebody else doesn't wait for any of them.
+    let asked = Instant::now();
+    assert_eq!(world.get(&theirs, None).await.body, PNG);
+    assert!(asked.elapsed() < PATIENCE / 2);
+    let most = |begun: Instant| {
+        let turns = 1 + begun.elapsed().as_secs() / STALLED.as_secs();
+        // With the photo.
+        1 + DOWNLOADS_EACH * usize::try_from(turns).unwrap()
+    };
+    assert!(parts() <= most(begun), "{} parts", parts());
+    // Whoever has stopped loses the place, and the next ones get it.
+    until("the next ones have a place", || {
+        parts() > 1 + DOWNLOADS_EACH
+    })
+    .await;
+    assert!(begun.elapsed() >= STALLED);
+    assert!(parts() <= most(begun), "{} parts", parts());
+    for reader in readers {
+        reader.abort();
+    }
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_nobody_reads_ends_and_a_film_goes_on_elsewhere() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let Some(world) = world().await else { return };
+    let bytes = long(3 * PART as usize);
+    let film = world.upload("mira", Place::Own, "video/mp4", &bytes).await;
+    let url = world.see("mira", &film).await.unwrap().url;
+    let open = async || {
+        let address = world.server.address.to_string();
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let ask = format!("GET {url} HTTP/1.1\r\nhost: aulora\r\n\r\n");
+        stream.write_all(ask.as_bytes()).await.unwrap();
+        stream
+    };
+    // A player that somebody pulls to and fro leaves many behind. The last one plays.
+    for _ in 0..2 * DOWNLOADS_EACH {
+        let mut left = open().await;
+        left.read_u8().await.unwrap();
+    }
+    let from = 2 * PART as usize + 7;
+    let asked = Instant::now();
+    let got = world.get(&url, Some(&format!("bytes={from}-"))).await;
+    assert_eq!((got.status, got.body == bytes[from..]), (206, true));
+    assert!(asked.elapsed() < STALLED, "it waited for those");
+
+    // One that stays and reads nothing gets less than was promised, and then an end.
+    let mut stopped = open().await;
+    tokio::time::sleep(STALLED * 2).await;
+    let mut got = Vec::new();
+    let end = tokio::time::timeout(STALLED, stopped.read_to_end(&mut got)).await;
+    assert!(end.is_ok(), "it stays open");
+    assert!(!got.is_empty() && got.len() < bytes.len(), "{}", got.len());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_stops_in_a_part_keeps_nobody_from_uploading() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let Some(world) = world().await else { return };
+    let bytes = long(PART as usize);
+    let open = world.start("mira", Place::Own, "image/png", &bytes).await;
+    let path = part(&open.unwrap().id, Variant::Original, 0);
+    let (_, token) = world.server.sign_in("mira").await;
+    let photo = world.upload("mira", Place::Own, "image/png", PNG).await;
+    let stop = async || {
+        let address = world.server.address.to_string();
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let head = format!(
+            "PUT {path} HTTP/1.1\r\nhost: aulora\r\nauthorization: Bearer {token}\r\n\
+             content-length: {PART}\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&bytes[..1000]).await.unwrap();
+        stream
+    };
+    let begun = Instant::now();
+    let mut stopped = vec![];
+    for _ in 0..3 * UPLOADS_EACH {
+        stopped.push(stop().await);
+    }
+    tokio::time::sleep(STALLED / 3).await;
+    // Neither somebody else nor her own downloads wait for them.
+    let asked = Instant::now();
+    world.upload("theo", Place::Own, "image/png", PNG).await;
+    let url = world.see("mira", &photo).await.unwrap().url;
+    assert_eq!(world.get(&url, None).await.body, PNG);
+    assert!(asked.elapsed() < STALLED, "they waited for those");
+    // Whoever sends nothing loses the place, so her own next part has its turn.
+    assert_eq!(world.put(&token, &path, &bytes).await, 204);
+    assert!(begun.elapsed() >= STALLED);
+    let mut answer = vec![0; 12];
+    stopped[0].read_exact(&mut answer).await.unwrap();
+    assert_eq!(answer, b"HTTP/1.1 503");
+    world.server.close().await;
+}
+
+/// The whole part is on its way, and an answer that comes before its end can get lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_nobody_takes_is_refused_so_that_the_client_hears_it() {
+    let Some(world) = world().await else { return };
+    let bytes = long(PART as usize);
+    let open = world.start("mira", Place::Own, "image/png", &bytes).await;
+    let id = open.unwrap().id;
+    let (_, mira) = world.server.sign_in("mira").await;
+    let (_, theo) = world.server.sign_in("theo").await;
+    let first = part(&id, Variant::Original, 0);
+    for _ in 0..5 {
+        assert_eq!(world.put(&theo, &first, &bytes).await, 404);
+        let other = part(&id, Variant::Original, 1);
+        assert_eq!(world.put(&mira, &other, &bytes).await, 404);
+        assert_eq!(world.put(&mira, &first, &bytes[1..]).await, 400);
+    }
+    assert_eq!(world.put(&mira, &first, &bytes).await, 204);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_full_of_pictures_loads_all_of_them() {
+    let Some(world) = world_with(&[("UPLOAD_RATE_LIMIT", "1000")]).await else {
+        return;
+    };
+    let picture = |at: usize| {
+        let mut bytes = long(200_000);
+        bytes.extend(at.to_string().bytes());
+        bytes
+    };
+    let mut ids = vec![];
+    for at in 0..40 {
+        let bytes = picture(at);
+        ids.push(world.upload("mira", Place::Own, "image/png", &bytes).await);
+    }
+    let (caller, _) = world.server.sign_in("mira").await;
+    let seen = world.ask(&caller, Get { ids }).await.unwrap();
+    assert_eq!(seen.len(), 40);
+    let all = join_all(seen.iter().map(|one| world.get(&one.url, None))).await;
+    for (at, got) in all.iter().enumerate() {
+        assert_eq!((got.status, got.body == picture(at)), (200, true), "{at}");
+    }
     world.server.close().await;
 }
 
@@ -623,6 +814,8 @@ async fn what_nothing_holds_goes_and_its_bytes_wait_for_the_backups() {
         .execute(&mut *backup)
         .await
         .unwrap();
+    // The end of the test waits for every connection.
+    drop(backup);
     // The store refuses once. The next sweep does it.
     world.bucket.fault("DELETE", Fault::Refused);
     world
@@ -766,6 +959,25 @@ async fn the_logo_is_for_everybody_and_a_profile_picture_for_members() {
     world.run("owner", set(&logo)).await.unwrap();
     let got = world.get(path, None).await;
     assert_eq!((got.status, got.body), (200, PNG.to_vec()));
+
+    // However many come, it is read from the storage once.
+    let read = world.bucket.count("GET");
+    let visitors = join_all((0..50).map(|_| world.get(path, Some("bytes=1-4")))).await;
+    assert!(
+        visitors
+            .iter()
+            .all(|got| (got.status, &got.body[..]) == (206, &PNG[1..5]))
+    );
+    assert_eq!(world.bucket.count("GET"), read);
+    // Another one takes its place at once, also for those who come together.
+    let other = [PNG, b" of another logo"].concat();
+    let second = world
+        .upload("owner", Place::Workspace, "image/png", &other)
+        .await;
+    world.run("owner", set(&second)).await.unwrap();
+    let visitors = join_all((0..50).map(|_| world.get(path, None))).await;
+    assert!(visitors.iter().all(|got| got.body == other));
+    assert_eq!(world.bucket.count("GET"), read + 1);
     world
         .run("owner", SetLogo { attachment: None })
         .await

@@ -1,7 +1,7 @@
 //! Who is asking. The [`Host`](crate::Host) proves it.
 
 use crate::{Error, Files, Format, ObjectStore};
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 
 #[derive(Clone)]
 pub struct Actor {
@@ -86,9 +86,9 @@ impl<S: ObjectStore> Files<S> {
     ) -> Result<(Allowed, bool), Error> {
         let access = self.host.access(db, actor, file, lock).await?;
         let share = if lock { " FOR KEY SHARE" } else { "" };
-        let format = sqlx::query_scalar::<_, String>(&format!(
+        let format = sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
             "SELECT format FROM files WHERE id=$1 AND workspace=$2{share}"
-        ))
+        )))
         .bind(file)
         .bind(&access.workspace)
         .fetch_optional(db)

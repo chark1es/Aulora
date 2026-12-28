@@ -6,7 +6,7 @@ use aulora_api::{
     chat::{Anchor, Mentions, Message, Quote, Reaction, Replies, System, Window},
 };
 use aulora_crypto::{Context, scope};
-use sqlx::{FromRow, PgConnection, Row, postgres::PgRow};
+use sqlx::{AssertSqlSafe, FromRow, PgConnection, Row, postgres::PgRow};
 use std::collections::{HashMap, HashSet};
 
 /// People on one message that a reader gets by name. Someone who mentions more
@@ -111,7 +111,7 @@ impl Stored {
     /// It doesn't check who asks.
     pub async fn one(db: &mut PgConnection, message: &Id) -> Result<Option<Self>> {
         let sql = format!("SELECT {COLUMNS} FROM messages m WHERE m.id = $1");
-        Ok(sqlx::query_as(&sql)
+        Ok(sqlx::query_as(AssertSqlSafe(sql))
             .bind(message.as_str())
             .fetch_optional(db)
             .await?)
@@ -122,7 +122,7 @@ impl Stored {
     /// quote it meanwhile, which needs only its ID.
     pub async fn lock(db: &mut PgConnection, message: &Id) -> Result<Self> {
         let sql = format!("SELECT {COLUMNS} FROM messages m WHERE m.id = $1 FOR NO KEY UPDATE");
-        sqlx::query_as(&sql)
+        sqlx::query_as(AssertSqlSafe(sql))
             .bind(message.as_str())
             .fetch_optional(db)
             .await?
@@ -135,7 +135,10 @@ impl Stored {
             return Ok(Vec::new());
         }
         let sql = format!("SELECT {COLUMNS} FROM messages m WHERE m.id = ANY($1)");
-        Ok(sqlx::query_as(&sql).bind(messages).fetch_all(db).await?)
+        Ok(sqlx::query_as(AssertSqlSafe(sql))
+            .bind(messages)
+            .fetch_all(db)
+            .await?)
     }
 
     /// Replies too, newest first.
@@ -149,7 +152,7 @@ impl Stored {
             "SELECT {COLUMNS} FROM messages m WHERE m.channel_id = $1 AND m.seq < $2
              ORDER BY m.seq DESC LIMIT $3"
         );
-        Ok(sqlx::query_as(&sql)
+        Ok(sqlx::query_as(AssertSqlSafe(sql))
             .bind(channel.as_str())
             .bind(before)
             .bind(limit)
@@ -173,7 +176,7 @@ impl Stored {
                 WHERE p.thread_id = m.thread_id AND p.user_id = $3)
              ORDER BY m.seq DESC LIMIT $4"
         );
-        Ok(sqlx::query_as(&sql)
+        Ok(sqlx::query_as(AssertSqlSafe(sql))
             .bind(channel.as_str())
             .bind(after)
             .bind(user.as_str())
@@ -194,7 +197,7 @@ impl Stored {
              AND ($2::bigint IS NULL OR (m.pinned_at, m.id) < ($2, $3))
              ORDER BY m.pinned_at DESC, m.id DESC LIMIT $4"
         );
-        Ok(sqlx::query_as(&sql)
+        Ok(sqlx::query_as(AssertSqlSafe(sql))
             .bind(channel.as_str())
             .bind(before.0)
             .bind(before.1)
@@ -258,7 +261,7 @@ async fn side(
         "SELECT {COLUMNS} FROM messages m WHERE {scope} AND m.seq {compare} $2
          ORDER BY m.seq {order} LIMIT $3"
     );
-    let mut rows: Vec<Stored> = sqlx::query_as(&sql)
+    let mut rows: Vec<Stored> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(id.as_str())
         .bind(from)
         .bind(limit as i64 + 1)

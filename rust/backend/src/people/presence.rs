@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgConnection;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     sync::{
         Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -28,6 +28,10 @@ use std::{
     time::Duration,
 };
 
+/// Between two writes about the devices of one account, however often people come and go.
+pub(super) const APART: Duration = Duration::from_secs(3);
+/// So long at most after writes that failed.
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// How often a process says that it is alive.
 const RENEW: Duration = Duration::from_secs(20);
 /// Without a sign of life for this long, a process and its connections are gone.
@@ -165,28 +169,123 @@ async fn was_online(db: &mut PgConnection, users: &[String], at: i64) -> Result<
     Ok(())
 }
 
+/// Whoever isn't a member has no presence. They may still have an account and a socket.
+async fn is_member(db: &mut PgConnection, user: &Id) -> Result<bool> {
+    let found = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE user_id = $1)")
+        .bind(user.as_str())
+        .fetch_one(db)
+        .await?;
+    Ok(found)
+}
+
+/// What the database knows of a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saved {
+    /// The socket itself is writing it down for the first time.
+    Opening,
+    /// Nothing, or nobody is sure.
+    Unknown,
+    As(bool),
+    /// Nothing, and that is right: its owner is no member, or signed out.
+    Refused,
+}
+
 #[derive(Clone)]
 struct Live {
     caller: Caller,
     active: bool,
+    saved: Saved,
+}
+
+/// The open sockets of one account.
+#[derive(Default)]
+struct Devices {
+    live: HashMap<Id, Live>,
+    /// Closed, and the database doesn't know it yet.
+    closed: Vec<Id>,
+    /// Someone writes for this account. Only one does at a time, and looks again before it
+    /// stops, so that the last state always arrives.
+    writing: bool,
+}
+
+impl Devices {
+    fn is_behind(&self) -> bool {
+        let behind = |live: &Live| match live.saved {
+            Saved::Unknown => true,
+            Saved::As(active) => active != live.active,
+            Saved::Opening | Saved::Refused => false,
+        };
+        !self.closed.is_empty() || self.live.values().any(behind)
+    }
 }
 
 /// The open sockets of this process.
 #[derive(Default)]
 pub(crate) struct Connections {
     server: OnceLock<Id>,
-    live: Mutex<HashMap<Id, Live>>,
+    people: Mutex<HashMap<Id, Devices>>,
     renewing: AtomicBool,
     /// The database missed something. The next renewal tells it everything.
     behind: AtomicBool,
 }
 
 impl Connections {
-    fn live(&self) -> MutexGuard<'_, HashMap<Id, Live>> {
-        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    fn people(&self) -> MutexGuard<'_, HashMap<Id, Devices>> {
+        self.people.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
     fn server(&self, now: i64) -> &Id {
         self.server.get_or_init(|| new_id(now))
+    }
+
+    fn note(&self, user: &Id, id: &Id, saved: Saved) {
+        let mut people = self.people();
+        let live = people.get_mut(user).and_then(|all| all.live.get_mut(id));
+        if let Some(live) = live {
+            live.saved = saved;
+        }
+    }
+
+    fn is_open(&self, user: &Id, id: &Id) -> bool {
+        let people = self.people();
+        people
+            .get(user)
+            .is_some_and(|all| all.live.contains_key(id))
+    }
+
+    /// Whether the caller writes for this account now. Then it has to call `release`.
+    fn claim(&self, user: &Id) -> bool {
+        let mut people = self.people();
+        let Some(devices) = people.get_mut(user) else {
+            return false;
+        };
+        let is_free = !devices.writing && devices.is_behind();
+        devices.writing |= is_free;
+        is_free
+    }
+
+    /// Lets somebody else write.
+    fn give_up(&self, user: &Id) {
+        if let Some(devices) = self.people().get_mut(user) {
+            devices.writing = false;
+        }
+    }
+
+    /// Returns false, and keeps the claim, if there is something new to write.
+    fn release(&self, user: &Id) -> bool {
+        let mut people = self.people();
+        let Entry::Occupied(mut entry) = people.entry(user.clone()) else {
+            return true;
+        };
+        let devices = entry.get_mut();
+        if devices.is_behind() {
+            return false;
+        }
+        devices.writing = false;
+        if devices.live.is_empty() {
+            entry.remove();
+        }
+        true
     }
 }
 
@@ -213,68 +312,182 @@ impl Connection {
         if !self.state.registry().streams.contains_key(PEOPLE) {
             return;
         }
-        self.save(true).await;
-        keep_renewing(&self.state);
-    }
-
-    /// Someone came to the device or left it.
-    pub(crate) async fn active(&self, active: bool) {
-        let known = self
-            .state
-            .connections()
-            .live()
-            .get(&self.id)
-            .map(|live| live.active);
-        if known.is_some_and(|known| known != active) {
-            self.save(active).await;
-        }
-    }
-
-    async fn save(&self, active: bool) {
         let live = Live {
             caller: self.caller.clone(),
-            active,
+            active: true,
+            saved: Saved::Opening,
         };
-        let connections = self.state.connections();
-        connections.live().insert(self.id.clone(), live.clone());
-        if let Err(e) = register(&self.state, &self.id, &live).await {
-            missed(&self.state, e);
+        let (user, connections) = (&self.caller.user, self.state.connections());
+        connections
+            .people()
+            .entry(user.clone())
+            .or_default()
+            .live
+            .insert(self.id.clone(), live.clone());
+        keep_renewing(&self.state);
+        let saved = register(&self.state, &self.id, &live, true).await;
+        let saved = saved.unwrap_or_else(|e| {
+            drop(e.into_failure());
+            Saved::Unknown
+        });
+        connections.note(user, &self.id, saved);
+        write_soon(&self.state, user);
+    }
+
+    /// Someone came to the device or left it. Only notes it, so it costs the same however
+    /// often a client says so.
+    pub(crate) fn active(&self, active: bool) {
+        let user = &self.caller.user;
+        {
+            let mut people = self.state.connections().people();
+            let live = people
+                .get_mut(user)
+                .and_then(|all| all.live.get_mut(&self.id));
+            let Some(live) = live.filter(|live| live.active != active) else {
+                return;
+            };
+            live.active = active;
         }
+        write_soon(&self.state, user);
+    }
+
+    /// What this account may do has changed, so it may have become a member.
+    pub(crate) fn look_again(&self) {
+        let user = &self.caller.user;
+        {
+            let mut people = self.state.connections().people();
+            let live = people
+                .get_mut(user)
+                .and_then(|all| all.live.get_mut(&self.id));
+            let Some(live) = live.filter(|live| live.saved == Saved::Refused) else {
+                return;
+            };
+            live.saved = Saved::Unknown;
+        }
+        write_soon(&self.state, user);
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        let was_open = self.state.connections().live().remove(&self.id).is_some();
-        // Without a runtime the process is ending, and its lease ends too.
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        if !was_open {
-            return;
-        }
-        let (state, id) = (self.state.clone(), self.id.clone());
-        runtime.spawn(async move {
-            if let Err(e) = leave(&state, &id).await {
-                missed(&state, e);
+        let user = &self.caller.user;
+        {
+            let mut people = self.state.connections().people();
+            let Some(devices) = people.get_mut(user) else {
+                return;
+            };
+            if devices.live.remove(&self.id).is_none() {
+                return;
             }
-        });
+            devices.closed.push(self.id.clone());
+        }
+        // Without a runtime the process is ending, and its lease ends too.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            write_soon(&self.state, user);
+        }
     }
 }
 
-fn missed(state: &State, error: Error) {
-    // The session ended in this moment, and its socket ends too.
-    if error.code() == Code::SignInRequired || state.pool().is_closed() {
+/// Writes down what is new about this account's devices: now, or once the last write is
+/// [`APART`] ago. Then it tells the state of that moment, and not what was in between.
+fn write_soon(state: &State, user: &Id) {
+    if !state.connections().claim(user) {
         return;
     }
-    state.connections().behind.store(true, Ordering::SeqCst);
-    drop(error.into_failure());
+    let (state, user) = (state.clone(), user.clone());
+    tokio::spawn(async move {
+        let mut pause = APART;
+        loop {
+            pause = match write(&state, &user, true).await {
+                Ok(()) => APART,
+                Err(e) => {
+                    if state.pool().is_closed() {
+                        return;
+                    }
+                    // At a limit nothing was asked of the database, so it needs no rest.
+                    let is_limit = matches!(e, Error::Failure(_));
+                    drop(e.into_failure());
+                    match is_limit {
+                        true => APART,
+                        false => (pause * 2).min(LONGEST_PAUSE),
+                    }
+                }
+            };
+            tokio::time::sleep(pause).await;
+            if state.connections().release(&user) {
+                return;
+            }
+        }
+    });
 }
 
-async fn register(state: &State, id: &Id, live: &Live) -> Result<()> {
-    let mut ctx = Ctx::begin(state, None).await?;
+/// Only for whoever has claimed this account. What fails stays to be written. `limited` is for
+/// everything that a client can cause by itself.
+async fn write(state: &State, user: &Id, limited: bool) -> Result<()> {
+    let connections = state.connections();
+    let (closed, live) = {
+        let mut people = connections.people();
+        let Some(devices) = people.get_mut(user) else {
+            return Ok(());
+        };
+        (std::mem::take(&mut devices.closed), devices.live.clone())
+    };
+    // Without a limit, because whoever is gone has to go offline. It is one write for all of them.
+    if !closed.is_empty()
+        && let Err(e) = leave(state, user, &closed).await
+    {
+        let mut people = connections.people();
+        people
+            .entry(user.clone())
+            .or_default()
+            .closed
+            .extend(closed);
+        return Err(e);
+    }
+    let mut moved = Vec::new();
+    for (id, live) in live {
+        match live.saved {
+            Saved::Unknown => {
+                let saved = register(state, &id, &live, limited).await?;
+                connections.note(user, &id, saved);
+            }
+            Saved::As(active) if active != live.active => moved.push((id, live)),
+            _ => {}
+        }
+    }
+    let Some((_, first)) = moved.first() else {
+        return Ok(());
+    };
+    let is_there = tell_moves(state, &first.caller, &moved, limited).await?;
+    for (id, live) in &moved {
+        let saved = match is_there {
+            true => Saved::As(live.active),
+            false => Saved::Refused,
+        };
+        connections.note(user, id, saved);
+    }
+    Ok(())
+}
+
+/// Takes one of the account's changes and its turn at the database, if it is limited.
+async fn begin(state: &State, caller: &Caller, limited: bool) -> Result<Ctx> {
+    if limited {
+        state.usage().change(&caller.user)?;
+    }
+    Ctx::begin(state, limited.then(|| caller.clone())).await
+}
+
+async fn register(state: &State, id: &Id, live: &Live, limited: bool) -> Result<Saved> {
+    let mut ctx = begin(state, &live.caller, limited).await?;
     let (now, user) = (ctx.now, &live.caller.user);
-    live.caller.again(ctx.db(), now, true).await?;
+    match live.caller.again(ctx.db(), now, true).await {
+        // The session ended in this moment, and its socket ends too.
+        Err(e) if e.code() == Code::SignInRequired => return Ok(Saved::Refused),
+        proven => proven?,
+    }
+    if !is_member(ctx.db(), user).await? {
+        return Ok(Saved::Refused);
+    }
     let person = lock_own(ctx.db(), user).await?;
     let server = state.connections().server(now);
     sqlx::query("INSERT INTO presence_servers VALUES ($1, $2) ON CONFLICT DO NOTHING")
@@ -295,28 +508,80 @@ async fn register(state: &State, id: &Id, live: &Live) -> Result<()> {
     if settle(ctx.db(), &person).await? {
         announce(&mut ctx, std::slice::from_ref(user));
     }
-    ctx.commit().await
+    ctx.commit().await?;
+    Ok(Saved::As(live.active))
+}
+
+/// On which of their devices someone is now. False if they aren't a member any more.
+async fn tell_moves(
+    state: &State,
+    caller: &Caller,
+    moved: &[(Id, Live)],
+    limited: bool,
+) -> Result<bool> {
+    let mut ctx = begin(state, caller, limited).await?;
+    let (now, user) = (ctx.now, &caller.user);
+    let Some(person) = lock(ctx.db(), user).await? else {
+        return Ok(false);
+    };
+    if !is_member(ctx.db(), user).await? {
+        return Ok(false);
+    }
+    let ids: Vec<&str> = moved.iter().map(|(id, _)| id.as_str()).collect();
+    let active: Vec<bool> = moved.iter().map(|(_, live)| live.active).collect();
+    let sessions = moved.iter().map(|(_, live)| live.caller.session.as_str());
+    // A session that has ended says nothing any more.
+    sqlx::query(
+        "UPDATE presence_connections c SET active = w.active
+         FROM unnest($1::text[], $2::boolean[], $3::text[]) AS w(id, active, session)
+         JOIN sessions s ON s.id = w.session AND s.revoked_at IS NULL AND s.expires_at > $5
+         WHERE c.id = w.id AND c.user_id = $4 AND s.user_id = $4",
+    )
+    .bind(ids)
+    .bind(active)
+    .bind(sessions.collect::<Vec<&str>>())
+    .bind(user.as_str())
+    .bind(now)
+    .execute(ctx.db())
+    .await?;
+    if settle(ctx.db(), &person).await? {
+        announce(&mut ctx, std::slice::from_ref(user));
+    }
+    ctx.commit().await?;
+    Ok(true)
 }
 
 /// The device may be back in a moment, so [`Settle`] decides later.
-async fn leave(state: &State, id: &Id) -> Result<()> {
+async fn leave(state: &State, user: &Id, ids: &[Id]) -> Result<()> {
     let mut ctx = Ctx::begin(state, None).await?;
     let now = ctx.now;
-    let user: Option<String> = sqlx::query_scalar(
-        "UPDATE presence_connections SET gone_at = $2 WHERE id = $1 AND gone_at IS NULL
-         RETURNING user_id",
-    )
-    .bind(id.as_str())
-    .bind(now)
-    .fetch_optional(ctx.db())
-    .await?;
-    if let Some(user) = user {
-        let user = stored_id(user)?;
-        let job = Settle { user: user.clone() };
-        ctx.enqueue(&job, Some(user.as_str()), now + GRACE_MS)
-            .await?;
+    // In the order in which the job locks its own row and the person.
+    let job = Settle { user: user.clone() };
+    ctx.enqueue(&job, Some(user.as_str()), now + GRACE_MS)
+        .await?;
+    // This also waits for a socket that closed while it was still being written down.
+    if lock(ctx.db(), user).await?.is_none() {
+        return Ok(());
     }
+    let ids: Vec<&str> = ids.iter().map(Id::as_str).collect();
+    sqlx::query(
+        "UPDATE presence_connections SET gone_at = $2
+         WHERE id = ANY($1) AND user_id = $3 AND gone_at IS NULL",
+    )
+    .bind(ids)
+    .bind(now)
+    .bind(user.as_str())
+    .execute(ctx.db())
+    .await?;
     ctx.commit().await
+}
+
+fn missed(state: &State, error: Error) {
+    if state.pool().is_closed() {
+        return;
+    }
+    state.connections().behind.store(true, Ordering::SeqCst);
+    drop(error.into_failure());
 }
 
 fn keep_renewing(state: &State) {
@@ -350,32 +615,38 @@ pub(super) async fn renew(state: &State) -> Result<()> {
     if renewed.rows_affected() == 1 && !connections.behind.swap(false, Ordering::SeqCst) {
         return Ok(());
     }
-    // What the database knows is read first. A socket is in `live` before it is
-    // in the database, so whatever is missing in `live` afterwards has closed.
-    let known: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM presence_connections WHERE server_id = $1 AND gone_at IS NULL",
+    // What the database knows is read first. A socket is in `people` before it is
+    // in the database, so whatever is missing there afterwards has closed.
+    let known: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, user_id FROM presence_connections WHERE server_id = $1 AND gone_at IS NULL",
     )
     .bind(connections.server(now).as_str())
     .fetch_all(state.pool())
     .await?;
-    let live = connections.live().clone();
-    for id in known {
-        let id = stored_id(id)?;
-        if !live.contains_key(&id) {
-            leave(state, &id).await?;
+    for (id, user) in known {
+        let (id, user) = (stored_id(id)?, stored_id(user)?);
+        if !connections.is_open(&user, &id) {
+            leave(state, &user, &[id]).await?;
         }
     }
-    for (id, entry) in &live {
-        // It may have closed since. Then its row must not come back.
-        if !connections.live().contains_key(id) {
-            continue;
+    let users: Vec<Id> = {
+        let mut people = connections.people();
+        for live in people.values_mut().flat_map(|all| all.live.values_mut()) {
+            if live.saved != Saved::Opening {
+                live.saved = Saved::Unknown;
+            }
         }
-        match register(state, id, entry).await {
-            Err(e) if e.code() != Code::SignInRequired => return Err(e),
-            _ => {}
-        }
-        if !connections.live().contains_key(id) {
-            leave(state, id).await?;
+        people.keys().cloned().collect()
+    };
+    for user in users {
+        // Otherwise someone writes for them already, and sees that there is more.
+        if connections.claim(&user) {
+            let written = write(state, &user, false).await;
+            if !connections.release(&user) {
+                connections.give_up(&user);
+                write_soon(state, &user);
+            }
+            written?;
         }
     }
     Ok(())
@@ -612,6 +883,7 @@ pub(super) async fn own(
 impl Handle for SetStatus {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (user, now) = (ctx.user()?, ctx.now);
+        access::enter(ctx.db(), &user, &Scope::Workspace, now).await?;
         let before = lock_own(ctx.db(), &user).await?;
         if before.choice == self.choice {
             return Ok(());

@@ -14,7 +14,7 @@ const MESSAGES: i64 = 500;
 const ROWS: i64 = 5_000;
 
 /// Repeats a deletion until nothing is left.
-async fn drain(run: &Run, sql: &str, key: &Id) -> Result<()> {
+async fn drain(run: &Run, sql: &'static str, key: &Id) -> Result<()> {
     loop {
         let done = sqlx::query(sql)
             .bind(key.as_str())

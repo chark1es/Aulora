@@ -9,6 +9,8 @@ pub struct View {
     pub state: State,
     pub caller: Caller,
     pub now: i64,
+    /// Just before the snapshot, and after waiting for a connection.
+    pub(crate) began: Instant,
     /// The account's place at the database.
     _turn: OwnedSemaphorePermit,
 }
@@ -19,6 +21,8 @@ impl View {
         let turn = state.usage().turn(&caller.user).await?;
         let now = state.now();
         let mut tx = state.pool().begin().await?;
+        // Postgres takes the snapshot with the first statement that reads.
+        let began = Instant::now();
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)
             .await?;
@@ -28,6 +32,7 @@ impl View {
             state: state.clone(),
             caller: caller.clone(),
             now,
+            began,
             _turn: turn,
         })
     }
