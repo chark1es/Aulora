@@ -15,6 +15,7 @@ mod google;
 mod hub;
 mod keeper;
 mod keeps;
+mod ledger;
 mod lists;
 mod loads;
 mod passing;
@@ -119,14 +120,18 @@ pub enum Want {
     /// Read a part of a file that someone added, away from the main thread, for
     /// [`Drive::read`].
     Read(Read),
+    /// Make an unfinished file for this download that no other one has, and tell
+    /// [`Drive::reserved`] its place, in words that are still good after a restart.
+    Reserve { load: u64, to: To, name: String },
     /// Write a part of a file, away from the main thread, and tell [`Drive::wrote`].
     Write(Part),
-    /// After a restart: how much of this unfinished file is there? Tell [`Drive::there`].
-    Look { load: u64, to: To, name: String },
+    /// After a restart: how much is there at this place of [`Want::Reserve`]? Tell
+    /// [`Drive::there`].
+    Look { load: u64, place: String },
     /// Nobody needs this file any more, by [`Source::source`]. A copy can be deleted.
     Free(String),
-    /// A download was given up. What is there of it can be deleted.
-    Drop { to: To, name: String },
+    /// A download was given up. What is there of it can be deleted, by its place.
+    Drop { place: String },
 }
 
 /// A part of a chosen file. If the file isn't the same as when it was chosen, say that there
@@ -147,9 +152,11 @@ pub struct Part {
     /// What it is called, for a place that is a folder. It is one name and no path, and none
     /// is given twice for one folder.
     pub name: String,
+    /// What [`Want::Reserve`] came to. Nothing for a view.
+    pub place: Option<String>,
     pub from: u64,
     pub bytes: Bytes,
-    /// The file is whole now. Until then nobody should take it for one.
+    /// The file is whole now, and gets its name. Until then nobody should take it for one.
     pub is_last: bool,
 }
 
@@ -187,9 +194,12 @@ pub enum Say {
     Saved { act: u64, file: Id, saved: Saved },
     /// Say why something didn't work.
     Tell(String),
+    /// [`Drive::is_unkept`] is another now.
+    Unkept,
     /// Read this out to whoever can't see it.
     Speak(String),
-    /// Access has ended, or it is deleted. Offer these words for copying, once.
+    /// Access has ended, or it is deleted. Offer these words for copying. They are in
+    /// [`Drive::rescued`] until somebody has taken them.
     Rescue(Vec<Rescued>),
 }
 
