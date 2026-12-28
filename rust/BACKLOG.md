@@ -48,6 +48,8 @@ The measurements above still decide whether it is enough.
   work is lost there. Nobody has tried it on a real desktop yet, so check it at
   Checkpoint B. On macOS Aulora cancels the logout and asks. Windows waits for the
   answer and shows the reason.
+- **Nobody can change the shortcuts in Settings.** 1.x couldn't either. What is changed is stored already
+  (`Saved::keys`), and only the page for it is missing.
 - **Focus** inside a pane isn't restored when a window returns from the tray.
 - **A tab let go outside its window on Wayland** goes to the window that the
   pointer enters within 0.2 seconds, and otherwise gets a window of its own.

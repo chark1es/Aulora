@@ -1,6 +1,6 @@
 //! The order of channels and categories, for whoever may change it: with the mouse, or with
 //! "Move up" and "Move down" in the menu of a row.
-use super::{Of, WorkspaceView, is_shared};
+use super::{Of, WorkspaceView, is_shared, key_of};
 use aulora_account::{Account, Entry, Group, GroupKind};
 use aulora_api::{
     Id,
@@ -231,6 +231,11 @@ impl WorkspaceView {
         cx: &Context<Self>,
     ) -> Stateful<gpui::Div> {
         let colors = self.host.colors(cx);
+        let name = match &of {
+            Of::Channel(channel) => format!("moves.{channel}"),
+            Of::Group(kind) => format!("moves.{}", key_of(kind)),
+        };
+        let row = row.debug_selector(move || name.clone());
         let row = self.takes(row, account, spot, cx);
         // Those without a category have no place of their own.
         if of == Of::Group(GroupKind::Channels) {

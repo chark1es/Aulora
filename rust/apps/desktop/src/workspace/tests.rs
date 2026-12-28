@@ -10,7 +10,7 @@ use aulora_api::{
 };
 use aulora_calls::fixtures::call;
 use aulora_storage::Store;
-use gpui::TestAppContext;
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use serde_json::{Value, json};
 use std::{sync::mpsc, time::Duration};
 
@@ -165,15 +165,58 @@ fn an_invite_says_what_it_is_good_for_before_someone_joins(cx: &mut TestAppConte
     assert!(!stage.page(cx).contains("This invite is for"));
 }
 
-#[gpui::test]
-fn a_channel_goes_into_a_category_with_the_keyboard_alone(cx: &mut TestAppContext) {
-    let mut stage = Stage::new(cx);
+/// Mira may change the order of the channels `general` and `maps`, and of a category without any.
+fn ordering(cx: &mut TestAppContext) -> Stage {
+    let stage = Stage::new(cx);
     let category = json!({"id": "trails", "name": "Trails", "position": 0});
-    let general = fixtures::channel("general", "text", 0);
-    let mut workspace = fixtures::workspace(&[category], &[general]);
+    let channels = [
+        fixtures::channel("maps", "text", 0),
+        fixtures::channel("general", "text", 1),
+    ];
+    let mut workspace = fixtures::workspace(&[category], &channels);
     let rights = Permissions::of(&[Permission::ViewChannel, Permission::ManageChannels]);
     workspace["access"]["me"]["permissions"] = json!(rights);
     stage.snapshot("workspace", 2, workspace, cx);
+    stage
+}
+
+/// Presses on one place, and lets go on another one.
+fn pull(stage: &Stage, from: &'static str, to: &'static str, cx: &mut TestAppContext) {
+    stage.page(cx);
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    let (from, to) = (
+        view.debug_bounds(from).unwrap().center(),
+        view.debug_bounds(to).unwrap().center(),
+    );
+    let (left, plain) = (MouseButton::Left, Modifiers::default());
+    view.simulate_mouse_down(from, left, plain);
+    view.simulate_mouse_move(from + point(px(20.), px(0.)), left, plain);
+    view.simulate_mouse_move(to, left, plain);
+    view.simulate_mouse_up(to, left, plain);
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn a_channel_goes_where_somebody_lets_go_of_it(cx: &mut TestAppContext) {
+    let mut stage = ordering(cx);
+    let name = "access.move_channel";
+    pull(&stage, "moves.general", "moves.maps", cx);
+    stage.wait(name, cx, |this, _| this.left(name).len() == 1);
+    let args = json!({"channel": "general", "category": null, "before": "maps"});
+    assert_eq!(stage.left(name)[0]["args"], args);
+    pull(&stage, "moves.maps", "moves.category.trails", cx);
+    stage.wait(name, cx, |this, _| this.left(name).len() == 2);
+    let args = json!({"channel": "maps", "category": "trails", "before": null});
+    assert_eq!(stage.left(name)[1]["args"], args);
+    // Letting go where it was does nothing.
+    pull(&stage, "moves.general", "moves.general", cx);
+    stage.page(cx);
+    assert_eq!(stage.left(name).len(), 2);
+}
+
+#[gpui::test]
+fn a_channel_goes_into_a_category_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut stage = ordering(cx);
     // Nothing is in it yet, and something can go there.
     stage.tab_to("Trails", cx);
     to_row(&stage, "general", cx);
