@@ -3,6 +3,7 @@
 use super::{People, Talking};
 use crate::{disk, picture};
 use aulora_api::{Id, attachments::Variant};
+use aulora_client_files::words::clean;
 use aulora_conversation::{About, Added, Part, Read, Slot};
 use gpui::{Context, RenderImage};
 use std::{
@@ -15,6 +16,11 @@ const NOT_SAVED: &str = "This file couldn’t be saved there.";
 const LIGHT: u64 = 8 * 1024 * 1024;
 /// How large a picture is kept to draw it in a row.
 const IN_A_ROW: u32 = 720;
+/// The same for one in full size. Older graphics cards take no more than that.
+const FULL: u32 = 8_192;
+/// The largest file that is shown at all. All of it has to fit into the memory.
+const HEAVY: u64 = 64 * 1024 * 1024;
+pub const NO_DIALOG: &str = "The dialog for files couldn’t be opened.";
 
 /// A picture in a message.
 pub enum Picture {
@@ -36,6 +42,8 @@ pub(super) enum Sink {
     Picture {
         file: Id,
         bytes: Vec<u8>,
+        /// In full size, and not for a row.
+        large: bool,
     },
     Save {
         file: Id,
@@ -79,6 +87,13 @@ impl People {
             let Some(file) = file else { return };
             self.pick_file(number, file, path, cx);
         }
+    }
+
+    /// Someone is about to choose files, and an owner can have changed how large one may be.
+    pub fn ask_largest(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.ask_largest(accounts, now)
+        });
     }
 
     /// Also for one that failed, if someone chooses it again.
@@ -169,9 +184,63 @@ impl People {
             let sink = Sink::Picture {
                 file: file.clone(),
                 bytes: vec![],
+                large: false,
             };
             self.load(number, file, variant, sink, cx);
         }
+    }
+
+    pub fn large(&self, number: u64, file: &Id) -> Option<&Picture> {
+        let (_, picture) = self.talking.get(&number)?.large.get(file)?;
+        Some(picture)
+    }
+
+    /// A tab shows this picture in full size. Call [`Self::close_large`] when it no longer does.
+    pub fn open_large(&mut self, number: u64, file: &Id, cx: &mut Context<Self>) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        if let Some((tabs, _)) = talking.large.get_mut(file) {
+            *tabs += 1;
+            return;
+        }
+        let about = talking.talks.file(file);
+        let fits = matches!(about, About::Here(about) if about.size <= HEAVY);
+        let picture = if fits {
+            Picture::Loading
+        } else {
+            Picture::Failed
+        };
+        talking.large.insert(file.clone(), (1, picture));
+        if fits {
+            let sink = Sink::Picture {
+                file: file.clone(),
+                bytes: vec![],
+                large: true,
+            };
+            self.load(number, file, Variant::Original, sink, cx);
+        }
+    }
+
+    pub fn close_large(&mut self, number: u64, file: &Id, cx: &mut Context<Self>) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let Some((tabs, _)) = talking.large.get_mut(file) else {
+            return;
+        };
+        *tabs -= 1;
+        if *tabs > 0 {
+            return;
+        }
+        let gone = talking.large.remove(file).map(|(_, picture)| picture);
+        let ours = |sink: &Sink| matches!(sink, Sink::Picture { file: own, large: true, .. } if own == file);
+        let loads = talking.loads.iter().filter(|(_, sink)| ours(sink));
+        let loads: Vec<u64> = loads.map(|(load, _)| *load).collect();
+        for load in loads {
+            self.forget_load(number, load);
+        }
+        drop_images(gone.into_iter().collect(), cx);
     }
 
     fn load(
@@ -197,8 +266,29 @@ impl People {
         self.take_parts(number, early, cx);
     }
 
-    /// Saves a file to where someone wants it.
-    pub fn save_file(&mut self, number: u64, file: &Id, target: PathBuf, cx: &mut Context<Self>) {
+    /// Asks where a file should be, and saves it there.
+    pub fn save_as(&mut self, number: u64, file: &Id, cx: &mut Context<Self>) {
+        let About::Here(about) = self.file(number, file) else {
+            return;
+        };
+        let name = clean(about.name.as_deref().unwrap_or_default());
+        let chosen = cx.prompt_for_new_path(&downloads(), Some(&name));
+        let file = file.clone();
+        cx.spawn(async move |this, cx| {
+            let chosen = chosen.await;
+            let _ = this.update(cx, |this, cx| match chosen {
+                Ok(Ok(Some(target))) => this.save_file(number, &file, target, cx),
+                Ok(Err(_)) => {
+                    this.saved(number, &file, Saving::Failed(NO_DIALOG.into()), cx);
+                }
+                // Nobody chose a place.
+                Ok(Ok(None)) | Err(_) => {}
+            });
+        })
+        .detach();
+    }
+
+    fn save_file(&mut self, number: u64, file: &Id, target: PathBuf, cx: &mut Context<Self>) {
         let Some(talking) = self.talking.get_mut(&number) else {
             return;
         };
@@ -259,10 +349,11 @@ impl People {
         let Some(talking) = self.talking.get_mut(&number) else {
             return;
         };
-        let Some(Sink::Picture { file, bytes }) = talking.loads.get_mut(&part.load) else {
+        let sink = talking.loads.get_mut(&part.load);
+        let Some(Sink::Picture { file, bytes, large }) = sink else {
             return;
         };
-        let file = file.clone();
+        let (file, large) = (file.clone(), *large);
         let failed = part.bytes.is_err();
         if let Ok(more) = &part.bytes {
             bytes.extend_from_slice(&more.0);
@@ -275,17 +366,20 @@ impl People {
         let bytes = std::mem::take(bytes);
         talking.loads.remove(&part.load);
         if failed {
-            talking.pictures.insert(file, Picture::Failed);
+            if let Some(place) = talking.place(&file, large) {
+                *place = Picture::Failed;
+            }
             return cx.notify();
         }
+        let most = if large { FULL } else { IN_A_ROW };
         let executor = cx.background_executor();
-        let draws = executor.spawn(async move { picture::drawn(&bytes, IN_A_ROW) });
+        let draws = executor.spawn(async move { picture::drawn(&bytes, most) });
         cx.spawn(async move |this, cx| {
             let drawn = draws.await.map_or(Picture::Failed, Picture::Here);
             let _ = this.update(cx, |this, cx| {
                 // Nobody looks any more if it isn't in there.
                 if let Some(talking) = this.talking.get_mut(&number)
-                    && let Some(place) = talking.pictures.get_mut(&file)
+                    && let Some(place) = talking.place(&file, large)
                 {
                     *place = drawn;
                     cx.notify();
@@ -374,19 +468,24 @@ impl People {
             .iter()
             .filter_map(|file| talking.pictures.remove(file))
             .collect();
-        // The windows have them on the graphics card, and can be drawing right now.
-        cx.defer(move |cx| {
-            for picture in gone {
-                if let Picture::Here(picture) = picture {
-                    cx.drop_image(picture, None);
-                }
-            }
-        });
+        drop_images(gone, cx);
     }
 }
 
+/// Takes pictures from the graphics card too, where every window has its own.
+fn drop_images(gone: Vec<Picture>, cx: &mut Context<People>) {
+    // A window can be drawing them right now.
+    cx.defer(move |cx| {
+        for picture in gone {
+            if let Picture::Here(picture) = picture {
+                cx.drop_image(picture, None);
+            }
+        }
+    });
+}
+
 /// The folder that a dialog for saving opens in.
-pub fn downloads() -> PathBuf {
+fn downloads() -> PathBuf {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
     let home = PathBuf::from(home.unwrap_or_default());
     let downloads = home.join("Downloads");
@@ -398,13 +497,22 @@ pub fn downloads() -> PathBuf {
 }
 
 impl Talking {
+    /// Where a picture is shown, if anyone still looks at it.
+    fn place(&mut self, file: &Id, large: bool) -> Option<&mut Picture> {
+        if large {
+            self.large.get_mut(file).map(|(_, picture)| picture)
+        } else {
+            self.pictures.get_mut(file)
+        }
+    }
+
     /// The files of every message that a conversation shows now.
     pub(super) fn shown_files(&self, channel: &Id) -> Vec<Id> {
         let Some(talk) = self.talks.get(channel) else {
             return vec![];
         };
         let lines = std::iter::once(talk.messages());
-        let files = lines.flat_map(|line| (0..line.len()).filter_map(|at| line.row(at)));
+        let files = lines.flat_map(|line| (0..line.len()).filter_map(move |at| line.row(at)));
         files
             .flat_map(|row| row.message.attachments.iter().cloned())
             .collect()
