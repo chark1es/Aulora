@@ -3,7 +3,7 @@
 use crate::{
     Event,
     account::AccountFeature,
-    calls::{Calling, CallsFeature},
+    calls::{Calling, CallsFeature, Float},
     instance::Handed,
     motion, open,
     people::{Heard, People},
@@ -341,6 +341,11 @@ impl Desktop {
         self.diagnostic
     }
 
+    #[cfg(test)]
+    pub(crate) fn calling(&self) -> Entity<Calling> {
+        self.calling.get().unwrap().clone()
+    }
+
     fn shells(&self) -> Vec<Entity<Shell>> {
         let mut all = self.windows.views();
         all.extend(self.parked.borrow().clone());
@@ -400,6 +405,12 @@ impl Desktop {
             })
             .detach();
         }
+        if let Some((people, calling)) = self.people.get().zip(self.calling.get()) {
+            let (people, calling) = (people.clone(), calling.clone());
+            let own = shell.downgrade();
+            let float = cx.new(|cx| Float::new(people, calling, own, cx));
+            shell.update(cx, |shell, cx| shell.set_float(Some(float.into()), cx));
+        }
         let desktop = self.clone();
         window
             .subscribe(shell, cx, move |shell, _: &CloseRequested, window, cx| {
@@ -455,7 +466,7 @@ impl Desktop {
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
         features::register(AccountFeature(people.clone()));
         features::register(WorkspaceFeature(people.clone()));
-        let calling = cx.new(|cx| Calling::new(people.clone(), cx));
+        let calling = Calling::new(people.clone(), cx);
         features::register(CallsFeature(people.clone(), calling.clone()));
         let desktop = Rc::downgrade(self);
         cx.observe(&calling, move |calling, cx| {
@@ -745,9 +756,22 @@ impl Desktop {
     }
 
     /// The reader knows what goes with the app.
-    fn end(&self, cx: &App) {
-        session::agree();
-        cx.quit();
+    fn end(&self, cx: &mut App) {
+        let calling = self.calling.get();
+        let left = calling
+            .and_then(|calling| calling.update(cx, |calling, cx| calling.leave_for_good(cx)));
+        let Some(left) = left else {
+            session::agree();
+            return cx.quit();
+        };
+        cx.spawn(async move |cx| {
+            left.await;
+            cx.update(|cx| {
+                session::agree();
+                cx.quit();
+            });
+        })
+        .detach();
     }
 
     /// Quits, after asking if that would end a call or lose work.

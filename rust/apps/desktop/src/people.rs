@@ -18,7 +18,7 @@ use aulora_client_chat::{Names, text::Unsendable};
 use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Slot, Talks,
 };
-use aulora_media::engine::Command;
+use aulora_media::{control::JoinTarget, engine::Command};
 use aulora_storage::{
     Account as Owner, CLEAR_FAILED, KeyError, SecretVault, SystemVault, VaultKeys,
 };
@@ -98,6 +98,8 @@ pub struct People {
     talking: BTreeMap<u64, Talking>,
     /// The calls of everyone here, and the engine for the one that someone is in.
     calls: Calls,
+    /// Where this app keeps what belongs to no account. Nothing is kept without it.
+    folder: Option<PathBuf>,
     /// What came of work on a store, in its order.
     backs: async_channel::Sender<(u64, Vec<Back>)>,
 }
@@ -218,6 +220,7 @@ impl People {
         let (sender, happened) = async_channel::unbounded();
         let device = device();
         let client = client(folder.as_deref());
+        let own = folder.clone();
         // Fails only once the app is ending.
         let tell = move |it| drop(sender.try_send(it));
         let setup = Setup {
@@ -232,7 +235,8 @@ impl People {
         Ok(Self::with_desk(
             Desk::new(setup, tell)?,
             happened,
-            client,
+            (client, crate::calls::engine()),
+            own,
             cx,
         ))
     }
@@ -240,9 +244,15 @@ impl People {
     /// A test plays the network, the key store and the server.
     #[cfg(test)]
     pub fn played(cx: &mut App) -> Entity<Self> {
+        Self::played_with(crate::calls::engine(), cx)
+    }
+
+    /// The same with these devices for calls.
+    #[cfg(test)]
+    pub fn played_with(hosts: Option<aulora_calls::MakeHosts>, cx: &mut App) -> Entity<Self> {
         let (sender, happened) = async_channel::unbounded();
         let desk = Desk::played(move |it| drop(sender.try_send(it)));
-        Self::with_desk(desk, happened, client(None), cx)
+        Self::with_desk(desk, happened, (client(None), hosts), None, cx)
     }
 
     /// What would have gone to the network and the key store.
@@ -261,13 +271,14 @@ impl People {
     fn with_desk(
         desk: Desk<VaultKeys<KeyStore>>,
         happened: async_channel::Receiver<Happened>,
-        client: Id,
+        (client, hosts): (Id, Option<aulora_calls::MakeHosts>),
+        folder: Option<PathBuf>,
         cx: &mut App,
     ) -> Entity<Self> {
         let (backs, came) = async_channel::unbounded();
         // One is enough, however often the engine calls.
         let (wake, woken) = async_channel::bounded(1);
-        let calls = Calls::new(client, crate::calls::engine(), move || {
+        let calls = Calls::new(client, hosts, move || {
             let _ = wake.try_send(());
         });
         let people = cx.new(|_| Self {
@@ -281,6 +292,7 @@ impl People {
             spare: false,
             talking: BTreeMap::new(),
             calls,
+            folder,
             backs,
         });
         let this = people.downgrade();
@@ -507,8 +519,22 @@ impl People {
         &self.calls
     }
 
+    /// For what changes only the calls themselves, such as their settings.
+    pub fn calls_mut(&mut self) -> &mut Calls {
+        &mut self.calls
+    }
+
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    /// Joins a call, and leaves one with another account first. Ask before that.
+    pub fn switch_call(&mut self, number: u64, target: JoinTarget) -> Result<(), Unsent> {
+        self.calls.switch(number, target, self.desk.accounts())
+    }
+
     /// Lets the calls do something, and does what comes of it.
-    fn follow_calls(
+    pub fn follow_calls(
         &mut self,
         cx: &mut Context<Self>,
         call: impl FnOnce(&mut Calls, &mut Accounts, Now) -> Vec<Do>,

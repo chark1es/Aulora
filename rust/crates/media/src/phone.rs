@@ -1,11 +1,14 @@
-//! Calls on iOS and Android (audit M06): sound only so far.
+//! Calls on iOS and Android (audit M06).
 //!
 //! libwebrtc opens the microphone and speaker itself, which gives the phone's
 //! own echo cancellation, and the system routes them to the speaker, earpiece or
 //! Bluetooth. The app sets the audio mode, keeps the call going in the background,
 //! and passes on interruptions as [`crate::engine::Command::Interrupted`]. It asks
 //! for the microphone before the first `Mute(false)`; the engine opens it only once
-//! someone can be heard. Cameras and sharing are still to come.
+//! someone can be heard.
+//!
+//! The camera and the screen are the app's: it has [`Devices`] with what it built on
+//! `AVCaptureSession`, Camera2 or `MediaProjection`. Without them, a call has none.
 
 use std::sync::Arc;
 
@@ -25,10 +28,24 @@ use crate::{
     video::{Layer, ShareProfile},
 };
 
-/// Everything the engine needs on a phone but the server's call control.
+/// What the app opens itself.
+#[derive(Clone, Default)]
+pub struct Devices {
+    /// One device for each side of the phone.
+    pub camera: Option<Arc<dyn CameraHost>>,
+    pub share: Option<Arc<dyn ShareHost>>,
+}
+
+/// Everything the engine needs on a phone but the server's call control, for a call by sound.
+/// See [`hosts_with`].
+pub fn hosts(control: Arc<dyn CallControl>) -> Hosts {
+    hosts_with(control, Devices::default())
+}
+
+/// The same with a camera and a screen to share.
 ///
 /// On Android, call `libwebrtc::android::initialize_android_context` first.
-pub fn hosts(control: Arc<dyn CallControl>) -> Hosts {
+pub fn hosts_with(control: Arc<dyn CallControl>, devices: Devices) -> Hosts {
     Hosts {
         control,
         transport: Arc::new(LiveKitTransport {
@@ -36,8 +53,8 @@ pub fn hosts(control: Arc<dyn CallControl>) -> Hosts {
             ..LiveKitTransport::default()
         }),
         audio: Arc::new(Routed),
-        camera: Arc::new(Deferred),
-        share: Arc::new(Deferred),
+        camera: devices.camera.unwrap_or_else(|| Arc::new(Deferred)),
+        share: devices.share.unwrap_or_else(|| Arc::new(Deferred)),
         effects: Arc::new(NoEffects),
         processor: Arc::new(|| Box::new(Unprocessed)),
         // libwebrtc has the microphone here and doesn't hand its sound out.

@@ -2,10 +2,13 @@
 //! compare them.
 
 use aulora_media::{
+    audio::device::DeviceError,
     control::{PutOutBecause, Refusal},
-    engine::{CallView, Phase},
+    engine::{CallView, Phase, Problem},
     session::{Notice, TranscriptNotice},
+    share::ShareError,
     transcriber::{StoppedBecause, TranscriberState},
+    transport::Source,
 };
 
 use crate::Unsent;
@@ -94,6 +97,80 @@ pub fn notice(view: &CallView) -> Option<&'static str> {
         Notice::Lost => "The connection to the call was lost.",
         Notice::Unavailable => "The server has stopped its calls.",
     })
+}
+
+/// While someone is alone in a call that ends because of it. Say it once and not every second,
+/// with a way to stay.
+pub const ALONE: &str = "You’re alone here, so the call ends soon.";
+
+/// Before someone leaves a call to join another one.
+pub const SWITCH: &str = "You’re in another call. Joining this one leaves it.";
+
+/// Someone calls. `place` is what the conversation is called.
+#[must_use]
+pub fn calling(caller: &str, place: Option<&str>) -> String {
+    match place {
+        // In a conversation of two, its name is the caller's.
+        Some(place) if place != caller => format!("{caller} is calling in {place}."),
+        _ => format!("{caller} is calling."),
+    }
+}
+
+/// What doesn't work, while the call goes on.
+#[must_use]
+pub fn problem(problem: &Problem) -> &'static str {
+    match problem {
+        Problem::Microphone(why) => match why {
+            DeviceError::Missing => "Nobody hears you, because no microphone was found.",
+            DeviceError::Denied => {
+                "Nobody hears you, because Aulora may not use the microphone. Allow it in the system’s settings."
+            }
+            DeviceError::Busy => "Nobody hears you, because another app has the microphone.",
+            DeviceError::Failed(_) => "Nobody hears you, because the microphone didn’t start.",
+        },
+        Problem::Speaker(DeviceError::Missing) => {
+            "You hear nothing, because no speakers or headphones were found."
+        }
+        Problem::Speaker(_) => "You hear nothing, because the sound didn’t start.",
+        Problem::Camera(why) => match why {
+            DeviceError::Missing => "The camera is off, because it isn’t there any more.",
+            DeviceError::Denied => {
+                "The camera is off, because Aulora may not use it. Allow it in the system’s settings."
+            }
+            DeviceError::Busy => "The camera is off, because another app has it.",
+            DeviceError::Failed(_) => "The camera is off, because it didn’t start.",
+        },
+        Problem::BackgroundUnavailable => {
+            "The camera is off, because this version can’t change your background."
+        }
+        Problem::Share(why) => share(why),
+        Problem::ShareSound(_) => "Your screen is shared without its sound.",
+        Problem::NotPermitted(source) => match source {
+            Source::Microphone => "You can listen here, but not speak.",
+            Source::Camera => "You may not turn on your camera here.",
+            Source::Share | Source::ShareSound => "You may not share your screen here.",
+        },
+        Problem::NotSent(source) => match source {
+            Source::Microphone => "Nobody hears you at the moment. Trying again.",
+            Source::Camera => "Nobody sees you at the moment. Trying again.",
+            Source::Share | Source::ShareSound => "Nobody sees your screen at the moment.",
+        },
+        Problem::Connection(_) => "The call can’t be reached. Trying again.",
+    }
+}
+
+/// Why a screen isn't shared any more, or never was.
+#[must_use]
+pub fn share(why: &ShareError) -> &'static str {
+    match why {
+        ShareError::Gone => "What you shared isn’t there any more.",
+        ShareError::Denied => {
+            "Aulora may not record the screen. Allow it in the system’s settings, and try again."
+        }
+        ShareError::Cancelled => "Nothing is shared.",
+        ShareError::Replaced => "Someone else shares their screen now.",
+        ShareError::Failed(_) => "Your screen isn’t shared, because that didn’t start.",
+    }
 }
 
 #[must_use]

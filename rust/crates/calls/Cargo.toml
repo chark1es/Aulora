@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# A room and devices that need nothing, for the tests of apps.
+fixtures = []
+
 [dependencies]
 aulora-account = { path = "../account" }
 aulora-api = { path = "../api" }
