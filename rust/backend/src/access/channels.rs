@@ -7,14 +7,14 @@ use super::{
     store::{self, bits},
     text, views,
 };
-use crate::{Answer, Ctx, Error, Handle, Result, View, notifications};
+use crate::{Answer, Ctx, Error, Handle, Result, View, calls, notifications};
 use aulora_api::{
     Id,
     access::{
         AddChannelMember, ArchiveChannel, ArrangeCategories, ArrangeChannels, BlockUsers,
         ChannelKind, ClearOverride, CreateCategory, CreateChannel, DeleteCategory, GetOverrides,
         JoinChannel, LeaveChannel, MoveChannel, Override, RemoveChannelMember, RenameCategory,
-        SetOverrides, SetPrivate, Target, UpdateChannel,
+        SetOverrides, SetPrivate, Staying, Target, UpdateChannel,
     },
 };
 use serde_json::json;
@@ -698,6 +698,34 @@ impl Handle for MoveChannel {
 
 // Who is in a channel
 
+/// Who stays in a channel that `actor` makes private. In a private channel it is enough to be
+/// in it, so nobody stays who can't see it now, such as somebody who was blocked after joining.
+/// A call goes on with everybody in it, and in a public channel they needn't have joined that.
+async fn staying(db: &mut PgConnection, channel: &Id, actor: &Id, now: i64) -> Result<Vec<Id>> {
+    let joined: Vec<String> =
+        sqlx::query_scalar("SELECT user_id FROM channel_members WHERE channel_id = $1")
+            .bind(channel.as_str())
+            .fetch_all(&mut *db)
+            .await?;
+    let mut inside: HashSet<String> = joined.into_iter().collect();
+    inside.extend(calls::seated_in(db, channel).await?);
+    inside.insert(actor.to_string());
+    let mut viewers = store::viewers_of(db, channel, now).await?;
+    viewers.retain(|one| inside.contains(one.as_str()));
+    Ok(viewers)
+}
+
+impl Answer for Staying {
+    async fn run(self, view: &mut View) -> Result<Vec<Id>> {
+        let (user, now) = (view.caller.user.clone(), view.now);
+        let scope = Scope::Channel(self.channel.clone());
+        let member =
+            store::allowed(view.db(), &user, Permission::ManageChannels, &scope, now).await?;
+        not_direct(&member)?;
+        staying(view.db(), &self.channel, &user, now).await
+    }
+}
+
 impl Handle for SetPrivate {
     const REVOKES: bool = true;
 
@@ -707,22 +735,27 @@ impl Handle for SetPrivate {
             return Err(Error::invalid("Only a private channel has a member list."));
         }
         let mut members = check_members(ctx, &self.members).await?;
-        let before: Vec<String> = sqlx::query_scalar(
-            "DELETE FROM channel_members WHERE channel_id = $1 RETURNING user_id",
-        )
-        .bind(self.channel.as_str())
-        .fetch_all(ctx.db())
-        .await?;
+        if self.private {
+            let now = ctx.now;
+            let staying = staying(ctx.db(), &self.channel, actor.user(), now).await?;
+            members.extend(staying.into_iter().map(String::from));
+            // Whoever has joined it and was kept out since would come back in otherwise.
+            let gone: Vec<String> = sqlx::query_scalar(
+                "DELETE FROM channel_members WHERE channel_id = $1 AND NOT user_id = ANY($2)
+                 RETURNING user_id",
+            )
+            .bind(self.channel.as_str())
+            .bind(&members)
+            .fetch_all(ctx.db())
+            .await?;
+            join(ctx, &self.channel, &members).await?;
+            notifications::left(ctx, &gone, Some(&self.channel)).await?;
+        }
         sqlx::query("UPDATE channels SET private = $2 WHERE id = $1")
             .bind(self.channel.as_str())
             .bind(self.private)
             .execute(ctx.db())
             .await?;
-        if self.private {
-            members.push(actor.user().to_string());
-            join(ctx, &self.channel, &members).await?;
-        }
-        notifications::left(ctx, &before, Some(&self.channel)).await?;
         everyone_changed(ctx);
         let metadata = json!({"private": self.private});
         audit(ctx, "channel.setPrivate", Some(&self.channel), metadata).await

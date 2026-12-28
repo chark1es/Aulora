@@ -1961,12 +1961,18 @@ async fn a_followed_thread_needs_no_joined_channel() {
     assert!(woken(None).await.is_empty());
     follow(false).await;
     assert!(woken(Some(&thread)).await.is_empty());
-    // Whoever can't read the channel any more hears nothing of its threads either.
+    // Following isn't being in it. So whoever can't read the channel any more hears nothing of
+    // its threads either, and goes on where they were once they can.
     follow(true).await;
-    world
-        .sql("UPDATE channels SET private = true WHERE id = 'general'")
-        .await;
+    let private = |private: bool| rights::SetPrivate {
+        channel: id("general"),
+        private,
+        members: vec![],
+    };
+    world.run("owner", private(true)).await.unwrap();
     assert!(woken(Some(&thread)).await.is_empty());
+    world.run("owner", private(false)).await.unwrap();
+    assert_eq!(woken(Some(&thread)).await, ["ada"]);
     world.server.close().await;
 }
 
