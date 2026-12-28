@@ -67,8 +67,11 @@ fn route_of(day: Date, key: &Key) -> Option<Route> {
     Route::object("calendar", "event", &format!("{day}~{}", key.mark())).ok()
 }
 
-/// What an address of the calendar leads to: a day, and an event by its mark.
-pub fn place(route: &Route) -> Option<(Date, Option<String>)> {
+/// A day, and an event on it by its mark.
+pub type Place = (Date, Option<String>);
+
+/// What an address of the calendar leads to.
+pub fn place(route: &Route) -> Option<Place> {
     let id = route.id()?;
     match route.kind()? {
         "day" => Some((Date::parse(id)?, None)),
@@ -108,7 +111,7 @@ pub fn remind(model: &Entity<Model>, say: &Say, cx: &mut App) {
 
 impl CalendarView {
     /// Nothing begins with today, which only the account's time and zone tell.
-    pub fn new(host: Host, place: Option<(Date, Option<String>)>, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Host, place: Option<Place>, cx: &mut Context<Self>) -> Self {
         let (on, wanted) = place.map_or((None, None), |(on, wanted)| (Some(on), wanted));
         Self {
             wanted,
