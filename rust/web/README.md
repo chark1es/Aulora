@@ -187,6 +187,8 @@ the message that quotes it.
   dialog. All three make the same move, and a screen reader hears where the card went.
 - **Changing a card.** [`Whole::change`](features/board/src/card.rs) shows a change at once and sends one
   at a time. After a conflict it goes over the card as it is by then.
+- **Reading first.** What only changes something, such as the editor of the description and most dialogs, is a
+  part of its own: see [`tools.rs`](features/board/src/tools.rs). It comes with its first use, or in the background.
 - **Links.** A link names only a kind and an ID. The card [asks](features/board/src/facts.rs) for the title, and
   whoever may not see the target reads "A note" or "A file".
 - **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
@@ -272,6 +274,8 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: one bot | 65.5 kB (now 62 kB) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
+| Later: the list of boards, and the search in it | 30 kB (not measured yet) |
+| Later: changing a card, and the filter's choices | 40 kB (not measured yet) |
 | Later: settings of a board | 40 kB (not measured yet) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |

@@ -119,10 +119,26 @@ part!(bot, draw_bot, BOT, |shell, place| {
     place.map_or_else(|| ().into_any(), |place| aulora_web_bots::one(shell, place))
 });
 pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards {
+    list: BOARD_LIST,
+    board: BOARD,
+};
+const IN_BOARD: aulora_web_board::Inside = aulora_web_board::Inside {
     card: CARD,
+    tools: BOARD_TOOLS,
     settings: BOARD_SETTINGS,
 };
-part!(board, draw_board, BOARD, feature!(BOARDS));
+part!(boards, draw_board_list, BOARD_LIST, |shell, _| {
+    aulora_web_board::list(shell)
+});
+part!(board, draw_board, BOARD, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_board::board(shell, place, IN_BOARD),
+    )
+});
+part!(board_tools, draw_board_tools, BOARD_TOOLS, |_, _| {
+    aulora_web_board::tools()
+});
 part!(card, draw_card, CARD, |_, _| aulora_web_board::card());
 part!(
     board_settings,
