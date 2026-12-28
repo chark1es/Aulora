@@ -7,6 +7,7 @@ use serde_json::Value;
 
 pub mod access;
 pub mod attachments;
+pub mod documents;
 pub mod files;
 mod frame;
 mod id;
