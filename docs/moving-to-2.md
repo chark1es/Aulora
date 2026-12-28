@@ -27,6 +27,8 @@ nobody can write (steps 5 to 9).
   - **Update the app now, to 1.9.2 or newer.** Older ones need two steps after the move.
   - **Computers and phones that are too old** go on in a browser. The new app needs macOS 12, Windows 10 version
     1809, iOS 18 or Android 10. From 1.9.2 on, the old app says so and stays.
+    The browser needs updating first: Safari 16, Chrome or Edge 108, or Firefox 102. Safari on macOS 10.15 is too
+    old, so people need Firefox there. Browsers that have ended for a system get no more security fixes.
   - **Send what is unsent.** Drafts and waiting messages don't move. The app can export them.
   - **Whoever has a workspace on another 1.x server** opens that one in a browser until it has moved too. The new app
     can't.
