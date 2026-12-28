@@ -29,5 +29,6 @@ url = "2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+aulora-bot = { path = "../crates/bot" }
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
