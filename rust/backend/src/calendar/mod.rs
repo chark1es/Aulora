@@ -8,7 +8,7 @@ mod view;
 mod wire;
 mod write;
 
-#[allow(unused_imports)] // The meetings package uses them.
+#[cfg(test)]
 pub(crate) use meetings::{Meeting, drop_meeting, put_meeting};
 pub(crate) use push::channels;
 
@@ -17,6 +17,7 @@ use crate::{
 };
 use aulora_api::{
     Id,
+    access::Addon,
     calendar::{Calendars, Create, Delete, Events, GetWrite, Refresh, Role, Select, Update},
 };
 use axum::{Router, routing::post};
@@ -47,7 +48,13 @@ pub(crate) async fn connected(ctx: &mut Ctx, connection: &Id) -> Result<()> {
     };
     ctx.enqueue(&job, Some(connection.as_str()), now).await?;
     // Changes that waited for more access or a new grant.
-    meetings::again(ctx, connection).await
+    meetings::again(ctx, Some(connection)).await
+}
+
+/// The addon is on again: changes and copies of meetings that waited are sent now.
+pub(crate) async fn switched_on(ctx: &mut Ctx) -> Result<()> {
+    write::again(ctx).await?;
+    meetings::again(ctx, None).await
 }
 
 /// Removes the events that were read through a grant that has ended. Which
@@ -89,6 +96,7 @@ struct Own {
 
 async fn own(ctx: &mut Ctx, calendar: &Id) -> Result<Own> {
     let user = ctx.user()?;
+    access::require_addon(ctx.db(), Addon::Calendar).await?;
     let row = sqlx::query_as::<_, (String, Vec<String>, bool)>(
         "SELECT c.role, n.scopes, n.tokens IS NOT NULL
          FROM calendars c JOIN connections n ON n.id = c.connection_id
@@ -144,6 +152,7 @@ impl Handle for Refresh {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (user, now) = (ctx.user()?, ctx.now);
         access::member(ctx.db(), &user, false, now).await?;
+        access::require_addon(ctx.db(), Addon::Calendar).await?;
         limit::take(ctx.db(), now, &format!("calendar-refresh:{user}"), 3, 6).await?;
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT c.id FROM calendars c JOIN connections n ON n.id = c.connection_id
@@ -170,10 +179,16 @@ impl Job for Prune {
     }
 
     async fn run(self, run: &Run) -> Result<()> {
-        sqlx::query("DELETE FROM calendar_writes WHERE created_at <= $1")
-            .bind(run.state.now() - 7 * DAY_MS)
-            .execute(run.state.pool())
-            .await?;
+        let mut db = run.state.pool().acquire().await?;
+        let on = access::addon_on(&mut db, Addon::Calendar).await?;
+        // A change that waits for the addon stays, however long that takes.
+        sqlx::query(
+            "DELETE FROM calendar_writes WHERE created_at <= $1 AND ($2 OR state <> 'sending')",
+        )
+        .bind(run.state.now() - 7 * DAY_MS)
+        .bind(on)
+        .execute(&mut *db)
+        .await?;
         Ok(())
     }
 }
@@ -199,6 +214,7 @@ pub fn module() -> Module {
         .job::<push::Stop>()
         .job::<write::Deliver>()
         .job::<meetings::Mirror>()
+        .watch_meetings::<meetings::Copies>()
         .job::<Prune>()
         .routes(Router::new().route(push::NOTIFY, post(push::notify)))
 }

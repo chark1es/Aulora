@@ -384,6 +384,9 @@ pub enum Shelf {
     /// One's own, and those shared with one by name.
     Mine,
     Channel(Id),
+    /// All that one may read: one's own, those shared with one, and those of every channel
+    /// that one sees. It has no stream of its own. Ask again when one of the others changes.
+    Recent,
     /// Those one deleted, or could, while they can still be brought back.
     Deleted,
 }
@@ -394,6 +397,18 @@ pub struct Page {
     pub next: Option<String>,
 }
 query!(List, "files.list", Page);
+
+/// Files with all of these words in their name, among those of [`Shelf::Recent`]. The
+/// server looks at some thousand names for each page, so a page can be short or empty and
+/// still have a next one.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Search {
+    pub text: String,
+    #[serde(default)]
+    pub after: Option<String>,
+}
+query!(Search, "files.search", Page);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -446,7 +461,66 @@ pub struct Terms {
     pub id: String,
 }
 
-/// Keeps a file that was picked in Drive the same here and there.
+/// What the caller has picked in Google's picker, latest first. Nobody else can ask for
+/// it, and a pick ends after a day. Connecting again opens the picker again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetPicked {}
+action!(GetPicked, "/v2/files/drive/picked", Vec<Picked>);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Picked {
+    pub connection: Id,
+    pub drive_file: String,
+    /// When it has to be picked again.
+    pub until: i64,
+    /// `None` if Drive didn't answer for it just now.
+    pub seen: Option<PickedFile>,
+    /// The file here that it is linked to already, if the caller may read that one.
+    pub linked: Option<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedFile {
+    /// `None` if Drive no longer says.
+    pub name: Option<String>,
+    pub can: PickedUse,
+    /// Why not more than that.
+    pub why: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickedUse {
+    /// [`Link`] keeps both the same, and [`Import`] makes a copy.
+    Link,
+    /// Only [`Import`].
+    Copy,
+    Nothing,
+}
+
+/// Copies a file that was picked in Drive into a new file here, with the name that it has
+/// there. Afterwards the two have nothing to do with each other. What isn't text, a
+/// picture, an Office file or a PDF is refused.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Import {
+    /// The caller's own connection to Google Drive.
+    pub connection: Id,
+    pub drive_file: String,
+    /// As in [`Create`].
+    pub file: Id,
+    pub once: Once,
+    pub place: FilePlace,
+    #[serde(default)]
+    pub people: Vec<Person>,
+}
+action!(Import, "/v2/files/drive/import", Saved);
+
+/// Keeps a file that was picked in Drive the same here and there. The pick must not have
+/// ended, see [`GetPicked`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Link {

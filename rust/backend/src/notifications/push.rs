@@ -1,6 +1,10 @@
 //! The requests that wake a device. They carry no content: a browser gets an
 //! empty push, and a phone random IDs that only this server understands.
-use crate::{Answer, Env, Reply, Request, Result, State, Undelivered, View, outbound::public_url};
+use crate::{
+    Answer, Env, Reply, Request, Result, State, Undelivered, View,
+    administration::{self, PushRelay},
+    outbound::{Hosts, public_url},
+};
 use aulora_api::{
     Id,
     notifications::{GetPushSettings, NoticeKind, PushSettings},
@@ -61,20 +65,27 @@ struct Vapid {
     subject: String,
 }
 
-struct Relay {
-    url: String,
-    token: String,
+/// The hosts that the operator trusts for UnifiedPush, with the meaning that the
+/// list has for the relay.
+const HOSTS: &str = "UNIFIEDPUSH_ALLOWED_HOSTS";
+
+/// Whether a wake may go to this UnifiedPush address. The relay looks the name up
+/// and checks what it finds, with the same list.
+fn allows(hosts: &Hosts, address: &str) -> bool {
+    public_url(address).is_some() || url::Url::parse(address).is_ok_and(|url| hosts.list(&url))
 }
 
 /// The operator's push settings. Has no `Debug`, because it holds secrets.
 pub(super) struct Push {
     vapid: Option<Vapid>,
-    relay: Option<Relay>,
+    relay: Option<PushRelay>,
+    hosts: Hosts,
     server: String,
 }
 
-/// `Err` if the variables are there and can't be used.
-fn vapid(env: &Env) -> Result<Option<Vapid>, &'static str> {
+/// `Err` if the variables are there and can't be used. Push services want to know
+/// whom to ask about this server, and by default that is its own address.
+fn vapid(env: &Env, origin: &str) -> Result<Option<Vapid>, &'static str> {
     let (Some(public), Some(private)) = (env.get("VAPID_PUBLIC_KEY"), env.get("VAPID_PRIVATE_KEY"))
     else {
         return Ok(None);
@@ -95,55 +106,68 @@ fn vapid(env: &Env) -> Result<Option<Vapid>, &'static str> {
     Ok(Some(Vapid {
         pair,
         public: public.into(),
-        subject: env
-            .get("VAPID_SUBJECT")
-            .unwrap_or("mailto:owner@example.com")
-            .into(),
+        subject: env.get("VAPID_SUBJECT").unwrap_or(origin).into(),
     }))
 }
 
-/// The operator chose the relay, so it may be inside of the server's network.
-fn relay(env: &Env) -> Result<Option<Relay>, &'static str> {
-    let (Some(url), Some(token)) = (env.get("PUSH_RELAY_URL"), env.get("PUSH_RELAY_TOKEN")) else {
+/// The deployment or an owner chose the relay. The deployment's may be inside of
+/// the server's network.
+fn relay(env: &Env, origin: &str) -> Result<Option<PushRelay>, &'static str> {
+    let Some(relay) = administration::push_relay(env, origin) else {
         return Ok(None);
     };
-    let valid = url::Url::parse(url).is_ok_and(|url| {
+    let valid = url::Url::parse(&relay.url).is_ok_and(|url| {
         matches!(url.scheme(), "http" | "https") && url.query().is_none() && url.has_host()
     });
     if !valid {
         return Err("PUSH_RELAY_URL must be an http or https address");
     }
-    Ok(Some(Relay {
-        url: url.trim_end_matches('/').into(),
-        token: token.into(),
-    }))
+    Ok(Some(relay))
 }
 
-/// Every setting of this feature is read from here, and nowhere else.
-/// Async, because an owner's own values will come from the database.
-pub(super) async fn environment(state: &State, _: &mut PgConnection) -> Result<Env> {
-    Ok(state.env().clone())
+/// Every setting of this feature is read from here, and nowhere else. An owner
+/// can change the relay at any time, so don't keep what this returns.
+pub(super) async fn environment(state: &State, db: &mut PgConnection) -> Result<Env> {
+    administration::environment(state, db).await
 }
 
 /// What an operator should know about the settings. Said from time to time and
 /// not for each message.
 pub(super) fn complain(env: &Env) {
-    for problem in [vapid(env).err(), relay(env).err()].into_iter().flatten() {
+    for problem in [vapid(env, "").err(), relay(env, "").err()]
+        .into_iter()
+        .flatten()
+    {
         eprintln!("push is off: {problem}");
+    }
+    let (_, invalid) = Hosts::parse(env.get(HOSTS).unwrap_or_default());
+    for entry in invalid {
+        eprintln!("{}: ignoring {entry}, which isn't host or host:port", HOSTS);
     }
 }
 
 impl Push {
     pub async fn load(state: &State, db: &mut PgConnection) -> Result<Self> {
         let env = environment(state, db).await?;
-        Ok(Self {
-            vapid: vapid(&env).unwrap_or_default(),
-            relay: relay(&env).unwrap_or_default(),
-            server: env
-                .get("AULORA_SERVER_ID")
-                .unwrap_or(&state.settings().origin)
-                .into(),
-        })
+        Ok(Self::of(&env, &state.settings().origin))
+    }
+
+    pub fn of(env: &Env, origin: &str) -> Self {
+        Self {
+            vapid: vapid(env, origin).unwrap_or_default(),
+            relay: relay(env, origin).unwrap_or_default(),
+            hosts: Hosts::parse(env.get(HOSTS).unwrap_or_default()).0,
+            server: env.get("AULORA_SERVER_ID").unwrap_or(origin).into(),
+        }
+    }
+
+    /// Whether a device may be registered with this address.
+    pub fn takes(&self, kind: Kind, address: &str) -> bool {
+        match kind {
+            Kind::Web => public_url(address).is_some(),
+            Kind::UnifiedPush => allows(&self.hosts, address),
+            Kind::Ios | Kind::Android => true,
+        }
     }
 
     pub fn is_off(&self) -> bool {
@@ -161,7 +185,9 @@ impl Push {
     fn request(&self, wake: &Wake, now: i64) -> Option<Request> {
         let mut request = match wake.kind {
             Kind::Web => self.vapid.as_ref()?.request(wake, now)?,
-            _ => self.relay.as_ref()?.request(wake, &self.server)?,
+            // The operator may have changed the list since it registered.
+            kind if !self.takes(kind, &wake.address) => return None,
+            _ => phone(self.relay.as_ref()?, wake),
         };
         request.timeout = TIMEOUT;
         request.max_reply = MAX_REPLY;
@@ -226,31 +252,27 @@ impl Vapid {
     }
 }
 
-impl Relay {
-    fn request(&self, wake: &Wake, server: &str) -> Option<Request> {
-        if wake.kind == Kind::UnifiedPush {
-            public_url(&wake.address)?;
-        }
-        let kind = match wake.about {
-            NoticeKind::Ring => "call",
-            _ => "message",
-        };
-        let body = json!({
-            "v": 1,
-            "kind": kind,
-            "serverId": server,
-            "channelId": NO_CHANNEL,
-            "messageId": wake.notice,
-            "platform": wake.kind.platform(),
-            "token": wake.address,
-        });
-        let request = Request::post(
-            format!("{}/v1/wake", self.url),
-            "application/json",
-            body.to_string(),
-        );
-        Some(request.header("authorization", format!("Bearer {}", self.token)))
-    }
+/// Asks the relay to wake a phone.
+fn phone(relay: &PushRelay, wake: &Wake) -> Request {
+    let kind = match wake.about {
+        NoticeKind::Ring => "call",
+        _ => "message",
+    };
+    let body = json!({
+        "v": 1,
+        "kind": kind,
+        "serverId": relay.server,
+        "channelId": NO_CHANNEL,
+        "messageId": wake.notice,
+        "platform": wake.kind.platform(),
+        "token": wake.address,
+    });
+    Request::post(
+        format!("{}/v1/wake", relay.url),
+        "application/json",
+        body.to_string(),
+    )
+    .header("authorization", format!("Bearer {}", relay.token))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,6 +330,8 @@ fn relay_outcome(result: Result<Reply, Undelivered>) -> Outcome {
             _ => Outcome::Done,
         },
         500 | 504 => Outcome::Done,
+        // Also 410 for an address that the relay's own list refuses. The device
+        // is fine, and works once the operator has listed its host there.
         _ => Outcome::GivenUp,
     }
 }
@@ -371,6 +395,8 @@ mod tests {
         // The relay itself is missing at that address. The device is fine.
         assert_eq!(relay_outcome(reply(404, "")), Outcome::GivenUp);
         assert_eq!(relay_outcome(reply(401, "")), Outcome::GivenUp);
+        let refused = reply(410, r#"{"error":"endpoint-refused"}"#);
+        assert_eq!(relay_outcome(refused), Outcome::GivenUp);
         assert_eq!(relay_outcome(reply(503, "")), Outcome::Later);
         assert_eq!(relay_outcome(reply(202, "")), Outcome::Done);
     }
@@ -378,9 +404,11 @@ mod tests {
     #[test]
     fn settings_that_cannot_work_count_as_missing() {
         let env = Env::new([("VAPID_PUBLIC_KEY", "a"), ("VAPID_PRIVATE_KEY", "b")]);
-        assert!(vapid(&env).is_err());
-        assert!(matches!(vapid(&Env::default()), Ok(None)));
+        const ORIGIN: &str = "https://team.example";
+        assert!(vapid(&env, ORIGIN).is_err());
+        assert!(matches!(vapid(&Env::default(), ORIGIN), Ok(None)));
         let env = Env::new([("PUSH_RELAY_URL", "ftp://a"), ("PUSH_RELAY_TOKEN", "b")]);
+        let relay = |env: &Env| super::relay(env, ORIGIN);
         assert!(relay(&env).is_err());
         let env = Env::new([
             ("PUSH_RELAY_URL", "http://push-relay:8790/"),
@@ -390,5 +418,47 @@ mod tests {
             panic!("the bundled relay works");
         };
         assert_eq!(relay.url, "http://push-relay:8790");
+    }
+
+    /// The cases of `infra/push-relay/test/endpoint.test.mjs`, as far as they can
+    /// be decided without looking a name up.
+    #[test]
+    fn a_listed_host_may_be_at_home() {
+        let (hosts, invalid) = Hosts::parse(
+            "ntfy.home:8080, 192.168.1.20 Push.Home.\n[fd00::1]:9000,169.254.169.254,ntfy_1",
+        );
+        assert!(invalid.is_empty(), "{invalid:?}");
+        for good in [
+            "http://ntfy.home:8080/up",
+            "https://NTFY.home:8080/up",
+            "http://ntfy.home.:8080/up",
+            "http://192.168.1.20/up",
+            "https://192.168.1.20/up",
+            "http://push.home/up",
+            "http://[fd00::1]:9000/up",
+            "http://ntfy_1/up",
+            // Whatever is public needs no entry.
+            "https://push.example.com:8443/up",
+        ] {
+            assert!(allows(&hosts, good), "{good}");
+        }
+        for bad in [
+            "http://ntfy.home/up",
+            "http://ntfy.home:8081/up",
+            "http://192.168.1.20:8080/up",
+            "http://192.168.1.21/up",
+            "http://user@ntfy.home:8080/up",
+            "ftp://ntfy.home:8080/up",
+            // Link-local stays refused, also if someone lists it.
+            "http://169.254.169.254/up",
+            "http://push.example.com/up",
+            "",
+        ] {
+            assert!(!allows(&hosts, bad), "{bad}");
+        }
+        let (hosts, invalid) = Hosts::parse("ntfy.home:8080, http://wrong.home/, a:b,x:99999, ");
+        assert_eq!(invalid, ["http://wrong.home/", "a:b", "x:99999"]);
+        assert!(allows(&hosts, "http://ntfy.home:8080/up"));
+        assert!(!allows(&Hosts::default(), "http://ntfy.home:8080/up"));
     }
 }

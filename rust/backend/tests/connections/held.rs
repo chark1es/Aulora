@@ -1,19 +1,23 @@
 //! A restored copy has the real server's work, addresses and secrets, and must not
 //! reach anybody. The same work is planted in two worlds. In one the real server does
-//! it, which shows that all of it was due. In the other a copy tries.
+//! it, which shows that all of it was due. In the other a copy tries. It may only read
+//! the stored files, so that somebody can check them.
 use super::{
     github::{Hook, deliver},
-    world::{HOOK, HOUR, SETTINGS, World},
+    world::{Answer, DAY, HOOK, HOUR, Person, SETTINGS, World},
 };
 use aulora_api::{
+    COMMAND, Id, QUERY,
+    attachments::{Finish, Place, Start, Started, Variant, part},
     calendar::{Calendar, Calendars, Create, Draft, When},
     connections::{Access, Service},
+    files::{Action, Create as NewFile, FilePlace, Format, New, Once},
     github::{Repositories, SendComment},
     identity::path as auth,
     licensing::path as licensing,
     notifications::REGISTER_DEVICE,
 };
-use aulora_backend::{modules, run_next, start};
+use aulora_backend::{State, modules, run_next, start};
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -223,16 +227,43 @@ async fn the_real_server_does_all_of_the_planted_work() {
     world.server.close().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_restored_copy_does_none_of_it() {
-    let Some((world, wire)) = busy().await else {
-        return;
-    };
+/// The same database, settings and network at another address, as a restore leaves it.
+async fn copy_of(world: &World) -> (State, SocketAddr) {
     let mut settings = world.server.state.settings().clone();
     settings.origin = "https://copy.example".into();
     let pool = world.server.state.pool().clone();
     let (router, copy) = start(pool, settings, modules()).await.unwrap();
     assert!(copy.held().is_some());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    (copy, address)
+}
+
+/// Asks another server than the world's own.
+async fn at(
+    world: &World,
+    address: SocketAddr,
+    person: &Person,
+    path: &str,
+    body: &Value,
+) -> Answer {
+    let request = world
+        .http
+        .post(format!("http://{address}{path}"))
+        .header("content-type", "application/json")
+        .bearer_auth(&person.token)
+        .body(body.to_string());
+    world.send(request).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_copy_does_none_of_it() {
+    let Some((world, wire)) = busy().await else {
+        return;
+    };
+    let (copy, address) = copy_of(&world).await;
     let (asked, touched) = (world.net.lines("").len(), wire.touched());
     // Again and again, as its jobs are tried again and its periodic work comes up.
     for _ in 0..4 {
@@ -240,23 +271,13 @@ async fn a_restored_copy_does_none_of_it() {
         world.advance(HOUR);
     }
     // Neither does it ask while somebody waits.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let service = router.into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
     let mira = world.session("mira").await;
     let list = json!(Repositories {
         installation: 1,
         page: 1,
     });
     let path = <Repositories as aulora_api::github::Fetch>::PATH;
-    let request = world
-        .http
-        .post(format!("http://{address}{path}"))
-        .header("content-type", "application/json")
-        .bearer_auth(&mira.token)
-        .body(list.to_string());
-    let answer = world.send(request).await;
+    let answer = at(&world, address, &mira, path, &list).await;
     assert!(answer.status >= 400, "{answer:?}");
     assert_ne!(answer.body, Value::Null);
 
@@ -267,12 +288,125 @@ async fn a_restored_copy_does_none_of_it() {
         touched,
         "the copy connected past its client"
     );
-    // What the real server's bucket has stays known, so nothing there is lost.
+    // What the real server's bucket has stays known, so nothing there is lost. The copy
+    // doesn't even begin to clean up.
     for left in [
         "attachment_objects WHERE key = 'a/gone'",
-        "file_objects WHERE state = 'claimed'",
+        "file_objects WHERE key = 'o/' || repeat('0', 32) AND state = 'void'",
     ] {
         assert_eq!(world.count(left).await, 1, "{left}");
     }
+    world.server.close().await;
+}
+
+const PLAN: &str = "%PDF-1.7\nplan\n%%EOF\n";
+
+fn plan() -> Start {
+    Start {
+        place: Place::Own,
+        name: "Plan.pdf".into(),
+        mime: "application/pdf".into(),
+        size: PLAN.len() as u64,
+        dimensions: None,
+        blurhash: None,
+        thumbnail_size: None,
+    }
+}
+
+/// Sends the bytes of an upload to one of the two servers.
+async fn put(world: &World, server: &str, person: &Person, upload: &Id) -> Answer {
+    let path = part(upload, Variant::Original, 0);
+    let request = world.http.put(format!("http://{server}{path}"));
+    let request = request.bearer_auth(&person.token).body(PLAN);
+    world.send(request).await
+}
+
+async fn uploaded(world: &World, person: &Person) -> Id {
+    let started: Started = world.command(person, &plan()).await.read();
+    let sent = put(world, &world.server.address, person, &started.id).await;
+    assert_eq!(sent.status, 204, "{sent:?}");
+    let finish = Finish { id: started.id };
+    world.command(person, &finish).await.read()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_copy_reads_its_files_and_changes_none() {
+    let Some((world, wire)) = busy().await else {
+        return;
+    };
+    let boss = world.session("boss").await;
+    let upload = uploaded(&world, &boss).await;
+    let once = |save: &str| Once {
+        save: Id::new(save).unwrap(),
+        epoch: world.server.now(),
+    };
+    let file = Id::new("1".repeat(32)).unwrap();
+    let create = NewFile {
+        file: file.clone(),
+        once: once("make"),
+        name: "Plan.pdf".into(),
+        format: Format::Pdf,
+        place: FilePlace::Private,
+        people: Vec::new(),
+        upload: uploaded(&world, &boss).await,
+    };
+    let made = world.post(&boss, NewFile::PATH, json!(create)).await;
+    made.ok();
+    let open: Started = world.command(&boss, &plan()).await.read();
+    let stored = world.net.bucket.keys();
+    assert!(stored.len() >= 3, "{stored:?}");
+
+    let (copy, address) = copy_of(&world).await;
+    let (asked, touched) = (world.net.lines("").len(), wire.touched());
+    let ask = async |path: &str, body: Value| at(&world, address, &boss, path, &body).await;
+    let read = async |url: &Value| {
+        let url = format!("http://{address}{}", url.as_str().unwrap());
+        world.send(world.http.get(url)).await
+    };
+    let get = format!("{QUERY}/attachments.get");
+    let found = ask(&get, json!({"ids": [upload]})).await.ok();
+    let content = read(&found.body[0]["url"]).await;
+    assert_eq!((content.status, content.text.as_str()), (200, PLAN));
+    let opened = ask(&format!("{QUERY}/files.open"), json!({"file": file})).await;
+    let content = read(&opened.ok().body["url"]).await;
+    assert_eq!((content.status, content.text.as_str()), (200, PLAN));
+
+    // Nothing new, and it says why.
+    let call = super::support::call("on-the-copy", world.server.now(), &plan());
+    let refused = ask(COMMAND, json!(call)).await;
+    refused.refused("unavailable");
+    assert!(
+        refused.text.contains("This server is a copy"),
+        "{refused:?}"
+    );
+    let sent = put(&world, &address.to_string(), &boss, &open.id).await;
+    assert_eq!(sent.status, 503, "{sent:?}");
+    let blank = New {
+        file: Id::new("2".repeat(32)).unwrap(),
+        once: once("blank"),
+        name: "Notes.txt".into(),
+        format: Format::Text,
+        place: FilePlace::Private,
+        people: Vec::new(),
+    };
+    let sent = ask(New::PATH, json!(blank)).await;
+    assert_eq!(sent.status, 503, "{sent:?}");
+    // Nor does anything go, however long nobody has needed it.
+    let discard = aulora_api::attachments::Discard { id: upload };
+    let call = super::support::call("gone-on-the-copy", world.server.now(), &discard);
+    ask(COMMAND, json!(call)).await.ok();
+    for _ in 0..5 {
+        world.advance(3 * DAY);
+        while run_next(&copy).await.unwrap() {}
+    }
+    assert_eq!(world.net.bucket.keys(), stored);
+    let since = world.net.lines("").split_off(asked);
+    assert!(
+        since
+            .iter()
+            .all(|line| line.starts_with("GET 127.0.0.1/aulora/")),
+        "the copy asked {since:?}"
+    );
+    assert_eq!(wire.touched(), touched);
     world.server.close().await;
 }

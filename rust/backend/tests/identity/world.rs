@@ -4,13 +4,16 @@ use crate::{
     support::{Fixture, ORIGIN, server_with},
 };
 use aulora_api::{Command, Id, Query, identity::*};
-use aulora_backend::{Module, Outbound, modules, run_next};
+use aulora_backend::{Module, Outbound, modules, run_next, start};
 use ring::hmac;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 pub const TOKEN: &str = "synthetic-setup-token";
@@ -109,6 +112,19 @@ impl World {
         Some((world, owner))
     }
 
+    /// The address of a second server on this database.
+    pub async fn second(&self) -> String {
+        let state = &self.server.state;
+        let (router, _) = start(state.pool().clone(), state.settings().clone(), modules())
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let service = router.into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        address
+    }
+
     pub async fn claim(&self, token: &str) -> Answer {
         let claim = json!({
             "token": token, "workspace": "Team", "email": OWNER, "password": PASSWORD,
@@ -156,6 +172,11 @@ impl World {
     pub async fn post_from_browser(&self, path: &str, body: Value) -> Answer {
         self.send(self.request(path, &body).header("origin", ORIGIN))
             .await
+    }
+    /// The same, with the cookie that the browser has.
+    pub async fn post_with(&self, path: &str, cookie: &str, body: Value) -> Answer {
+        let request = self.request(path, &body).header("origin", ORIGIN);
+        self.send(request.header("cookie", cookie)).await
     }
     pub async fn get(&self, path: &str) -> Answer {
         let url = format!("http://{}{path}", self.server.address);

@@ -4,6 +4,7 @@ use super::{
 };
 use aulora_api::{
     Id,
+    access::Addon,
     calendar::*,
     connections::{Access, Service, State},
 };
@@ -664,5 +665,83 @@ async fn a_change_waits_for_a_limit_and_reports_a_refusal() {
     world.drain().await;
     let failed = written(&world, &mira, &made.id).await;
     assert!(matches!(failed, Written::Failed { .. }), "{failed:?}");
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turned_off_calendar_waits_and_loses_nothing() {
+    let Some((world, mira)) = world(Access::Write).await else {
+        return;
+    };
+    let main = calendar(&world, &mira, "Mira").await.id;
+    let create = Create {
+        calendar: main.clone(),
+        draft: draft("Later", "2027-01-20T10:00:00Z"),
+    };
+    let write: Write = world.command(&mira, &create).await.read();
+    let channel = world.net.google.lock().unwrap().channels[0].clone();
+
+    world.switch(&mira, Addon::Calendar, false).await;
+    {
+        let mut google = world.net.google.lock().unwrap();
+        google.put(MAIN, "new01", hour("New", "2027-01-21T09:00:00Z"));
+    }
+    let asked = || world.net.count("google");
+    let before = asked();
+    let kept = [
+        "calendars",
+        "calendar_events",
+        "calendar_channels",
+        "calendar_writes WHERE draft IS NOT NULL",
+        "connections WHERE tokens IS NOT NULL",
+    ];
+    let mut rows = vec![];
+    for table in kept {
+        rows.push(world.count(table).await);
+    }
+    assert!(rows.iter().all(|count| *count > 0), "{rows:?}");
+    let headers = [
+        ("x-goog-channel-id", channel.id.as_str()),
+        ("x-goog-channel-token", channel.token.as_str()),
+        ("x-goog-resource-id", channel.resource.as_str()),
+        ("x-goog-resource-state", "exists"),
+    ];
+    assert_eq!(notify(&world, &headers).await, 204);
+    // Longer than a channel lasts and a finished change is kept.
+    for _ in 0..8 {
+        world.advance(DAY);
+        world.drain().await;
+    }
+    assert_eq!(asked(), before);
+    for (table, count) in kept.iter().zip(rows) {
+        assert_eq!(world.count(table).await, count, "{table}");
+    }
+    let failed = "jobs WHERE kind LIKE 'calendar.%' AND error IS NOT NULL";
+    assert_eq!(world.count(failed).await, 0);
+    assert_eq!(written(&world, &mira, &write.id).await, Written::Sending);
+    let select = Select {
+        calendar: main,
+        selected: false,
+    };
+    let range = Events { from: 0, to: 1 };
+    world.query(&mira, &Calendars {}).await.refused("denied");
+    world.query(&mira, &range).await.refused("denied");
+    world.command(&mira, &Refresh {}).await.refused("denied");
+    world.command(&mira, &select).await.refused("denied");
+    world.command(&mira, &create).await.refused("denied");
+    let connection = world.connection(&mira, Service::GoogleCalendar).await;
+    assert_eq!(connection.state, State::Unavailable);
+
+    world.switch(&mira, Addon::Calendar, true).await;
+    world.drain().await;
+    world.advance(MINUTE);
+    world.drain().await;
+    assert_eq!(written(&world, &mira, &write.id).await, Written::Done);
+    let found = events(&world, &mira).await;
+    assert_eq!(titles(&found), ["Planning", "Team lunch", "Later", "New"]);
+    // The old channel is over, and there is a new one.
+    let live = world.server.now();
+    let live = format!("calendar_channels WHERE expires_at > {live} AND resource_id IS NOT NULL");
+    assert!(world.count(&live).await > 0);
     world.server.close().await;
 }

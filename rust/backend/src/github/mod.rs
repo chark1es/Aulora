@@ -1,5 +1,7 @@
 //! GitHub through people's own accounts. See the README of `connections`.
+mod cards;
 mod comment;
+mod import;
 mod links;
 mod queue;
 mod read;
@@ -8,17 +10,19 @@ mod webhook;
 
 #[allow(unused_imports)] // The board, chat and notifications packages use them.
 pub(crate) use {
-    links::{Link, link},
-    queue::waiting,
+    links::{Link, link, links},
+    queue::{still_waiting, waiting},
     share::shared,
 };
 
-use crate::{Ctx, Job, Module, Result, Run, State};
+use crate::{Ctx, Job, Module, Result, Run, State, access};
 use aulora_api::{
     Id,
+    access::Addon,
     github::{
-        Comments, Fetch, Files, GetItem, GetPreview, GetQueue, GetSent, Installations, Items,
-        RefreshQueue, Repositories, Resolve, ReviewComments, Reviews, SendComment,
+        Comments, Fetch, Files, GetCards, GetItem, GetPreview, GetQueue, GetSent, GetWaiting,
+        Installations, Items, RefreshQueue, Repositories, Resolve, ReviewComments, Reviews,
+        SendComment, ShareLink, UnshareLink,
     },
 };
 use axum::{Router, extract::DefaultBodyLimit, routing::post};
@@ -51,6 +55,11 @@ pub(crate) async fn connected(ctx: &mut Ctx, connection: &Id) -> Result<()> {
     queue::ask(ctx, connection, now).await
 }
 
+/// The addon is on again: comments that waited are sent now.
+pub(crate) async fn switched_on(ctx: &mut Ctx) -> Result<()> {
+    comment::again(ctx).await
+}
+
 /// Removes everything that was read through a grant that has ended.
 pub(crate) async fn forget(ctx: &mut Ctx, connection: &Id) -> Result<()> {
     for sql in [
@@ -79,16 +88,23 @@ impl Job for Prune {
 
     async fn run(self, run: &Run) -> Result<()> {
         let now = run.state.now();
+        let on = {
+            let mut db = run.state.pool().acquire().await?;
+            access::addon_on(&mut db, Addon::Github).await?
+        };
+        // A comment that waits for the addon stays, however long that takes.
+        let comments = if on {
+            "DELETE FROM github_comments WHERE created_at <= $1"
+        } else {
+            "DELETE FROM github_comments WHERE created_at <= $1 AND letter IS NULL"
+        };
         for (sql, before) in [
             ("DELETE FROM github_previews WHERE expires_at <= $1", now),
             (
                 "DELETE FROM github_cache WHERE used_at <= $1",
                 now - 3 * DAY_MS,
             ),
-            (
-                "DELETE FROM github_comments WHERE created_at <= $1",
-                now - 7 * DAY_MS,
-            ),
+            (comments, now - 7 * DAY_MS),
             (
                 "DELETE FROM github_deliveries WHERE received_at <= $1",
                 now - 30 * DAY_MS,
@@ -130,7 +146,23 @@ pub fn module() -> Module {
             "github",
             include_str!("../../migrations/1120_github.sql"),
         )
+        .migration(
+            1121,
+            "github cards",
+            include_str!("../../migrations/1121_github_cards.sql"),
+        )
+        .migration(
+            1122,
+            "github queue ids",
+            include_str!("../../migrations/1122_github_queue_ids.sql"),
+        )
+        .import::<import::Tokens>()
+        .message_hook::<cards::Follow>()
+        .query::<GetCards>()
+        .command::<ShareLink>()
+        .command::<UnshareLink>()
         .query::<GetQueue>()
+        .query::<GetWaiting>()
         .query::<GetSent>()
         .command::<RefreshQueue>()
         .command::<SendComment>()

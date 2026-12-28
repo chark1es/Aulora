@@ -8,7 +8,7 @@ use super::{
 use crate::{
     Answer, Ctx, Error, Handle, Result, State, View,
     access::{Member, Permission, audit, text},
-    content, stored_id,
+    content, notifications, stored_id,
 };
 use aulora_api::{
     Code, Id,
@@ -255,6 +255,16 @@ pub(super) async fn look(
     let (member, board) = see(db, user, &board, now).await?;
     let found = load(db, std::slice::from_ref(card)).await?.pop();
     Ok((member, board, found.ok_or_else(Error::not_found)?))
+}
+
+/// The same question for a notice about a card.
+pub(crate) async fn may_see_card(
+    db: &mut PgConnection,
+    user: &Id,
+    card: &Id,
+    now: i64,
+) -> Result<()> {
+    look(db, user, card, now).await.map(drop)
 }
 
 /// Opens a command on one card and holds its board.
@@ -639,6 +649,7 @@ impl Handle for DeleteCard {
             .execute(ctx.db())
             .await?;
         files::release_unused(ctx, files).await?;
+        notifications::withdraw(ctx, std::slice::from_ref(&card.id), None).await?;
         let purge = PurgeCard {
             card: card.id.clone(),
         };

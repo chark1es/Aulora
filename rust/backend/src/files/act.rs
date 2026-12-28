@@ -71,6 +71,8 @@ pub(super) fn routes() -> Router<State> {
     router = route::<api::Restore>(router);
     router = route::<api::Resolve>(router);
     router = route::<api::Link>(router);
+    router = route::<api::GetPicked>(router);
+    router = route::<api::Import>(router);
     router = route::<api::Decide>(router);
     router = route::<api::GetLink>(router);
     router
@@ -79,7 +81,7 @@ pub(super) fn routes() -> Router<State> {
 }
 
 /// The caller, for something new. An old epoch still gets the answer to what was done.
-fn author(state: &State, caller: &Caller, once: &Once) -> Result<Actor> {
+pub(super) fn author(state: &State, caller: &Caller, once: &Once) -> Result<Actor> {
     let epoch = match in_epoch(once.epoch, state.now()) {
         Ok(()) => once.epoch,
         // With another epoch than the command's, the log only answers for the past.
@@ -89,7 +91,7 @@ fn author(state: &State, caller: &Caller, once: &Once) -> Result<Actor> {
     Ok(actor(caller, epoch))
 }
 
-fn saved(receipt: Receipt) -> Result<Saved> {
+pub(super) fn saved(receipt: Receipt) -> Result<Saved> {
     let fork = receipt.fork.map(|(file, _)| crate::stored_id(file));
     Ok(Saved {
         revision: receipt.revision,

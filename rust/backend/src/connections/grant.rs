@@ -1,7 +1,7 @@
 //! Access tokens for whoever may use them, refreshed by one worker at a time,
 //! and requests that carry them.
 use super::{
-    GRANT, MINUTE_MS, changed, forget, open, personal,
+    GRANT, MINUTE_MS, addon, changed, forget, open, personal,
     provider::{self, Config, Refused, Tokens},
     revoke, seal, seams, service_name,
 };
@@ -12,6 +12,7 @@ use aulora_api::{
 };
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use std::time::Duration;
 
 /// A token that ends sooner than this is refreshed first.
@@ -45,6 +46,8 @@ pub(crate) struct Token {
 pub(crate) enum Trouble {
     /// The operator hasn't set the service up.
     NotConfigured,
+    /// The addon is off for the workspace. The grant stays, and nobody uses it.
+    SwitchedOff,
     /// The person isn't in the workspace now.
     NotMember,
     NotConnected,
@@ -81,6 +84,7 @@ impl From<Trouble> for Error {
         let denied = |message: &str| Self::new(Code::Denied, message);
         match trouble {
             Trouble::NotConfigured => denied("This server isn't set up for that service."),
+            Trouble::SwitchedOff => access::switched_off(),
             Trouble::NotMember => denied("You're not a member of this workspace."),
             Trouble::NotConnected => denied("Connect your account first."),
             Trouble::Lost => denied("The connection has ended. Connect your account again."),
@@ -110,10 +114,12 @@ impl From<Trouble> for Error {
 
 impl Trouble {
     /// For a job that only follows a connection. If the person has to act or the
-    /// service has said no, trying again helps nobody, and the job is over.
+    /// service has said no, trying again helps nobody, and the job is over. While
+    /// the addon is off it is over as well, and the sweeps start it again after that.
     pub(crate) fn for_job(self) -> Result<()> {
         match self {
             Self::NotConfigured
+            | Self::SwitchedOff
             | Self::NotMember
             | Self::NotConnected
             | Self::Lost
@@ -207,6 +213,10 @@ pub(crate) async fn token(
                 Error::Failure(_) => Trouble::NotMember,
                 other => other.into(),
             })?;
+            // Before anything looks at the grant, so that it stays as it is.
+            if !access::addon_on(&mut db, addon(held.service)).await? {
+                return Err(Trouble::SwitchedOff);
+            }
             provider::config(state, &mut db, held.service).await?
         };
         let config = config.ok_or(Trouble::NotConfigured)?;
@@ -346,8 +356,24 @@ async fn lose(state: &State, id: &Id, sealed: &str) -> Result<()> {
     let (user, service) = (stored_id(user)?, provider::service(&service)?);
     forget(&mut ctx, service, id).await?;
     changed(&mut ctx, &user, service);
-    seams::connection_lost(&mut ctx, &user, service).await?;
+    seams::connection_lost(&mut ctx, &user, id).await?;
     ctx.commit().await
+}
+
+/// Whether this person still has to connect again, and can. A notice about it asks
+/// just before it wakes them.
+pub(crate) async fn is_lost(db: &mut PgConnection, user: &Id, connection: &Id) -> Result<bool> {
+    let lost: Option<String> = sqlx::query_scalar(
+        "SELECT service FROM connections WHERE id = $1 AND user_id = $2 AND lost IS NOT NULL",
+    )
+    .bind(connection.as_str())
+    .bind(user.as_str())
+    .fetch_optional(&mut *db)
+    .await?;
+    match lost {
+        Some(service) => access::addon_on(db, addon(provider::service(&service)?)).await,
+        None => Ok(false),
+    }
 }
 
 /// Whether the person may still see what this connection brought. Ask after a

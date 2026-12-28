@@ -412,10 +412,11 @@ pub(super) async fn exchange(
         }
     };
     ctx.commit().await?;
-    if ended {
-        tokio::time::sleep(crate::SETTLE).await;
-    }
-    Ok(sessions::respond(client, sign_in))
+    Ok(if ended {
+        sessions::respond_settled(client, sign_in)
+    } else {
+        sessions::respond(client, sign_in)
+    })
 }
 
 /// Connects the provider to the account of whoever is signed in.

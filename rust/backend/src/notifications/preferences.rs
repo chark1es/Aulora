@@ -9,7 +9,7 @@ use aulora_api::{
     Id,
     notifications::{
         ChannelPreference, Dnd, GetPreferences, Level, Mute, Preference, Preferences,
-        SetBroadcasts, SetDnd, SetLevel, SetMute,
+        SetBroadcasts, SetConnections, SetDnd, SetLevel, SetMute, SetReviews,
     },
 };
 use serde_json::json;
@@ -17,7 +17,7 @@ use sqlx::PgConnection;
 use std::collections::HashMap;
 
 const PAGE: usize = 500;
-const FOREVER: i64 = i64::MAX;
+pub(super) const FOREVER: i64 = i64::MAX;
 
 fn level_name(level: Level) -> &'static str {
     match level {
@@ -72,10 +72,12 @@ fn parse_dnd(name: Option<String>) -> Result<Dnd> {
 pub(super) struct Wishes {
     pub workspace: Preference,
     pub dnd: Dnd,
+    pub no_reviews: bool,
+    pub no_connections: bool,
     pub places: HashMap<Id, Preference>,
 }
 
-/// Person, channel, level, end of the mute, broadcasts and dnd.
+/// Person, channel, level, end of the mute, broadcasts, dnd, reviews and connections.
 type Row = (
     String,
     Option<String>,
@@ -83,6 +85,8 @@ type Row = (
     Option<i64>,
     Option<bool>,
     Option<String>,
+    bool,
+    bool,
 );
 
 /// Leaves out whoever never changed anything.
@@ -92,7 +96,8 @@ pub(super) async fn wishes(
     places: &[String],
 ) -> Result<HashMap<Id, Wishes>> {
     let rows = sqlx::query_as::<_, Row>(
-        "SELECT user_id, channel_id, level, muted_until, no_broadcasts, dnd
+        "SELECT user_id, channel_id, level, muted_until, no_broadcasts, dnd, no_reviews,
+            no_connections
          FROM notification_preferences
          WHERE user_id = ANY($1) AND (channel_id IS NULL OR channel_id = ANY($2))",
     )
@@ -101,7 +106,8 @@ pub(super) async fn wishes(
     .fetch_all(db)
     .await?;
     let mut wishes: HashMap<Id, Wishes> = HashMap::new();
-    for (user, channel, level, muted_until, no_broadcasts, dnd) in rows {
+    for (user, channel, level, muted_until, no_broadcasts, dnd, no_reviews, no_connections) in rows
+    {
         let own = wishes.entry(stored_id(user)?).or_default();
         let preference = preference((level, muted_until, no_broadcasts))?;
         match channel {
@@ -111,6 +117,7 @@ pub(super) async fn wishes(
             None => {
                 own.workspace = preference;
                 own.dnd = parse_dnd(dnd)?;
+                (own.no_reviews, own.no_connections) = (no_reviews, no_connections);
             }
         }
     }
@@ -223,6 +230,35 @@ impl Handle for SetDnd {
     }
 }
 
+/// One of the switches for the whole workspace. Its name is a column.
+async fn switch(ctx: &mut Ctx, column: &'static str, on: bool) -> Result<()> {
+    let user = open(ctx, None).await?;
+    let id = ctx.new_id();
+    sqlx::query(&format!(
+        "INSERT INTO notification_preferences (id, user_id, {column}) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, channel_id) DO UPDATE SET {column} = $3"
+    ))
+    .bind(id.as_str())
+    .bind(user.as_str())
+    .bind(on)
+    .execute(ctx.db())
+    .await?;
+    changed(ctx, &user, None);
+    Ok(())
+}
+
+impl Handle for SetReviews {
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        switch(ctx, "no_reviews", self.no_reviews).await
+    }
+}
+
+impl Handle for SetConnections {
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        switch(ctx, "no_connections", self.no_connections).await
+    }
+}
+
 impl Answer for GetPreferences {
     async fn run(self, view: &mut View) -> Result<Preferences> {
         let user = view.caller.user.clone();
@@ -255,6 +291,8 @@ impl Answer for GetPreferences {
         Ok(Preferences {
             workspace: own.workspace,
             dnd: own.dnd,
+            no_reviews: own.no_reviews,
+            no_connections: own.no_connections,
             next: channels
                 .last()
                 .filter(|_| more)

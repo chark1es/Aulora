@@ -1,12 +1,12 @@
 //! The two live feeds of this package.
 use super::{
-    WORKSPACE, directs, store,
+    WORKSPACE, directs, invites, store,
     views::{self, access, browse, channels},
 };
 use crate::{Error, Event, Result, Stream, View};
 use aulora_api::{
     Id,
-    access::{MemberChange, UserSnapshot, WorkspaceSnapshot},
+    access::{InviteChange, MemberChange, UserSnapshot, WorkspaceSnapshot},
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -73,6 +73,13 @@ impl Stream for Workspace {
                 members.insert(member.user.clone(), member);
             }
         }
+        let changed = wanted("invite");
+        let mut invited = None;
+        if !changed.is_empty() && invites::sees(db, &user, now).await? {
+            let list = invites::some(db, &changed, now).await?;
+            let list = list.into_iter().map(|invite| (invite.id.clone(), invite));
+            invited = Some(list.collect::<HashMap<_, _>>());
+        }
         let mut data = Vec::with_capacity(events.len());
         for (at, event) in events.iter().enumerate() {
             if superseded(events, at) {
@@ -97,6 +104,13 @@ impl Stream for Workspace {
                         Some(serde_json::to_value(MemberChange { user, member })?)
                     }
                     None => None,
+                },
+                "invite" => match (subject(event), &mut invited) {
+                    (Some(id), Some(invited)) => {
+                        let invite = invited.remove(&id);
+                        Some(serde_json::to_value(InviteChange { id, invite })?)
+                    }
+                    _ => None,
                 },
                 _ => None,
             });

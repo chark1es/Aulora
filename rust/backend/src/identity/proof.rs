@@ -211,10 +211,8 @@ pub(super) async fn verify(
         Some(sign_in::proven(&mut ctx, &user, sessions::Proof::Password, &wire.device).await?)
     };
     ctx.commit().await?;
-    if ended {
-        tokio::time::sleep(crate::SETTLE).await;
-    }
     Ok(match sign_in {
+        Some(sign_in) if ended => sessions::respond_settled(client, sign_in),
         Some(sign_in) => sessions::respond(client, sign_in),
         None => axum::response::IntoResponse::into_response(Json(())),
     })
