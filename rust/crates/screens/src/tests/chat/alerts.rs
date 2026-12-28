@@ -475,6 +475,86 @@ fn whoever_answers_a_call_gets_to_its_channel() {
     assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
 }
 
+/// Someone answers the call of this name, as its notice says it.
+fn answers(phone: &mut Phone, call: &str) {
+    let ring = format!("chat.example.org/mira/ring:{call}");
+    let place = Place::Call {
+        call: id(call),
+        channel: Some(id("general")),
+    };
+    phone.call(|client, now| client.answered(&ring, Some(place), now));
+}
+
+/// Whether the phone asks the server to let it into a call. The engine has threads of its own, so
+/// this looks for a while.
+fn enters(phone: &mut Phone, patience: Duration) -> bool {
+    let end = Instant::now() + patience;
+    loop {
+        phone.call(Client::calls_work);
+        let asked = ["calls.join", "calls.start"];
+        if asked.iter().any(|name| !phone.left(name).is_empty()) {
+            return true;
+        }
+        if Instant::now() > end {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn whoever_answers_a_call_gets_into_that_one() {
+    let mut phone = called(Some(hosts(Seats::default())));
+    answers(&mut phone, "c1");
+    assert!(enters(&mut phone, Duration::from_secs(20)));
+    assert_eq!(phone.left("calls.join")[0]["args"]["call"], "c1");
+}
+
+/// Any app can open ours with something that looks like a notice, and a notice can be about a call
+/// that is over by the time that the phone is connected.
+#[test]
+fn nobody_gets_into_a_call_that_does_not_ring_for_them() {
+    // Another one rings in the same channel.
+    let mut phone = called(Some(hosts(Seats::default())));
+    answers(&mut phone, "c0");
+    assert!(!enters(&mut phone, Duration::from_millis(300)));
+    assert!(phone.client.ringing().is_some(), "that one goes on ringing");
+
+    // Theo is in it, and never called Mira.
+    let mut phone = called(Some(hosts(Seats::default())));
+    let call = json!({
+        "id": "c1", "channel": "general", "kind": "voice", "status": "active",
+        "initiator": "theo", "version": 2, "room": 1, "startedAt": 0, "ringing": [],
+        "sharer": null, "participants": [], "aloneDeadline": null,
+        "aloneTimeoutSeconds": null, "endedBecause": null, "transcript": null,
+        "putOut": null, "codecs": ["vp8"], "report": false, "serverNow": 0,
+    });
+    phone.tell("calls", "call", json!({"id": "c1", "call": call}));
+    assert!(phone.client.ringing().is_none());
+    answers(&mut phone, "c1");
+    assert!(!enters(&mut phone, Duration::from_millis(300)));
+    assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+}
+
+#[test]
+fn a_declined_call_holds_the_app_until_the_server_knows() {
+    let mut phone = Phone::noticing(true, None);
+    phone.allow();
+    phone.call(|client, now| client.shown(false, now));
+    phone.out.clear();
+    assert!(!phone.client.is_declining());
+    let place = Place::Call {
+        call: id("c1"),
+        channel: Some(id("general")),
+    };
+    let ring = "chat.example.org/mira/ring:c1";
+    phone.call(|client, now| client.declined(ring, Some(place), now));
+    assert!(phone.client.is_declining());
+    let sent = phone.left("calls.decline");
+    phone.done(&sent[0], Value::Null);
+    assert!(!phone.client.is_declining());
+}
+
 #[test]
 fn someone_can_try_what_a_notice_is_like() {
     let mut phone = Phone::noticing(true, None);

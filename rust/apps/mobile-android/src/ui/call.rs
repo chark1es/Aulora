@@ -34,6 +34,10 @@ const HEADER_BUTTON: jint = 120;
 const ACTION_DOWN: jint = 0;
 const ACTION_UP: jint = 1;
 const ACTION_CANCEL: jint = 3;
+/// One of several fingers goes up, and others stay.
+const ACTION_POINTER_UP: jint = 6;
+/// The window of another app lies there.
+const FLAG_WINDOW_IS_OBSCURED: jint = 0x1;
 /// Android turns a finger that goes up into a click, a moment later. That is no second press.
 const CLICK_COMES: Duration = Duration::from_millis(500);
 
@@ -41,7 +45,8 @@ const CLICK_COMES: Duration = Duration::from_millis(500);
 #[derive(Default)]
 struct Talk {
     button: RefCell<Option<Global<Button<'static>>>>,
-    is_held: Cell<bool>,
+    /// By Android's number for it. Only this one counts, whatever others do.
+    finger: Cell<Option<jint>>,
     let_go: Cell<Option<Instant>>,
 }
 
@@ -49,36 +54,60 @@ thread_local! {
     static TALK: Talk = Talk::default();
 }
 
+/// Which finger holds the button after this, and whether that begins or ends the talking. `is_on`
+/// says whether one that comes down does so on the button.
+fn held(
+    old: Option<jint>,
+    (action, finger): (jint, jint),
+    is_on: bool,
+) -> (Option<jint>, Option<bool>) {
+    let ends = old.map(|_| false);
+    match action {
+        ACTION_DOWN if is_on => (Some(finger), Some(true)),
+        // The last touch is over, also if nobody has said so.
+        ACTION_DOWN | ACTION_UP | ACTION_CANCEL => (None, ends),
+        ACTION_POINTER_UP if old == Some(finger) => (None, ends),
+        _ => (old, None),
+    }
+}
+
 /// A touch of the window, which goes on to the views afterwards. Android has no click for a finger
 /// that stays, so whoever holds the button to talk is found by its place.
 pub fn touched(env: &mut Env, app: &Rc<App>, touch: &MotionEvent) -> Result<()> {
-    match touch.get_action_masked(env)? {
-        ACTION_DOWN => {
-            let button = TALK.with(|talk| {
-                let button = talk.button.borrow();
-                button
-                    .as_ref()
-                    .map(|own| env.new_local_ref(own))
-                    .transpose()
-            })?;
-            let Some(button) = button else { return Ok(()) };
-            let view: &View = button.as_ref();
-            let (left, top) = place_of(env, view)?;
-            let (wide, high) = (view.get_width(env)?, view.get_height(env)?);
-            let (x, y) = (touch.get_x(env)? as jint, touch.get_y(env)? as jint);
-            let is_on = (left..left + wide).contains(&x) && (top..top + high).contains(&y);
-            if !is_on {
-                return Ok(());
-            }
-            TALK.with(|talk| talk.is_held.set(true));
-            app.act_in_call(env, Act::Talk(true))
-        }
-        ACTION_UP | ACTION_CANCEL if TALK.with(|talk| talk.is_held.replace(false)) => {
-            TALK.with(|talk| talk.let_go.set(Some(Instant::now())));
-            app.act_in_call(env, Act::Talk(false))
-        }
-        _ => Ok(()),
+    let action = touch.get_action_masked(env)?;
+    let index = touch.get_action_index(env)?;
+    let finger = touch.get_pointer_id(env, index)?;
+    let is_on = action == ACTION_DOWN && is_on_button(env, touch)?;
+    let old = TALK.with(|talk| talk.finger.get());
+    let (new, talks) = held(old, (action, finger), is_on);
+    TALK.with(|talk| talk.finger.set(new));
+    let Some(talks) = talks else { return Ok(()) };
+    if !talks {
+        TALK.with(|talk| talk.let_go.set(Some(Instant::now())));
     }
+    app.act_in_call(env, Act::Talk(talks))
+}
+
+/// Whether a finger comes down on the button to talk, and on nothing that lies over it.
+fn is_on_button(env: &mut Env, touch: &MotionEvent) -> Result<bool> {
+    let button = TALK.with(|talk| {
+        let button = talk.button.borrow();
+        button
+            .as_ref()
+            .map(|own| env.new_local_ref(own))
+            .transpose()
+    })?;
+    let Some(button) = button else {
+        return Ok(false);
+    };
+    if touch.get_flags(env)? & FLAG_WINDOW_IS_OBSCURED != 0 {
+        return Ok(false);
+    }
+    let view: &View = button.as_ref();
+    let (left, top) = place_of(env, view)?;
+    let (wide, high) = (view.get_width(env)?, view.get_height(env)?);
+    let (x, y) = (touch.get_x(env)? as jint, touch.get_y(env)? as jint);
+    Ok((left..left + wide).contains(&x) && (top..top + high).contains(&y))
 }
 
 const INTERRUPTED: &str = "Something else has the sound now.";
@@ -474,6 +503,27 @@ mod tests {
     use aulora_screens::calling::Question;
 
     use super::*;
+
+    #[test]
+    fn the_button_to_talk_belongs_to_the_finger_that_holds_it() {
+        const ACTION_POINTER_DOWN: jint = 5;
+        const ACTION_MOVE: jint = 2;
+        let (began, talks) = held(None, (ACTION_DOWN, 0), true);
+        assert_eq!((began, talks), (Some(0), Some(true)));
+        // Another one comes down somewhere else, and both move.
+        assert_eq!(held(began, (ACTION_POINTER_DOWN, 1), false), (began, None));
+        assert_eq!(held(began, (ACTION_MOVE, 0), false), (began, None));
+        // That one goes, and changes nothing.
+        assert_eq!(held(began, (ACTION_POINTER_UP, 1), false), (began, None));
+        // The first one goes while the other stays.
+        let ended = (None, Some(false));
+        assert_eq!(held(began, (ACTION_POINTER_UP, 0), false), ended);
+        assert_eq!(held(None, (ACTION_UP, 1), false), (None, None));
+        for action in [ACTION_UP, ACTION_CANCEL, ACTION_DOWN] {
+            assert_eq!(held(began, (action, 0), false), ended);
+        }
+        assert_eq!(held(None, (ACTION_DOWN, 0), false), (None, None));
+    }
 
     #[test]
     fn a_question_comes_before_everything_else() {

@@ -478,7 +478,8 @@ The [checks](device/checks/server.rs) then do what a person does, also [on board
   frame longer in 500 paragraphs than in a few words, and beside such a long text it still says "Saved". The log says
   what a letter is made of: the way between the test and the app, the app's own work, and for each picture its layout,
   recording and drawing. The wait for the next picture is in the whole time too.
-- After signing out nothing is left, also after a restart.
+- After signing out nothing is left, also after a restart. That is so for whoever signs out here. If the server ends the
+  session, such as from another device, the sealed store and its drafts stay for the next sign-in.
 - Someone outside the workspace pastes an invite, and the channels appear.
 - [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is
   there after a restart, and starts a conversation. A long press hides a channel, and its button brings it back. The
@@ -513,6 +514,10 @@ fault on the other side. LiveKit is behind TLS with the authority made for that 
 - Android asks before the other person sees the phone's screen. They see it behind other apps too, and Android
   itself says that nothing is recorded before or afterwards.
 - A call that comes in is answered on its card.
+- After a call, the next one still rings behind the home screen, in a channel of its own that is loud. Another app that
+  opens ours with all that this notice has, but for its secret, gets nobody into the call. The notice's own "Answer" does,
+  and with "Decline" the caller stops hearing it ring.
+- The button to talk ends with the finger that held it, also while another one is still on the screen.
 - A tab and a whole screen that somebody shares from a browser are on the phone, in full, and black, white, a green
   and a gray are what they were there.
 

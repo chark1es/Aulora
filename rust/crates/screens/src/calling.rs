@@ -398,6 +398,14 @@ impl Client {
         })
     }
 
+    /// Whether this call rings now for the person of this account.
+    pub(crate) fn rings_for(&self, account: u64, call: &Id) -> bool {
+        let calls = self.calling.calls.as_ref();
+        let all = calls.map(|calls| calls.ringing(&self.accounts, self.now));
+        let mut all = all.into_iter().flatten();
+        all.any(|(number, own)| number == account && own.id == *call)
+    }
+
     /// Whether the notice for this call has to be silent. While the app is in front, its card has
     /// the sound, and nothing rings into another call, wherever the app is. Nothing if the call
     /// doesn't ring, as far as is known.

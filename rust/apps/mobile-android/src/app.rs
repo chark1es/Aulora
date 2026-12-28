@@ -99,6 +99,8 @@ const COPIED: &str = "Copied";
 const NOT_COPIED: &str = "Couldn’t copy the text";
 const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NO_PICKER: &str = "No app on this phone can offer files.";
+const LOST_PICK: &str =
+    "Android closed Aulora while you were choosing, so nothing was added. Please choose again.";
 const NO_FILES: &str = "You can’t add files here.";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
@@ -188,6 +190,8 @@ pub struct App {
     reminders: Reminders,
     /// The threads of Google's that wait until everything about their push is done.
     pushes: RefCell<Vec<(Option<Id>, Sender<()>)>>,
+    /// Those that wait until the server knows that someone doesn't answer.
+    declines: RefCell<Vec<Sender<()>>>,
     /// Tells about the network for as long as the process lives.
     _network: Option<Global<NetworkListener<'static>>>,
 }
@@ -258,7 +262,7 @@ struct Window {
     hiding: hiding::Told,
 }
 
-fn random<const N: usize>() -> Option<[u8; N]> {
+pub fn random<const N: usize>() -> Option<[u8; N]> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).ok()?;
     Some(bytes)
@@ -368,6 +372,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         notices: own,
         reminders: Reminders::new(folder),
         pushes: RefCell::default(),
+        declines: RefCell::default(),
     });
     APP.set(Some(app.clone()));
     app.carry_out(env, first)?;
@@ -571,6 +576,12 @@ impl App {
             todo
         };
         self.carry_out(env, todo)?;
+        if !self.client.borrow().is_declining() {
+            for done in self.declines.take() {
+                // Its thread may have given up.
+                let _ = done.send(());
+            }
+        }
         self.draw(env)?;
         // Also without an activity, because a call goes on without one.
         call::follow(env, self)?;
@@ -760,9 +771,10 @@ impl App {
         window.hiding.follow(env, &window.host.activity, hides);
         let is_small = window.is_small.get();
         let is_in_call = self.call().is_some_and(|call| call.is_on());
-        if is_small && !(view.shape.call && is_in_call) {
-            // The call is over, or asks something. Whoever opens the app finds out, and nothing
-            // else fits in there.
+        let may_float = self.client.borrow().may_float();
+        if is_small && !(view.shape.call && is_in_call && may_float) {
+            // The call is over, asks something, or its workspace has turned such windows off.
+            // Whoever opens the app finds out, and nothing else fits in there.
             window.host.activity.finish(env)?;
         }
         window.guard.look(env, &window.host)?;
@@ -794,7 +806,7 @@ impl App {
         let line = call.map(|call| call.line());
         window.host.show_line(env, line.as_deref())?;
         let activity = &window.host.activity;
-        let wish = self.call().filter(|_| view.shape.call);
+        let wish = self.call().filter(|_| view.shape.call && may_float);
         let wish = wish.as_ref().and_then(small::wish);
         window.told.follow(env, activity, wish);
         screen::follow(env, self.call().and_then(|call| call.screen));
@@ -1037,9 +1049,11 @@ impl App {
     /// The other app names what someone picked there. The camera app names nothing, and has
     /// written the photo. `is_done` is false if they came back without anything.
     pub fn picked(self: &Rc<Self>, env: &mut Env, intent: &Intent, is_done: bool) -> Result<()> {
-        // Nobody waits for it if the process ended meanwhile.
-        let (Some(window), Some((goal, photo))) = (self.newest(), self.picking.take()) else {
+        let Some(window) = self.newest() else {
             return Ok(());
+        };
+        let Some((goal, photo)) = self.picking.take() else {
+            return self.lost_pick(env, is_done);
         };
         let mut found = if is_done && !intent.is_null() {
             named(env, window.host.activity.as_ref(), intent)?
@@ -1056,6 +1070,18 @@ impl App {
             }
         }
         self.add(env, &goal, found)
+    }
+
+    /// Nobody knows any more what it was for, because Android has ended the process behind the
+    /// other app. Whoever came back without anything misses nothing.
+    fn lost_pick(self: &Rc<Self>, env: &mut Env, is_done: bool) -> Result<()> {
+        if !is_done {
+            return Ok(());
+        }
+        self.run(env, |client, _| {
+            client.inform(LOST_PICK);
+            Vec::new()
+        })
     }
 
     /// Somebody pasted or dropped these files into a message, or their keyboard has a picture for
@@ -1095,9 +1121,12 @@ impl App {
     }
 
     /// Someone came back from picking a picture for their profile, if `is_done` with one.
-    pub fn portrait(&self, env: &mut Env, intent: &Intent, is_done: bool) -> Result<()> {
-        let (Some(window), Some(account)) = (self.newest(), self.portrait.take()) else {
+    pub fn portrait(self: &Rc<Self>, env: &mut Env, intent: &Intent, is_done: bool) -> Result<()> {
+        let Some(window) = self.newest() else {
             return Ok(());
+        };
+        let Some(account) = self.portrait.take() else {
+            return self.lost_pick(env, is_done);
         };
         if is_done && !intent.is_null() {
             let found = named(env, window.host.activity.as_ref(), intent)?;
@@ -1613,7 +1642,8 @@ impl App {
                     Heard::Distributor(said) => {
                         todo.extend(client.distributor_said(said, now));
                     }
-                    Heard::Declined(id, place) => {
+                    Heard::Declined(id, place, done) => {
+                        self.declines.borrow_mut().push(done);
                         todo.extend(client.declined(&id, place, now));
                     }
                     Heard::Push { server, wake, done } => {

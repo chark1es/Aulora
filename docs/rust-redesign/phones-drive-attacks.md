@@ -56,7 +56,7 @@ now, see below, but it is why the first part matters more here than on a compute
 
 | Tried | Result | Shown by |
 | --- | --- | --- |
-| Find a list, a text or a name of a file after signing out | Holds: the sealed store goes as a whole, and so do the copies, what was loaded, and the pictures in memory | `chores` and `copies`, tests with `Clear`. Pictures: `nothing_stays_of_an_account_that_is_gone` |
+| Find a list, a text or a name of a file after signing out | Holds for whoever signs out on the phone. After a sign-out from elsewhere the sealed store stays, see `ios-client.md`: the sealed store goes as a whole, and so do the copies, what was loaded, and the pictures in memory | `chores` and `copies`, tests with `Clear`. Pictures: `nothing_stays_of_an_account_that_is_gone` |
 | End the app while somebody signs out | Holds: the next start deletes everything of accounts without a store | `copies`, in the tests of `keep_owners` |
 | Go on looking at a file whose access has ended | Holds: its screens close or say so, and its content goes from the store and from memory | `drive`, and `tests/chat/drive` |
 | The same after leaving the workspace | Holds: lists, files, kept ones and what was on its way all go | By reading, `all_gone` in `drive.rs` |

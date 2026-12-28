@@ -73,7 +73,7 @@ fn arrive(env: &mut Env, app: &Rc<App>, intent: &Intent) -> Result<()> {
     if matches!(action.as_str(), SEND | SEND_MULTIPLE) {
         return app.share(env, intent);
     }
-    if let Some(touch) = notices::touched(env, intent)? {
+    if let Some(touch) = notices::touched(env, app.context(), intent)? {
         return app.touched(env, touch);
     }
     let address = intent.get_data_string(env)?;

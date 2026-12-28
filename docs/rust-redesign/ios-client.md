@@ -40,7 +40,9 @@ reports what a person did. Everything that is the same on both phones is written
   in place of another, and other buttons on a call's page. The window decides that when the finger comes down, in `gate`.
   What a tap has asked for waits for nothing, and neither does a screen reader, which has read the button out.
 - **Lost access removes** what it showed at once, on every stack. Only `News::Closed` means that.
-- **Signing out** ends the connection first and asks before unsent work would go.
+- **Signing out** ends the connection first and asks before unsent work would go. If the server ends the session
+  instead, the sealed store and its drafts stay for the next sign-in, on every phone and computer. The server doesn't say
+  yet whether somebody ended it or its time was over.
 - **What waits, says so.** Offline, sending and refused are words on the screen, and VoiceOver hears each
   change once.
 - **A check has to be able to fail.** Each check in the simulator is also run once against a planted fault.

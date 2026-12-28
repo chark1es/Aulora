@@ -12,7 +12,7 @@
 //! phone is locked. It keeps the half out of backups and copies of the file, and not from somebody
 //! who can run code as this app. What they could read are IDs, and no words.
 
-use std::{fs, path::Path, sync::mpsc, thread, time::Duration};
+use std::{fs, path::Path, sync::mpsc};
 
 use aulora_api::notifications::PushKeys;
 use aulora_screens::unified::{self, Distributor, Registration, Said, Wakers};
@@ -53,9 +53,6 @@ const OWN: Sealing<'static> = Sealing {
 /// An app that isn't there. An intent for it only shows who made it.
 const NOBODY: &str = "org.unifiedpush.dummy_app";
 const GOOGLE: &str = "com.google.android.gms";
-
-/// Android gives a broadcast ten seconds.
-const PATIENCE: Duration = Duration::from_secs(9);
 
 /// What can wake this phone.
 pub fn wakers(env: &mut Env, context: &Context) -> Result<Wakers> {
@@ -271,14 +268,7 @@ fn wake(
     };
     let (done, waits) = mpsc::channel();
     notices::hear(env, context, Heard::Push { server, wake, done })?;
-    let pending = receiver.go_async(env)?;
-    let pending = env.new_global_ref(&pending)?;
-    // The main thread asks the server, so another one has to wait.
-    thread::spawn(move || {
-        let _ = waits.recv_timeout(PATIENCE);
-        let _ = net::with_env(|env| pending.finish(env));
-    });
-    Ok(())
+    notices::hold(env, receiver, waits)
 }
 
 #[cfg(test)]

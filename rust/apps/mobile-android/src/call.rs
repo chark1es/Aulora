@@ -29,7 +29,9 @@ use crate::{
 
 /// The number of the notification. The trial has another one.
 const NOTICE: jint = 2;
-const CHANNEL: &str = "calls";
+/// Of its own, because Android lets an app make a channel quieter and never louder again. In the
+/// one of [`crate::notices`] no other call would ring after this.
+const CHANNEL: &str = "ongoing-call";
 
 /// What the notification itself does in the activity: it opens the call.
 pub const OPEN: &str = "call";
@@ -140,7 +142,7 @@ impl Notice {
         }
         buttons.push(("Leave call", LEAVE));
         let content = notification::Content {
-            channel: (CHANNEL, "Calls"),
+            channel: (CHANNEL, "Ongoing calls"),
             title: &self.title,
             text: &self.text,
             open,

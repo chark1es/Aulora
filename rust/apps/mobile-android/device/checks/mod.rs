@@ -172,6 +172,14 @@ const CALL: &[(&str, Check)] = &[
         call::shares,
     ),
     ("call: one that comes in is answered", call::answers),
+    (
+        "call: the next one rings behind the app, and only its own notice answers it",
+        call::rings,
+    ),
+    (
+        "call: the button to talk ends with the finger that held it",
+        call::talks,
+    ),
     // Last, because it takes the longest and only measures.
     (
         "call: a screen that a browser shares is on the phone",

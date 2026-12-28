@@ -13,13 +13,13 @@ use serde_json::{Value, json};
 
 use super::{
     accessibility::{BUTTON, audit},
-    audio::{answer, in_foreground},
+    audio::{answer, in_foreground, unfold},
     ensure,
     server::{HER_ROW, MESSAGE, field, open, press_button, press_row, signed_in},
 };
 use crate::{
     android::since,
-    phone::{APP, MAIN, Node, Outcome, Phone},
+    phone::{ACTION_CLICK, APP, MAIN, Node, Outcome, Phone},
 };
 
 const LINE: &str = "127.0.0.1:38445";
@@ -569,5 +569,148 @@ pub fn answers(phone: &Phone) -> Outcome {
     sees_her(phone, HER)?;
     until_she(phone, "the phone’s sound", is_heard)?;
     until_plays(phone, true)?;
+    leaves(phone)
+}
+
+/// The notice of a call that rings, as Android has it: its line, and the ID that the app gave it.
+fn ring(phone: &Phone) -> Outcome<(String, String)> {
+    phone.until("the notice of a call that rings", 20, || {
+        let dump = phone.shell("dumpsys notification --noredact")?;
+        let mut lines = dump.lines();
+        let line = lines.find(|line| {
+            line.contains("NotificationRecord(") && line.contains(APP) && line.contains("/ring:")
+        });
+        Ok(line.and_then(|line| {
+            let (_, rest) = line.split_once("tag=")?;
+            Some((line.to_owned(), rest.split(' ').next()?.to_owned()))
+        }))
+    })
+}
+
+/// Presses a button of the ring where Android shows it.
+fn press_outside(phone: &Phone, button: &str) -> Outcome {
+    const SHADE: &str = "com.android.systemui";
+    phone.shell("cmd statusbar expand-notifications")?;
+    let is_it = |node: &Node| node.package == SHADE && node.label().eq_ignore_ascii_case(button);
+    phone.until(&format!("“{button}” on the notice"), 20, || {
+        if phone.act(None, is_it, ACTION_CLICK, None)? == Some(true) {
+            return Ok(Some(()));
+        }
+        let nodes = phone.nodes(Some(SHADE))?;
+        let title = nodes.iter().find(|node| node.label().starts_with(HER));
+        if let Some(title) = title {
+            unfold(phone, title.label())?;
+        }
+        Ok(None)
+    })
+}
+
+/// A call has been, and its own quiet notice must not have made the next ring quiet. Another app
+/// can open ours with everything that this notice has, but for its secret.
+pub fn rings(phone: &Phone) -> Outcome {
+    begins(phone)?;
+    press_row(phone, HER_ROW)?;
+    field(phone, MESSAGE)?;
+    press_button(phone, "Call")?;
+    allow(phone)?;
+    mira("enter")?;
+    sees_her(phone, HER)?;
+    leaves(phone)?;
+
+    ensure!(
+        mira("enter")?["created"] == true,
+        "it is still the old call"
+    );
+    phone.find("Decline")?;
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    let (line, id) = ring(phone)?;
+    ensure!(line.contains("channel=incoming-call"), "it is in {line}");
+    let dump = phone.shell("dumpsys notification --noredact")?;
+    let channel = dump
+        .lines()
+        .find(|line| line.contains("NotificationChannel{mId='incoming-call'"))
+        .ok_or("Android has no channel for it")?;
+    ensure!(
+        channel.contains("mImportance=4") && !channel.contains("mSound=null"),
+        "it is a quiet one: {channel}"
+    );
+
+    // As a web page or any other app can do it.
+    let (_, call) = id.rsplit_once("ring:").ok_or("a call without an ID")?;
+    let place = json!({ "type": "call", "call": call, "channel": null });
+    phone.shell(&format!(
+        "am start -W -n {MAIN} --es notice {id} --es place {place} --es answer yes --es secret 0"
+    ))?;
+    phone.find("Decline")?;
+    sleep(Duration::from_secs(4));
+    ensure!(!phone.shows("Leave call")?, "a forged notice has answered");
+    ensure!(mira("look")?["people"] == 0, "the server has them in it");
+
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    ring(phone)?;
+    press_outside(phone, "Answer")?;
+    sees_her(phone, HER)?;
+    until_she(phone, "the phone’s sound", is_heard)?;
+    leaves(phone)?;
+
+    // Whoever calls hears that nobody comes, although the app is closed.
+    ensure!(
+        mira("enter")?["created"] == true,
+        "it is still the old call"
+    );
+    phone.find("Decline")?;
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    ring(phone)?;
+    press_outside(phone, "Decline")?;
+    until_wish(phone, "rings", "the end of the ring", |now| {
+        now["rings"] == false
+    })?;
+    phone.shell("cmd statusbar collapse")?;
+    mira("leave").map(drop)
+}
+
+/// One finger holds the button, another one comes down beside it, and the first one goes.
+pub fn talks(phone: &Phone) -> Outcome {
+    // Values of `MotionEvent`. The number of the finger that comes or goes stands above them.
+    const DOWN: i32 = 0;
+    const UP: i32 = 1;
+    const MOVE: i32 = 2;
+    const POINTER_DOWN: i32 = 5;
+    const POINTER_UP: i32 = 6;
+    const SECOND: i32 = 1 << 8;
+    let is_quiet = |now: &Value| now["people"] == 1 && now["packets"] == 0;
+    let talks = |now: &Value| now["packets"].as_i64() > Some(0);
+    begins(phone)?;
+    press_row(phone, HER_ROW)?;
+    field(phone, MESSAGE)?;
+    press_button(phone, "Call")?;
+    allow(phone)?;
+    mira("enter")?;
+    sees_her(phone, HER)?;
+    press_button(phone, "Sound and people")?;
+    let choice = phone.find_start("Push to talk")?;
+    phone.press(choice.label())?;
+    press_button(phone, "Back")?;
+    let button = phone.find("Hold to talk")?.bounds.center();
+    until_she(phone, "silence while nobody holds the button", is_quiet)?;
+
+    let nodes = phone.app()?;
+    let beside = nodes.iter().find(|node| node.label() == "You");
+    let beside = beside.ok_or("the list of people is gone")?.bounds.center();
+    let began = phone.fingers(None, DOWN, &[(0, button)])?;
+    let hold = || -> Outcome {
+        until_she(phone, "the phone’s sound", talks)?;
+        let both = [(0, button), (1, beside)];
+        phone.fingers(Some(began), POINTER_DOWN | SECOND, &both)?;
+        until_she(phone, "the sound with a second finger", talks)?;
+        // The first one slides away before it goes.
+        let both = [(0, (button.0, beside.1)), (1, beside)];
+        phone.fingers(Some(began), MOVE, &both)?;
+        phone.fingers(Some(began), POINTER_UP, &both)?;
+        until_she(phone, "silence once the first finger is gone", is_quiet).map(drop)
+    };
+    let outcome = hold();
+    phone.fingers(Some(began), UP, &[(1, beside)])?;
+    outcome?;
     leaves(phone)
 }

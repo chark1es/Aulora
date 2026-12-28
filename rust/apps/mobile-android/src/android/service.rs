@@ -99,6 +99,7 @@ bind! { NotificationManager => "android.app.NotificationManager",
     methods {
         fn are_notifications_enabled() -> jboolean,
         fn create_notification_channel(channel: NotificationChannel),
+        fn delete_notification_channel(id: JString),
         fn cancel(tag: JString, id: jint),
         fn notify(id: jint, notification: Notification),
         fn notify_tagged {

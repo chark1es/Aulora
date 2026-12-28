@@ -18,7 +18,7 @@ use jni::{
     jni_sig, jni_str,
     objects::{JCharSequence, JObjectArray, JString},
     refs::{Global, Reference as _},
-    sys::jint,
+    sys::{jint, jlong},
 };
 
 use crate::{
@@ -643,6 +643,59 @@ impl Phone {
         file.read_to_end(&mut out)
             .map_err(|error| format!("{command}: {error}"))?;
         Ok(out)
+    }
+
+    /// What fingers do, for more than one of them, which no command of the shell can do. `action`
+    /// is one of `MotionEvent`, `began` what the first call of this touch has returned, and
+    /// `fingers` are all that are there, each with its number and its place.
+    pub fn fingers(
+        &self,
+        began: Option<jlong>,
+        action: jint,
+        fingers: &[(jint, (jint, jint))],
+    ) -> Outcome<jlong> {
+        const TOOL_TYPE_FINGER: jint = 1;
+        const SOURCE_TOUCHSCREEN: jint = 0x1002;
+        android(|env| {
+            let now = SystemClock::uptime_millis(env)?;
+            let began = began.unwrap_or(now);
+            // Android wants something to fill them with first.
+            let (name, place) = (PointerProperties::new(env)?, PointerCoords::new(env)?);
+            let names = JObjectArray::<PointerProperties>::new(env, fingers.len(), &name)?;
+            let places = JObjectArray::<PointerCoords>::new(env, fingers.len(), &place)?;
+            for (at, (id, (x, y))) in fingers.iter().enumerate() {
+                let name = PointerProperties::new(env)?;
+                name.set_id(env, *id)?;
+                name.set_tool_type(env, TOOL_TYPE_FINGER)?;
+                names.set_element(env, at, &name)?;
+                let place = PointerCoords::new(env)?;
+                place.set_x(env, *x as f32)?;
+                place.set_y(env, *y as f32)?;
+                place.set_pressure(env, 1.)?;
+                place.set_size(env, 1.)?;
+                places.set_element(env, at, &place)?;
+            }
+            let count = fingers.len() as jint;
+            let touch = MotionEvent::obtain(
+                env,
+                began,
+                now,
+                action,
+                count,
+                &names,
+                &places,
+                0,
+                0,
+                1.,
+                1.,
+                0,
+                0,
+                SOURCE_TOUCHSCREEN,
+                0,
+            )?;
+            self.automation.inject_input_event(env, &touch, true)?;
+            Ok(began)
+        })
     }
 
     /// Whether the app finds an app that can wake it. Android would end the checks if the shell

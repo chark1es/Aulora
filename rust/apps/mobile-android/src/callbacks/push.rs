@@ -67,7 +67,7 @@ pub fn on_receive<'local>(
     env: &mut Env<'local>,
     _: JClass<'local>,
     _: jlong,
-    _: NoticeReceiver<'local>,
+    receiver: NoticeReceiver<'local>,
     context: Context<'local>,
     intent: Intent<'local>,
 ) -> Result<()> {
@@ -77,7 +77,11 @@ pub fn on_receive<'local>(
     if !reminders::hear(env, &context, &intent, folder)?
         && let Some((id, place)) = notices::named(env, &intent)?
     {
-        notices::hear(env, &context, Heard::Declined(id, place))?;
+        // Without that, the process can go before the server has heard it, and the phone of
+        // whoever calls goes on ringing.
+        let (done, waits) = mpsc::channel();
+        notices::hear(env, &context, Heard::Declined(id, place, done))?;
+        notices::hold(env, receiver.as_ref(), waits)?;
     }
     Ok(())
 }
