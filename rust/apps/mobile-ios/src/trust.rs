@@ -8,8 +8,10 @@ use aulora_account::{Refusal, net::Trust};
 use objc2_core_foundation::{CFArray, CFData, CFError, CFIndex, CFRetained, CFString};
 use objc2_security::{
     SecCertificate, SecPolicy, SecTrust, errSecCertificateExpired, errSecCertificateNotValidYet,
-    errSecCertificateRevoked, errSecCreateChainFailed, errSecHostNameMismatch, errSecNotTrusted,
-    errSecSuccess, errSecTrustSettingDeny,
+    errSecCertificatePolicyNotAllowed, errSecCertificateRevoked,
+    errSecCertificateValidityPeriodTooLong, errSecCreateChainFailed, errSecHostNameMismatch,
+    errSecInvalidDigestAlgorithm, errSecInvalidExtendedKeyUsage, errSecNotTrusted, errSecSuccess,
+    errSecTrustSettingDeny, errSecUnsupportedKeySize,
 };
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{
@@ -70,6 +72,7 @@ impl ServerCertVerifier for AppleTrust {
             Refusal::UnknownAuthority => CertificateError::UnknownIssuer,
             Refusal::WrongName => CertificateError::NotValidForName,
             Refusal::Revoked => CertificateError::Revoked,
+            Refusal::NotAllowed => CertificateError::ApplicationVerificationFailure,
             Refusal::Unreadable => CertificateError::BadEncoding,
         }))
     }
@@ -148,6 +151,13 @@ fn reason(code: CFIndex) -> Refusal {
         Ok(errSecCertificateNotValidYet) => Refusal::NotYetValid,
         Ok(errSecCertificateRevoked) => Refusal::Revoked,
         Ok(errSecHostNameMismatch) => Refusal::WrongName,
+        Ok(
+            errSecCertificateValidityPeriodTooLong
+            | errSecCertificatePolicyNotAllowed
+            | errSecInvalidDigestAlgorithm
+            | errSecInvalidExtendedKeyUsage
+            | errSecUnsupportedKeySize,
+        ) => Refusal::NotAllowed,
         Ok(errSecCreateChainFailed | errSecNotTrusted | errSecTrustSettingDeny) => {
             Refusal::UnknownAuthority
         }

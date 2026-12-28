@@ -101,12 +101,9 @@ signature with made-up entitlements.
 
 ## Open
 
-- **The oldest iOS.** 1.x runs on 16.4 and later, and this plan keeps that until somebody decides otherwise.
-  CI can only test 18.5 without downloading a system of several gigabytes. Either 16.4 stays and is tested
-  before each release, with that download, or the app needs iOS 18. That leaves out the iPhone 8, 8 Plus and X,
-  and everyone who doesn't update. iOS 17 runs on the same phones as 18, so it is no way in between. The
-  proposal is 18, because nobody should promise what no check has seen.
+- **The oldest iOS** is 18 for now, and the owner has the last word. The number is in one place,
+  `MinimumOSVersion` in [Info.plist](../../rust/apps/mobile-ios/ios/Info.plist). 1.x runs on 16.4 and later, so
+  this leaves out the iPhone 8, 8 Plus and X, and everyone who doesn't update. iOS 17 runs on the same phones as
+  18, so it is no way in between. 16.4 would mean downloading that system for a check before each release.
 - **iPad.** 1.x runs there, stretched. The proposal is the same for 2.0, and a layout with two columns later.
-- **Certificates that Apple's rules refuse.** A private one that is valid for more than 825 days is refused by
-  every app. The screen says today that it can't be read. `Refusal` in `aulora-account` needs a word for it.
 - **Fonts.** DM Sans and Space Grotesk come with slice 2, scaled by the person's text size.

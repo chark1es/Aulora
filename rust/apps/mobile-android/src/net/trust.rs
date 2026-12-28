@@ -104,6 +104,7 @@ impl ServerCertVerifier for AndroidTrust {
             Refusal::UnknownAuthority => CertificateError::UnknownIssuer,
             Refusal::WrongName => CertificateError::NotValidForName,
             Refusal::Revoked => CertificateError::Revoked,
+            Refusal::NotAllowed => CertificateError::ApplicationVerificationFailure,
             Refusal::Unreadable => CertificateError::BadEncoding,
         }))
     }

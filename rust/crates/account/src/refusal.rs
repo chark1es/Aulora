@@ -8,6 +8,9 @@ pub enum Refusal {
     UnknownAuthority,
     WrongName,
     Revoked,
+    /// A rule of the system that has nothing to do with who issued it. Apple refuses what is
+    /// valid for more than 825 days, also from an authority that the person installed.
+    NotAllowed,
     Unreadable,
 }
 
@@ -35,6 +38,11 @@ impl Refusal {
             }
             Self::Revoked => {
                 "The server’s certificate was withdrawn, so nothing was sent. Ask its operator."
+            }
+            Self::NotAllowed => {
+                "This device’s rules don’t allow the server’s certificate, so nothing was sent. \
+                 Most often it is valid for more than 825 days. Its operator has to issue a new \
+                 one."
             }
             Self::Unreadable => {
                 "The server’s certificate can’t be read, so nothing was sent. Ask its operator."

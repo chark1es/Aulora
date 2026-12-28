@@ -48,7 +48,7 @@ Colors follow the system's light or dark setting, including while the app is ope
 
 ## Run it in the simulator
 
-You need an Apple silicon Mac, Xcode with an iOS 16 or later simulator, and
+You need an Apple silicon Mac, Xcode with an iOS 18 or later simulator, and
 rustup.
 
 ```sh
