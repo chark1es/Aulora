@@ -4,6 +4,9 @@
 #   2. Apple's test runner runs a check that is written in Rust, and the check can fail.
 #   3. The app itself opens, and passes every check.
 #   ./prove.sh <iOS version>...     such as 18.5 26.2
+# With $AULORA_SERVER, the address of what server.sh has started, it does something else on the
+# same simulators: it opens the app and runs the checks that need a server. $AULORA_AUTHORITY is
+# then the certificate of the server's authority.
 # Every log and a picture of the app go to $AULORA_EVIDENCE, if that is set.
 set -euo pipefail
 
@@ -78,7 +81,7 @@ package_checks() {
   codesign --force --sign - "$runner"
 }
 
-# <folder> <app> <text to look for>
+# <folder> <app> <text to look for, or what a check with the server leaves out>
 describe_run() {
   cat > "$1/checks.xctestrun" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -103,6 +106,8 @@ describe_run() {
 		<dict>
 			<key>AULORA_APP</key><string>$(plutil -extract CFBundleIdentifier raw -o - "$2/Info.plist")</string>
 			<key>AULORA_LOOK_FOR</key><string>$3</string>
+			<key>AULORA_SERVER</key><string>${AULORA_SERVER:-}</string>
+			<key>AULORA_PICTURES</key><string>$(cd "$evidence" && pwd)/$version-run-$runs</string>
 		</dict>
 		<key>TestingEnvironmentVariables</key>
 		<dict>
@@ -118,10 +123,10 @@ PLIST
   plutil -lint -s "$1/checks.xctestrun"
 }
 
-# <folder> <simulator> <app> <text to look for> [<check>]. Leaves how many passed and failed.
+# <folder> <simulator> <app> <text to look for> [<class>[/<check>]]. Leaves how many passed and
+# failed.
 run_checks() {
-  local only=()
-  [[ -z "${5:-}" ]] || only=("-only-testing:Checks/AuloraChecks/$5")
+  local only=("-only-testing:Checks/${5:-AuloraChecks}")
   local result=$1/result.xcresult summary=$1/summary.json
   runs=$((runs + 1))
   local log=$evidence/$version-run-$runs.log
@@ -130,7 +135,7 @@ run_checks() {
   describe_run "$1" "$3" "$4"
   xcodebuild test-without-building -xctestrun "$1/checks.xctestrun" \
     -destination "platform=iOS Simulator,id=$2" -resultBundlePath "$result" \
-    ${only[@]+"${only[@]}"} > "$log" 2>&1 || echo "xcodebuild ended with $?"
+    "${only[@]}" > "$log" 2>&1 || echo "xcodebuild ended with $?"
   # Without the frames of a crash of xcodebuild itself, which hide the reason for it.
   grep -vE '^[[:space:]]*[0-9]+[[:space:]]+' "$log" | tail -n 150 || true
   if xcrun xcresulttool get test-results summary --path "$result" > "$summary"; then
@@ -166,18 +171,48 @@ step() {
 
 # <folder> <simulator> <app>. The check passes, and fails when it should.
 can_fail() {
-  run_checks "$1" "$2" "$3" Ready testShows
+  run_checks "$1" "$2" "$3" Ready AuloraChecks/testShows
   [[ "$passed/$failed" == 1/0 ]] || return 1
-  run_checks "$1" "$2" "$3" "Not there" testShows
+  run_checks "$1" "$2" "$3" "Not there" AuloraChecks/testShows
   [[ "$passed/$failed" == 0/1 ]] && grep -q "doesn't show" "$1/summary.json"
 }
 
 # <folder> <simulator> <app> <text>. One that isn't found must not go unnoticed.
 passes() {
   local count
-  count=$(grep -c '^        test[A-Z][A-Za-z]*: ' "$here/check.rs")
+  count=$(sed -n '/AuloraChecks"/,/^    }/p' "$here/check.rs" | grep -c '^        test[A-Z][A-Za-z]*: ')
   run_checks "$@"
   [[ "$passed/$failed" == "$count/0" ]]
+}
+
+# <folder> <simulator> <app> <check> <passed/failed> [<step>]. One check with the server. It
+# leaves out that step, such as what somebody else does meanwhile, and has to notice.
+with_server() {
+  run_checks "$1" "$2" "$3" "${6:-}" "AuloraServerChecks/$4"
+  [[ "$passed/$failed" == "$5" ]]
+}
+
+# <folder> <simulator> <app>. Each check also runs once where it has to fail, so that it can't
+# pass by itself.
+check_server() {
+  local run=(with_server "$1" "$2" "$3")
+  step "nobody signs in where the authority isn't known" "${run[@]}" testServerSignIn 0/1 || true
+  step "a certificate that isn't good is refused and explained" \
+    "${run[@]}" testServerRefused 1/0 || true
+  xcrun simctl keychain "$2" add-root-cert "$AULORA_AUTHORITY"
+  step "no reason to refuse it is made up" "${run[@]}" testServerRefused 0/1 || true
+  step "nobody is signed in before they do it" "${run[@]}" testServerStays 0/1 || true
+  step "there is nowhere to write before that" "${run[@]}" testServerMessage 0/1 || true
+  # The others need it.
+  step "someone signs in and sees the lists" "${run[@]}" testServerSignIn 1/0 || return 0
+  step "they are still signed in after a restart" "${run[@]}" testServerStays 1/0 || true
+  step "nobody comes back to a conversation that they never opened" \
+    "${run[@]}" testServerReturns 0/1 || true
+  step "they read and answer a message" "${run[@]}" testServerMessage 1/0 || true
+  step "the app opens there again, and the lists are behind it" \
+    "${run[@]}" testServerReturns 1/0 || true
+  step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
+  step "what somebody else writes comes in" "${run[@]}" testServerNews 1/0 || true
 }
 
 # <simulator> <app>. Without the test runner, to tell the app's faults from the runner's.
@@ -250,6 +285,13 @@ for version in "$@"; do
   defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
   xcrun simctl spawn "$phone" defaults write com.apple.keyboard.preferences \
     DidShowContinuousPathIntroduction -bool true
+  if [[ -n "${AULORA_SERVER:-}" ]]; then
+    if step "the app opens and goes on" opens "$phone" "$app"; then
+      check_server "$work/checks" "$phone" "$app"
+    fi
+    xcrun simctl shutdown "$phone"
+    continue
+  fi
   step "the keychain keeps a sign-in" keeps "$phone" "$work/Probe.app" || true
   # Each of the others takes minutes, and none can pass without this.
   if step "the app opens and goes on" opens "$phone" "$app"; then
