@@ -667,7 +667,12 @@ pub(crate) fn heading_focused() -> bool {
 /// Names the page after its heading.
 fn entitle() {
     if let Some(text) = heading().and_then(|h| h.text_content()) {
-        document().set_title(&format!("{} · Aulora", text.trim()));
+        let title = match text.trim() {
+            // A page that waits for the server has no name of its own yet.
+            "Aulora" => "Aulora".to_owned(),
+            name => format!("{name} · Aulora"),
+        };
+        document().set_title(&title);
     }
 }
 
