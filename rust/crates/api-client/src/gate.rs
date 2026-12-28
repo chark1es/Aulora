@@ -15,7 +15,7 @@ pub enum Gate {
     OldClient {
         minimum: String,
     },
-    /// Nothing answered. Try again.
+    /// Nothing answered, or only a proxy whose server is away. Try again.
     Offline,
     /// Something answered, but no document says which version it runs.
     Unknown,
@@ -83,8 +83,15 @@ fn number(text: &str) -> Option<u32> {
     (number.to_string() == text).then_some(number)
 }
 
+/// What the server says. A proxy in front of one that is starting again, such as during an
+/// update, answers in its place with one of these, and that says nothing about the server.
+async fn ask(fetch: &impl Fetch, path: &str) -> Option<Reply> {
+    let reply = fetch.get(path).await?;
+    (!matches!(reply.status, 502..=504)).then_some(reply)
+}
+
 pub async fn check(fetch: &impl Fetch, client: &str) -> Gate {
-    let Some(reply) = fetch.get(DISCOVERY).await else {
+    let Some(reply) = ask(fetch, DISCOVERY).await else {
         return Gate::Offline;
     };
     let discovery = (reply.status == 200)
@@ -99,7 +106,7 @@ pub async fn check(fetch: &impl Fetch, client: &str) -> Gate {
     if discovery.as_ref() != Some(&supported) {
         return legacy(fetch).await;
     }
-    let Some(reply) = fetch.get(CONFIG).await else {
+    let Some(reply) = ask(fetch, CONFIG).await else {
         return Gate::Offline;
     };
     let config = (reply.status == 200)
@@ -121,7 +128,7 @@ pub async fn check(fetch: &impl Fetch, client: &str) -> Gate {
 /// A 2.x server keeps serving the old document with its own version, so only
 /// a version that starts with 1 means an old server.
 async fn legacy(fetch: &impl Fetch) -> Gate {
-    let Some(reply) = fetch.get(LEGACY).await else {
+    let Some(reply) = ask(fetch, LEGACY).await else {
         return Gate::Offline;
     };
     let old = serde_json::from_str::<Legacy>(&reply.body).is_ok_and(|l| {
@@ -239,6 +246,20 @@ mod tests {
             Server::default(),
         ] {
             assert_eq!(run(&server, "2.0.0"), Gate::Unknown);
+        }
+    }
+
+    #[test]
+    fn a_proxy_whose_server_is_away_says_nothing_about_it() {
+        for status in [502, 503, 504] {
+            for page in 0..2 {
+                let mut server = modern("2.0.0");
+                server.pages[page].1 = status;
+                assert_eq!(run(&server, "2.0.0"), Gate::Offline);
+            }
+            let mut server = old("1.9.1", "https://convex.a.test");
+            server.pages[0].1 = status;
+            assert_eq!(run(&server, "2.0.0"), Gate::Offline);
         }
     }
 
