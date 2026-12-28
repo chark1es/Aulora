@@ -130,17 +130,17 @@ impl Client {
     pub(crate) fn name_readers(&mut self) -> Vec<Do> {
         let mut out = vec![];
         for room in std::mem::take(&mut self.naming) {
-            let readers = self.talk(&room).map(|talk| talk.readers());
-            match readers {
-                Some(Some(readers)) => {
-                    let readers = readers.to_vec();
-                    out.extend(self.accounts.ask_names(room.account, readers));
-                }
-                // They are on their way.
-                Some(None) => {
-                    self.naming.insert(room);
-                }
-                None => {}
+            let Some(talk) = self.talk(&room) else {
+                continue;
+            };
+            let readers = talk.readers().map(<[_]>::to_vec);
+            // They are on their way, or somebody new is.
+            let waits = talk.awaits_readers() || readers.is_none();
+            if let Some(readers) = readers {
+                out.extend(self.accounts.ask_names(room.account, readers));
+            }
+            if waits {
+                self.naming.insert(room);
             }
         }
         out

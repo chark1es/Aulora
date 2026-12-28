@@ -6,7 +6,7 @@ use aulora_api::{
     chat::{ChannelSnapshot, Mentions, Message, Quote, Unread, Window},
 };
 use aulora_api_client::{Link, News};
-use aulora_client_chat::{Names, Unsent, text::Unsendable};
+use aulora_client_chat::{Names, Unsent, mentions::READERS_STAY, text::Unsendable};
 use serde_json::{Value, json};
 
 use crate::*;
@@ -882,4 +882,36 @@ fn pins_come_newest_first_and_stay_current() {
     assert_eq!(ids(&screen), [2_i64, 3]);
     screen.hear(&event(102, &message(3, "theo")), 0);
     assert_eq!(ids(&screen), [2_i64]);
+}
+
+#[test]
+fn who_can_be_named_is_asked_again_after_a_while() {
+    let mut screen = Screen::with(window(1..=1, false, false), 1);
+    let asks = |screen: &mut Screen, ticks: u64| {
+        screen.wants.clear();
+        screen.run(|talk| talk.ask_readers(at(ticks)));
+        let asked = screen.wants.iter().any(|want| {
+            matches!(want, Want::Ask { question, .. } if matches!(question, Question::Readers(_)))
+        });
+        asked.then(|| screen.asked().0)
+    };
+    let first = asks(&mut screen, 1).unwrap();
+    // Never two at a time, however long the first takes.
+    assert_eq!(asks(&mut screen, READERS_STAY + 1), None);
+    screen.answer(first, &json!(["mira", "theo"]));
+    assert_eq!(asks(&mut screen, READERS_STAY), None);
+    let second = asks(&mut screen, READERS_STAY + 1).unwrap();
+    // Whoever is known can be named meanwhile, and also if there is no answer.
+    let known = [id("mira"), id("theo")];
+    assert_eq!(screen.talk.readers(), Some(&known[..]));
+    let refused = Err(failure(Code::Unavailable));
+    screen.run(|talk| talk.answered(second, refused, at(READERS_STAY + 1)));
+    assert_eq!(screen.talk.readers(), Some(&known[..]));
+    let third = asks(&mut screen, READERS_STAY + 2).unwrap();
+    screen.answer(third, &json!(["mira", "theo", "nina"]));
+    assert_eq!(screen.talk.readers().unwrap().len(), 3);
+    // Nobody knows who came during a break.
+    assert_eq!(asks(&mut screen, READERS_STAY + 3), None);
+    screen.hear(&News::Link(Link::Offline), 0);
+    assert!(asks(&mut screen, READERS_STAY + 3).is_some());
 }

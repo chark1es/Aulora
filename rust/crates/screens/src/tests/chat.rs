@@ -559,6 +559,37 @@ fn a_name_is_offered_and_completed() {
 }
 
 #[test]
+fn somebody_who_is_let_in_later_is_offered_too() {
+    const READERS: &str = "/v2/query/access.readers";
+    const NAMES: &str = "/v2/query/people.by_id";
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let room = phone.room();
+    let caret = |phone: &mut Phone, at: usize| {
+        phone.call(|client, now| client.caret(&room, Some(at), now));
+    };
+    let offers = |phone: &mut Phone| {
+        let offers = phone.board().field.offers.into_iter();
+        offers.map(|one| one.name).collect::<Vec<_>>()
+    };
+    phone.write("@th");
+    caret(&mut phone, 3);
+    assert!(phone.answer(READERS, json!(["mira", "theo"])));
+    phone.answer(NAMES, json!([person("theo", "Theo Park", None)]));
+    assert_eq!(offers(&mut phone), ["@Theo Park"]);
+    // Not with every letter.
+    caret(&mut phone, 2);
+    assert!(!phone.answer(READERS, json!([])));
+
+    phone.pass(aulora_client_chat::mentions::READERS_STAY);
+    caret(&mut phone, 3);
+    assert_eq!(offers(&mut phone), ["@Theo Park"], "the old answer stays");
+    assert!(phone.answer(READERS, json!(["mira", "thea", "theo"])));
+    // What she is called is asked for without another letter.
+    assert!(phone.answer(NAMES, json!([person("thea", "Thea Holm", None)])));
+    assert_eq!(offers(&mut phone), ["@Thea Holm", "@Theo Park"]);
+}
+
+#[test]
 fn a_link_can_be_opened_from_the_list_too() {
     let body = Some("**Look:** https://a.example/huts.".into());
     let with_link = Message {
