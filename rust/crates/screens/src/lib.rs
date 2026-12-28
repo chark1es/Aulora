@@ -807,10 +807,15 @@ impl Client {
 
     /// The phone went back by itself, as an iPhone does after a swipe. The stack of this
     /// account's workspace has so many screens now, with its first one.
-    pub fn settle(&mut self, account: u64, screens: usize) {
+    pub fn settle(&mut self, account: u64, screens: usize, now: Now) -> Vec<Do> {
         if !self.panes.settle(&account, screens).is_empty() {
             self.notice = None;
         }
+        // Whatever was closed ends here, as after a tap. Otherwise the same search would open
+        // with the words from before.
+        let mut out = vec![];
+        self.settled(&mut out, now);
+        out
     }
 
     /// What is on screen now. Nothing until the saved sign-ins are here, which takes an

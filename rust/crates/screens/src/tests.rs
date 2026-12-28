@@ -816,13 +816,13 @@ fn the_screens_below_are_there_for_a_swipe() {
         ]
     );
     // One that was let go halfway, and one that wasn't.
-    client.settle(number, 3);
+    client.settle(number, 3, NOW);
     assert_eq!(stack(&mut client).len(), 3);
-    client.settle(number, 2);
+    client.settle(number, 2, NOW);
     assert_eq!(view(&mut client).shape.title, "Signed-in devices");
     // What was closed isn't what the next tap means.
     assert!(go(&mut client, &[]).is_empty());
-    client.settle(number, 1);
+    client.settle(number, 1, NOW);
     assert_eq!(stack(&mut client), ["chat.example.org"]);
 
     // Adding a workspace covers it, and leaves it as it was.

@@ -778,24 +778,34 @@ fn what_someone_wrote_is_there_after_a_restart() {
 
 #[test]
 fn a_search_waits_until_someone_stops_typing() {
-    let mut phone = Phone::at_board();
-    phone.opens(Pane::Search);
-    assert_eq!(view(&mut phone.client).shape.fields, [Kind::SearchCards]);
-    for words in ["l", "la", "ladder"] {
-        phone.call(|client, now| client.search(words, now));
+    // A tap on the button, and the swipe of an iPhone, which goes back by itself.
+    for swipes in [false, true] {
+        let mut phone = Phone::at_board();
+        phone.opens(Pane::Search);
+        assert_eq!(view(&mut phone.client).shape.fields, [Kind::SearchCards]);
+        for words in ["l", "la", "ladder"] {
+            phone.call(|client, now| client.search(words, now));
+        }
+        assert!(sent(&phone.out).is_empty());
+        phone.pass(300);
+        let (ticket, body) = only(&phone.out, "/v2/query/board.search");
+        assert_eq!(body["text"], "ladder");
+        let hit = json!({"hits": [{"board": "b", "card": summary("c2", "todo")}], "next": null});
+        phone.call(|client, now| client.handle(reply(ticket, 200, hit), now));
+        assert!(phone.row("Card c2").detail.starts_with("Trail"));
+        // Closed, and nothing of it is left for the next time.
+        if swipes {
+            let (account, screens) = phone.client.open().unwrap().stack.unwrap();
+            let left = screens.len() - 1;
+            phone.call(|client, now| client.settle(account, left, now));
+        } else {
+            phone.act(&Action::Back);
+        }
+        assert_eq!(view(&mut phone.client).shape.title, "Trail");
+        phone.opens(Pane::Search);
+        assert_eq!(phone.client.searched(), "", "after a swipe: {swipes}");
+        assert!(titles(&mut phone.client).is_empty());
     }
-    assert!(sent(&phone.out).is_empty());
-    phone.pass(300);
-    let (ticket, body) = only(&phone.out, "/v2/query/board.search");
-    assert_eq!(body["text"], "ladder");
-    let hit = json!({"hits": [{"board": "b", "card": summary("c2", "todo")}], "next": null});
-    phone.call(|client, now| client.handle(reply(ticket, 200, hit), now));
-    assert!(phone.row("Card c2").detail.starts_with("Trail"));
-    // Closed, and nothing of it is left for the next time.
-    phone.client.back();
-    phone.opens(Pane::Search);
-    assert_eq!(phone.client.searched(), "");
-    assert!(titles(&mut phone.client).is_empty());
 }
 
 #[test]

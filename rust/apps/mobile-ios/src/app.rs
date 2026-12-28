@@ -402,10 +402,7 @@ pub fn draw() {
 /// UIKit went back by itself.
 pub fn settled(workspace: u64, screens: usize) {
     if let Some(app) = running() {
-        app.run(|client, _| {
-            client.settle(workspace, screens);
-            Vec::new()
-        });
+        app.run(|client, now| client.settle(workspace, screens, now));
     }
 }
 
