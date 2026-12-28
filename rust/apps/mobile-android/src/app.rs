@@ -472,6 +472,13 @@ impl App {
         self.windows.borrow().last().cloned()
     }
 
+    /// Has 1.x's sign-ins removed, and our copy of its messages if nobody needs it any more.
+    fn leave_1x(&self, messages: bool) {
+        if let Some(past) = &self.past {
+            past.leave(messages);
+        }
+    }
+
     fn draw(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         let view = self.client.borrow_mut().view();
         self.view.replace(view.clone());
@@ -480,8 +487,22 @@ impl App {
             .borrow_mut()
             .retain(|number| client.has(number));
         drop(client);
+        let Some(window) = self.newest() else {
+            // A call goes on without a screen. What was meant for this moment would all be said
+            // at once when someone comes back, and only where a list goes still matters then.
+            let hints = self.client.borrow_mut().hints();
+            for hint in hints {
+                match hint {
+                    // Nobody has to see this, and it isn't said again in this run.
+                    Hint::Leave1x { messages } => self.leave_1x(messages),
+                    hint if is_move(&hint) => self.moves.borrow_mut().push(hint),
+                    _ => {}
+                }
+            }
+            return Ok(());
+        };
         // Until the sign-ins are here, Android's launch window stays.
-        let (Some(view), Some(window)) = (view, self.newest()) else {
+        let Some(view) = view else {
             return Ok(());
         };
         let hints = self.client.borrow_mut().hints();
@@ -497,11 +518,7 @@ impl App {
                 | Hint::Microphone => {
                     after.push(hint);
                 }
-                Hint::Leave1x { messages } => {
-                    if let Some(past) = &self.past {
-                        past.leave(messages);
-                    }
-                }
+                Hint::Leave1x { messages } => self.leave_1x(messages),
                 Hint::Rested => {}
                 to => self.moves.borrow_mut().push(to),
             }
@@ -1072,7 +1089,13 @@ impl App {
         if let Some(past) = self.past.as_ref().filter(|_| shown) {
             past.look();
         }
-        self.run(env, |client, now| client.shown(shown, now))
+        self.run(env, |client, now| client.shown(shown, now))?;
+        // Android can only ask while the app is in front, so the question may have waited.
+        let waits = shown && self.call().is_some_and(|call| call.wants_microphone);
+        match self.newest() {
+            Some(window) if waits => call::ask_for_microphone(env, self, &window.host.activity),
+            _ => Ok(()),
+        }
     }
 
     /// The system opened an activity with this address.
@@ -1113,6 +1136,14 @@ impl App {
         let own = self.client.borrow().report();
         own.into_iter().chain(net::report()).chain(call::report())
     }
+}
+
+/// Whether it says where the list of a room goes, or its field.
+fn is_move(hint: &Hint) -> bool {
+    matches!(
+        hint,
+        Hint::Show(..) | Hint::End(_) | Hint::Write(_) | Hint::Ask(..)
+    )
 }
 
 /// Something happened to a file.
