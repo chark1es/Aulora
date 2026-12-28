@@ -29,20 +29,23 @@ fn chord(key: &str, m: Modifiers) -> Option<Chord> {
 
 impl Shell {
     pub(crate) fn call_key(&mut self, mute: bool, cx: &mut Context<Self>) {
-        let message = if mute {
-            self.muted = !self.muted;
-            if self.muted {
-                "Microphone muted"
-            } else {
-                "Microphone on"
-            }
-        } else {
-            self.deafened = !self.deafened;
-            if self.deafened {
-                "Deafened"
-            } else {
-                "Sound on"
-            }
+        self.change_call(
+            |call| {
+                let switch = if mute {
+                    &mut call.muted
+                } else {
+                    &mut call.deafened
+                };
+                *switch = !*switch;
+            },
+            cx,
+        );
+        let call = self.call_state(cx);
+        let message = match (mute, call.muted, call.deafened) {
+            (true, true, _) => "Microphone muted",
+            (true, false, _) => "Microphone on",
+            (false, _, true) => "Deafened",
+            (false, _, false) => "Sound on",
         };
         self.announce(message, cx)
     }
@@ -133,8 +136,19 @@ impl Shell {
             "close-window" => cx.emit(CloseRequested),
             "minimize" => w.minimize_window(),
             "zoom-window" => w.zoom_window(),
-            "leave-call" if self.call => self.end_call(w, cx),
+            "leave-call" if self.call_state(cx).active => self.end_call(w, cx),
             "other-pane" => self.show_other(self.workspace.focused(), w, cx),
+            "split-left" | "split-right" | "pane-left" | "pane-right" if !self.detached => {
+                let tab = self
+                    .focused_tab(w)
+                    .unwrap_or(self.workspace.current().active());
+                let left = id.ends_with("left");
+                if id.starts_with("split") {
+                    self.split_beside(tab, left, w, cx);
+                } else {
+                    self.move_to_pane(tab, left, w, cx);
+                }
+            }
             "text-larger" | "text-smaller" | "text-reset" => {
                 let larger = (id != "text-reset").then_some(id == "text-larger");
                 settings::Settings::step_text(larger, cx);
@@ -150,12 +164,17 @@ impl Shell {
 
     /// A menu item or the tray, which can be chosen at any time. While the
     /// palette is open it takes only what its own keys could do (I-6), and an
-    /// open menu closes first (I-4).
+    /// open menu closes first (I-4). A question holds everything but Quit,
+    /// which brings that question to the front.
     pub fn run_command(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        // The microphone can't wait for an answer.
         if matches!(id, "mute" | "deafen") {
-            if self.call {
+            if self.call_state(cx).active {
                 self.call_key(id == "mute", cx);
             }
+            return;
+        }
+        if w.has_active_prompt() && id != "quit" {
             return;
         }
         if self.covered() && !matches!(id, "jump" | "new-tab" | "search" | "quit" | "full-screen") {
@@ -196,7 +215,8 @@ impl Shell {
         let command =
             chord(key, m).and_then(|it| settings::Settings::get(cx).keymap().command(&it));
         // Outside a call these keys are not bound (I-15).
-        let command = command.filter(|id| self.call || !matches!(*id, "mute" | "deafen"));
+        let in_call = self.call_state(cx).active;
+        let command = command.filter(|id| in_call || !matches!(*id, "mute" | "deafen"));
         self.arrow_pane = matches!(key, "left" | "right");
         match command {
             Some(id @ ("mute" | "deafen")) => {
@@ -263,6 +283,10 @@ impl Shell {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
         self.held = e.is_held;
+        // Before anything else that Escape closes.
+        if key == "escape" && transfer::cancel(w, cx) {
+            return cx.stop_propagation();
+        }
         let active = self.workspace.current().active();
         if (cfg!(windows) && m.control && m.alt)
             || [self.editor(active), &self.query, &self.search]

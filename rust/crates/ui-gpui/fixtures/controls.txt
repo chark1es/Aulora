@@ -330,6 +330,7 @@ query|EditableComboBox|FS|expanded-tab|Jump to a conversation, document or serve
 results|ListBox|-|-|Results
 option.0|ListBoxOption|C|selected|Next tab
 option.1|ListBoxOption|C|unselected|Previous tab
+option.2|ListBoxOption|C|unselected|Move tab to right pane
 [searchCommand]
 palette|Dialog|-|modal|Jump to
 query|EditableComboBox|FS|expanded-search|Jump to a conversation, document or server

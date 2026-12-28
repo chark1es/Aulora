@@ -514,7 +514,9 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = self.views.boards.get_mut(&tab).unwrap();
+        let Some(view) = self.views.boards.get_mut(&tab) else {
+            return;
+        };
         let Some(card) = self.boards.read(cx)[self.server].card(id) else {
             return;
         };

@@ -1,14 +1,19 @@
-//! The notification area. `tray-icon` adds the icon again when Explorer
-//! restarts, so once it is there it stays.
+//! The notification area. `tray-icon` succeeds also when Windows didn't take
+//! the icon, such as before Explorer is ready, and adds it once Explorer
+//! starts again. So ask Windows whether the icon is there now.
 use super::*;
+use ::windows::{
+    Win32::UI::WindowsAndMessaging::{FindWindowW, IsHungAppWindow},
+    core::w,
+};
 use async_channel::Sender;
-use std::sync::Arc;
+use std::{cell::RefCell, sync::Arc};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem},
 };
 
-pub struct Tray(TrayIcon);
+pub struct Tray(TrayIcon, RefCell<Sighting>);
 
 const CHOICES: [(Choice, &str); 5] = [
     (Choice::Mute, "mute"),
@@ -53,7 +58,7 @@ impl Tray {
                 send(&chosen, *choice);
             }
         })));
-        let clicked = events.clone();
+        let clicked = events;
         TrayIconEvent::set_event_handler(Some(move |event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -64,8 +69,35 @@ impl Tray {
                 send(&clicked, Choice::Show);
             }
         }));
-        let _ = events.try_send(Event::TrayPresent(true));
-        Ok(Self(tray))
+        Ok(Self(tray, RefCell::default()))
+    }
+
+    /// Whether Windows has the icon, also when it is in the hidden part.
+    /// Changing an icon fails unless it is registered. That waits for the
+    /// taskbar, so don't ask one that has stopped answering.
+    fn is_there(&self) -> Option<bool> {
+        // SAFETY: both only look, and both accept a window that has gone.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let hung = unsafe {
+            let Ok(taskbar) = FindWindowW(w!("Shell_TrayWnd"), None) else {
+                return Some(false);
+            };
+            IsHungAppWindow(taskbar).as_bool()
+        };
+        (!hung).then(|| self.0.set_tooltip(Some("Aulora")).is_ok())
+    }
+
+    /// Looks again. Returns whether the icon is there if that has changed.
+    pub fn look(&self) -> Option<bool> {
+        let there = self.is_there();
+        self.1.borrow_mut().saw(there)
+    }
+
+    /// Whether the app may leave its icon alone now. After a no it counts as
+    /// gone until it is seen again.
+    pub fn check(&self) -> bool {
+        let there = self.is_there();
+        self.1.borrow_mut().check(there)
     }
 
     pub fn update(&self, call: CallState) {
