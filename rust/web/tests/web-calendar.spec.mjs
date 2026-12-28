@@ -80,6 +80,14 @@ class Hall {
     return this.answer("calendar.events", { events, more: false, since: null, ...more });
   }
 
+  /** What the client asked for last under this name. */
+  async sent(name) {
+    this.log = [...(this.log ?? []), ...(await this.server("log")).log];
+    const frames = this.log.map(({ frame }) => frame);
+    const own = frames.filter((frame) => frame?.type === "command" && frame.name === name);
+    return own.at(-1)?.args;
+  }
+
   tell(kind, data = {}) {
     const stream = "user:eli";
     return this.server("play", { stream, snapshot: personal, kind, data });
@@ -285,4 +293,125 @@ withHall("without Google the calendar still has the meetings", async ({ page, ha
   await expect(view(page).getByRole("button", { name: /^Map sync, / })).toBeVisible();
   await expect(view(page)).toContainText("Connect Google Calendar to see your events");
   await expect(button(page, "Ask Google now")).toHaveCount(0);
+});
+
+withHall("a calendar with very much in it says what is missing", async ({ page, hall }) => {
+  await hall.opens();
+  await hall.answer("calendar.list", [{ ...work, limited: true }]);
+  await hall.events([event("e1", "Standup", at("09:00"), at("09:15"))], { limited: true });
+  await start(page, `/calendar/day/${DAY}`);
+  await expect(view(page)).toContainText("Only its events nearest to today are kept");
+  // Fewer days wouldn't show more.
+  await expect(view(page)).not.toContainText("Look at fewer days");
+  await button(page, "Calendars").click();
+  await expect(dialog(page, "Calendars")).toContainText(
+    "Only the events nearest to today are kept.",
+  );
+});
+
+withHall("someone answers an invitation, and the others see the note", async ({ page, hall }) => {
+  await hall.opens();
+  const mira = { email: "mira@example.com", name: "Mira", answer: "accepted", note: "I cook" };
+  const eli = { email: "eli@example.com", name: null, answer: "needsAction" };
+  const dinner = (own) =>
+    event("e1", "Dinner", at("18:00"), at("20:00"), {
+      editable: false,
+      invited: true,
+      guests: [
+        { ...mira, own: false, organizer: true },
+        { ...eli, ...own, own: true, organizer: false },
+      ],
+    });
+  await hall.events([dinner()]);
+  await start(page, `/calendar/day/${DAY}`);
+  const entry = view(page).getByRole("button", { name: /^Dinner, / });
+  await entry.click();
+  const about = dialog(page, "Dinner");
+  await expect(about).toContainText("Mira, organizer: Coming. “I cook”");
+  await expect(about.getByRole("button", { name: "Change" })).toHaveCount(0);
+  await about.getByRole("button", { name: "Maybe" }).click();
+  const note = about.getByRole("textbox", { name: "Note for everyone, optional" });
+  await note.fill("I bring bread");
+  // Another answer keeps the note, and nobody gets a mail before somebody says so.
+  await about.getByRole("button", { name: "Yes", exact: true }).click();
+  await expect(note).toHaveValue("I bring bread");
+  const mail = about.getByRole("checkbox", { name: "Let Google mail the organizer" });
+  await expect(mail).not.toBeChecked();
+  await hall.answer("calendar.respond", { id: "w1", event: "e1" });
+  await hall.answer("calendar.write", { state: "failed", message: "It has moved." });
+  await about.getByRole("button", { name: "Send the answer" }).click();
+  await expect(about).toHaveCount(0);
+  await expect(page.getByText("Your answer to “Dinner” wasn’t sent. It has moved.")).toBeVisible();
+  const args = await hall.sent("calendar.respond");
+  expect(args).toMatchObject({ answer: "accepted", note: "I bring bread", notify: false });
+
+  // What Google didn't take is still there.
+  await entry.click();
+  await about.getByRole("button", { name: "Yes", exact: true }).click();
+  await expect(note).toHaveValue("I bring bread");
+  await hall.answer("calendar.respond", { id: "w2", event: "e1" });
+  await hall.answer("calendar.write", { state: "done" });
+  await hall.events([dinner({ answer: "accepted", note: "I bring bread" })]);
+  await about.getByRole("button", { name: "Send the answer" }).click();
+  await entry.click();
+  await expect(about).toContainText("eli@example.com (you): Coming. “I bring bread”");
+});
+
+withHall("a change of a series says which times it is for", async ({ page, hall }) => {
+  await hall.opens();
+  const guests = [{ email: "mira@example.com", name: "Mira", answer: "accepted", own: false }];
+  const series = event("e1", "Standup", at("09:00"), at("09:15"), {
+    series: "e1",
+    reaches: ["one", "later", "all"],
+    guests: guests.map((guest) => ({ ...guest, organizer: false })),
+  });
+  await hall.events([series]);
+  await start(page, `/calendar/day/${DAY}`);
+  const entry = view(page).getByRole("button", { name: /^Standup, / });
+  await entry.click();
+  await dialog(page, "Standup").getByRole("button", { name: "Change" }).click();
+  const form = dialog(page, "Change event");
+  const which = form.getByRole("combobox", { name: "Which times" });
+  await expect(which).toHaveValue("Only this one");
+  await which.selectOption("This and all later ones");
+  await expect(form).toContainText("go back to the series. Google asks the guests again");
+  await form.getByRole("textbox", { name: "Title" }).fill("Sit-down");
+  await hall.answer("calendar.update", { id: "w1", event: "e1" });
+  await hall.answer("calendar.write", { state: "done" });
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(form).toHaveCount(0);
+  const update = await hall.sent("calendar.update");
+  expect(update).toMatchObject({ reach: "later", at: time(at("09:00")), notify: false });
+
+  await entry.click();
+  const about = dialog(page, "Standup");
+  await about.getByRole("button", { name: "Delete", exact: true }).click();
+  await about.getByRole("combobox", { name: "Which times" }).selectOption("All of them");
+  await expect(about.getByRole("alert").first()).toHaveText(
+    "Delete the whole series from Google Calendar?",
+  );
+  await hall.answer("calendar.delete", { id: "w2", event: "e1" });
+  await about.getByRole("button", { name: "Delete without a mail" }).click();
+  await expect(about).toHaveCount(0);
+  await expect
+    .poll(() => hall.sent("calendar.delete"))
+    .toMatchObject({ reach: "all", notify: false });
+});
+
+withHall("a calendar can only say when somebody is busy", async ({ page, hall }) => {
+  await hall.opens();
+  const boss = { ...work, id: "boss", name: "Boss", role: "freeBusy", primary: false };
+  const other = { ...boss, id: "other", name: "Other", selected: false, needsAccess: true };
+  await hall.answer("calendar.list", [work, boss, other]);
+  const busy = { calendar: "boss", busy: true, editable: false, url: null };
+  await hall.events([event("busy-1", null, at("09:00"), at("10:00"), busy)]);
+  await start(page, `/calendar/day/${DAY}`);
+  await view(page).getByRole("button", { name: /^Boss: busy, / }).click();
+  const about = dialog(page, "Boss: busy");
+  await expect(about).toContainText("This calendar only shares when somebody is busy.");
+  await about.getByRole("button", { name: "Close" }).click();
+  await button(page, "Calendars").click();
+  const calendars = dialog(page, "Calendars");
+  await expect(calendars).toContainText("It only says when somebody is busy.");
+  await expect(calendars).toContainText("Connect Google Calendar again to see when others");
 });

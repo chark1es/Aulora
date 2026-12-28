@@ -360,7 +360,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: one bot | 65.5 kB (now 62 kB) |
 | Later: connected accounts | 31 kB (now 29 kB) |
 | Later: the calendar | 54 kB (now 51 kB) |
-| Later: dialogs of the calendar | 40 kB (now 38 kB) |
+| Later: dialogs of the calendar | 47 kB (38 kB before answers to invitations and changes of series) |
 | Later: GitHub | 84 kB (now 82 kB, and 76 kB before it kept refused comments) |
 | Later: GitHub under messages | 28 kB (now 27 kB) |
 | Later: boards | 80 kB (now 47 kB) |
@@ -551,7 +551,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`features/identity`](features/identity/src/lib.rs) | Signing in, the account's settings, and the server's mail and sign-in settings |
 | [`features/connections`](features/connections/src/lib.rs) | Accounts at GitHub, Google Calendar and Google Drive, and an owner's GitHub App. Other sections ask [`links()`](features/connections/src/model.rs) what is connected |
 | [`features/github`](features/github/src/lib.rs) | What waits at GitHub, repositories, issues and pull requests, a card made from one, and what is [under messages](features/github/src/cards.rs) with a link |
-| [`features/calendar`](features/calendar/src/lib.rs) | A day, a week, a month or a list with the events at Google and the meetings, and the form for an event |
+| [`features/calendar`](features/calendar/src/lib.rs) | A day, a week, a month or a list with the events at Google and the meetings, the form for an event, and answers to invitations |
 | [`features/workspace`](features/workspace/src/lib.rs) | Joining, people, channels, roles, invites and the audit log |
 | [`features/chat`](features/chat/src/lib.rs) | Channels and conversations |
 | [`features/calls`](features/calls/src/lib.rs) | Being in a call: joining, ringing, the bar and the stage |

@@ -2,13 +2,17 @@
 //! it, also after the page was closed.
 use crate::face::Face;
 use aulora_api::{
-    Code, Id,
-    calendar::{Create, Delete, Event, GetWrite, Update as Rewrite, Write, Written},
+    Code, Command, Id,
+    calendar::{
+        Answer, Create, Delete, Event, GetWrite, MAIL_NOTICE, Reach, Respond, Update as Rewrite,
+        When, Write, Written,
+    },
 };
 use aulora_client_connections::{
     calendar::{title, writable},
     day::{Date, clock, local, read_clock},
     event::{Form, Times, soon},
+    invite,
 };
 use aulora_web_connections::offset;
 use aulora_web_identity::act;
@@ -16,6 +20,7 @@ use aulora_web_ui::{Choice, Dialog, Show, TextArea, TextField, Toggle, fresh_id}
 use js_sys::{Array, Intl::DateTimeFormat, Object, Reflect};
 use leptos::{prelude::*, task::spawn_local};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +34,23 @@ struct Rough {
     notify: bool,
     /// It is on its way to Google under this ID, so it must not be sent again.
     sent: Option<Id>,
+    /// What the change can be for, if it is one of a series, and what it is for.
+    #[serde(default)]
+    reaches: Vec<Reach>,
+    #[serde(default)]
+    reach: Reach,
+    /// Names the time that it was then.
+    #[serde(default)]
+    at: Option<When>,
+}
+
+/// Something without a form of its own that is on its way to Google.
+#[derive(Clone)]
+enum Leaving {
+    /// A deletion, with the title.
+    Deleted(String),
+    /// An answer to an invitation: the title, the event and the note.
+    Answered(String, String, String),
 }
 
 impl Rough {
@@ -47,8 +69,9 @@ pub struct Desk {
     problem: RwSignal<Option<String>>,
     /// The server doesn't have it yet.
     sending: RwSignal<bool>,
-    /// What was deleted, with the title.
-    leaving: StoredValue<Vec<(Id, String)>>,
+    leaving: StoredValue<Vec<(Id, Leaving)>>,
+    /// Notes of answers that Google didn't take, by their events.
+    notes: StoredValue<BTreeMap<String, String>>,
 }
 
 /// The name of this browser's time zone, such as `Europe/Berlin`.
@@ -71,6 +94,7 @@ impl Desk {
             problem: RwSignal::new(None),
             sending: RwSignal::new(false),
             leaving: StoredValue::new(vec![]),
+            notes: StoredValue::new(BTreeMap::new()),
         };
         Effect::new(move |_| {
             let text = desk.rough.with(|rough| {
@@ -136,6 +160,9 @@ impl Desk {
             guests: false,
             notify: false,
             sent: None,
+            reaches: vec![],
+            reach: Reach::One,
+            at: None,
         });
     }
 
@@ -146,14 +173,17 @@ impl Desk {
         let Some(form) = Form::of(event, &zone(), &offset) else {
             return;
         };
-        let guests = event.guests.iter().any(|guest| !guest.own);
         self.begin(Rough {
             form,
             calendar: event.calendar.clone(),
             of: Some((event.event.clone(), event.version.clone())),
-            guests,
-            notify: guests,
+            guests: invite::has_guests(event),
+            // Nobody gets a mail before somebody says so.
+            notify: false,
             sent: None,
+            reaches: event.reaches.clone(),
+            reach: Reach::One,
+            at: invite::at(event),
         });
     }
 
@@ -194,6 +224,8 @@ impl Desk {
                         version,
                         draft,
                         notify: rough.notify,
+                        reach: rough.reach,
+                        at: rough.at.clone(),
                     };
                     act(shell, &update).await
                 }
@@ -213,25 +245,80 @@ impl Desk {
         });
     }
 
-    pub fn delete(self, event: &Event, notify: bool) {
+    pub fn delete(self, event: &Event, reach: Reach, notify: bool) {
         let command = Delete {
             calendar: event.calendar.clone(),
             event: event.event.clone(),
             version: event.version.clone(),
             notify,
+            reach,
+            at: invite::at(event),
         };
-        let title = title(event).to_owned();
+        let leaving = Leaving::Deleted(title(event).to_owned());
+        self.send(command, leaving);
+    }
+
+    /// What someone wrote to an invitation before.
+    pub fn note(self, event: &Event) -> String {
+        let kept = self
+            .notes
+            .with_value(|notes| notes.get(&event.event).cloned());
+        let before = || invite::own(event).and_then(|own| own.note.clone());
+        kept.or_else(before).unwrap_or_default()
+    }
+
+    /// Sends the answer to an invitation. False if the note is too long.
+    pub fn respond(
+        self,
+        event: &Event,
+        answer: Answer,
+        reach: Reach,
+        note: &str,
+        notify: bool,
+    ) -> bool {
+        let Some(note) = invite::note(note) else {
+            return false;
+        };
+        let leaving = Leaving::Answered(title(event).to_owned(), event.event.clone(), note.clone());
+        let command = Respond {
+            calendar: event.calendar.clone(),
+            event: event.event.clone(),
+            version: event.version.clone(),
+            reach,
+            at: invite::at(event),
+            answer,
+            note,
+            notify,
+        };
+        self.send(command, leaving);
+        true
+    }
+
+    fn send<C: Command<Output = Write> + 'static>(self, command: C, leaving: Leaving) {
         let shell = self.face.shell;
         spawn_local(async move {
             let write = act(shell, &command).await;
-            if let Some(write) = write
-                && !self.leaving.is_disposed()
-            {
-                self.leaving
-                    .update_value(|leaving| leaving.push((write.id, title)));
-                self.look();
+            if self.leaving.is_disposed() {
+                return;
+            }
+            match write {
+                Some(write) => {
+                    self.leaving
+                        .update_value(|all| all.push((write.id, leaving)));
+                    self.look();
+                }
+                None => self.keep(&leaving),
             }
         });
+    }
+
+    /// Nobody writes the same note twice.
+    fn keep(self, leaving: &Leaving) {
+        if let Leaving::Answered(_, event, note) = leaving {
+            self.notes.update_value(|notes| {
+                notes.insert(event.clone(), note.clone());
+            });
+        }
     }
 
     /// Asks what Google said to everything that is on its way.
@@ -242,12 +329,12 @@ impl Desk {
         if let Some(id) = sent {
             self.ask(id, None);
         }
-        for (id, title) in self.leaving.get_value() {
-            self.ask(id, Some(title));
+        for (id, leaving) in self.leaving.get_value() {
+            self.ask(id, Some(leaving));
         }
     }
 
-    fn ask(self, id: Id, deleted: Option<String>) {
+    fn ask(self, id: Id, leaving: Option<Leaving>) {
         let shell = self.face.shell;
         spawn_local(async move {
             let found = shell.http().ask(&GetWrite { id: id.clone() }).await;
@@ -265,28 +352,40 @@ impl Desk {
                 ),
                 Err(_) => return,
             };
-            match deleted {
-                Some(title) => self.deleted(&id, &title, problem),
+            match leaving {
+                Some(leaving) => self.left(&id, &leaving, problem),
                 None => self.saved(&id, problem),
             }
         });
     }
 
-    fn deleted(self, id: &Id, title: &str, problem: Option<String>) {
+    fn left(self, id: &Id, leaving: &Leaving, problem: Option<String>) {
         let mut own = false;
-        self.leaving.update_value(|leaving| {
-            let before = leaving.len();
-            leaving.retain(|(one, _)| one != id);
-            own = leaving.len() < before;
+        self.leaving.update_value(|all| {
+            let before = all.len();
+            all.retain(|(one, _)| one != id);
+            own = all.len() < before;
         });
         // Two answers can be on their way at once.
         if !own {
             return;
         }
         let shell = self.face.shell;
-        match problem {
-            None => shell.say("The event is deleted from Google Calendar"),
-            Some(why) => shell.tell(format!("“{title}” wasn’t deleted. {why}")),
+        match (leaving, problem) {
+            (Leaving::Deleted(_), None) => shell.say("It is deleted from Google Calendar"),
+            (Leaving::Deleted(title), Some(why)) => {
+                shell.tell(format!("“{title}” wasn’t deleted. {why}"));
+            }
+            (Leaving::Answered(_, event, _), None) => {
+                self.notes.update_value(|notes| {
+                    notes.remove(event);
+                });
+                shell.say("Your answer is in Google Calendar");
+            }
+            (Leaving::Answered(title, ..), Some(why)) => {
+                self.keep(leaving);
+                shell.tell(format!("Your answer to “{title}” wasn’t sent. {why}"));
+            }
         }
         self.face.refresh();
     }
@@ -376,6 +475,34 @@ pub fn dialog(desk: Desk) -> AnyView {
         <Dialog open=desk.open title>
             {form(desk)}
         </Dialog>
+    }
+    .into_any()
+}
+
+/// Which times of a series something is for. Nothing to choose for a single event.
+pub fn reaches(
+    all: &[Reach],
+    value: impl Fn() -> Reach + Send + Sync + 'static,
+    take: impl Fn(Reach) + Send + Sync + 'static,
+) -> AnyView {
+    if all.is_empty() {
+        return ().into_any();
+    }
+    let words = |reach: Reach| invite::reach(reach).to_owned();
+    let options: Vec<_> = all.iter().map(|one| (words(*one), words(*one))).collect();
+    let all = all.to_vec();
+    let on_change = Callback::new(move |chosen: String| {
+        if let Some(reach) = all.iter().find(|one| invite::reach(**one) == chosen) {
+            take(*reach);
+        }
+    });
+    view! {
+        <Choice
+            label="Which times"
+            options
+            value=Signal::derive(move || words(value()))
+            on_change
+        />
     }
     .into_any()
 }
@@ -472,6 +599,15 @@ fn form(desk: Desk) -> AnyView {
     });
     let new = first.of.is_none();
     let guests = first.guests;
+    let reach = Memo::new(move |_| {
+        rough.with(|rough| rough.as_ref().map(|rough| rough.reach).unwrap_or_default())
+    });
+    let besides = Memo::new(move |_| {
+        rough.with(|rough| {
+            let rough = rough.as_ref()?;
+            invite::besides(rough.reach, rough.form.moves(&offset), rough.guests)
+        })
+    });
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         desk.save();
@@ -479,6 +615,14 @@ fn form(desk: Desk) -> AnyView {
     view! {
         <form on:submit=save>
             <fieldset disabled=busy>
+                {reaches(
+                    &first.reaches,
+                    move || reach.get(),
+                    move |reach| edit(&|rough| rough.reach = reach),
+                )}
+                <Show when=move || besides.with(Option::is_some)>
+                    <p class="hint">{move || besides.get()}</p>
+                </Show>
                 <TextField label="Title" value=title required=false />
                 <Toggle
                     label="Whole days"
@@ -540,10 +684,13 @@ fn form(desk: Desk) -> AnyView {
                 </Show>
                 <Show when=move || guests>
                     <Toggle
-                        label="Mail the guests about it"
+                        label=invite::TELL_GUESTS
                         checked=notify
                         on_change=Callback::new(move |on: bool| edit(&|rough| rough.notify = on))
                     />
+                    <Show when=move || !notify.get()>
+                        <p class="hint">{MAIL_NOTICE}</p>
+                    </Show>
                 </Show>
             </fieldset>
             <p role="status">
