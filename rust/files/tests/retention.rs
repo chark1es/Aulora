@@ -278,7 +278,7 @@ async fn a_sweep_rechecks_before_each_deletion() {
 
 /// A second handle whose connections default to `REPEATABLE READ`.
 async fn repeatable(env: &Env) -> Files<Faults> {
-    let settings = [("default_transaction_isolation", "repeatable\\ read")];
+    let settings = [("default_transaction_isolation", "repeatable read")];
     let pool = sqlx::PgPool::connect_with(options(&env.database).options(settings))
         .await
         .unwrap();
