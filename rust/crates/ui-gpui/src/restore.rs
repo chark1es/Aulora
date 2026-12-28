@@ -2,6 +2,7 @@
 //! this route list for real accounts without checking access on the server.
 //! Parse the entire window before creating any editors or changing focus.
 use super::*;
+use aulora_workspace::{Route, valid_id};
 use std::fmt::Write;
 
 const MAX_TABS: usize = 64;
@@ -13,26 +14,38 @@ struct SavedTab {
     back: Vec<Tab>,
     forward: Vec<Tab>,
     anchor: Option<usize>,
+    /// A place in a registered feature's screen.
+    place: Option<String>,
 }
 
+/// Sample destinations are numbers. A registered feature's are typed routes.
 fn route(s: &str) -> Option<Tab> {
     let n = s.parse().ok()?;
     (n <= 17).then_some(Tab(n))
 }
 
+fn token(route: Tab) -> String {
+    features::saved(route).unwrap_or_else(|| route.0.to_string())
+}
+
 fn history(list: &[Tab]) -> String {
     list.iter()
         .skip(list.len().saturating_sub(MAX_HISTORY))
-        .map(|t| t.0.to_string())
+        .map(|t| token(*t))
         .collect::<Vec<_>>()
         .join(",")
 }
 
 impl SavedTab {
     fn parse(token: &str) -> Option<Self> {
-        let mut words = token.split(':');
-        let destination = route(words.next()?)?;
-        let hidden = words.next()?.parse().ok()?;
+        let words: Vec<_> = token.split(':').collect();
+        let [destination, hidden, back, forward, anchor] = words[..] else {
+            return None;
+        };
+        let hidden = hidden.parse().ok()?;
+        let Some(destination) = route(destination) else {
+            return Self::parse_feature(destination.parse().ok()?, hidden, back, forward, anchor);
+        };
         let parse_history = |s: &str| {
             let mut stack = Vec::new();
             if !s.is_empty() {
@@ -49,19 +62,47 @@ impl SavedTab {
             }
             Some(stack)
         };
-        let back = parse_history(words.next()?)?;
-        let forward = parse_history(words.next()?)?;
-        let anchor = match words.next()? {
-            "" => None,
-            value if destination == DESIGN => Some(value.parse().ok()?),
-            _ => return None,
-        };
-        words.next().is_none().then_some(Self {
+        Some(Self {
             route: destination,
             hidden,
-            back,
-            forward,
-            anchor,
+            back: parse_history(back)?,
+            forward: parse_history(forward)?,
+            anchor: match anchor {
+                "" => None,
+                value if destination == DESIGN => Some(value.parse().ok()?),
+                _ => return None,
+            },
+            place: None,
+        })
+    }
+
+    /// Another version may have had other features or objects. A tab this one
+    /// can't open becomes the inbox, and the rest of the window still returns.
+    fn parse_feature(
+        saved: Route,
+        hidden: bool,
+        back: &str,
+        forward: &str,
+        anchor: &str,
+    ) -> Option<Self> {
+        let destination = features::resolve(&saved);
+        let stack = |s: &str| -> Vec<Tab> {
+            s.split(',')
+                .filter_map(|entry| entry.parse::<Route>().ok())
+                .filter(|entry| entry.feature() == saved.feature())
+                .filter_map(|entry| features::resolve(&entry))
+                .take(MAX_HISTORY)
+                .collect()
+        };
+        Some(Self {
+            route: destination.unwrap_or(INBOX),
+            hidden,
+            back: destination.map(|_| stack(back)).unwrap_or_default(),
+            forward: destination.map(|_| stack(forward)).unwrap_or_default(),
+            anchor: None,
+            place: Some(anchor)
+                .filter(|it| destination.is_some() && valid_id(it))
+                .map(str::to_owned),
         })
     }
 }
@@ -85,6 +126,7 @@ impl Shell {
                 let peer = peer.read(cx);
                 self.theme = peer.theme;
                 self.reactions = peer.reactions.clone();
+                self.profile = peer.profile.clone();
                 self.boards = peer.boards.clone();
                 self.notes = peer.notes.clone();
                 self.schedules = peer.schedules.clone();
@@ -113,12 +155,12 @@ impl Shell {
         if self.composing_in(tab, cx) {
             return;
         }
-        let code = SERVERS[self.server].0;
+        let code = &self.server_info(cx).id;
         let layout = format!(
             "v1 {code} {}\n{code} {} 0 L 0 0 1 {}",
             self.server_list,
             self.saved_ratio,
-            self.saved_tab(tab)
+            self.saved_tab(tab, cx)
         );
         self.move_pending = true;
         cx.emit(MoveToWindow {
@@ -162,7 +204,7 @@ impl Shell {
         }
     }
 
-    fn saved_tab(&self, tab: Tab) -> String {
+    fn saved_tab(&self, tab: Tab, cx: &App) -> String {
         let route = self.views.routes[&tab];
         let hidden = self.views.hidden.contains(&tab);
         let (back, forward) = self
@@ -180,20 +222,22 @@ impl Shell {
                 .map(|m| m.id.to_string())
                 .unwrap_or_default()
         } else {
-            String::new()
+            self.screen_anchor(tab, cx).unwrap_or_default()
         };
-        format!("{}:{hidden}:{back}:{forward}:{anchor}", route.0)
+        format!("{}:{hidden}:{back}:{forward}:{anchor}", token(route))
     }
 
     /// One record per visited fixture server. No input text, identities,
     /// message bodies, open menus or connection information go into the file.
-    pub fn snapshot(&self) -> Option<String> {
+    pub fn snapshot(&self, cx: &App) -> Option<String> {
         if self.live.is_some() || self.trace.is_some() {
             return None;
         }
-        let mut out = format!("v1 {} {}", SERVERS[self.server].0, self.server_list);
+        let servers = &self.profile.read(cx).servers;
+        let mut out = format!("v1 {} {}", servers[self.server].id, self.server_list);
         let mut count = 0;
-        for (index, (code, _)) in SERVERS.iter().enumerate() {
+        for (index, server) in servers.iter().enumerate() {
+            let code = &server.id;
             let (workspace, ratio, empty) = if index == self.server {
                 (&self.workspace, self.saved_ratio, self.detached)
             } else if let Some(saved) = self.sessions.get(&index) {
@@ -207,7 +251,7 @@ impl Shell {
             } else {
                 out.push_str(&workspace.snapshot(|tab| {
                     count += 1;
-                    self.saved_tab(tab)
+                    self.saved_tab(tab, cx)
                 })?);
             }
         }
@@ -220,7 +264,8 @@ impl Shell {
         if self.live.is_some() || self.trace.is_some() {
             return false;
         }
-        let Some(mut saved) = WindowLayout::parse(data, self.views.next_id) else {
+        let server = |code: &str| self.server_index(code, cx);
+        let Some(mut saved) = WindowLayout::read(data, self.views.next_id, server) else {
             return false;
         };
         self.views.history.clear();
@@ -237,10 +282,15 @@ impl Shell {
             if !tab.back.is_empty() || !tab.forward.is_empty() {
                 self.views.history.insert(id, (tab.back, tab.forward));
             }
+            if let Some(place) = &tab.place {
+                self.show_place(id, place, cx);
+            }
             if let Some(anchor) = tab.anchor
                 && let Some(item_ix) = self.messages.iter().position(|m| m.id == anchor)
+                // A live server has no sample timeline.
+                && let Some(timeline) = self.views.timelines.get(&id)
             {
-                self.views.timelines[&id].list.scroll_to(ListOffset {
+                timeline.list.scroll_to(ListOffset {
                     item_ix,
                     offset_in_item: px(0.),
                 });
@@ -253,6 +303,7 @@ impl Shell {
         self.workspace = selected.workspace;
         self.saved_ratio = selected.ratio;
         self.detached = selected.empty;
+        self.leave_samples(cx);
         self.mru.push(self.workspace.current().active());
         self.focus_server(w, cx);
         true
@@ -267,8 +318,12 @@ struct WindowLayout {
 }
 
 impl WindowLayout {
-    fn parse(data: &str, mut next: u64) -> Option<Self> {
-        let server = |code: &str| SERVERS.iter().position(|s| s.0 == code);
+    #[cfg(test)]
+    fn parse(data: &str, next: u64) -> Option<Self> {
+        Self::read(data, next, |code| SERVERS.iter().position(|s| s.0 == code))
+    }
+
+    fn read(data: &str, mut next: u64, server: impl Fn(&str) -> Option<usize>) -> Option<Self> {
         let mut lines = data.lines();
         let mut header = lines.next()?.split_whitespace();
         if header.next()? != "v1" {
@@ -316,6 +371,7 @@ impl WindowLayout {
                         back: vec![],
                         forward: vec![],
                         anchor: None,
+                        place: None,
                     })?,
                 )
             } else {
@@ -374,22 +430,22 @@ mod tests {
                 s.editor(s.workspace.current().active()).read(cx).content,
                 "secret"
             );
-            s.snapshot().unwrap()
+            s.snapshot(cx).unwrap()
         });
         assert!(!saved.contains("secret"));
 
         let (mut v, s) = shell();
         v.update(|w, cx| {
             s.update(cx, |s, cx| {
-                let original = s.snapshot();
+                let original = s.snapshot(cx);
                 assert!(!s.restore_layout(
                     &format!("{saved}\nFW 0.4 0 L 0 0 1 99:false:::"),
                     w,
                     cx
                 ));
-                assert_eq!(s.snapshot(), original);
+                assert_eq!(s.snapshot(cx), original);
                 assert!(s.restore_layout(&saved, w, cx));
-                assert_eq!(s.snapshot().unwrap(), saved);
+                assert_eq!(s.snapshot(cx).unwrap(), saved);
                 let active = s.workspace.current().active();
                 assert_eq!(s.server, 1);
                 assert_eq!(s.views.routes[&active], THEO);

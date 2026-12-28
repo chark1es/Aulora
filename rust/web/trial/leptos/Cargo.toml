@@ -1,0 +1,16 @@
+[package]
+name = "aulora-trial-leptos"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aulora-tokens.workspace = true
+aulora-web-trial.workspace = true
+aulora-web-ui.workspace = true
+js-sys.workspace = true
+leptos.workspace = true
+wasm-bindgen.workspace = true

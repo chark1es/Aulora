@@ -186,7 +186,7 @@ impl Shell {
             .when(focused, |x| x.bg(c(colors.surface_2)))
             .w_full()
             .px_6()
-            .py(ROW_PADDING)
+            .py(row_padding())
             .gap_3()
             .children(
                 PEOPLE

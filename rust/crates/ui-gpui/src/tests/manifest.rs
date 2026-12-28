@@ -30,7 +30,7 @@ fn visit<'a>(nodes: &'a serde_json::Value, id: &str, order: &mut Vec<&'a str>) {
         visit(nodes, child.as_str().unwrap(), order);
     }
 }
-pub(super) fn controls(tree: &Value) -> BTreeMap<&str, &Value> {
+pub(crate) fn controls(tree: &Value) -> BTreeMap<&str, &Value> {
     let mut actual = BTreeMap::new();
     for node in tree["nodes"].as_object().unwrap().values() {
         let a = &node["aria"];

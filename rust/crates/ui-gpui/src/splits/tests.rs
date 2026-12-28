@@ -182,10 +182,10 @@ fn moving_a_whole_pane_at_capacity_reuses_its_slot() {
         shell.update(cx, |s, cx| {
             s.split_tab(THEO, CHAT, true, w, cx);
             s.split_tab(GUIDE, DRIVE, false, w, cx);
-            let snapshot = s.snapshot().unwrap();
+            let snapshot = s.snapshot(cx).unwrap();
             // Design shares its pane. It would require a fifth slot.
             s.split_tab(DESIGN, DRIVE, false, w, cx);
-            assert_eq!(s.snapshot().unwrap(), snapshot);
+            assert_eq!(s.snapshot(cx).unwrap(), snapshot);
             s.split_tab(THEO, Pane(3), false, w, cx);
             assert_eq!(s.workspace.current().active(), THEO);
             assert!(
@@ -194,7 +194,7 @@ fn moving_a_whole_pane_at_capacity_reuses_its_slot() {
                     .map(|(p, _)| p)
                     .eq([CHAT, DRIVE, Pane(3), Pane(2)])
             );
-            assert!(s.snapshot().is_some());
+            assert!(s.snapshot(cx).is_some());
         });
     });
 }

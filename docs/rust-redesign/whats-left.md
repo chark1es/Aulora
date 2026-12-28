@@ -18,6 +18,8 @@ Convex. Nothing from the rebuild has shipped.
 | Tabs with per-server reopen history, hidden panes in All tabs, splits, server switcher, Jump and keyboard control | Works, on sample data |
 | Offline desktop restart | Move tabs between windows on one server by drag or Jump. Quit restores up to eight windows with size, position where supported, server, splits and tabs. Drafts and messages stay in memory |
 | Themes | Dark, light and follow system persist on desktop. Platform checks remain |
+| Desktop shell services | Text size from 80% to 250%, reduced motion, tray and close-to-background, macOS menus, `aulora://` links, one running app, context menus and a redacted diagnostics log. Built and tested in CI, not yet tried on real desktops |
+| [Adding a feature](../../rust/crates/ui-gpui/README.md) | A feature registers one module and gets tabs, links and restart. It can replace its sample screen with live data |
 | Offline conversations | Sample channels and direct messages share per-server drafts and local sends. All ten chats support Reply, Copy and editing messages you sent locally. Design also supports reaction toggles and opening the sample guide |
 | Workspace search | Jump to a message, draft, roadmap passage, card, note, sample review, meeting or calendar entry. Find steps through matching messages and roadmap blocks |
 | One test conversation | Works live against the Rust server: sending, retrying, reconnecting, unread messages |
