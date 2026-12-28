@@ -428,7 +428,7 @@ async fn push(state: &State, env: &Env, outbound: &Outbound) -> Finding {
     finding("push relay", level, detail)
 }
 
-const NO_PUSH: &str = "Phones get no notifications while they sleep";
+const NO_PUSH: &str = "Phones get no notifications while they sleep, unless they use UnifiedPush";
 
 /// Nobody has to have one. But whoever comes from 1.x with phones misses it, and has no
 /// other way to learn why.
@@ -438,7 +438,7 @@ async fn no_relay(state: &State, env: &Env) -> Finding {
         _ => "PUSH_RELAY_URL and PUSH_RELAY_TOKEN aren't both set",
     };
     let phones = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM devices WHERE kind IN ('ios', 'android', 'unified_push')",
+        "SELECT count(*) FROM devices WHERE kind IN ('ios', 'android')",
     )
     .fetch_one(state.pool())
     .await

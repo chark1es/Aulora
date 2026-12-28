@@ -9,6 +9,7 @@ use aulora_api::{
     Client, Code, Command, Id, Query, Server, access as rights, board, calls, chat,
     notifications::*, people,
 };
+use aulora_web_push::Receiver;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as URL};
 use ring::{
     rand::SystemRandom,
@@ -385,10 +386,7 @@ async fn no_wake_says_what_happened() {
         token: "apns-1".into(),
     };
     world.device("theo", ios).await;
-    let unified = PushTarget::UnifiedPush {
-        endpoint: "https://push.example.com/up-1".into(),
-    };
-    world.device("zoe", unified).await;
+    world.device("zoe", unified("up-1")).await;
     world.send(message("secret-message", members())).await;
     drain(&world.server.state).await;
     let notice: String = sqlx::query_scalar("SELECT id FROM notices")
@@ -435,20 +433,22 @@ async fn no_wake_says_what_happened() {
     });
     assert_eq!(claims, expected);
     // The relay refuses every field that isn't one of these.
-    for (name, platform) in [("apns-1", "ios"), ("up-1", "unifiedpush")] {
-        let phone = to(name);
-        assert_eq!(phone.headers["authorization"], "Bearer synthetic");
-        let body: Value = serde_json::from_slice(&phone.body).unwrap();
-        let address = match name {
-            "up-1" => "https://push.example.com/up-1",
-            other => other,
-        };
-        let expected = json!({
-            "v": 2, "kind": "message", "serverId": "server-1", "channelId": "-",
-            "messageId": notice, "platform": platform, "token": address,
-        });
-        assert_eq!(body, expected);
-    }
+    let phone = to("apns-1");
+    assert_eq!(phone.headers["authorization"], "Bearer synthetic");
+    let body: Value = serde_json::from_slice(&phone.body).unwrap();
+    let expected = json!({
+        "v": 2, "kind": "message", "serverId": "server-1", "channelId": "-",
+        "messageId": notice, "platform": "ios", "token": "apns-1",
+    });
+    assert_eq!(body, expected);
+    // Nobody stands between this server and the one that the phone named.
+    let phone = to("up-1");
+    assert_eq!(phone.url, "https://push.example.com/up-1");
+    assert!(phone.public && !phone.headers.contains_key("authorization"));
+    let body: Value = serde_json::from_slice(&phone.body).unwrap();
+    let expected = json!({"kind": "message", "serverId": "server-1", "channelId": "-",
+        "messageId": notice});
+    assert_eq!(body, expected);
     world.server.close().await;
 }
 
@@ -1139,8 +1139,11 @@ async fn the_sweep_revives_and_forgets() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn without_settings_nothing_is_kept_or_promised() {
-    let Some(server) = server_with(modules(), |_| {}).await else {
+async fn without_any_way_to_wake_nothing_is_kept_or_promised() {
+    let started = server_with(modules(), |settings| {
+        settings.env = settings.env.with("UNIFIEDPUSH_ENABLED", "false");
+    });
+    let Some(server) = started.await else {
         return;
     };
     let mut ctx = Ctx::begin(&server.state, None).await.unwrap();
@@ -1157,7 +1160,8 @@ async fn without_settings_nothing_is_kept_or_promised() {
     let settings = query(&server.state, &caller, GetPushSettings::NAME, json!({}))
         .await
         .unwrap();
-    let expected = json!({"webKey": null, "relay": false, "server": crate::support::ORIGIN});
+    let expected = json!({"webKey": null, "relay": false, "unifiedPush": false,
+        "server": crate::support::ORIGIN});
     assert_eq!(settings, expected);
     server.close().await;
 }
@@ -1850,6 +1854,83 @@ async fn whoever_wants_all_messages_of_a_channel_hears_of_its_replies_too() {
     world.server.close().await;
 }
 
+/// Who hears of which message. The clients' test has the same table, so that a phone in a pocket
+/// and an open app agree.
+const HEARD: &str = include_str!("../../../crates/api/fixtures/heard.json");
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_wakes_as_the_table_says() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world.browsers(&["mira"]).await;
+    let open = |users: &[&str], group| rights::OpenDirect {
+        users: users.iter().map(|user| id(user)).collect(),
+        group,
+    };
+    let dm = world.run("mira", open(&["theo"], false)).await.unwrap();
+    let group = open(&["theo", "zoe"], true);
+    let group = world.run("mira", group).await.unwrap();
+    let rows: Vec<Value> = serde_json::from_str(HEARD).unwrap();
+    for row in rows {
+        // So that no limit is in the way of so many choices.
+        world.server.advance(MINUTE);
+        let place = match row["where"].as_str().unwrap() {
+            "dm" => dm.clone(),
+            "group" => group.clone(),
+            _ => id("general"),
+        };
+        let level = |channel, level: &Value| SetLevel {
+            channel,
+            level: serde_json::from_value(level.clone()).unwrap(),
+        };
+        let everywhere = level(None, &row["everywhere"]);
+        world.run("mira", everywhere).await.unwrap();
+        let here = level(Some(place.clone()), &row["here"]);
+        world.run("mira", here).await.unwrap();
+        let mute = SetMute {
+            channel: Some(place.clone()),
+            mute: (row["muted"] == true).then_some(Mute::Forever),
+        };
+        world.run("mira", mute).await.unwrap();
+        let dnd: Option<Dnd> = serde_json::from_value(row["dnd"].clone()).unwrap();
+        let choice = match dnd {
+            Some(_) => people::Choice::Dnd,
+            None => people::Choice::Automatic,
+        };
+        let status = people::SetStatus { choice };
+        world.run("mira", status).await.unwrap();
+        let silences = dnd.unwrap_or_default();
+        world.run("mira", SetDnd { silences }).await.unwrap();
+
+        let say = |mentions| say(place.as_str(), "hi", mentions);
+        let mut message = say(chat::Mentions::default());
+        if row["named"] == true {
+            message.mentions.users = vec![id("mira")];
+        }
+        if row["thread"] == true {
+            // Whoever began it follows it.
+            let root = world.run("mira", say(chat::Mentions::default())).await;
+            message.thread = Some(root.unwrap().id);
+        }
+        world.run("theo", message).await.unwrap();
+        drain(&world.server.state).await;
+        let heard: &[&str] = if row["heard"] == true { &["mira"] } else { &[] };
+        assert_eq!(world.services.take(), heard, "{row}");
+
+        // The next one begins without what was chosen for this place.
+        let own = level(Some(place.clone()), &Value::Null);
+        world.run("mira", own).await.unwrap();
+        let mute = SetMute {
+            channel: Some(place),
+            mute: None,
+        };
+        world.run("mira", mute).await.unwrap();
+    }
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reply_wakes_whom_it_names_and_whoever_follows_the_thread() {
     let Some(world) = world().await else {
@@ -1991,8 +2072,11 @@ fn hushed(world: &World) -> Vec<(String, String)> {
     let kinds = seen.into_iter().filter_map(|seen| {
         let body: Value = serde_json::from_slice(&seen.body).ok()?;
         let kind = body["kind"].as_str()?.to_owned();
-        // The relay refuses these kinds from an older server.
-        assert_eq!((&body["v"], &body["channelId"]), (&json!(2), &json!("-")));
+        assert_eq!(body["channelId"], "-");
+        if seen.url.ends_with("/v1/wake") {
+            // The relay refuses these kinds from an older server.
+            assert_eq!(body["v"], 2);
+        }
         (kind == "seen" || kind == "ended").then_some((seen.to, kind))
     });
     let mut kinds: Vec<_> = kinds.collect();
@@ -2003,6 +2087,13 @@ fn hushed(world: &World) -> Vec<(String, String)> {
 fn android(token: &str) -> PushTarget {
     PushTarget::Android {
         token: token.into(),
+    }
+}
+
+fn unified(name: &str) -> PushTarget {
+    PushTarget::UnifiedPush {
+        endpoint: format!("https://push.example.com/{name}"),
+        keys: None,
     }
 }
 
@@ -2224,13 +2315,134 @@ async fn a_relay_that_knows_no_silent_push_is_left_alone_for_a_day() {
     world.server.close().await;
 }
 
-/// Each such wake takes a worker's time from everybody else's.
+/// An operator without keys of Apple and Google has no relay, and needs none for these.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_browser_that_never_answers_is_left_alone_for_a_while() {
+async fn a_phone_with_its_own_push_server_needs_no_relay() {
     let Some(world) = world().await else {
         return;
     };
-    world.browsers(&["zoe"]).await;
+    talkative(&world).await;
+    let off = json!([["PUSH_RELAY_ENABLED", "false"]]);
+    world.settings(off, json!([])).await;
+    let phone = world.device("mira", unified("up-mira")).await;
+    let desk = world.device("mira", web("mira")).await;
+    let told = world.ask(&phone, GetPushSettings {}).await.unwrap();
+    assert!(told.unified_push && !told.relay);
+    world.posted("one").await;
+    assert_eq!(world.services.take(), ["mira", "up-mira"]);
+
+    // It also hears that the notice is over. What its server says to that is about no relay.
+    world.reads(&desk).await;
+    world.services.set("up-mira", Answer::Status(400));
+    assert_eq!(world.after(11_000).await, [silent("up-mira", "seen")]);
+    let paused = "SELECT count(*) FROM silent_relay";
+    assert_eq!(world.count(paused).await, 0);
+    // Nor does the pause of an old relay concern it.
+    let until = world.server.now() + DAY;
+    let sql = format!("INSERT INTO silent_relay (off_until) VALUES ({until})");
+    world.sql(&sql).await;
+    world.services.set("up-mira", Answer::Status(200));
+    world.posted("two").await;
+    world.reads(&desk).await;
+    assert_eq!(world.after(6 * MINUTE).await, [silent("up-mira", "seen")]);
+
+    // One that its server has forgotten is forgotten here.
+    world.services.set("up-mira", Answer::Status(404));
+    world.posted("three").await;
+    let phones = "SELECT count(*) FROM devices WHERE kind = 'unified_push'";
+    assert_eq!(world.count(phones).await, 0);
+    world.server.close().await;
+}
+
+/// Some push servers take nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_with_keys_gets_what_only_it_can_read() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    let with = |own: &Receiver| {
+        let own = own.recipient();
+        PushTarget::UnifiedPush {
+            endpoint: "https://push.example.com/up-mira".into(),
+            keys: Some(PushKeys {
+                p256dh: own.p256dh(),
+                auth: own.auth(),
+            }),
+        }
+    };
+    let opened = |own: &Receiver, seen: &Seen| {
+        let text = own.open(&seen.body)?;
+        Some(serde_json::from_slice::<Value>(&text).unwrap())
+    };
+    let seen = || std::mem::take(&mut *world.services.seen.lock().unwrap());
+    let (first, second) = (Receiver::new().unwrap(), Receiver::new().unwrap());
+    let phone = world.device("mira", with(&first)).await;
+    world.posted("one").await;
+    let message = seen().remove(0);
+    assert_eq!(message.url, "https://push.example.com/up-mira");
+    assert!(message.public);
+    assert_eq!(message.headers["content-encoding"], "aes128gcm");
+    assert_eq!(message.headers["content-type"], "application/octet-stream");
+    // The push service learns who sends it, as with a browser, and nothing more.
+    let proof = &message.headers["authorization"];
+    let key = format!(", k={}", URL.encode(&world.key));
+    assert!(proof.starts_with("vapid t=") && proof.ends_with(&key));
+    let named = |bytes: &[u8]| bytes.windows(8).any(|part| part == b"server-1");
+    assert!(!named(&message.body));
+    let text = opened(&first, &message).unwrap();
+    assert_eq!(
+        (&text["kind"], &text["serverId"]),
+        (&json!("message"), &json!("server-1"))
+    );
+    // A call has the same size.
+    world.send(ring(&["mira"])).await;
+    drain(&world.server.state).await;
+    let call = seen().remove(0);
+    assert_eq!(opened(&first, &call).unwrap()["kind"], "call");
+    assert_eq!(call.body.len(), message.body.len());
+
+    // The app has made others. It is still one phone.
+    assert_eq!(world.register(&phone, with(&second)).await.0, 200);
+    let phones = "SELECT count(*) FROM devices WHERE kind = 'unified_push'";
+    assert_eq!(world.count(phones).await, 1);
+    world.posted("two").await;
+    let next = seen().remove(0);
+    assert!(opened(&first, &next).is_none() && opened(&second, &next).is_some());
+    // What is stored doesn't show them.
+    let open = format!(
+        "SELECT count(*) FROM devices WHERE address LIKE '%{}%'",
+        second.recipient().auth()
+    );
+    assert_eq!(world.count(&open).await, 0);
+    let bad = PushTarget::UnifiedPush {
+        endpoint: "https://push.example.com/up-mira".into(),
+        keys: Some(PushKeys {
+            p256dh: "synthetic".into(),
+            auth: "synthetic".into(),
+        }),
+    };
+    assert_ne!(world.register(&phone, bad).await.0, 200);
+    world.server.close().await;
+}
+
+/// Each such wake takes a worker's time from everybody else's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_never_answers_is_left_alone_for_a_while() {
+    left_alone(web("zoe")).await;
+}
+
+/// People name these addresses, too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_server_that_never_answers_is_left_alone_as_well() {
+    left_alone(unified("zoe")).await;
+}
+
+async fn left_alone(target: PushTarget) {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.device("zoe", target).await;
     world.services.set("zoe", Answer::Broken);
     for subject in ["m1", "m2", "m3"] {
         assert_eq!(world.wakes(message(subject, members())).await, ["zoe"]);

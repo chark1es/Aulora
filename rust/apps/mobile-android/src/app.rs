@@ -32,6 +32,7 @@ use aulora_screens::{
     pictures::{Key, Pictures, What},
     reacting::{Picker, Support, Tone},
     stores::Stores,
+    unified::Wakers,
     view::{Action, Kind, Shape, Spot, Typed, View as Described},
 };
 use aulora_ui_android::{
@@ -55,6 +56,7 @@ use crate::{
     reminders::Reminders,
     screen, small, sounds,
     ui::{self, Drawn},
+    unified,
 };
 
 /// What a server's minimum is compared with. Packages name the version of their release when
@@ -288,7 +290,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         name: Build::model(env)?.try_to_string(env)?,
         platform: "android".into(),
     };
-    let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
+    let (mut client, mut first) = Client::new(device, CHANCE, AUTHORITY);
     client.version(VERSION);
     let tuning = folder.as_deref().map(|folder| folder.join("calls"));
     let kept = tuning.as_deref().and_then(kept_calls);
@@ -312,6 +314,10 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     client.use_notices(own.kept().as_deref(), notices::zone(unix()));
     client.use_zone(notices::zone_name(env)?, notices::offset);
     let context = context.get_application_context(env)?;
+    // Before anything asks for an address.
+    if let Some(wakers) = wakers(env, &context) {
+        first.extend(client.can_be_woken_by(wakers, now(env)?));
+    }
     let app = Rc::new(App {
         client: RefCell::new(client),
         net,
@@ -344,6 +350,15 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     APP.set(Some(app.clone()));
     app.carry_out(env, first)?;
     Ok(app)
+}
+
+/// Nothing if Android can't say it. Then it is as it was before.
+fn wakers(env: &mut Env, context: &Context) -> Option<Wakers> {
+    let found = unified::wakers(env, context);
+    if found.is_err() {
+        env.exception_clear();
+    }
+    found.ok()
 }
 
 /// Left out of backups and device transfers. The app works without it, and then forgets
@@ -1514,6 +1529,9 @@ impl App {
                         let address = token.map(|token| PushTarget::Android { token });
                         todo.extend(client.reachable_at(address, now));
                     }
+                    Heard::Distributor(said) => {
+                        todo.extend(client.distributor_said(said, now));
+                    }
                     Heard::Declined(id, place) => {
                         todo.extend(client.declined(&id, place, now));
                     }
@@ -1607,7 +1625,16 @@ impl App {
     /// Whether Android lets the app show notices.
     pub fn look_at_permission(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         let allowed = notices::allowed(env, &self.context, &self.notices)?;
-        self.run(env, |client, now| client.allowed(allowed, now))
+        // Somebody may have installed something for it, or removed it.
+        let wakers = wakers(env, &self.context);
+        self.run(env, |client, now| {
+            let mut todo = Vec::new();
+            if let Some(wakers) = wakers {
+                todo.extend(client.can_be_woken_by(wakers, now));
+            }
+            todo.extend(client.allowed(allowed, now));
+            todo
+        })
     }
 
     /// Where Google finds this phone, or nothing if it couldn't say.

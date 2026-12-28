@@ -11,6 +11,7 @@ use crate::{
     alerts::Allowed,
     asking::{Choice, Pick},
     rows::List,
+    unified::Waking,
     view::{Action, Sign, Spot, View},
 };
 
@@ -177,6 +178,8 @@ pub(super) struct Told<'a> {
     pub choices: Option<&'a Choices>,
     pub allowed: Allowed,
     pub quiet_until: Option<i64>,
+    /// Nothing where only the system can wake the app.
+    pub waking: Option<Waking>,
 }
 
 impl Seen<'_> {
@@ -254,6 +257,16 @@ impl Seen<'_> {
         }
         let words = ("on", "Notifications", "From every workspace in this app");
         self.switch(list, words, settings.on, self.turn(Turn::On(!settings.on)));
+        let waking = told.waking.as_ref().filter(|_| settings.on);
+        if let Some(waking) = waking.filter(|waking| waking.is_worth_a_row()) {
+            let detail = waking.detail();
+            if waking.is_missing() {
+                list.row("waking", Waking::TITLE, detail);
+            } else {
+                let open = Action::Pick(self.account.number, Box::new(waking.pick()));
+                list.tap("waking", Waking::TITLE, detail, open, "Choose");
+            }
+        }
         let options = CONTENTS.iter().map(|(content, label, detail)| Choice {
             detail: (*detail).into(),
             ..Choice::new(
