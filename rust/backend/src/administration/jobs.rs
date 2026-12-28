@@ -103,7 +103,7 @@ mod tests {
                 .map(|check| (check.level, check.detail))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(judged(0, &[]), [(Level::Ok, "3 waiting.".into())]);
+        assert_eq!(judged(0, &[]), [(Level::Ok, "3 waiting.".to_owned())]);
         assert_eq!(judged(1, &[])[0].0, Level::Warning);
         let some = [(Lane::Letters, 40 * MINUTE), (Lane::Models, 20 * MINUTE)];
         let both = judged(0, &some);

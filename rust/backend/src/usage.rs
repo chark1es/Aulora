@@ -83,7 +83,7 @@ impl Account {
 /// Counts up unless that is too much.
 fn add(count: &AtomicUsize, most: usize) -> bool {
     let more = |now| (now < most).then_some(now + 1);
-    let added = count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, more);
+    let added = count.try_update(Ordering::SeqCst, Ordering::SeqCst, more);
     added.is_ok()
 }
 

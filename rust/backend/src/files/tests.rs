@@ -1261,7 +1261,7 @@ async fn many_repeated_imports_dont_stop_the_server() {
     let mut asked = tokio::task::JoinSet::new();
     for _ in 0..40 {
         let (state, caller, save) = (world.server.state.clone(), caller.clone(), save.clone());
-        asked.spawn(async move { picked::done(&state, &caller, &file(1), &save).await });
+        asked.spawn(async move { super::picked::done(&state, &caller, &file(1), &save).await });
     }
     let all = tokio::time::timeout(std::time::Duration::from_secs(20), asked.join_all());
     for saved in all.await.expect("they wait for each other") {

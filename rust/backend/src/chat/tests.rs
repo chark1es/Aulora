@@ -1,7 +1,7 @@
 //! What other features call. Commands are tested in `tests/chat`.
 use super::*;
 use crate::{
-    Result, execute, modules, run_next,
+    Result, View, execute, modules, run_next,
     support::{Fixture, call, server_with},
 };
 use aulora_api::{
