@@ -71,7 +71,7 @@ impl Seen<'_> {
         }
     }
 
-    fn door(&self, one: &Meeting) -> Door {
+    pub(super) fn door(&self, one: &Meeting) -> Door {
         let planned = self.desk.services.meetings().planned();
         // One of the past ones isn't among them.
         let known = planned.door(&one.id, self.now);

@@ -8,24 +8,23 @@ use aulora_api::{
     meetings::{CreateMeeting, UpdateMeeting},
 };
 use aulora_client_connections::{
-    day::{DAY, Date, MINUTE, Offset, clock, local},
+    day::{DAY, Date, MINUTE, Offset, local},
     meeting::Form,
     words::length,
 };
 use aulora_connections::Meetings;
 use serde::{Deserialize, Serialize};
 
-use super::{Act, action};
+use super::{
+    Act, action,
+    times::{DayList, hours, minutes},
+};
 use crate::asking::{Choice, Pick};
 
 /// Where the device keeps it.
 pub(super) const DRAFT: &str = "meeting";
-/// How many days stand in the first list, before the months.
-const NEAR: i32 = 14;
-/// How far ahead a meeting can be, in months and in days.
-const MONTHS: i32 = 12;
+/// How far ahead a meeting can be.
 const YEAR: i64 = 365 * DAY;
-const STEP: u16 = 5;
 /// In minutes.
 const LENGTHS: [i64; 9] = [15, 30, 45, 60, 90, 120, 180, 240, 480];
 const LEADS: [i64; 7] = [0, 5, 10, 15, 30, 60, 120];
@@ -182,51 +181,25 @@ impl Plan {
         let then = |next: Choose| action(number, Act::Choose(next));
         let form = &self.form;
         let (today, last) = (local(now, offset).0, local(now + YEAR, offset).0);
-        let day = |day: Date| {
-            let is_chosen = day == form.first;
-            Choice::new(day.near(today), is_chosen, set(Set::Day(day)))
+        let days = DayList {
+            today,
+            chosen: Some(form.first),
+            from: today,
+            last,
+            near: today,
+            set: &|day| set(Set::Day(day)),
+            month: &|month| then(Choose::Month(month)),
         };
         let (title, options): (&str, Vec<Choice>) = match choose {
-            Choose::Day => {
-                let near = (0..NEAR).map(|at| today.plus(at));
-                // The first month that has more than those.
-                let start = today.plus(NEAR).month_start();
-                let months = (0..=MONTHS).map(|at| start.plus_months(at));
-                let months = months.filter(|month| *month <= last).map(|month| {
-                    let is_same = form.first.month_start() == month;
-                    let is_near = (0..NEAR).contains(&today.until(form.first));
-                    let name = format!("{} {}", month.month_name(), month.parts().0);
-                    let mut choice =
-                        Choice::new(name, is_same && !is_near, then(Choose::Month(month)));
-                    choice.detail = "All of its days".to_owned();
-                    choice
-                });
-                ("Day", near.map(day).chain(months).collect())
-            }
-            Choose::Month(month) => {
-                let (first, next) = (month.month_start(), month.month_start().plus_months(1));
-                let days = (0..first.until(next)).map(|at| first.plus(at));
-                let days = days.filter(|day| (today..=last).contains(day));
-                ("Day", days.map(day).collect())
-            }
+            Choose::Day => ("Day", days.offer(None)),
+            Choose::Month(month) => ("Day", days.offer(Some(*month))),
             Choose::Start => {
-                let hours = (0..24).map(|hour| {
-                    let is_chosen = form.from / 60 == hour;
-                    Choice::new(clock(hour * 60), is_chosen, then(Choose::Hour(hour)))
-                });
-                ("Starts at", hours.collect())
+                let all = hours(form.from, |hour| then(Choose::Hour(hour)));
+                ("Starts at", all)
             }
             Choose::Hour(hour) => {
-                let steps = (0..60 / STEP).map(|at| i64::from(hour * 60 + at * STEP));
-                let steps: Vec<i64> = steps.collect();
-                let own = Some(form.from).filter(|from| from / 60 == *hour);
-                let all = with_own(&steps, own.map(i64::from)).into_iter();
-                let all = all.filter_map(|minutes| u16::try_from(minutes).ok());
-                let all = all.map(|minutes| {
-                    let is_chosen = form.from == minutes;
-                    Choice::new(clock(minutes), is_chosen, set(Set::Start(minutes)))
-                });
-                ("Starts at", all.collect())
+                let all = minutes(*hour, form.from, |at| set(Set::Start(at)));
+                ("Starts at", all)
             }
             Choose::Length => {
                 let all = with_own(&LENGTHS, form.minutes).into_iter().map(Some);

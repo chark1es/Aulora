@@ -88,6 +88,16 @@ bind! { NotificationManager => "android.app.NotificationManager",
     },
 }
 
+bind! { AlarmManager => "android.app.AlarmManager",
+    methods {
+        #[jni(requires = since(31))]
+        fn can_schedule_exact_alarms() -> jboolean,
+        fn cancel(intent: PendingIntent),
+        fn set_exact_and_allow_while_idle(kind: jint, at: jlong, intent: PendingIntent),
+        fn set_window(kind: jint, start: jlong, length: jlong, intent: PendingIntent),
+    },
+}
+
 bind! { PendingIntent => "android.app.PendingIntent",
     methods {
         static fn get_activity(context: Context, code: jint, intent: Intent, flags: jint) -> PendingIntent,

@@ -3,6 +3,7 @@
 //! own account, and nobody else sees it.
 
 use aulora_api::{
+    Id,
     connections::Service,
     github::{File, Filter, Item, Kind as Sort, Repository},
 };
@@ -447,13 +448,18 @@ impl Seen<'_> {
             list.row(&format!("letter {op}"), "Your comment", words);
             self.text(&format!("letter {op}"), body, list);
             if matches!(letter.standing, Standing::Refused(_)) {
-                let again = self.act(Act::TryAgain(op.clone()));
-                list.tap(&format!("again {op}"), "Try again", "", again, "Send");
-                let gone = self.act(Act::GiveUp(op.clone()));
-                let row = list.tap(&format!("gone {op}"), "Discard", "", gone, "Discard");
-                row.is_danger = true;
+                self.refused(op, list);
             }
         }
+    }
+
+    /// What someone can do with something that GitHub or Google didn't take.
+    pub(super) fn refused(&self, op: &Id, list: &mut List<'_>) {
+        let again = self.act(Act::TryAgain(op.clone()));
+        list.tap(&format!("again {op}"), "Try again", "", again, "Send");
+        let gone = self.act(Act::GiveUp(op.clone()));
+        let row = list.tap(&format!("gone {op}"), "Discard", "", gone, "Discard");
+        row.is_danger = true;
     }
 
     /// The changed files of a pull request.

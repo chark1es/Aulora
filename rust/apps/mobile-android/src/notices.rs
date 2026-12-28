@@ -61,6 +61,7 @@ static WAITING: Mutex<Waiting> = Mutex::new(Waiting {
 
 const PERMISSION: &str = "android.permission.POST_NOTIFICATIONS";
 const NOTIFICATION_SERVICE: &str = "notification";
+const ALARM_SERVICE: &str = "alarm";
 /// The two of 1.x, so that whatever someone changed there still counts. An older relay names
 /// them too.
 const MESSAGES: &str = "default";
@@ -73,6 +74,12 @@ const EXTRA_ID: &str = "notice";
 const EXTRA_PLACE: &str = "place";
 /// Only with the button that answers a call.
 const EXTRA_ANSWER: &str = "answer";
+/// Only with a notice that is shown at a moment: its words, and what it belongs to.
+const EXTRA_TITLE: &str = "title";
+const EXTRA_BODY: &str = "body";
+const EXTRA_GROUP: &str = "group";
+/// Such a one may be heard.
+const EXTRA_CUE: &str = "cue";
 const EXTRA_SERVER: &str = "serverId";
 const EXTRA_WAKE: &str = "messageId";
 /// The one notice for everything that the server couldn't be asked about.
@@ -91,6 +98,10 @@ const FLAG_INSISTENT: jint = 0x4;
 const GROUP_ALERT_SUMMARY: jint = 1;
 const TYPE_RINGTONE: jint = 1;
 const USAGE_NOTIFICATION_RINGTONE: jint = 6;
+/// Wakes the phone, by the clock that it shows.
+const RTC_WAKEUP: jint = 0;
+/// Android 12 and later take no shorter one.
+const WINDOW: i64 = 10 * 60_000;
 const SHOW_TIME_AND_DAY: jint = 0x1 | 0x2 | 0x10;
 
 /// From any thread. The main one takes it soon, and starts the app for it if it has to.
@@ -269,6 +280,12 @@ pub fn carry_out(env: &mut Env, app: &App, alert: Alert) -> Result<()> {
     match alert {
         Alert::Hide(id) => hide(env, context, &id),
         Alert::Show(notice) => show(env, context, &notice),
+        Alert::Later(at, notice) => show_later(env, context, at, &notice),
+        Alert::TakeBack(id) => {
+            let reminder = reminds(env, context, &id, &[])?;
+            alarms(env, context)?.cancel(env, &reminder)?;
+            hide(env, context, &id)
+        }
         Alert::Done(wake, outcome) => {
             let said = if outcome == Outcome::Unreachable {
                 show_unknown(env, context)
@@ -414,7 +431,72 @@ fn leads<'local, T: Reference>(
     Ok(intent)
 }
 
-fn show(env: &mut Env, context: &Context, notice: &Notice) -> Result<()> {
+fn alarms<'local>(env: &mut Env<'local>, context: &Context) -> Result<AlarmManager<'local>> {
+    let name = env.new_string(ALARM_SERVICE)?;
+    let service = context.get_system_service(env, &name)?;
+    env.cast_local::<AlarmManager>(service)
+}
+
+/// What an alarm sends to [`due`]. One for the same notice replaces the one before.
+fn reminds<'local>(
+    env: &mut Env<'local>,
+    context: &Context,
+    id: &str,
+    extras: &[(&str, &str)],
+) -> Result<PendingIntent<'local>> {
+    let intent = leads::<NoticeReceiver>(env, context, &format!("later {id}"), extras)?;
+    PendingIntent::get_broadcast(env, context, 0, &intent, FLAGS)
+}
+
+/// Android shows nothing by itself at a moment. It wakes [`NoticeReceiver`], which does.
+fn show_later(env: &mut Env, context: &Context, at: i64, notice: &Notice) -> Result<()> {
+    let place = serde_json::to_string(&notice.place).unwrap_or_default();
+    let mut extras = vec![
+        (EXTRA_ID, notice.id.as_str()),
+        (EXTRA_PLACE, &place),
+        (EXTRA_TITLE, &notice.title),
+        (EXTRA_BODY, &notice.body),
+        (EXTRA_GROUP, &notice.group),
+    ];
+    if notice.cue.is_some() {
+        extras.push((EXTRA_CUE, "yes"));
+    }
+    let reminder = reminds(env, context, &notice.id, &extras)?;
+    let alarms = alarms(env, context)?;
+    // Before Android 12 everybody may. Later the person can take it back, and from Android 14 on
+    // nobody has it at first.
+    if !since(31) || alarms.can_schedule_exact_alarms(env)? {
+        alarms.set_exact_and_allow_while_idle(env, RTC_WAKEUP, at, &reminder)
+    } else {
+        // Rather too early than too late: the words say when the event is.
+        alarms.set_window(env, RTC_WAKEUP, at - WINDOW, WINDOW, &reminder)
+    }
+}
+
+/// The notice that is to be shown now, if this intent is from [`show_later`]. Only this app can
+/// send one to its receiver.
+pub fn due(env: &mut Env, intent: &Intent) -> Result<Option<Notice>> {
+    let (Some((id, Some(place))), Some(title)) =
+        (named(env, intent)?, extra(env, intent, EXTRA_TITLE)?)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Notice {
+        id,
+        // It only matters while the app runs, and the ID says it too.
+        account: 0,
+        kind: Kind::Own,
+        place,
+        title,
+        body: extra(env, intent, EXTRA_BODY)?.unwrap_or_default(),
+        when: None,
+        group: extra(env, intent, EXTRA_GROUP)?.unwrap_or_default(),
+        cue: extra(env, intent, EXTRA_CUE)?.map(|_| Cue::Mention),
+        until: None,
+    }))
+}
+
+pub fn show(env: &mut Env, context: &Context, notice: &Notice) -> Result<()> {
     let manager = manager(env, context)?;
     let channel = channel(env, &manager, notice.kind)?;
     let place = serde_json::to_string(&notice.place).unwrap_or_default();

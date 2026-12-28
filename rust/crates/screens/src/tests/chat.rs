@@ -3,6 +3,7 @@
 mod alerts;
 mod arriving;
 mod board;
+mod calendar;
 mod calling;
 mod camera;
 mod channels;

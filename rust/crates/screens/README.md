@@ -35,7 +35,7 @@ desktop has its own screens.
 | [`tuning`](src/tuning.rs) | What someone chose for calls on this phone, and what the app keeps of it |
 | [`review`](src/review.rs) | A workspace without a server, for whoever reviews the app for a store |
 | [`licences`](src/licences.rs) | What others made that is in the app |
-| [`services`](src/services/mod.rs) | Planned meetings, GitHub, and the accounts at other services |
+| [`services`](src/services/mod.rs) | Planned meetings, the calendar, GitHub, and the accounts at other services |
 | [`account`](src/account/mod.rs), [`setting`](src/setting.rs) | One's own account, and the state of all settings |
 | [`log`](src/log.rs) | What went wrong on this phone |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
@@ -363,6 +363,23 @@ browser, and another one with the name of the account after it. Nothing is conne
   A row with a link opens it.
 - **A comment** is a draft in the sealed store. After that it stands below the others as not sent, until GitHub has it.
 - **Names of repositories** are never in `Client::place`, because that goes into a plain file.
+
+- **What a link to GitHub leads to** stands below its message, in `Said::cards`, for whoever may see it. Someone who
+  writes such a link is asked before others see its title.
+
+## The calendar
+
+It is in the same module too: the person's own events at Google and the meetings between them, by day. Only they see it.
+
+- **Every view is a list.** `Shape::title` says which days it shows. `use_zone` decides where a day begins.
+- **An event** is named by one of its days and by a mark, which says nothing about it. So its page may be in
+  `Client::place`, and in the address of a notice.
+- **The form** works as the one for a meeting: three fields, and rows for the rest. Its draft is in the sealed store. What
+  is saved goes through the outbox, also without a connection, and stands in the calendar until Google has it.
+- **Reminders** are for the system, because nobody else shows them while the app is stopped. `Alert::Later` gives one
+  for a moment and `Alert::TakeBack` takes it away, whenever the event, the settings for notices or the zone change. They
+  reach about two days ahead, so a phone on which nobody opens Aulora for longer says nothing. Meetings have none: the
+  server announces those.
 
 ## Notices
 

@@ -39,6 +39,7 @@ pub(crate) type Fits = fn(&Pane) -> bool;
 /// Those that this version has, in the order of their rows, with their names.
 const READY: &[(Section, &str, Opens)] = &[
     (Section::Meetings, "Meetings", services::open_meetings),
+    (Section::Calendar, "Calendar", services::open_calendar),
     (Section::Github, "GitHub", services::open_github),
     (Section::Board, "Boards", |account| {
         Action::Board(account, board::Act::Open(board::Pane::List))

@@ -49,7 +49,7 @@ impl Seen<'_> {
     }
 
     /// Asks before the browser opens, with what the person gets and what Aulora may do then.
-    fn connecting(&self, service: Service, access: Access, word: &str) -> Action {
+    pub(super) fn connecting(&self, service: Service, access: Access, word: &str) -> Action {
         let ask = Ask {
             title: match word {
                 "Connect" => format!("Connect {}?", name(service)),

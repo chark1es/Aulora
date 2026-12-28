@@ -250,6 +250,7 @@ pub enum Spot {
     Past(u64),
     GitHub(u64),
     Repositories(u64),
+    Calendar(u64),
     /// Where something from another app goes.
     Sharing,
     /// Unsent messages of 1.x: this account's, or everybody's.
@@ -273,7 +274,8 @@ impl Spot {
             | Self::Meetings(number)
             | Self::Past(number)
             | Self::GitHub(number)
-            | Self::Repositories(number) => Some(number),
+            | Self::Repositories(number)
+            | Self::Calendar(number) => Some(number),
             Self::Earlier(number) => number,
         }
     }

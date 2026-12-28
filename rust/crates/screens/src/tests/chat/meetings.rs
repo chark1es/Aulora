@@ -16,7 +16,7 @@ const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const FORM: Paper = Paper::Services(Text::Meeting);
 
-fn meeting(name: &str, from: i64) -> Value {
+pub(super) fn meeting(name: &str, from: i64) -> Value {
     json!({
         "id": name, "title": name, "description": "", "startsAt": from, "durationMinutes": 30,
         "leadMinutes": 5, "opensAt": from - 5 * MINUTE, "endsAt": from + 30 * MINUTE,
