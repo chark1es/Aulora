@@ -12,7 +12,8 @@ type Edit = fn(&mut Package, &mut Value);
 
 /// What the check says about an export. It must leave the database alone.
 async fn refusal(world: &World, digest: &str) -> String {
-    let error = world.import(&real(digest)).await.err().expect("no refusal");
+    let result = world.import(&real(digest)).await;
+    let error = result.expect_err("no refusal");
     assert!(world.untouched().await, "{error:#}");
     error.to_string()
 }
