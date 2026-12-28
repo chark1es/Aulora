@@ -206,7 +206,9 @@ test("a deletion that failed costs no draft when the session ends later", async 
       page.send(JSON.stringify({ type: "failed", op, error }));
     });
   });
-  const place = `/chat/${await newChannel("still-here")}`;
+  const channel = await newChannel("still-here");
+  const { name } = await theo.ask("access.channel", { channel });
+  const place = `/chat/${channel}`;
   const page = await theo.open(place);
   await rail(page).getByRole("link", { name: "Settings" }).click();
   await view(page).getByRole("button", { name: "Delete account" }).click();
@@ -225,9 +227,49 @@ test("a deletion that failed costs no draft when the session ends later", async 
   await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
   await expect(page.getByText(/while your account was being deleted/)).toHaveCount(0);
   await signIn(page, theo);
-  await expect(heading(page)).toHaveText("Chat", { timeout: 30_000 });
-  await page.goto(place);
+  // They go on where they were.
+  await expect(heading(page)).toHaveText(name, { timeout: 30_000 });
   await expect(composer(page)).toHaveValue("a private draft");
+});
+
+test("whoever signs in where someone's session ended sees nothing of them", async ({
+  browser,
+  contextOptions,
+  member,
+  newChannel,
+}) => {
+  const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
+  const channel = await newChannel("moving-out", [theo]);
+  const { name } = await theo.ask("access.channel", { channel });
+  const place = `/chat/${channel}`;
+  const page = await theo.open(place);
+  await expect(page).toHaveTitle(`${name} · Aulora`);
+  await composer(page).fill("a private draft");
+  await page.waitForTimeout(1_000);
+  const other = new Person(await browser.newContext(contextOptions));
+  await become(other, theo);
+  await other.run("identity.revoke_others");
+  await other.context.close();
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  // The browser's tab doesn't name the channel either.
+  await expect(page).toHaveTitle("Aulora");
+  await expect(page.getByText(name)).toHaveCount(0);
+
+  await signIn(page, nora);
+  await expect(heading(page)).toHaveText("Chat", { timeout: 30_000 });
+  await expect(page).toHaveTitle("Chat · Aulora");
+  expect(page.url()).not.toContain(channel);
+  await expect(page.getByText(name)).toHaveCount(0);
+  // Also not with the address, for somebody who isn't in there.
+  await page.goto(place);
+  await expect(heading(page)).toHaveText("Not available", { timeout: 30_000 });
+  await expect(page.getByText(name)).toHaveCount(0);
+  await expect(page.getByText("a private draft")).toHaveCount(0);
+
+  // It waits for the one who wrote it.
+  await become(theo, theo);
+  await page.goto(place);
+  await expect(composer(page)).toHaveValue("a private draft", { timeout: 30_000 });
 });
 
 test("every tab signs out and in together", async ({ member }) => {
