@@ -1,7 +1,8 @@
 //! Database roles, and running Postgres's own tools.
+use super::replaced::{BEFORE, FAILED, set_aside};
 use crate::{Env, modules, prepare_database};
 use anyhow::{Context, bail, ensure};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
 use url::Url;
 
@@ -117,12 +118,21 @@ impl Connection {
 
 /// Runs one statement whose names and values Postgres itself quotes.
 pub(super) async fn quoted(pool: &PgPool, template: &str, values: &[&str]) -> anyhow::Result<()> {
+    quoted_in(&mut *pool.acquire().await?, template, values).await
+}
+
+/// The same in a transaction.
+pub(super) async fn quoted_in(
+    db: &mut PgConnection,
+    template: &str,
+    values: &[&str],
+) -> anyhow::Result<()> {
     let sql: String = sqlx::query_scalar("SELECT format($1::text, VARIADIC $2::text[])")
         .bind(template)
         .bind(values)
-        .fetch_one(pool)
+        .fetch_one(&mut *db)
         .await?;
-    sqlx::raw_sql(&sql).execute(pool).await?;
+    sqlx::raw_sql(&sql).execute(db).await?;
     Ok(())
 }
 
@@ -284,6 +294,18 @@ pub(super) async fn setup(env: &Env) -> anyhow::Result<()> {
         if database_exists(&admin, &name).await? {
             accounts.close(&admin, &name).await?;
         } else {
+            // An empty one in its place would look like a new server.
+            for kind in [BEFORE, FAILED] {
+                if let Some(kept) = set_aside(&admin, &format!("{name}{kind}"), None)
+                    .await?
+                    .pop()
+                {
+                    bail!(
+                        "the database {name} is gone, and {kept} is still there from before a \
+                         restore. Nothing was created. Run auloractl restore --undo to go back to it"
+                    );
+                }
+            }
             accounts.create(&admin, &name).await?;
         }
         admin.close().await;

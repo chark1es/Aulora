@@ -222,6 +222,45 @@ async fn the_list_has_the_threads_that_concern_someone() {
     server.close().await;
 }
 
+/// What someone else says in a thread that the reader has nothing to do with.
+#[tokio::test(flavor = "multi_thread")]
+async fn replies_in_other_threads_can_be_asked_for() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let loose = async |after: Option<i64>| {
+        let channel = id("general");
+        let found = ask(&server, "theo", GetLooseReplies { channel, after }).await?;
+        let texts = bodies(&found.messages).join(" ");
+        Ok::<_, aulora_backend::Error>((texts, found.seq))
+    };
+    let nothing = |seq| (String::new(), seq);
+    assert_eq!(loose(None).await.unwrap(), nothing(0));
+    let root = say(&server, "mira", "general", "root").await;
+    let own = say(&server, "theo", "general", "own").await;
+    run(&server, "mod", reply(&root, "one")).await.unwrap();
+    // This one they follow.
+    run(&server, "mod", reply(&own, "to theo")).await.unwrap();
+    let gone = run(&server, "mod", reply(&root, "oops")).await.unwrap();
+    run(&server, "mod", delete(&gone)).await.unwrap();
+    let last = run(&server, "mira", reply(&root, "two")).await.unwrap();
+    let all = ("one two".to_owned(), last.seq);
+    assert_eq!(loose(Some(0)).await.unwrap(), all);
+    // The first question only says where to begin.
+    assert_eq!(loose(None).await.unwrap(), nothing(last.seq));
+    assert_eq!(loose(Some(last.seq)).await.unwrap(), nothing(last.seq));
+    // Nothing of a thread that they left.
+    let leave = FollowThread {
+        thread: root.id.clone(),
+        following: false,
+    };
+    run(&server, "theo", leave).await.unwrap();
+    assert!(loose(Some(0)).await.unwrap().0.is_empty());
+    without(&server, &[Permission::ReadHistory]).await;
+    assert_eq!(code(loose(Some(0)).await), Code::Denied);
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_list_comes_in_pages() {
     let Some(server) = workspace().await else {

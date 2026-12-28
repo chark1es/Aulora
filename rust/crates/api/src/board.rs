@@ -224,6 +224,9 @@ pub struct Comment {
     pub at: i64,
     /// Later than `at` once it was edited.
     pub updated_at: i64,
+    /// Goes up with every edit. What a device kept from before there was one has none.
+    #[serde(default)]
+    pub revision: i64,
 }
 
 /// `comment` is `None` once it is deleted.
@@ -282,6 +285,17 @@ pub struct CardHit {
 
 /// `next` is set while there are cards that weren't looked at yet, also if
 /// this page found nothing.
+/// Cards in one [`CardTitles`].
+pub const MAX_TITLES: usize = 200;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardTitle {
+    pub card: Id,
+    pub board: Id,
+    pub title: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardPage {
@@ -459,9 +473,12 @@ requests! { Command:
         #[serde(default)]
         mentions: Vec<Id>,
     }
-    /// The caller's own, or with `ManageKanban` anyone's.
-    EditComment("board.edit_comment") -> () {
+    /// The caller's own, or with `ManageKanban` anyone's. Returns the new revision. If
+    /// someone else changed it since `revision`, nothing is saved and the answer is a
+    /// conflict.
+    EditComment("board.edit_comment") -> i64 {
         comment: Id,
+        revision: i64,
         body: String,
     }
     /// The caller's own, or with `ManageKanban` anyone's.
@@ -494,6 +511,11 @@ impl UpdateCard {
 requests! { Query:
     GetCard("board.card") -> Card {
         card: Id,
+    }
+    /// What these cards are called, for a list that has only their IDs. Those that the caller
+    /// can't see are left out. At most [`MAX_TITLES`].
+    CardTitles("board.titles") -> Vec<CardTitle> {
+        cards: Vec<Id>,
     }
     Comments("board.comments") -> CommentPage {
         card: Id,

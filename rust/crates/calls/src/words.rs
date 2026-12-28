@@ -108,6 +108,8 @@ pub fn notice(view: &CallView) -> Option<&'static str> {
 /// with a way to stay.
 pub const ALONE: &str = "You’re alone here, so the call ends soon.";
 
+pub use aulora_client_calls::UNRUNG;
+
 /// Before someone leaves a call to join another one.
 pub const SWITCH: &str = "You’re in another call. Joining this one leaves it.";
 

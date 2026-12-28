@@ -469,3 +469,31 @@ async fn passwords_can_be_switched_off_everywhere() {
         .refused("denied");
     world.server.close().await;
 }
+
+/// It matters most on the evening of a move, when everybody signs in again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_cant_keep_somebody_from_signing_in() {
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    let sign_in = async |from: &str, password: &str| {
+        let wire = json!({"email": OWNER, "password": password});
+        let request = world.request(path::SIGN_IN, &wire);
+        world.send(request.header("x-forwarded-for", from)).await
+    };
+    for _ in 0..10 {
+        sign_in("203.0.113.9", "wrong").await.refused("invalid");
+    }
+    assert_eq!(sign_in("203.0.113.9", PASSWORD).await.status, 429);
+    sign_in("198.51.100.7", PASSWORD).await.ok();
+    // Somebody with many addresses is slowed down as well, after 200 tries. Checking so many
+    // passwords would take long, so this leaves out most of them.
+    sign_in("192.0.2.1", "wrong").await.refused("invalid");
+    world
+        .sql("UPDATE rate_limits SET tokens = 1 WHERE tokens = 199")
+        .await
+        .unwrap();
+    sign_in("192.0.2.2", "wrong").await.refused("invalid");
+    assert_eq!(sign_in("192.0.2.3", "wrong").await.status, 429);
+    world.server.close().await;
+}

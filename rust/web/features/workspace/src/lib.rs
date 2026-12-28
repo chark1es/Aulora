@@ -6,13 +6,18 @@ mod admin;
 pub mod asked;
 mod bans;
 mod blocked;
+mod categories;
 mod channels;
+mod dialogs;
+mod emoji;
+mod emoji_picker;
 mod features;
 mod invites;
 mod join;
 mod log;
 mod model;
 mod naming;
+mod order;
 mod people;
 mod permissions;
 mod picker;
@@ -20,15 +25,18 @@ mod roles;
 mod text;
 mod why;
 pub use admin::{Admin, administration, comings, pages, places_with};
-pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
-pub use join::Invitation;
+pub use dialogs::{LateDialog, choose_people, dialog, late};
+pub use emoji::{EmojiParts, EmojiPicker, emojis};
+pub use emoji_picker::{emoji_list, emoji_picker};
+pub use join::{Invitation, join};
 pub use model::{Standing, Workspace, chat_stream, workspace};
 pub use naming::{Naming, Suggestions};
-pub use people::{People, Presence};
-pub use picker::{NewConversation, PeoplePicker};
+pub use order::LOOSE;
+pub use people::{OwnStatus, People, Presence};
+pub use picker::{Finder, talk_to};
 pub use text::{body, document, named};
 
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Part, Shell, later_in};
 use aulora_web_ui::Show;
 use leptos::{prelude::*, task::spawn_local};
 
@@ -47,9 +55,11 @@ fn day_end(day: &str) -> Option<i64> {
     at.is_finite().then_some(at as i64)
 }
 
-/// Once, after `aulora_web_identity::begin`.
-pub fn begin(shell: Shell) {
-    model::begin(shell);
+/// Once, after `aulora_web_identity::begin`. `dialogs` is the part that draws
+/// [`dialog`], and `join` the one that draws [`join`](join()).
+pub fn begin(shell: Shell, dialogs: Part, join: Part, emojis: EmojiParts) {
+    model::begin(shell, dialogs, join);
+    emoji::begin(shell, emojis);
 }
 
 /// Above every view.
@@ -72,9 +82,23 @@ pub fn for_members(shell: Shell, view: impl Fn() -> AnyView + Send + Sync + 'sta
     let standing = workspace().standing();
     // A memo, so that a view isn't built again for the same standing.
     let standing = Memo::new(move |_| standing.get());
+    // Until now the heading was that of the page that waits, and the browser's tab has it.
+    Effect::new(move |_| {
+        standing.track();
+        shell.retitle();
+    });
     (move || match standing.get() {
         Standing::Member => view(),
-        Standing::Outside => join::join(shell),
+        // Most accounts see this once.
+        Standing::Outside => later_in(shell, workspace().join, None, |inside| {
+            view! {
+                <div class="page">
+                    <h1>"Join the workspace"</h1>
+                    {inside}
+                </div>
+            }
+            .into_any()
+        }),
         Standing::Unknown => view! {
             <div class="page">
                 <h1>"Aulora"</h1>

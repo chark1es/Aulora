@@ -9,6 +9,43 @@ fn seqs(messages: &[Message]) -> Vec<i64> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_channels_head_moves_with_everything_that_can_be_found() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let head = async |user: &str, channel: &str| {
+        let heads = ask(&server, user, Heads {}).await.unwrap();
+        let mut own = heads.into_iter().filter(|one| one.channel == id(channel));
+        own.next().map(|one| one.head)
+    };
+    // Nothing was ever said there.
+    assert_eq!(head("theo", "random").await, Some(0));
+    let mut last = 0;
+    let mut moved = async |what: &str| {
+        let now = head("theo", "general").await.unwrap();
+        assert!(now > last, "{what}: {now} after {last}");
+        last = now;
+    };
+    let first = say(&server, "mira", "general", "one").await;
+    moved("a message").await;
+    let answer = run(&server, "theo", reply(&first, "two")).await.unwrap();
+    moved("a reply").await;
+    let edit = Edit {
+        message: first.id.clone(),
+        body: "three".into(),
+    };
+    run(&server, "mira", edit).await.unwrap();
+    moved("an edit").await;
+    run(&server, "theo", delete(&answer)).await.unwrap();
+    moved("a deletion").await;
+    // Whoever can't read a channel doesn't hear that something happens there.
+    say(&server, "mira", "secret", "x").await;
+    assert!(head("mira", "secret").await > Some(0));
+    assert_eq!(head("theo", "secret").await, None);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn windows_fit_together_without_a_gap() {
     let Some(server) = workspace().await else {
         return;
@@ -103,10 +140,18 @@ async fn a_link_leads_to_a_message_and_what_surrounds_it() {
     assert_eq!(place.window.messages[20].id, sent[30].id);
 
     run(&server, "mira", delete(&sent[30])).await.unwrap();
-    for gone in [&sent[30], &answer] {
-        let refused = ask(&server, "theo", locate(gone)).await;
-        assert_eq!(code(refused), Code::NotFound);
-    }
+    let refused = ask(&server, "theo", locate(&sent[30])).await;
+    assert_eq!(code(refused), Code::NotFound);
+    // What others said about it can still be read, and so it can be found too.
+    let place = ask(&server, "theo", locate(&answer)).await.unwrap();
+    assert_eq!(place.message.body.as_deref(), Some("yes"));
+    let root = place.root.unwrap();
+    assert_eq!((root.id, root.body), (sent[30].id.clone(), None));
+    assert!(root.deleted_at.is_some());
+    assert_eq!(place.window.messages[20].id, sent[30].id);
+    run(&server, "theo", delete(&answer)).await.unwrap();
+    let refused = ask(&server, "theo", locate(&answer)).await;
+    assert_eq!(code(refused), Code::NotFound);
     let private = say(&server, "mira", "secret", "x").await;
     let refused = ask(&server, "theo", locate(&private)).await;
     assert_eq!(code(refused), Code::NotFound);

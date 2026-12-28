@@ -5,6 +5,8 @@ use aulora_api::files::{DriveLink, Gap, LinkState, LinkStep};
 /// their own.
 const AUDIENCE: &str = "the file's audience changed: review it";
 const PICK_AGAIN: &str = "pick this file again in Drive to go on";
+/// Only connecting that account again brings it back.
+const DISCONNECTED: &str = "the grant was disconnected";
 /// A save of which nobody knows whether Drive has it.
 const UNCERTAIN: &str = "G8";
 
@@ -16,15 +18,21 @@ pub enum Standing {
     Synced,
     /// It goes on, and a version is missing or in doubt.
     Gaps,
-    /// It waits for somebody.
+    /// It waits for somebody, or for both sides to be the same again.
     Waiting,
+    /// The account isn't connected any more.
     Stopped,
+}
+
+fn because(link: &DriveLink, why: &str) -> bool {
+    link.reasons.iter().any(|reason| reason == why)
 }
 
 pub fn standing(link: &DriveLink) -> Standing {
     match link.state {
-        LinkState::Stopped => Standing::Stopped,
-        LinkState::Blocked => Standing::Waiting,
+        LinkState::Stopped if because(link, DISCONNECTED) => Standing::Stopped,
+        // Nothing moves until a person has done something, or only pulls go on.
+        LinkState::Stopped | LinkState::Blocked => Standing::Waiting,
         LinkState::Active if link.gaps.iter().any(|gap| !gap.reviewed) => Standing::Gaps,
         LinkState::Active => Standing::Synced,
     }
@@ -44,25 +52,34 @@ pub enum Offer {
 
 /// What can be done about the link as a whole. The first one is what its reasons ask for.
 pub fn offers(link: &DriveLink, can_edit: bool) -> Vec<Offer> {
-    if !can_edit || link.state == LinkState::Stopped {
+    if !can_edit || because(link, DISCONNECTED) {
         return Vec::new();
     }
-    let because = |why: &str| link.reasons.iter().any(|reason| reason == why);
-    if because(PICK_AGAIN) {
+    if because(link, PICK_AGAIN) {
         return vec![Offer::Pick];
     }
+    // Only a stopped link waits for a person. Whatever else is open closes by itself.
+    if link.state != LinkState::Stopped {
+        return vec![Offer::Step(LinkStep::Retry)];
+    }
     let mut all = Vec::new();
-    if because(AUDIENCE)
+    if because(link, AUDIENCE)
         && let Some(audience) = link.audience.clone()
     {
         all.push(Offer::Step(LinkStep::Approve { audience }));
     }
-    let others = link.reasons.iter().any(|reason| reason != AUDIENCE);
-    if link.state == LinkState::Blocked && others {
+    // A save that nobody is sure of has a button beside its version.
+    let of_file = |reason: &String| reason != AUDIENCE && !reason.starts_with(UNCERTAIN);
+    if link.reasons.iter().any(of_file) {
         all.push(Offer::Step(LinkStep::Resume));
     }
-    all.push(Offer::Step(LinkStep::Retry));
     all
+}
+
+/// Other people can use the file now, and only the person whose Google account the link uses can
+/// agree to them. The server gives nobody else an audience, so say whom it waits for.
+pub fn waits_for_holder(link: &DriveLink) -> bool {
+    link.audience.is_none() && because(link, AUDIENCE)
 }
 
 /// What can be done about one version that is missing or in doubt.
@@ -82,6 +99,24 @@ pub fn gap_offers(gap: &Gap, can_edit: bool) -> Vec<Offer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_whose_account_it_is_can_agree_to_new_people() {
+        let mut waiting = link(LinkState::Stopped, &[AUDIENCE]);
+        let approves = |link: &DriveLink| {
+            let all = offers(link, true);
+            all.iter()
+                .any(|it| matches!(it, Offer::Step(LinkStep::Approve { .. })))
+        };
+        assert!(approves(&waiting) && !waits_for_holder(&waiting));
+        waiting.audience = None;
+        assert!(!approves(&waiting) && waits_for_holder(&waiting));
+        let other = link(LinkState::Stopped, &["the Drive file moved"]);
+        assert!(!waits_for_holder(&DriveLink {
+            audience: None,
+            ..other
+        }));
+    }
 
     fn link(state: LinkState, reasons: &[&str]) -> DriveLink {
         DriveLink {
@@ -120,15 +155,24 @@ mod tests {
             steps.collect::<Vec<_>>()
         };
         assert_eq!(of(&link(LinkState::Active, &[])), ["retry"]);
-        let audience = link(LinkState::Blocked, &[AUDIENCE]);
-        assert_eq!(of(&audience), ["approve a1", "retry"]);
-        let moved = link(LinkState::Blocked, &["the Drive file moved"]);
-        assert_eq!(of(&moved), ["resume", "retry"]);
+        let audience = link(LinkState::Stopped, &[AUDIENCE]);
+        assert_eq!(of(&audience), ["approve a1"]);
+        let moved = link(LinkState::Stopped, &["the Drive file moved"]);
+        assert_eq!(of(&moved), ["resume"]);
+        let both = link(LinkState::Stopped, &[AUDIENCE, "the Drive file moved"]);
+        assert_eq!(of(&both), ["approve a1", "resume"]);
+        let unsure = link(LinkState::Stopped, &["G8: complete bytes, uncommitted"]);
+        assert!(of(&unsure).is_empty());
+        let diverged = link(LinkState::Blocked, &["diverged"]);
+        assert_eq!(of(&diverged), ["retry"]);
         // Nothing else helps before that.
-        let away = link(LinkState::Blocked, &[AUDIENCE, PICK_AGAIN]);
+        let away = link(LinkState::Stopped, &[AUDIENCE, PICK_AGAIN]);
         assert_eq!(of(&away), ["pick"]);
         assert!(offers(&away, false).is_empty());
-        assert!(of(&link(LinkState::Stopped, &["the grant was disconnected"])).is_empty());
+        let ended = link(LinkState::Stopped, &[DISCONNECTED]);
+        assert!(of(&ended).is_empty());
+        assert_eq!(standing(&ended), Standing::Stopped);
+        assert_eq!(standing(&moved), Standing::Waiting);
     }
 
     #[test]

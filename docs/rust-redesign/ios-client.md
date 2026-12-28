@@ -140,7 +140,8 @@ picture-in-picture, but the owner wants every feature. Each part is a pull reque
 4. **Picture-in-picture** while another app is in front. It opens by itself for whoever leaves the app while they see
    the call, and with a button. It shows what is in front, or a shared screen, or the first other person with a camera,
    and nothing else is loaded meanwhile. The own camera stays off there. iOS wouldn't let it film either, without the
-   background mode "voip" or a permission from Apple.
+   background mode "voip" or a permission from Apple. Without `Workspace::pip_video_enabled` there is no such window, and
+   an open one closes.
 5. **Sharing the phone's screen.** See [the proposal](#sharing-the-screen), which the owner decides on first.
 
 Two rules for the pictures of calls, from a freeze on the desktop. `aulora_screens::seeing` keeps both, for both phones,

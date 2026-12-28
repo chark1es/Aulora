@@ -515,6 +515,7 @@ pub(crate) struct Reseal {}
 
 impl Job for Reseal {
     const KIND: &'static str = "keys.reseal";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const EVERY: Option<Duration> = Some(Duration::from_secs(60));
     /// An outage of the storage or of a key manager can last. It never gives up.
     const ATTEMPTS: i32 = i32::MAX;

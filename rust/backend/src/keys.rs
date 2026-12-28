@@ -255,18 +255,14 @@ pub(crate) async fn follow(server: Weak<Inner>, settings: Settings) {
         let Some(active) = active.map(|key| key.version.clone()) else {
             continue;
         };
-        if state.keys().active_version().as_ref() == Some(&active) {
-            continue;
-        }
         let Ok(providers) = providers(&settings) else {
             continue;
         };
-        let fresh = Keyring::load(&providers, &records).await.readiness();
-        let mut fresh = fresh.into_iter();
-        if fresh.any(|key| key.version == active && key.state == KeyState::Ready) {
-            state.keys().refresh(&providers, &records).await;
-            eprintln!("new data is sealed with encryption key version {active} now");
-        } else if told.as_ref() != Some(&active) {
+        if catch_up(state.keys(), &providers, &records, &active).await {
+            continue;
+        }
+        if state.keys().active_version().as_ref() != Some(&active) && told.as_ref() != Some(&active)
+        {
             eprintln!(
                 "encryption key version {active} is active, and this server was started without \
                  it. Restart it with the new settings. Until then it seals with the old key"
@@ -274,6 +270,32 @@ pub(crate) async fn follow(server: Weak<Inner>, settings: Settings) {
             told = Some(active);
         }
     }
+}
+
+fn is_ready(ring: &Keyring, version: &str) -> bool {
+    let mut keys = ring.readiness().into_iter();
+    keys.any(|key| key.version == version && key.state == KeyState::Ready)
+}
+
+/// Seals with `active` from now on, if its key is here. Says whether it does. The key that
+/// was checked is the one that is used: its manager could be away when asked again. If the
+/// ring names a version whose key it doesn't have, this gets it.
+async fn catch_up(
+    ring: &Keyring,
+    providers: &Providers,
+    records: &[VersionRecord],
+    active: &str,
+) -> bool {
+    if ring.active_version().as_deref() == Some(active) && is_ready(ring, active) {
+        return true;
+    }
+    let fresh = Keyring::load(providers, records).await;
+    if !is_ready(&fresh, active) {
+        return false;
+    }
+    ring.adopt(fresh);
+    eprintln!("new data is sealed with encryption key version {active} now");
+    true
 }
 
 /// Sends the requests of key managers like every other outbound request.
@@ -423,4 +445,58 @@ pub(crate) async fn rotate_to(state: &crate::State, env: &crate::Env) -> anyhow:
     let providers = Providers::from_env(&lookup, &remote)?;
     rotate(state.keys(), &providers, &PgRegistry(state.pool().clone())).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::support;
+    use aulora_crypto::{Context, KeyProvider, Local, RootKey};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A key manager that can be away.
+    struct Manager {
+        key: Local,
+        away: AtomicBool,
+    }
+
+    impl KeyProvider for Manager {
+        fn kind(&self) -> ProviderKind {
+            ProviderKind::Vault
+        }
+        fn unwrap_root(&self) -> BoxFuture<'_, Result<RootKey, ProviderError>> {
+            if self.away.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(ProviderError::Status(503)) });
+            }
+            self.key.unwrap_root()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ring_without_its_active_key_gets_it_once_the_manager_is_back() {
+        let Some(server) = support::server(vec![]).await else {
+            return;
+        };
+        let records = PgRegistry(server.state.pool().clone()).list().await;
+        let records = records.unwrap();
+        let active = server.state.keys().active_version().unwrap();
+        let root = RootKey::from_encryption_key(support::KEY).unwrap();
+        let manager = Arc::new(Manager {
+            key: Local::new(root),
+            away: AtomicBool::new(true),
+        });
+        let providers = Providers::new(active.as_str(), "kek", manager.clone());
+        let ring = Keyring::load(&providers, &records).await;
+        let seals = |ring: &Keyring| ring.seal_string(&Context::new("test").record("a"), "x");
+        // It names the right version, and that isn't enough.
+        assert_eq!(ring.active_version(), Some(active.clone()));
+        assert!(!catch_up(&ring, &providers, &records, &active).await);
+        assert!(seals(&ring).is_err());
+        manager.away.store(false, Ordering::SeqCst);
+        assert!(catch_up(&ring, &providers, &records, &active).await);
+        manager.away.store(true, Ordering::SeqCst);
+        assert!(catch_up(&ring, &providers, &records, &active).await);
+        assert!(seals(&ring).is_ok());
+        server.close().await;
+    }
 }

@@ -703,6 +703,26 @@ fn a_poor_link_gives_up_video_and_undo_restores_it() {
 }
 
 #[test]
+fn a_workspace_can_keep_the_engine_from_reducing_video() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        *rig.room.loss.lock().unwrap() = (80, 20);
+        rig.join().await;
+        rig.engine.send(Command::ReduceVideo(false));
+        rig.engine.send(Command::Camera(true));
+        rig.until("a poor link", |view| view.quality == Some(Quality::Poor))
+            .await;
+        // Long enough for one step, which takes three samples.
+        tokio::time::sleep(Duration::from_millis(3 * SAMPLE_MS + 1_000)).await;
+        let view = rig.until("the camera", |view| view.media.camera).await;
+        assert_eq!(view.reduction, Stage::Full);
+        rig.engine.send(Command::ReduceVideo(true));
+        rig.until("reducing", |view| view.reduction == Stage::Reduced)
+            .await;
+    });
+}
+
+#[test]
 fn sharing_starts_stops_and_reports_what_went_wrong() {
     limited(Clock::Real, || async {
         let mut rig = Rig::new(plain());

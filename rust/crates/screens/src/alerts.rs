@@ -371,7 +371,22 @@ impl Client {
                 self.notice = None;
                 self.panes.push(*number, Pane::ForYou);
             }
-            Action::GoTo(number, place) => return self.go_to(*number, place, now),
+            Action::GoTo(number, place, entry) => {
+                let mut out = self.go_to(*number, place, now);
+                // The chat marks its own as soon as they are read.
+                let own = ["message:", "channel:", "thread:"];
+                if !own.iter().any(|start| entry.starts_with(start)) {
+                    out.extend(self.drive(now, |notices, accounts| {
+                        notices.see(accounts, *number, entry, now)
+                    }));
+                }
+                return out;
+            }
+            Action::OlderThreads(number) => {
+                return self.drive(now, |notices, accounts| {
+                    notices.older(accounts, *number, now)
+                });
+            }
             Action::SeeAll(number) => {
                 return self.drive(now, |notices, accounts| {
                     notices.see_all(accounts, *number, now)
