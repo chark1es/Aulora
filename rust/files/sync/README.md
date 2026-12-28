@@ -134,7 +134,22 @@ failed pin or download does not.
 
 ### What a busy file costs in pins
 
-PIN-COST
+Measured in CI on 28 December 2026 over 600 synthetic files, each with 10 to 20
+saves on one day, about half of them in Drive and those in quick series of one to
+three ([`tests/ordinary.rs`](tests/ordinary.rs)):
+
+| | |
+| --- | --- |
+| Pins on a file in its busy day | 6.0 on average, median 6, p95 11, most 16 |
+| Such days until Aulora stops at 180 | 30 at the median, 16 at the p95 |
+| Pins for a revision that Aulora itself had displaced | 66 of 3,611, or 2% |
+
+The other 98% went to a save that the next save in Drive had displaced before any
+head read saw it. Drive's replies do not tell the two apart. A listing has no
+`version`, and the council ruled out times as proof. Refusing to guess is what the
+gate asks for, and it uses up a busy file's slots in weeks. After that every loss is
+a G5 on record, and sync goes on. **This needs the owner's decision.** It is in
+[the backlog](../../BACKLOG.md#drive-sync-m0d-slices-3a-and-3b).
 
 ## Two workers and the ledger
 

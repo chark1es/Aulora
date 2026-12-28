@@ -98,7 +98,7 @@ fn wanted_of(row: &PgRow) -> Result<Wanted, sqlx::Error> {
 async fn all_wanted(db: &mut PgConnection, link: &str) -> Result<Vec<Wanted>, Error> {
     let rows = sqlx::query(&format!("{WANTED} ORDER BY r.first_seq"))
         .bind(link)
-        .fetch_all(db)
+        .fetch_all(&mut *db)
         .await?;
     let rows: Vec<Wanted> = rows.iter().map(wanted_of).collect::<Result<_, _>>()?;
     needed(db, link, rows).await
@@ -133,7 +133,7 @@ pub(crate) async fn wanted(
     let row = sqlx::query(&format!("{WANTED} AND r.revision_id=$2"))
         .bind(link)
         .bind(revision)
-        .fetch_optional(db)
+        .fetch_optional(&mut *db)
         .await?;
     let found = row.as_ref().map(wanted_of).transpose()?;
     Ok(needed(db, link, found.into_iter().collect()).await?.pop())
