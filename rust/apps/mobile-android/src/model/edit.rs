@@ -61,7 +61,7 @@ impl Edit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::saved::Saved;
+    use crate::model::saved::Saved;
 
     fn send(chat: &mut Chat, text: &str) -> usize {
         chat.edit(text.into());

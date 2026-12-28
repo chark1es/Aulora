@@ -181,6 +181,18 @@ pub struct Limits {
     pub max_thumbnail: u64,
 }
 
+/// Takes a finished image that the caller uploaded for [`Place::Profile`] as their
+/// picture. `people.removeAvatar` removes it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetAvatar {
+    pub attachment: Id,
+}
+impl Command for SetAvatar {
+    const NAME: &'static str = "attachments.setAvatar";
+    type Output = ();
+}
+
 /// Takes an image uploaded for [`Place::Workspace`] as the logo, or removes it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

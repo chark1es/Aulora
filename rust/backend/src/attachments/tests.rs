@@ -8,13 +8,16 @@ use crate::{
     Caller, chat, execute, modules, query, run_next,
     support::{Fixture, call, server_with},
 };
-use aulora_api::chat::{Delete, SendMessage};
 use aulora_api::{
     Code, Command, Query,
     attachments::{
         Attachment, Discard, Finish, Get, GetLimits, GetProgress, PART, Start, Started, Variant,
         part,
     },
+};
+use aulora_api::{
+    chat::{Delete, SendMessage},
+    people::{GetProfile, RemoveAvatar},
 };
 use bucket::{Bucket, Fault};
 use serde_json::json;
@@ -978,5 +981,74 @@ async fn a_job_sends_files_with_the_rights_of_the_author() {
     assert!(run_next(&world.server.state).await.unwrap());
     let uses = "SELECT count(*) FROM attachment_uses";
     assert_eq!(world.count(uses).await, 0);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_stays_while_somebody_or_the_workspace_shows_it() {
+    let Some(world) = world().await else { return };
+    let face = async |user: &str| world.upload(user, Place::Profile, "image/png", PNG).await;
+    let set = |file: &Id| SetAvatar {
+        attachment: file.clone(),
+    };
+    let shown = async || -> Option<Id> {
+        let (caller, _) = world.server.sign_in("vera").await;
+        let ask = GetProfile { user: id("mira") };
+        world.ask(&caller, ask).await.unwrap().person.avatar
+    };
+    let (first, second) = (face("mira").await, face("mira").await);
+    world.run("mira", set(&first)).await.unwrap();
+    assert_eq!(shown().await, Some(first.clone()));
+    let logo = Place::Workspace;
+    let logo = world.upload("owner", logo, "image/png", PNG).await;
+    let take = SetLogo {
+        attachment: Some(logo.clone()),
+    };
+    world.run("owner", take).await.unwrap();
+
+    // Not somebody else's, not one for another place, not a page, and not an open upload.
+    let page = b"<script>";
+    let page = world
+        .upload("mira", Place::Profile, "image/png", page)
+        .await;
+    let own = world.upload("mira", Place::Own, "image/png", PNG).await;
+    let open = world.start("mira", Place::Profile, "image/png", PNG).await;
+    for (file, expected) in [
+        (&face("theo").await, Code::NotFound),
+        (&own, Code::NotFound),
+        (&open.unwrap().id, Code::NotFound),
+        (&id("missing"), Code::NotFound),
+        (&page, Code::Invalid),
+    ] {
+        assert_eq!(code(world.run("mira", set(file)).await), expected);
+        assert_eq!(shown().await, Some(first.clone()), "nothing half done");
+    }
+    let discard = Discard { id: first.clone() };
+    assert_eq!(code(world.run("mira", discard).await), Code::Conflict);
+
+    // However often the sweep comes, what is shown stays.
+    for _ in 0..3 {
+        world.server.advance(10 * DAY);
+        world.sweep().await;
+        assert!(world.see("vera", &first).await.is_some());
+        assert_eq!(world.get(api::LOGO, None).await.body, PNG);
+        assert!(world.see("mira", &second).await.is_none(), "never shown");
+    }
+    assert_eq!(shown().await, Some(first.clone()));
+
+    // A replaced picture goes at the next sweep, and a removed one within a day.
+    let next = face("mira").await;
+    world.run("mira", set(&next)).await.unwrap();
+    world.sweep().await;
+    assert!(world.see("mira", &first).await.is_none());
+    assert!(world.see("vera", &next).await.is_some());
+    world.run("mira", set(&next)).await.unwrap();
+    world.sweep().await;
+    assert!(world.see("vera", &next).await.is_some(), "set twice");
+    world.run("mira", RemoveAvatar {}).await.unwrap();
+    assert_eq!(shown().await, None);
+    world.server.advance(DAY);
+    world.sweep().await;
+    assert!(world.see("mira", &next).await.is_none());
     world.server.close().await;
 }
