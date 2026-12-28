@@ -20,7 +20,7 @@ bridge() { docker compose --profile backups run --rm --no-deps backup bridge "$@
 bridge status        # phase, backfills and scheduled jobs
 bridge prepare       # finish the counters and wait for every backfill
 bridge drain         # stop new calls and announce the move; messages still work
-bridge freeze        # end calls, wait for due jobs, then refuse every write
+bridge freeze        # end calls, let running work finish, then refuse every write
 docker compose stop bot-runner transcriber livekit
 bridge gate 2.0.0    # send 1.x clients to the update screen
 bridge export        # write the export and print its manifest digest
@@ -34,12 +34,25 @@ Skip `livekit` in the `stop` command if the streaming profile is off. Also put
 `AULORA_MIN_CLIENT_VERSION=2.0.0` in `.env`, so that a later `setup` run keeps it. Don't
 redeploy or run `setup` while the server is frozen: its migrations would be refused.
 
-The export is in the `backup-data` volume under `/backup/bridge/<time>`. Copy it to the new
-host with `docker compose --profile backups cp` or a bind mount. It holds private data and
-password hashes. Keep it off shared storage.
+The export is in the `backup-data` volume under `/backup/bridge/<time>`. It holds private data
+and password hashes, so keep it off shared storage. To copy it out, with `aulora` as the
+Compose project name:
+
+```sh
+docker run --rm --entrypoint cp -v aulora_backup-data:/from:ro -v "$PWD/export:/to" \
+  postgres:17-alpine -a "/from/bridge/<time>/." /to/
+```
+
+The runner takes over a `backup-data` volume that an older release made. With your own Compose
+file, see [If a backup fails](../../apps/docs/content/backups.md#if-a-backup-fails).
+
+**A 1.x server restored from `convex.zip` starts frozen,** because the snapshot contains the
+freeze. Run `bridge unfreeze` on it before `setup` or any sign-in. The
+[rehearsal](bridge-rehearsal.md) shows the whole path.
 
 To go back before traffic has switched, run `bridge gate off`, `bridge unfreeze` and
-`docker compose up -d`. Writes reopen and held jobs return with their original time.
+`docker compose up -d`. Writes reopen and held jobs return with their original time. A job
+whose time has passed runs at once.
 
 `bridge export` refuses the export and deletes its directory if any check below fails.
 Two settings, passed with `run -e`, relax one check each. Both leave a trace in the manifest:
@@ -60,7 +73,7 @@ Two settings, passed with `run -e`, relax one check each. Both leave a trace in 
 The phase is one row in `bridgeFreeze`. Every mutation reads it in its own transaction, so
 a write either commits before the freeze or is refused. Better Auth's writes work the same
 way. Actions check it before they run, so no new push, email, summary or licence report
-starts on a frozen server. HTTP routes answer 503 with `Retry-After`, except discovery and
+starts on a frozen server. An action the scheduler starts goes back to the scheduler instead. HTTP routes answer 503 with `Retry-After`, except discovery and
 file downloads. Sign-in and account changes answer 503. Session checks and token refresh
 continue so people can still read, and they use the owner's saved settings, such as the rate
 limit.
@@ -71,15 +84,30 @@ limit.
   key. Neither is imported.
 - An upload address issued up to an hour before the freeze still accepts bytes. They have
   no `files` row and are counted in `storage.unreferenced`.
-- Future jobs are moved to `bridgeHeldJobs` with sealed arguments. The importer rebuilds
+- Remaining jobs are moved to `bridgeHeldJobs` with sealed arguments. The importer rebuilds
   jobs from their own records, such as `scheduledCalls`, and ignores this table.
+
+**A busy server.** Every message starts a job, so `bridge freeze` doesn't wait for a moment
+without any:
+
+1. It waits for the jobs that are due when it begins. Further steps of a deletion count too,
+   so the export has the result. If other new steps still come after `BRIDGE_DRAIN_TIMEOUT`
+   (900 seconds), it warns and holds them. New pushes and emails never count.
+2. It pauses scheduled actions. New ones wait, and running ones finish. Writes still work.
+3. It freezes the server, then holds every job that is left.
+
+**No held job is lost by a rollback.** A mutation that the freeze refuses left nothing behind,
+so it is held and runs again. Scheduled actions are waiting, not cut short, so no push or email
+is sent twice. The licence check is the one exception. A cron repeats it every 30 minutes.
+Some jobs have less to do after a long freeze: a push for a message older than a day is not
+sent, and an emailed join code may have expired.
 
 **Everything that can write or start work.** All of it enters through one of these:
 
 | Way in | Where it is refused |
 | --- | --- |
 | Public and internal mutations | `assertNotFrozen` in [`lib/freeze.ts`](../../packages/convex/convex/lib/freeze.ts), added to each by [`lib/functions.ts`](../../packages/convex/convex/lib/functions.ts) |
-| Public and internal actions | `assertActionAllowed` in `lib/functions.ts`, before the action runs |
+| Public and internal actions | `assertActionAllowed` in `lib/functions.ts`, before the action runs. `jobAction` there makes scheduled ones wait |
 | HTTP routes: bots, MCP, webhooks, transcription, native sign-in, setup | The guarded `httpAction` in `lib/functions.ts` |
 | Better Auth routes | `createAuth` in [`auth.ts`](../../packages/convex/convex/auth.ts) turns away new requests, except the reads listed in `lib/freeze.ts` |
 | Better Auth's writes, from any request | [`authWrites.ts`](../../packages/convex/convex/authWrites.ts), which replaces the component's own write functions and checks the freeze row in the same transaction |
@@ -102,8 +130,8 @@ may run.
 
 What such a request can still do:
 
-- Call another service, for example to send an email. `bridge freeze` waits for scheduled
-  jobs first, so this only concerns requests that a client had just started.
+- Call another service, for example to send an email. `bridge freeze` lets scheduled actions
+  finish first, so this only concerns requests that a client had just started, and crons.
 - Store or remove the bytes of an upload that has no `files` row.
 - Stop halfway. A sign-up can leave a user without a sign-in method, and a deletion can leave
   a member without a user. `bridge export` warns about both and counts them in the manifest.
@@ -158,7 +186,7 @@ All digests are lowercase hexadecimal SHA-256. Times are Unix milliseconds.
 | `storage` | `objects`, `bytes`, `sha256`, `unreferenced` and `missing[]` |
 | `externalObjects[]` | Objects outside the snapshot. Always empty in version 1 |
 | `objectStore` | `bucket`, `objects` and `bytes` of the uploads bucket, or `null`. For the operator's records |
-| `jobs.held`, `jobs.refused` | Jobs by function name: held by the freeze, or refused because they were already running |
+| `jobs.held`, `jobs.refused` | Jobs by function name: held for a rollback, or refused and not held. `refused` is normally empty |
 
 **Tables.** The name is the directory in `convex.zip`. Better Auth tables start with
 `_components/betterAuth/`. `sha256` and `bytes` cover the uncompressed

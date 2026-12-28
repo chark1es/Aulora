@@ -153,10 +153,14 @@ the message that quotes it.
 
 | Part | Limit, Brotli |
 | --- | --- |
-| First screen of the signed-in client, Wasm | 550 kB |
-| Guest page, Wasm | 60 kB |
+| First screen of the signed-in client, Wasm | 550 kB (now 541 kB) |
+| Guest page, Wasm | 60 kB (now 43 kB) |
 | Fonts | 120 kB (now 118 kB) |
-| Each part that is loaded later | A limit of its own |
+| Later: signing in | 30 kB (now 26 kB) |
+| Later: people and invites | 33 kB (now 30 kB) |
+| Later: settings | 43 kB (now 39 kB) |
+| Later: administration | 65 kB (now 60 kB) |
+| Later: what these share | 25 kB (now 19 kB) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.

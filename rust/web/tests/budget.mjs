@@ -13,12 +13,12 @@ const limits = [
   ["First screen, Wasm", /^app\..*\.wasm$/, 550_000],
   ["Guest page, Wasm", /^guest\..*\.wasm$/, 60_000],
   ["Fonts", /\.ttf$/, 120_000],
-  ["Later: sign-in", /^part-sign_in\./, 60_000],
-  ["Later: people and invites", /^part-people\./, 60_000],
-  ["Later: settings", /^part-settings\./, 60_000],
-  ["Later: administration", /^part-admin\./, 60_000],
+  ["Later: sign-in", /^part-sign_in\./, 30_000],
+  ["Later: people and invites", /^part-people\./, 33_000],
+  ["Later: settings", /^part-settings\./, 43_000],
+  ["Later: administration", /^part-admin\./, 65_000],
   ["Later: board", /^part-board\./, 60_000],
-  ["Later: what these share", /^part-chunk_/, 60_000],
+  ["Later: what these share", /^part-chunk_/, 25_000],
 ];
 console.log("| part | brotli | limit |\n|---|---|---|");
 let over = false;

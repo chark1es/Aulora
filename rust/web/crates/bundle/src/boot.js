@@ -12,6 +12,13 @@ try {
   document.getElementById("starting")?.remove();
 } catch (error) {
   console.error(error);
-  const text = document.querySelector("#starting p");
-  if (text) text.textContent = "Aulora couldn't start in this browser. Update it, then reload.";
+  const [text, late] = document.querySelectorAll("#starting p");
+  // What a browser says about a file that didn't arrive.
+  const missing = error instanceof TypeError;
+  if (text)
+    text.textContent = missing
+      ? "Aulora couldn't be loaded. Check your connection, then reload."
+      : "Aulora couldn't start in this browser. Update it, then reload.";
+  late?.remove();
+  document.querySelector("#starting .late")?.classList.add("now");
 }

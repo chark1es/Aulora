@@ -25,6 +25,55 @@ docker compose --profile backups run --rm -e BACKUP_RUN_ONCE=1 backup
 
 Pass container settings with `-e`. Prefixing a Compose command with a shell variable does not automatically pass that variable to the container.
 
+A one-off backup exits with an error when it fails.
+
+## Request a backup from the app
+
+**Instance admin → Backups → Request backup now** asks the running backup runner for one backup. It starts within about a minute, or after a backup that is already running. The list shows the request as **Waiting**, **Running**, **Succeeded** or **Failed** with the reason. Clicking again while one is open doesn't add another.
+
+The button is off, with the reason next to it, when nobody would answer the request:
+
+- No runner takes requests. Start or update it with `docker compose --profile backups up -d --no-deps backup`. An older runner still makes the nightly backups, but it doesn't look for requests.
+- The runner hasn't reported for 15 minutes. Check `docker compose logs --tail=100 backup`.
+- The server is frozen for the move to Aulora 2.0.
+
+If the runner disappears after a request, the request ends as failed after 15 to 30 minutes. The runner doesn't take requests with `BACKUP_ENABLED=false`.
+
+Backups on the same `backup-data` volume never run at the same time. A second one, for example from a one-off container, waits for the first.
+
+## Turn nightly backups off
+
+**Instance admin → Backups → Disable nightly backups** tells the runner to skip them. It asks before every nightly backup, so turning them on again takes effect the next night, without a restart. A requested backup still works. The page and the runner's log say that they are off, and the page says since when.
+
+Up to release 1.9.1 the runner ignored this setting and went on making backups. If you turned them off back then, the page warns you until you choose **Enable nightly backups** or **Keep them off**.
+
+If the runner can't read the setting, because the server is older or can't be reached, it makes the backup. To stop the runner itself, set `BACKUP_ENABLED=false`, which also stops requested backups, or stop the container.
+
+## If a backup fails
+
+The workspace owner sees failed backups in **Instance admin → Backups**, with the reason. The panel also shows an error when a whole night passes without any result, for example because the runner is stopped or keeps restarting. For details, run `docker compose logs --tail=100 backup`.
+
+**No result from the runner after an update.** Releases 1.1.0 to 1.9.1 can't make a backup on most Linux servers, because the runner can't read `.env`. Newer releases can, and they also take over a `backup-data` volume that an older release left to root or to another user. Update Aulora, then check that the runner was updated too:
+
+- `./update.sh --apply` and `./deploy.sh` update a runner that is running. So does Coolify.
+- **Restart** in the instance settings, or `./update.sh --restart`, starts with the previous release's updater, which doesn't know about the runner. If it stops with ["Expected one engine image"](updates.md#expected-one-engine-image), do it again: the second attempt uses the new updater and includes the runner. If it finishes the first time, run `docker compose --profile backups up -d --no-deps backup` once. Later updates include the runner.
+
+Until you can update, make backups by hand as root:
+
+```sh
+docker compose --profile backups run --rm --no-deps --user 0 \
+  -e HOST_ENV_FILE=/dev/null -e BACKUP_RUN_ONCE=1 backup
+```
+
+**"cannot write to /backup"** appears if the disk is full, or if you use your own Compose file without `user: "0:0"` in the `backup` service. Add that line as in the shipped file: the container then starts as root for a moment, gives the volume to the runner, and drops all privileges. Or give the volume to the runner by hand:
+
+```sh
+docker compose --profile backups run --rm --no-deps --user 0 \
+  --entrypoint chown backup -R aulora:aulora /backup
+```
+
+Afterwards, make a one-off backup and check that its files exist.
+
 ## Configuration
 
 | Variable | Default | Meaning |

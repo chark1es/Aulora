@@ -8,10 +8,11 @@
 set -euo pipefail
 
 printf '### The client and its parts\n\n| file | bytes | brotli |\n|---|---|---|\n'
-for file in target/parts/*.wasm; do
+for file in target/bindings/aulora_web/*.wasm; do
   node tests/weigh.mjs --size "$(basename "$file" .wasm)" "$file"
 done
-node tests/weigh.mjs 'The first screen' target/parts/app.wasm
+# Here wasm-bindgen has written the names as a person does.
+node tests/weigh.mjs 'The first screen' target/bindings/aulora_web/app_bg.wasm
 for part in target/parts/split_*.wasm; do
   node tests/weigh.mjs "The part $(basename "$part" .wasm)" "$part"
 done
