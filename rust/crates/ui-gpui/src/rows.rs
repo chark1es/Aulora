@@ -432,6 +432,16 @@ impl ListState {
         }
     }
 
+    /// `None` for a row without a height in this layout.
+    #[cfg(test)]
+    pub fn item_is_below_viewport(&self, index: usize) -> Option<bool> {
+        if index < self.logical_scroll_top().item_ix {
+            return Some(false);
+        }
+        let bottom = self.viewport_bounds().bottom();
+        Some(self.bounds_for_item(index)?.top() >= bottom)
+    }
+
     pub fn viewport_bounds(&self) -> Bounds<Pixels> {
         self.0.borrow().bounds.unwrap_or_default()
     }

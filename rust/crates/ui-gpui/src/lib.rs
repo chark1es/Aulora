@@ -11,12 +11,14 @@ mod fixture;
 mod input;
 mod layout;
 mod lookup;
+mod menus;
+pub use menus::{CallState, MenuState, RunCommand, dock_menu, menu_bar, menu_keys};
 mod navigation;
 mod notes;
 mod overlay;
 mod schedule;
 pub mod settings;
-pub use commands::QuitRequested;
+pub use commands::{CloseRequested, QuitRequested};
 use overlay::{Menu, Opener, Popup};
 mod preview;
 mod replay;
@@ -243,6 +245,10 @@ pub struct Shell {
     move_pending: bool,
     /// The pane command came from an arrow key, which stops at the edge.
     arrow_pane: bool,
+    /// The key is being held down, so this is a repeat of it.
+    held: bool,
+    /// The system draws the window's buttons, as macOS does.
+    system_buttons: bool,
     openers: HashMap<Menu, Opener>,
     /// Where a right click opened a menu, and the element it returns to.
     context: Opener,
@@ -360,6 +366,8 @@ impl Shell {
             schedules: cx.new(|_| Default::default()),
             move_pending: false,
             arrow_pane: false,
+            held: false,
+            system_buttons: false,
             openers: Self::menu_handles(cx),
             context: Opener::new(cx),
             server: 0,

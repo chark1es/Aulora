@@ -461,4 +461,4 @@ impl Shell {
 }
 
 mod keys;
-pub use keys::QuitRequested;
+pub use keys::{CloseRequested, QuitRequested};

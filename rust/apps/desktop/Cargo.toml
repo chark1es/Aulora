@@ -10,12 +10,18 @@ gpui_platform.workspace = true
 aulora-preferences = { path = "../../crates/preferences" }
 aulora-ui-gpui = { path = "../../crates/ui-gpui" }
 aulora-workspace = { path = "../../crates/workspace" }
+async-channel = "2"
 
 # The tray is a StatusNotifierItem on the session bus.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
 
+# Whether the system asks for less motion.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }
 tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]

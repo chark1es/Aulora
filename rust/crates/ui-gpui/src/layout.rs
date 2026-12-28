@@ -255,7 +255,7 @@ impl Shell {
                         }
                     })
             })
-            .child(self.chrome(cx))
+            .child(self.chrome(w, cx))
             .child(
                 row()
                     .flex_1()
@@ -265,7 +265,10 @@ impl Shell {
                     .child(body),
             )
             .child(self.connector(w))
-            .children(resize_edges())
+            // Nothing to resize while the window fills the screen.
+            .when(!w.is_fullscreen() && !w.is_maximized(), |x| {
+                x.children(resize_edges())
+            })
     }
     fn application(&self, body: Div, w: &mut Window, cx: &Context<Self>) -> Control {
         let colors = self.colors();

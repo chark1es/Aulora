@@ -109,16 +109,28 @@ fn selected_item(colors: Colors, item: Control) -> Control {
         .text_color(c(colors.text))
         .font_weight(weight(Weight::Semibold))
 }
+/// Part of the title bar that moves the window. Windows moves it by itself,
+/// also on a double click, once it is told where the title bar is.
 fn drag() -> Div {
-    spacer()
-        .h_full()
-        .on_mouse_down(MouseButton::Left, |e, w, _| {
-            if e.click_count == 2 {
-                w.zoom_window()
-            } else {
-                w.start_window_move()
-            }
-        })
+    let area = spacer().h_full();
+    #[cfg(target_os = "windows")]
+    let area = area.window_control_area(WindowControlArea::Drag);
+    area.on_mouse_down(MouseButton::Right, |e, w, cx| {
+        if w.window_controls().window_menu {
+            w.show_window_menu(e.position);
+            cx.stop_propagation();
+        }
+    })
+    .on_mouse_down(MouseButton::Left, |e, w, _| {
+        if e.click_count == 2 && cfg!(target_os = "macos") {
+            // Zoom, minimize or nothing, as set in System Settings.
+            w.titlebar_double_click()
+        } else if e.click_count == 2 {
+            w.zoom_window()
+        } else {
+            w.start_window_move()
+        }
+    })
 }
 pub(super) fn dot(colors: Colors) -> Div {
     div().size(s(2)).bg(c(colors.text)).rounded_full()
@@ -215,12 +227,61 @@ impl Shell {
             disabled_button(colors, name.into(), name, glyph)
         }
     }
-    pub(super) fn chrome(&self, cx: &Context<Self>) -> Div {
+    /// Uses the system's own window buttons, which macOS puts at the left.
+    pub fn use_system_buttons(&mut self, cx: &mut Context<Self>) {
+        self.system_buttons = true;
+        cx.notify();
+    }
+    /// The buttons this window needs to draw: none where the system or its
+    /// window manager draws them, and only what the compositor can do.
+    fn window_buttons(&self, w: &Window, cx: &Context<Self>) -> Vec<Control> {
         let colors = self.colors();
+        // GPUI's test windows also report `Server`, so ask only in the app.
+        let theirs = cfg!(target_os = "linux")
+            && self.shared_chat.is_some()
+            && matches!(w.window_decorations(), Decorations::Server);
+        if self.system_buttons || theirs {
+            return vec![];
+        }
+        let can = w.window_controls();
+        let mut buttons = vec![];
+        if can.minimize {
+            buttons.push(
+                button(colors, "Minimize", "minus")
+                    .size(s(12))
+                    .on_click(|_, w, _| w.minimize_window()),
+            );
+        }
+        if can.maximize {
+            buttons.push(
+                button(colors, "Maximize or restore", "maximize")
+                    .size(s(12))
+                    .on_click(|_, w, _| {
+                        // Leave full screen first, or nothing would happen.
+                        if w.is_fullscreen() {
+                            w.toggle_fullscreen()
+                        } else {
+                            w.zoom_window()
+                        }
+                    }),
+            );
+        }
+        buttons.push(
+            button(colors, "Close window", "x")
+                .size(s(12))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseRequested))),
+        );
+        buttons
+    }
+    pub(super) fn chrome(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let colors = self.colors();
+        // macOS hides its buttons in full screen.
+        let inset = self.system_buttons && !w.is_fullscreen();
         row()
             .h(s(12))
             .flex_none()
             .pl_4()
+            .when(inset, |x| x.pl(px(80.)))
             .border_b_1()
             .border_color(c(colors.border))
             .text_color(c(colors.text_muted))
@@ -241,21 +302,7 @@ impl Shell {
                     .flex_1()
                     .h_full()
                     .child(drag())
-                    .child(
-                        button(colors, "Minimize", "minus")
-                            .size(s(12))
-                            .on_click(|_, w, _| w.minimize_window()),
-                    )
-                    .child(
-                        button(colors, "Maximize or restore", "maximize")
-                            .size(s(12))
-                            .on_click(|_, w, _| w.zoom_window()),
-                    )
-                    .child(
-                        button(colors, "Close window", "x")
-                            .size(s(12))
-                            .on_click(|_, w, _| w.remove_window()),
-                    ),
+                    .children(self.window_buttons(w, cx)),
             )
     }
     fn server_tile(
@@ -477,6 +524,9 @@ impl Shell {
             .child(call("Leave call", "hangup").on_click(cx.listener(Self::leave_call)))
     }
     pub(super) fn leave_call(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.end_call(w, cx);
+    }
+    pub(super) fn end_call(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.call = false;
         self.feedback.toast = None;
         w.focus(&self.target(self.workspace.current().active(), cx), cx);

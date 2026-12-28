@@ -7,6 +7,11 @@ use aulora_workspace::commands::Chord;
 pub struct QuitRequested;
 impl EventEmitter<QuitRequested> for Shell {}
 
+/// This window should close. The app decides what that means (I-14 Window).
+#[derive(Clone, Copy, Debug)]
+pub struct CloseRequested;
+impl EventEmitter<CloseRequested> for Shell {}
+
 /// The keys as the registry writes them. macOS sets the function modifier for
 /// the arrow, page and F keys by itself, and only for them is it ignored.
 fn chord(key: &str, m: Modifiers) -> Option<Chord> {
@@ -118,6 +123,17 @@ impl Shell {
                 self.command(Command::Close(t), w, cx);
                 self.record("ctrl-w", Point::default(), w, cx)
             }
+            // Closing always closes the frontmost thing on macOS, but holding
+            // the key stops at the empty pane (I-14 Nothing).
+            "close-tab" if cfg!(target_os = "macos") => {
+                if !self.held {
+                    cx.emit(CloseRequested);
+                }
+            }
+            "close-window" => cx.emit(CloseRequested),
+            "minimize" => w.minimize_window(),
+            "zoom-window" => w.zoom_window(),
+            "leave-call" if self.call => self.end_call(w, cx),
             "other-pane" => self.show_other(self.workspace.focused(), w, cx),
             "text-larger" | "text-smaller" | "text-reset" => {
                 let larger = (id != "text-reset").then_some(id == "text-larger");
@@ -149,6 +165,7 @@ impl Shell {
             self.dismiss(w, cx);
         }
         self.arrow_pane = false;
+        self.held = false;
         self.run(id, w, cx);
     }
 
@@ -245,6 +262,7 @@ impl Shell {
     pub(crate) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
+        self.held = e.is_held;
         let active = self.workspace.current().active();
         if (cfg!(windows) && m.control && m.alt)
             || [self.editor(active), &self.query, &self.search]
