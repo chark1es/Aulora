@@ -21,7 +21,7 @@ It is compressed there, to about a seventh.
 | Key | What it is |
 | --- | --- |
 | `name`, `version` | As its package has them. A font has an empty version |
-| `license` | An SPDX expression. `Public domain` and `LicenseRef-Android-SDK` have none |
+| `license` | An SPDX expression. `Public domain` has none, and a `LicenseRef-…` is a licence without a name there, whose text says it all |
 | `texts` | Each with its name in the package, and its place in the other `texts`. Many parts share one |
 | `note` | Only if someone has to know something about the texts. Show it above them |
 
@@ -31,10 +31,15 @@ It is compressed there, to about a seventh.
   package.
 - **Android's libraries:** the archives in Gradle's reviewed list, by their checksums. They come from the network,
   so `notices.py --fetch` keeps them in `data/maven.json`. If Gradle's list changes, the check asks for that.
+- **libwebrtc,** the library that carries calls, has some 25 others in it, and only the archives say which. So
+  `notices.py --webrtc FOLDER` keeps their texts in `data/libwebrtc.json`, with the digest of each archive. An app
+  has them if it links `webrtc-sys`. For desktops they are those of
+  [our build without H.264](../../crates/media/webrtc-without-h264.md), because the other one may not be distributed.
+  Once the digests of that build are in the engine's inventory, the check compares them.
 - **Fonts and copied code:** the files that [`inventory.toml`](../inventory.toml) names. A new part that is in an
   app needs a line in `notices.py`, or it fails.
 
 Some packages name their licence and bring no text. Then the licence's own text is there, with the authors that the
 package names, and `note` says so. A package with any other licence and no text stops the script.
 
-`maven.json` isn't in any app by itself. Its form is the same.
+`maven.json` and `libwebrtc.json` aren't in any app by themselves. Their form is the same.

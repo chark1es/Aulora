@@ -340,14 +340,13 @@ impl TextInput {
     fn editor(&self, cx: &Context<Self>) -> crate::Control {
         div()
             .flex()
-            .when(self.marked_range.is_none(), |x| {
-                x.key_context(if self.is_area() && self.enters {
-                    "TextInput TextArea TextPage"
-                } else if self.is_area() {
-                    "TextInput TextArea"
-                } else {
-                    "TextInput"
-                })
+            // Without `TextInput` the keys go to the input method that composes. `Typing` always
+            // stands there: see `Shell::talk_down`.
+            .key_context(match (self.marked_range.is_some(), self.is_area()) {
+                (true, _) => "Typing",
+                (false, true) if self.enters => "Typing TextInput TextArea TextPage",
+                (false, true) => "Typing TextInput TextArea",
+                (false, false) => "Typing TextInput",
             })
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)

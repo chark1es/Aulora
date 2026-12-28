@@ -753,6 +753,26 @@ fn other_features_use_the_account_of_their_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_feature_that_does_nothing_wakes_nobody(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let heard = Rc::new(std::cell::Cell::new(0));
+    let count = heard.clone();
+    let people = stage.people.clone();
+    cx.update(|cx| cx.observe(&people, move |_, _| count.set(count.get() + 1)))
+        .detach();
+    cx.update(|cx| access.run(cx, |_, _| ((), vec![])));
+    cx.run_until_parked();
+    assert_eq!(heard.get(), 0);
+    // A question leaves, so something can look different.
+    let limits = aulora_api::attachments::GetLimits {};
+    cx.update(|cx| access.ask(&limits, cx)).detach();
+    cx.run_until_parked();
+    assert!(heard.get() > 0);
+}
+
+#[gpui::test]
 fn any_emoji_can_be_found_with_the_keyboard(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.has(vec![message(1, "theo", "Ready?")], 1, cx);

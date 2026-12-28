@@ -4,9 +4,9 @@ use std::cell::{Cell, OnceCell, RefCell};
 use aulora_screens::view::{Action, Button, Kind, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::{action, weakly};
-use aulora_ui_uikit::theme::{color, font, label, letter, string};
+use aulora_ui_uikit::theme::{Role, color, font, label, letter, string};
 use aulora_ui_uikit::{input, speech};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{NSArray, NSString, ns_string};
@@ -114,6 +114,9 @@ fn prepare(field: &UITextField, kind: Kind) {
             Kind::Password => (UIKeyboardType::Default, Some(UITextContentTypePassword)),
             Kind::NewPassword => (UIKeyboardType::Default, Some(UITextContentTypeNewPassword)),
             Kind::Name => (UIKeyboardType::Default, Some(UITextContentTypeName)),
+            Kind::Workspace => (UIKeyboardType::Default, None),
+            // Nobody's password manager has it.
+            Kind::SetupToken => (UIKeyboardType::ASCIICapable, None),
             // A backup code has letters too.
             Kind::Code => (
                 UIKeyboardType::ASCIICapable,
@@ -126,7 +129,7 @@ fn prepare(field: &UITextField, kind: Kind) {
     input::set_secret(field, matches!(kind, Kind::Password | Kind::NewPassword));
     input::set_correction(field, UITextAutocorrectionType::No);
     let capitals = match kind {
-        Kind::Name => UITextAutocapitalizationType::Words,
+        Kind::Name | Kind::Workspace => UITextAutocapitalizationType::Words,
         _ => UITextAutocapitalizationType::None,
     };
     input::set_capitals(field, capitals);
@@ -260,6 +263,9 @@ impl Form {
                     .constraintGreaterThanOrEqualToConstant(TARGET),
             );
             column.addArrangedSubview(&field);
+            if matches!(kind, Kind::Password | Kind::NewPassword) {
+                column.addArrangedSubview(&reveal(&field, mtm));
+            }
             fields.push((*kind, field));
         }
         // Between the fields and the buttons, where someone looks after a tap.
@@ -368,26 +374,52 @@ impl Form {
     }
 
     fn button(&self, own: &Button) -> Retained<UIButton> {
-        let mtm = self.mtm();
-        let look = if own.main {
-            let look = UIButtonConfiguration::filledButtonConfiguration(mtm);
-            look.setBaseBackgroundColor(Some(&color(|p| p.accent)));
-            look.setBaseForegroundColor(Some(&color(|p| p.on_accent)));
-            look
-        } else {
-            let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
-            look.setBaseForegroundColor(Some(&color(|p| p.accent_text)));
-            look
-        };
-        letter(&look);
         let means = own.action.clone();
         let tap = weakly(self, move |form: &Self| form.act(&means));
-        // It gives the button its title too.
-        let tap = action(&own.label, None, tap, mtm);
-        let button = UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap));
-        let height = button.heightAnchor();
-        let height = height.constraintGreaterThanOrEqualToConstant(TARGET);
-        height.setActive(true);
-        button
+        button(own, tap, self.mtm())
     }
+}
+
+/// Lets someone read the password that they type, and hides it again.
+fn reveal(field: &Retained<UITextField>, mtm: MainThreadMarker) -> Retained<UIButton> {
+    let field = Weak::from_retained(field);
+    let turn = move || {
+        if let Some(field) = field.load() {
+            let is_hidden = input::is_secret(&field) != Some(false);
+            input::set_secret(&field, !is_hidden);
+        }
+    };
+    // Its action stands for the label only. `turn` is what a tap does.
+    button(
+        &Button::other(Action::Continue, "Show or hide password"),
+        turn,
+        mtm,
+    )
+}
+
+/// A button below fields, which does `run`.
+pub fn button(own: &Button, run: impl Fn() + 'static, mtm: MainThreadMarker) -> Retained<UIButton> {
+    let look = if own.main {
+        let look = UIButtonConfiguration::filledButtonConfiguration(mtm);
+        look.setBaseBackgroundColor(Some(&color(|p| p.accent)));
+        look.setBaseForegroundColor(Some(&color(|p| p.on_accent)));
+        look
+    } else {
+        let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
+        let ink: Role = if own.is_danger {
+            |p| p.danger
+        } else {
+            |p| p.accent_text
+        };
+        look.setBaseForegroundColor(Some(&color(ink)));
+        look
+    };
+    letter(&look);
+    // It gives the button its title too.
+    let tap = action(&own.label, None, run, mtm);
+    let button = UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap));
+    let height = button.heightAnchor();
+    let height = height.constraintGreaterThanOrEqualToConstant(TARGET);
+    height.setActive(true);
+    button
 }

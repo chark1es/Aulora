@@ -29,6 +29,12 @@ The web client writes no file. 2.0 on the same origin reads `aulora.profiles.v1`
 Desktop and Android do that in one step. iOS removes the old file first, so if `<name>` is
 missing, read `<name>.new`. If neither parses, use the one-time reader for the older stores.
 
+**In 2.0** [`aulora-from-1x`](../../rust/crates/from-1x/README.md) reads both files, for all native apps, and changes
+neither. The desktop names the workspaces on its first page. Unsent messages can be copied there, and after signing in
+also put into their conversation, where the person sends them. On phones,
+[`aulora-from-1x-phone`](../../rust/crates/from-1x-phone/README.md) reads the older store itself, because 1.9.1 leaves
+neither file. The desktop has no such reader.
+
 ## `profiles.json`
 
 Refreshed at startup and whenever a workspace is added, removed or selected.

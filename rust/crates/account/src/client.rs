@@ -179,7 +179,13 @@ impl Accounts {
                 gate,
                 refused,
             } => {
-                self.tickets.waiting.remove(&ticket);
+                let asked = self.tickets.waiting.remove(&ticket);
+                if let Some(Asked::Version(number)) = asked {
+                    if self.account(number).is_some() {
+                        self.told.push(Told::Version { number, gate });
+                    }
+                    return vec![];
+                }
                 self.entering(now, |enter, tickets| {
                     enter.checked(ticket, gate, refused, tickets)
                 })
@@ -419,7 +425,11 @@ impl Accounts {
                     |account, tickets| account.unauthorized(now.ticks, tickets),
                 )
             }
-            Asked::Check | Asked::Nothing | Asked::Browse(_) | Asked::Bytes(_) => vec![],
+            Asked::Check
+            | Asked::Version(_)
+            | Asked::Nothing
+            | Asked::Browse(_)
+            | Asked::Bytes(_) => vec![],
         }
     }
 
@@ -542,6 +552,14 @@ impl Accounts {
             };
             account.act(now.ticks, tickets, decide)
         })
+    }
+
+    /// Asks an account's server again which version it runs, and which one it wants of this
+    /// app. [`Told::Version`] says it. Nothing without the account.
+    pub fn ask_version(&mut self, number: u64) -> Option<Do> {
+        let origin = self.account(number)?.kept.origin.clone();
+        let ticket = self.tickets.ask(Asked::Version(number));
+        Some(Do::Check { ticket, origin })
     }
 
     /// Asks which devices are signed in to an account. They come in

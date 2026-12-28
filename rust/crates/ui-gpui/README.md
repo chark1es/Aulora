@@ -52,6 +52,10 @@ register(Board { /* … */ });
 - **Calls.** The app that runs a call says so with `Shell::show_call`, every second and in any window: all of
   them show it, and the tray and the menus follow. Mute, Deafen and Leave come back as a `CallRequest` event
   of the shell where they were chosen, also from the tray without a window. The shell changes nothing by itself.
+- **Something urgent,** such as someone who calls, goes into the view that the app gave each window with
+  `Shell::set_float`. It lies over the corner, also while a window is covered, and takes no focus.
+- **Space** belongs to push-to-talk while a `Call` says so, in the whole window and before any screen sees it. It stays
+  a space in every field, because those have the key context `Typing`: give it to a field of your own too.
 - **Restart.** `Feature::restore` says whether a tab reopens on the same object
   (the default), on the feature's home, or not at all. A tab that moves to
   another window keeps its object either way. Rights can change while
@@ -89,6 +93,10 @@ register(Board { /* … */ });
   between frames: `.stable(host.control_id("send"))`. The ID includes the tab,
   because one screen can be open twice side by side. The tests fail for a control
   without an ID and for an ID that is on screen twice.
+
+- **When something with the keyboard goes,** such as a button that was pressed, the shell gives the keyboard to the
+  nearest thing around it that can have it, or else to the screen. So track `Screen::focus_handle` on what is always
+  there, like the page.
 
 - **Text fields.** Use [`Field`](src/fields.rs) for a line, for text over several
   lines, for a document and for a password. It brings the keys, the input

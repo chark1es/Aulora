@@ -4,6 +4,12 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# Calls with LiveKit and real devices. It links a libwebrtc of 110 to 270 MB, so only
+# the builds that people get and the job `with-calls` have it. It needs the compiler and the
+# link arguments of that job. See crates/calls.
+calls = ["aulora-media/devices"]
+
 [dependencies]
 # Whom to trust with TLS is up to the system. Linux has no judge of its own, so there
 # `rustls` decides with the system's certificate authorities.
@@ -14,11 +20,14 @@ gpui_platform.workspace = true
 aulora-account = { path = "../../crates/account" }
 aulora-api = { path = "../../crates/api" }
 aulora-api-client = { path = "../../crates/api-client" }
+aulora-calls = { path = "../../crates/calls" }
 aulora-client-chat = { path = "../../crates/client-chat" }
 aulora-conversation = { path = "../../crates/conversation" }
 aulora-desktop-notes = { path = "../../crates/desktop-notes" }
 aulora-feature = { path = "../../crates/feature" }
 aulora-player = { path = "../../crates/player" }
+aulora-from-1x = { path = "../../crates/from-1x" }
+aulora-media = { path = "../../crates/media", default-features = false }
 aulora-preferences = { path = "../../crates/preferences" }
 aulora-prose = { path = "../../crates/prose" }
 aulora-storage = { path = "../../crates/storage" }
@@ -32,6 +41,7 @@ jiff = "0.2.46"
 aulora-client-emoji = { path = "../../crates/client-emoji" }
 aulora-client-files = { path = "../../crates/client-files" }
 aulora-local-files = { path = "../../crates/local-files" }
+serde_json = "1"
 zeroize = "1"
 
 # The tray is a StatusNotifierItem on the session bus.
@@ -50,7 +60,7 @@ tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]
 aulora-account = { path = "../../crates/account", features = ["fixtures"] }
+aulora-calls = { path = "../../crates/calls", features = ["fixtures"] }
 aulora-player = { path = "../../crates/player", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-serde_json = "1"

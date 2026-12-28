@@ -1,6 +1,6 @@
 //! Text, fields and buttons, in a column that scrolls.
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use aulora_api::attachments::Variant;
 use aulora_screens::{
@@ -11,11 +11,17 @@ use aulora_tokens::Size;
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
-use super::{FIRST_BUTTON, add_buttons, say_status, status_line};
+use super::{FIRST_BUTTON, parts::Buttons, say_status, status_line};
 use crate::{android::*, app::App};
 
 /// The longest side of a picture on a screen of its own, in pixels.
 const LARGE: jint = 2048;
+/// The number of the button beside a password, before those of the form.
+const REVEAL: jint = FIRST_BUTTON - 1;
+const SHOW: &str = "Show password";
+const HIDE: &str = "Hide password";
+/// Of a password that can be read. It is a value of `InputType`.
+const READABLE: jint = 0x1 | 0x90;
 const NO_PICTURE: &str = "This picture can’t be shown here. Save it to open it.";
 
 pub struct Form {
@@ -24,7 +30,36 @@ pub struct Form {
     status: Global<TextView<'static>>,
     picture: Option<(Key, Global<ImageView<'static>>)>,
     fields: Vec<(Kind, Global<EditText<'static>>)>,
-    buttons: Vec<(Action, Global<Button<'static>>)>,
+    buttons: Buttons,
+    reveal: Option<Reveal>,
+}
+
+/// Lets someone read the password that they type.
+struct Reveal {
+    field: Global<EditText<'static>>,
+    button: Global<Button<'static>>,
+    is_shown: Cell<bool>,
+}
+
+impl Reveal {
+    fn turn(&self, env: &mut Env, host: &Host) -> Result<()> {
+        let shows = !self.is_shown.replace(!self.is_shown.get());
+        let kind = if shows {
+            READABLE
+        } else {
+            input(Kind::Password).0
+        };
+        let at = cursor(env, &self.field)?;
+        let style = &host.style;
+        let text: &TextView = self.field.as_ref();
+        text.set_input_type(env, kind)?;
+        // Each type brings a font of its own, and forgets the cursor.
+        style.dress(env, text, Size::Copy, style.palette.text, &style.body)?;
+        if let Some(at) = at {
+            restore_cursor(env, &self.field, at)?;
+        }
+        set_text(env, self.button.as_ref(), if shows { HIDE } else { SHOW })
+    }
 }
 
 /// What Android's keyboard should offer, and what a password manager may fill in. The
@@ -41,6 +76,9 @@ fn input(kind: Kind) -> (jint, &'static str) {
         Kind::Password => (TEXT | 0x80, "password"),
         Kind::NewPassword => (TEXT | 0x80, "newPassword"),
         Kind::Name => (TEXT | 0x60 | CAPITAL_WORDS, "personName"),
+        Kind::Workspace => (TEXT | CAPITAL_WORDS, ""),
+        // Neither the keyboard nor a password manager should learn it.
+        Kind::SetupToken => (TEXT | NO_SUGGESTIONS, ""),
         // A backup code has letters too.
         Kind::Code => (TEXT | NO_SUGGESTIONS, "2faAppOTPCode"),
     }
@@ -97,6 +135,7 @@ impl Form {
             picture = Some((key, env.new_global_ref(&image)?));
         }
         let mut fields = Vec::new();
+        let mut reveal = None;
         for kind in &shape.fields {
             let (input_type, autofill) = input(*kind);
             let typed = app.typed(*kind);
@@ -104,23 +143,30 @@ impl Form {
                 style.form_field(env, context, kind.label(), &typed, input_type, autofill)?;
             add(env, &column, &field, MATCH_PARENT, WRAP_CONTENT, 0.)?;
             style.gap_below(env, context, &column)?;
+            if matches!(kind, Kind::Password | Kind::NewPassword) {
+                let button = style.button(env, context, REVEAL, SHOW, None, &frame.click)?;
+                add(env, &column, &button, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+                reveal = Some(Reveal {
+                    field: env.new_global_ref(&field)?,
+                    button: env.new_global_ref(&button)?,
+                    is_shown: Cell::new(false),
+                });
+            }
             fields.push((*kind, env.new_global_ref(&field)?));
         }
         // Between the fields and the buttons, where someone looks after a tap.
         let status = status_line(env, host)?;
         style.pad(env, status.as_ref(), 0, 2)?;
         add(env, &column, &status, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-        let mut buttons = Vec::new();
-        let built = add_buttons(env, host, &column, &frame.click, &shape.buttons)?;
-        for (button, view) in shape.buttons.iter().zip(&built) {
-            buttons.push((button.action.clone(), env.new_global_ref(view)?));
-        }
+        let buttons = Buttons::new(env, host, number, &column, (FIRST_BUTTON, true))?;
+        buttons.show(env, host, &shape.buttons)?;
         Ok(Self {
             app,
             status: env.new_global_ref(&status)?,
             picture,
             fields,
             buttons,
+            reveal,
             base: Base::new(env, frame)?,
         })
     }
@@ -137,6 +183,14 @@ impl Form {
 impl Screen for Form {
     fn root(&self) -> &View<'static> {
         &self.base.root
+    }
+
+    fn base(&self) -> Option<&Base> {
+        Some(&self.base)
+    }
+
+    fn line_pressed(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.app.open_call(env)
     }
 
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
@@ -168,16 +222,18 @@ impl Screen for Form {
         self.app.act(env, &Action::Back, &Typed::default())
     }
 
-    fn click(&self, env: &mut Env, _: &Host, id: jint, _: &View) -> Result<()> {
-        let index = usize::try_from(id - FIRST_BUTTON).ok();
-        let Some((action, _)) = index.and_then(|index| self.buttons.get(index)) else {
+    fn click(&self, env: &mut Env, host: &Host, id: jint, _: &View) -> Result<()> {
+        if let Some(reveal) = self.reveal.as_ref().filter(|_| id == REVEAL) {
+            return reveal.turn(env, host);
+        }
+        let Some(action) = self.buttons.action(id) else {
             return Ok(());
         };
         let typed = self.typed(env)?;
-        self.app.act(env, action, &typed)
+        self.app.act(env, &action, &typed)
     }
 
-    fn refresh(&self, env: &mut Env, _: &Host) -> Result<()> {
+    fn refresh(&self, env: &mut Env, host: &Host) -> Result<()> {
         let Some(view) = self.app.view() else {
             return Ok(());
         };
@@ -192,12 +248,7 @@ impl Screen for Form {
             }
         }
         say_status(env, &self.status, status)?;
-        for (action, button) in &self.buttons {
-            // Nobody should have to wait for a way out.
-            let waits = view.busy && *action != Action::Back;
-            let button: &View = button.as_ref();
-            button.set_enabled(env, !waits)?;
-        }
-        Ok(())
+        self.buttons.show(env, host, &view.shape.buttons)?;
+        self.buttons.wait(env, view.busy)
     }
 }

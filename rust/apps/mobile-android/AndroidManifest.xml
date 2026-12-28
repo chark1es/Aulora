@@ -44,6 +44,18 @@
                     android:path="/callback"
                     android:scheme="aulora" />
             </intent-filter>
+            <!-- An invite, or the address of a server. A link only fills in a field. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="connect"
+                    android:scheme="aulora" />
+                <data
+                    android:host="invite"
+                    android:scheme="aulora" />
+            </intent-filter>
             <!-- Text and files that someone shares from another app. They choose where it goes,
                  and nothing is sent by itself. -->
             <intent-filter>

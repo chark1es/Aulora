@@ -1,6 +1,8 @@
 //! What a screen answers. An app writes one type for each of its screens, which holds
 //! the state that it shows.
 
+use std::cell::RefCell;
+
 use jni::{
     Env,
     errors::Result,
@@ -10,9 +12,9 @@ use jni::{
 
 use crate::{
     Host,
-    android::{OnApplyWindowInsetsListener, View, ViewGroup},
+    android::{Button, OnApplyWindowInsetsListener, View, ViewGroup},
     diagnostics::Alive,
-    widgets::{Back, Frame, Style, empty_row},
+    widgets::{Back, Frame, Style, empty_row, set_text, show_if},
 };
 
 /// Android's callbacks, for the screen whose views they come from. The defaults suit
@@ -20,6 +22,16 @@ use crate::{
 pub trait Screen {
     /// The whole screen, which moves with a back gesture.
     fn root(&self) -> &View<'static>;
+
+    /// For a screen that can have a line under its title. See [`Host::show_line`].
+    fn base(&self) -> Option<&Base> {
+        None
+    }
+
+    /// Someone tapped that line.
+    fn line_pressed(&self, _: &mut Env, _: &Host) -> Result<()> {
+        Ok(())
+    }
 
     /// What has to stay above a keyboard, in pixels: a text field with its padding. If it
     /// changes, call `request_apply_insets` on the root.
@@ -107,6 +119,9 @@ pub trait Screen {
 pub struct Base {
     pub root: Global<View<'static>>,
     pub back: Back,
+    line: Global<Button<'static>>,
+    /// What it says now. Setting the same text again would lay out the whole screen.
+    words: RefCell<Option<String>>,
     _alive: Alive,
 }
 
@@ -116,8 +131,26 @@ impl Base {
         Ok(Self {
             root: env.new_global_ref(root)?,
             back: frame.back,
+            line: env.new_global_ref(&frame.line)?,
+            words: RefCell::new(None),
             _alive: Alive::new(),
         })
+    }
+
+    pub(crate) fn show_line(&self, env: &mut Env, words: Option<&str>) -> Result<()> {
+        if self.words.borrow().as_deref() == words {
+            return Ok(());
+        }
+        let was_there = self.words.replace(words.map(str::to_owned)).is_some();
+        if let Some(words) = words {
+            set_text(env, self.line.as_ref(), words)?;
+        }
+        show_if(env, self.line.as_ref(), words.is_some())?;
+        if was_there != words.is_some() {
+            // It takes room from a screen with a keyboard.
+            self.root.request_apply_insets(env)?;
+        }
+        Ok(())
     }
 
     /// Nothing may call back once the screen is closed.

@@ -1,11 +1,13 @@
 mod account;
 mod body;
+mod calls;
 mod chat;
 mod desktop;
 mod instance;
 mod motion;
 #[cfg(test)]
 mod notes;
+mod past;
 mod people;
 #[cfg(test)]
 mod services;

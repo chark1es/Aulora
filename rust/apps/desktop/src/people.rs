@@ -18,11 +18,14 @@ use aulora_api::{
     identity::{Device, GetMe, Me},
 };
 use aulora_api_client::News;
+use aulora_calls::{Calls, Unsent, concerns};
 use aulora_client_chat::{Names, text::Unsendable};
 use aulora_client_emoji::{Recent, Tone};
 use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Slot, Talks,
 };
+use aulora_from_1x::{Past, Places, Work};
+use aulora_media::{control::JoinTarget, engine::Command};
 use aulora_storage::{
     Account as Owner, CLEAR_FAILED, KeyError, SecretVault, SystemVault, VaultKeys,
 };
@@ -33,16 +36,20 @@ use aulora_ui_gpui::{
 use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WindowId};
 use std::{
     collections::BTreeMap,
-    hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
+    hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState},
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 use zeroize::Zeroizing;
 
-/// What a server's minimum is compared with.
-const VERSION: &str = "2.0.0";
+/// What a server's minimum is compared with. Packages name the version of their release when
+/// they are built. With a fixed one, an updated app would be told to update for ever.
+const VERSION: &str = match option_env!("AULORA_VERSION") {
+    Some(version) => version,
+    None => "2.0.0",
+};
 
 const LOST: &str = "This computer can’t open its saved sign-ins any more. Sign in again.";
 const UNSAVED: &str = "This computer couldn’t save your sign-in. You’ll have to sign in again after \
@@ -103,6 +110,12 @@ pub struct People {
     talking: BTreeMap<u64, Talking>,
     /// The folder for copies that a player reads.
     copies: PathBuf,
+    /// What the 1.x app has left. Nothing until it is read, and without a folder of our own.
+    past: Option<Past>,
+    /// The calls of everyone here, and the engine for the one that someone is in.
+    calls: Calls,
+    /// Where this app keeps what belongs to no account. Nothing is kept without it.
+    folder: Option<PathBuf>,
     /// What came of work on a store, in its order.
     backs: async_channel::Sender<(u64, Vec<Back>)>,
 }
@@ -150,6 +163,10 @@ pub struct Heard {
 }
 impl EventEmitter<Heard> for People {}
 
+/// Something about calls may have changed. Read [`People::calls`].
+pub struct CallsMoved;
+impl EventEmitter<CallsMoved> for People {}
+
 /// Names the account in links, layouts and the column. It says nothing about whose it is.
 pub fn id_of(account: &Account) -> Option<SharedString> {
     let owner = Owner::new(account.kept.origin.as_str(), account.kept.user.as_str()).ok()?;
@@ -193,16 +210,42 @@ fn device() -> Device {
     }
 }
 
+/// Names this installation to a server, which knows by it whose seat in a call is this
+/// app's. It stays the same between starts, and is new each time if it can't be kept.
+fn client(folder: Option<&Path>) -> Id {
+    let file = folder.map(|folder| folder.join("installation"));
+    let kept = file
+        .as_ref()
+        .and_then(|file| std::fs::read_to_string(file).ok());
+    if let Some(id) = kept.and_then(|text| Id::new(text.trim())) {
+        return id;
+    }
+    // Chance, without another package for it. Nobody has to be unable to guess it.
+    let part = || RandomState::new().build_hasher().finish();
+    let text = format!("{:016x}{:016x}", part(), part());
+    if let Some((folder, file)) = folder.zip(file) {
+        let written = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(file, &text));
+        if let Err(error) = written {
+            record(Level::Warning, "calls", format!("installation: {error}"));
+        }
+    }
+    Id::new(text).expect("letters and digits")
+}
+
+/// The folder for copies that a player reads.
+fn copies(folder: Option<&std::path::Path>) -> PathBuf {
+    folder.map_or_else(std::env::temp_dir, |folder| folder.join("play"))
+}
+
 impl People {
     /// Nothing is kept without a `folder`.
     pub fn start(folder: Option<PathBuf>, cx: &mut App) -> std::io::Result<Entity<Self>> {
         let (sender, happened) = async_channel::unbounded();
         let device = device();
-        let copies = match &folder {
-            Some(folder) => folder.join("play"),
-            None => std::env::temp_dir(),
-        };
-        let left = copies.clone();
+        let client = client(folder.as_deref());
+        let own = folder.clone();
+        // What the last run left for a player.
+        let left = copies(folder.as_deref());
         cx.background_executor()
             .spawn(async move { aulora_player::clear(&left) })
             .detach();
@@ -213,24 +256,45 @@ impl People {
             device,
             version: VERSION,
             trust: SystemTrust::new,
-            folder: folder.map(|folder| folder.join("accounts")),
+            folder: folder.as_ref().map(|folder| folder.join("accounts")),
             keys: || VaultKeys(KeyStore),
             vault: KeyStore,
         };
-        Ok(Self::with_desk(
+        let people = Self::with_desk(
             Desk::new(setup, tell)?,
             happened,
-            copies,
+            (client, crate::calls::engine()),
+            folder,
             cx,
-        ))
+        );
+        if let Some(own) = own {
+            let executor = cx.background_executor();
+            let opens = executor.spawn(async move { Past::open(&own, &Places::of_this_person()) });
+            people.update(cx, |_, cx| {
+                cx.spawn(async move |this, cx| match opens.await {
+                    Ok(past) => {
+                        let _ = this.update(cx, |this, cx| this.found_past(past, cx));
+                    }
+                    Err(error) => record(Level::Warning, "from 1.x", error.kind().to_string()),
+                })
+                .detach();
+            });
+        }
+        Ok(people)
     }
 
     /// A test plays the network, the key store and the server.
     #[cfg(test)]
     pub fn played(cx: &mut App) -> Entity<Self> {
+        Self::played_with(crate::calls::engine(), cx)
+    }
+
+    /// The same with these devices for calls.
+    #[cfg(test)]
+    pub fn played_with(hosts: Option<aulora_calls::MakeHosts>, cx: &mut App) -> Entity<Self> {
         let (sender, happened) = async_channel::unbounded();
         let desk = Desk::played(move |it| drop(sender.try_send(it)));
-        Self::with_desk(desk, happened, std::env::temp_dir(), cx)
+        Self::with_desk(desk, happened, (client(None), hosts), None, cx)
     }
 
     /// What would have gone to the network and the key store.
@@ -249,10 +313,16 @@ impl People {
     fn with_desk(
         desk: Desk<VaultKeys<KeyStore>>,
         happened: async_channel::Receiver<Happened>,
-        copies: PathBuf,
+        (client, hosts): (Id, Option<aulora_calls::MakeHosts>),
+        folder: Option<PathBuf>,
         cx: &mut App,
     ) -> Entity<Self> {
         let (backs, came) = async_channel::unbounded();
+        // One is enough, however often the engine calls.
+        let (wake, woken) = async_channel::bounded(1);
+        let calls = Calls::new(client, hosts, move || {
+            let _ = wake.try_send(());
+        });
         let people = cx.new(|_| Self {
             desk,
             names: BTreeMap::new(),
@@ -263,12 +333,25 @@ impl People {
             said: vec![],
             spare: false,
             talking: BTreeMap::new(),
-            copies,
+            past: None,
+            calls,
+            copies: copies(folder.as_deref()),
+            folder,
             backs,
         });
         aulora_feature::install(features::Behind(people.downgrade()), cx);
         cx.observe(&people, |_, cx| aulora_feature::touch(cx))
             .detach();
+        let this = people.downgrade();
+        cx.spawn(async move |cx| {
+            while woken.recv().await.is_ok() {
+                let worked = this.update(cx, |this, cx| this.follow_calls(cx, Calls::work));
+                if worked.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         let this = people.downgrade();
         cx.spawn(async move |cx| {
             while let Ok((number, backs)) = came.recv().await {
@@ -379,6 +462,27 @@ impl People {
         cx.notify();
     }
 
+    /// The same for a feature. Its models look at everything that is told, and mostly there is
+    /// nothing to do. Then nobody hears of it: a model that follows the accounts and decides
+    /// something each time would go on for ever, and every window would be drawn again.
+    pub fn decide(
+        &mut self,
+        decide: impl FnOnce(&mut Accounts, Now) -> Vec<Do>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut does = false;
+        let step = self.desk.act(|accounts, now| {
+            let dos = decide(accounts, now);
+            does = !dos.is_empty();
+            dos
+        });
+        does |= !step.told.is_empty();
+        self.follow(step, cx);
+        if does {
+            cx.notify();
+        }
+    }
+
     pub fn act(&mut self, act: Act<'_>, cx: &mut Context<Self>) {
         self.run(|accounts, now| accounts.act(act, now), cx);
     }
@@ -481,6 +585,43 @@ impl People {
             self.talking.insert(number, talking);
             self.talk(number, cx, |_, _, _| first);
         }
+        self.follow_calls(cx, Calls::follow_accounts);
+    }
+
+    pub fn calls(&self) -> &Calls {
+        &self.calls
+    }
+
+    /// For what changes only the calls themselves, such as their settings.
+    pub fn calls_mut(&mut self) -> &mut Calls {
+        &mut self.calls
+    }
+
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    /// Joins a call, and leaves one with another account first. Ask before that.
+    pub fn switch_call(&mut self, number: u64, target: JoinTarget) -> Result<(), Unsent> {
+        self.calls.switch(number, target, self.desk.accounts())
+    }
+
+    /// Lets the calls do something, and does what comes of it.
+    pub fn follow_calls(
+        &mut self,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut Calls, &mut Accounts, Now) -> Vec<Do>,
+    ) {
+        let calls = &mut self.calls;
+        let step = self.desk.act(|accounts, now| call(calls, accounts, now));
+        self.follow(step, cx);
+        cx.emit(CallsMoved);
+    }
+
+    /// What someone does about calls with this account. What comes of it is in
+    /// [`Self::calls`] soon.
+    pub fn call(&mut self, number: u64, command: Command) -> Result<(), Unsent> {
+        self.calls.send(number, command, self.desk.accounts())
     }
 
     pub fn conversation(&self, number: u64, channel: &Id) -> Option<&Conversation> {
@@ -501,6 +642,65 @@ impl People {
     }
 
     /// A tab shows this conversation. Call [`Self::close`] when it no longer does.
+    /// Puts text below what is written in a slot, also of a conversation that no tab shows.
+    pub fn add_text(
+        &mut self,
+        number: u64,
+        channel: &Id,
+        slot: Slot,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(number, channel, cx);
+        self.with(number, channel, cx, |talk, now| {
+            talk.add_text(slot, text, now)
+        });
+        self.close(number, channel, cx);
+    }
+
+    // What 1.x has left.
+
+    pub fn found_past(&mut self, past: Past, cx: &mut Context<Self>) {
+        self.past = Some(past);
+        self.meet_past();
+        cx.notify();
+    }
+
+    pub fn past(&self) -> Option<&Past> {
+        self.past.as_ref()
+    }
+
+    /// Whoever is signed in somewhere needs no way there.
+    fn meet_past(&mut self) {
+        let Some(past) = &mut self.past else { return };
+        for account in self.desk.accounts().all() {
+            if let Err(error) = past.arrived(account.kept.origin.as_str()) {
+                record(Level::Warning, "from 1.x", error.kind().to_string());
+            }
+        }
+    }
+
+    /// What is unsent and belongs to this account, or to anybody.
+    pub fn past_work(&self, number: Option<u64>) -> Vec<Work> {
+        let Some(past) = &self.past else {
+            return vec![];
+        };
+        let Some(number) = number else {
+            return past.work().cloned().collect();
+        };
+        let account = self.accounts().account(number);
+        let work = account.map(|account| past.work_of(&account.kept.user).cloned().collect());
+        work.unwrap_or_default()
+    }
+
+    pub fn past_done(&mut self, key: &str, cx: &mut Context<Self>) {
+        let done = self.past.as_mut().map(|past| past.done(key));
+        if let Some(Err(error)) = done {
+            record(Level::Warning, "from 1.x", error.kind().to_string());
+        }
+        cx.notify();
+    }
+
     pub fn open(&mut self, number: u64, channel: &Id, cx: &mut Context<Self>) {
         let Some(talking) = self.talking.get_mut(&number) else {
             return;
@@ -721,6 +921,9 @@ impl People {
                     talks.told(accounts, told, now)
                 });
             }
+            if concerns(told) {
+                self.follow_calls(cx, |calls, accounts, now| calls.told(told, accounts, now));
+            }
             self.take(told, cx);
         }
         for trouble in step.trouble {
@@ -755,6 +958,7 @@ impl People {
                 let id = account.and_then(id_of);
                 self.arrived = self.adding.take().zip(id);
                 self.lifted.clear();
+                self.meet_past();
                 if let Some(removed) = removed.as_ref().and_then(explain) {
                     self.say(&removed, cx);
                 }
@@ -766,6 +970,7 @@ impl People {
             } => {
                 self.names.remove(number);
                 self.talking.remove(number);
+                self.follow_calls(cx, Calls::follow_accounts);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
                 }
@@ -805,7 +1010,10 @@ impl People {
             Told::Unsaved => self.say(UNSAVED, cx),
             Told::Untold => self.say(UNTOLD, cx),
             // Features hear of these themselves.
-            Told::News { .. } | Told::Fetched { .. } | Told::Returned { .. } => {}
+            Told::News { .. }
+            | Told::Fetched { .. }
+            | Told::Returned { .. }
+            | Told::Version { .. } => {}
         }
     }
 

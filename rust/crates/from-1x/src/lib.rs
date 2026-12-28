@@ -1,0 +1,154 @@
+//! What the 1.x app has left for 2.0: the workspaces that somebody had, and what they wrote
+//! and never sent. `docs/rust-redesign/client-handoff.md` is the contract.
+//!
+//! **The files of 1.x are only read,** so somebody who goes back finds everything as it was.
+//! What is done with is written down in a file of our own, which never has a word of a message.
+//! Nothing here sends anything.
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use aulora_api::Id;
+use serde::{Deserialize, Serialize};
+
+mod places;
+mod read;
+
+use read::Found;
+pub use {
+    places::Places,
+    read::{State, Work, Workspace},
+};
+
+const FILE: &str = "from-1x.json";
+
+/// Say this if [`Past::is_unreadable`].
+pub const UNREADABLE: &str = "The earlier app left unsent messages that this version can’t read. \
+    They are still on this device, in the earlier app’s folder.";
+
+/// What our own file says.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Kept {
+    /// Those where nobody has signed in here. Read once: what 1.x changes later is its own.
+    workspaces: Vec<Workspace>,
+    /// 1.x was here and left no list, because it was older than 1.9.2.
+    unlisted: bool,
+    /// The keys of what somebody has taken over, or doesn't want to see any more.
+    #[serde(default)]
+    done: BTreeSet<String>,
+}
+
+pub struct Past {
+    file: PathBuf,
+    kept: Kept,
+    work: Vec<Work>,
+    unreadable: bool,
+}
+
+impl Past {
+    /// `folder` is one of our own. It reads the disk, so call it away from the interface.
+    ///
+    /// # Errors
+    ///
+    /// If our own file can't be written. Then the same is asked again at the next start.
+    pub fn open(folder: &Path, places: &Places) -> io::Result<Self> {
+        let file = folder.join(FILE);
+        let theirs = places.data.as_ref().map(|data| data.join("migration/v1"));
+        let work = theirs.as_deref().map_or(Found::Nothing, read::work);
+        let unreadable = work == Found::Unreadable;
+        let mut past = Self {
+            file,
+            kept: Kept::default(),
+            work: if let Found::Here(work) = work {
+                work
+            } else {
+                vec![]
+            },
+            unreadable,
+        };
+        let known = fs::read(&past.file).ok();
+        if let Some(kept) = known.and_then(|text| serde_json::from_slice(&text).ok()) {
+            past.kept = kept;
+            return Ok(past);
+        }
+        let list = theirs.as_deref().map_or(Found::Nothing, read::workspaces);
+        match list {
+            Found::Here(workspaces) => past.kept.workspaces = workspaces,
+            Found::Nothing | Found::Unreadable => {
+                let was_here = places.web.as_ref().is_some_and(|web| web.is_dir());
+                past.kept.unlisted = was_here || past.unreadable || !past.work.is_empty();
+            }
+        }
+        past.save()?;
+        Ok(past)
+    }
+
+    /// Where somebody can sign in again. The one that was open last comes first.
+    pub fn workspaces(&self) -> &[Workspace] {
+        &self.kept.workspaces
+    }
+
+    /// Somebody had workspaces, and nobody knows which.
+    pub fn is_unlisted(&self) -> bool {
+        self.kept.unlisted
+    }
+
+    /// Say [`UNREADABLE`].
+    pub fn is_unreadable(&self) -> bool {
+        self.unreadable
+    }
+
+    /// Everything unsent, whoever wrote it. Without anybody signed in it can only be copied.
+    pub fn work(&self) -> impl Iterator<Item = &Work> {
+        let done = &self.kept.done;
+        self.work.iter().filter(|work| !done.contains(&work.key))
+    }
+
+    /// What this person wrote, and what 1.x knew no owner of.
+    pub fn work_of<'a>(&'a self, user: &'a Id) -> impl Iterator<Item = &'a Work> {
+        self.work()
+            .filter(move |work| work.user.as_ref().is_none_or(|own| own == user))
+    }
+
+    /// Somebody is signed in there now. True if anything is different.
+    ///
+    /// # Errors
+    ///
+    /// If this can't be written down. It counts until the app ends.
+    pub fn arrived(&mut self, address: &str) -> io::Result<bool> {
+        let before = self.kept.clone();
+        self.kept.workspaces.retain(|one| one.address != address);
+        // Whoever has found one address knows how it goes.
+        self.kept.unlisted = false;
+        if self.kept == before {
+            return Ok(false);
+        }
+        self.save().map(|()| true)
+    }
+
+    /// Somebody has taken this over, or doesn't want to see it any more. It stays in 1.x's file.
+    ///
+    /// # Errors
+    ///
+    /// The same.
+    pub fn done(&mut self, key: &str) -> io::Result<()> {
+        if self.kept.done.insert(key.to_owned()) {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    fn save(&self) -> io::Result<()> {
+        if let Some(folder) = self.file.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let beside = self.file.with_extension("new");
+        fs::write(&beside, serde_json::to_vec(&self.kept)?)?;
+        fs::rename(&beside, &self.file)
+    }
+}
+
+#[cfg(test)]
+mod tests;

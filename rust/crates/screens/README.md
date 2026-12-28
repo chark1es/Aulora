@@ -8,13 +8,22 @@ desktop has its own screens.
 | --- | --- |
 | [`Client`](src/lib.rs) | Runs `aulora-account`, goes where that leads, and describes the lists |
 | [`enter`](src/enter.rs) | The steps of adding a workspace, and what their buttons mean |
+| [`arriving`](src/arriving/mod.rs) | What 1.x has left on this phone, links that open the app, and the way to a newer version |
 | [`view`](src/view.rs) | What a screen is made of: a form with fields and buttons, or a list with rows |
 | [`panes`](src/panes.rs) | What is open in every workspace |
 | [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
+| [`sections`](src/sections.rs) | The parts of a workspace beside its conversations, and what the client needs from each |
+| [`paper`](src/paper.rs) | A screen on which someone writes a text that stays: its fields and its buttons |
+| [`input`](src/input.rs) | A field for a text that others may change at the same time |
+| [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
+| [`asking`](src/asking.rs) | A question before something happens, and one out of several |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
+| [`reacting`](src/reacting.rs) | All emojis, to react with one |
+| [`calling`](src/calling.rs) | The call that someone is in |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
 | [`finding`](src/finding.rs) | The search for messages |
+| [`review`](src/review.rs) | A workspace without a server, for whoever reviews the app for a store |
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
 | [`chores`](src/chores.rs) | Does what files need from the disk, in a thread of its own |
@@ -31,6 +40,36 @@ An app tells the client what happened, carries out what it returns, and draws wh
 `place()` says where someone is, by addresses and IDs, and `resume()` takes that at the next start.
 
 `view()` is always the one on top in `open()`. Every test checks that each time it looks.
+
+## Coming to 2.0
+
+**What 1.x has left.** Start a [`Disk`](src/arriving/disk.rs) with the app. It works in a thread of its own:
+
+1. When it wakes the main thread, hand `Disk::found()` to `Client::found_past`.
+2. Call `Disk::look()` whenever the app comes to the front. A phone that nobody has unlocked yet can't read the store of
+   1.x, and then this asks again.
+3. Pass `Hint::Leave1x` on to `Disk::leave()`.
+
+The workspaces of 1.x stand by name where someone adds one, and below those where they are signed in. Its unsent messages
+stand in a list, for everybody before the sign-in, and for one person in their workspace. **None is ever sent by itself.**
+
+| A message goes from the list | When |
+| --- | --- |
+| "Put into the conversation" | Once this phone's store has the text as a draft. If it can't keep it, the message stays |
+| "Don't show again" | After a question |
+
+1.x's sign-ins go from the phone once someone has seen every message in full, copied it or put it away. Without any
+message, that is at once.
+
+**Links.** Hand every address that opens the app to `returned`. `aulora://connect?server=…` fills in the address of a
+server, and `aulora://invite/<code>` the field for an invite. Any app can open one, so it never goes on by itself. An
+invite belongs to the first account that it can be for, and is gone when that one signs out.
+
+**For the review of a store.** Whoever enters `demo.aulora.example` as the address, and then any email and password, gets
+a made-up workspace. [`review`](src/review.rs) answers the real client in the place of a server, so these are the real
+screens, and nothing for it reaches the network. An app needs no code for this. It has no files to add and no calls.
+
+**A newer version.** `Hint::Store` asks for this app's page in the phone's store.
 
 ## Conversations
 
@@ -55,6 +94,39 @@ After each call that returns something to do, an app also takes:
 
 While someone types `@` or `#`, `Field::offers` has names that fit. An app tells where the caret is with `caret`, and
 `complete` takes one of them.
+
+## Emojis
+
+The menu of a message offers the six that someone used last, and `Does::PickEmoji` opens all of them. That screen has
+`Shape::emojis`: a field with the label `reacting::SEARCH`, and below it what `picker()` describes. Its rows are a
+virtual list, whose cells are drawn as they are, with the skin tone in them.
+
+- Once after a start, call `draws_emojis` with `Support::probe`. Say `emoji_columns` whenever the width changes.
+- `find_emoji` takes each change of the field, and what a screen reader has to say about it comes as `Hint::Say`.
+- `pick_emoji` takes a cell's text, or one of `Picker::choices` after a long press, and closes the screen.
+- `emoji_tone` changes the skin tone of all of them, and it is remembered.
+- `press_emoji` moves with a keyboard.
+
+While someone writes, `:smi` offers emojis in the same line as names, and a finished `:smile:` becomes one.
+
+## Calls
+
+`with_calls` gives the client what it needs for them: an ID of this installation, a way to make the engine, and `wake`,
+after which the app calls `calls_work` soon. A channel or conversation where someone can call has a button in
+`Shape::buttons`, and a list says which channels have a call.
+
+`call()` describes the call that someone is in: who is there, the pictures on its stage, what is happening and which
+buttons there are. It is the same for its screen, which has `Shape::call`, for the line above other screens, and for a
+notice of the system. It stays valid while no screen is open.
+
+- **Microphone.** `Hint::Microphone` comes when someone wants to be heard for the first time, and never before. Answer
+  with `microphone`. Whoever says no goes on listening.
+- **Sound.** Say with `call_sound` whether the call has the phone's sound. While something else has it, nobody hears
+  this person, and what they chose stays.
+- **Pictures.** Each `Shown` can name a picture. Say with `show_picture` how large it is drawn, in pixels, and that it
+  isn't any more. `engine()` has the newest frame and the levels.
+- **Transcripts.** As long as there is a `Call::transcript`, all its sentences have to be on the screen. Say so with
+  `notice_shown`: whoever comes into such a call isn't heard before they have stood for three seconds.
 
 ## Files in messages
 
@@ -95,6 +167,53 @@ wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.
 come before the accounts are here. After a tap, the text stands below whatever was written there, and `Hint::Shared`
 names the conversation for the files: add each with `attach`, as if it had been picked there. Nothing is sent by
 itself. Keep the files while `is_sharing()`, and until the hint has come.
+
+## Sections
+
+The first screen of a workspace has a row for each of its sections, above the channels: those that the server calls
+available for this person and that this version has. Everything about one is in a module of its own. How to add one is
+at the top of [`sections`](src/sections.rs).
+
+### Writing a text that stays
+
+`Shape::paper` says that someone writes here, such as a note or the title of a card. Others can change the same text
+meanwhile.
+
+| Call | What it is for |
+| --- | --- |
+| `page_is_new(account, paper)` | The app has built the screen, so its fields are empty. Also after a rotation |
+| `page(account, paper, now)` | The fields, and the buttons. Ask again after every call. `View::rows` stand below them |
+| `wrote((account, paper, field), typing, now)` | The field has this text now, with this selected, and the keyboard is composing or not |
+| `chose((account, paper, field), chosen)` | Only the caret or the selection moved |
+| `take_offer((account, paper, field), name, now)` | Someone took one of the names on offer |
+
+`Field::fill` is only there if the field needs another text, and never while the keyboard composes: what others wrote
+then waits, and both become one text afterwards. After a fill, the app calls `wrote` as if someone had typed it.
+
+The buttons of such a screen are in the `Page` and not in the `Shape`. They change while someone types, and another
+shape is another screen, which would take the field away.
+
+## Rows, questions and choices
+
+Most screens are a list or a form, and need nothing drawn for them. Put a list together with [`rows`](src/rows.rs).
+Besides its words, a `Row` can have:
+
+| Field | What it is |
+| --- | --- |
+| `check` and `sign` | A tick, a switch, or one out of several. A tap changes it, and the row comes back with the new value |
+| `face` | A person or a workspace: an uploaded picture, or letters on a color, and whether they are there |
+| `color`, `depth` | A dot, and how far it is indented |
+| `more` | What a long press does, and a button at its end |
+| `is_danger` | It takes something away. Say that in its words too |
+| `prose` | It is a piece of a longer text |
+
+- **Before something happens** that can't be undone: `Action::Ask`, with the words and with what happens then.
+- **One out of several:** `Action::Pick`. It opens a list, and a tap there closes it and does what was chosen. For three
+  or fewer, rows with `Sign::One` under a heading are quicker.
+- **Something to write:** `Shape::paper`.
+
+What changes while a screen is open belongs into its rows or its `Page`, and never into its `Shape`: another shape is
+another screen, and takes the keyboard away. Only the buttons may change.
 
 ## Search
 

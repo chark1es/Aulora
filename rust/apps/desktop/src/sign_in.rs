@@ -1,15 +1,18 @@
 //! The page for adding a server and signing in to it. It covers a window, and always while
 //! nobody is signed in. `aulora-account` decides on the steps, and this draws them.
-use crate::people::People;
+use crate::{
+    past::{On, PastView, TITLE as PAST},
+    people::People,
+};
 use aulora_account::{Accounts, Act, Enter};
-use aulora_api_client::sign_in::Step;
+use aulora_api_client::sign_in::{NewOwner, Step};
 use aulora_ui_gpui::{
     Field, Shell,
     kit::{self, Kind},
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Modifiers,
-    SharedString, Stateful, Subscription, WeakEntity, Window, prelude::*,
+    SharedString, Stateful, Subscription, WeakEntity, Window, div, prelude::*,
 };
 
 /// Which step is on screen. Another one starts at its first field.
@@ -22,6 +25,7 @@ enum Place {
     Address,
     Asking,
     Ways,
+    Claim,
     Register,
     Code,
     Forgot,
@@ -41,6 +45,7 @@ fn place(accounts: &Accounts) -> Place {
         Some(Step::Asking) => Place::Asking,
         // The next frame no longer has this page.
         Some(Step::Ways | Step::Done) => Place::Ways,
+        Some(Step::Claim) => Place::Claim,
         Some(Step::Register) => Place::Register,
         Some(Step::Verify { .. } | Step::Factor) => Place::Code,
         Some(Step::Forgot) => Place::Forgot,
@@ -64,6 +69,10 @@ enum Press {
     /// Signs in anew without what the key store has.
     StartOver,
     Diagnostics,
+    /// One that somebody had in the 1.x app.
+    Workspace(String),
+    /// What they wrote there and never sent.
+    Past,
 }
 
 struct Button {
@@ -117,11 +126,15 @@ pub struct SignIn {
     focus: FocusHandle,
     place: Place,
     address: Field,
+    token: Field,
+    workspace: Field,
     name: Field,
     email: Field,
     password: Field,
     new_password: Field,
     code: Field,
+    /// In place of the step.
+    past: Option<Entity<PastView>>,
     _follows: Subscription,
 }
 
@@ -141,11 +154,14 @@ impl SignIn {
             place,
             address: Field::line("sign-in.address", "Server address", cx)
                 .placeholder("chat.example.com", cx),
+            token: Field::line("sign-in.token", "Setup token", cx),
+            workspace: Field::line("sign-in.workspace", "Name of the workspace", cx),
             name: Field::line("sign-in.name", "Your name", cx),
             email: Field::line("sign-in.email", "Email", cx),
             password: Field::password("sign-in.password", "Password", cx),
             new_password: Field::password("sign-in.new-password", "New password", cx),
             code: Field::line("sign-in.code", "Code", cx),
+            past: None,
         }
     }
 
@@ -158,8 +174,18 @@ impl SignIn {
     }
 
     fn fields(&self) -> Vec<&Field> {
+        if self.past.is_some() {
+            return vec![];
+        }
         match self.place {
             Place::Address => vec![&self.address],
+            Place::Claim => vec![
+                &self.token,
+                &self.workspace,
+                &self.name,
+                &self.email,
+                &self.new_password,
+            ],
             Place::Register => vec![&self.name, &self.email, &self.new_password],
             Place::Code => vec![&self.code],
             Place::Forgot => vec![&self.email],
@@ -172,8 +198,9 @@ impl SignIn {
         let now = place(self.people.read(cx).accounts());
         if now != self.place {
             self.place = now;
+            self.past = None;
             // Neither is of any use at another step.
-            for field in [&self.password, &self.new_password, &self.code] {
+            for field in [&self.token, &self.password, &self.new_password, &self.code] {
                 field.clear(w, cx);
             }
             w.focus(&self.first(cx), cx);
@@ -191,6 +218,21 @@ impl SignIn {
             Press::Forgot => people.update(cx, |people, cx| people.act(Act::ShowForgot, cx)),
             Press::Provider(id) => {
                 people.update(cx, |people, cx| people.act(Act::Provider(&id), cx));
+            }
+            Press::Back if self.past.take().is_some() => {
+                w.focus(&self.first(cx), cx);
+                cx.notify();
+            }
+            Press::Workspace(address) => {
+                self.address.set_value(address, cx);
+                self.submit(cx);
+            }
+            Press::Past => {
+                let on = On::Cover(self.shell.clone());
+                let past = cx.new(|cx| PastView::new(people, on, cx));
+                w.focus(&past.focus_handle(cx), cx);
+                self.past = Some(past);
+                cx.notify();
             }
             Press::Back => people.update(cx, |people, cx| people.back(cx)),
             Press::Recall => people.update(cx, |people, cx| {
@@ -219,13 +261,21 @@ impl SignIn {
         let get = |field: &Field| field.value(cx);
         let (address, name, email) = (get(&self.address), get(&self.name), get(&self.email));
         let (password, new_password) = (get(&self.password), get(&self.new_password));
-        let code = get(&self.code);
+        let (code, token) = (get(&self.code), get(&self.token));
+        let workspace = get(&self.workspace);
         let act = match self.place {
             Place::Address => Act::Address(&address),
             Place::Ways => Act::Password {
                 email: &email,
                 password: &password,
             },
+            Place::Claim => Act::Claim(NewOwner {
+                token: &token,
+                workspace: &workspace,
+                name: &name,
+                email: &email,
+                password: &new_password,
+            }),
             Place::Register => Act::Register {
                 name: &name,
                 email: &email,
@@ -262,6 +312,9 @@ impl SignIn {
     }
 
     fn goes_back(&self, cx: &App) -> bool {
+        if self.past.is_some() {
+            return true;
+        }
         match self.place {
             Place::Opening | Place::Stuck => false,
             Place::Address => self.people.read(cx).has_others(),
@@ -275,6 +328,40 @@ impl SignIn {
         let origin = origin.as_str();
         let host = origin.split_once("://").map_or(origin, |(_, host)| host);
         Some(host.to_owned().into())
+    }
+
+    /// The way in, with what the 1.x app has left.
+    fn first_page(&self, cx: &App) -> Page {
+        let people = self.people.read(cx);
+        let mut page = Page::new("Add a workspace")
+            .text("Enter the address of your workspace’s server.")
+            .button("go", "Continue", Kind::Main, Press::Submit);
+        let Some(past) = people.past() else {
+            return page;
+        };
+        if !past.workspaces().is_empty() {
+            page = page.text("Or choose one that you had in the earlier app, and sign in again.");
+        } else if past.is_unlisted() {
+            page = page.text("Use the address that you had in the earlier app.");
+        }
+        if past.is_unreadable() {
+            page = page.text(aulora_from_1x::UNREADABLE);
+        }
+        for one in past.workspaces() {
+            let host = one.address.split_once("://");
+            let host = host.map_or(&*one.address, |(_, host)| host);
+            let press = Press::Workspace(one.address.clone());
+            page = page.button(
+                "workspace",
+                format!("{} ({host})", one.name),
+                Kind::Other,
+                press,
+            );
+        }
+        match past.work().count() {
+            0 => page,
+            many => page.button("past", format!("{PAST} ({many})"), Kind::Quiet, Press::Past),
+        }
     }
 
     fn page(&self, cx: &App) -> Page {
@@ -296,9 +383,7 @@ impl SignIn {
                     Kind::Quiet,
                     Press::StartOver,
                 ),
-            Place::Address => Page::new("Add a workspace")
-                .text("Enter the address of your workspace’s server.")
-                .button("go", "Continue", Kind::Main, Press::Submit),
+            Place::Address => self.first_page(cx),
             Place::Asking if busy => Page::new("Sign in"),
             Place::Asking => {
                 Page::new("Sign in").button("retry", "Try again", Kind::Main, Press::Retry)
@@ -329,6 +414,16 @@ impl SignIn {
                     page = page.text("This server has no way to sign in. Ask its operator.");
                 }
                 page
+            }
+            Place::Claim => {
+                let least = methods.map_or(0, |methods| methods.min_password_length);
+                Page::new("Set up this server")
+                    .text(
+                        "Nobody owns this server yet. You’ll be its first owner, and can invite \
+                         everyone else afterwards. Its installer has printed the setup token.",
+                    )
+                    .text(format!("The password needs at least {least} characters."))
+                    .button("go", "Set up", Kind::Main, Press::Submit)
             }
             Place::Register => {
                 let least = methods.map_or(0, |methods| methods.min_password_length);
@@ -419,6 +514,18 @@ impl Focusable for SignIn {
 impl Render for SignIn {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors(cx);
+        if let Some(past) = &self.past {
+            let back = kit::button(colors, "sign-in.back", "Back", Kind::Other, true)
+                .on_click(cx.listener(|this, _, w, cx| this.press(Press::Back, w, cx)));
+            return div()
+                .id("sign-in.past")
+                .on_key_down(cx.listener(Self::key))
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(div().flex_none().p_4().child(back))
+                .child(div().flex_1().min_h_0().child(past.clone()));
+        }
         let busy = self.is_busy(cx);
         let page = self.page(cx);
         let fields = self.shown_fields(cx).into_iter();
