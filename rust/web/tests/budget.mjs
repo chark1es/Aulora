@@ -31,8 +31,12 @@ const limits = [
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
   ["Later: settings of a board", /^part-board_settings\./, 40_000],
+  ["Later: showing attachments", /^part-attached\./, 30_000],
+  ["Later: uploading", /^part-attach\./, 40_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
+  ["Later: lists of files", /^part-files\./, 60_000],
+  ["Later: one file", /^part-file\./, 60_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.

@@ -8,6 +8,7 @@ Only [`outbox`](src/outbox.rs) uses the [store](../storage/README.md), and it to
 | --- | --- |
 | [`track`](src/track.rs) | A list of neighbouring messages: what an event changes in it, how pages join it, and quotes |
 | [`rights`](src/rights.rs) | What someone may send, edit, delete, pin and react to, and why not. The server checks again |
+| [`authors`](src/authors.rs) | What to call bots and webhooks, which the directory of people doesn't know, and when to ask |
 | [`mentions`](src/mentions.rs) | Whom a text names, and what to offer while someone types a name |
 | [`markup`](src/markup.rs) | Bold, italic, code, links and names in a text. It returns data and never HTML |
 | [`document`](src/document.rs) | Headings, lists, boxes to tick, quotes and code in a longer text, such as a note |
