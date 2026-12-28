@@ -187,6 +187,21 @@ impl Answer for ListMeetings {
     }
 }
 
+/// Those of these meetings that this person may see now.
+pub(crate) async fn seen(
+    state: &State,
+    db: &mut PgConnection,
+    user: &Id,
+    meetings: &[Id],
+    now: i64,
+) -> Result<HashSet<Id>> {
+    access::require_addon(db, Addon::ScheduledCalls).await?;
+    let viewer = store::viewer(db, user, now).await?;
+    let rows = store::named(db, meetings).await?;
+    let shown = store::show(state, db, &viewer, rows, now).await?;
+    Ok(shown.into_iter().map(|meeting| meeting.id).collect())
+}
+
 impl Answer for GetMeeting {
     async fn run(self, view: &mut View) -> Result<Meeting> {
         access::browse(view).await?;

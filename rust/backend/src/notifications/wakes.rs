@@ -4,7 +4,7 @@ use crate::{
     Answer, Error, Result, View,
     access::{self, Permission, Scope},
     board,
-    chat::unfollowed,
+    chat::followers,
     connections, github,
     people::{Standing, standings},
     stored_id,
@@ -209,9 +209,9 @@ pub(super) async fn wanted(
     let standings = standings(db, &users, now).await?;
     let mut wishes = wishes(db, &users, &places).await?;
     let to = &notice.audience;
-    let left = match &to.thread {
-        Some(thread) => unfollowed(db, thread, &users).await?,
-        None => HashSet::new(),
+    let follow = match &to.thread {
+        Some(thread) => followers(db, thread, &users).await?,
+        None => HashMap::new(),
     };
     let mut wanted = HashSet::new();
     for (name, reached) in people {
@@ -227,7 +227,10 @@ pub(super) async fn wanted(
         };
         let silent = notice.withdrawn.contains(name)
             || unwanted
-            || (left.contains(name) && !to.people.contains(&user))
+            || (to.thread.is_some()
+                && !concerns(reached.reason, follow.get(name), || {
+                    to.people.contains(&user)
+                }))
             || !hears(reached.reason, standing)
             || !Effective::of(&own.workspace, place, now).wants(reason)
             || (standing.dnd && own.dnd.silences(reason));
@@ -237,6 +240,16 @@ pub(super) async fn wanted(
         }
     }
     Ok(wanted)
+}
+
+/// Whether a reply in a thread is for someone. If it names nobody, only for whoever follows the
+/// thread. Whoever unfollowed it hears only of their own name.
+fn concerns(reason: Reason, follows: Option<&bool>, named: impl FnOnce() -> bool) -> bool {
+    match (reason, follows) {
+        (_, Some(false)) => named(),
+        (Reason::Message, None) => false,
+        _ => true,
+    }
 }
 
 /// Whoever is at a device sees it there. A call rings everywhere, because the
@@ -297,6 +310,18 @@ impl Answer for GetWake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_is_for_those_who_follow_the_thread() {
+        let (yes, no) = (|| true, || false);
+        assert!(concerns(Reason::Message, Some(&true), no));
+        assert!(!concerns(Reason::Message, None, no));
+        assert!(!concerns(Reason::Message, Some(&false), no));
+        // A mention of the channel names whoever is in it, unless they said no.
+        assert!(concerns(Reason::Mention, None, no));
+        assert!(!concerns(Reason::Mention, Some(&false), no));
+        assert!(concerns(Reason::Mention, Some(&false), yes));
+    }
 
     #[test]
     fn presence_decides_who_hears_what() {
