@@ -163,11 +163,15 @@ impl Shell {
     }
 
     pub(super) fn move_to_window(&mut self, cx: &mut Context<Self>) {
-        if !self.can_move_out() {
-            return;
-        }
-        let tab = self.workspace.current().active();
-        if self.composing_in(tab, cx) {
+        self.detach(self.workspace.current().active(), cx);
+    }
+
+    /// Asks for a window of its own for a tab, unless it is the only one here.
+    pub(super) fn detach(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if !self.can_move_out()
+            || self.workspace.root().owner(tab).is_none()
+            || self.composing_in(tab, cx)
+        {
             return;
         }
         let code = &self.server_info(cx).id;
@@ -214,7 +218,7 @@ impl Shell {
             self.announce("Could not open another window", cx);
         } else if self.can_move_out()
             && self.server == request.server
-            && self.workspace.current().active() == request.tab
+            && self.workspace.root().owner(request.tab).is_some()
             && self.views.routes.get(&request.tab) == Some(&request.route)
             && !self.composing_in(request.tab, cx)
             && self.form(request.tab, cx) == request.form

@@ -6,10 +6,14 @@
 //! are. There, the pointer enters the window underneath right after the
 //! release, and the target it enters takes the tab.
 //!
+//! A tab that is let go outside of every window gets one of its own.
+//!
 //! Only offline windows that share drafts trade tabs. Live and diagnostic
 //! windows never join such a group.
 use super::*;
 mod forms;
+#[cfg(target_os = "macos")]
+mod pointer;
 pub(crate) use forms::Form;
 use std::time::Duration;
 
@@ -189,7 +193,10 @@ fn moved(event: &MouseMoveEvent, w: &Window, cx: &mut App) {
         cx.defer(finish);
         return;
     }
-    let under = beneath(event.position, w, cx);
+    let under = match beneath(event.position, w, cx) {
+        Beneath::Window(window, at) => Some((window, at)),
+        Beneath::Nothing | Beneath::Unclear => None,
+    };
     let over = under.map(|(window, _)| window);
     if let Some(carry) = &mut cx.default_global::<Dragging>().0 {
         carry.over = over;
@@ -214,27 +221,52 @@ fn released(event: &MouseUpEvent, w: &Window, cx: &mut App) {
         return;
     };
     let dropped = cx.has_active_drag() && event.button == MouseButton::Left;
-    if dropped && hides_places(cx) && !inside(event.position, w) {
+    let outside = !inside(event.position, w);
+    if dropped && hides_places(cx) && outside {
         return await_entry(tab, cx);
     }
-    if dropped && let Some((window, position)) = beneath(event.position, w, cx) {
-        let event = MouseUpEvent {
-            position,
-            ..event.clone()
-        };
-        forward(window, PlatformInput::MouseUp(event), cx);
+    if dropped {
+        match beneath(event.position, w, cx) {
+            Beneath::Window(window, position) => {
+                let event = MouseUpEvent {
+                    position,
+                    ..event.clone()
+                };
+                forward(window, PlatformInput::MouseUp(event), cx);
+            }
+            Beneath::Nothing if outside => detach(tab, cx),
+            Beneath::Nothing | Beneath::Unclear => {}
+        }
     }
     cx.defer(finish);
+}
+
+/// Gives a tab a window of its own, once no window is updating.
+fn detach(drag: DragTab, cx: &mut App) {
+    cx.defer(move |cx| {
+        if let Some(source) = drag.source.upgrade() {
+            source.update(cx, |shell, cx| {
+                if shell.holds(&drag) {
+                    shell.detach(drag.tab, cx);
+                }
+            });
+        }
+    });
 }
 
 fn hides_places(cx: &App) -> bool {
     cx.compositor_name() == "Wayland"
 }
 
+/// A window that claims the tab in time also drops this wait.
 fn await_entry(tab: DragTab, cx: &mut App) {
+    let alone = tab.clone();
     let expiry = cx.spawn(async move |cx| {
         cx.background_executor().timer(HANDOVER).await;
-        cx.update(|cx| cx.defer(finish));
+        cx.update(|cx| {
+            detach(alone, cx);
+            cx.defer(finish);
+        });
     });
     cx.default_global::<Dragging>().0 = Some(Carry {
         tab,
@@ -255,15 +287,38 @@ fn claim(w: &Window, cx: &mut App) -> Option<DragTab> {
     Some(tab)
 }
 
-/// The window in front at a position in this one, unless that is this one, and
-/// the same position in its coordinates.
-fn beneath(
-    at: Point<Pixels>,
+/// What of ours is at a position outside or below this window.
+#[derive(Debug, PartialEq)]
+enum Beneath {
+    /// The window in front there, and the position in its coordinates.
+    Window(AnyWindowHandle, Point<Pixels>),
+    /// None of our other windows, though perhaps this one.
+    Nothing,
+    /// Several, and the platform doesn't say which is in front.
+    Unclear,
+}
+
+/// A position on screen, in device pixels, in another window's coordinates.
+/// `None` where the platform can't compare the two.
+fn seen_from(
     w: &Window,
-    cx: &mut App,
-) -> Option<(AnyWindowHandle, Point<Pixels>)> {
+    screen: Point<Pixels>,
+    display: Option<DisplayId>,
+    cx: &App,
+) -> Option<Point<Pixels>> {
+    #[cfg(target_os = "macos")]
+    if let Some(at) = pointer::seen_from(w) {
+        return Some(at);
+    }
+    // macOS counts from the corner of each display.
+    let comparable =
+        !cfg!(target_os = "macos") || w.display(cx).map(|display| display.id()) == display;
+    comparable.then(|| screen * w.scale_factor().recip() - w.bounds().origin)
+}
+
+fn beneath(at: Point<Pixels>, w: &Window, cx: &mut App) -> Beneath {
     if hides_places(cx) {
-        return None;
+        return Beneath::Nothing;
     }
     let here = w.window_handle();
     // Windows can scale each display differently. Its origins are only
@@ -273,19 +328,15 @@ fn beneath(
     let mut hits = Vec::new();
     for window in others(here, cx) {
         let hit = window.update(cx, |_, w, cx| {
-            // macOS counts from the corner of each display and doesn't say how
-            // displays are arranged.
-            let comparable =
-                !cfg!(target_os = "macos") || w.display(cx).map(|display| display.id()) == display;
-            let at = screen * w.scale_factor().recip() - w.bounds().origin;
-            (comparable && w.visibility().is_visible() && inside(at, w)).then_some(at)
+            let at = seen_from(w, screen, display, cx)?;
+            (w.visibility().is_visible() && inside(at, w)).then_some(at)
         });
         if let Ok(Some(at)) = hit {
             hits.push((window, at));
         }
     }
     if hits.is_empty() {
-        return None;
+        return Beneath::Nothing;
     }
     let own = inside(at, w);
     let front = cx.window_stack().and_then(|stack| {
@@ -293,13 +344,16 @@ fn beneath(
             .into_iter()
             .find(|window| own && *window == here || hits.iter().any(|(hit, _)| hit == window))
     });
-    match front {
+    let hit = match front {
+        Some(front) if front == here => return Beneath::Nothing,
         Some(front) => hits.into_iter().find(|(window, _)| *window == front),
         // Without an order, the press put this window in front, and dropping
         // on one of several others would be a guess.
-        None if !own && hits.len() == 1 => hits.pop(),
+        None if own => return Beneath::Nothing,
+        None if hits.len() == 1 => hits.pop(),
         None => None,
-    }
+    };
+    hit.map_or(Beneath::Unclear, |(window, at)| Beneath::Window(window, at))
 }
 
 /// Makes an element take tabs from its own window and from others.
@@ -606,7 +660,10 @@ impl Shell {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use std::{cell::Cell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     const WIDTH: f32 = 1440.;
     /// The second window's left edge, seen from the first.
@@ -627,6 +684,19 @@ mod tests {
                 .update(|w, cx| shell.update(cx, |s, cx| f(s, w, cx)));
             self.view.run_until_parked();
             result
+        }
+        /// Every tab that asks for a window of its own from now on.
+        fn requests(&mut self) -> Rc<RefCell<Vec<MoveToWindow>>> {
+            let asked = Rc::new(RefCell::new(vec![]));
+            let slot = asked.clone();
+            let shell = self.shell.clone();
+            self.view.update(|_, cx| {
+                cx.subscribe(&shell, move |_, request: &MoveToWindow, _| {
+                    slot.borrow_mut().push(request.clone())
+                })
+                .detach()
+            });
+            asked
         }
         fn routes(&mut self, pane: Pane) -> Vec<Tab> {
             self.change(|s, _, _| {
@@ -729,9 +799,18 @@ mod tests {
             assert_eq!(target.fields()[1].read(cx).content, "Unfinished");
         });
 
-        // Between the windows, nothing takes it.
+        // Between the windows, nothing takes it, so it asks for its own.
+        let asked = first.requests();
         first.drag(at(110., 70.), at(WIDTH + 30., 70.));
         assert_eq!(first.routes(CHAT), [THEO, NOTES]);
+        let request = asked.take().pop().unwrap();
+        assert!(request.layout.ends_with(" 0 L 0 0 1 2:false:::"));
+        first.change(|s, w, cx| s.finish_move(&request, true, w, cx));
+        assert_eq!(first.routes(CHAT), [NOTES]);
+        // Let go inside its own window, it stays.
+        first.drag(at(110., 70.), at(700., 500.));
+        assert!(asked.take().is_empty());
+        assert_eq!(first.routes(CHAT), [NOTES]);
         first.view.update(|_, cx| {
             assert!(!cx.has_active_drag());
             assert!(cx.global::<Dragging>().0.is_none());
@@ -889,6 +968,7 @@ mod tests {
     #[test]
     fn a_window_the_pointer_enters_right_after_the_release_takes_the_tab() {
         let (mut first, mut second) = pair();
+        let asked = first.requests();
         for late in [true, false] {
             first.hold(at(110., 70.));
             // What a release outside the window does on Wayland.
@@ -909,8 +989,12 @@ mod tests {
             if late {
                 assert_eq!(first.routes(CHAT), [DESIGN, BOARD, THEO, NOTES]);
                 assert_eq!(second.routes(CHAT), [DESIGN, BOARD, THEO, NOTES]);
+                // No window of ours was there, so it asked for its own.
+                let request = asked.take().pop().unwrap();
+                first.change(|s, w, cx| s.finish_move(&request, false, w, cx));
             }
         }
+        assert!(asked.take().is_empty());
         assert_eq!(first.routes(CHAT), [BOARD, THEO, NOTES]);
         assert_eq!(second.routes(CHAT), [DESIGN, DESIGN, BOARD, THEO, NOTES]);
         assert_eq!(second.active(), (CHAT, DESIGN));
