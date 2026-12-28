@@ -26,8 +26,10 @@ nobody can write (steps 5 to 9).
   one isn't decided. Run their programs elsewhere, or wait.
 - **Phones are woken only by a push relay.** 2.0 starts none by itself. If yours ran next to the old server
   (`--profile push-relay`), it goes away with it, and phones get no notifications while they sleep. Step 3 takes
-  it along together with its keys. A relay on another machine goes on, and needs nothing. Phones with UnifiedPush
-  have to wait for the next version of the bundled relay.
+  it along together with its keys. A relay on another machine goes on, and needs nothing.
+- **The bundled relay doesn't wake phones that use UnifiedPush,** which are those without Google's services. Its
+  version, 1.9.1, would send such a wake to any address that a member's app names, also into your own network. If
+  people need it, keep a relay on another machine, and tell the others that notifications come once the app is open.
 - **Everybody needs the new app, but only after the move.** Then 1.x apps say so and lead there by themselves. In a
   browser it is enough to reload. Don't send links before: the new app can't open your server until step 8. Tell
   people beforehand:
