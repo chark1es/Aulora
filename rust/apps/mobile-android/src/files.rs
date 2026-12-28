@@ -73,6 +73,8 @@ pub struct Saving {
 pub enum Done {
     Fetching(u64, u64, Fetched),
     Picked(u64, u64, Picked),
+    /// It may say where it was taken, so someone has to decide.
+    Asks(u64, u64, Picked),
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
@@ -205,7 +207,10 @@ impl Files {
                 let about = self.picks.borrow_mut().remove(&(account, file));
                 let about = about.unwrap_or_default();
                 match copy {
-                    Ok((source, size)) => Done::Picked(account, file, about.picked(source, size)),
+                    Ok(kept) => {
+                        let done = if kept.asks { Done::Asks } else { Done::Picked };
+                        done(account, file, about.picked(kept.source, kept.size))
+                    }
                     Err(lost) => Done::Lost(account, file, lost),
                 }
             }

@@ -802,6 +802,11 @@ impl Talks {
         self.files.added(channel, slot)
     }
 
+    /// Whether this file still belongs to a message that isn't sent yet.
+    pub fn has(&self, file: u64) -> bool {
+        self.files.has(file)
+    }
+
     /// The files that an unsent message waits for. Empty for any other.
     pub fn waits_for(&self, message: &Id) -> Vec<Added> {
         self.files.with(message)

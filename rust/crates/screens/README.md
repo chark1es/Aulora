@@ -73,6 +73,11 @@ picked file, with the small picture of it if the app made one, `collect` for som
 3. Hand it in with `picked`, whose `source` is the name of the copy, or say `lost`.
 4. Answer each `Chore::Read` with `read`, and with nothing if the copy is gone.
 
+`Helper::take` takes out of a photo or a film where it was taken. If it can't, the copy `asks`: call `ask_about` instead
+of `picked`. `Going::question` then stands with the file, with the buttons `SEND` for `send_anyway` and `REMOVE` for
+`take_out`. If someone sends the message before that, `Hint::Ask` names the file that needs the focus, and the message
+goes after the last answer.
+
 `Field::files` has what goes with the next message, and `Said::going` what a sent message still waits for. Each has a
 number for `take_out` and, if `can_retry`, for `try_again`.
 

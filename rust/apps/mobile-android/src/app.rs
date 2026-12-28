@@ -737,6 +737,7 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
     match done {
         Done::Fetching(account, file, fetched) => client.fetching(account, file, fetched),
         Done::Picked(account, file, picked) => return client.picked(account, file, picked, now),
+        Done::Asks(account, file, picked) => client.ask_about(account, file, picked),
         Done::Lost(account, file, lost) => return client.lost(account, file, lost, now),
         Done::Read(account, read, bytes) => return client.read(account, &read, bytes, now),
         Done::Wrote(account, load) => return client.wrote(account, load, now),

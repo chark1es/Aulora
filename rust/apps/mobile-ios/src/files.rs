@@ -15,6 +15,7 @@ use aulora_account::Bytes;
 use aulora_screens::{
     Client,
     chores::{Done as Helped, Goal, Helper, Loaded, Source},
+    copies::Kept,
     files::{Chore, Fetched, Lost, Picked, Read},
     pictures::{Key, Pictures},
 };
@@ -41,6 +42,8 @@ type Number = (u64, u64);
 /// For the main thread, which hands it to the client or shows it.
 pub enum Done {
     Picked(u64, u64, Picked),
+    /// It may say where it was taken, so someone has to decide.
+    Asks(u64, u64, Picked),
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
@@ -327,9 +330,9 @@ impl Files {
         None
     }
 
-    fn picked(&self, number: Number, copy: Result<(String, u64), Lost>) -> Option<Done> {
+    fn picked(&self, number: Number, copy: Result<Kept, Lost>) -> Option<Done> {
         let pick = self.picks.borrow_mut().remove(&number);
-        let (source, size) = match copy {
+        let Kept { source, size, asks } = match copy {
             Ok(copy) => copy,
             Err(lost) => return Some(Done::Lost(number.0, number.1, lost)),
         };
@@ -351,7 +354,8 @@ impl Files {
             dimensions: shape.map(|(wide, high)| format!("{wide}x{high}")),
             thumbnail_size,
         };
-        Some(Done::Picked(number.0, number.1, picked))
+        let done = if asks { Done::Asks } else { Done::Picked };
+        Some(done(number.0, number.1, picked))
     }
 
     // Files of messages.

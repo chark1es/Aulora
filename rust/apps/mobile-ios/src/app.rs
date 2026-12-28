@@ -321,6 +321,10 @@ fn news() {
         for done in files {
             todo.extend(match done {
                 Done::Picked(account, file, picked) => client.picked(account, file, picked, now),
+                Done::Asks(account, file, picked) => {
+                    client.ask_about(account, file, picked);
+                    vec![]
+                }
                 Done::Lost(account, file, lost) => client.lost(account, file, lost, now),
                 Done::Read(account, read, bytes) => client.read(account, &read, bytes, now),
                 Done::Wrote(account, load) => client.wrote(account, load, now),
@@ -429,7 +433,8 @@ fn copy(text: &str) {
 
 /// Whether the room that a hint is about is still open.
 fn is_open(open: &Open, hint: &Hint) -> bool {
-    let (Hint::Show(room, _) | Hint::End(room) | Hint::Write(room)) = hint else {
+    let (Hint::Show(room, _) | Hint::End(room) | Hint::Write(room) | Hint::Ask(room, _)) = hint
+    else {
         return false;
     };
     let mut screens = open.stack.iter().flat_map(|(_, screens)| screens);
@@ -444,7 +449,7 @@ pub fn moves(room: &Room) -> Vec<Hint> {
     let mut own = Vec::new();
     app.moves.borrow_mut().retain(|hint| {
         let is_own =
-            matches!(hint, Hint::Show(of, _) | Hint::End(of) | Hint::Write(of) if of == room);
+            matches!(hint, Hint::Show(of, _) | Hint::End(of) | Hint::Write(of) | Hint::Ask(of, _) if of == room);
         if is_own {
             own.push(hint.clone());
         }
@@ -673,6 +678,13 @@ pub fn take_out(account: u64, file: u64) {
     if let Some(app) = running() {
         app.files.drop_pick((account, file));
         app.run(|client, now| client.take_out(account, file, now));
+    }
+}
+
+/// Someone sends it although it may say where it was taken.
+pub fn send_anyway(account: u64, file: u64) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.send_anyway(account, file, now));
     }
 }
 

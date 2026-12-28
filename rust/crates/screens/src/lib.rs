@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 pub use self::rooms::Errand;
 use self::{
     chat::{Hint, Room},
-    files::Fetching,
+    files::Coming,
     finding::{Ahead, Finding},
     panes::Panes,
     rooms::Rooms,
@@ -168,8 +168,10 @@ pub struct Client {
     naming: BTreeSet<Room>,
     /// Where someone was in each room. Nothing means at its end.
     readings: BTreeMap<Room, Option<(i64, f32)>>,
-    /// How far the app is with files that it doesn't have yet.
-    fetching: Fetching,
+    /// Files that a message waits for.
+    coming: Coming,
+    /// The rooms where someone wanted to send before they had answered every question.
+    sending: BTreeSet<Room>,
     /// Something from another app, until someone has chosen where it goes.
     sharing: Option<Sharing>,
     /// The accounts that still write something down after [`Client::pause`].
@@ -212,7 +214,8 @@ impl Client {
             carets: BTreeMap::new(),
             naming: BTreeSet::new(),
             readings: BTreeMap::new(),
-            fetching: BTreeMap::new(),
+            coming: Coming::default(),
+            sending: BTreeSet::new(),
             sharing: None,
             resting: BTreeSet::new(),
             rescued: vec![],
@@ -396,7 +399,7 @@ impl Client {
         self.spots
             .retain(|spot, _| spot.account().is_none_or(is_there));
         self.rescued.retain(|(number, _)| is_there(*number));
-        self.fetching.retain(|(number, _), _| is_there(*number));
+        self.coming.retain(is_there);
     }
 
     /// Someone goes away from a list. `top` is its first row in view, and how much of that

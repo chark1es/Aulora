@@ -19,7 +19,7 @@ use aulora_api::attachments::Variant;
 use aulora_conversation::{Part, Read};
 
 use crate::{
-    copies::Copies,
+    copies::{Copies, Kept},
     files::{Chore, Lost},
     stores::Desk,
 };
@@ -69,11 +69,12 @@ pub enum Done {
         bytes: Option<Bytes>,
     },
     /// The name of the copy and its size, for [`Client::picked`](crate::Client::picked), or
-    /// why there is none, for [`Client::lost`](crate::Client::lost).
+    /// for [`Client::ask_about`](crate::Client::ask_about) if it `asks`. Or why there is none,
+    /// for [`Client::lost`](crate::Client::lost).
     Taken {
         account: u64,
         file: u64,
-        copy: Result<(String, u64), Lost>,
+        copy: Result<Kept, Lost>,
     },
     /// Call [`Client::wrote`](crate::Client::wrote).
     Wrote { account: u64, load: u64 },
@@ -179,12 +180,12 @@ impl Helper {
                 }
                 Source::File(path) => take_file(&copies, &owner, &path, most, random),
                 Source::Picture(path, small) => take_file(&copies, &owner, &path, most, random)
-                    .and_then(|(source, size)| {
-                        if let Err(error) = copies.add_small(&owner, &source, &small) {
-                            copies.free(&owner, &source);
+                    .and_then(|kept| {
+                        if let Err(error) = copies.add_small(&owner, &kept.source, &small) {
+                            copies.free(&owner, &kept.source);
                             return Err(error);
                         }
-                        Ok((source, size))
+                        Ok(kept)
                     }),
             };
             desk.tell(Done::Taken {
@@ -230,7 +231,7 @@ fn take_file(
     path: &Path,
     most: Option<u64>,
     random: [u8; 16],
-) -> io::Result<(String, u64)> {
+) -> io::Result<Kept> {
     // Its size is known before anything is copied.
     let copy = copies.take_file(owner, path, most.unwrap_or(u64::MAX), random);
     let _ = fs::remove_file(path);
@@ -490,7 +491,8 @@ mod tests {
         let Done::Taken { copy: Ok(copy), .. } = wait(&helper) else {
             panic!("no copy")
         };
-        assert_eq!(copy, ("01".repeat(16), 4));
+        assert_eq!((copy.source, copy.size), ("01".repeat(16), 4));
+        assert!(!copy.asks);
         assert!(!picked.exists());
         // An endless stream ends, and a file that isn't there is said.
         let endless = Source::Stream(Box::new(io::repeat(0)));
@@ -520,9 +522,9 @@ mod tests {
         let Done::Taken { copy: Ok(copy), .. } = wait(&helper) else {
             panic!("no copy")
         };
-        assert_eq!(copy.1, 4);
+        assert_eq!(copy.size, 4);
         assert!(!picked.exists());
-        let small = helper.copies.read(MIRA, &copy.0, true, 0..5);
+        let small = helper.copies.read(MIRA, &copy.source, true, 0..5);
         assert_eq!(small.as_deref(), Some(b"small".as_slice()));
     }
 

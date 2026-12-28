@@ -836,6 +836,11 @@ impl Talk {
                     self.ivars().writes.set(true);
                     app::soon();
                 }
+                Hint::Ask(_, file) => {
+                    if let Some(parts) = self.parts() {
+                        parts.files.focus(file);
+                    }
+                }
                 Hint::Say(_)
                 | Hint::Copy(_)
                 | Hint::Open(_)
