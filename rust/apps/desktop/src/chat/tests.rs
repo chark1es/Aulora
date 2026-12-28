@@ -892,9 +892,10 @@ fn a_link_to_a_reply_opens_its_thread(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_app_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
-    let stage = Stage::new(cx);
+    let mut stage = Stage::new(cx);
+    let desktop = stage.desktop.clone();
     let quit = |cx: &mut TestAppContext| {
-        cx.update(|cx| stage.desktop.request_quit(cx));
+        cx.update(|cx| desktop.request_quit(cx));
         cx.run_until_parked();
     };
     BUSY.set(Some("A card is still being moved."));
@@ -908,7 +909,9 @@ fn the_app_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
     // It has arrived, so there is nothing to ask any more.
     BUSY.set(None);
     quit(cx);
-    assert!(!cx.has_pending_prompt() && crate::session::has_agreed());
+    assert!(!cx.has_pending_prompt());
+    // The store has a thread of its own, and the app waits for that.
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
 }
 
 #[gpui::test]
