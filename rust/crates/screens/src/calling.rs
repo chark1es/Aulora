@@ -28,7 +28,7 @@ use crate::{
     camera::{Camera, Own, trouble},
     chat::Hint,
     own_screen::{self, OwnScreen},
-    seeing::Seen,
+    seeing::{Seen, main},
     tuning::Tuning,
     view::{Action, Button, Face, Shape, View},
 };
@@ -64,6 +64,8 @@ pub enum Act {
     Camera(bool),
     /// The front camera instead of the one at the back, or the other way round.
     TurnAround,
+    /// Shows one picture in a small window, over everything.
+    Float,
     /// They want the camera on, although everyone will see what is behind them.
     Reveal,
     /// Shows others the screen of this phone, once the system has asked, or stops that.
@@ -180,6 +182,9 @@ pub struct Call {
     pub is_deafened: bool,
     /// Nothing if this app has none.
     pub camera: Option<Camera>,
+    /// Whether there is a picture for a small window, this app can show one, and the workspace
+    /// lets it.
+    pub can_float: bool,
     /// Whether one's own screen is shared. Nothing if this app or this person can't.
     pub screen: Option<bool>,
     /// Something else has the sound. Nobody hears them, and what they chose stays.
@@ -247,6 +252,9 @@ impl Call {
             .camera
             .filter(|_| self.state.is_none() || self.since.is_some());
         all.extend(camera.into_iter().flat_map(Camera::buttons));
+        if self.can_float {
+            all.push((Act::Float, "Small window"));
+        }
         let screen = self
             .screen
             .filter(|_| self.state.is_none() || self.since.is_some());
@@ -263,6 +271,9 @@ pub(crate) struct Calling {
     pub tuning: Tuning,
     pub seen: Seen,
     pub camera: Own,
+    /// See [`Client::with_small_window`].
+    pub can_float: bool,
+    pub floats: bool,
     pub screen: OwnScreen,
     stage: Stage,
     /// The system's answer, once it was asked.
@@ -473,6 +484,7 @@ impl Client {
         }
         // The engine knows it from the answer already. The stream can say it later.
         let channel = snapshot.and_then(|call| Id::new(call.channel.as_ref()?.0.as_str()));
+        let stage = self.stage(account, &view);
         Some(Call {
             account: number,
             title: match self.meeting_in(number, &view) {
@@ -489,7 +501,8 @@ impl Client {
             },
             since: live.map(|live| live.started_at),
             people: people(account, &view),
-            stage: self.stage(account, &view),
+            can_float: calling.can_float && self.may_float() && main(&stage).is_some(),
+            stage,
             is_muted: view.media.muted,
             is_deafened: view.media.deafened,
             camera: calling.camera.describe(&view),
@@ -618,6 +631,7 @@ impl Client {
             Act::TurnAround => self.turn_around(),
             Act::Share(on) => self.share_screen(account, *on),
             Act::Reveal => self.reveal(account),
+            Act::Float => self.hints.push(Hint::Float),
             Act::Mute(true) => {
                 self.calling.wants = false;
                 self.order(account, Command::Mute(true));

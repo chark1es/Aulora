@@ -79,6 +79,18 @@ pub fn lay_out(stage: &[Shown], width: f32, tallest: f32, gap: f32) -> (Vec<Area
     (areas, height)
 }
 
+/// The one picture for a small window over other apps: what is in front, or a screen that someone
+/// shares, or else the first one who films. Nobody needs a window with themselves.
+pub fn main(stage: &[Shown]) -> Option<&Shown> {
+    let others = || {
+        let all = stage.iter().filter(|one| one.picture.is_some());
+        all.filter(|one| one.picture != Some(TileKey::OwnCamera))
+    };
+    let front = others().find(|one| one.is_front);
+    let front = front.or_else(|| others().find(|one| one.is_whole()));
+    front.or_else(|| others().next())
+}
+
 impl Shown {
     /// Whether all of it has to be seen. A face may lose its edges, but not a screen.
     pub fn is_whole(&self) -> bool {
@@ -248,7 +260,13 @@ impl Client {
             let own = own.map(|own| own.row.identity.0.to_string());
             Some((view.call.as_ref()?.id.0.to_string(), own))
         });
-        let wanted = if self.is_shown { wanted } else { &[] };
+        // Behind another app only the small window is left, with its one picture.
+        let small = self.small().filter(|_| !self.is_shown);
+        let left = wanted
+            .iter()
+            .filter(|(tile, _)| small.as_ref() == Some(tile));
+        let left: Vec<_> = left.cloned().collect();
+        let wanted = if self.is_shown { wanted } else { &left };
         let changes = self.calling.seen.follow(seat, wanted);
         let Some(account) = account else { return };
         for change in changes {
@@ -274,9 +292,44 @@ impl Client {
 }
 
 impl Client {
-    /// Nobody sees the app any more, so nothing is loaded for them.
+    /// Nobody sees the app any more, so nothing is loaded for them but what a small window shows.
     pub(crate) fn unsee(&mut self) {
-        self.see(&[], |_| Box::new(|_: Planes<'_>| {}));
+        let small = self.small();
+        let told = self.calling.seen.told.iter();
+        let left = told.filter(|(tile, _)| small.as_ref() == Some(tile));
+        let left: Vec<_> = left.cloned().collect();
+        self.see(&left, |_| Box::new(|_: Planes<'_>| {}));
+    }
+
+    /// The picture of the small window, if there is one.
+    fn small(&self) -> Option<TileKey> {
+        let call = self.call();
+        let call = call.filter(|_| self.calling.floats && self.may_float())?;
+        main(&call.stage)?.picture.clone()
+    }
+
+    /// Whether the workspace lets apps show pictures of its call outside their own window. That
+    /// can change during a call, because it is for emergencies. Close the small window then.
+    pub fn may_float(&self) -> bool {
+        let view = self.calling.calls.as_ref().and_then(|calls| calls.view());
+        let account = view.and_then(|(number, _)| self.accounts.account(number));
+        let about = account.and_then(|account| account.lists.workspace());
+        about.is_none_or(|about| about.pip_video_enabled)
+    }
+
+    /// This app can show one picture of a call in a small window over other apps. Without this
+    /// there is no button for it.
+    pub fn with_small_window(&mut self) {
+        self.calling.can_float = true;
+    }
+
+    /// That window is there now, or is gone. Its picture, [`main`], goes on behind other apps.
+    /// Tell it before [`Client::shown`] if both happen together, or the picture is loaded anew.
+    pub fn floats(&mut self, on: bool) {
+        self.calling.floats = on;
+        if !on && !self.is_shown {
+            self.unsee();
+        }
     }
 }
 
@@ -289,7 +342,10 @@ mod tests {
     };
 
     use aulora_client_calls::stage::Tile;
-    use aulora_media::video::{DecodedPicture, Tiles};
+    use aulora_media::{
+        transport::{Source, TrackKey},
+        video::{DecodedPicture, Tiles},
+    };
 
     use super::*;
 
@@ -371,6 +427,37 @@ mod tests {
         assert_eq!(seen.follow(seat("c2", "mira-1"), &first), begins);
         // So does the same one, for whoever left it and came back before anyone looked.
         assert_eq!(seen.follow(seat("c2", "mira-2"), &first), begins);
+    }
+
+    #[test]
+    fn the_small_window_shows_what_matters_most_and_never_oneself() {
+        let films = |mut one: Shown, tile: TileKey| {
+            one.picture = Some(tile);
+            one
+        };
+        let remote = |seat: &str, source| {
+            TileKey::Remote(TrackKey {
+                seat: seat.into(),
+                source,
+            })
+        };
+        let mira = films(shown("mira", Kind::Person, true), TileKey::OwnCamera);
+        let quiet = shown("noor", Kind::Person, false);
+        assert!(main(&[mira.clone(), quiet.clone()]).is_none());
+        let theo = remote("theo", Source::Camera);
+        let theo = films(shown("theo", Kind::Person, false), theo);
+        let ana = remote("ana", Source::Camera);
+        let mut ana = films(shown("ana", Kind::Person, false), ana);
+        let screen = remote("ana", Source::Share);
+        let screen = films(shown("Ana’s screen", Kind::Share, false), screen);
+        let name = |stage: &[Shown]| main(stage).unwrap().name.clone();
+        let mut all = vec![mira, quiet, theo, ana.clone()];
+        assert_eq!(name(&all), "theo");
+        all.push(screen);
+        assert_eq!(name(&all), "Ana’s screen");
+        ana.is_front = true;
+        all[3] = ana;
+        assert_eq!(name(&all), "ana");
     }
 
     fn pose(degrees: i32) -> Pose {
