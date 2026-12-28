@@ -1,9 +1,10 @@
 //! Drawing attachments: pictures, sound and films in place, and everything else
 //! by its name.
-use crate::{Found, Known, Shown, known, save, size_text};
+use crate::{Found, Known, Shown, known, pages, save, size_text};
 use aulora_api::{
     Id,
     attachments::{Attachment, Get as GetAttachments, MAX_IDS},
+    files::PageSource,
 };
 use aulora_web_shell::{Shell, pause};
 use aulora_web_ui::{Dialog, For, Show};
@@ -32,6 +33,10 @@ fn kind(file: &Attachment) -> Kind {
         mime if mime.starts_with("video/") => Kind::Film,
         _ => Kind::Other,
     }
+}
+
+fn is_pdf(file: &Attachment) -> bool {
+    file.mime.as_deref() == Some("application/pdf")
 }
 
 fn name(file: &Attachment) -> String {
@@ -207,6 +212,7 @@ fn one(
 ) -> AnyView {
     let id = StoredValue::new(file.id.clone());
     let kind = kind(&file);
+    let opens = is_pdf(&file);
     let title = StoredValue::new(name(&file));
     let size = size_text(file.size);
     let sides = StoredValue::new(dimensions(&file));
@@ -331,6 +337,20 @@ fn one(
         <div class="file">
             <span class="file-name">{named.clone()}</span>
             <span class="hint">{size}</span>
+            {opens
+                .then(|| {
+                    view! {
+                        <button
+                            class="link"
+                            type="button"
+                            aria-haspopup="dialog"
+                            aria-label=format!("Open {named}")
+                            on:click=move |_| opened.set(Some(id.get_value()))
+                        >
+                            "Open"
+                        </button>
+                    }
+                })}
             <button
                 class="link"
                 type="button"
@@ -345,7 +365,7 @@ fn one(
     .into_any()
 }
 
-/// One picture in the size of the page, or in its own.
+/// One picture in the size of the page or in its own, or the pages of a PDF.
 #[component]
 fn Large(known: Known, opened: RwSignal<Option<Id>>) -> impl IntoView {
     let open = RwSignal::new(false);
@@ -373,13 +393,19 @@ fn Large(known: Known, opened: RwSignal<Option<Id>>) -> impl IntoView {
         }
     });
     let title = Signal::derive(move || {
-        shown.with(|shown| shown.as_ref().map_or_else(|| "Picture".into(), name))
+        shown.with(|shown| shown.as_ref().map_or_else(|| "File".into(), name))
     });
     let picture = move || {
         let file = shown.get()?;
+        if is_pdf(&file) {
+            let of = PageSource::Attachment {
+                attachment: file.id,
+            };
+            return Some(pages(Signal::stored(Some(of))));
+        }
         let id = StoredValue::new(file.id.clone());
         let alt = name(&file);
-        Some(view! {
+        let picture = view! {
             <div class="large" class:whole=move || whole.get() tabindex="0" role="group" aria-label="Picture">
                 <img src=file.url alt=alt on:error=move |_| problem.set(true) />
             </div>
@@ -400,7 +426,8 @@ fn Large(known: Known, opened: RwSignal<Option<Id>>) -> impl IntoView {
                     "Save"
                 </button>
             </div>
-        })
+        };
+        Some(picture.into_any())
     };
     view! {
         <Dialog open title>
@@ -411,7 +438,7 @@ fn Large(known: Known, opened: RwSignal<Option<Id>>) -> impl IntoView {
             </Show>
             <Show when=move || problem.get()>
                 <p class="problem" role="alert">
-                    "This picture can't be loaded now, or it isn't there any more."
+                    "This file can't be loaded now, or it isn't there any more."
                 </p>
             </Show>
             {picture}

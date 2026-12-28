@@ -6,13 +6,17 @@ mod file;
 mod history;
 mod library;
 mod lists;
+mod paper;
 mod saving;
+mod search;
 
 use aulora_api::files::{File, Format};
 use aulora_client_files::rights::{Allowed, Rights};
 use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
 use aulora_web_workspace::for_members;
 use leptos::prelude::*;
+
+pub use paper::paper;
 
 /// One file is a part of its own beside the lists. `file` is the one that draws
 /// [`one`].
@@ -41,10 +45,11 @@ impl View for Files {
     }
 }
 
-/// Draws one file.
-pub fn one(shell: Shell, place: Place) -> AnyView {
+/// Draws one file. `paper` is the part for documents, presentations
+/// and tables, which [`paper()`] draws.
+pub fn one(shell: Shell, place: Place, paper: Part) -> AnyView {
     for_members(shell, move || match place.route.get_untracked() {
-        Route::File(id) => file::file(shell, place, id),
+        Route::File(id) => file::file(shell, place, id, paper),
         _ => ().into_any(),
     })
 }

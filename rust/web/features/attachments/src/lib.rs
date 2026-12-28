@@ -1,13 +1,15 @@
 //! The files that messages and cards carry: showing them, and adding new ones.
-//! This file is all that the first screen has of it. What draws attachments and
-//! what uploads them are two parts, which come when somebody needs them.
+//! This file is all that the first screen has of it. What draws attachments, what
+//! uploads them and what shows a PDF are parts, which come when somebody needs them.
 #![cfg(target_family = "wasm")]
 mod care;
 mod clean;
+mod pages;
 mod picture;
 mod shown;
 mod tray;
 
+pub use pages::{draw as draw_pages, pages};
 pub use shown::draw as draw_shown;
 pub use tray::draw as draw_tray;
 
@@ -34,6 +36,8 @@ pub struct Parts {
     pub shown: Part,
     /// Uploads new ones: [`draw_tray`].
     pub tray: Part,
+    /// Shows the pages of a PDF: [`draw_pages`].
+    pub pages: Part,
 }
 
 /// What the server said about an attachment, and when.

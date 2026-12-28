@@ -190,9 +190,13 @@ part!(attached, draw_attached, ATTACHED, |shell, _| {
 part!(attach, draw_tray, TRAY, |shell, _| {
     aulora_web_attachments::draw_tray(shell)
 });
+part!(pages, draw_pages, PAGES, |shell, _| {
+    aulora_web_attachments::draw_pages(shell)
+});
 pub const ATTACHMENTS: aulora_web_attachments::Parts = aulora_web_attachments::Parts {
     shown: ATTACHED,
     tray: TRAY,
+    pages: PAGES,
 };
 part!(note, draw_note, NOTE, |shell, place| {
     place.map_or_else(
@@ -205,6 +209,9 @@ part!(files, draw_files, FILES, feature!(SHELVES));
 part!(file, draw_file, FILE, |shell, place| {
     place.map_or_else(
         || ().into_any(),
-        |place| aulora_web_files::one(shell, place),
+        |place| aulora_web_files::one(shell, place, PAPER),
     )
+});
+part!(paper, draw_paper, PAPER, |shell, _| {
+    aulora_web_files::paper(shell)
 });

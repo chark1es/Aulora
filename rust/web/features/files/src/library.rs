@@ -5,6 +5,7 @@ use crate::{
     lists::Lists,
     name,
     saving::{Changes, new_file, once},
+    search::Search,
     size,
 };
 use aulora_api::{
@@ -20,9 +21,10 @@ use aulora_client_files::{
 use aulora_web_attachments::{Arrived, Care, Pick, Tray};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shell};
-use aulora_web_ui::{For, Show, fresh_id};
+use aulora_web_ui::{For, Show, TextField, fresh_id};
 use aulora_web_workspace::workspace;
 use leptos::prelude::*;
+use std::hash::Hash;
 
 const AT_ONCE: usize = 20;
 
@@ -40,6 +42,11 @@ fn label(shelf: &Shelf) -> String {
 
 pub fn library(shell: Shell, place: Place) -> AnyView {
     let lists = Lists::new(shell, place.visible);
+    let search = Search::new(shell);
+    let changed = move || {
+        lists.refresh();
+        search.again();
+    };
     let changes = Changes::new(shell);
     // The channel that a new file goes to, or nothing for one's own. `None` if
     // this list takes none.
@@ -68,7 +75,7 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
         };
         changes.send(Work::Create(create), move |_| {
             shell.say(format!("{named} is among the files now"));
-            lists.refresh();
+            changed();
         });
     });
     let tray = Tray::new(Upload::Own, AT_ONCE, Some(add));
@@ -86,7 +93,10 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
 
     let chosen = RwSignal::new(None::<Id>);
     let open = RwSignal::new(false);
-    let file = Signal::derive(move || chosen.get().and_then(|id| lists.file(&id)));
+    let file = Signal::derive(move || {
+        let id = chosen.get()?;
+        lists.file(&id).or_else(|| search.file(&id))
+    });
     let choose = Callback::new(move |id: Id| {
         chosen.set(Some(id));
         open.set(true);
@@ -160,7 +170,25 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
                     "Saving…"
                 </p>
             </Show>
-            <div class="shelves">
+            <form
+                class="find-files"
+                role="search"
+                on:submit=move |event| {
+                    event.prevent_default();
+                    search.again();
+                }
+            >
+                <TextField
+                    label="Find files by name"
+                    value=search.text
+                    kind="search"
+                    required=false
+                />
+            </form>
+            <Show when=move || search.is_on()>
+                <Hits search choose />
+            </Show>
+            <div class="shelves" hidden=move || search.is_on()>
                 <nav class="places" aria-label="Lists of files">
                     <ul role="list">
                         <For each=move || shelves.get() key=key children=entry />
@@ -190,13 +218,7 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
                     <ul role="list" class="note-list" aria-labelledby=heading.clone()>
                         <For
                             each=move || files.get()
-                            key=|file| {
-                                (
-                                    (file.id.clone(), file.revision, file.name.clone()),
-                                    (file.conflicts, file.lost, file.can_manage),
-                                    (file.deleted_at, channel(file)),
-                                )
-                            }
+                            key=drawn_by
                             children=row
                         />
                     </ul>
@@ -212,10 +234,56 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
                     </Show>
                 </section>
             </div>
-            <FileDialog shell file open done=Callback::new(move |()| lists.refresh()) />
+            <FileDialog shell file open done=Callback::new(move |()| changed()) />
         </div>
     }
     .into_any()
+}
+
+/// What the search has found, in place of the lists.
+#[component]
+fn Hits(search: Search, choose: Callback<Id>) -> impl IntoView {
+    let count = Memo::new(move |_| search.files.with(Vec::len));
+    let said = move || {
+        let (count, more) = (count.get(), search.has_more());
+        match (search.busy.get(), count) {
+            (true, _) => "Searching…".into(),
+            (false, 0) if more => "Nothing yet, and not all files have been looked at.".into(),
+            (false, 0) => "No file has this in its name.".into(),
+            (false, _) if more => format!("{count} found, and not all files have been looked at."),
+            (false, 1) => "1 file".into(),
+            (false, _) => format!("{count} files"),
+        }
+    };
+    let failed = move || search.problem.with(Option::is_some);
+    let row = move |file: File| view! { <Row file choose /> };
+    view! {
+        <section aria-label="Files that were found">
+            <p class="problem" role="alert">
+                {move || search.problem.get()}
+            </p>
+            <p class="hint" role="status">
+                {move || (!failed()).then(said)}
+            </p>
+            <ul role="list" class="note-list" aria-label="Files that were found">
+                <For each=move || search.files.get() key=drawn_by children=row />
+            </ul>
+            <Show when=move || search.has_more() && !search.busy.get()>
+                <button class="button" type="button" on:click=move |_| search.more()>
+                    "Search on"
+                </button>
+            </Show>
+        </section>
+    }
+}
+
+/// A row is drawn again when one of these changes.
+fn drawn_by(file: &File) -> impl Hash + use<> {
+    (
+        (file.id.clone(), file.revision, file.name.clone()),
+        (file.conflicts, file.lost, file.can_manage),
+        (file.deleted_at, channel(file)),
+    )
 }
 
 /// Something that tells the lists apart.

@@ -4,6 +4,7 @@ use crate::{
     history::{History, Past, save},
     library::mark,
     may, name,
+    paper::Reads,
     saving::{Changes, once},
     size,
 };
@@ -11,17 +12,17 @@ use aulora_api::{
     Code, Id,
     attachments::Place as Upload,
     documents::TextKind,
-    files::{Conflict, Conflicts, File, FilePlace, Open, Opened, Save, Side},
+    files::{Conflict, Conflicts, File, FilePlace, Open, Opened, PageSource, Save, Side},
 };
 use aulora_client_files::{
     conflict::Compared,
     save::Work,
-    viewer::{Can, Pdf, Shown, Viewer, shown},
+    viewer::{Can, Pdf, Viewer, shown},
 };
-use aulora_web_attachments::{Arrived, Care, Pick, Tray};
+use aulora_web_attachments::{Arrived, Care, Pick, Tray, pages};
 use aulora_web_client::{StreamUpdate, Subscription};
 use aulora_web_identity::moment;
-use aulora_web_shell::{Place, Route, Shell};
+use aulora_web_shell::{Part, Place, Route, Shell, piece};
 use aulora_web_ui::{For, Show};
 use aulora_web_workspace::{document, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -29,10 +30,11 @@ use leptos::{prelude::*, task::spawn_local};
 /// What this client can do. The editors of 2.0 are in the desktop app.
 const CAN: Can = Can {
     edit: false,
-    pdf: Pdf::Nobody,
+    pdf: Pdf::Server,
 };
 /// More text than this makes a page slow.
 const MOST_TEXT: i64 = 1_000_000;
+const APPROXIMATE: &str = "It can look different in the program that it was made with.";
 const SHARED: &str = "This file was shared while the new version was on its way. The version wasn't \
                       saved. Upload it again.";
 const TWO: &str = "Somebody saved this file before you. Both versions are kept, and one of them \
@@ -164,7 +166,7 @@ impl Page {
     }
 }
 
-pub fn file(shell: Shell, place: Place, id: Id) -> AnyView {
+pub fn file(shell: Shell, place: Place, id: Id, paper: Part) -> AnyView {
     let page = Page::new(shell, id);
     let changes = Changes::new(shell);
     let file = Signal::derive(move || page.file());
@@ -296,7 +298,7 @@ pub fn file(shell: Shell, place: Place, id: Id) -> AnyView {
                 <Show when=move || waiting.get()>
                     <Undecided page past />
                 </Show>
-                <Content page />
+                <Content page revision paper />
                 <History page past saves changes />
                 <FileDialog shell file open done=Callback::new(move |()| page.load()) />
             </article>
@@ -386,40 +388,57 @@ fn Undecided(page: Page, past: Past) -> impl IntoView {
 
 /// What is in the current version, as far as this client can show it.
 #[component]
-fn Content(page: Page) -> impl IntoView {
-    let user = page.shell.user();
+fn Content(page: Page, revision: Memo<Option<i64>>, paper: Part) -> impl IntoView {
+    let shell = page.shell;
+    let user = shell.user();
     let seen = Memo::new(move |_| {
         let user = user.get()?;
-        page.opened.with(|opened| {
-            let opened = opened.as_ref()?;
-            let file = &opened.file;
-            Some((shown(opened, &user, CAN), file.revision, name(file)))
-        })
+        page.opened
+            .with(|opened| Some(shown(opened.as_ref()?, &user, CAN)))
     });
-    let drawn = move || {
-        let (shown, _, named) = seen.get()?;
+    let viewer = Memo::new(move |_| seen.with(|seen| Some(seen.as_ref()?.viewer)));
+    let hints = move || {
+        let shown = seen.get()?;
+        let why = shown.why.map(|why| why.message().to_owned());
+        let approximate = shown.approximate.then(|| APPROXIMATE.to_owned());
+        let hint = |text: String| view! { <p class="hint">{text}</p> };
+        Some([why, approximate].map(|text| text.map(hint)).collect_view())
+    };
+    // Each version is another picture or text, and it is drawn anew.
+    let version = Memo::new(move |_| {
+        let named = page
+            .opened
+            .with(|opened| Some(name(&opened.as_ref()?.file)));
+        Some((revision.get()?, named?))
+    });
+    let plain = move || {
+        let (_, named) = version.get()?;
         // The address changes each time that somebody asks, so it isn't followed.
         let (address, size) = page.opened.with_untracked(|opened| {
-            let opened = opened.as_ref();
-            opened.map(|opened| (opened.url.clone(), opened.file.size))
+            let opened = opened.as_ref()?;
+            Some((opened.url.clone()?, opened.file.size))
         })?;
-        let Shown { viewer, why, .. } = shown;
-        let content = match (viewer, address) {
-            (Viewer::Picture, Some(address)) => picture(address, named),
-            (Viewer::Text(kind), Some(address)) => {
-                text(page.shell, address, size, kind == TextKind::Markdown)
-            }
-            (Viewer::Grid, Some(address)) => text(page.shell, address, size, false),
-            (Viewer::Word | Viewer::Workbook | Viewer::Deck, _) => {
-                view! { <p>"This can't be shown here yet. Save the file to open it."</p> }
-                    .into_any()
-            }
-            _ => ().into_any(),
-        };
-        let why = why.map(|why| view! { <p class="hint">{why.message().to_owned()}</p> });
-        Some(view! { {why} {content} })
+        Some(match viewer.get_untracked()? {
+            Viewer::Picture => picture(address, named),
+            Viewer::Text(kind) => text(shell, address, size, kind == TextKind::Markdown),
+            _ => return None,
+        })
     };
-    view! { <div class="content">{drawn}</div> }
+    let drawn = move || match viewer.get()? {
+        Viewer::Picture | Viewer::Text(_) => Some(plain.into_any()),
+        // These follow the versions by themselves, so whoever reads them keeps their place.
+        Viewer::Word | Viewer::Workbook | Viewer::Deck | Viewer::Grid => {
+            let file = page.id;
+            provide_context(Reads { file, revision });
+            Some(piece(shell, paper, "stack"))
+        }
+        Viewer::Pages(_) => Some(pages(Signal::derive(move || {
+            let (file, revision) = (page.id.try_get_value()?, revision.get()?);
+            Some(PageSource::File { file, revision })
+        }))),
+        Viewer::Nothing => None,
+    };
+    view! { <div class="content">{hints} {drawn}</div> }
 }
 
 fn picture(address: String, named: String) -> AnyView {

@@ -230,10 +230,21 @@ the message that quotes it.
   browser offers and leaves out the rest if that is no picture, because Firefox without a window may keep
   only text on its clipboard. So with the keys this was never proven in Firefox, and not at all in Safari. What
   the client does with a pasted file is tested in all three.
-- **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Everything else can be
-  saved to disk. Two versions that wait for a decision are shown with author and time. The desktop app decides.
+- **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Two versions that wait
+  for a decision are shown with author and time. The desktop app decides.
+- **Documents, slides and tables.** The server reads them out of the file, and [one part](features/files/src/paper.rs)
+  draws them. Numbers of lists, colors and fonts are left out, and the page says that it can look different elsewhere.
+  Whoever reads a table keeps their sheet and their cell when someone saves the file.
+- **The pages of a PDF.** The server draws them too. [The viewer](features/attachments/src/pages.rs) loads what is near,
+  and has the text of each page for screen readers and for copying. It takes a file or an attachment.
+- **Search.** [By name](features/files/src/search.rs), on the server. It looks at some thousand names at a time, so the
+  page says if older files haven't been looked at yet.
 
-Not there yet: search, tables, Office files, the pages of a PDF, and Google Drive.
+[`Grid`](crates/ui/src/grid.rs) from `aulora-web-ui` is a table of any size for all features. It has only the cells near its
+viewport in the page, one stop for Tab, and the arrow keys inside.
+
+Not there yet: the question about the place when a file is moved or shared, whole folders at once, and Google Drive. A date
+in a workbook still shows as the number that Excel keeps.
 
 ## Administration
 
@@ -294,6 +305,8 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: showing attachments | 30 kB (now 25 kB) |
 | Later: uploading, with what takes places out of photos | 88 kB (now 84 kB) |
 | Later: lists of files | 30 kB (now 24 kB) |
+| Later: documents, slides and tables | 40 kB (a guess, not measured yet) |
+| Later: the pages of a PDF | 22 kB (a guess, not measured yet) |
 | Later: one file | 35 kB (now 29 kB) |
 | Later: dialogs of channels and messages | 45 kB (now 41 kB) |
 | Later: calls | 40 kB (now 36 kB) |

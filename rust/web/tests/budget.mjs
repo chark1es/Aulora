@@ -58,6 +58,9 @@ const limits = [
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
   ["Later: lists of files", /^part-files\./, 30_000],
+  // Not measured yet: a guess from the size of what is like them.
+  ["Later: documents, slides and tables", /^part-paper\./, 40_000],
+  ["Later: the pages of a PDF", /^part-pages\./, 22_000],
   ["Later: one file", /^part-file\./, 35_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
@@ -68,6 +71,9 @@ const waits = {
   // The card opens beside its board.
   card: ["One card, by its link", ["board", "card"], 750_000],
   // Its stage and the engine follow whoever joins.
+  // They open beside what is said about the file.
+  paper: ["A document, by its link", ["file", "paper"], USUAL],
+  pages: ["A PDF, by its link", ["file", "pages"], USUAL],
   stage: ["A call, by its link", ["calls", "stage", "call"], 750_000],
   comings: ["Invites, bans and the log", ["comings"], USUAL],
   server: ["The server, for its owners", ["server"], USUAL],

@@ -90,6 +90,8 @@ pub fn start() {
             parts::BOARD_LIST,
             parts::BOARD_TOOLS,
             parts::CARD,
+            parts::PAGES,
+            parts::PAPER,
             parts::FILE,
             parts::FILES,
             parts::NOTE,
