@@ -29,7 +29,7 @@ use objc2_ui_kit::{UIApplication, UIDevice, UIPasteboard, UIWindowScene};
 use crate::scene::{self, Window};
 use crate::{
     keychain::{Keychain, StoreSecrets},
-    network::Network,
+    network::{Network, Path as Way, Power, is_saving},
     trust::AppleTrust,
     vault::Vault,
     visit::Visit,
@@ -66,6 +66,10 @@ pub struct App {
     written: RefCell<Option<Place>>,
     /// Tells about the network for as long as the process lives.
     _network: Option<Network>,
+    /// The same for Low Power Mode.
+    _power: Power,
+    /// Whether the network costs something. It does until iOS has said otherwise.
+    metered: Cell<bool>,
 }
 
 /// When the client wants to be called although nothing happened.
@@ -218,6 +222,8 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         file,
         written: RefCell::new(None),
         _network: Network::watch(network),
+        _power: Power::watch(power),
+        metered: Cell::new(true),
     });
     APP.set(Some(app.clone()));
     app.carry_out(first);
@@ -244,9 +250,18 @@ fn news() {
 }
 
 /// The network came, went, or is another one.
-fn network(there: bool) {
+fn network(way: Way) {
     if let Some(app) = running() {
-        app.run(|client, now| client.network(there, now));
+        app.metered.set(way.metered);
+        app.run(|client, now| client.network(way.there, now));
+        app.tell_limits();
+    }
+}
+
+/// Low Power Mode was turned on or off.
+fn power() {
+    if let Some(app) = running() {
+        app.tell_limits();
     }
 }
 
@@ -607,5 +622,14 @@ impl App {
             }
         }
         self.run(|client, now| client.shown(shown, now));
+        if shown {
+            self.tell_limits();
+        }
+    }
+
+    /// The search fills its index in the background only if the phone can spare it.
+    fn tell_limits(&self) {
+        let (metered, saving) = (self.metered.get(), is_saving());
+        self.run(|client, now| client.limits(metered, saving, now));
     }
 }

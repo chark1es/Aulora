@@ -67,6 +67,7 @@ version = "0.3.2"
 default-features = false
 features = [
     "std",
+    "block2",
     "NSArray",
     "NSAttributedString",
     "NSDate",
@@ -75,8 +76,11 @@ features = [
     "NSError",
     "NSGeometry",
     "NSIndexPath",
+    "NSNotification",
     "NSObject",
+    "NSOperation",
     "NSPathUtilities",
+    "NSProcessInfo",
     "NSRange",
     "NSString",
     "NSURL",

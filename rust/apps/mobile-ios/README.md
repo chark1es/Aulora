@@ -16,7 +16,7 @@ What is here draws that and carries it out, on the foundation of
 | [`form.rs`](src/form.rs), [`list.rs`](src/list.rs) | The two kinds of screen |
 | [`talk.rs`](src/talk.rs), [`message.rs`](src/message.rs) | A conversation or a thread: its list, the field, and one message |
 | [`visit.rs`](src/visit.rs) | The system's sheet for signing in with a provider |
-| [`network.rs`](src/network.rs) | Hears at once when the network comes, goes or changes |
+| [`network.rs`](src/network.rs) | Hears at once when the network comes, goes or changes, whether it costs something, and about Low Power Mode |
 | [`vault.rs`](src/vault.rs) | The sign-ins, and why nobody is signed in who installs the app again |
 | [`keychain.rs`](src/keychain.rs) | The keychain: the sign-ins, and a key for each account's messages. All of it stays on this phone |
 | [`trust.rs`](src/trust.rs) | iOS judges every server's certificate, also with an authority that somebody installed |
