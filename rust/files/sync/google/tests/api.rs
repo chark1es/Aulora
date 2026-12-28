@@ -734,3 +734,19 @@ async fn a_presentation_is_changed_only_at_the_revision_that_was_seen() {
     let state = rig.google.state();
     assert!(state.violations.is_empty(), "{:?}", state.violations);
 }
+
+/// An ID with so many bytes around it that nobody asked for.
+async fn padded(rig: &Rig, bytes: usize) -> Result<String, DriveError> {
+    let body = format!(r#"{{"ids":["new-1"],"more":"{}"}}"#, "x".repeat(bytes));
+    let answer = Does::Raw(200, None, Box::leak(body.into_boxed_str()));
+    rig.google.fault("GET", "/files/generateIds", answer);
+    rig.drive.generate_id(&rig.call()).await
+}
+
+#[tokio::test]
+async fn an_answer_of_any_length_is_not_read_to_its_end() {
+    let rig = Rig::new(false).await;
+    let mib = 1024 * 1024;
+    assert_eq!(padded(&rig, mib).await.unwrap(), "new-1");
+    assert_eq!(padded(&rig, 16 * mib).await, Err(DriveError::Unreadable));
+}

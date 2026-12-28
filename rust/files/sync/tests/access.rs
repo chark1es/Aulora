@@ -2,7 +2,7 @@
 
 mod common;
 
-use aulora_drive_sync::{LinkState, Pick};
+use aulora_drive_sync::{Error, LinkState, Pick};
 use aulora_files::revoke_grant;
 use common::*;
 
@@ -272,4 +272,38 @@ both!(an_approved_audience_does_not_lift_another_block, |shared| {
     assert_eq!(status.reasons, why);
     let again = engine.approve_audience(&world.mira, link, &reviewed).await;
     assert!(again.is_err(), "nothing waits for review");
+});
+
+both!(a_reader_sets_no_link_going, |shared| {
+    let world = World::new(shared).await;
+    read_by_vera(&world).await;
+    world.push(U).await;
+    let (engine, link) = (&world.engine, world.link.as_str());
+    let audience = world.status().await.audience.unwrap();
+    let approved = engine.approve_audience(&world.mira, link, &audience);
+    approved.await.unwrap();
+    world.run().await;
+    let trash = |away: bool| {
+        let mut state = world.fake.state();
+        state.files.get_mut(&world.drive_file).unwrap().trashed = away;
+    };
+    trash(true);
+    world.push("synthetic-U2").await;
+    stopped(&world, "trash").await;
+    trash(false);
+
+    let vera = world.base.actor("vera").await;
+    let asked = world.fake.calls(Kind::Metadata);
+    for refused in [
+        engine.resume(&vera, link).await,
+        engine.retry(&vera, link).await,
+    ] {
+        let denied = matches!(refused, Err(Error::Files(aulora_files::Error::Denied)));
+        assert!(denied, "{refused:?}");
+    }
+    assert_eq!(world.fake.calls(Kind::Metadata), asked, "Drive isn't asked");
+    stopped(&world, "trash").await;
+    engine.resume(&world.mira, link).await.unwrap();
+    world.run().await;
+    assert_eq!(world.status().await.state, LinkState::Active);
 });

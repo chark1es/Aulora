@@ -214,3 +214,22 @@ pub(crate) async fn lift(
     .await?;
     Ok(closed.rows_affected() > 0)
 }
+
+/// Close every open reason that begins like this.
+pub(crate) async fn lift_those(
+    db: &mut PgConnection,
+    link: &str,
+    beginning: &str,
+    at: i64,
+) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE drive_halts SET closed_at=$3
+         WHERE link_id=$1 AND starts_with(reason,$2) AND closed_at IS NULL",
+    )
+    .bind(link)
+    .bind(beginning)
+    .bind(at)
+    .execute(db)
+    .await?;
+    Ok(())
+}

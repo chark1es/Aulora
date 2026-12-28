@@ -282,7 +282,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         reference: &str,
     ) -> Result<String, Error> {
         let (original, drive_id) = self.original(pick, reference).await?;
-        let format = format_of(&original.name)?;
+        // Drive takes names that the log does not.
+        let name = aulora_files::fitting_name(&original.name);
+        let format = format_of(&name)?;
         let id = self.id();
         let content = Content {
             sha: self.files.digests().content(&original.bytes),
@@ -304,7 +306,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             file: pick.file.clone(),
             save: format!("link-{id}"),
             epoch: actor.epoch,
-            name: original.name.clone(),
+            name,
             format,
             access: pick.access.clone(),
         };
