@@ -2,7 +2,7 @@
 //! and a store for each. The app draws, and opens pages in the browser.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     io,
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -13,14 +13,13 @@ use aulora_api::{
     Code, Failure,
     identity::{Device, path},
 };
-use aulora_api_client::{News, Reply};
+use aulora_api_client::Reply;
 use aulora_storage::{Account as Owner, Error, KeyProvider, Persistence, SecretVault, Store};
 use rustls::crypto::CryptoProvider;
 
 use crate::{
     Accounts, Chance, Do, Event, Now, Told,
     hands::{Hands, Source},
-    lists::WORKSPACE,
     net::Trust,
     shelf::{Place, Shelf},
     vault::Vault,
@@ -141,6 +140,31 @@ impl<K: KeyProvider + 'static> Desk<K> {
         Ok(this)
     }
 
+    /// For the tests of an app: no network and no key store, and stores in memory. The test
+    /// takes the [`Self::orders`], and plays the server with [`Self::hear_of`].
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn played(tell: impl Fn(Happened) + Send + Sync + 'static) -> Self {
+        let (accounts, first) = Accounts::new(Device::default(), chance());
+        Self {
+            accounts,
+            hands: Hands::Played(first.into()),
+            place: None,
+            tell: Arc::new(tell),
+            shelves: HashMap::new(),
+            owners: BTreeMap::new(),
+            revoking: BTreeMap::new(),
+        }
+    }
+
+    /// What would have been carried out since the last call.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn orders(&self) -> Vec<Do> {
+        match &self.hands {
+            Hands::Played(orders) => orders.take(),
+            Hands::Threads { .. } => vec![],
+        }
+    }
+
     pub fn accounts(&self) -> &Accounts {
         &self.accounts
     }
@@ -171,7 +195,8 @@ impl<K: KeyProvider + 'static> Desk<K> {
         }
     }
 
-    fn hear_of(&mut self, event: Event) -> Step {
+    /// Only tests call it from outside.
+    pub fn hear_of(&mut self, event: Event) -> Step {
         if let Event::Replied { ticket, reply, .. } = &event
             && let Some((_, store)) = self.revoking.remove(ticket)
         {
@@ -275,8 +300,8 @@ impl<K: KeyProvider + 'static> Desk<K> {
                     self.shelves.remove(&owner);
                 }
             }
-            Told::News { number, news } => self.hear(*number, news),
-            Told::Answer { .. } | Told::Unsaved | Told::Untold => {}
+            // `aulora-conversation` tells the store what it has to know of these.
+            Told::News { .. } | Told::Answer { .. } | Told::Unsaved | Told::Untold => {}
         }
     }
 
@@ -301,34 +326,6 @@ impl<K: KeyProvider + 'static> Desk<K> {
             self.shelves.insert(owner, shelf);
         }
     }
-
-    /// What the store has to know of what a connection says, whatever is open.
-    fn hear(&self, number: u64, news: &News) {
-        let Some(shelf) = self.shelf(number) else {
-            return;
-        };
-        match news {
-            // The server takes this account, so what is stored can be read again.
-            News::Welcome { .. } => shelf.run(Store::authorize, drop),
-            // A stream that couldn't be purged stays hidden, and the store tries again.
-            News::Closed { stream, .. } if stream == WORKSPACE => {
-                let own = self
-                    .owners
-                    .get(&number)
-                    .map(|it| format!("user:{}", it.id()));
-                let purge = move |store: &mut Store| {
-                    let own: BTreeSet<_> = own.iter().map(String::as_str).collect();
-                    store.retain(&own)
-                };
-                shelf.run(purge, drop);
-            }
-            News::Closed { stream, .. } => {
-                let stream = stream.clone();
-                shelf.run(move |store| store.purge(&[stream.as_str()]), drop);
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Whether this answer to signing out means that the session is gone, also if it was before.
@@ -337,7 +334,7 @@ fn is_over(reply: &Reply) -> bool {
     reply.status == 200 || serde_json::from_str(&reply.body).is_ok_and(unknown)
 }
 
-/// Source the system's own source, which TLS uses too.
+/// From the system's own source, which TLS uses too.
 fn chance() -> Chance {
     fn fill(bytes: &mut [u8]) -> bool {
         let tls = rustls::ClientConfig::builder();

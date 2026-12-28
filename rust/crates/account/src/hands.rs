@@ -24,9 +24,14 @@ pub(crate) enum Source {
     KeyStore(Event),
 }
 
-pub(crate) struct Hands {
-    network: Net,
-    keys: mpsc::Sender<Do>,
+pub(crate) enum Hands {
+    Threads {
+        network: Net,
+        keys: mpsc::Sender<Do>,
+    },
+    /// Nothing is carried out. A test takes the orders and says what came of them.
+    #[cfg(any(test, feature = "fixtures"))]
+    Played(std::cell::RefCell<Vec<Do>>),
 }
 
 /// The network's thread has nothing to do with the sign-ins here.
@@ -59,21 +64,29 @@ impl Hands {
         Builder::new()
             .name("sign-ins".into())
             .spawn(move || serve(vault, orders, &*tell))?;
-        Ok(Self { network, keys })
+        Ok(Self::Threads { network, keys })
     }
 
     /// Leaves out [`Do::Browse`], which is the app's.
     pub fn carry_out(&self, order: Do) {
-        match order {
+        match (self, order) {
             // The thread lives as long as this does.
-            Do::Recall | Do::Keep { .. } => drop(self.keys.send(order)),
-            order => self.network.order(order),
+            (Self::Threads { keys, .. }, order @ (Do::Recall | Do::Keep { .. })) => {
+                drop(keys.send(order));
+            }
+            (Self::Threads { network, .. }, order) => network.order(order),
+            #[cfg(any(test, feature = "fixtures"))]
+            (Self::Played(orders), order) => orders.borrow_mut().push(order),
         }
     }
 
     /// What the network brought since the last call.
     pub fn events(&self) -> Vec<Event> {
-        self.network.events()
+        match self {
+            Self::Threads { network, .. } => network.events(),
+            #[cfg(any(test, feature = "fixtures"))]
+            Self::Played(_) => vec![],
+        }
     }
 }
 

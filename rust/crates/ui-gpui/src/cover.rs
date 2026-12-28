@@ -28,7 +28,7 @@ impl Shell {
     }
 
     /// What to draw a cover with.
-    pub fn palette(&self) -> &'static t::Palette {
+    pub fn cover_colors(&self) -> &'static t::Palette {
         self.colors()
     }
 

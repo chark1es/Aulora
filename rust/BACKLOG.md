@@ -25,11 +25,11 @@ The measurements above still decide whether it is enough.
   on the keyboard layouts listed in `Shifted::named`, and does nothing on others.
 - **Unsent messages** in the sample live only in memory, so quitting asks before
   it loses them. That question goes away once `account` stores drafts.
-- **Logging out on Linux** ends Aulora without a question, so unsent messages,
-  unfinished forms and message edits are lost. Asking needs the desktop portal or
-  the session manager's own protocol, which GPUI 0.3 doesn't speak. It comes with
-  accounts, before anyone uses a real one. On macOS Aulora cancels the logout and
-  asks. Windows waits for the answer and shows the reason.
+- **Logging out on Linux** asks through the desktop portal, which GNOME and KDE have.
+  A desktop without its `Inhibit` part ends Aulora without a question, and unsaved
+  work is lost there. Nobody has tried it on a real desktop yet, so check it at
+  Checkpoint B. On macOS Aulora cancels the logout and asks. Windows waits for the
+  answer and shows the reason.
 - **Focus** inside a pane isn't restored when a window returns from the tray.
 - **A tab let go outside its window on Wayland** goes to the window that the
   pointer enters within 0.2 seconds, and otherwise gets a window of its own.

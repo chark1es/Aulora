@@ -36,7 +36,7 @@ pub mod profile;
 mod replay;
 mod restore;
 pub use restore::{MAX_LAYOUT, MoveToWindow};
-mod rows;
+pub mod rows;
 use rows::{ListState, list};
 mod scale;
 pub use scale::{MAX_TEXT, MIN_TEXT, TEXT_SIZES, set_text_size};
