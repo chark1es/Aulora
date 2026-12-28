@@ -5,6 +5,7 @@ use aulora_tokens as tokens;
 use jni::{
     Env,
     errors::Result,
+    objects::{JObjectArray, JString},
     refs::Global,
     sys::{jfloat, jint},
 };
@@ -178,9 +179,47 @@ impl Style {
         ime_options: jint,
     ) -> Result<EditText<'local>> {
         let edit: EditText = ProseField::new(env, context)?.into();
+        self.outfit(env, &edit, hint, text, input_type, ime_options)?;
+        Ok(edit)
+    }
+
+    /// For a form. A password manager may fill it in, if `autofill` is one of the hints
+    /// that Android knows.
+    pub fn form_field<'local>(
+        &self,
+        env: &mut Env<'local>,
+        context: &Context,
+        hint: &str,
+        text: &str,
+        input_type: jint,
+        autofill: &str,
+    ) -> Result<EditText<'local>> {
+        /// The action key closes the keyboard, and in landscape no editor covers the form.
+        const IME_OPTIONS: jint = 0x1000_0000 | 0x0200_0000 | 6;
+        let edit = EditText::new(env, context)?;
+        self.outfit(env, &edit, hint, text, input_type, IME_OPTIONS)?;
+        if !autofill.is_empty() {
+            let autofill = env.new_string(autofill)?;
+            let hints = JObjectArray::<JString>::new(env, 1, &autofill)?;
+            let view: &View = edit.as_ref();
+            view.set_autofill_hints(env, &hints)?;
+        }
+        Ok(edit)
+    }
+
+    fn outfit(
+        &self,
+        env: &mut Env,
+        edit: &EditText,
+        hint: &str,
+        text: &str,
+        input_type: jint,
+        ime_options: jint,
+    ) -> Result<()> {
         let field: &TextView = edit.as_ref();
-        self.dress(env, field, Size::Copy, self.palette.text, &self.body)?;
         field.set_input_type(env, input_type)?;
+        // Afterwards, because the type of a password brings a font of its own.
+        self.dress(env, field, Size::Copy, self.palette.text, &self.body)?;
         field.set_ime_options(env, ime_options)?;
         // TalkBack reads the hint as the field's label.
         let hint = env.new_string(hint)?;
@@ -198,8 +237,13 @@ impl Style {
         add_state(env, &shape, &[], idle.as_ref())?;
         view.set_background(env, &shape)?;
         self.pad(env, view, 3, 2)?;
-        view.set_minimum_height(env, self.px(TARGET))?;
-        Ok(edit)
+        view.set_minimum_height(env, self.px(TARGET))
+    }
+
+    /// The space between two fields, one above the other.
+    pub fn gap_below(&self, env: &mut Env, context: &Context, column: &LinearLayout) -> Result<()> {
+        let gap = View::new(env, context)?;
+        add(env, column, &gap, 0, self.px(tokens::space(2)), 0.)
     }
 
     /// The space between a field and the button after it.

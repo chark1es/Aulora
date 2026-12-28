@@ -34,6 +34,7 @@ const GONE: jint = 8;
 pub const GRAVITY_CENTER_VERTICAL: jint = 0x10;
 pub const GRAVITY_BOTTOM: jint = 0x50;
 const IMPORTANT_FOR_ACCESSIBILITY_NO: jint = 2;
+const ACCESSIBILITY_LIVE_REGION_POLITE: jint = 1;
 const INPUT_METHOD_SERVICE: &str = "input_method";
 
 pub fn argb(color: Color) -> jint {
@@ -48,6 +49,11 @@ pub fn show_if(env: &mut Env, view: &View, visible: bool) -> Result<()> {
 pub fn say(env: &mut Env, view: &View, text: &str) -> Result<()> {
     let text = env.new_string(text)?;
     view.announce_for_accessibility(env, &text)
+}
+
+/// Has a screen reader read `view` whenever its text changes.
+pub fn announce_changes(env: &mut Env, view: &View) -> Result<()> {
+    view.set_accessibility_live_region(env, ACCESSIBILITY_LIVE_REGION_POLITE)
 }
 
 /// What a screen reader calls `view`, when its text isn't enough.

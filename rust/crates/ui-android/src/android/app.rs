@@ -9,6 +9,7 @@ bind! { Context => "android.content.Context",
         fn get_package_name() -> JString,
         fn get_resources() -> Resources,
         fn get_system_service(name: JString) -> JObject,
+        fn start_activity(intent: Intent),
         fn start_foreground_service(intent: Intent) -> ComponentName,
         fn start_service(intent: Intent) -> ComponentName,
     },
@@ -19,11 +20,18 @@ bind! { ComponentName => "android.content.ComponentName", }
 bind! { Intent => "android.content.Intent",
     constructors { fn new() },
     methods {
+        fn add_category(category: JString) -> Intent,
         fn get_action() -> JString,
+        fn get_data_string() -> JString,
         fn get_int_extra(name: JString, missing: jint) -> jint,
         fn set_action(action: JString) -> Intent,
         fn set_class_name(package: Context, class: JString) -> Intent,
+        fn set_data(address: Uri) -> Intent,
     },
+}
+
+bind! { Uri => "android.net.Uri",
+    methods { static fn parse(text: JString) -> Uri },
 }
 
 bind! { ClipData => "android.content.ClipData",

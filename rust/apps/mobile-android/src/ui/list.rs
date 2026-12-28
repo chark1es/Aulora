@@ -1,0 +1,201 @@
+//! Rows in a RecyclerView, some of them headings.
+
+use std::{cell::RefCell, rc::Rc};
+
+use aulora_tokens::Size;
+use aulora_ui_android::{Base, Host, Screen, widgets::*};
+use jni::{
+    Env,
+    errors::Result,
+    refs::Global,
+    sys::{jint, jlong},
+};
+
+use super::{FIRST_BUTTON, add_buttons, say_status, status_line};
+use crate::{
+    android::*,
+    app::App,
+    client::view::{self, Action, Row, Typed},
+};
+
+/// Every row that can be tapped.
+const ROW: jint = 99;
+
+pub struct Rows {
+    app: Rc<App>,
+    number: jint,
+    base: Base,
+    list: List,
+    status: Global<TextView<'static>>,
+    buttons: Vec<Action>,
+    /// What the list shows now. It asks for one row at a time.
+    rows: RefCell<Vec<Row>>,
+}
+
+impl Rows {
+    pub fn new(
+        env: &mut Env,
+        host: &Host,
+        app: Rc<App>,
+        view: &view::View,
+        number: jint,
+    ) -> Result<Self> {
+        let shape = &view.shape;
+        let heading = Heading {
+            title: &shape.title,
+            note: None,
+            goes_back: shape.goes_back,
+        };
+        let frame = Frame::new(env, host, number, &heading, host.style.palette.bg)?;
+        add_buttons(env, host, &frame.header, &frame.click, &shape.buttons)?;
+        let status = status_line(env, host)?;
+        host.style.pad(env, status.as_ref(), 4, 2)?;
+        add(env, &frame.root, &status, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let list = List::new(env, host, number, &frame.root, &shape.title, false)?;
+        Ok(Self {
+            app,
+            number,
+            list,
+            status: env.new_global_ref(&status)?,
+            buttons: shape.buttons.iter().map(|b| b.action.clone()).collect(),
+            rows: RefCell::new(view.rows.clone()),
+            base: Base::new(env, frame)?,
+        })
+    }
+}
+
+impl Screen for Rows {
+    fn root(&self) -> &View<'static> {
+        &self.base.root
+    }
+
+    fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.list.fill(env)?;
+        self.refresh(env, host)
+    }
+
+    fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.base.close(env, host)?;
+        self.list.close(env)
+    }
+
+    fn back(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.app.act(env, &Action::Back, &Typed::default())
+    }
+
+    fn click(&self, env: &mut Env, _: &Host, id: jint, view: &View) -> Result<()> {
+        let action = if id == ROW {
+            let position = self.list.position(env, view)?;
+            let rows = self.rows.borrow();
+            let row = position.and_then(|position| rows.get(position));
+            row.and_then(|row| row.tap.as_ref())
+                .map(|(action, _)| action.clone())
+        } else {
+            let index = usize::try_from(id - FIRST_BUTTON).ok();
+            index.and_then(|index| self.buttons.get(index)).cloned()
+        };
+        match action {
+            Some(action) => self.app.act(env, &action, &Typed::default()),
+            None => Ok(()),
+        }
+    }
+
+    fn rows(&self) -> usize {
+        self.rows.borrow().len()
+    }
+
+    fn row_id(&self, position: usize) -> jlong {
+        self.rows.borrow().get(position).map_or(-1, |row| row.id)
+    }
+
+    fn new_row<'local>(
+        &self,
+        env: &mut Env<'local>,
+        host: &Host,
+        _: &ViewGroup,
+    ) -> Result<View<'local>> {
+        let style = &host.style;
+        let context: &Context = host.activity.as_ref();
+        let row = LinearLayout::new(env, context)?;
+        row.set_orientation(env, VERTICAL)?;
+        row.set_gravity(env, GRAVITY_CENTER_VERTICAL)?;
+        let view: &View = row.as_ref();
+        full_width(env, view)?;
+        style.pad(env, view, 4, 2)?;
+        view.set_minimum_height(env, style.px(TARGET))?;
+        view.set_id(env, ROW)?;
+        let palette = style.palette;
+        let title = style.text(env, context, Size::Copy, palette.text, &style.strong)?;
+        let detail = style.text(env, context, Size::Ui, palette.text_muted, &style.body)?;
+        for text in [&title, &detail] {
+            hide(env, text)?;
+            add(env, &row, text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        }
+        Ok(row.into())
+    }
+
+    /// Sets everything each time, because a recycled row may have been of another kind.
+    fn fill_row(&self, env: &mut Env, host: &Host, row: &View, at: usize) -> Result<()> {
+        let Some(content) = self.rows.borrow().get(at).cloned() else {
+            return Ok(());
+        };
+        let palette = host.style.palette;
+        let texts = env.new_cast_local_ref::<ViewGroup>(row)?;
+        put(env, &texts, 0, &content.title)?;
+        put(env, &texts, 1, &content.detail)?;
+        let detail = texts.get_child_at(env, 1)?;
+        show_if(env, &detail, !content.detail.is_empty())?;
+        let title = texts.get_child_at(env, 0)?;
+        let title = env.cast_local::<TextView>(title)?;
+        let color = if content.is_heading {
+            palette.text_muted
+        } else {
+            palette.text
+        };
+        title.set_text_color(env, argb(color))?;
+        name(env, row, &content.spoken())?;
+        row.set_accessibility_heading(env, content.is_heading)?;
+        match content.tap {
+            Some((_, does)) => {
+                let click = ButtonListener::new(env, host.id, self.number)?;
+                row.set_on_click_listener(env, &click)?;
+                describe(env, row, does, None)?;
+                let touch = host.style.row_feedback(env)?;
+                row.set_foreground(env, &touch)
+            }
+            None => {
+                row.set_on_click_listener(env, OnClickListener::null())?;
+                row.set_clickable(env, false)?;
+                row.set_accessibility_delegate(env, AccessibilityDelegate::null())?;
+                row.set_foreground(env, Drawable::null())
+            }
+        }
+    }
+
+    fn row_leaves(&self, env: &mut Env, id: jlong, row: &View) -> Result<()> {
+        self.list.row_leaves(env, id, row)
+    }
+
+    fn scroll_state(&self, env: &mut Env, state: jint) -> Result<()> {
+        self.list.scroll_state(env, state)
+    }
+
+    fn laid_out(&self, env: &mut Env, host: &Host) -> Result<()> {
+        let rows = self.rows();
+        self.list.laid_out(env, &host.style, rows, |_| None)
+    }
+
+    fn refresh(&self, env: &mut Env, _: &Host) -> Result<()> {
+        let Some(view) = self.app.view() else {
+            return Ok(());
+        };
+        say_status(env, &self.status, view.status.as_deref())?;
+        // Not while it is borrowed, because the list asks for its rows again.
+        let changed = *self.rows.borrow() != view.rows;
+        if changed {
+            self.rows.replace(view.rows);
+            self.list.changed(env)?;
+        }
+        Ok(())
+    }
+}

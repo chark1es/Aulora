@@ -1,0 +1,164 @@
+//! What a screen shows, as plain data. There are two kinds: a form, and a list. The
+//! Android half draws either one without knowing what it is about.
+
+use aulora_api_client::Secret;
+
+/// What a field is for. It decides the keyboard and what a password manager offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Address,
+    Email,
+    Password,
+    NewPassword,
+    Name,
+    Code,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Address => "Server address",
+            Self::Email => "Email",
+            Self::Password | Self::NewPassword => "Password",
+            Self::Name => "Your name",
+            Self::Code => "Code",
+        }
+    }
+
+    /// Whether the app may put it back into its field after a rotation.
+    fn may_stay(self) -> bool {
+        matches!(self, Self::Address | Self::Email | Self::Name)
+    }
+}
+
+/// What someone can do on a screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// The main button of a form.
+    Continue,
+    Retry,
+    Register,
+    Forgot,
+    Resend,
+    Provider(String),
+    Back,
+    AddWorkspace,
+    OpenWorkspace(u64),
+    OpenAccount(u64),
+    SignOut(u64),
+    /// Asks first.
+    EndSession(u64, String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Button {
+    pub action: Action,
+    pub label: String,
+    /// There is one at most, and it stands out.
+    pub main: bool,
+}
+
+impl Button {
+    pub fn main(action: Action, label: impl Into<String>) -> Self {
+        Self {
+            action,
+            label: label.into(),
+            main: true,
+        }
+    }
+
+    pub fn other(action: Action, label: impl Into<String>) -> Self {
+        Self {
+            main: false,
+            ..Self::main(action, label)
+        }
+    }
+}
+
+/// What stays the same while a screen is open. Another shape is another screen, which
+/// is built anew and read out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub title: String,
+    pub text: Option<String>,
+    pub fields: Vec<Kind>,
+    pub buttons: Vec<Button>,
+    pub goes_back: bool,
+    pub is_list: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct View {
+    pub shape: Shape,
+    /// What is happening, or what went wrong. A screen reader reads each change.
+    pub status: Option<String>,
+    /// Something is on its way, so the buttons wait.
+    pub busy: bool,
+    /// Only a list has them.
+    pub rows: Vec<Row>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// Stays the row's own while others come and go.
+    pub id: i64,
+    pub title: String,
+    pub detail: String,
+    pub is_heading: bool,
+    /// What a tap does, and what a screen reader calls it.
+    pub tap: Option<(Action, &'static str)>,
+}
+
+impl Row {
+    /// What a screen reader says for the whole row.
+    pub fn spoken(&self) -> String {
+        if self.detail.is_empty() {
+            self.title.clone()
+        } else {
+            format!("{}, {}", self.title, self.detail)
+        }
+    }
+}
+
+/// What the fields of a form hold. Any of it can be a password, so all of it is wiped
+/// when it is dropped, and none of it is ever printed.
+#[derive(Clone, Debug, Default)]
+pub struct Typed(Vec<(Kind, Secret)>);
+
+impl Typed {
+    pub fn put(&mut self, kind: Kind, text: String) {
+        self.0.retain(|(other, _)| *other != kind);
+        self.0.push((kind, Secret::new(text)));
+    }
+
+    /// Empty for a field that isn't there.
+    pub fn get(&self, kind: Kind) -> &str {
+        let found = self.0.iter().find(|(other, _)| *other == kind);
+        found.map_or("", |(_, text)| text.expose())
+    }
+
+    /// Takes what may stay from `newer`, and keeps what only this has.
+    pub fn keep(&mut self, newer: &Self) {
+        for (kind, text) in newer.0.iter().filter(|(kind, _)| kind.may_stay()) {
+            self.put(*kind, text.expose().to_owned());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_password_is_neither_kept_nor_printed() {
+        let mut typed = Typed::default();
+        typed.put(Kind::Email, "mira@example.org".into());
+        typed.put(Kind::Password, "hunter2".into());
+        assert_eq!(typed.get(Kind::Password), "hunter2");
+        assert!(!format!("{typed:?}").contains("hunter2"));
+        let mut kept = Typed::default();
+        kept.keep(&typed);
+        assert_eq!(kept.get(Kind::Email), "mira@example.org");
+        assert_eq!(kept.get(Kind::Password), "");
+    }
+}

@@ -106,6 +106,86 @@ jni::bind_java_type! {
 }
 
 jni::bind_java_type! {
+    pub MainActivity => "dev.spwnd.aulora.rustspike.MainActivity",
+    type_map = {
+        Bundle => "android.os.Bundle",
+        Intent => "android.content.Intent",
+        PrintWriter => "java.io.PrintWriter",
+        Activity => "android.app.Activity",
+    },
+    is_instance_of = { Activity },
+    native_methods {
+        static extern fn on_create {
+            sig = (session: jlong, owner: MainActivity, state: Bundle),
+            name = "nativeOnCreate",
+            fn = callbacks::main::on_create,
+        },
+        static extern fn on_new_intent {
+            sig = (session: jlong, owner: MainActivity, intent: Intent),
+            name = "nativeOnNewIntent",
+            fn = callbacks::main::on_new_intent,
+        },
+        static extern fn on_start {
+            sig = (session: jlong, owner: MainActivity),
+            name = "nativeOnStart",
+            fn = callbacks::main::on_start,
+        },
+        static extern fn on_stop {
+            sig = (session: jlong, owner: MainActivity),
+            name = "nativeOnStop",
+            fn = callbacks::main::on_stop,
+        },
+        static extern fn on_destroy {
+            sig = (session: jlong, owner: MainActivity),
+            name = "nativeOnDestroy",
+            fn = callbacks::main::on_destroy,
+        },
+        static extern fn dump {
+            sig = (session: jlong, owner: MainActivity, writer: PrintWriter),
+            name = "nativeDump",
+            fn = callbacks::main::dump,
+        },
+    },
+}
+
+jni::bind_java_type! {
+    pub NetNotice => "dev.spwnd.aulora.rustspike.NetNotice",
+    type_map = {
+        Runnable => "java.lang.Runnable",
+    },
+    is_instance_of = { Runnable },
+    constructors { fn new(session: jlong, screen: jint) },
+    native_methods {
+        static extern fn run {
+            sig = (session: jlong, screen: jint),
+            name = "nativeRun",
+            fn = callbacks::net::run,
+        },
+    },
+}
+
+jni::bind_java_type! {
+    pub NetworkListener => "dev.spwnd.aulora.rustspike.NetworkListener",
+    type_map = {
+        NetworkCallback => "android.net.ConnectivityManager$NetworkCallback",
+    },
+    is_instance_of = { NetworkCallback },
+    constructors { fn new(session: jlong, screen: jint) },
+    native_methods {
+        static extern fn on_available {
+            sig = (session: jlong, screen: jint),
+            name = "nativeOnAvailable",
+            fn = callbacks::net::on_available,
+        },
+        static extern fn on_lost {
+            sig = (session: jlong, screen: jint),
+            name = "nativeOnLost",
+            fn = callbacks::net::on_lost,
+        },
+    },
+}
+
+jni::bind_java_type! {
     pub EngineNotice => "dev.spwnd.aulora.rustspike.EngineNotice",
     type_map = {
         Runnable => "java.lang.Runnable",

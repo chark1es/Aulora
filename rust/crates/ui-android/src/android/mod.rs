@@ -42,6 +42,7 @@ macro_rules! bind {
                 TextWatcher => "android.text.TextWatcher",
                 TruncateAt => "android.text.TextUtils$TruncateAt",
                 Typeface => "android.graphics.Typeface",
+                Uri => "android.net.Uri",
                 View => "android.view.View",
                 ViewGroup => "android.view.ViewGroup",
                 ViewTreeObserver => "android.view.ViewTreeObserver",

@@ -1,6 +1,54 @@
-# Android spike (M7)
+# The Android app
 
-This app uses Rust and native Android views. The directory shows each
+Rust and native Android views. The app is being built in milestone M8, on what the [trial of
+M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next to the released app.
+
+| Part | State |
+| --- | --- |
+| Adding a workspace: the server's address, password, second factor, registering, a provider in the system browser, a link for a new password | Written, with host tests for what it decides. Not checked on a device or against a real server yet |
+| Workspaces, and the channels and conversations of each | The same. Names, topics and order, without unread counts |
+| Signed-in devices, and signing them out | The same |
+| Chat, drafts and the outbox | Next |
+| Joining a workspace with an invite | Only in the browser so far |
+
+## Servers and certificates
+
+A typed address means HTTPS, except on the phone itself. Before anything else goes to a server, the
+app asks which version it runs.
+
+Android decides whom to trust, by the same rules as for every other app. In addition the app trusts
+certificate authorities that a person installed on the phone, because many teams run their own server
+with their own authority. Android apps don't do that unless [they say so](res/xml/network.xml). When
+Android refuses a certificate, the screen says why and that nothing was sent: it has expired, isn't
+valid yet, was withdrawn, is for another address, or comes from an authority that the phone doesn't
+know.
+
+## Where sign-ins are kept
+
+In `accounts` in `getNoBackupFilesDir()`, sealed with AES-256-GCM under a key that Android's key store
+made and never gives out. If the key store fails, nothing is written, and the sign-ins last until the
+app ends. After the last sign-out both the file and its key are gone.
+
+When the server ends a session, the account and everything that it showed disappear at once.
+
+## How a screen comes about
+
+1. [`client`](src/client/mod.rs) knows everything about servers and accounts. It has no Android, network
+   or files in it, so all of it runs in host tests. Each call says what happened, and returns what to do.
+2. [`app`](src/app.rs) runs it on the main thread. It outlives the activities, so a rotation has nothing
+   to save.
+3. [`net`](src/net/mod.rs) is one background thread. It sends the requests, holds the live connections and
+   writes the sealed file.
+4. [`ui`](src/ui/mod.rs) draws what the client [describes](src/client/view.rs): a form or a list. A new
+   form needs no Android code.
+
+The rules for connections, signing in and addresses are the same on every platform and come from
+[`aulora-api-client`](../../crates/api-client/README.md).
+
+# The trial of M7
+
+An activity of its own, `SpikeActivity`, which only the device tests open. It works offline and stays
+until the app has screens that show the same. The directory shows each
 conversation’s draft or latest message. Search matches conversation titles,
 senders, messages and drafts, and each result shows the text that matched. Opening
 a result goes to the newest matching message and highlights it until you send
@@ -20,7 +68,7 @@ quote at the start of a reply. Save changes the message where it is. Cancel or B
 leaves it as it was, and so does Save if you changed nothing. Your draft and pending
 reply return unchanged either way.
 
-The app has no network permission. “Offline” under each screen's title is the
+Nothing in it uses the network. “Offline” under each screen's title is the
 reminder that nothing is delivered.
 
 Drafts, pending replies, recent messages and the open conversation come back the next
@@ -33,8 +81,6 @@ on the notification. It keeps going when you leave the app, and pauses while ano
 uses the audio. Nothing is saved or sent. This is not a call: the call engine is separate.
 
 Colors follow the system's light or dark setting.
-
-It installs as `dev.spwnd.aulora.rustspike`, next to the released app.
 
 ## Decision note
 
@@ -114,7 +160,7 @@ The last line printed is the path of the APK. Install and open it:
 
 ```sh
 ~/Android/Sdk/platform-tools/adb install -r <apk>
-~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.rustspike/.SpikeActivity
+~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.rustspike/.MainActivity
 ```
 
 This is a release build: optimized, shrunk by R8, and not debuggable. The build uses the
@@ -142,8 +188,8 @@ on an ordinary phone.
 | [bridge-generator](../../crates/bridge-generator/src/lib.rs) | Writes all the Java, the matching Rust declarations and the shrinker rules, from one table for each crate that needs some |
 | `generated` | What the generator wrote, for review. CI fails if it differs. Builds make their own copy |
 | [ui-android](../../crates/ui-android/src/lib.rs) | What any screen needs: bindings for views, the list, text fields, Back, insets, and callbacks that find the right screen or nobody |
-| `src/android` | Bindings for what only this app uses: audio and its service |
-| `src/callbacks` | What the activity and the audio service do |
+| `src/android` | Bindings for what only this app uses: audio and its service, trust, keys and the network |
+| `src/callbacks` | What the activities, the network thread and the audio service report |
 | `src/state.rs` | What one activity shows, shared by its screens. Nothing in it refers to a view |
 | `src/model` | What the app knows and what each action does to it, without any Android types |
 | `src/screens` | One module for each screen |

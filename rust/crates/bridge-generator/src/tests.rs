@@ -37,6 +37,27 @@ fn the_activity_calls_android_first_and_numbers_its_session() {
     assert!(!java.contains("super.dump("));
 }
 
+/// Rust finds an activity by its number alone.
+#[test]
+fn sessions_of_different_classes_never_share_a_number() {
+    let first = |class| {
+        let java = source(&APP, class);
+        let line = java
+            .lines()
+            .find(|line| line.contains("static long sessions"));
+        line.unwrap().trim().to_owned()
+    };
+    assert_eq!(first("SpikeActivity"), "private static long sessions;");
+    assert_eq!(
+        first("VoiceService"),
+        "private static long sessions = 1L << 32;"
+    );
+    assert_eq!(
+        first("MainActivity"),
+        "private static long sessions = 2L << 32;"
+    );
+}
+
 #[test]
 fn an_adapter_subclass_answers_with_its_own_row_type() {
     let java = source(&UI, "RowAdapter");

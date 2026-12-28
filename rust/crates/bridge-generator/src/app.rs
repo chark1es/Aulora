@@ -1,8 +1,9 @@
-//! The app's activity and its audio service.
+//! The app's activities, its audio service, and its network.
 
 use super::*;
 
 const INTENT: Type = Type("android.content.Intent", "Intent");
+const NETWORK: Type = Type("android.net.Network", "");
 const DEVICES: Type = Type("android.media.AudioDeviceInfo[]", "");
 
 pub const APP: Bridge = Bridge {
@@ -91,6 +92,54 @@ const STUBS: &[Stub] = &[
             event("onAudioDevicesRemoved", &[skip(DEVICES, "removed")]),
         ],
         module: "service",
+        ..LISTENER
+    },
+    // The app itself. The other activity is the trial of M7.
+    Stub {
+        class: "MainActivity",
+        parent: Type("android.app.Activity", "Activity"),
+        interface: false,
+        system: true,
+        methods: &[
+            step("onCreate", &[pass(BUNDLE, "state")]),
+            // The way back from the browser, while the app is open.
+            step("onNewIntent", &[pass(INTENT, "intent")]),
+            step("onStart", &[]),
+            step("onStop", &[]),
+            step("onDestroy", &[]),
+            event(
+                "dump",
+                &[
+                    skip(Type("java.lang.String", ""), "prefix"),
+                    skip(Type("java.io.FileDescriptor", ""), "file"),
+                    pass(Type("java.io.PrintWriter", "PrintWriter"), "writer"),
+                    skip(Type("java.lang.String[]", ""), "arguments"),
+                ],
+            ),
+        ],
+        module: "main",
+        ..LISTENER
+    },
+    // The network thread posts this to the main thread when something happened.
+    Stub {
+        class: "NetNotice",
+        parent: Type("java.lang.Runnable", "Runnable"),
+        methods: &[event("run", &[])],
+        module: "net",
+        ..LISTENER
+    },
+    Stub {
+        class: "NetworkListener",
+        parent: Type(
+            "android.net.ConnectivityManager$NetworkCallback",
+            "NetworkCallback",
+        ),
+        interface: false,
+        methods: &[
+            event("onAvailable", &[skip(NETWORK, "network")]),
+            event("onLost", &[skip(NETWORK, "network")]),
+        ],
+        module: "net",
         ..LISTENER
     },
     // The audio thread posts this to the main thread when it can't go on.

@@ -1,6 +1,9 @@
 //! Finds who a callback is for. Each activity is a session with a number that is
 //! never used again, and each screen in it has the next number. A callback names
 //! both, so one from an ended session or a replaced screen finds nobody.
+//!
+//! The upper half of a session's number says which class of activity it is, because each
+//! class counts for itself.
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
@@ -46,9 +49,12 @@ impl<T: Numbered> Registry<T> {
         found
     }
 
-    /// A finished activity can stop after its replacement has started.
+    /// A finished activity can stop after its replacement has started. That is one of
+    /// the same class.
     pub fn is_newest(&self, id: i64) -> bool {
-        self.live.keys().all(|&other| other <= id)
+        let class = |id: i64| id >> 32;
+        let mut same = self.live.keys().filter(|&&other| class(other) == class(id));
+        same.all(|&other| other <= id)
     }
 
     pub fn all(&self) -> Vec<Rc<T>> {
@@ -93,6 +99,10 @@ mod tests {
         // A new activity can start before the old one ends.
         registry.insert(2, Rc::new(Shown(Cell::new(1))));
         assert!(!registry.is_newest(1) && registry.is_newest(2));
+        // An activity of another class replaces neither.
+        registry.insert(1 << 32, Rc::new(Shown(Cell::new(1))));
+        assert!(!registry.is_newest(1) && registry.is_newest(2));
+        assert!(registry.remove(1 << 32).is_some());
         registry.remove(1);
         assert!(registry.current(1, 2).is_none());
         assert!(registry.current(2, 1).is_some());

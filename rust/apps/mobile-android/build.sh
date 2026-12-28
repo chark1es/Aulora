@@ -11,22 +11,22 @@ cd ../..
 rust=$PWD
 
 abi=${1:-arm64-v8a}
+# shellcheck source-path=SCRIPTDIR
+source "$app/ndk.sh"
+
 case $abi in
 arm64-v8a) triple=aarch64-linux-android ;;
 x86_64) triple=x86_64-linux-android ;;
 *) echo "usage: $0 [arm64-v8a|x86_64] [--device-tests]" >&2; exit 2 ;;
 esac
 
-# Android 13, the first version with OnBackInvokedDispatcher.
-min_api=33
 target_api=36
 
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
 platform=$sdk/platforms/android-37.0/android.jar
-ndk=$sdk/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64/bin
 tools=$sdk/build-tools/37.0.0
 [[ -d $tools ]] || tools=$sdk/build-tools/36.0.0
-for needed in "$platform" "$ndk" "$tools"; do
+for needed in "$platform" "$tools"; do
     [[ -e $needed ]] || { echo "missing from the Android SDK: $needed" >&2; exit 1; }
 done
 
@@ -35,10 +35,8 @@ target=${CARGO_TARGET_DIR:-$rust/target}
 export CARGO_TARGET_DIR=$target
 root=$target/android-spike
 
-# Devices with 16 KB memory pages need the library's segments aligned to them.
-linker=CARGO_TARGET_$(tr a-z- A-Z_ <<<"$triple")_LINKER
-export "$linker=$ndk/$triple$min_api-clang"
 compile() {
+    # Devices with 16 KB memory pages need the library's segments aligned to them.
     cargo rustc --release --locked -p aulora-mobile-android --target "$triple" "$@" -- \
         -C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols
 }

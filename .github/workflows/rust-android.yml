@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "rust/apps/mobile-android/**"
+      - "rust/crates/api/**"
+      - "rust/crates/api-client/**"
       - "rust/crates/bridge-generator/**"
       - "rust/crates/chat/**"
       - "rust/crates/tokens/**"
@@ -15,6 +17,8 @@ on:
   pull_request:
     paths:
       - "rust/apps/mobile-android/**"
+      - "rust/crates/api/**"
+      - "rust/crates/api-client/**"
       - "rust/crates/bridge-generator/**"
       - "rust/crates/chat/**"
       - "rust/crates/tokens/**"
@@ -66,14 +70,6 @@ jobs:
           name: regenerated-bridge
           path: rust/apps/mobile-android/generated/
           retention-days: 7
-      - name: Lint for Android, with the device tests
-        if: success() || steps.generated.outcome == 'failure'
-        run: |
-          for target in x86_64-linux-android aarch64-linux-android; do
-            cargo clippy --locked -p aulora-mobile-android -p aulora-ui-android --lib --examples --target "$target" -- -D warnings
-          done
-      - run: cargo test --locked -p aulora-mobile-android -p aulora-ui-android -p aulora-bridge-generator
-        if: success() || steps.generated.outcome == 'failure'
       - uses: actions/setup-java@0f481fcb613427c0f801b606911222b5b6f3083a # v5
         if: success() || steps.generated.outcome == 'failure'
         with:
@@ -86,6 +82,15 @@ jobs:
           yes | "$manager" --licenses >/dev/null || true
           "$manager" --install "platform-tools" "emulator" "platforms;android-37.0" \
             "build-tools;37.0.0" "ndk;27.1.12297006" "$IMAGE" >/dev/null
+      - name: Lint for Android, with the device tests
+        if: success() || steps.generated.outcome == 'failure'
+        run: |
+          source apps/mobile-android/ndk.sh
+          for target in x86_64-linux-android aarch64-linux-android; do
+            cargo clippy --locked -p aulora-mobile-android -p aulora-ui-android --lib --examples --target "$target" -- -D warnings
+          done
+      - run: cargo test --locked -p aulora-mobile-android -p aulora-ui-android -p aulora-bridge-generator
+        if: success() || steps.generated.outcome == 'failure'
       - name: Build the release APKs
         id: build
         if: success() || steps.generated.outcome == 'failure'

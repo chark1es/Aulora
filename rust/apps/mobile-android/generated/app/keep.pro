@@ -57,4 +57,7 @@
 -keep class dev.spwnd.aulora.rustspike.VoiceService { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.AudioFocusListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.AudioRouteListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.rustspike.MainActivity { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.rustspike.NetNotice { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.rustspike.NetworkListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.EngineNotice { <init>(...); native <methods>; }

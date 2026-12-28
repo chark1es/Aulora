@@ -37,9 +37,16 @@ impl Apk {
 impl Bridge {
     /// One file for every class. The ones that Android starts load `library`.
     fn java(&self, library: &str) -> Vec<Source> {
+        // Each class that Android starts counts its own sessions, from another place.
+        let mut systems = 0..;
         self.stubs
             .iter()
             .map(|stub| {
+                let class = if stub.system {
+                    systems.next().unwrap_or_default()
+                } else {
+                    0
+                };
                 let root = if stub.platform_only() {
                     "java"
                 } else {
@@ -48,13 +55,13 @@ impl Bridge {
                 let package = self.package.replace('.', "/");
                 Source {
                     path: format!("{root}/{package}/{}.java", stub.class),
-                    text: self.java_class(stub, library),
+                    text: self.java_class(stub, library, class),
                 }
             })
             .collect()
     }
 
-    fn java_class(&self, stub: &Stub, library: &str) -> String {
+    fn java_class(&self, stub: &Stub, library: &str, number: i64) -> String {
         let class = stub.class;
         let parent = nested(stub.parent.0) + stub.generics;
         let keyword = if stub.interface {
@@ -67,12 +74,16 @@ impl Bridge {
             self.package
         );
         if stub.system {
+            let first = if number == 0 {
+                String::new()
+            } else {
+                format!(" = {number}L << 32")
+            };
             let _ = write!(
                 out,
-                "    static {{ System.loadLibrary(\"{}\"); }}\n    \
-                 private static long sessions;\n    \
-                 private final long session = ++sessions;\n",
-                library
+                "    static {{ System.loadLibrary(\"{library}\"); }}\n    \
+                 private static long sessions{first};\n    \
+                 private final long session = ++sessions;\n"
             );
         } else {
             out += &constructor(stub);

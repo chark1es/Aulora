@@ -24,9 +24,9 @@ pub struct Back {
 impl Back {
     pub fn new(env: &mut Env, session: jlong, screen: jint) -> Result<Self> {
         let listener: OnBackInvokedCallback = if BuildVersion::sdk(env)? >= GESTURES {
-            BackGestureListener::new(env, host, screen)?.into()
+            BackGestureListener::new(env, session, screen)?.into()
         } else {
-            BackListener::new(env, host, screen)?.into()
+            BackListener::new(env, session, screen)?.into()
         };
         Ok(Self {
             listener: env.new_global_ref(&listener)?,

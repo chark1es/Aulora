@@ -116,6 +116,14 @@ impl Host {
         HOSTS.with_borrow(|hosts| hosts.is_newest(self.id))
     }
 
+    /// Tells the screen that something changed that it shows.
+    pub fn refresh(&self, env: &mut Env) -> Result<()> {
+        match self.shown() {
+            Some(shown) => shown.refresh(env, self),
+            None => Ok(()),
+        }
+    }
+
     /// Tells every screen that something changed that isn't part of any, such as a
     /// service.
     pub fn refresh_all(env: &mut Env) -> Result<()> {
