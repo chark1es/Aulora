@@ -356,7 +356,7 @@ impl Boards {
             self.out.say(Say::Card(card.clone()));
         }
         match over.from {
-            Some((spot, text)) => self.written(card, &spot, &text, result, now),
+            Some((spot, text)) => self.form_answered(card, &spot, &text, result, now),
             None => match result {
                 Ok(()) => {}
                 Err(Not::Contested) => self.out.tell(words::CONTESTED),
@@ -366,7 +366,14 @@ impl Boards {
     }
 
     /// What became of a text that someone saved.
-    fn written(&mut self, card: &Id, spot: &Spot, text: &str, result: Result<(), Not>, now: Now) {
+    fn form_answered(
+        &mut self,
+        card: &Id,
+        spot: &Spot,
+        text: &str,
+        result: Result<(), Not>,
+        now: Now,
+    ) {
         let Some(sheet) = self.cards.get_mut(card) else {
             // Nobody has it open. The words are kept, and this says why they are still there.
             if let Err(Not::Refused(why)) = result {
@@ -1175,7 +1182,7 @@ impl Boards {
             } => {
                 let result = result.map(|_| ());
                 let result = result.map_err(|failure| Not::Refused(failure.message));
-                self.written(&card, &spot, &text, result, now);
+                self.form_answered(&card, &spot, &text, result, now);
             }
             Doing::Simple { board, card } => {
                 if let (Some(open), Some(card)) = (self.boards.get_mut(&board), card) {
