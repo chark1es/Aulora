@@ -237,3 +237,21 @@ jni::bind_java_type! {
         },
     },
 }
+
+jni::bind_java_type! {
+    pub PictureListener => "dev.spwnd.aulora.rustspike.PictureListener",
+    type_map = {
+        ImageDecoder => "android.graphics.ImageDecoder",
+        ImageInfo => "android.graphics.ImageDecoder$ImageInfo",
+        OnHeaderDecodedListener => "android.graphics.ImageDecoder$OnHeaderDecodedListener",
+    },
+    is_instance_of = { OnHeaderDecodedListener },
+    constructors { fn new(session: jlong, screen: jint) },
+    native_methods {
+        static extern fn on_header_decoded {
+            sig = (session: jlong, screen: jint, decoder: ImageDecoder, info: ImageInfo),
+            name = "nativeOnHeaderDecoded",
+            fn = callbacks::pictures::on_header_decoded,
+        },
+    },
+}

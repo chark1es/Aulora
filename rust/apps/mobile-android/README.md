@@ -56,7 +56,11 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
 - **Saving.** A file is loaded into the private folder and then put into Android's Downloads. Other apps see it once
   it is complete.
 
-Not there yet: pictures and PDFs in the app, the camera, files that other apps share with this one, and going on with
+- **Pictures.** The first one of a message stands in its row, in a place that has the right size before it has come. A
+  file has a screen of its own, with the picture in large. Android's `ImageDecoder` reads them in the size in which they
+  are shown. [`pictures`](src/pictures.rs) decides which are loaded and which leave the memory.
+
+Not there yet: PDFs in the app, making a picture larger with two fingers, the camera, files that other apps share with this one, and going on with
 an upload while the app is closed. It goes on at the next start.
 
 ## How a screen comes about
@@ -328,6 +332,7 @@ The list covers what Rust calls. Themes, manifests and libraries have to be look
 | [ui-android](../../crates/ui-android/src/lib.rs) | What any screen needs: bindings for views, the list, text fields, Back, insets, and callbacks that find the right screen or nobody |
 | `src/android` | Bindings for what only this app uses: audio and its service, trust, keys and the network |
 | `src/files.rs` | Opening what someone picked, and saving into Downloads |
+| `src/pictures.rs` | Which pictures are in memory, without any Android types |
 | `src/callbacks` | What the activities, the network thread and the audio service report |
 | `src/state.rs` | What one activity shows, shared by its screens. Nothing in it refers to a view |
 | `src/model` | What the app knows and what each action does to it, without any Android types |

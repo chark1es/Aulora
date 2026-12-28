@@ -19,6 +19,7 @@ mod files;
 mod heap;
 mod model;
 mod net;
+mod pictures;
 mod screens;
 mod state;
 #[cfg(test)]

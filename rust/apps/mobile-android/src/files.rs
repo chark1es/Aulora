@@ -76,7 +76,11 @@ pub enum Done {
     Saved,
     /// Whose file it was, its load, and why it isn't there.
     Unsaved(u64, u64, String),
+    /// A picture with its size in bytes, if it can be shown. By account and load.
+    Shown(u64, u64, Option<Picture>),
 }
+
+pub type Picture = (Global<Bitmap<'static>>, usize);
 
 /// What the threads for files need.
 struct Desk {
@@ -104,6 +108,8 @@ pub struct Files {
     picks: RefCell<HashMap<(u64, u64), Told>>,
     /// By account and load.
     saves: RefCell<HashMap<(u64, u64), Saving>>,
+    /// The longest side that each picture needs, by the same.
+    shows: RefCell<HashMap<(u64, u64), jint>>,
 }
 
 impl Files {
@@ -137,6 +143,7 @@ impl Files {
             helper,
             picks: RefCell::default(),
             saves: RefCell::default(),
+            shows: RefCell::default(),
         })
     }
 
@@ -178,6 +185,14 @@ impl Files {
                 load,
                 what,
             } => {
+                let side = self.shows.borrow_mut().remove(&(account, load));
+                if let Some(side) = side {
+                    let Ok(Loaded::Memory(bytes)) = what else {
+                        return Some(Done::Shown(account, load, None));
+                    };
+                    self.read_picture((account, load), bytes, side);
+                    return None;
+                }
                 let saving = self.saves.borrow_mut().remove(&(account, load));
                 match (what, saving) {
                     (Ok(Loaded::File(path)), Some(saving)) => {
@@ -201,6 +216,30 @@ impl Files {
         };
         helper.collect(key, saving.owner.clone(), Goal::File);
         self.saves.borrow_mut().insert(key, saving);
+    }
+
+    /// The same for a picture that is only shown.
+    pub fn show(&self, key: (u64, u64), owner: String, side: jint) {
+        let Some(helper) = &self.helper else {
+            self.desk.tell(Done::Shown(key.0, key.1, None));
+            return;
+        };
+        helper.collect(key, owner, Goal::Memory);
+        self.shows.borrow_mut().insert(key, side);
+    }
+
+    fn read_picture(&self, (account, load): (u64, u64), bytes: Vec<u8>, side: jint) {
+        let desk = self.desk.clone();
+        let begun = thread::Builder::new()
+            .name("picture".into())
+            .spawn(move || {
+                // Whatever isn't a picture after all is only an exception in Java.
+                let picture = with_env(|env| picture(env, &bytes, side)).ok();
+                desk.tell(Done::Shown(account, load, picture));
+            });
+        if begun.is_err() {
+            self.desk.tell(Done::Shown(account, load, None));
+        }
     }
 
     /// Puts a file that has arrived where someone finds it.
@@ -352,6 +391,19 @@ impl Desk {
         found.close(env)?;
         Ok(about)
     }
+}
+
+/// Android's own reader of pictures, in the size in which this one is shown. The listener says
+/// that before anything is in memory.
+fn picture(env: &mut Env, bytes: &[u8], side: jint) -> Result<Picture> {
+    let bytes = env.byte_array_from_slice(bytes)?;
+    let bytes = ByteBuffer::wrap(env, &bytes)?;
+    let source = ImageDecoder::create_source(env, &bytes)?;
+    let listener = PictureListener::new(env, side.into(), 0)?;
+    let picture = ImageDecoder::decode_bitmap(env, &source, &listener)?;
+    let size = picture.get_allocation_byte_count(env)?;
+    let size = usize::try_from(size).unwrap_or_default();
+    Ok((env.new_global_ref(&picture)?, size))
 }
 
 /// `mode` is `r` or `w`. Nothing if whoever has the file gives none.

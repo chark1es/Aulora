@@ -30,6 +30,7 @@ use crate::{
     android::*,
     files::{Chosen, Done, Files, Saving},
     net::{self, PhoneKeys},
+    pictures::{Key, Pictures},
     ui,
 };
 
@@ -70,6 +71,7 @@ pub struct App {
     /// Nothing here waits for them. They have threads of their own.
     stores: RefCell<Stores<PhoneKeys>>,
     files: Files,
+    pictures: RefCell<Pictures<Global<Bitmap<'static>>>>,
     /// Where someone picks files for, while they are in another app.
     picking: RefCell<Option<Room>>,
     /// Calls [`App::news`] when something wants to happen later, and when that is.
@@ -182,6 +184,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         net,
         stores: RefCell::new(stores),
         files,
+        pictures: RefCell::default(),
         picking: RefCell::new(None),
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
@@ -249,7 +252,41 @@ impl App {
             todo
         };
         self.carry_out(env, todo)?;
-        self.draw(env)
+        self.draw(env)?;
+        self.load_pictures(env)
+    }
+
+    /// A picture that is there. Otherwise it is loaded, and the screen draws itself again
+    /// once it has come.
+    pub fn picture(&self, key: &Key) -> Option<Rc<Global<Bitmap<'static>>>> {
+        self.pictures.borrow_mut().get(key)
+    }
+
+    pub fn has_no_picture(&self, key: &Key) -> bool {
+        self.pictures.borrow().has_failed(key)
+    }
+
+    /// Loads what screens have asked for. A list asks while it lays out its rows, and may not
+    /// change then, so it calls this later.
+    pub fn load_pictures(self: &Rc<Self>, env: &mut Env) -> Result<()> {
+        let wanted = self.pictures.borrow().wanted();
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        self.run(env, |client, now| {
+            let mut todo = Vec::new();
+            for key in wanted {
+                let account = key.account;
+                let (load, out) = client.load(account, &key.file, key.variant, now);
+                let owner = client.owner(account).map(str::to_owned);
+                if let (Some(load), Some(owner)) = (load, owner) {
+                    self.files.show((account, load), owner, key.side);
+                }
+                self.pictures.borrow_mut().begun(&key, load);
+                todo.extend(out);
+            }
+            todo
+        })
     }
 
     /// Whether the connection is metered, and whether the phone saves its battery. Now and
@@ -311,6 +348,11 @@ impl App {
     fn draw(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         let view = self.client.borrow_mut().view();
         self.view.replace(view.clone());
+        let client = self.client.borrow();
+        self.pictures
+            .borrow_mut()
+            .retain(|number| client.has(number));
+        drop(client);
         // Until the sign-ins are here, Android's launch window stays.
         let (Some(view), Some(window)) = (view, self.newest()) else {
             return Ok(());
@@ -626,7 +668,11 @@ impl App {
                 todo.extend(client.stored(event, now));
             }
             for done in files {
-                todo.extend(tell(client, done, now));
+                if let Done::Shown(account, load, picture) = done {
+                    self.pictures.borrow_mut().done(account, load, picture);
+                } else {
+                    todo.extend(tell(client, done, now));
+                }
             }
             todo.extend(client.tick(now));
             todo
@@ -636,6 +682,9 @@ impl App {
     pub fn network(self: &Rc<Self>, env: &mut Env, there: bool) -> Result<()> {
         // Another one can cost something else.
         self.asked.set(None);
+        if there {
+            self.pictures.borrow_mut().try_again();
+        }
         self.run(env, |client, now| client.network(there, now))
     }
 
@@ -654,7 +703,8 @@ impl App {
             host,
             shape: RefCell::new(None),
         }));
-        self.draw(env)
+        self.draw(env)?;
+        self.load_pictures(env)
     }
 
     pub fn host(&self, id: jlong) -> Option<Rc<Host>> {
@@ -696,6 +746,8 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
             client.stop(account, load);
             client.inform(&why);
         }
+        // Whoever has the pictures takes these.
+        Done::Shown(..) => {}
     }
     Vec::new()
 }

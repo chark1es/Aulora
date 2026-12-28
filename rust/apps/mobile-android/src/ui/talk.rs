@@ -2,12 +2,13 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
 };
 
 use aulora_screens::{
     chat::{Does, Hint, Key, Room, Said, State, Text},
-    files::Going,
+    files::{self, Going},
     naming::Offer,
     text,
     view::{self, Action, Typed},
@@ -22,7 +23,7 @@ use jni::{
 };
 
 use super::written;
-use crate::{android::*, app::App};
+use crate::{android::*, app::App, pictures::Key as Wanted};
 
 const ROW: jint = 99;
 const SEND_BUTTON: jint = 100;
@@ -51,9 +52,13 @@ const NEW: jint = 1;
 const HEAD: jint = 2;
 const QUOTE: jint = 3;
 const BODY: jint = 4;
-const FILES: jint = 5;
-const NOTES: jint = 6;
-const STATE: jint = 7;
+const PICTURE: jint = 5;
+const FILES: jint = 6;
+const NOTES: jint = 7;
+const STATE: jint = 8;
+
+/// The longest side of a picture among the messages, in dp.
+const PREVIEW: f32 = 240.;
 
 /// A line that takes no room while it has nothing to say. Setting the same text again would
 /// lay out the whole screen, and have it read out again.
@@ -123,6 +128,8 @@ pub struct Talk {
     file_list: Global<LinearLayout<'static>>,
     attach: Global<Button<'static>>,
     may_attach: Cell<bool>,
+    /// Rows whose picture isn't there yet, by their IDs.
+    pictures: RefCell<HashMap<jlong, (Wanted, Global<ImageView<'static>>)>>,
     /// Where the caret was, as it was said.
     caret: Cell<Option<jint>>,
     field: Global<EditText<'static>>,
@@ -248,6 +255,7 @@ impl Talk {
             file_list: env.new_global_ref(&file_list)?,
             attach: env.new_global_ref(&attach)?,
             may_attach: Cell::new(false),
+            pictures: RefCell::default(),
             caret: Cell::new(None),
             field: env.new_global_ref(&field)?,
             button: env.new_global_ref(&button)?,
@@ -381,6 +389,63 @@ impl Talk {
         let changed = self.files.borrow().len() != new.len();
         self.files.replace(new);
         Ok(changed)
+    }
+
+    /// The first picture of a message, in a place that has the right size at once.
+    fn show_picture(
+        &self,
+        env: &mut Env,
+        host: &Host,
+        row: &ViewGroup,
+        (id, said): (jlong, &Said),
+    ) -> Result<()> {
+        self.pictures.borrow_mut().remove(&id);
+        let view = row.get_child_at(env, PICTURE)?;
+        let view = env.cast_local::<ImageView>(view)?;
+        let first = said
+            .files
+            .iter()
+            .find_map(|file| Some((file, file.preview?)));
+        show_if(env, view.as_ref(), first.is_some())?;
+        let Some((file, variant)) = first else {
+            return view.set_image_bitmap(env, Bitmap::null());
+        };
+        let most = host.style.px(PREVIEW) as f32;
+        let least = host.style.px(TARGET) as f32;
+        // The second is for one that nobody has measured.
+        let shape = file.shape.unwrap_or((4000, 3000));
+        let (width, height) = files::fit(shape, most, most, least);
+        let layout = LinearLayoutParams::new(env, width as jint, height as jint, 0.)?;
+        let own: &View = view.as_ref();
+        own.set_layout_params(env, &layout)?;
+        let wanted = Wanted {
+            account: self.room.account,
+            file: file.id.clone(),
+            variant,
+            side: most as jint,
+        };
+        if let Some(picture) = self.app.picture(&wanted) {
+            return view.set_image_bitmap(env, &**picture);
+        }
+        view.set_image_bitmap(env, Bitmap::null())?;
+        let view = env.new_global_ref(&view)?;
+        self.pictures.borrow_mut().insert(id, (wanted, view));
+        Ok(())
+    }
+
+    /// Pictures that have come since their rows were filled. The rows stay as they are.
+    fn show_pictures(&self, env: &mut Env) -> Result<()> {
+        let mut waiting = self.pictures.take();
+        let mut shown = Vec::new();
+        for (id, (wanted, view)) in &waiting {
+            if let Some(picture) = self.app.picture(wanted) {
+                view.set_image_bitmap(env, &**picture)?;
+                shown.push(*id);
+            }
+        }
+        waiting.retain(|id, _| !shown.contains(id));
+        self.pictures.replace(waiting);
+        Ok(())
     }
 
     fn file_line(&self, env: &mut Env, host: &Host, at: jint) -> Result<FileLine> {
@@ -625,6 +690,15 @@ impl Screen for Talk {
             };
             hide(env, &text)?;
             add(env, &row, &text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            if matches!(size, Size::Copy) {
+                let picture = ImageView::new(env, context)?;
+                let view: &View = picture.as_ref();
+                // The row says what it is.
+                view.set_important_for_accessibility(env, IMPORTANT_FOR_ACCESSIBILITY_NO)?;
+                // Until it has come, and if it can't.
+                view.set_background_color(env, argb(palette.surface_1))?;
+                add(env, &row, &picture, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+            }
         }
         let quote = {
             let parts: &ViewGroup = row.as_ref();
@@ -680,6 +754,7 @@ impl Screen for Talk {
         };
         body.set_text_color(env, argb(color))?;
         show_if(env, body.as_ref(), !said.words().is_empty())?;
+        self.show_picture(env, host, &parts, (self.row_id(at), &said))?;
         let files = said.files.iter().map(|file| (&file.name, &file.detail));
         let files = files.chain(said.going.iter().map(|file| (&file.name, &file.detail)));
         let files = files.map(|(name, detail)| match detail.as_str() {
@@ -716,6 +791,8 @@ impl Screen for Talk {
     }
 
     fn row_leaves(&self, env: &mut Env, id: jlong, row: &View) -> Result<()> {
+        // Its views show another message next.
+        self.pictures.borrow_mut().remove(&id);
         self.list.row_leaves(env, id, row)
     }
 
@@ -754,6 +831,7 @@ impl Screen for Talk {
         if self.caret.replace(caret) != caret {
             self.app.caret(env, &self.room, caret)?;
         }
+        self.app.load_pictures(env)?;
         if self.writes.take() {
             let view: &View = self.field.as_ref();
             view.request_focus(env)?;
@@ -771,6 +849,7 @@ impl Screen for Talk {
             return Ok(());
         };
         let changed = self.show_rows(env, host, board.keys)?;
+        self.show_pictures(env)?;
         self.follow(env, host)?;
         self.typing.say(env, board.typing.as_deref())?;
         let field = board.field;

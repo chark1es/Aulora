@@ -3,6 +3,9 @@
 use super::*;
 
 const INTENT: Type = Type("android.content.Intent", "Intent");
+const DECODER: Type = Type("android.graphics.ImageDecoder", "ImageDecoder");
+const IMAGE_INFO: Type = Type("android.graphics.ImageDecoder$ImageInfo", "ImageInfo");
+const IMAGE_SOURCE: Type = Type("android.graphics.ImageDecoder$Source", "");
 const NETWORK: Type = Type("android.net.Network", "");
 const DEVICE: Type = Type("android.media.AudioDeviceInfo", "");
 const DEVICES: Type = Type("android.media.AudioDeviceInfo[]", "");
@@ -176,6 +179,24 @@ const STUBS: &[Stub] = &[
         parent: Type("java.lang.Runnable", "Runnable"),
         methods: &[event("run", &[])],
         module: "service",
+        ..LISTENER
+    },
+    // A picture of a message is read in the size that it is shown in.
+    Stub {
+        class: "PictureListener",
+        parent: Type(
+            "android.graphics.ImageDecoder$OnHeaderDecodedListener",
+            "OnHeaderDecodedListener",
+        ),
+        methods: &[event(
+            "onHeaderDecoded",
+            &[
+                pass(DECODER, "decoder"),
+                pass(IMAGE_INFO, "info"),
+                skip(IMAGE_SOURCE, "source"),
+            ],
+        )],
+        module: "pictures",
         ..LISTENER
     },
 ];

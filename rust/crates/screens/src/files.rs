@@ -8,7 +8,11 @@ use std::{
 };
 
 use aulora_account::{Accounts, Bytes, Do, Now};
-use aulora_api::{Id, attachments::Variant, chat::Message};
+use aulora_api::{
+    Id,
+    attachments::{PART, Variant},
+    chat::Message,
+};
 pub use aulora_client_files::words::{clean, fit, size};
 use aulora_client_files::{pages::Column, words::shape};
 use aulora_conversation::{About, Added, Going as Way, Slot, Step, Talks};
@@ -71,6 +75,8 @@ pub struct File {
     pub shape: Option<(u32, u32)>,
     /// Stands in for a picture until it is there.
     pub blurhash: Option<String>,
+    /// What to load for a picture among the messages. Nothing if that would be too much.
+    pub preview: Option<Variant>,
 }
 
 impl File {
@@ -82,6 +88,7 @@ impl File {
             detail: String::new(),
             shape: None,
             blurhash: None,
+            preview: None,
         };
         let file = match about {
             About::Unknown => return empty("Loading a file…"),
@@ -90,12 +97,18 @@ impl File {
         };
         let kind = Kind::of(file.mime.as_deref());
         let is_picture = kind == Kind::Picture;
+        let preview = if file.thumbnail_url.is_some() {
+            Some(Variant::Thumbnail)
+        } else {
+            (file.size <= PART).then_some(Variant::Original)
+        };
         Self {
             kind: Some(kind),
             name: clean(file.name.as_deref().unwrap_or_default()),
             detail: format!("{}, {}", kind.word(), size(file.size)),
             shape: file.dimensions.as_deref().and_then(shape),
             blurhash: file.blurhash.clone().filter(|_| is_picture),
+            preview: preview.filter(|_| is_picture),
             ..empty("")
         }
     }
@@ -520,6 +533,13 @@ mod tests {
         let file = File::new(&id(), About::Here(&picture));
         assert_eq!(file.kind, Some(Kind::Picture));
         assert_eq!(file.shape, Some((1280, 720)));
+        assert_eq!(file.preview, Some(Variant::Original));
+        let mut large = picture.clone();
+        large.size = PART + 1;
+        assert_eq!(File::new(&id(), About::Here(&large)).preview, None);
+        large.thumbnail_url = Some("/v2/attachments/content/t".into());
+        let file_of_large = File::new(&id(), About::Here(&large));
+        assert_eq!(file_of_large.preview, Some(Variant::Thumbnail));
         assert_eq!(file.spoken(), "Lake.png, Picture, 2.4 MB");
         let photo = attachment("Lake.heic", "image/heic");
         let file = File::new(&id(), About::Here(&photo));
@@ -527,6 +547,7 @@ mod tests {
         let program = attachment("Lake.png", "application/octet-stream");
         let file = File::new(&id(), About::Here(&program));
         assert_eq!((file.kind, file.blurhash), (Some(Kind::Other), None));
+        assert_eq!(file.preview, None);
     }
 
     #[test]
