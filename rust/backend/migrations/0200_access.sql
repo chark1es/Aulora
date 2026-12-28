@@ -1,5 +1,6 @@
 -- Who may do what. Every change of these rows happens under the policy lock
 -- in src/access/store.rs, so a command that has checked access can rely on it.
+-- Only addresses and channel_preferences decide nothing for a member.
 CREATE TABLE workspace (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     -- Null until the first owner claims the server.

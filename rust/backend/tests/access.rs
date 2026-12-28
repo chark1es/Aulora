@@ -1269,9 +1269,9 @@ async fn a_private_channel_belongs_to_its_people() {
     let seen = ask(&server, "mira", get(&channel)).await.unwrap();
     assert_eq!(seen.topic.as_deref(), Some("plans"));
     assert!(seen.private && seen.joined);
-    let readable =
-        "SELECT count(*) FROM channels WHERE name LIKE '%private%' OR topic LIKE '%plan%'";
-    assert_eq!(count(&server, readable).await, 0);
+    let sealed = "SELECT count(*) FROM channels
+        WHERE name LIKE 'aulora-sse-v1.%' AND topic LIKE 'aulora-sse-v1.%'";
+    assert_eq!(count(&server, sealed).await, 1);
 
     let add = |user: &str| AddChannelMember {
         channel: channel.clone(),

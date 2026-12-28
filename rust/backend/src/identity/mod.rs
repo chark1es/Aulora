@@ -149,6 +149,7 @@ pub fn module() -> Module {
         .route(visit::CALLBACK, get(visit::callback).post(visit::posted))
         .route(visit::CALLBACK_OIDC, get(visit::callback_oidc))
         .route(path::EXCHANGE, post(visit::exchange))
+        .route(path::CONNECT, post(visit::connect))
         .route(path::RESET, post(reset::forgot))
         .route(path::RESET_FINISH, post(reset::finish))
         .route(path::SIGN_OUT, post(sessions::sign_out))

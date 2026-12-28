@@ -11,7 +11,7 @@ use crate::{
     mail::{self, Letter},
     stored_id,
 };
-use aulora_api::identity::{Forgot, Reset};
+use aulora_api::identity::{Forgot, Removed, Reset};
 use axum::{Json, extract::State as Shared};
 use serde::{Deserialize, Serialize};
 
@@ -72,7 +72,10 @@ pub(super) async fn forgot(
         mail::configured(&state, &mut db).await?;
     }
     limited(&state, &format!("reset:{}", address.as_str()), 10, 2).await?;
-    limit_mail(&state, &email).await?;
+    {
+        let mut db = state.pool().acquire().await?;
+        limit_mail(&mut db, state.now(), &email).await?;
+    }
     let mut ctx = Ctx::begin(&state, None).await?;
     let now = ctx.now;
     ctx.enqueue(&Forgotten { email }, None, now).await?;
@@ -87,7 +90,7 @@ pub(super) async fn finish(
     address: Address,
     Shared(state): Shared<State>,
     Json(wire): Json<Reset>,
-) -> Result<Json<()>> {
+) -> Result<Json<Option<Removed>>> {
     limited(&state, &format!("reset:{}", address.as_str()), 10, 2).await?;
     let gone = || Error::invalid("This link was already used or has expired. Ask for a new one.");
     let token = digest(&wire.token);
@@ -118,20 +121,36 @@ pub(super) async fn finish(
     .fetch_optional(ctx.db())
     .await?;
     let user = stored_id(user.ok_or_else(gone)?)?;
-    let email: Option<String> = sqlx::query_scalar(
-        "UPDATE accounts SET password_hash = $2 WHERE user_id = $1 RETURNING email",
-    )
-    .bind(user.as_str())
-    .bind(hash)
-    .fetch_optional(ctx.db())
-    .await?;
+    let email: Option<String> = sqlx::query_scalar("SELECT email FROM accounts WHERE user_id = $1")
+        .bind(user.as_str())
+        .fetch_optional(ctx.db())
+        .await?;
     let email = email.ok_or_else(gone)?;
-    // The link reached them, so the address is theirs.
-    accounts::verified_now(&mut ctx, &user, &email).await?;
+    // The link reached them, so the address is theirs. Providers that someone
+    // connected before that go, as with a sign-in from outside. The password
+    // and the sessions go in any case, so only providers are news.
+    accounts::lock_email(&mut ctx, &email).await?;
+    let removed = accounts::claim_address(&mut ctx, &user, &email)
+        .await?
+        .filter(|removed| !removed.providers.is_empty())
+        .map(|removed| Removed {
+            providers: removed.providers,
+            ..Removed::default()
+        });
+    sqlx::query("UPDATE accounts SET password_hash = $2 WHERE user_id = $1")
+        .bind(user.as_str())
+        .bind(hash)
+        .execute(ctx.db())
+        .await?;
     sessions::end(&mut ctx, &user, Which::All).await?;
     password::end_unfinished(&mut ctx, &user).await?;
-    mail::notify(&mut ctx, &password::changed_letter(&email)).await?;
+    let mut letter = password::changed_letter(&email);
+    if let Some(removed) = &removed {
+        letter.text.push_str("\n\n");
+        letter.text.push_str(&accounts::removed_text(removed, true));
+    }
+    mail::notify(&mut ctx, &letter).await?;
     ctx.commit().await?;
     tokio::time::sleep(crate::SETTLE).await;
-    Ok(Json(()))
+    Ok(Json(removed))
 }
