@@ -79,31 +79,48 @@ async fn test(
     Json(wire): Json<TestMail>,
 ) -> Result<Json<()>> {
     let now = state.now();
+    let mut db = state.pool().acquire().await?;
+    access::require_owner(&mut db, &caller.user, now).await?;
+    limit::take(&mut db, now, &format!("mail.test:{}", from.as_str()), 10, 2).await?;
+    drop(db);
+    send_test(&state, Some(caller), &wire.to).await.map(Json)
+}
+
+/// Sends the test mail. Once a relay has accepted it, setup is complete.
+pub(crate) async fn send_test(state: &State, caller: Option<Caller>, to: &str) -> Result<()> {
+    let now = state.now();
     let config = {
         let mut db = state.pool().acquire().await?;
-        access::require_owner(&mut db, &caller.user, now).await?;
-        limit::take(&mut db, now, &format!("mail.test:{}", from.as_str()), 10, 2).await?;
-        configured(&state, &mut db).await?
+        configured(state, &mut db).await?
     };
     let letter = Letter::new(
-        &address(&wire.to)?,
+        &address(to)?,
         "Aulora can send mail",
         "This is a test from your Aulora server. If you can read it, mail works.",
     );
     let id = crate::new_id(now);
-    send::deliver(&state, &config, &letter, id.as_str())
+    send::deliver(state, &config, &letter, id.as_str())
         .await
         .map_err(|e| Error::conflict(e.message()))?;
     // It proves nothing about settings that changed in the meantime.
-    let mut ctx = Ctx::begin(&state, Some(caller)).await?;
+    let mut ctx = Ctx::begin(state, caller).await?;
     if settings::tested(ctx.db(), &config, now).await? {
         sqlx::query("UPDATE setup SET mail_accepted_at = $1 WHERE mail_accepted_at IS NULL")
             .bind(now)
             .execute(ctx.db())
             .await?;
     }
-    ctx.commit().await?;
-    Ok(Json(()))
+    ctx.commit().await
+}
+
+/// Whether the relay answers, or what is wrong, in words for people.
+pub(crate) async fn reach(state: &State) -> std::result::Result<(), String> {
+    let config = async {
+        let mut db = state.pool().acquire().await?;
+        configured(state, &mut db).await
+    };
+    let config = config.await.map_err(|e| e.into_failure().message)?;
+    send::reach(&config).await.map_err(|e| e.message().into())
 }
 
 async fn change(

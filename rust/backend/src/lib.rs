@@ -18,6 +18,7 @@ mod keys;
 pub mod limit;
 mod mail;
 mod module;
+pub mod operations;
 mod outbound;
 mod roles;
 mod session;
@@ -57,9 +58,27 @@ use std::{
 pub const SETTLE: Duration = Duration::from_secs(3);
 const _: () = assert!(SETTLE.as_millis() >= socket::WRITE.as_millis() + 1000);
 
+/// The release that this was built for.
+pub(crate) const VERSION: &str = match option_env!("AULORA_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// Every feature of the product, one line each.
 pub fn modules() -> Vec<Module> {
-    vec![access::module(), identity::module(), mail::module()]
+    vec![
+        access::module(),
+        identity::module(),
+        mail::module(),
+        operations::module(),
+        // Only in the images that CI updates to. See deploy/README.md.
+        #[cfg(feature = "rehearsal")]
+        Module::new().migration(
+            90_000,
+            "rehearsal",
+            "CREATE TABLE rehearsal (id text PRIMARY KEY)",
+        ),
+    ]
 }
 
 #[derive(Clone, Debug)]
@@ -85,7 +104,7 @@ impl Settings {
     pub fn new(origin: impl Into<String>) -> Self {
         Self {
             origin: origin.into(),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: VERSION.into(),
             min_client_version: "2.0.0".into(),
             recommended_client_version: None,
             clock: Clock::System,
@@ -221,6 +240,22 @@ fn migrations(modules: &[Module]) -> anyhow::Result<Vec<Migration>> {
         .collect())
 }
 
+/// Returns when the process is asked to stop.
+pub async fn stopped() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 async fn migrate(pool: &PgPool, modules: &[Module]) -> anyhow::Result<()> {
     Migrator {
         migrations: migrations(modules)?.into(),
@@ -256,6 +291,13 @@ pub async fn prepare_database(
     modules.extend(features);
     prepare(owner, &roles::name(serving).await?, &modules).await?;
     roles::check(serving).await
+}
+
+/// Every migration that a server with these features runs.
+pub(crate) fn migrations_of(features: Vec<Module>) -> anyhow::Result<Vec<Migration>> {
+    let mut modules = vec![base::module()];
+    modules.extend(features);
+    migrations(&modules)
 }
 
 /// Fails unless exactly this version's migrations have run. A server that

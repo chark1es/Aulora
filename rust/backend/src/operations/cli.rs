@@ -1,0 +1,266 @@
+//! `aulora <command>`: what an operator does at the machine. In the containers
+//! it runs with `docker compose exec server /aulora …` or, for what needs the
+//! owner of the database, `docker compose run --rm operator …`.
+use super::{backup, database, doctor, host, jobs, restore, restore::Mode, store::Store};
+use crate::{Env, State, installation, mail};
+use anyhow::{anyhow, bail, ensure};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+pub const USAGE: &str = "\
+usage: aulora [command]
+
+Without a command it serves.
+
+In the running server:
+  setup-token [--rotate]          a token for the first owner
+  recover-factor <email>          remove a lost second factor
+  test-mail <email>               send a test mail and finish the setup
+  doctor [--json]                 check everything and say what is wrong
+  jobs [dead]                     background work, or what gave up
+  jobs retry|discard <id|kind>    queue or remove jobs that gave up
+  rotate-key                      seal new data with the configured key version
+  go-live                         let a restored copy act as the real server
+
+In a container of its own:
+  setup-database                  roles, database, migrations and rights
+  schema                          the newest migration and how many ran
+  backup run|watch|list           make one, serve requests and nights, list
+  backup fetch <name>             bring one back from off site
+  restore <name>                  try a backup and throw the copy away
+  restore <name> --replace        put it in place of the live database
+  restore <name> --rewind         the same, after a failed update
+      --force                     even if the backup isn't whole
+  restore forget                  remove databases that a restore replaced
+
+  health                          exit with 0 if the server is ready
+  settings                        every setting, as Markdown
+  files                           the files of this version's deployment";
+
+/// Commands that need no running server. `None` if it isn't one of them.
+pub async fn alone(args: &[&str]) -> Option<anyhow::Result<()>> {
+    let env = Env::process();
+    Some(match args {
+        ["help" | "--help" | "-h"] => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        ["health"] => health(&env).await,
+        ["settings"] => {
+            print!("{}", aulora_operator::settings::markdown());
+            Ok(())
+        }
+        ["files"] => {
+            println!("{}", aulora_operator::files::json());
+            Ok(())
+        }
+        ["setup-database"] => setup(&env).await,
+        ["schema"] => schema(&env).await,
+        ["backup", rest @ ..] => backups(&env, rest).await,
+        ["restore", rest @ ..] => restores(&env, rest).await,
+        _ => return None,
+    })
+}
+
+async fn setup(env: &Env) -> anyhow::Result<()> {
+    database::setup(env).await?;
+    if let Some(store) = Store::of_server(env)? {
+        let mut tries = 0;
+        while let Err(e) = store.create().await {
+            // Storage starts at the same time as this does.
+            if tries == 60 {
+                return Err(e);
+            }
+            tries += 1;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    println!("the database and storage are ready");
+    Ok(())
+}
+
+/// So that an updater can tell whether a version changed the database.
+async fn schema(env: &Env) -> anyhow::Result<()> {
+    let owner = database::Connection::from_env(env, "AULORA_MIGRATION_DATABASE_URL")?;
+    let (newest, count): (i64, i64) =
+        sqlx::query_as("SELECT coalesce(max(version), 0), count(*) FROM _sqlx_migrations")
+            .fetch_one(&owner.pool().await?)
+            .await?;
+    println!("{newest}:{count}");
+    Ok(())
+}
+
+async fn backups(env: &Env, args: &[&str]) -> anyhow::Result<()> {
+    match args {
+        ["watch"] => {
+            tokio::select! {
+                result = async { backup::Runner::from_env(env).await?.watch().await } => result,
+                () = crate::stopped() => Ok(()),
+            }
+        }
+        ["run"] | ["run", "--update"] => {
+            let trigger = if args.len() == 2 { "update" } else { "manual" };
+            let name = backup::Runner::from_env(env).await?.once(trigger).await?;
+            println!("{name}");
+            Ok(())
+        }
+        ["list"] => {
+            for name in backup::archive_of(env).names()? {
+                println!("{name}");
+            }
+            if let Some(there) = Store::off_site(env)? {
+                for name in backup::off_site_names(&there).await? {
+                    println!("{name} (off site)");
+                }
+            }
+            Ok(())
+        }
+        ["fetch", name] => backup::bring_back(env, name).await,
+        _ => bail!("{USAGE}"),
+    }
+}
+
+async fn restores(env: &Env, args: &[&str]) -> anyhow::Result<()> {
+    if args == ["forget"] {
+        for name in restore::Restore::new(env).await?.forget().await? {
+            println!("removed {name}");
+        }
+        return Ok(());
+    }
+    let mut mode = Mode::Trial;
+    let (mut name, mut force) = (None, false);
+    for arg in args {
+        match *arg {
+            "--replace" => mode = Mode::Replace,
+            "--rewind" => mode = Mode::Rewind,
+            "--force" => force = true,
+            other if name.is_none() && !other.starts_with('-') => name = Some(other),
+            _ => bail!("{USAGE}"),
+        }
+    }
+    let name = name.ok_or_else(|| anyhow!("{USAGE}"))?;
+    let report = restore::Restore::new(env)
+        .await?
+        .run(name, mode, force)
+        .await?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if mode == Mode::Trial {
+        restore::note(env, &report).await;
+    }
+    ensure!(
+        report.passed() || (force && mode != Mode::Trial),
+        "the backup isn't whole, so nothing was changed"
+    );
+    Ok(())
+}
+
+/// Asks the server in this container, which has no other program to do it.
+async fn health(env: &Env) -> anyhow::Result<()> {
+    let listen = env.get("AULORA_LISTEN").unwrap_or("127.0.0.1:38200");
+    let port = listen.rsplit(':').next().unwrap_or("38200");
+    let ask = async {
+        let mut stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}")).await?;
+        let request = "GET /health/ready HTTP/1.0\r\nhost: localhost\r\n\r\n";
+        stream.write_all(request.as_bytes()).await?;
+        let mut answer = Vec::new();
+        stream.take(64).read_to_end(&mut answer).await?;
+        std::io::Result::Ok(answer)
+    };
+    let answer = tokio::time::timeout(Duration::from_secs(4), ask).await??;
+    let status = answer.split(|byte| *byte == b' ').nth(1);
+    ensure!(status == Some(b"200".as_slice()), "not ready");
+    Ok(())
+}
+
+/// Commands that use the running server's settings and keys.
+pub async fn with_state(state: &State, args: &[&str]) -> Option<anyhow::Result<()>> {
+    Some(match args {
+        ["test-mail", to] => test_mail(state, to).await,
+        ["doctor"] => examine(state, false).await,
+        ["doctor", "--json"] => examine(state, true).await,
+        ["go-live"] => go_live(state).await,
+        ["rotate-key"] => rotate_key(state).await,
+        ["jobs", rest @ ..] => work(state, rest).await,
+        ["updates", rest @ ..] => updates(state, rest).await,
+        _ => return None,
+    })
+}
+
+async fn test_mail(state: &State, to: &str) -> anyhow::Result<()> {
+    mail::send_test(state, None, to)
+        .await
+        .map_err(|e| anyhow!(e.into_failure().message))?;
+    println!("the relay accepted a test mail to {to}");
+    Ok(())
+}
+
+async fn examine(state: &State, json: bool) -> anyhow::Result<()> {
+    use doctor::Level;
+    let findings = doctor::examine(state).await;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&findings)?);
+    } else {
+        for finding in &findings {
+            let mark = match finding.level {
+                Level::Ok => "ok     ",
+                Level::Warning => "warning",
+                Level::Broken => "BROKEN ",
+                Level::Off => "off    ",
+            };
+            println!("{mark}  {}: {}", finding.what, finding.detail);
+        }
+    }
+    let broken = findings.iter().any(|f| f.level == Level::Broken);
+    ensure!(!broken, "something is broken, see above");
+    Ok(())
+}
+
+async fn go_live(state: &State) -> anyhow::Result<()> {
+    if installation::go_live(state.pool(), &state.settings().origin).await? {
+        println!("this is the real server now. Restart it so that it sends again");
+    } else {
+        println!("nothing was held back");
+    }
+    Ok(())
+}
+
+async fn rotate_key(state: &State) -> anyhow::Result<()> {
+    let version = crate::keys::rotate_now(state.pool(), state.settings()).await?;
+    println!(
+        "version {version} is active. Restart the server. Older versions must stay configured \
+         until nothing uses them, backups included"
+    );
+    Ok(())
+}
+
+async fn work(state: &State, args: &[&str]) -> anyhow::Result<()> {
+    let (pool, now) = (state.pool(), state.now());
+    match args {
+        [] => println!("{}", jobs::summary(pool, now).await?.join("\n")),
+        ["dead"] => println!("{}", jobs::dead(pool).await?.join("\n")),
+        ["retry", which] => println!("{} queued again", jobs::retry(pool, which, now).await?),
+        ["discard", which] => println!("{} removed", jobs::discard(pool, which).await?),
+        _ => bail!("{USAGE}"),
+    }
+    Ok(())
+}
+
+async fn updates(state: &State, args: &[&str]) -> anyhow::Result<()> {
+    match args {
+        ["poll"] => {
+            if let Some(request) = host::poll(state.pool(), state.now()).await? {
+                println!("{request}");
+            }
+            Ok(())
+        }
+        ["report"] => {
+            let mut text = String::new();
+            tokio::io::stdin()
+                .take(64 * 1024)
+                .read_to_string(&mut text)
+                .await?;
+            host::report(state.pool(), &text, state.now()).await
+        }
+        _ => bail!("{USAGE}"),
+    }
+}

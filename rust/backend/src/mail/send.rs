@@ -74,23 +74,7 @@ pub(super) async fn deliver(
             let from = from.map_err(|_| Undelivered::Letter)?;
             let envelope = Envelope::new(Some(from), vec![to]).map_err(|_| Undelivered::Letter)?;
             let message = mime::message(letter, &config.sender, id, host, state.now());
-            let parameters =
-                || TlsParameters::new(relay.clone()).map_err(|_| Undelivered::Encryption);
-            let tls = match tls {
-                Encryption::Implicit => Tls::Wrapper(parameters()?),
-                Encryption::Starttls => Tls::Required(parameters()?),
-                Encryption::None => Tls::None,
-            };
-            let mut transport =
-                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(relay.as_str())
-                    .port(*port)
-                    .tls(tls)
-                    .hello_name(ClientId::Domain(host.into()))
-                    .timeout(Some(STEP));
-            if let Some((user, password)) = credentials {
-                transport = transport.credentials(Credentials::new(user.clone(), password.clone()));
-            }
-            let transport = transport.build::<Tokio1Executor>();
+            let transport = connect(relay, *port, tls, credentials.as_ref(), host)?;
             match tokio::time::timeout(WHOLE, transport.send_raw(&envelope, message.as_bytes()))
                 .await
             {
@@ -126,6 +110,50 @@ pub(super) async fn deliver(
                 Err(_) => Err(Undelivered::Connection),
             }
         }
+    }
+}
+
+fn connect(
+    relay: &str,
+    port: u16,
+    tls: &Encryption,
+    credentials: Option<&(String, String)>,
+    host: &str,
+) -> Result<AsyncSmtpTransport<Tokio1Executor>, Undelivered> {
+    let parameters = || TlsParameters::new(relay.into()).map_err(|_| Undelivered::Encryption);
+    let tls = match tls {
+        Encryption::Implicit => Tls::Wrapper(parameters()?),
+        Encryption::Starttls => Tls::Required(parameters()?),
+        Encryption::None => Tls::None,
+    };
+    let mut transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(relay)
+        .port(port)
+        .tls(tls)
+        .hello_name(ClientId::Domain(host.into()))
+        .timeout(Some(STEP));
+    if let Some((user, password)) = credentials {
+        transport = transport.credentials(Credentials::new(user.clone(), password.clone()));
+    }
+    Ok(transport.build::<Tokio1Executor>())
+}
+
+/// Connects and signs in, and sends nothing. Resend has no such question.
+pub(super) async fn reach(config: &Config) -> Result<(), Undelivered> {
+    let Relay::Smtp {
+        host,
+        port,
+        tls,
+        credentials,
+    } = &config.relay
+    else {
+        return Ok(());
+    };
+    let transport = connect(host, *port, tls, credentials.as_ref(), "localhost")?;
+    match tokio::time::timeout(WHOLE, transport.test_connection()).await {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => Err(Undelivered::Later),
+        Ok(Err(e)) => Err(reason(&e)),
+        Err(_) => Err(Undelivered::Connection),
     }
 }
 

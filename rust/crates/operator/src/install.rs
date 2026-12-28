@@ -1,0 +1,732 @@
+//! The installer: asks what it must, makes up the secrets, shows its plan,
+//! starts everything and doesn't call it done before a test mail went out.
+use crate::{
+    check,
+    env_file::EnvFile,
+    files,
+    host::{Folder, Machine, ask, ask_secret},
+    release::{self, Release},
+    settings,
+    update::{self, Updater},
+    vault::add_profile,
+};
+use anyhow::{Context, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ring::rand::{SecureRandom, SystemRandom};
+use std::{net::TcpListener, path::PathBuf};
+
+/// The setup ran and the server isn't open yet.
+#[derive(Debug)]
+pub struct Unfinished(pub String);
+impl std::fmt::Display for Unfinished {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Unfinished {}
+
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// From `--set` and `--answers`. They win over what `.env` says.
+    pub answers: EnvFile,
+    /// Never ask. Fail if something is missing.
+    pub unattended: bool,
+    pub dry_run: bool,
+    pub no_start: bool,
+    /// Where the release is announced, if not in the usual place.
+    pub release: Option<String>,
+    /// Images that were built here, by their tag.
+    pub local_images: Option<String>,
+    /// A certificate chain and its key.
+    pub certificate: Option<(PathBuf, PathBuf)>,
+    pub calls: bool,
+    pub relay: bool,
+}
+
+/// Letters and digits only, so that it fits into an address unchanged.
+fn password() -> anyhow::Result<String> {
+    let mut bytes = [0; 32];
+    fill(&mut bytes)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+pub fn random_key() -> anyhow::Result<String> {
+    let mut bytes = [0; 32];
+    fill(&mut bytes)?;
+    Ok(STANDARD.encode(bytes))
+}
+
+fn fill(bytes: &mut [u8]) -> anyhow::Result<()> {
+    SystemRandom::new()
+        .fill(bytes)
+        .map_err(|_| anyhow::anyhow!("the system has no randomness"))
+}
+
+/// Settings that an installation can't live without and that nobody types.
+fn make_secrets(env: &mut EnvFile) -> anyhow::Result<()> {
+    for name in [
+        "POSTGRES_PASSWORD",
+        "AULORA_DB_OWNER_PASSWORD",
+        "AULORA_DB_SERVER_PASSWORD",
+        "AULORA_DB_BACKUP_PASSWORD",
+        "S3_SECRET_KEY",
+    ] {
+        if env.get(name).is_none() {
+            env.set(name, &password()?);
+        }
+    }
+    let local = env.get("AULORA_EKM_PROVIDER").is_none_or(|p| p == "local");
+    if local && env.get("AULORA_ENCRYPTION_KEY").is_none() {
+        env.set("AULORA_ENCRYPTION_KEY", &random_key()?);
+    }
+    Ok(())
+}
+
+fn host_of(site: &str) -> &str {
+    let host = site.split_once("://").map_or(site, |(_, host)| host);
+    host.split(':').next().unwrap_or(host)
+}
+
+/// Turns on calls, and a relay on this machine if one is wanted.
+fn make_calls(env: &mut EnvFile, relay: bool) -> anyhow::Result<()> {
+    let site = env.get("AULORA_SITE_URL").unwrap_or_default().to_owned();
+    add_profile(env, "calls");
+    let mut default = |name: &str, value: String| {
+        if env.get(name).is_none() {
+            env.set(name, &value);
+        }
+    };
+    default("LIVEKIT_API_KEY", "aulora".into());
+    default("LIVEKIT_API_SECRET", password()?);
+    default("LIVEKIT_API_URL", "http://livekit:7880".into());
+    let socket = site.replacen("http", "ws", 1);
+    default("LIVEKIT_URL", format!("{socket}/livekit"));
+    if relay {
+        let host = host_of(&site);
+        default("TURN_SECRET", password()?);
+        default(
+            "TURN_URLS",
+            format!("turn:{host}:3478?transport=udp,turn:{host}:3478?transport=tcp"),
+        );
+        add_profile(env, "turn");
+    }
+    Ok(())
+}
+
+struct Question {
+    name: &'static str,
+    text: &'static str,
+    default: &'static str,
+    check: fn(&str) -> anyhow::Result<String>,
+}
+
+fn anything(text: &str) -> anyhow::Result<String> {
+    ensure!(!text.trim().is_empty(), "this can't be empty");
+    Ok(text.trim().to_owned())
+}
+fn encryption(text: &str) -> anyhow::Result<String> {
+    ensure!(
+        ["starttls", "implicit", "none"].contains(&text.trim()),
+        "type starttls, implicit or none"
+    );
+    Ok(text.trim().to_owned())
+}
+
+const QUESTIONS: [Question; 6] = [
+    Question {
+        name: "AULORA_SITE_URL",
+        text: "The public address, such as https://team.example.com",
+        default: "",
+        check: check::site_url,
+    },
+    Question {
+        name: "WORKSPACE_NAME",
+        text: "The workspace's name",
+        default: "Aulora",
+        check: anything,
+    },
+    Question {
+        name: "OWNER_EMAIL",
+        text: "Your email address, for the first owner and the test mail",
+        default: "",
+        check: check::email,
+    },
+    Question {
+        name: "AULORA_EMAIL_FROM",
+        text: "The sender of the server's mail, such as Aulora <aulora@example.com>",
+        default: "",
+        check: anything,
+    },
+    Question {
+        name: "SMTP_HOST",
+        text: "The host name of your mail relay",
+        default: "",
+        check: anything,
+    },
+    Question {
+        name: "SMTP_TLS",
+        text: "Its encryption: starttls, implicit or none",
+        default: "starttls",
+        check: encryption,
+    },
+];
+
+/// Fills in what is missing, from the terminal if there may be questions.
+fn complete(env: &mut EnvFile, unattended: bool, machine: &dyn Machine) -> anyhow::Result<()> {
+    let resend = env.get("RESEND_API_KEY").is_some();
+    for question in QUESTIONS {
+        if env.get(question.name).is_some() || (resend && question.name.starts_with("SMTP")) {
+            continue;
+        }
+        if unattended {
+            // The check of all settings names what is missing, all at once.
+            if !question.default.is_empty() {
+                env.set(question.name, question.default);
+            }
+            continue;
+        }
+        loop {
+            let answer = ask(question.text, Some(question.default))?;
+            match (question.check)(&answer) {
+                Ok(value) => {
+                    env.set(question.name, &value);
+                    break;
+                }
+                Err(e) => machine.say(&format!("{e:#}")),
+            }
+        }
+    }
+    let plain = env.get("SMTP_TLS") == Some("none");
+    if !unattended && !resend && !plain && env.get("SMTP_USER").is_none() {
+        let user = ask("The relay's user name, or nothing if it needs none", None)?;
+        if !user.is_empty() {
+            env.set("SMTP_USER", &user);
+            env.set("SMTP_PASSWORD", &ask_secret("Its password")?);
+        }
+    }
+    if let Some(site) = env.get("AULORA_SITE_URL") {
+        let site = check::site_url(site)?;
+        env.set("AULORA_SITE_URL", &site);
+    }
+    Ok(())
+}
+
+/// Whether something else already listens there.
+fn port_is_free(bind: &str) -> bool {
+    TcpListener::bind(bind).is_ok()
+}
+
+/// Copies a renewed certificate and makes the proxy read it.
+pub fn renew_certificate(
+    machine: &dyn Machine,
+    folder: &Folder,
+    certificate: Option<&(PathBuf, PathBuf)>,
+) -> anyhow::Result<()> {
+    let mut env = folder.load()?;
+    if let Some(certificate) = certificate {
+        take_certificate(&mut env, folder, certificate, true)?;
+        env.save(&folder.env())?;
+    }
+    ensure!(
+        env.get("AULORA_TLS") == Some("on"),
+        "the bundled proxy has no certificate here. The one in front of it has"
+    );
+    // The new files are checked first, and the old ones stay if they are wrong.
+    let nginx = ["compose", "exec", "-T", "proxy", "nginx"];
+    machine
+        .docker(&[&nginx[..], &["-t", "-q"]].concat(), None)
+        .context("the proxy refuses the new certificate and keeps the old one")?;
+    machine.docker(&[&nginx[..], &["-s", "reload"]].concat(), None)?;
+    machine.say("The proxy uses the certificate");
+    Ok(())
+}
+
+/// Copies the certificate next to the settings, readable for the proxy.
+fn take_certificate(
+    env: &mut EnvFile,
+    folder: &Folder,
+    (chain, key): &(PathBuf, PathBuf),
+    write: bool,
+) -> anyhow::Result<()> {
+    let to = folder.path().join("tls");
+    let read = |path: &PathBuf| {
+        let text =
+            std::fs::read(path).with_context(|| format!("{} can't be read", path.display()))?;
+        ensure!(
+            text.starts_with(b"-----BEGIN "),
+            "{} isn't a PEM file",
+            path.display()
+        );
+        anyhow::Ok(text)
+    };
+    let (chain, key) = (read(chain)?, read(key)?);
+    if write {
+        std::fs::create_dir_all(&to)?;
+        crate::env_file::write_private(&to.join("tls.crt"), &chain)?;
+        crate::env_file::write_private(&to.join("tls.key"), &key)?;
+        #[cfg(unix)]
+        {
+            // The files are the installer's own, so the proxy runs as it does.
+            use std::os::unix::fs::MetadataExt;
+            let owner = std::fs::metadata(to.join("tls.key"))?;
+            env.set(
+                "AULORA_PROXY_USER",
+                &format!("{}:{}", owner.uid(), owner.gid()),
+            );
+        }
+    }
+    let to = std::path::absolute(&to)?;
+    env.set("AULORA_TLS", "on");
+    env.set("AULORA_TLS_DIR", &to.to_string_lossy());
+    for (name, value) in [
+        ("AULORA_HTTP_BIND", "0.0.0.0:80"),
+        ("AULORA_HTTPS_BIND", "0.0.0.0:443"),
+    ] {
+        if env.get(name).is_none() {
+            env.set(name, value);
+        }
+    }
+    Ok(())
+}
+
+/// Every setting of the new file. Secrets are only said to exist.
+fn describe(env: &EnvFile, old: &EnvFile) -> Vec<String> {
+    let mut lines = Vec::new();
+    for name in env.names() {
+        let value = env.get(name).unwrap_or_default();
+        let secret = settings::find(name).is_none_or(|setting| setting.secret);
+        let shown = if secret && !value.is_empty() {
+            "(secret)"
+        } else {
+            value
+        };
+        let new = if old.get(name) == env.get(name) {
+            "keep"
+        } else {
+            "set "
+        };
+        lines.push(format!("  {new} {name}={shown}"));
+    }
+    lines
+}
+
+struct Installer<'a> {
+    machine: &'a dyn Machine,
+    folder: &'a Folder,
+    options: &'a Options,
+}
+
+pub fn run(machine: &dyn Machine, folder: &Folder, options: &Options) -> anyhow::Result<()> {
+    Installer {
+        machine,
+        folder,
+        options,
+    }
+    .run()
+}
+
+impl Installer<'_> {
+    fn run(&self) -> anyhow::Result<()> {
+        let (machine, options) = (self.machine, self.options);
+        let _lock = if options.dry_run {
+            None
+        } else {
+            Some(self.folder.lock()?)
+        };
+        check::docker(machine)?;
+        let old = EnvFile::load(&self.folder.env())?;
+        if !old.is_empty() {
+            machine.say("Using the settings that are already here");
+            self.must_be_whole(&old)?;
+        }
+        let mut env = old.clone();
+        for name in options.answers.names() {
+            ensure!(
+                settings::find(name).is_some(),
+                "there is no setting called {name}"
+            );
+            env.set(name, options.answers.get(name).unwrap_or_default());
+        }
+        complete(&mut env, options.unattended, machine)?;
+        if let Some(certificate) = &options.certificate {
+            take_certificate(&mut env, self.folder, certificate, !options.dry_run)?;
+        }
+        if options.calls || options.relay {
+            make_calls(&mut env, options.relay)?;
+        }
+        make_secrets(&mut env)?;
+        let problems = check::problems(&env);
+        if !problems.is_empty() {
+            bail!("the settings aren't complete:\n- {}", problems.join("\n- "));
+        }
+        self.choose_images(&mut env)?;
+        self.ports(&env, &old)?;
+        if options.dry_run {
+            return self.plan(&env, &old);
+        }
+        if old.is_empty() {
+            let mut header = EnvFile::default();
+            header
+                .note("# Every secret of this Aulora server. Keep it private, and keep a copy of");
+            header.note(
+                "# AULORA_ENCRYPTION_KEY on another machine: no backup can be read without it.",
+            );
+            for name in env.names() {
+                header.set(name, env.get(name).unwrap_or_default());
+            }
+            env = header;
+        }
+        files::write(&files::bundled(), self.folder.path())?;
+        env.save(&self.folder.env())?;
+        machine.say(&format!("Wrote {}", self.folder.env().display()));
+        if options.no_start {
+            machine.say("Not started, as you asked. Run auloractl install again to go on");
+            return Ok(());
+        }
+        self.start()?;
+        self.open(env)
+    }
+
+    /// New secrets for old volumes would lock the server out of its own data.
+    fn must_be_whole(&self, old: &EnvFile) -> anyhow::Result<()> {
+        let local = old.get("AULORA_EKM_PROVIDER").is_none_or(|p| p == "local");
+        ensure!(
+            !local || old.get("AULORA_ENCRYPTION_KEY").is_some(),
+            "{} has no AULORA_ENCRYPTION_KEY. Put the old one back. A new one couldn't read what \
+             is already stored",
+            self.folder.env().display()
+        );
+        Ok(())
+    }
+
+    fn choose_images(&self, env: &mut EnvFile) -> anyhow::Result<()> {
+        if let Some(tag) = &self.options.local_images {
+            for name in release::IMAGES {
+                let variable = format!("AULORA_{}_IMAGE", name.to_uppercase());
+                env.set(&variable, &format!("aulora-{name}:{tag}"));
+            }
+            env.set("AULORA_VERSION", tag);
+            return Ok(());
+        }
+        // A second run repairs an installation and doesn't update it.
+        if env.get("AULORA_SERVER_IMAGE").is_some() {
+            return Ok(());
+        }
+        let release = self.release(env)?;
+        for (name, value) in release.variables() {
+            env.set(&name, &value);
+        }
+        Ok(())
+    }
+
+    fn release(&self, env: &EnvFile) -> anyhow::Result<Release> {
+        let own = env.get("AULORA_UPDATE_MANIFEST_URL");
+        let url = self.options.release.as_deref().or(own);
+        update::fetch(
+            self.machine,
+            url.unwrap_or(release::MANIFEST_URL),
+            env.get("AULORA_RELEASE_PUBLIC_KEY"),
+        )
+    }
+
+    fn ports(&self, env: &EnvFile, old: &EnvFile) -> anyhow::Result<()> {
+        // On a second run the ports are taken by this very installation.
+        if !old.is_empty() {
+            return Ok(());
+        }
+        for name in ["AULORA_HTTP_BIND", "AULORA_HTTPS_BIND"] {
+            let default = settings::find(name).map_or("", |setting| setting.default);
+            let bind = env.get(name).unwrap_or(default);
+            if !port_is_free(bind) {
+                let warning = format!(
+                    "{bind} is taken, or needs more rights than this program has. If the start \
+                     fails, set {name} to another address"
+                );
+                self.machine.say(&format!("warning: {warning}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn plan(&self, env: &EnvFile, old: &EnvFile) -> anyhow::Result<()> {
+        let say = |text: &str| self.machine.say(text);
+        say("This is only a plan. Nothing was changed.");
+        say(&format!("In {}:", self.folder.path().display()));
+        say(&describe(env, old).join("\n"));
+        for command in [
+            "docker compose pull",
+            "docker compose up -d",
+            "docker compose exec server /aulora test-mail",
+        ] {
+            say(&format!("  run  {command}"));
+        }
+        Ok(())
+    }
+
+    fn start(&self) -> anyhow::Result<()> {
+        if self.options.local_images.is_none() {
+            self.machine.say("Downloading the images");
+            self.machine.show(&["compose", "pull", "--quiet"])?;
+        }
+        self.machine.say("Starting. The first time takes a minute");
+        if let Err(e) = self.machine.show(&["compose", "up", "-d"]) {
+            // The reason is in the log of the setup or the server.
+            let args = [
+                "compose",
+                "logs",
+                "--no-color",
+                "--tail=20",
+                "setup",
+                "server",
+            ];
+            let log = self.machine.docker(&args, None).unwrap_or_default();
+            return Err(e.context(format!(
+                "the server didn't start. Its log ends with:\n{log}"
+            )));
+        }
+        let updater = Updater {
+            machine: self.machine,
+            folder: self.folder,
+            progress: &|_| {},
+        };
+        updater.gate()
+    }
+
+    fn server(&self, args: &[&str]) -> anyhow::Result<String> {
+        let exec = ["compose", "exec", "-T", "server", "/aulora"];
+        self.machine.docker(&[&exec[..], args].concat(), None)
+    }
+
+    /// The first owner and the test mail.
+    fn open(&self, mut env: EnvFile) -> anyhow::Result<()> {
+        let machine = self.machine;
+        if env.get("OWNER_PASSWORD").is_some() {
+            // The account exists now, so nothing needs its password here.
+            env.set("OWNER_PASSWORD", "");
+            env.save(&self.folder.env())?;
+            machine.docker(&["compose", "up", "-d", "server"], None)?;
+            self.gate()?;
+            machine.say("The first owner can sign in");
+        } else {
+            let token = self.server(&["setup-token"])?;
+            if !token.is_empty() {
+                machine.say(&format!(
+                    "Your setup token, which works for a day:\n\n    {token}\n\nOpen the app, add \
+                     this server and enter it there."
+                ));
+            }
+        }
+        let to = env.get("OWNER_EMAIL").context("OWNER_EMAIL is missing")?;
+        machine.say(&format!("Sending a test mail to {to}"));
+        if let Err(e) = self.server(&["test-mail", to]) {
+            return Err(Unfinished(format!(
+                "The server runs, but its setup isn't complete, because it can't send mail:\n\
+                 {e:#}\nNobody else can join until it can. Correct the mail settings in {} and run \
+                 auloractl install again.",
+                self.folder.env().display()
+            ))
+            .into());
+        }
+        let site = env.get("AULORA_SITE_URL").unwrap_or_default();
+        machine.say(&format!(
+            "\nThe relay accepted the mail. Check that it arrived.\n\
+             Aulora runs at {site}\n\n\
+             Now:\n\
+             - Keep a copy of AULORA_ENCRYPTION_KEY from {} on another machine.\n\
+             - Run auloractl check to see whether everything can be reached.\n\
+             - Run auloractl service install, so that owners can update from the app.",
+            self.folder.env().display()
+        ));
+        if env.get("BACKUP_S3_ENDPOINT_URL").is_none() {
+            machine.say(
+                "- Backups are made every night, but onto this machine only. Set \
+                 BACKUP_S3_ENDPOINT_URL for a second copy.",
+            );
+        }
+        Ok(())
+    }
+
+    fn gate(&self) -> anyhow::Result<()> {
+        Updater {
+            machine: self.machine,
+            folder: self.folder,
+            progress: &|_| {},
+        }
+        .gate()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::fake::{Fake, Temporary};
+    use std::{cell::Cell, rc::Rc};
+
+    fn answers(more: &[(&str, &str)]) -> Options {
+        let mut answers = EnvFile::default();
+        for (name, value) in [
+            ("AULORA_SITE_URL", "https://team.example.com/"),
+            ("OWNER_EMAIL", "mira@example.com"),
+            ("AULORA_EMAIL_FROM", "Aulora <aulora@example.com>"),
+            ("SMTP_HOST", "smtp.example.com"),
+            ("AULORA_HTTP_BIND", "127.0.0.1:0"),
+            ("AULORA_HTTPS_BIND", "127.0.0.1:0"),
+        ] {
+            answers.set(name, value);
+        }
+        for (name, value) in more {
+            answers.set(name, value);
+        }
+        Options {
+            answers,
+            unattended: true,
+            local_images: Some("test".into()),
+            ..Options::default()
+        }
+    }
+
+    fn docker(mail: Rc<Cell<bool>>) -> Fake {
+        Fake::new(move |call| {
+            Ok(if call.starts_with("compose version") {
+                "2.30.1".into()
+            } else if call.ends_with("setup-token") {
+                "the-token".into()
+            } else if call.contains("test-mail") {
+                ensure!(
+                    mail.get(),
+                    "The mail relay refused the username or password."
+                );
+                String::new()
+            } else {
+                String::new()
+            })
+        })
+    }
+
+    #[test]
+    fn a_new_installation_gets_its_own_secrets_and_a_token() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::new();
+        run(&fake, &place.0, &answers(&[])).unwrap();
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("AULORA_SITE_URL"), Some("https://team.example.com"));
+        assert_eq!(env.get("SMTP_TLS"), Some("starttls"));
+        assert_eq!(env.get("AULORA_SERVER_IMAGE"), Some("aulora-server:test"));
+        let secrets: std::collections::BTreeSet<_> = [
+            "POSTGRES_PASSWORD",
+            "AULORA_DB_OWNER_PASSWORD",
+            "AULORA_DB_SERVER_PASSWORD",
+            "AULORA_DB_BACKUP_PASSWORD",
+            "S3_SECRET_KEY",
+            "AULORA_ENCRYPTION_KEY",
+        ]
+        .map(|name| env.get(name).unwrap())
+        .into();
+        assert_eq!(secrets.len(), 6, "two secrets are the same");
+        assert!(secrets.iter().all(|secret| secret.len() >= 44));
+        let said = fake.said.borrow().join("\n");
+        assert!(said.contains("the-token"));
+        assert!(!secrets.iter().any(|secret| said.contains(secret)));
+        crate::env_file::check_private(&place.0.env()).unwrap();
+        assert!(fake.position("up -d") < fake.position("test-mail mira@example.com"));
+    }
+
+    #[test]
+    fn a_second_run_keeps_everything() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::new();
+        run(&fake, &place.0, &answers(&[])).unwrap();
+        let first = place.0.load().unwrap();
+        let again = Options {
+            unattended: true,
+            local_images: Some("test".into()),
+            ..Options::default()
+        };
+        run(&fake, &place.0, &again).unwrap();
+        assert_eq!(place.0.load().unwrap(), first);
+        // Without the key the stored data is lost, so a new one is refused.
+        let mut env = first.clone();
+        env.set("AULORA_ENCRYPTION_KEY", "");
+        env.save(&place.0.env()).unwrap();
+        let error = run(&fake, &place.0, &again).unwrap_err().to_string();
+        assert!(error.contains("Put the old one back"), "{error}");
+    }
+
+    #[test]
+    fn it_isnt_done_without_mail() {
+        let works = Rc::new(Cell::new(false));
+        let fake = docker(works.clone());
+        let place = Temporary::new();
+        let error = run(&fake, &place.0, &answers(&[])).unwrap_err();
+        assert!(error.is::<Unfinished>());
+        assert!(error.to_string().contains("refused the username"));
+        works.set(true);
+        run(&fake, &place.0, &answers(&[])).unwrap();
+    }
+
+    #[test]
+    fn an_owners_password_doesnt_stay() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::new();
+        let options = answers(&[("OWNER_PASSWORD", "correct horse battery staple")]);
+        run(&fake, &place.0, &options).unwrap();
+        assert_eq!(place.0.load().unwrap().get("OWNER_PASSWORD"), None);
+        assert_eq!(fake.count("setup-token"), 0);
+        assert!(fake.position("up -d server") < fake.position("test-mail"));
+    }
+
+    #[test]
+    fn a_dry_run_changes_nothing_and_shows_no_secret() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::new();
+        let mut options = answers(&[("SMTP_USER", "me"), ("SMTP_PASSWORD", "hunter2")]);
+        options.dry_run = true;
+        options.calls = true;
+        options.relay = true;
+        run(&fake, &place.0, &options).unwrap();
+        assert!(!place.0.env().exists() && !place.0.compose().exists());
+        assert_eq!(fake.count("up -d"), 0);
+        let said = fake.said.borrow().join("\n");
+        assert!(said.contains("SMTP_PASSWORD=(secret)") && !said.contains("hunter2"));
+        assert!(said.contains("COMPOSE_PROFILES=calls,turn"));
+        assert!(said.contains("LIVEKIT_URL=wss://team.example.com/livekit"));
+        assert!(said.contains("turn:team.example.com:3478?transport=udp"));
+    }
+
+    #[test]
+    fn missing_and_misspelt_settings_are_named() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::new();
+        let nothing = Options {
+            unattended: true,
+            ..Options::default()
+        };
+        let error = run(&fake, &place.0, &nothing).unwrap_err().to_string();
+        for name in ["AULORA_SITE_URL", "AULORA_EMAIL_FROM", "SMTP_HOST"] {
+            assert!(error.contains(name), "{error}");
+        }
+        let error = run(&fake, &place.0, &answers(&[("SMPT_PORT", "1")])).unwrap_err();
+        assert!(error.to_string().contains("SMPT_PORT"));
+        assert_eq!(fake.count("up -d"), 0);
+    }
+
+    #[test]
+    fn a_certificate_turns_on_tls() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::new();
+        let source = Temporary::new();
+        let (chain, key) = (source.0.path().join("c.pem"), source.0.path().join("k.pem"));
+        std::fs::write(&chain, "-----BEGIN CERTIFICATE-----\n").unwrap();
+        std::fs::write(&key, "not a key").unwrap();
+        let mut options = answers(&[]);
+        options.certificate = Some((chain.clone(), key.clone()));
+        assert!(run(&fake, &place.0, &options).is_err());
+        std::fs::write(&key, "-----BEGIN PRIVATE KEY-----\n").unwrap();
+        run(&fake, &place.0, &options).unwrap();
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("AULORA_TLS"), Some("on"));
+        let folder = PathBuf::from(env.get("AULORA_TLS_DIR").unwrap());
+        assert!(folder.is_absolute());
+        crate::env_file::check_private(&folder.join("tls.key")).unwrap();
+    }
+}

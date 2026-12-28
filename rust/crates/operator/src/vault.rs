@@ -1,0 +1,216 @@
+//! The bundled Vault: a root key that the disk with the data doesn't hold in
+//! the clear. Whoever has both `.env` and `vault-unseal.json` still has the
+//! key, so the second file belongs somewhere else.
+use crate::{
+    env_file::write_private,
+    host::{Folder, Machine},
+    install::random_key,
+};
+use anyhow::{Context, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+const POLICY: &str = "aulora";
+
+struct Vault<'a> {
+    machine: &'a dyn Machine,
+}
+
+impl Vault<'_> {
+    /// Tokens and keys go in through standard input, never as arguments.
+    fn shell(&self, script: &str, input: &str) -> anyhow::Result<String> {
+        self.machine.docker(
+            &["compose", "exec", "-T", "vault", "sh", "-euc", script],
+            Some(input),
+        )
+    }
+
+    fn status(&self) -> anyhow::Result<Value> {
+        // It exits with 2 while it is sealed, which is an answer too.
+        let script = "vault status -format=json || [ $? = 2 ]";
+        for _ in 0..30 {
+            if let Ok(text) = self.shell(script, "")
+                && let Ok(status) = serde_json::from_str(&text)
+            {
+                return Ok(status);
+            }
+            self.machine.pause(Duration::from_secs(1));
+        }
+        bail!("Vault doesn't answer. See: docker compose logs vault")
+    }
+
+    fn unseal(&self, key: &str) -> anyhow::Result<()> {
+        // `vault operator unseal` insists on a terminal or an argument.
+        self.shell("vault write sys/unseal key=- > /dev/null", key)
+            .map(drop)
+    }
+
+    fn as_root(&self, token: &str, script: &str, input: &str) -> anyhow::Result<String> {
+        let script = format!("read -r VAULT_TOKEN; export VAULT_TOKEN; {script}");
+        self.shell(&script, &format!("{token}\n{input}"))
+    }
+}
+
+fn unseal_file(folder: &Folder) -> std::path::PathBuf {
+    folder.path().join("vault-unseal.json")
+}
+
+/// Starts Vault, makes its key, and moves this installation's root key there.
+pub fn setup(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
+    let mut env = folder.load()?;
+    ensure!(
+        env.get("AULORA_EKM_PROVIDER").is_none_or(|p| p == "local"),
+        "this server's key is already in a key manager"
+    );
+    let vault = Vault { machine };
+    machine.show(&["compose", "--profile", "vault", "up", "-d", "vault"])?;
+    let status = vault.status()?;
+    ensure!(
+        status["initialized"] == false,
+        "this Vault was set up before. Remove its volume first if nothing uses it"
+    );
+    let script = "vault operator init -key-shares=1 -key-threshold=1 -format=json";
+    let made: Value = serde_json::from_str(&vault.shell(script, "")?)?;
+    let unseal = made["unseal_keys_b64"][0]
+        .as_str()
+        .context("Vault gave no key")?;
+    let root = made["root_token"].as_str().context("Vault gave no token")?;
+    // First of all, because without it the Vault can never be opened again.
+    let saved = json!({"unsealKey": unseal, "rootToken": root}).to_string();
+    write_private(&unseal_file(folder), saved.as_bytes())?;
+    vault.unseal(unseal)?;
+    vault.as_root(
+        root,
+        "vault secrets enable transit > /dev/null; \
+         vault write -f transit/keys/aulora-kek > /dev/null",
+        "",
+    )?;
+    let policy = r#"path "transit/decrypt/aulora-kek" { capabilities = ["update"] }"#;
+    let write = format!("cat | vault policy write {POLICY} - > /dev/null");
+    vault.as_root(root, &write, policy)?;
+    let token = vault.as_root(
+        root,
+        &format!("vault token create -orphan -policy={POLICY} -period=87600h -field=token"),
+        "",
+    )?;
+    // A new root key under a new version. The old one stays for old data.
+    let wrapped = vault.as_root(
+        root,
+        "vault write -field=ciphertext transit/encrypt/aulora-kek plaintext=-",
+        &random_key()?,
+    )?;
+    ensure!(wrapped.starts_with("vault:"), "Vault sealed nothing");
+    if env.get("AULORA_ENCRYPTION_KEY").is_some() {
+        let old = env.get("AULORA_ENCRYPTION_KEY_VERSION").unwrap_or("1");
+        let new = old
+            .parse::<u32>()
+            .context("the key version isn't a number")?
+            + 1;
+        let mut retired: Value = match env.get("AULORA_RETIRED_KEYS") {
+            Some(text) => serde_json::from_str(text)?,
+            None => json!({}),
+        };
+        retired[old] = json!({"AULORA_EKM_PROVIDER": "local"});
+        env.set("AULORA_RETIRED_KEYS", &retired.to_string());
+        env.set("AULORA_ENCRYPTION_KEY_VERSION", &new.to_string());
+    }
+    env.set("AULORA_EKM_PROVIDER", "vault");
+    env.set("AULORA_EKM_KEY_ID", "aulora-kek");
+    env.set("AULORA_KEK_WRAPPED", &wrapped);
+    env.set("VAULT_ADDR", "http://vault:8200");
+    env.set("VAULT_TOKEN", token.trim());
+    add_profile(&mut env, "vault");
+    env.save(&folder.env())?;
+    machine.say(&format!(
+        "Vault holds the new key. Move {} to another machine: together with .env it opens \
+         everything. After each restart of Vault run auloractl vault unseal.\n\
+         Now run: docker compose up -d && docker compose exec server /aulora rotate-key",
+        unseal_file(folder).display()
+    ));
+    Ok(())
+}
+
+pub fn add_profile(env: &mut crate::env_file::EnvFile, name: &str) {
+    let old = env.get("COMPOSE_PROFILES").unwrap_or_default().to_owned();
+    if !old.split(',').any(|profile| profile.trim() == name) {
+        let new = if old.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{old},{name}")
+        };
+        env.set("COMPOSE_PROFILES", &new);
+    }
+}
+
+/// Opens Vault with the key from the file or, if that is elsewhere, `key`.
+pub fn unseal(machine: &dyn Machine, folder: &Folder, key: Option<String>) -> anyhow::Result<()> {
+    let vault = Vault { machine };
+    if vault.status()?["sealed"] == false {
+        machine.say("Vault is open already");
+        return Ok(());
+    }
+    let key = match key {
+        Some(key) => key,
+        None => {
+            let text = std::fs::read(unseal_file(folder))
+                .context("vault-unseal.json isn't here. Add --ask to type the key")?;
+            let saved: Value = serde_json::from_slice(&text)?;
+            saved["unsealKey"]
+                .as_str()
+                .context("the file has no key")?
+                .to_owned()
+        }
+    };
+    ensure!(STANDARD.decode(key.trim()).is_ok(), "that isn't a key");
+    vault.unseal(key.trim())?;
+    machine.say("Vault is open");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        env_file::EnvFile,
+        host::fake::{Fake, Temporary},
+    };
+
+    #[test]
+    fn an_existing_key_stays_readable_and_no_secret_is_an_argument() {
+        let fake = Fake::new(|call| {
+            Ok(if call.contains("vault status") {
+                r#"{"initialized": false, "sealed": true}"#.into()
+            } else if call.contains("operator init") {
+                r#"{"unseal_keys_b64": ["dW5zZWFs"], "root_token": "root-token"}"#.into()
+            } else if call.contains("token create") {
+                "server-token".into()
+            } else if call.contains("transit/encrypt") {
+                "vault:v1:sealed".into()
+            } else {
+                String::new()
+            })
+        });
+        let place = Temporary::new();
+        let mut env = EnvFile::default();
+        env.set("AULORA_ENCRYPTION_KEY", "old-key");
+        env.set("COMPOSE_PROFILES", "calls");
+        env.save(&place.0.env()).unwrap();
+        std::fs::write(place.0.compose(), "").unwrap();
+        setup(&fake, &place.0).unwrap();
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("AULORA_ENCRYPTION_KEY"), Some("old-key"));
+        assert_eq!(env.get("AULORA_ENCRYPTION_KEY_VERSION"), Some("2"));
+        assert_eq!(
+            env.get("AULORA_RETIRED_KEYS"),
+            Some(r#"{"1":{"AULORA_EKM_PROVIDER":"local"}}"#)
+        );
+        assert_eq!(env.get("VAULT_TOKEN"), Some("server-token"));
+        assert_eq!(env.get("COMPOSE_PROFILES"), Some("calls,vault"));
+        let calls = fake.calls.borrow().join("\n");
+        for secret in ["old-key", "dW5zZWFs", "root-token", "server-token"] {
+            assert!(!calls.contains(secret), "{secret}");
+        }
+        assert!(setup(&fake, &place.0).is_err());
+    }
+}

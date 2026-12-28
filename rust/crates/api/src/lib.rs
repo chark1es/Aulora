@@ -9,6 +9,7 @@ pub mod access;
 mod frame;
 mod id;
 pub mod identity;
+pub mod operations;
 pub use frame::{Client, Server};
 pub use id::Id;
 

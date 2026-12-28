@@ -12,14 +12,39 @@ use std::{sync::Arc, time::Duration};
 /// For one request to a key manager, with its redirects.
 const TIMEOUT: Duration = Duration::from_secs(15);
 
+fn providers(settings: &Settings) -> anyhow::Result<Providers> {
+    let remote = Remote::new(Arc::new(Bridge(settings.outbound.clone())), TIMEOUT);
+    let lookup = |name: &str| settings.env.get(name).map(str::to_owned);
+    Ok(Providers::from_env(&lookup, &remote)?)
+}
+
+/// The registered keys as they are, to look at. It registers nothing, and a
+/// key that can't be used is no error.
+pub(crate) async fn inspect(pool: &PgPool, settings: &Settings) -> anyhow::Result<Keyring> {
+    let records = PgRegistry(pool.clone()).list().await;
+    let records = records.map_err(|e| anyhow!(e))?;
+    Ok(Keyring::load(&providers(settings)?, &records).await)
+}
+
+/// Makes the configured version the active one. Every server process must have
+/// been started with it before, or it can't read what the others write.
+pub(crate) async fn rotate_now(pool: &PgPool, settings: &Settings) -> anyhow::Result<String> {
+    let providers = providers(settings)?;
+    let registry = PgRegistry(pool.clone());
+    let records = registry.list().await.map_err(|e| anyhow!(e))?;
+    let ring = Keyring::load(&providers, &records).await;
+    rotate(&ring, &providers, &registry)
+        .await
+        .context("nothing was changed")?;
+    Ok(providers.current_version().to_owned())
+}
+
 /// Loads every registered key. The first start registers the configured one.
 ///
 /// A new key version isn't activated here, because every server process must
 /// know the new key first.
 pub(crate) async fn load(pool: &PgPool, settings: &Settings) -> anyhow::Result<Keyring> {
-    let remote = Remote::new(Arc::new(Bridge(settings.outbound.clone())), TIMEOUT);
-    let lookup = |name: &str| settings.env.get(name).map(str::to_owned);
-    let providers = Providers::from_env(&lookup, &remote)?;
+    let providers = providers(settings)?;
     let registry = PgRegistry(pool.clone());
     let mut tries = 0;
     loop {

@@ -1,0 +1,297 @@
+//! What must be right on the machine itself. What the server sees from inside
+//! its network is `aulora doctor`'s part.
+use crate::{
+    env_file::{EnvFile, check_private},
+    host::{Folder, Machine},
+    settings,
+};
+use anyhow::{Context, bail, ensure};
+use std::path::Path;
+use url::Url;
+
+/// Docker is there, runs, and its Compose plugin is new enough.
+pub fn docker(machine: &dyn Machine) -> anyhow::Result<()> {
+    machine
+        .docker(&["info", "--format", "{{.ServerVersion}}"], None)
+        .context("Docker isn't usable. Start it, and make sure that you may use it")?;
+    let version = machine
+        .docker(&["compose", "version", "--short"], None)
+        .context("Docker's Compose plugin is missing")?;
+    ensure!(
+        new_enough(&version),
+        "Docker Compose 2.24 or newer is needed, and this is {version}"
+    );
+    Ok(())
+}
+
+fn new_enough(version: &str) -> bool {
+    let mut parts = version
+        .trim_start_matches('v')
+        .split(['.', '-', '+'])
+        .map(|part| part.parse::<u32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (2, 24)
+}
+
+/// The public address, as the server insists on it.
+pub fn site_url(text: &str) -> anyhow::Result<String> {
+    let wrong = "the address must look like https://team.example.com, without a path";
+    let url = Url::parse(text.trim()).context(wrong)?;
+    let host = url.host_str().context(wrong)?;
+    let local = ["localhost", "127.0.0.1"].contains(&host);
+    ensure!(
+        matches!(url.path(), "" | "/")
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "{wrong}"
+    );
+    ensure!(
+        url.scheme() == "https" || (local && url.scheme() == "http"),
+        "the address must start with https://. Apps refuse to send passwords without it"
+    );
+    Ok(url.origin().ascii_serialization())
+}
+
+pub fn email(text: &str) -> anyhow::Result<String> {
+    let text = text.trim();
+    let sound = text.split_once('@').is_some_and(|(name, domain)| {
+        !name.is_empty() && domain.contains('.') && !domain.starts_with('.')
+    });
+    ensure!(
+        sound && !text.contains(char::is_whitespace),
+        "that isn't an email address"
+    );
+    Ok(text.to_owned())
+}
+
+/// Every problem of the settings at once, in plain words.
+pub fn problems(env: &EnvFile) -> Vec<String> {
+    let mut problems = Vec::new();
+    let get = |name: &str| env.get(name);
+    match get("AULORA_SITE_URL").map(site_url) {
+        None => problems.push("AULORA_SITE_URL is missing. It is the public address".into()),
+        Some(Err(e)) => problems.push(format!("AULORA_SITE_URL: {e:#}")),
+        Some(Ok(_)) => {}
+    }
+    if get("AULORA_EMAIL_FROM").is_none() {
+        problems.push("AULORA_EMAIL_FROM is missing. It is the sender of the server's mail".into());
+    }
+    if get("SMTP_HOST").is_none() && get("RESEND_API_KEY").is_none() {
+        problems.push(
+            "SMTP_HOST is missing. Without a mail relay nobody can verify an address or reset a \
+             password, so the server doesn't open without one"
+                .into(),
+        );
+    }
+    if get("SMTP_TLS") == Some("none") && get("SMTP_USER").is_some() {
+        problems.push(
+            "SMTP_TLS is none, which would send the relay's password unencrypted. Use starttls \
+             or implicit"
+                .into(),
+        );
+    }
+    let local = get("AULORA_EKM_PROVIDER").is_none_or(|provider| provider == "local");
+    if local && get("AULORA_ENCRYPTION_KEY").is_none() {
+        problems
+            .push("AULORA_ENCRYPTION_KEY is missing. If data exists, put the old key back".into());
+    }
+    match get("AULORA_TLS") {
+        None | Some("off") => {}
+        Some("on") if get("AULORA_TLS_DIR").is_some() => {}
+        Some("on") => problems.push("AULORA_TLS is on, and AULORA_TLS_DIR is missing".into()),
+        Some(_) => problems.push("AULORA_TLS must be on or off".into()),
+    }
+    let profiles = get("COMPOSE_PROFILES").unwrap_or_default();
+    let on = |name: &str| profiles.split(',').any(|profile| profile.trim() == name);
+    if on("calls") && (get("LIVEKIT_API_SECRET").is_none() || get("LIVEKIT_API_URL").is_none()) {
+        problems.push("calls are on, and LIVEKIT_API_SECRET or LIVEKIT_API_URL is missing".into());
+    }
+    if on("turn") && (get("TURN_SECRET").is_none() || get("TURN_URLS").is_none()) {
+        problems.push("the call relay is on, and TURN_SECRET or TURN_URLS is missing".into());
+    }
+    if get("BACKUP_S3_ENDPOINT_URL").is_some()
+        && (get("BACKUP_S3_ACCESS_KEY").is_none() || get("BACKUP_S3_SECRET_KEY").is_none())
+    {
+        problems.push(
+            "the second copy of backups needs BACKUP_S3_ACCESS_KEY and BACKUP_S3_SECRET_KEY".into(),
+        );
+    }
+    problems
+}
+
+/// Settings that nothing reads, which are often typing mistakes.
+pub fn unknown(env: &EnvFile) -> Vec<String> {
+    env.names()
+        .filter(|name| settings::find(name).is_none())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether backups and Docker's data share a disk. `None` if this machine
+/// can't tell, as on macOS and Windows, where Docker has a disk of its own.
+fn same_disk(backups: &Path, docker: &Path) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let of = |path: &Path| std::fs::metadata(path).ok().map(|meta| meta.dev());
+        Some(of(backups)? == of(docker)?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (backups, docker);
+        None
+    }
+}
+
+fn backups(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<()> {
+    if env.get("BACKUP_S3_ENDPOINT_URL").is_some() {
+        return Ok(());
+    }
+    let Some(path) = env.get("BACKUP_PATH") else {
+        bail!(
+            "every backup is on the disk that also holds the data. Set BACKUP_S3_ENDPOINT_URL, or \
+             BACKUP_PATH to a folder on another disk"
+        );
+    };
+    let root = machine.docker(&["info", "--format", "{{.DockerRootDir}}"], None)?;
+    match same_disk(Path::new(path), Path::new(&root)) {
+        Some(true) => bail!("BACKUP_PATH is on the disk that also holds the data"),
+        Some(false) if env.get("BACKUP_SEPARATE_DISK") != Some("true") => {
+            bail!("BACKUP_PATH is on another disk. Set BACKUP_SEPARATE_DISK=true to say so")
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The address from outside: name, certificate, proxy and the right server.
+fn reached(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<()> {
+    let site = env.get("AULORA_SITE_URL").unwrap_or_default();
+    if site.starts_with("http://") {
+        return Ok(());
+    }
+    let answer = machine
+        .fetch(&format!("{site}/v2/config"))
+        .with_context(|| {
+            format!(
+                "{site} can't be reached from here. Check its DNS, certificate, firewall and the \
+             proxy in front"
+            )
+        })?;
+    let config: serde_json::Value =
+        serde_json::from_slice(&answer).context("something else answers at that address")?;
+    ensure!(
+        config["apiVersion"] == 2,
+        "something else answers at that address"
+    );
+    Ok(())
+}
+
+/// Runs every check, says each result, and returns whether nothing is broken.
+pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
+    let mut good = true;
+    let mut tell = |what: &str, result: anyhow::Result<()>, broken: bool| match result {
+        Ok(()) => machine.say(&format!("ok       {what}")),
+        Err(e) => {
+            good &= !broken;
+            let mark = if broken { "BROKEN " } else { "warning" };
+            machine.say(&format!("{mark}  {what}: {e:#}"));
+        }
+    };
+    tell("docker", docker(machine), true);
+    let env = folder.load()?;
+    tell("secrets", check_private(&folder.env()), true);
+    let list = |list: Vec<String>, what: &str| {
+        if list.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!(
+                "{what}{}",
+                list.join("\n                   ")
+            ))
+        }
+    };
+    tell("settings", list(problems(&env), ""), true);
+    tell("names", list(unknown(&env), "nothing reads these: "), false);
+    tell("backup disk", backups(machine, &env), false);
+    tell("public address", reached(machine, &env), true);
+    let inside = machine.show(&["compose", "exec", "-T", "server", "/aulora", "doctor"]);
+    tell("server", inside, true);
+    Ok(good)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compose_versions() {
+        for good in ["2.24.0", "v2.24.1", "2.40.3-desktop.1", "5.0.0"] {
+            assert!(new_enough(good), "{good}");
+        }
+        for bad in ["2.23.9", "1.29.2", "", "dev"] {
+            assert!(!new_enough(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn addresses() {
+        assert_eq!(
+            site_url(" https://Team.example.com/ ").unwrap(),
+            "https://team.example.com"
+        );
+        assert_eq!(
+            site_url("http://localhost:8080").unwrap(),
+            "http://localhost:8080"
+        );
+        assert_eq!(
+            site_url("https://a.example:8443").unwrap(),
+            "https://a.example:8443"
+        );
+        for bad in [
+            "team.example.com",
+            "http://team.example.com",
+            "https://team.example.com/chat",
+            "https://me@team.example.com",
+            "ftp://localhost",
+            "",
+        ] {
+            assert!(site_url(bad).is_err(), "{bad}");
+        }
+        assert!(email("mira@example.com").is_ok());
+        for bad in [
+            "mira",
+            "@example.com",
+            "mira@",
+            "mira@example",
+            "a b@example.com",
+        ] {
+            assert!(email(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_problem_is_named_and_no_value_is_repeated() {
+        let mut env = EnvFile::default();
+        assert_eq!(problems(&env).len(), 4);
+        for (name, value) in [
+            ("AULORA_SITE_URL", "https://team.example.com"),
+            ("AULORA_EMAIL_FROM", "Aulora <a@example.com>"),
+            ("SMTP_HOST", "smtp.example.com"),
+            ("AULORA_ENCRYPTION_KEY", "x"),
+        ] {
+            env.set(name, value);
+        }
+        assert_eq!(problems(&env), Vec::<String>::new());
+        env.set("SMTP_USER", "me");
+        env.set("SMTP_PASSWORD", "hunter2");
+        env.set("SMTP_TLS", "none");
+        env.set("COMPOSE_PROFILES", "calls,turn");
+        env.set("AULORA_TLS", "on");
+        let found = problems(&env);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(!found.join(" ").contains("hunter2"));
+        env.set("SMPT_HOST", "typo");
+        assert_eq!(unknown(&env), ["SMPT_HOST"]);
+    }
+}
