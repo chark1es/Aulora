@@ -912,7 +912,7 @@ fn an_author_shows_a_title_after_reading_what_others_will_see() {
     let found = app.services.linked().preview(PULL).unwrap().get().unwrap();
     assert!(found.private);
     let preview = found.id.clone();
-    app.call(|services, accounts, now| services.share_link(accounts, id("m1"), preview, now));
+    app.call(|services, accounts, now| services.share_link(accounts, id("m1"), preview, now).1);
     let sent = app.left("github.shareLink");
     assert_eq!(sent[0]["args"], json!({"message": "m1", "preview": "p1"}));
     app.call(Services::close_preview);

@@ -23,6 +23,8 @@ offers to join a meeting.
   that is chosen.
 - **Guests** are in [`GuestsView`](src/guests.rs), which the screen of a call can show as well: `GuestsView::open(host,
   hosted, cx)`.
+- **Under a message with a link to GitHub** is what [`Linked`](src/linked.rs) draws. A view that draws messages has one,
+  tells it which messages it shows with `see`, and measures the rows again that `changed` names.
 - **Drafts are in the account.** Closing a tab or the app loses nothing, so no screen has unsaved work of its own.
 - **After a restart**, tabs of the calendar and of meetings return to their page. Those of GitHub have a repository's name
   in their address, so they must not ask for that: the file with the open tabs isn't sealed.

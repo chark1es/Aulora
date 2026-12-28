@@ -544,15 +544,16 @@ impl Services {
     }
 
     /// Shows everyone who can read this message what the preview showed.
+    /// [`Services::ended`] says what came of it, for the ID that this returns.
     pub fn share_link(
         &mut self,
         accounts: &mut Accounts,
         message: Id,
         preview: Id,
         now: Now,
-    ) -> Step {
+    ) -> (Option<Id>, Step) {
         let share = ShareLink { message, preview };
-        self.simple(accounts, now, &share, Part::Cards, Then::Nothing)
+        self.fill_in(accounts, now, &share, Part::Cards, "")
     }
 
     pub fn unshare_link(
@@ -561,9 +562,9 @@ impl Services {
         message: Id,
         url: String,
         now: Now,
-    ) -> Step {
+    ) -> (Option<Id>, Step) {
         let unshare = UnshareLink { message, url };
-        self.simple(accounts, now, &unshare, Part::Cards, Then::Nothing)
+        self.fill_in(accounts, now, &unshare, Part::Cards, "")
     }
 
     pub fn open_owners(&mut self, accounts: &mut Accounts, again: bool, now: Now) -> Step {
