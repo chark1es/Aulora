@@ -2,13 +2,39 @@ use crate::{act, run};
 use aulora_api::identity::{RevokeOthers, RevokeSession, Session, Sessions};
 use aulora_web_shell::Shell;
 use aulora_web_ui::Confirm;
+use js_sys::{Array, Date, Intl::DateTimeFormat, Object, Reflect};
 use leptos::{prelude::*, task::spawn_local};
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
+use wasm_bindgen::JsValue;
 
-/// A moment in the reader's own language and time zone.
+/// So long one format is used, in milliseconds. After that the reader can have another
+/// language or time zone.
+const SAME: f64 = 60_000.0;
+
+thread_local! {
+    static FORMAT: RefCell<Option<(f64, DateTimeFormat)>> = const { RefCell::new(None) };
+}
+
+/// A moment in the reader's own language and time zone. Making a format takes a browser a
+/// millisecond or two, and a list can have thousands of moments.
 pub fn moment(at: i64) -> String {
-    let date = js_sys::Date::new(&(at as f64).into());
-    String::from(date.to_locale_string("default", &js_sys::Object::new().into()))
+    let now = Date::now();
+    let format = FORMAT.with_borrow_mut(|kept| {
+        if kept
+            .as_ref()
+            .is_none_or(|(made, _)| (now - made).abs() > SAME)
+        {
+            let parts = Object::new();
+            for part in ["year", "month", "day", "hour", "minute", "second"] {
+                let _ = Reflect::set(&parts, &part.into(), &"numeric".into());
+            }
+            *kept = Some((now, DateTimeFormat::new(&Array::new(), &parts)));
+        }
+        kept.as_ref().map(|(_, format)| format.format())
+    });
+    let date = JsValue::from(Date::new(&(at as f64).into()));
+    let text = format.and_then(|format| format.call1(&JsValue::UNDEFINED, &date).ok());
+    text.and_then(|text| text.as_string()).unwrap_or_default()
 }
 
 /// Ends this session and deletes what the browser kept for it.

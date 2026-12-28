@@ -5,12 +5,13 @@ use crate::{counts::counts, dialogs::Late, parts, row::card, shelf};
 use aulora_api::{
     Code, Id,
     access::Permission,
-    chat::{Archive, ChannelSnapshot, MAX_MESSAGES, Message, MessagesById},
+    chat::{Archive, ChannelSnapshot, Heads, MAX_MESSAGES, Message, MessagesById},
 };
-use aulora_client_chat::ById;
-use aulora_storage::ArchivePage;
+use aulora_client_chat::{ById, track::searchable};
+use aulora_storage::{ArchivePage, matches};
 use aulora_web_client::{Link, StreamUpdate};
 use aulora_web_shell::{Route, Shell, pause, piece};
+use aulora_web_storage::BrowserUnicode;
 use aulora_web_ui::{Dialog, TextField};
 use aulora_web_workspace::{Workspace, chat_stream, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -27,12 +28,23 @@ const PAGE: Duration = Duration::from_millis(550);
 const PATIENCE: u32 = 100;
 const HITS: usize = 50;
 
+/// Whether something is new in a channel: how far it is, and its last message. An edit and a
+/// reply in a thread only move the first. A server that doesn't know the question gives the
+/// second.
+type Mark = (Option<i64>, Option<i64>);
+
 #[derive(Clone, Copy)]
 pub struct Index {
     workspace: Workspace,
     running: StoredValue<bool>,
-    /// The last message that each channel had when it was brought up to date.
-    visited: StoredValue<ById<Option<i64>>>,
+    /// Someone has asked for what is new while it was running.
+    again: StoredValue<bool>,
+    /// How far each channel is, as the server said last.
+    heads: StoredValue<ById<i64>>,
+    /// What each channel had when it was brought up to date.
+    visited: StoredValue<ById<Mark>>,
+    /// Grows when something new came into the index, so that a search looks again.
+    news: RwSignal<u32>,
     /// Channels that are searched in full, and all of them.
     progress: RwSignal<(usize, usize)>,
 }
@@ -49,7 +61,10 @@ pub(crate) fn begin(shell: Shell) {
     let index = Index {
         workspace: workspace(),
         running: StoredValue::new(false),
+        again: StoredValue::new(false),
+        heads: StoredValue::new(ById::new()),
         visited: StoredValue::new(ById::new()),
+        news: RwSignal::new(0),
         progress: RwSignal::new((0, 0)),
     };
     INDEX.set(Some(index));
@@ -119,23 +134,51 @@ impl Index {
     pub(crate) fn fill(&self) {
         self.look();
         if self.running.get_value() {
+            // Someone looks for something now, so what is new comes before the past.
+            self.again.set_value(true);
             return;
         }
         self.running.set_value(true);
         let index = *self;
         spawn_local(async move {
             let user = index.workspace.shell().user().get_untracked();
-            for channel in index.channels() {
-                if !index.goes_on(&user) {
+            index.visit_all(&user).await;
+            while index.goes_on(&user) {
+                if index.again.try_update_value(std::mem::take) == Some(true) {
+                    index.visit_all(&user).await;
+                } else if index.archive().await {
+                    pause(PAGE).await;
+                } else {
                     break;
                 }
-                index.visit(channel).await;
-            }
-            while index.goes_on(&user) && index.archive().await {
-                pause(PAGE).await;
             }
             index.running.set_value(false);
         });
+    }
+
+    /// Takes in what is new in every channel.
+    async fn visit_all(&self, user: &Option<Id>) {
+        // It begins some time after the connection, and that or the session can be over by
+        // then. Nothing is asked for somebody who has signed out.
+        if !self.goes_on(user) {
+            return;
+        }
+        let shell = self.workspace.shell();
+        if let Ok(heads) = shell.http().ask(&Heads {}).await {
+            let heads = heads.into_iter().map(|one| (one.channel, one.head));
+            self.heads.set_value(heads.collect());
+        }
+        let mut new = false;
+        for channel in self.channels() {
+            if !self.goes_on(user) {
+                break;
+            }
+            new |= self.visit(channel).await;
+        }
+        // Once for all of them, because each search asks the server too.
+        if new {
+            self.news.update(|news| *news = news.wrapping_add(1));
+        }
     }
 
     fn goes_on(&self, user: &Option<Id>) -> bool {
@@ -144,20 +187,26 @@ impl Index {
     }
 
     /// Takes in what a channel had since the last time, through its stream.
-    async fn visit(&self, channel: Id) {
+    /// Returns whether there was anything to take in.
+    async fn visit(&self, channel: Id) -> bool {
         let shell = self.workspace.shell();
         let (Some(local), live) = (shell.local(), shell.live()) else {
-            return;
+            return false;
         };
         let last = counts()
             .unread()
             .with_untracked(|unread| unread.get(&channel).and_then(|one| one.last_at));
+        let mark = (
+            self.heads.with_value(|heads| heads.get(&channel).copied()),
+            last,
+        );
         let stream = chat_stream(&channel);
-        let known = self.visited.with_value(|v| v.get(&channel) == Some(&last));
+        let known = self.visited.with_value(|v| v.get(&channel) == Some(&mark));
         // An open channel keeps itself current.
         if known || live.follows(&stream) {
-            return;
+            return false;
         }
+        let mut new = false;
         let done = Rc::new(Cell::new(false));
         let ready = done.clone();
         let name = stream.clone();
@@ -183,14 +232,16 @@ impl Index {
         for _ in 0..PATIENCE {
             if done.get() {
                 self.visited.update_value(|v| {
-                    v.insert(channel, last);
+                    v.insert(channel, mark);
                 });
+                new = true;
                 break;
             }
             pause(Duration::from_millis(50)).await;
         }
         drop(subscription);
         pause(BETWEEN).await;
+        new
     }
 
     /// Fetches one page of the past. False when every channel is complete.
@@ -270,7 +321,11 @@ impl Index {
             Code::Unavailable => "Search needs a connection to show what it found.".to_owned(),
             _ => failure.message,
         })?;
-        messages.retain(|message| message.deleted_at.is_none());
+        // Someone can have changed one since the index took it in.
+        let letters = BrowserUnicode::default();
+        messages.retain(|message| {
+            searchable(message).is_some_and(|words| matches(&letters, words, text))
+        });
         Ok(Found {
             messages,
             cut_short: results.cut_short,
@@ -362,6 +417,8 @@ pub(crate) fn Hits(hunt: Hunt) -> impl IntoView {
         let Some(text) = text().filter(|_| goes_on.get().is_some()) else {
             return;
         };
+        // What came into the index meanwhile can have the words too.
+        index().news.track();
         round.update_value(|r| *r += 1);
         let own = round.get_value();
         spawn_local(async move {

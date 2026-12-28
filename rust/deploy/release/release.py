@@ -69,8 +69,10 @@ ASSETS = {
         "Space Grotesk": "crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt",
     },
 }
-# The web client is a workspace of its own, and its guest page a second program.
-WEB = {"aulora-web": ("aulora-web", "aulora-web-guest")}
+# The web client is a workspace of its own, its guest page a second program, and what runs
+# beside the page is more of them.
+WEB = {"aulora-web": ("aulora-web", "aulora-web-guest", "aulora-web-quiet",
+                      "aulora-web-cover")}
 # What tools write into the client's scripts, under a licence of theirs.
 WRITTEN = {"aulora-web": [("wasm_split_cli_support", "0.2.5", "MIT OR Apache-2.0")]}
 # Crates that come without the text, by their repository or their name. The texts are those

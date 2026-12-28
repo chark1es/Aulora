@@ -49,6 +49,7 @@ pub(crate) fn begin() {
         asking: StoredValue::new(false),
     };
     COUNTS.set(Some(counts));
+    aulora_web_notices::feed(counts.unread());
     let channels = workspace.channels();
     let counted = Memo::new(move |_| {
         channels.with(|channels| {
@@ -101,8 +102,12 @@ impl Counts {
         self.threads.signal()
     }
 
-    /// For the rail. What the reader hid doesn't count.
+    /// For the rail. What the reader hid or doesn't want to hear of doesn't count. In the
+    /// first seconds nobody knows yet what that is, and then everything else counts.
     pub fn total(&self) -> Total {
+        if let Some(wanted) = aulora_web_notices::in_chat() {
+            return wanted;
+        }
         let preferences = self.workspace.preferences();
         self.unread.with(|unread| {
             preferences.with(|preferences| {

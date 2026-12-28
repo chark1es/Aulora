@@ -1,14 +1,17 @@
 use super::{
-    stage::{Kind, Place, Stage, Tile},
+    stage::{Kind, Place, Pointer, Stage, Tile},
     *,
 };
-use aulora_api::calls::{Grant, Participant, PutOut, VideoCodec};
+use aulora_api::{
+    calls::{Grant, Participant, PutOut, VideoCodec},
+    meetings::{Asked, Waiting, WaitingKind, WaitingState},
+};
 
-fn id(text: &str) -> Id {
+pub(crate) fn id(text: &str) -> Id {
     Id::new(text).unwrap()
 }
 
-fn row(user: &str, generation: i64) -> Participant {
+pub(crate) fn row(user: &str, generation: i64) -> Participant {
     let rights = Rights {
         speak: true,
         camera: true,
@@ -28,7 +31,7 @@ fn row(user: &str, generation: i64) -> Participant {
 }
 
 /// Ana and me, in channel `ch`.
-fn call(version: i64) -> Call {
+pub(crate) fn call(version: i64) -> Call {
     Call {
         id: id("call"),
         channel: Some(id("ch")),
@@ -392,6 +395,32 @@ fn a_call_that_vanishes_from_the_list_is_over_after_a_moment() {
 }
 
 #[test]
+fn whoever_loses_access_during_a_call_no_longer_sees_who_is_in_it() {
+    let none = Calls {
+        available: true,
+        calls: vec![],
+    };
+    let gone = CallChange {
+        id: id("call"),
+        call: None,
+    };
+    let lose: [fn(&mut Session, Calls, CallChange); 2] = [
+        |session, none, _| drop(session.listed(none, 0)),
+        |session, _, gone| drop(session.changed(gone, 0)),
+    ];
+    for lose in lose {
+        let mut session = seated();
+        lose(&mut session, none.clone(), gone.clone());
+        // The news can only be older than our entry, so this waits a moment.
+        assert_eq!(session.live().count(), 1);
+        assert_eq!(session.tick(5_000), [Effect::Disconnect(1)]);
+        assert_eq!(session.notice(), Some(&Notice::Gone));
+        assert_eq!(session.live().count(), 0);
+        assert!(session.find(&id("call")).is_none());
+    }
+}
+
+#[test]
 fn it_rings_for_a_minute_and_not_after_a_no() {
     let ringing = |version| Call {
         status: CallStatus::Ringing,
@@ -563,6 +592,23 @@ fn a_new_call_begins_muted_as_the_last_one_ended_and_without_a_camera() {
         ..Media::default()
     };
     assert_eq!(effects.last(), Some(&media(muted)));
+}
+
+#[test]
+fn whoever_mutes_while_joining_is_muted_in_the_call() {
+    let mut session = Session::new(id("me"), id("tab"));
+    session.join(channel());
+    let quiet = Media {
+        muted: true,
+        deafened: true,
+        ..Media::default()
+    };
+    // There is no seat to say it for yet.
+    assert_eq!(session.set_media(quiet), []);
+    let effects = session.entered(1, joined(call(1)), 0);
+    assert_eq!(effects.first(), Some(&Effect::Connect(1)));
+    assert_eq!(effects.last(), Some(&media(quiet)));
+    assert!(session.is_quiet());
 }
 
 #[test]
@@ -766,6 +812,22 @@ fn answers_are_read_as_the_server_writes_them() {
         let written = serde_json::to_value(&answer).unwrap();
         assert_eq!(entry(&written), Some(answer));
     }
+    let waiting = Waiting {
+        meeting: id("meeting"),
+        user: id("me"),
+        kind: WaitingKind::Knock,
+        state: WaitingState::Waiting,
+        requested_at: 1,
+        expires_at: 2,
+    };
+    for answer in [
+        Asked::Join,
+        Asked::Waiting { waiting },
+        Asked::Declined { retry_at: 5 },
+    ] {
+        let written = serde_json::to_value(&answer).unwrap();
+        assert_eq!(asked(&written), Some(answer));
+    }
     // What a newer server may say, and what isn't whole.
     for text in [
         r#"{"type":"later"}"#,
@@ -776,6 +838,7 @@ fn answers_are_read_as_the_server_writes_them() {
     ] {
         let odd = serde_json::from_str(text).unwrap();
         assert_eq!((entry(&odd), granted(&odd)), (None, None), "{text}");
+        assert_eq!(asked(&odd), None, "{text}");
     }
 }
 
@@ -842,6 +905,23 @@ fn nothing_moves_under_the_pointer() {
 }
 
 #[test]
+fn only_a_pointer_that_somebody_moves_holds_the_stage() {
+    let mut pointer = Pointer::default();
+    // The stage is drawn under it, and Safari tells of moves that nobody made.
+    assert_eq!(pointer.enters(), None);
+    assert_eq!(pointer.moves((40, 50)), None);
+    assert_eq!(pointer.moves((40, 50)), None);
+    assert_eq!(pointer.moves((41, 50)), Some(true));
+    assert_eq!(pointer.moves((42, 50)), None, "it holds already");
+    assert_eq!(pointer.leaves(), Some(false));
+    assert_eq!(pointer.leaves(), None);
+    // From beside the stage onto it.
+    assert_eq!(pointer.moves((0, 0)), None);
+    assert_eq!(pointer.enters(), None);
+    assert_eq!(pointer.moves((40, 50)), Some(true));
+}
+
+#[test]
 fn what_somebody_put_in_front_stays_there_until_it_is_gone() {
     let mut stage = Stage::default();
     let me = id("me");
@@ -863,4 +943,113 @@ fn what_somebody_put_in_front_stays_there_until_it_is_gone() {
     // And it doesn't jump in front when it comes back.
     stage.look(&with(&["ana", "me", "ben"], Some("ana")), &me);
     assert!(!stage.is_pinned(&ben));
+}
+
+fn meeting() -> Target {
+    Target::Meeting {
+        meeting: id("m"),
+        call: None,
+    }
+}
+
+fn enter_meeting(ask: u32, takeover: bool, claim: Option<Claim>) -> Effect {
+    Effect::EnterMeeting {
+        ask,
+        meeting: id("m"),
+        takeover,
+        claim,
+    }
+}
+
+#[test]
+fn a_meeting_is_joined_like_any_call() {
+    let mut session = Session::new(id("me"), id("tab"));
+    assert_eq!(session.join(meeting()), [enter_meeting(1, false, None)]);
+    assert!(session.is_joining());
+    let entry = joined(call(1)).unwrap();
+    let effects = session.entered_meeting(1, Some(MeetingEntry::Entered { entry }), 0);
+    assert_eq!(effects[0], Effect::Connect(1));
+    // Its call is known by now, so another click changes nothing.
+    let again = Target::Meeting {
+        meeting: id("m"),
+        call: Some(id("call")),
+    };
+    assert_eq!(session.join(again), []);
+    assert_eq!(session.question(), None);
+}
+
+#[test]
+fn others_are_put_out_of_a_channel_only_after_a_question() {
+    let claim = Claim {
+        call: id("call"),
+        seen: 4,
+    };
+    let in_use = |claim: &Claim| {
+        Some(MeetingEntry::InUse {
+            claim: claim.clone(),
+            count: 2,
+            people: vec![id("ana")],
+        })
+    };
+    let mut session = Session::new(id("me"), id("tab"));
+    session.join(meeting());
+    assert_eq!(session.entered_meeting(1, in_use(&claim), 0), []);
+    let Some(Question::InUse { count: 2, .. }) = session.question() else {
+        panic!("nobody was asked");
+    };
+    let sure = session.agree();
+    assert_eq!(sure, [enter_meeting(2, false, Some(claim.clone()))]);
+    // Somebody else has come since then.
+    let more = Claim { seen: 5, ..claim };
+    session.entered_meeting(2, in_use(&more), 0);
+    session.dismiss();
+    assert_eq!(session.question(), None);
+    assert_eq!(session.agree(), []);
+    // On another device too. What was agreed to stays agreed.
+    session.join(meeting());
+    let elsewhere = Entry::Elsewhere {
+        call: id("other"),
+        channel: None,
+    };
+    session.entered_meeting(3, Some(MeetingEntry::Entered { entry: elsewhere }), 0);
+    assert_eq!(session.agree(), [enter_meeting(4, true, None)]);
+    session.entered_meeting(4, in_use(&more), 0);
+    assert_eq!(session.agree(), [enter_meeting(5, true, Some(more))]);
+}
+
+#[test]
+fn a_meeting_that_cannot_be_joined_says_why() {
+    for (answer, notice) in [
+        (
+            MeetingEntry::NotOpen { opens_at: 9 },
+            Notice::NotOpen { opens_at: 9 },
+        ),
+        (MeetingEntry::MustAsk, Notice::MustAsk),
+        (MeetingEntry::Occupied, Notice::Occupied),
+        (MeetingEntry::Ended, Notice::Ended),
+    ] {
+        let written = serde_json::to_value(&answer).unwrap();
+        assert_eq!(meeting_entry(&written), Some(answer.clone()));
+        let mut session = Session::new(id("me"), id("tab"));
+        session.join(meeting());
+        assert_eq!(session.entered_meeting(9, Some(answer.clone()), 0), []);
+        assert_eq!(session.notice(), None, "an answer to something else");
+        session.entered_meeting(1, Some(answer), 0);
+        assert_eq!(session.notice(), Some(&notice));
+        assert!(!session.is_joining());
+    }
+    for answer in [
+        MeetingEntry::Entered { entry: Entry::Full },
+        MeetingEntry::InUse {
+            claim: Claim {
+                call: id("call"),
+                seen: 4,
+            },
+            count: 1,
+            people: vec![],
+        },
+    ] {
+        let written = serde_json::to_value(&answer).unwrap();
+        assert_eq!(meeting_entry(&written), Some(answer));
+    }
 }

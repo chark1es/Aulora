@@ -16,3 +16,11 @@ node tests/weigh.mjs 'The first screen' target/bindings/aulora_web/app_bg.wasm
 for part in target/parts/split_*.wasm; do
   node tests/weigh.mjs "The part $(basename "$part" .wasm)" "$part"
 done
+# What several parts share, and which of our modules brought it there.
+for part in target/parts/chunk_*.wasm; do
+  node tests/weigh.mjs "The shared file $(basename "$part" .wasm)" "$part"
+done
+node tests/weigh.mjs 'The guest page' target/bindings/aulora_web_guest/app_bg.wasm
+for part in target/guest-parts/split_*.wasm; do
+  node tests/weigh.mjs "The guest page's $(basename "$part" .wasm)" "$part"
+done

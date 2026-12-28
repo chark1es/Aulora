@@ -14,6 +14,7 @@ use aulora_api::{
     identity::{DeleteAccount, GetMe, path},
 };
 use aulora_storage::Error;
+use aulora_web_client::log;
 use aulora_web_storage::{Local, Turn};
 use js_sys::Promise;
 use leptos::{prelude::*, task::spawn_local};
@@ -178,6 +179,7 @@ impl Shell {
         self.phase.set(Phase::Leaving);
         self.live().sign_out();
         self.close();
+        log::clear();
         let cleared = match local {
             Some(local) => local.sign_out().await,
             None => true,
@@ -330,6 +332,7 @@ impl Shell {
         self.phase.set(Phase::SomeoneElse);
         self.live().sign_out();
         self.close();
+        log::clear();
         let shell = *self;
         spawn_local(async move {
             if let Ok(me) = shell.http().ask(&GetMe {}).await {

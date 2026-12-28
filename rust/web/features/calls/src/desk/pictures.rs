@@ -1,27 +1,46 @@
 //! The camera and the shared screen of this person. Both start with a click, and
 //! the server hears about them once the browser has given them.
-use super::{Desk, Trouble, trouble};
+use super::{Desk, constraints, devices::own_picture};
 use crate::line::{Line, Opening};
 use aulora_api::calls::Media;
-use aulora_client_calls::{Line as Number, Session};
-use aulora_web_call::{Mine, Source, cameras};
+use aulora_client_calls::{
+    Line as Number, Session,
+    devices::{BACKGROUNDS, Background, Devices, Kind, OWN, Uncovered},
+};
+use aulora_web_call::{Behind, Covering, Mine, Source, Trouble, UNCOVERED, cameras};
 use aulora_web_shell::pause;
-use js_sys::{JSON, Reflect};
+use js_sys::Reflect;
 use leptos::{prelude::*, task::spawn_local};
-use serde_json::json;
 use std::{
     future::ready,
+    rc::Rc,
     task::{Context, Poll, Waker},
     time::Duration,
 };
 use wasm_bindgen::JsValue;
 
-/// The most that a camera sends. The engine sends smaller sizes too.
-const CAMERA: (u32, u32, u32) = (1280, 720, 30);
-/// Pictures of a shared screen in a second. Text is worth more than movement.
-const SHARE_RATE: u32 = 15;
 /// How long a camera stays off before it is turned on again.
 const REST: Duration = Duration::from_millis(500);
+
+/// `cover.js` makes nothing larger.
+const COVERED: (u32, u32) = (1280, 720);
+
+/// What to draw there, or nothing for the room itself. A picture that is gone gives way to
+/// a blur, and never to the room.
+fn behind(background: &Background) -> Option<Behind> {
+    let id = match background {
+        Background::Room => return None,
+        Background::Blur { strong } => return Some(Behind::Blur { strong: *strong }),
+        Background::Picture(id) => id,
+    };
+    let found = if id == OWN {
+        own_picture().map(Behind::Picture)
+    } else {
+        let known = BACKGROUNDS.iter().find(|(name, ..)| name == id);
+        known.map(|(_, _, colors)| Behind::Colors(*colors))
+    };
+    Some(found.unwrap_or(Behind::Blur { strong: true }))
+}
 
 /// Begins at once: a browser only asks for a screen while a click is handled.
 fn begun(mut opening: Opening) -> Opening {
@@ -49,7 +68,7 @@ pub fn can_share() -> bool {
 }
 
 impl Desk {
-    fn change_media(self, change: impl FnOnce(&mut Media)) {
+    pub(super) fn change_media(self, change: impl FnOnce(&mut Media)) {
         let media = self.session.with_value(|s| s.as_ref().map(Session::media));
         let Some(mut media) = media else { return };
         change(&mut media);
@@ -72,24 +91,79 @@ impl Desk {
         if on {
             self.open_camera();
         } else {
-            self.each(|line| line.stop(Source::Camera));
-            self.change_media(|media| media.camera = false);
+            self.close_camera();
         }
     }
 
-    /// Also for a new line, while the camera is on.
-    fn open_camera(self) {
-        let (width, height, rate) = CAMERA;
-        let mut wanted = json!({
-            "width": { "ideal": width },
-            "height": { "ideal": height },
-            "frameRate": { "ideal": rate },
-        });
-        if let Some(id) = self.camera.get_value() {
-            wanted["deviceId"] = json!({ "exact": id });
+    fn close_camera(self) {
+        self.filming.update_value(|turn| *turn += 1);
+        self.each(|line| line.stop(Source::Camera));
+        self.change_media(|media| media.camera = false);
+    }
+
+    /// They want the camera all the same, and know what everybody sees.
+    pub fn show_room(self) {
+        self.unveiling.set(false);
+        self.arrange(|devices| devices.set_background(&Background::Room));
+        self.turn_camera(true);
+    }
+
+    /// The camera goes off at once, and its owner reads why.
+    fn uncover(self, turn: u32, why: Uncovered) {
+        if self.filming.get_value() == turn {
+            self.close_camera();
+            self.uncovered.set(why);
+            self.unveiling.set(true);
         }
-        let wanted = JSON::parse(&wanted.to_string()).unwrap_or(JsValue::TRUE);
-        let asked = self.ask_line(|line| line.camera(wanted, width, height, rate));
+    }
+
+    /// Something else is behind this person from now on, while the camera is on.
+    pub(super) fn change_background(self, showed_room: bool) {
+        // Nobody sees the room any longer while the other one is loaded.
+        if showed_room {
+            self.each(|line| line.stop(Source::Camera));
+        }
+        self.open_camera();
+    }
+
+    pub(super) fn open_camera(self) {
+        self.inside(|inside| (inside.camera)(self));
+    }
+
+    /// Also for a new line, while the camera is on. Every way to it goes through here.
+    pub(super) fn open_camera_now(self) {
+        self.filming.update_value(|turn| *turn += 1);
+        let turn = self.filming.get_value();
+        let chosen = self.devices.get_untracked();
+        let Some(behind) = behind(&chosen.background()) else {
+            self.film(turn, &chosen, None);
+            return;
+        };
+        spawn_local(async move {
+            if self.coverer.get_value().is_none() {
+                self.coverer.set_value((self.covers)().await);
+            }
+            if self.filming.get_value() != turn {
+                return;
+            }
+            let Some(make) = self.coverer.get_value() else {
+                self.uncover(turn, Uncovered::Failed);
+                return;
+            };
+            let covering = make(behind, Rc::new(move |why| self.uncover(turn, why)));
+            self.film(turn, &chosen, Some(covering));
+        });
+    }
+
+    fn film(self, turn: u32, chosen: &Devices, covering: Option<Covering>) {
+        // The most that it sends. The engine sends smaller sizes too.
+        let (_, (mut width, mut height, rate)) = chosen.size();
+        if covering.is_some() {
+            (width, height) = (width.min(COVERED.0), height.min(COVERED.1));
+        }
+        let wanted = constraints(&chosen.camera());
+        let most = (width, height, rate);
+        let asked = self.ask_line(|line| line.camera(wanted, covering, most));
         let Some((number, opening)) = asked else {
             return;
         };
@@ -102,9 +176,12 @@ impl Desk {
                 Ok(true) => self.change_media(|media| media.camera = true),
                 // Something newer was wanted in the meantime.
                 Ok(false) => {}
+                Err(error) if text(&error, "name") == UNCOVERED => {
+                    self.uncover(turn, Uncovered::Failed);
+                }
                 Err(error) => {
                     self.change_media(|media| media.camera = false);
-                    self.picture.set(Some(trouble(&error)));
+                    self.picture.set(Some(Trouble::of(&error)));
                 }
             }
         });
@@ -125,22 +202,30 @@ impl Desk {
         self.turn_camera(false);
         spawn_local(async move {
             let all = cameras().await;
-            let now = self.camera.get_value();
-            let at = all.iter().position(|id| Some(id) == now.as_ref());
+            let now = self.devices.get_untracked();
+            let now = now.device(Kind::Camera);
+            let at = all.iter().position(|id| Some(id.as_str()) == now);
             let next = (at.unwrap_or_default() + 1) % all.len().max(1);
-            self.camera.set_value(all.into_iter().nth(next));
+            let next = all.get(next).map(String::as_str);
+            self.arrange(|devices| devices.choose(Kind::Camera, next));
             self.turn_camera(true);
         });
     }
 
     pub fn share(self, on: bool) {
         self.picture.set(None);
-        if !on {
+        if on {
+            self.inside(|inside| (inside.share)(self));
+        } else {
             self.end_share();
-            return;
         }
-        let wanted = JSON::parse(r#"{"video":true,"audio":true}"#).unwrap_or(JsValue::NULL);
-        let Some((number, opening)) = self.ask_line(|line| line.share(wanted, SHARE_RATE)) else {
+    }
+
+    pub(super) fn share_now(self) {
+        let chosen = self.devices.get_untracked();
+        let wanted = constraints(&chosen.share());
+        let rate = chosen.share_rate();
+        let Some((number, opening)) = self.ask_line(|line| line.share(wanted, rate)) else {
             return;
         };
         spawn_local(async move {

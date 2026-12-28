@@ -28,6 +28,8 @@ pub struct Approve {
     revision: RwSignal<i64>,
     found: RwSignal<Option<Pair>>,
     problem: RwSignal<Option<String>>,
+    /// The revision that somebody has just let run here.
+    pressed: StoredValue<Option<i64>>,
 }
 
 fn file(change: FileChange<'_>) -> AnyView {
@@ -85,9 +87,18 @@ impl Approve {
             revision: RwSignal::new(0),
             found: RwSignal::new(None),
             problem: RwSignal::new(None),
+            pressed: StoredValue::new(None),
         };
         // Somebody else can deploy meanwhile. Then the comparison is another.
         let runs = Memo::new(move |_| page.bot.with(|bot| bot.as_ref()?.deployed));
+        // The server answers seconds after everybody has heard of it, because the bot can lose
+        // conversations. Until then the dialog would stand in front of a page that says that
+        // all is done. Before the next effect, which would compare once more.
+        Effect::new(move |_| {
+            if let Some(revision) = runs.get() {
+                own.done(revision);
+            }
+        });
         Effect::new(move |_| {
             let (open, next, runs) = (own.open.get(), own.revision.get(), runs.get());
             own.found.set(None);
@@ -132,7 +143,19 @@ impl Approve {
         Ok(Pair { next, runs })
     }
 
+    /// This revision runs now. Says so once, if it was let run here.
+    fn done(self, revision: i64) {
+        if self.pressed.try_get_value().flatten() == Some(revision) {
+            self.pressed.set_value(None);
+            self.open.set(false);
+            self.page
+                .shell
+                .say(format!("Revision {revision} is deployed"));
+        }
+    }
+
     pub fn look(self, revision: i64) {
+        self.pressed.set_value(None);
         self.revision.set(revision);
         self.open.set(true);
     }
@@ -173,10 +196,8 @@ impl Approve {
                 bot: page.id(),
                 revision,
             };
-            page.all.then(command, move |()| {
-                self.open.try_set(false);
-                page.shell.say(format!("Revision {revision} is deployed"));
-            });
+            self.pressed.set_value(Some(revision));
+            page.all.then(command, move |()| self.done(revision));
         };
         let title = Signal::derive(move || format!("Revision {}", self.revision.get()));
         let off = move || {

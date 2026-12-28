@@ -8,7 +8,7 @@ use aulora_client_board::{reordered, rights::Refusal};
 use aulora_web_client::new_id;
 use aulora_web_identity::run;
 use aulora_web_shell::{Part, Route, piece};
-use aulora_web_ui::{Confirm, Dialog, For, Show, TextArea, TextField, Toggle, fresh_id};
+use aulora_web_ui::{Confirm, Dialog, For, Show, TextArea, TextField, Toggle, empties, fresh_id};
 use aulora_web_workspace::choose_people;
 use leptos::prelude::*;
 use std::collections::BTreeSet;
@@ -128,6 +128,7 @@ fn Columns(open: Open) -> impl IntoView {
         if name.is_empty() {
             return;
         }
+        let empty = empties(added);
         open.set(
             move |board, change| {
                 let mut columns = board.columns.clone();
@@ -140,7 +141,7 @@ fn Columns(open: Open) -> impl IntoView {
             },
             move |done| {
                 if done {
-                    added.try_set(String::new());
+                    empty();
                 }
             },
         );
@@ -282,6 +283,7 @@ fn Labels(open: Open) -> impl IntoView {
         if wanted.is_empty() {
             return;
         }
+        let empty = empties(name);
         open.set(
             move |board, change| {
                 let mut labels = board.labels.clone();
@@ -294,7 +296,7 @@ fn Labels(open: Open) -> impl IntoView {
             },
             move |done| {
                 if done {
-                    name.try_set(String::new());
+                    empty();
                 }
             },
         );

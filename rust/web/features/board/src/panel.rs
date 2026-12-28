@@ -12,7 +12,9 @@ use crate::{
 use aulora_api::Id;
 use aulora_web_shell::Route;
 use aulora_web_ui::{Show, fresh_id};
-use leptos::{html, prelude::*};
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+use web_sys::HtmlElement;
 
 /// What a card gets from its board, through the context.
 #[derive(Clone)]
@@ -53,7 +55,8 @@ fn CardPanel(open: Open, board: Id, card: Id, moving: RwSignal<Option<Id>>) -> i
         })
     });
     let here = Memo::new(move |_| title.with(Option::is_some));
-    let heading = NodeRef::<html::H2>::new();
+    let id = fresh_id("card");
+    let heading = StoredValue::new(id.clone());
     // Its name isn't known before it is here, and then it is worth hearing.
     Effect::new(move |before: Option<bool>| {
         let now = here.get() || whole.gone.get();
@@ -64,21 +67,23 @@ fn CardPanel(open: Open, board: Id, card: Id, moving: RwSignal<Option<Id>>) -> i
                 if focused.is_some_and(|one| one.matches(".sheet *") == Ok(true)) {
                     return;
                 }
-                if let Some(heading) = heading.try_get_untracked().flatten() {
+                // A `NodeRef` for it brings a file of 6 kB that a card needs for nothing else.
+                let heading = heading.try_with_value(|id| document().get_element_by_id(id));
+                let heading = heading.flatten().map(JsCast::unchecked_into::<HtmlElement>);
+                if let Some(heading) = heading {
                     let _ = heading.focus();
                 }
             });
         }
         now
     });
-    let id = fresh_id("card");
     let close = move |_| shell.go(&Route::Board(board.get_value()));
     let naming = RwSignal::new(false);
     let may = Memo::new(move |_| whole.may_edit());
     view! {
         <section class="sheet" aria-labelledby=id.clone()>
             <header>
-                <h2 id=id.clone() tabindex="-1" node_ref=heading>
+                <h2 id=id.clone() tabindex="-1">
                     {move || {
                         if whole.gone.get() {
                             "Not available".to_owned()

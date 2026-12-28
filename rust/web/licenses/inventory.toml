@@ -1,0 +1,29 @@
+# What is in the web client besides the code of Cargo packages, which is held to deny.toml.
+# The entries are written like those of the desktop's inventory. tests/licences.py holds them
+# to Cargo.lock and to what was built: `package` brings the part, `built` is its file, and
+# `notices` has to be in the client word for word.
+
+[[component]]
+name = "RNNoise weights in nnnoiseless"
+source = "https://github.com/jneem/nnnoiseless"
+version = "0.5.2"
+package = "nnnoiseless"
+built = "quiet.*.wasm"
+license = "BSD-3-Clause"
+# From COPYING and AUTHORS in the crate.
+notices = "crates/quiet/licenses/RNNOISE.txt"
+obligations = "Ship the notices with the client: the bundler writes them beside the network, and the choice of it links to them. A fixed network inside the library, not a downloaded model."
+review = "reviewed for the desktop, which has the same version: see crates/media/licenses/inventory.toml"
+included = true
+
+[[component]]
+name = "Selfie Segmenter weights"
+source = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter_landscape/float16/latest/selfie_segmenter_landscape.tflite"
+version = "0.1.0"
+package = "aulora-person"
+built = "cover.*.wasm"
+license = "Apache-2.0"
+notices = "../crates/person/licenses/SELFIE_SEGMENTER.txt"
+obligations = "Ship the notice, which has the licence and says what we changed. A fixed network inside the program, worked out by our own code, and not a downloaded model."
+review = "reviewed: see ../licenses/inventory.toml"
+included = true

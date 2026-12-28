@@ -10,6 +10,9 @@ aulora-api-client.workspace = true
 serde = "1"
 serde_json = "1"
 
+[dev-dependencies]
+aulora-client-log.workspace = true
+
 [target.'cfg(target_family = "wasm")'.dependencies]
 # Leaves the tables for foreign letters in domain names out of `url`, which are
 # 25 kB of the compressed client. Every address here comes from the browser, and
@@ -30,17 +33,21 @@ features = [
     "Crypto",
     "Document",
     "Element",
+    "ErrorEvent",
+    "Event",
     "EventTarget",
     "Headers",
     "HtmlElement",
     "Location",
     "MessageEvent",
     "Performance",
+    "PromiseRejectionEvent",
     "RequestCache",
     "RequestCredentials",
     "RequestInit",
     "RequestRedirect",
     "Response",
+    "Storage",
     "VisibilityState",
     "WebSocket",
     "Window",
