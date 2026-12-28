@@ -1,11 +1,14 @@
 //! What every client decides in the same way about boards and cards, without
 //! network, storage, views or a clock. See the README for how it fits together.
+pub mod day;
+pub mod detail;
 pub mod edit;
 pub mod filter;
 pub mod live;
 pub mod rights;
 
-pub use edit::{Field, again};
+pub use detail::Detail;
+pub use edit::{Change, ItemChange, Next, Writing};
 pub use filter::Filter;
 pub use live::{Live, Slot, Step};
 pub use rights::{Refusal, Rights};
@@ -28,14 +31,7 @@ pub fn received(boards: &mut Vec<BoardSummary>, change: BoardChange) {
 /// The columns with one of them in front of another, or at the end. `None` if
 /// that changes nothing.
 pub fn reordered(columns: &[Column], moved: &str, before: Option<&str>) -> Option<Vec<Column>> {
-    let mut next = columns.to_vec();
-    let own = next.remove(next.iter().position(|column| column.id == moved)?);
-    let at = match before {
-        Some(before) => next.iter().position(|column| column.id == before)?,
-        None => next.len(),
-    };
-    next.insert(at, own);
-    (next != columns).then_some(next)
+    edit::moved(columns, |column| &column.id, moved, before)
 }
 
 /// All the time on a card until `now`, which is the server's.

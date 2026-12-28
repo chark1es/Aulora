@@ -7,7 +7,9 @@ types of [`aulora-api`](../api/src/board.rs): no network, no storage, no views a
 | --- | --- |
 | [`live`](src/live.rs) | One open board: what an event changes, and where a card is while its move has no answer |
 | [`rights`](src/rights.rs) | What someone may do, and why not. The server checks again |
-| [`edit`](src/edit.rs) | What to do when two people changed the same card |
+| [`detail`](src/detail.rs) | One open card: changes on their way, comments in order, activity |
+| [`edit`](src/edit.rs) | A change to a card while others change it too, and drafts of texts |
+| [`day`](src/day.rs) | The days of a card, which are in UTC as in 1.x |
 | [`filter`](src/filter.rs) | Which cards are shown |
 | [`lib`](src/lib.rs) | The list of boards, the order of columns, and the time on a card |
 
@@ -19,5 +21,11 @@ types of [`aulora-api`](../api/src/board.rs): no network, no storage, no views a
    moves it on screen and returns the command. Without a command there is nothing to send.
 3. Give the answer to `answered`. A refused card goes back. One that worked never jumps, whichever
    comes first, the answer or the event.
-4. After a conflict of `UpdateCard`, ask for the card and call `again`. It returns the change to send
-   now, or the fields that both people changed. Keep what was typed until that is decided.
+4. For one card, make a `Detail` from the snapshot of `card:<id>`, and give it every event. Show
+   `card()`, which has what is on its way.
+5. To change a card, make a `Change`. Give it to `expect`, then send what `over` returns, one at a
+   time. After the answer, call `saved` if it worked, and `settled` in any case.
+6. If the server answers with a conflict, ask for the card, give it to `received`, and call `over`
+   again. `Contested` means that somebody changed the same thing: show theirs, and let the person
+   decide. Text goes on after `Writing::accept`.
+7. Keep a longer text as a draft while it is written: `Writing::stored` and `Writing::restored`.
