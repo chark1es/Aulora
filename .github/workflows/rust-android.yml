@@ -11,7 +11,9 @@ on:
       - "rust/crates/chat/**"
       - "rust/crates/tokens/**"
       - "rust/crates/ui-android/**"
+      - "rust/crates/ui-gpui/assets/fonts/**"
       - "rust/Cargo.lock"
+      - "rust/Cargo.toml"
       - "rust/rust-toolchain.toml"
       - ".github/workflows/rust-android.yml"
   pull_request:
@@ -23,7 +25,9 @@ on:
       - "rust/crates/chat/**"
       - "rust/crates/tokens/**"
       - "rust/crates/ui-android/**"
+      - "rust/crates/ui-gpui/assets/fonts/**"
       - "rust/Cargo.lock"
+      - "rust/Cargo.toml"
       - "rust/rust-toolchain.toml"
       - ".github/workflows/rust-android.yml"
   workflow_dispatch:
@@ -64,47 +68,55 @@ jobs:
           git add --intent-to-add "$generated"
           git diff --exit-code -- "$generated"
       - name: Keep the regenerated bridge if it differs
-        if: failure() && steps.generated.outcome == 'failure'
+        if: ${{ !cancelled() && steps.generated.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: regenerated-bridge
           path: rust/apps/mobile-android/generated/
           retention-days: 7
       - uses: actions/setup-java@0f481fcb613427c0f801b606911222b5b6f3083a # v5
-        if: success() || steps.generated.outcome == 'failure'
+        if: ${{ !cancelled() }}
         with:
           distribution: temurin
           java-version: "21"
       - name: Install the pinned SDK packages
-        if: success() || steps.generated.outcome == 'failure'
+        if: ${{ !cancelled() }}
         run: |
           manager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
           yes | "$manager" --licenses >/dev/null || true
           "$manager" --install "platform-tools" "emulator" "platforms;android-37.0" \
             "build-tools;37.0.0" "ndk;27.1.12297006" "$IMAGE" >/dev/null
       - name: Lint for Android, with the device tests
-        if: success() || steps.generated.outcome == 'failure'
+        if: ${{ !cancelled() }}
         run: |
           source apps/mobile-android/ndk.sh
           for target in x86_64-linux-android aarch64-linux-android; do
             cargo clippy --locked -p aulora-mobile-android -p aulora-ui-android --lib --examples --target "$target" -- -D warnings
           done
-      - run: cargo test --locked -p aulora-mobile-android -p aulora-ui-android -p aulora-bridge-generator
-        if: success() || steps.generated.outcome == 'failure'
+      - name: Run the host tests, each crate by itself
+        # One that doesn't compile would hide the others' results.
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          for crate in aulora-bridge-generator aulora-ui-android aulora-mobile-android; do
+            cargo test --locked --no-fail-fast -p "$crate" || status=1
+          done
+          exit "$status"
       - name: Build the release APKs
         id: build
-        if: success() || steps.generated.outcome == 'failure'
+        if: ${{ !cancelled() }}
         run: |
           apps/mobile-android/build.sh arm64-v8a
           apps/mobile-android/build.sh x86_64 --device-tests
       - name: Check the signature, the shrinking and the kept names
-        if: steps.build.outcome == 'success'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           for abi in arm64-v8a x86_64; do
             out=target/android-spike/$abi
             apps/mobile-android/check-apk.sh "$out/aulora-spike.apk" "$out/aulora-spike/generated/keep.pro"
           done
       - name: Give the emulator a microphone that hears its own speaker
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # The checks don't need it. With it, the log also shows whether the recording
         # held the test tone.
         continue-on-error: true
@@ -121,6 +133,7 @@ jobs:
           echo "PULSE_SERVER=tcp:127.0.0.1" >>"$GITHUB_ENV"
       - name: Start the emulator
         id: emulator
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
             sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -145,7 +158,7 @@ jobs:
             exit 1
           }
       - name: Run the device tests
-        if: steps.emulator.outcome == 'success'
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           out=target/android-spike/x86_64
