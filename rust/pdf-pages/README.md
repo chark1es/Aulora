@@ -16,6 +16,7 @@ let text = pages.text(0)?;                             // letters, and where eac
 | [`process`](src/process/mod.rs) | Starting and ending the process on each system |
 | [`worker.rs`](src/worker.rs), [`pdfium.rs`](src/pdfium.rs) | The process's side, and the 44 functions of PDFium that it calls |
 | [`fields.rs`](src/pdfium/fields.rs) | What is written in fields, and where in the text of the page it belongs |
+| [`fonts.rs`](src/pdfium/fonts.rs) | The two fonts for letters that PDFium lacks, and when it gets them |
 | [`guard`](src/guard/mod.rs) | What the process gives up before it sees a file |
 | [`trial.rs`](src/bin/trial.rs), [`synthetic.rs`](src/synthetic.rs) | The measurement, and the harmless and hostile files for it |
 
@@ -27,10 +28,16 @@ let text = pages.text(0)?;                             // letters, and where eac
   and text, and never anything to open or to run.
 - **Text** has a place for every letter, in points from the top left corner of the page as it is shown. That is
   enough to select, to search and to tell screen readers. The order is the one in which the page draws.
-- **No fonts of the system.** Fonts inside the file are used, and PDFium's own ones for Latin letters. For Chinese,
-  Japanese and Korean there is nothing in PDFium, and a file that names such a font without bringing it along would
-  have holes. `Setup::fallback` names one font for that. It is opened before the sandbox closes, and read only if a
-  page needs it. If letters are missing all the same, `Text::missing` says so, and a viewer has to say
+- **No fonts of the system.** Fonts inside the file are used, and PDFium's own ones for Latin letters. A file that names
+  another font without bringing it along would have holes, and two more fonts fill them. Both are opened before the
+  sandbox closes, and read only if a page needs them:
+  - `Setup::fallback` for Chinese, Japanese and Korean.
+  - `Setup::letters` for single letters that a font lacks: Greek, Cyrillic and Hebrew ones. It is used only for these, so
+    that Latin text looks as it does without it. Notes and fields in Helvetica may use it as a whole. They are always
+    upright and not bold. Old files that name such letters in a font of the kind Type 1 still have holes.
+- **Arabic has no font.** PDFium takes the basic shape of each letter and joins none, which is wrong in Arabic. A hole that
+  is announced is better.
+- **Holes are announced.** If letters are missing all the same, `Text::missing` says so, and a viewer has to say
   it too. It isn't noticed if every missing letter stands alone in its own piece of text: PDFium then leaves them out.
 - **Fields of forms** show what is stored in the file. PDFium draws them only through its functions for filling in
   forms, so those run too, with nothing to call: no scripts, no addresses, no clock. The build has no JavaScript and no XFA.

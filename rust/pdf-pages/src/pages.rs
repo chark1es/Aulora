@@ -57,6 +57,9 @@ pub struct Setup {
     /// A TrueType font, by its whole path, for text in Chinese, Japanese and Korean whose own
     /// font isn't in the file. Without one there are holes in the page.
     pub fallback: Option<PathBuf>,
+    /// Another one, by its whole path, for single letters that a font lacks and whose own font
+    /// isn't in the file, such as Greek, Cyrillic and Hebrew ones.
+    pub letters: Option<PathBuf>,
     pub limits: Limits,
 }
 
@@ -185,6 +188,7 @@ impl Process {
         let ask = Ask::Start {
             library: setup.library.clone(),
             fallback: setup.fallback.clone(),
+            letters: setup.letters.clone(),
             memory,
         };
         match process.ask(&ask, &[], setup.limits.open)? {

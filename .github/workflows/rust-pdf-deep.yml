@@ -25,6 +25,7 @@ permissions:
 env:
   AULORA_PDFIUM: ${{ github.workspace }}/rust/pdf-pages/pdfium/lib/libpdfium.so
   AULORA_FALLBACK: ${{ github.workspace }}/rust/pdf-pages/pdfium/DroidSansFallback.ttf
+  AULORA_LETTERS: ${{ github.workspace }}/rust/pdf-pages/pdfium/LiberationSans-Regular.ttf
 
 defaults:
   run:

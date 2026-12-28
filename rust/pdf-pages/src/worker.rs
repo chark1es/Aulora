@@ -27,6 +27,7 @@ fn serve(from: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
         Ask::Start {
             library,
             fallback,
+            letters,
             memory,
         },
         _,
@@ -35,7 +36,7 @@ fn serve(from: &mut impl Read, out: &mut impl Write) -> io::Result<()> {
         return Err(ErrorKind::InvalidInput.into());
     };
     // Before the sandbox, which could load nothing.
-    let pdfium = match Pdfium::load(&library, fallback.as_deref()) {
+    let pdfium = match Pdfium::load(&library, fallback.as_deref(), letters.as_deref()) {
         Ok(pdfium) => pdfium,
         Err(why) => return answer(out, &Answer::Broken(why), &[]),
     };
