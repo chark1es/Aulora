@@ -685,8 +685,8 @@ impl Part for Desks {
             Paper::Board(_)
             | Paper::Setting(..)
             | Paper::People(_)
-            | Paper::Drive(_)
-            | Paper::Services(_) => None,
+            | Paper::Services(_)
+            | Paper::Drive(_) => None,
         });
         let (Some((known, writes)), Some(held)) = (known, self.held(at)) else {
             return Outcome::default();
@@ -723,8 +723,8 @@ impl Part for Desks {
             Paper::Board(_)
             | Paper::Setting(..)
             | Paper::People(_)
-            | Paper::Drive(_)
-            | Paper::Services(_) => Outcome::default(),
+            | Paper::Services(_)
+            | Paper::Drive(_) => Outcome::default(),
         }
     }
 }

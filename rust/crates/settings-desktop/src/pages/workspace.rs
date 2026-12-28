@@ -12,7 +12,7 @@ use aulora_api::{
 use aulora_settings::{
     Field, Grants, May, Page, UNCHANGED,
     features::{self, Equipment},
-    words,
+    kept_out, words,
 };
 use aulora_ui_gpui::kit::Kind;
 use std::rc::Rc;
@@ -136,7 +136,8 @@ pub fn workspace(view: &mut View, form: &mut Form) {
     }
     form.save(view);
     if can.is_ok() {
-        picture(form, "Logo", &Page::Workspace, logo == Ok(true));
+        let now = form.logo(view);
+        picture(form, now, "Logo", &Page::Workspace, logo == Ok(true));
         form.guarded("icon", "Draw another icon", can, |view, _, cx| {
             // Any text gives an icon of its own, for as long as there is no logo.
             let seed = view.new_id(cx);
@@ -422,6 +423,7 @@ pub fn channel(view: &mut View, id: &Id, form: &mut Form) {
     if channel.private {
         members(view, id, can, form);
     }
+    out(view, id, can, form);
     overrides(view, can, form);
 
     form.section("Put it away");
@@ -456,7 +458,7 @@ fn members(view: &mut View, channel: &Id, can: May, form: &mut Form) {
             change(view, command, cx);
         });
         let name = called(view, person, form.cx);
-        form.row(person.as_str(), name, "", vec![remove]);
+        form.person(view, person, name, "", vec![remove]);
     }
     form.more(view, &question);
     let channel = channel.clone();
@@ -471,6 +473,56 @@ fn members(view: &mut View, channel: &Id, can: May, form: &mut Form) {
             change(view, AddChannelMember { channel, user }, cx);
         },
     );
+}
+
+/// Those who can't see this channel, whatever their roles allow.
+fn out(view: &mut View, channel: &Id, can: May, form: &mut Form) {
+    form.section("Kept out");
+    form.muted("They can’t see this channel, whatever their roles allow.");
+    let page = Page::Channel(channel.clone());
+    let known = view.model.as_ref().and_then(|model| {
+        let overrides = model.read(form.cx).settings.overrides(&page);
+        overrides.map(|overrides| kept_out(overrides))
+    });
+    let Some(people) = known else {
+        form.status("out.loading", "Loading…", false);
+        return;
+    };
+    if people.is_empty() {
+        form.muted("Nobody.");
+    }
+    let owners = about(view, form.cx, |account, _| {
+        let workspace = account.lists.workspace();
+        workspace.map_or(vec![], |workspace| workspace.owners.clone())
+    });
+    let owners = owners.unwrap_or_default();
+    let keep = |out: bool| {
+        let channel = channel.clone();
+        move |view: &mut View, user: Id, cx: &mut gpui::Context<View>| {
+            view.drive(cx, |settings, accounts, now| {
+                settings.keep_out(accounts, &channel, &user, out, now)
+            });
+        }
+    };
+    for person in &people {
+        let (act, user) = (keep(false), person.clone());
+        let id = format!("back.{person}");
+        let back = button(id, "Let them in again", can, move |view, _, cx| {
+            act(view, user.clone(), cx);
+        });
+        // Someone can become an owner afterwards.
+        let detail = if owners.contains(person) {
+            "An owner, so they see it all the same."
+        } else {
+            ""
+        };
+        let name = called(view, person, form.cx);
+        let face = form.face(view, person, 9);
+        form.row_with(face, &format!("out.{person}"), name, detail, vec![back]);
+    }
+    let without: Vec<Id> = people.into_iter().chain(owners).collect();
+    let field = ("keep-out", "Keep someone out");
+    choose_person(view, form, field, &without, can, keep(true));
 }
 
 /// Finds one of the people whose names are here, by a part of the name.
@@ -605,7 +657,11 @@ fn overrides(view: &mut View, can: May, form: &mut Form) {
             let next = if shown { String::new() } else { own.clone() };
             view.pick("override", next, cx);
         });
-        form.row(&key, name.clone(), detail, vec![toggle]);
+        let face = match target {
+            Target::Member(user) => form.face(view, user, 9),
+            Target::Role(_) => None,
+        };
+        form.row_with(face, &key, name.clone(), detail, vec![toggle]);
         if shown {
             each_right(&field, grants, can, form);
         }

@@ -41,7 +41,7 @@ use aulora_ui_android::{
 use jni::{
     Env,
     errors::{Error, Result},
-    objects::{JCharSequence, JObjectArray},
+    objects::{JCharSequence, JObject, JObjectArray},
     refs::{Global, Reference as _},
     sys::{jint, jlong},
 };
@@ -52,7 +52,8 @@ use crate::{
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
     notices::{self, Heard, Touch},
-    sounds,
+    reminders::Reminders,
+    screen, small, sounds,
     ui::{self, Drawn},
 };
 
@@ -70,10 +71,13 @@ const AUTHORITY: &str = "This phone doesn’t know who issued the server’s cer
 // Values of public constants in the Android SDK.
 const CONNECTIVITY_SERVICE: &str = "connectivity";
 const POWER_SERVICE: &str = "power";
+const NOT_RECORDED: &str = "Your screen isn’t shared, because Android didn’t let that start.";
 /// Marks the answer of the app where someone picks files.
 pub const PICK: jint = 1;
 /// The same for the picture of a profile.
 pub const PICK_PORTRAIT: jint = 2;
+/// The same where someone says what others may see of the phone's screen.
+pub const SCREEN: jint = 3;
 const ACTION_OPEN_DOCUMENT: &str = "android.intent.action.OPEN_DOCUMENT";
 const CATEGORY_OPENABLE: &str = "android.intent.category.OPENABLE";
 const EXTRA_ALLOW_MULTIPLE: &str = "android.intent.extra.ALLOW_MULTIPLE";
@@ -89,6 +93,7 @@ const COPIED: &str = "Copied";
 const NOT_COPIED: &str = "Couldn’t copy the text";
 const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NO_PICKER: &str = "No app on this phone can offer files.";
+const NO_FILES: &str = "You can’t add files here.";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
 const NO_AUTHENTICATOR: &str = "No authenticator app is on this phone. Type the key into yours.";
@@ -163,6 +168,7 @@ pub struct App {
     moves: RefCell<Vec<Hint>>,
     context: Global<Context<'static>>,
     notices: notices::Files,
+    reminders: Reminders,
     /// The threads of Google's that wait until everything about their push is done.
     pushes: RefCell<Vec<(Option<Id>, Sender<()>)>>,
     /// Tells about the network for as long as the process lives.
@@ -224,6 +230,13 @@ struct Window {
     shape: RefCell<Option<Shape>>,
     /// A call that rings, over all of it.
     card: ui::Card,
+    guard: Rc<ui::Guard>,
+    /// The call as its page shows it, if that is open.
+    page: RefCell<Option<Call>>,
+    /// It is the small window over other apps, and whether its screen was built for that.
+    is_small: Cell<bool>,
+    was_small: Cell<bool>,
+    told: small::Told,
 }
 
 fn random<const N: usize>() -> Option<[u8; N]> {
@@ -290,6 +303,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         });
         if cfg!(feature = "calls") {
             client.with_camera();
+            client.with_share(None);
         }
     }
     let own = notices::Files::new(folder.as_deref());
@@ -301,7 +315,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         net,
         stores: RefCell::new(stores),
         files,
-        past: past(env, folder.as_deref())?,
+        past: past(env, &context, folder.as_deref())?,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
         stage: RefCell::default(),
@@ -321,6 +335,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         _network: listen(env, &context),
         context: env.new_global_ref(&context)?,
         notices: own,
+        reminders: Reminders::new(folder),
         pushes: RefCell::default(),
     });
     APP.set(Some(app.clone()));
@@ -330,7 +345,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
 
 /// Left out of backups and device transfers. The app works without it, and then forgets
 /// its sign-ins.
-fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
+pub fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
     let path = context
         .get_no_backup_files_dir(env)
         .and_then(|folder| folder.get_absolute_path(env))
@@ -352,7 +367,10 @@ fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
         phone::{Devices, hosts_with},
     };
 
-    use crate::camera::{self, Cameras};
+    use crate::{
+        camera::{self, Cameras},
+        screen::Screens,
+    };
 
     let started = context.get_application_context(env).and_then(|app| {
         let vm = env.get_java_vm()?.get_raw();
@@ -368,9 +386,9 @@ fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
     }
     let has_display = context
         .get_application_context(env)
-        .and_then(|app| camera::begin(env, &app));
+        .and_then(|app| camera::begin(env, &app).and_then(|()| screen::begin(env, &app)));
     if has_display.is_err() {
-        // Then a picture stands as if the phone were upright.
+        // Then a picture stands as if the phone were upright, and nobody can share the screen.
         env.exception_clear();
     }
     // LiveKit's SDK finds no certificate authorities on Android.
@@ -380,7 +398,7 @@ fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
     let hosts: MakeHosts = Box::new(|control| {
         let devices = Devices {
             camera: Some(Arc::new(Cameras)),
-            share: None,
+            share: Some(Arc::new(Screens)),
         };
         hosts_with(control, devices)
     });
@@ -444,17 +462,19 @@ fn draws(env: &mut Env, paint: &Paint, text: &str, width: f32) -> Result<bool> {
 /// Looks for what 1.x has left. This app took its place, so it has the same folders, beside the
 /// one for what stays out of backups. A push can start the app without a window. Then the sign-ins
 /// of 1.x go too if nothing is unsent, because nobody has to see anything before that.
-fn past(env: &mut Env, folder: Option<&Path>) -> Result<Option<Disk>> {
+fn past(env: &mut Env, context: &Context, folder: Option<&Path>) -> Result<Option<Disk>> {
     let Some((folder, all)) = folder.and_then(|folder| Some((folder, folder.parent()?))) else {
         return Ok(None);
     };
     let store = OldStore::of_android(&all.join("databases"));
+    // Android has always put it there, if it doesn't say.
+    let cache = cache_folder(env, context).unwrap_or_else(|| all.join("cache"));
     let wake = net::waker(env, net::NEWS)?;
-    Ok(Some(Disk::start(store, all.join("files"), folder, wake)))
+    let disk = Disk::start(store, all.join("files"), folder, cache, wake);
+    Ok(Some(disk))
 }
 
-/// For photos while they are being taken. What an earlier run left goes.
-fn photo_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
+fn cache_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
     let path = context
         .get_cache_dir(env)
         .and_then(|folder| folder.get_absolute_path(env))
@@ -462,7 +482,12 @@ fn photo_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
     if path.is_err() {
         env.exception_clear();
     }
-    let folder = PathBuf::from(path.ok()?).join("photos");
+    path.ok().map(PathBuf::from)
+}
+
+/// For photos while they are being taken. What an earlier run left goes.
+fn photo_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
+    let folder = cache_folder(env, context)?.join("photos");
     let _ = fs::remove_dir_all(&folder);
     Some(folder)
 }
@@ -588,6 +613,7 @@ impl App {
                 env.exception_clear();
             }
         }
+        self.reminders.keep(env);
         self.timer.set(env, wake)
     }
 
@@ -616,6 +642,13 @@ impl App {
         }
     }
 
+    /// Has everything removed that 1.x still has of a deleted account.
+    fn forget_1x(&self, user: &Id, address: &str) {
+        if let Some(past) = &self.past {
+            past.forget(user.as_str(), address);
+        }
+    }
+
     fn draw(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         let view = self.client.borrow_mut().view();
         self.view.replace(view.clone());
@@ -635,6 +668,7 @@ impl App {
                     Hint::KeepCalls(text) => self.keep_calls(&text),
                     // Nobody has to see this, and it isn't said again in this run.
                     Hint::Leave1x { messages } => self.leave_1x(messages),
+                    Hint::Forget1x { user, address } => self.forget_1x(&user, &address),
                     hint if is_move(&hint) => self.moves.borrow_mut().push(hint),
                     _ => {}
                 }
@@ -663,22 +697,44 @@ impl App {
                 | Hint::Store
                 | Hint::Tick
                 | Hint::Microphone
-                | Hint::Camera => {
+                | Hint::Camera
+                | Hint::Screen => {
                     after.push(hint);
                 }
                 Hint::Cue(cue, volume) => sounds::cue(cue, volume),
                 Hint::KeepCalls(text) => self.keep_calls(&text),
                 Hint::Leave1x { messages } => self.leave_1x(messages),
+                Hint::Forget1x { user, address } => self.forget_1x(&user, &address),
                 Hint::Rested => {}
                 to => self.moves.borrow_mut().push(to),
             }
         }
+        let is_small = window.is_small.get();
+        let is_in_call = self.call().is_some_and(|call| call.is_on());
+        if is_small && !(view.shape.call && is_in_call) {
+            // The call is over, or asks something. Whoever opens the app finds out, and nothing
+            // else fits in there.
+            window.host.activity.finish(env)?;
+        }
+        window.guard.look(env, &window.host)?;
         let old = window.shape.replace(Some(view.shape.clone()));
-        if old.is_some_and(|old| ui::is_same(&old, &view.shape)) {
+        let is_first = old.is_none();
+        let is_alike = window.was_small.replace(is_small) == is_small;
+        if is_alike && old.is_some_and(|old| ui::is_same(&old, &view.shape)) {
             window.host.refresh(env)?;
         } else {
-            ui::show(env, &window.host, self, &view)?;
+            ui::show(env, &window.host, self, &view, is_small)?;
             window.card.is_gone();
+            if !is_first && !window.host.is_by_hand() {
+                window.guard.came(env, &window.host)?;
+            }
+        }
+        let page = self.call().filter(|_| view.shape.call);
+        let before = window.page.replace(page.clone());
+        if let (Some(before), Some(page)) = (before, page)
+            && !page.keeps_buttons(&before)
+        {
+            window.guard.came(env, &window.host)?;
         }
         if !view.shape.call && !self.stage.borrow().is_empty() {
             // Nobody sees them any more.
@@ -689,9 +745,16 @@ impl App {
         let line = call.map(|call| call.line());
         window.host.show_line(env, line.as_deref())?;
         let activity = &window.host.activity;
-        let ringing = self.client.borrow().ringing();
+        let wish = self.call().filter(|_| view.shape.call);
+        let wish = wish.as_ref().and_then(small::wish);
+        window.told.follow(env, activity, wish);
+        screen::follow(env, self.call().and_then(|call| call.screen));
+        // There is a notice of it, and the card would cover all of a small window.
+        let ringing = self.client.borrow().ringing().filter(|_| !is_small);
         let spoken = ringing.as_ref().map(ui::ringing_spoken);
-        let is_new = window.card.show(env, &window.host, self, ringing)?;
+        let is_new = window
+            .card
+            .show(env, &window.host, (self, &window.guard), ringing)?;
         if let Some(spoken) = spoken.filter(|_| is_new) {
             after.push(Hint::Say(spoken));
         }
@@ -745,6 +808,13 @@ impl App {
                 }
                 Hint::Camera => {
                     call::ask_for_camera(env, self, activity)?;
+                    continue;
+                }
+                Hint::Screen => {
+                    if screen::ask(env, activity).is_err() {
+                        env.exception_clear();
+                        self.screen_answered(env, 0, &Intent::null())?;
+                    }
                     continue;
                 }
                 Hint::Store => {
@@ -902,6 +972,27 @@ impl App {
             }
         }
         self.add(env, &goal, found)
+    }
+
+    /// Somebody pasted or dropped these files into a message, or their keyboard has a picture for
+    /// it. They go the same way as picked ones, with the same question about their place. `may`
+    /// is false if the message can't have any.
+    pub fn hand(
+        self: &Rc<Self>,
+        env: &mut Env,
+        room: &Room,
+        found: Vec<Held>,
+        may: bool,
+    ) -> Result<()> {
+        if !may {
+            return self.run(env, |client, _| {
+                client.inform(NO_FILES);
+                Vec::new()
+            });
+        }
+        // The server says how large a file can be.
+        self.run(env, |client, now| client.choosing(room.account, now))?;
+        self.add(env, &Goal::Message(room.clone()), found)
     }
 
     fn choose_portrait(self: &Rc<Self>, env: &mut Env, account: u64) -> Result<()> {
@@ -1151,6 +1242,37 @@ impl App {
         stage.iter().find(|drawn| drawn.number == number).cloned()
     }
 
+    /// Someone has said whether others may see the phone's screen.
+    pub fn screen_answered(
+        self: &Rc<Self>,
+        env: &mut Env,
+        result: jint,
+        intent: &Intent,
+    ) -> Result<()> {
+        // A value of `Activity`.
+        const RESULT_OK: jint = -1;
+        let is_yes = result == RESULT_OK;
+        if is_yes {
+            screen::claim();
+            call::follow(env, self)?;
+        }
+        let allowed = screen::answered(env, result, intent);
+        let mut counts = false;
+        self.run(env, |client, now| {
+            if is_yes && !allowed {
+                client.inform(NOT_RECORDED);
+            }
+            let (todo, own) = client.screen(allowed, now);
+            counts = own;
+            todo
+        })?;
+        if is_yes && !counts {
+            screen::give_back(env);
+            call::follow(env, self)?;
+        }
+        Ok(())
+    }
+
     /// The activity that is there, if there is one.
     pub fn front(&self) -> Option<Rc<Host>> {
         self.newest().map(|window| window.host.clone())
@@ -1382,6 +1504,7 @@ impl App {
         let stored = self.stores.borrow().events();
         let files = self.files.events();
         let left = self.past.as_ref().and_then(Disk::found);
+        let left_behind = self.past.as_ref().and_then(Disk::left_behind);
         // Whatever still has to wait sets it again.
         self.timer.at.set(None);
         let heard = notices::take();
@@ -1417,6 +1540,12 @@ impl App {
                 if let Some(past) = self.past.as_ref().filter(|_| is_done) {
                     past.took_choices();
                 }
+            }
+            if let Some(words) = left_behind {
+                client.say_left_behind(words);
+            }
+            if let Some((past, users)) = self.past.as_ref().zip(client.signed_in()) {
+                past.signed_in(users);
             }
             for done in files {
                 if let Done::Shown(account, load, picture) = done {
@@ -1510,6 +1639,10 @@ impl App {
         &self.context
     }
 
+    pub fn reminders(&self) -> &Reminders {
+        &self.reminders
+    }
+
     pub fn notice_files(&self) -> &notices::Files {
         &self.notices
     }
@@ -1525,14 +1658,50 @@ impl App {
     }
 
     pub fn open(self: &Rc<Self>, env: &mut Env, host: Rc<Host>) -> Result<()> {
+        // Android makes a new one for the small window too, if that has another shape.
+        let is_small = small::is_in(env, &host.activity);
         self.windows.borrow_mut().push(Rc::new(Window {
             host,
             shape: RefCell::new(None),
             card: ui::Card::default(),
+            guard: Rc::default(),
+            page: RefCell::new(None),
+            is_small: Cell::new(is_small),
+            was_small: Cell::new(is_small),
+            told: small::Told::default(),
         }));
         self.draw(env)?;
         self.follow_ring(env)?;
         self.load_pictures(env)
+    }
+
+    fn window(&self, id: jlong) -> Option<Rc<Window>> {
+        let windows = self.windows.borrow();
+        let window = windows.iter().find(|window| window.host.id == id)?;
+        Some(window.clone())
+    }
+
+    /// Whether nobody may get this touch, because it was for something that has just gone.
+    pub fn keeps(&self, env: &mut Env, id: jlong, touch: &MotionEvent) -> Result<bool> {
+        match self.window(id) {
+            Some(window) => window.guard.keeps(env, &window.host, touch),
+            None => Ok(false),
+        }
+    }
+
+    /// This activity is the small window now, or isn't any more.
+    pub fn small(self: &Rc<Self>, env: &mut Env, id: jlong, is_small: bool) -> Result<()> {
+        match self.window(id) {
+            Some(window) if window.is_small.replace(is_small) != is_small => self.draw(env),
+            _ => Ok(()),
+        }
+    }
+
+    /// Someone goes to another app.
+    pub fn leaves(&self, env: &mut Env, id: jlong) {
+        if let Some(window) = self.window(id).filter(|_| !call::is_asking()) {
+            window.told.leaves(env, &window.host.activity);
+        }
     }
 
     pub fn host(&self, id: jlong) -> Option<Rc<Host>> {
@@ -1619,6 +1788,37 @@ fn named(env: &mut Env, context: &Context, intent: &Intent) -> Result<Vec<Held>>
         }
     }
     Ok(found)
+}
+
+/// The files that somebody pasted or dropped. Nothing if there are words too, as when someone
+/// copies from a page, because then those are meant. The address of a page is words as well.
+pub fn pasted(env: &mut Env, clip: &ClipData, leave: &JObject) -> Result<Option<Vec<Held>>> {
+    let mut found = Vec::new();
+    for at in 0..clip.get_item_count(env)? {
+        let item = clip.get_item_at(env, at)?;
+        let words = item.get_text(env)?;
+        if !words.is_null() && !to_string(env, &words)?.trim().is_empty() {
+            return Ok(None);
+        }
+        let address = item.get_uri(env)?;
+        if address.is_null() {
+            return Ok(None);
+        }
+        let scheme = address.get_scheme(env)?;
+        if scheme.is_null() || scheme.try_to_string(env)? != "content" {
+            return Ok(None);
+        }
+        let address = env.new_global_ref(&address)?;
+        found.push(if leave.is_null() {
+            Held::App(address)
+        } else {
+            Held::Lent {
+                address,
+                _leave: env.new_global_ref(leave)?,
+            }
+        });
+    }
+    Ok(Some(found).filter(|found| !found.is_empty()))
 }
 
 /// What the manifest calls the folder for photos.

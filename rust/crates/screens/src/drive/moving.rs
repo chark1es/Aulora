@@ -10,6 +10,7 @@ use aulora_drive::{Going, Stage};
 use super::{
     Act, Desk, Goes, Pane, Place, Way, action,
     adding::{self, State},
+    changing::takes_files,
     listing, open,
 };
 use crate::{
@@ -202,6 +203,9 @@ pub(super) fn question(account: &Account, desk: &Desk, group: u64) -> View {
 
 /// Where something new goes that someone adds on this screen.
 pub(super) fn add_button(account: &Account, place: &Place) -> Option<Button> {
+    if let Place::Channel(id) = place {
+        account.lists.channel(id).filter(|own| takes_files(own))?;
+    }
     let goes = Goes::New(place.takes()?);
     let add = action(account.number, Act::Add(goes));
     Some(Button::other(add, "Add"))

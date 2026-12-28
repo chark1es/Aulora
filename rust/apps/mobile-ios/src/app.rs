@@ -36,7 +36,7 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_foundation::{
     NSArray, NSBundle, NSDictionary, NSError, NSItemProvider, NSNumber, NSSearchPathDirectory,
-    NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL,
+    NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL, NSURLCache,
     NSURLIsExcludedFromBackupKey, ns_string,
 };
 use objc2_ui_kit::{
@@ -47,11 +47,12 @@ use objc2_ui_kit::{
 
 use crate::scene::{self, Window};
 use crate::{
-    call::CallScreen,
+    call::{self, CallScreen},
     camera,
     emojis::Grid,
     face,
     files::{Done, Files, LARGE, Purpose},
+    gate,
     keychain::{Keychain, StoreSecrets},
     look::Look,
     network::{Network, Path as Way, Power, is_saving},
@@ -224,7 +225,8 @@ fn past(folder: &Path) -> Disk {
     let documents = folder_of(NSSearchPathDirectory::DocumentDirectory);
     // It has a copy of unsent messages for a while.
     without_backup(&folder.join("from-1x"));
-    Disk::start(store, documents, folder, || {
+    let cache = folder_of(NSSearchPathDirectory::CachesDirectory);
+    Disk::start(store, documents, folder, cache, || {
         turn::wake(news);
         true
     })
@@ -298,6 +300,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         client.with_calls(own, engine(), || turn::wake(calls_work));
         if cfg!(feature = "calls") {
             client.with_camera();
+            client.with_small_window();
         }
     }
     sound::prepare();
@@ -341,12 +344,40 @@ fn more_news(_: u64) {
     news();
 }
 
+/// Whether a check holds what comes from the disk, to look at the app before that. It does for as
+/// long as the file is there that `AULORA_HOLD` names. Only a build for checks knows of this.
+#[cfg(debug_assertions)]
+fn is_disk_held() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOOKS: AtomicBool = AtomicBool::new(false);
+    fn again(_: u64) {
+        LOOKS.store(false, Ordering::Relaxed);
+        news();
+    }
+    let file = std::env::var_os("AULORA_HOLD");
+    let is_held = file.is_some_and(|file| Path::new(&file).exists());
+    if is_held && !LOOKS.swap(true, Ordering::Relaxed) {
+        turn::pause(200, 0, again);
+    }
+    is_held
+}
+
+#[cfg(not(debug_assertions))]
+fn is_disk_held() -> bool {
+    false
+}
+
 /// The network, a store or a file has something to say, or a pause is over.
 fn news() {
     let Some(app) = running() else { return };
-    let stored = app.stores.borrow().events();
+    let stored = if is_disk_held() {
+        vec![]
+    } else {
+        app.stores.borrow().events()
+    };
     let files = app.files.events(&app.client.borrow(), random);
     let left = app.past.found();
+    let left_behind = app.past.left_behind();
     // UIKit hears of these once the client is done.
     let mut after = Vec::new();
     let mut has_more = false;
@@ -365,6 +396,12 @@ fn news() {
             if is_done {
                 app.past.took_choices();
             }
+        }
+        if let Some(words) = left_behind {
+            client.say_left_behind(words);
+        }
+        if let Some(users) = client.signed_in() {
+            app.past.signed_in(users);
         }
         for done in files {
             todo.extend(match done {
@@ -414,7 +451,7 @@ fn news() {
 /// iOS opened the app with this address.
 pub fn opened(address: String) {
     if let Some(app) = running() {
-        app.run(|client, now| client.returned(address, now));
+        gate::by_hand(|| app.run(|client, now| client.returned(address, now)));
     }
 }
 
@@ -448,7 +485,7 @@ pub fn draw() {
 /// UIKit went back by itself.
 pub fn settled(workspace: u64, screens: usize) {
     if let Some(app) = running() {
-        app.run(|client, now| client.settle(workspace, screens, now));
+        gate::by_hand(|| app.run(|client, now| client.settle(workspace, screens, now)));
     }
 }
 
@@ -457,7 +494,7 @@ pub fn act(action: &Action, typed: &Typed) {
     if let Some(app) = running() {
         // Whoever can tap doesn't look at the sheet any more.
         app.end_visit();
-        app.run(|client, now| client.act(action, typed, now));
+        gate::by_hand(|| app.run(|client, now| client.act(action, typed, now)));
     }
 }
 
@@ -556,8 +593,7 @@ fn is_open(open: &Open, hint: &Hint) -> bool {
 
 pub fn wall(account: u64, board: &Id) -> Option<Wall> {
     let app = running()?;
-    let wall = app.client.borrow_mut().wall(account, board);
-    wall
+    app.client.borrow_mut().wall(account, board)
 }
 
 /// One card of a board.
@@ -805,7 +841,7 @@ pub fn find_emoji(words: &str) {
 
 pub fn pick_emoji(emoji: &str) {
     if let Some(app) = running() {
-        app.run(|client, now| client.pick_emoji(emoji, now));
+        gate::by_hand(|| app.run(|client, now| client.pick_emoji(emoji, now)));
     }
 }
 
@@ -891,10 +927,29 @@ pub fn call() -> Option<Call> {
     running()?.client.borrow().call()
 }
 
+/// Whether its workspace lets a small window show pictures of it.
+pub fn may_float() -> bool {
+    running().is_some_and(|app| app.client.borrow().may_float())
+}
+
 /// The screen of that call, if it is in front.
 pub fn call_screen() -> Option<Retained<CallScreen>> {
     let window = running()?.window.borrow().clone();
     window?.call()
+}
+
+/// Goes back to the call that someone is in.
+pub fn open_call() {
+    if let Some(call) = call() {
+        act(&Action::OpenCall(call.account), &Typed::default());
+    }
+}
+
+/// The small window with a picture of the call is there now, or is gone.
+pub fn floats(on: bool) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().floats(on);
+    }
 }
 
 /// These pictures of the call are on the screen now, in these sizes in pixels.
@@ -1016,7 +1071,7 @@ pub fn shot(goal: &Goal, shot: Retained<UIImage>) {
     }
 }
 
-/// Someone picked or pasted these.
+/// Someone picked, pasted or dropped these.
 pub fn photos(goal: &Goal, photos: Vec<Retained<NSItemProvider>>) {
     let Some(app) = running() else { return };
     for photo in photos {
@@ -1445,10 +1500,20 @@ impl App {
                     let _ = self.tuning.write(&text);
                 }
                 Hint::Rested => self.rest.end(),
-                Hint::Microphone | Hint::Camera | Hint::Cue(..) | Hint::Tick | Hint::Store => {
+                Hint::Microphone
+                | Hint::Camera
+                | Hint::Float
+                | Hint::Cue(..)
+                | Hint::Tick
+                | Hint::Store => {
                     after.push(hint);
                 }
                 Hint::Leave1x { messages } => self.past.leave(messages),
+                Hint::Forget1x { user, address } => {
+                    self.past.forget(user.as_str(), &address);
+                    // What the system kept of 1.x's requests. This app makes none that way.
+                    NSURLCache::sharedURLCache().removeAllCachedResponses();
+                }
                 to => self.moves.borrow_mut().push(to),
             }
         }
@@ -1460,6 +1525,7 @@ impl App {
         camera::follow(films.is_some_and(|own| own.is_on), window.window().mtm());
         let line = call.map(|call| (call.account, call.line()));
         window.show_line(line.filter(|_| window.call().is_none()));
+        call::follow();
         let ringing = self.client.borrow().ringing();
         window.show_ringing(ringing.as_ref());
         for hint in after {
@@ -1512,6 +1578,12 @@ impl App {
                 }
                 Hint::Camera => {
                     camera::ask(filming);
+                    continue;
+                }
+                Hint::Float => {
+                    if let Some(screen) = window.call() {
+                        screen.float();
+                    }
                     continue;
                 }
                 Hint::Cue(cue, volume) => {
@@ -1577,6 +1649,7 @@ impl App {
                 todo
             });
             notices::look();
+            call::returns();
             self.rest.end();
             if self.rest.is_paused.take() {
                 self.run(|client, now| client.go_on(now));

@@ -3,12 +3,16 @@
 //! The rules and most of the words are those of `aulora-client-connections`. This says what each
 //! screen shows and what a tap means.
 
+mod calendar;
 mod connect;
 mod desks;
+mod event;
 mod github;
+mod linked;
 mod meetings;
 mod plan;
 mod seen;
+mod times;
 
 use aulora_account::{Account, Accounts, Do, Now, Standing};
 use aulora_api::{
@@ -19,14 +23,25 @@ use aulora_api::{
     meetings::Meeting,
 };
 use aulora_calls::{Calls, Service, words};
-use aulora_client_connections::meeting::Door;
+use aulora_client_connections::{
+    calendar::View as Days,
+    day::{Date, local},
+    meeting::Door,
+};
 use aulora_connections::{Order, Services, Shown, Stage, Step, Subject};
 use aulora_conversation::Talks;
 use aulora_media::{control::JoinTarget, engine::CallView};
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::desks::Desks;
-pub use self::plan::{Choose, Set};
+pub(crate) use self::{
+    calendar::{is_about, leads_to, route},
+    desks::Desks,
+};
+pub use self::{
+    event::{Line, Put},
+    linked::Card,
+    plan::{Choose, Set},
+};
 use crate::{
     Client,
     asking::{Ask, Choice, Pick},
@@ -38,6 +53,7 @@ use crate::{
 
 const NO_BROWSER: &str = "No browser opened. Try again.";
 const NO_CALLS: &str = "This phone can’t make calls right now.";
+const DRAFTED: &str = "This is a draft that you began before. Save or discard it first.";
 const NO_CHANCE: &str = "This phone can’t do that right now. Try again.";
 
 /// What can be open of these.
@@ -62,6 +78,15 @@ pub enum Pane {
     /// What waits for them on GitHub.
     GitHub,
     Repositories,
+    /// So many days, around this one. Without one that is today, whenever someone looks.
+    Calendar(Days, Option<Date>),
+    /// An event by one of its days and its [`Key::mark`](aulora_client_connections::calendar::Key).
+    /// That says nothing about what it is.
+    Event(Date, String),
+    /// The form for one. There is one at a time, as for meetings.
+    EventForm,
+    /// Which calendars are shown, and when to remind of what is in them.
+    Calendars,
     // The others name repositories and files. That may not be in a file which isn't sealed.
     #[serde(skip)]
     Repository(Shown),
@@ -83,6 +108,8 @@ pub enum Text {
     Meeting,
     /// A comment on GitHub, by the name of its draft.
     Comment(String),
+    /// The title, the place and the description of an event.
+    Event,
 }
 
 /// What a tap means. Whatever can't be undone comes from an [`Ask`].
@@ -112,6 +139,8 @@ pub enum Act {
     Cancel(Id),
     /// Puts a meeting into their own calendar, or takes it out.
     Copy(Id, bool),
+    /// Makes the first note of a meeting, and opens it.
+    MakeNote(Id),
     /// Opens the form for a new one, or the draft that is there.
     Plan,
     Change(Id),
@@ -143,10 +172,37 @@ pub enum Act {
     /// Something that GitHub or Google refused, by its ID.
     TryAgain(Id),
     GiveUp(Id),
+    /// Puts this into the clipboard.
+    CopyText(String),
+    /// Shows other days in place of those on top.
+    Look(Days, Option<Date>),
+    /// Offers a day to go to, or all of those in a month.
+    Seek(Option<Date>),
+    /// Opens the form for a new event, on this day if there is one, or the draft that is there.
+    NewEvent(Option<Date>),
+    /// These name an event as [`Pane::Event`] does.
+    ChangeEvent(Date, String),
+    /// Whether Google tells the guests.
+    DeleteEvent(Date, String, bool),
+    /// Opens the form for a meeting at the time of this event.
+    MeetAt(Date, String),
+    /// Offers what can be chosen for one line of the form for an event.
+    Offer(Line),
+    Put(Put),
+    SaveEvent,
+    DiscardEvent,
+    /// Whether the events of a calendar are shown.
+    SelectCalendar(Id, bool),
+    /// How many minutes before an event the phone says so. Nothing never does.
+    Remind(Option<u16>),
     /// Opens a page in the browser.
     Browse(String),
     /// One of those in a text.
     Links(Vec<String>),
+    /// Opens what a link in a message leads to, in the app if it can.
+    Follow(String),
+    /// They have read what others will see of a link in their message, and agree.
+    ShowLink,
 }
 
 /// Where the phone is, for days and clock times.
@@ -184,20 +240,31 @@ pub(crate) fn open_github(account: u64) -> Action {
     open(account, Pane::GitHub)
 }
 
+pub(crate) fn open_calendar(account: u64) -> Action {
+    open(account, Pane::Calendar(Days::Agenda, None))
+}
+
 pub(crate) fn open_connections(account: u64) -> Action {
     open(account, Pane::Connections)
 }
 
 /// Whether this person can plan meetings here. The server decides it again.
 fn may_plan(account: &Account) -> bool {
+    let any = [Permission::ScheduleCalls, Permission::ManageScheduledCalls];
+    may(account, &any)
+}
+
+/// The same for notes.
+fn may_make_notes(account: &Account) -> bool {
+    may(account, &[Permission::CreateNotes])
+}
+
+/// Whether this person has one of these rights, or all there are.
+fn may(account: &Account, any: &[Permission]) -> bool {
     let me = account.lists.me();
     me.is_some_and(|me| {
-        let any = [
-            Permission::Administrator,
-            Permission::ScheduleCalls,
-            Permission::ManageScheduledCalls,
-        ];
-        me.owner || any.into_iter().any(|one| me.permissions.has(one))
+        let has = |one| me.permissions.has(one);
+        me.owner || has(Permission::Administrator) || any.iter().copied().any(has)
     })
 }
 
@@ -213,7 +280,11 @@ impl Pane {
             | Self::Roles
             | Self::Connections
             | Self::GitHub
-            | Self::Repositories => true,
+            | Self::Repositories
+            | Self::Calendar(..)
+            | Self::Event(..)
+            | Self::EventForm
+            | Self::Calendars => true,
             Self::Leave(_)
             | Self::Confirm
             | Self::Repository(_)
@@ -236,6 +307,7 @@ impl Pane {
             Self::Past => Some(Spot::Past(account)),
             Self::GitHub => Some(Spot::GitHub(account)),
             Self::Repositories => Some(Spot::Repositories(account)),
+            Self::Calendar(..) => Some(Spot::Calendar(account)),
             _ => None,
         }
     }
@@ -290,6 +362,8 @@ impl Client {
             now: time(own, self.now),
             is_here,
             call,
+            allowed: self.notices_allowed(),
+            is_iphone: self.is_iphone,
         };
         let numbers = &mut self.numbers;
         let mut view = match pane {
@@ -309,6 +383,10 @@ impl Client {
             Pane::Files(subject) => seen.files(numbers, subject),
             Pane::File(subject, path, whole) => seen.file(numbers, subject, path, *whole),
             Pane::Comment(subject) => seen.comment(subject),
+            Pane::Calendar(days, on) => seen.calendar(numbers, *days, *on),
+            Pane::Event(day, mark) => seen.event(numbers, *day, mark),
+            Pane::EventForm => seen.event_form(numbers),
+            Pane::Calendars => seen.calendars(numbers),
         };
         view.status = notice.or(view.status);
         Some(view)
@@ -384,6 +462,8 @@ impl Client {
                 vec![]
             }
             Act::Change(meeting) => self.change_meeting(account, meeting),
+            Act::MakeNote(meeting) => self
+                .with_services(|desks, accounts| desks.make_note(accounts, account, meeting, now)),
             Act::Choose(choose) => {
                 self.choose_for_plan(account, choose);
                 vec![]
@@ -402,10 +482,19 @@ impl Client {
                 self.hints.push(Hint::Open(address.clone()));
                 vec![]
             }
+            Act::CopyText(text) => {
+                self.hints.push(Hint::Copy(text.clone()));
+                vec![]
+            }
             Act::Links(links) => {
                 self.open_link(account, links);
                 vec![]
             }
+            Act::Follow(url) => {
+                self.follow_link(account, url);
+                vec![]
+            }
+            Act::ShowLink => self.answer_offer(account, true, now),
             // The one that is on top looks different, and what is below stays.
             Act::Show(shown) => {
                 self.replace(account, Pane::Repository(shown.clone()));
@@ -437,6 +526,59 @@ impl Client {
             Act::Discard => {
                 self.with_services(|desks, accounts| desks.discard(accounts, account, now))
             }
+            Act::Look(days, on) => {
+                self.spots.remove(&Spot::Calendar(account));
+                self.replace(account, Pane::Calendar(*days, *on));
+                vec![]
+            }
+            Act::Seek(month) => {
+                self.seek_day(account, *month);
+                vec![]
+            }
+            Act::NewEvent(day) => {
+                if let Some(desk) = self.sections.services.of_mut(account) {
+                    desk.new_event(*day);
+                }
+                let form = crate::Pane::Services(Pane::EventForm);
+                self.panes.push(account, form);
+                vec![]
+            }
+            Act::ChangeEvent(day, mark) => {
+                self.change_event(account, *day, mark);
+                vec![]
+            }
+            Act::MeetAt(day, mark) => {
+                self.meet_at(account, *day, mark);
+                vec![]
+            }
+            Act::Offer(line) => {
+                self.choose_for_event(account, line);
+                vec![]
+            }
+            Act::Put(put) => {
+                if let Some(desk) = self.sections.services.of_mut(account) {
+                    desk.put(put, now);
+                }
+                vec![]
+            }
+            Act::DeleteEvent(day, mark, tells) => {
+                let (today, offset) = (self.today(account), self.zone.offset);
+                self.with_services(|desks, accounts| {
+                    let found = desks.of(account);
+                    let found = found.and_then(|desk| desk.entry(*day, mark, today?, &offset));
+                    let event = found.and_then(|one| one.event);
+                    desks.delete_event(accounts, account, event, *tells, now)
+                })
+            }
+            Act::SaveEvent => {
+                let offset = self.zone.offset;
+                self.with_services(|desks, accounts| {
+                    desks.save_event(accounts, account, &offset, now)
+                })
+            }
+            Act::DiscardEvent => {
+                self.with_services(|desks, accounts| desks.discard_event(accounts, account, now))
+            }
             Act::ReadPast { .. }
             | Act::Wait(_)
             | Act::StopWaiting(_)
@@ -454,7 +596,9 @@ impl Client {
             | Act::MoreTalk(_)
             | Act::MoreFiles(_)
             | Act::TryAgain(_)
-            | Act::GiveUp(_) => {
+            | Act::GiveUp(_)
+            | Act::SelectCalendar(..)
+            | Act::Remind(_) => {
                 let act = act.clone();
                 let zone = self.zone.name.clone();
                 self.with_services(|desks, accounts| {
@@ -493,6 +637,10 @@ impl Client {
                             Act::MoreFiles(subject) => services.more_files(accounts, &subject, now),
                             Act::TryAgain(op) => services.try_again(accounts, &op, now),
                             Act::GiveUp(op) => services.give_up(accounts, &op, now),
+                            Act::SelectCalendar(id, on) => {
+                                services.select_calendar(accounts, id, on, now)
+                            }
+                            Act::Remind(minutes) => services.set_reminder(accounts, minutes, now),
                             // The others are above.
                             _ => Step::default(),
                         },
@@ -512,7 +660,7 @@ impl Client {
         let is_other = desk.change(meeting, &offset);
         self.panes.push(account, crate::Pane::Services(Pane::Plan));
         if is_other {
-            self.tell("This is a draft that you began before. Save or discard it first.");
+            self.tell(DRAFTED);
         }
         vec![]
     }
@@ -528,6 +676,71 @@ impl Client {
         let today = time(own, self.now);
         let pick = plan.offer(own, choose, today, &self.zone.offset);
         self.panes.push(account, crate::Pane::Pick(Box::new(pick)));
+    }
+
+    // The calendar.
+
+    /// The day that it is for this account's server, where the phone is.
+    fn today(&self, account: u64) -> Option<Date> {
+        let own = self.accounts.account(account)?;
+        Some(local(time(own, self.now), &self.zone.offset).0)
+    }
+
+    fn seek_day(&mut self, account: u64, month: Option<Date>) {
+        let Some(crate::Pane::Services(Pane::Calendar(days, on))) = self.panes.top() else {
+            return;
+        };
+        let Some(today) = self.today(account) else {
+            return;
+        };
+        let pick = calendar::seek(account, (*days, *on), today, month);
+        self.panes.push(account, crate::Pane::Pick(Box::new(pick)));
+    }
+
+    fn choose_for_event(&mut self, account: u64, line: &Line) {
+        let (desk, today) = (self.sections.services.of(account), self.today(account));
+        let (Some(desk), Some(today)) = (desk, today) else {
+            return;
+        };
+        let Some(event) = &desk.event else { return };
+        let calendars = calendar::calendars(&desk.services);
+        let pick = event.offer(account, line, calendars, today);
+        self.panes.push(account, crate::Pane::Pick(Box::new(pick)));
+    }
+
+    /// As with a meeting: a draft that is there already stays.
+    fn change_event(&mut self, account: u64, day: Date, mark: &str) {
+        let Some(today) = self.today(account) else {
+            return;
+        };
+        let zone = &self.zone;
+        let desk = self.sections.services.of_mut(account);
+        let is_other = desk.and_then(|desk| desk.change_event((day, mark), today, zone));
+        let Some(is_other) = is_other else {
+            return self.tell(NO_CHANCE);
+        };
+        let form = crate::Pane::Services(Pane::EventForm);
+        self.panes.push(account, form);
+        if is_other {
+            self.tell(DRAFTED);
+        }
+    }
+
+    /// Opens the form for a meeting with the title and the time of an event.
+    fn meet_at(&mut self, account: u64, day: Date, mark: &str) {
+        let Some(today) = self.today(account) else {
+            return;
+        };
+        let offset = self.zone.offset;
+        let desk = self.sections.services.of_mut(account);
+        let is_other = desk.and_then(|desk| desk.meet_at((day, mark), today, &offset));
+        let Some(is_other) = is_other else {
+            return self.tell(NO_CHANCE);
+        };
+        self.panes.push(account, crate::Pane::Services(Pane::Plan));
+        if is_other {
+            self.tell(DRAFTED);
+        }
     }
 
     /// Shows this in place of the screen on top.
@@ -580,6 +793,29 @@ impl Client {
             _ => {}
         }
         vec![]
+    }
+
+    /// Whoever goes back from the question what others may see of a link says no.
+    fn follow_offer(&mut self, account: u64, now: Now) -> Vec<Do> {
+        let yes = action(account, Act::ShowLink);
+        let mut open = self.panes.open(&account).iter();
+        let is_shown = open.any(|pane| matches!(pane, crate::Pane::Ask(ask) if ask.then == yes));
+        let desk = self.sections.services.of(account);
+        if is_shown || !desk.is_some_and(|desk| desk.offers) {
+            return vec![];
+        }
+        self.answer_offer(account, false, now)
+    }
+
+    fn answer_offer(&mut self, account: u64, yes: bool, now: Now) -> Vec<Do> {
+        if let Some(desk) = self.sections.services.of_mut(account) {
+            desk.offers = false;
+        }
+        self.with_services(|desks, accounts| {
+            desks.call(accounts, account, now, |services, accounts, now| {
+                services.answer_offer(accounts, yes, now)
+            })
+        })
     }
 
     fn give_up_visit(&mut self, account: u64, now: Now) -> Vec<Do> {
@@ -746,6 +982,7 @@ impl Client {
                 self.panes.cut_in(&account, goes);
             }
             out.extend(self.follow_visit(account, now));
+            out.extend(self.follow_offer(account, now));
             let open = self.panes.open(&account).iter();
             let open: Vec<Pane> = open
                 .filter_map(|pane| match pane {
@@ -759,10 +996,10 @@ impl Client {
                 _ => None,
             };
             let posted = self.rooms.talks(account).map(|talks| talks.posted());
-            let (offset, desks) = (self.zone.offset, &mut self.sections.services);
+            let (zone, desks) = (&self.zone, &mut self.sections.services);
             let accounts = &mut self.accounts;
             let mut outcome = desks.outbox(accounts, account, posted.unwrap_or_default(), now);
-            outcome.join(desks.follow(accounts, account, (open, front), &offset, now));
+            outcome.join(desks.follow(accounts, account, (open, front), zone, now));
             let names = desks
                 .of(account)
                 .map(desks::Desk::shown)

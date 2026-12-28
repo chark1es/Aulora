@@ -33,21 +33,23 @@ pub enum Paper {
     Setting(aulora_settings::Page, Vec<aulora_settings::Field>),
     /// Something about people, or a channel that someone makes.
     People(crate::people::Text),
-    /// Something about a file.
-    Drive(crate::drive::Text),
     /// Something that is planned, or that goes to another service.
     Services(crate::services::Text),
+    /// Something about a file.
+    Drive(crate::drive::Text),
 }
 
 /// The buttons for Markdown, with their names.
-pub const FORMATS: [(Format, &str); 7] = [
+pub const FORMATS: [(Format, &str); 9] = [
     (Format::Bold, "Bold"),
     (Format::Italic, "Italic"),
     (Format::Heading, "Heading"),
     (Format::List, "List"),
+    (Format::Numbers, "Numbered list"),
     (Format::Ticks, "To-do list"),
     (Format::Quote, "Quote"),
     (Format::Code, "Code"),
+    (Format::Link, "Link"),
 ];
 
 /// One field of a screen: the account, what is written there, and which of its fields.

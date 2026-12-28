@@ -15,8 +15,8 @@ aulora-client-calls = { path = "../client-calls" }
 aulora-client-avatars = { path = "../client-avatars" }
 aulora-client-chat = { path = "../client-chat" }
 aulora-client-clean = { path = "../client-clean" }
-aulora-client-edit = { path = "../client-edit" }
 aulora-client-connections = { path = "../client-connections" }
+aulora-client-edit = { path = "../client-edit" }
 aulora-client-emoji = { path = "../client-emoji" }
 aulora-client-files = { path = "../client-files" }
 aulora-client-notes = { path = "../client-notes" }

@@ -1,7 +1,8 @@
 //! Rows that scroll, some of them headings, and perhaps with a search above them.
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::NonNull;
 
+use aulora_screens::aim;
 use aulora_screens::prose::{self, Prose};
 use aulora_screens::text::{Look, Mark};
 use aulora_screens::view::{Action, Kind, Row, Sign, Typed, View};
@@ -24,7 +25,7 @@ use objc2_ui_kit::{
     UIAccessibilityTraitToggleButton, UIButton, UIButtonType, UIColor, UIContextMenuConfiguration,
     UIEdgeInsets, UIFontTextStyleBody, UIFontTextStyleHeadline, UIFontTextStyleSubheadline,
     UIFontTextStyleTitle2, UIFontTextStyleTitle3, UIImage, UIImageView, UIListContentConfiguration,
-    UINavigationItemSearchBarPlacement, UIScrollViewDelegate, UISearchController,
+    UINavigationItemSearchBarPlacement, UIScrollView, UIScrollViewDelegate, UISearchController,
     UISearchResultsUpdating, UIStackView, UIStackViewAlignment, UISwitch, UITableView,
     UITableViewCell, UITableViewCellSelectionStyle, UITableViewController, UITableViewDataSource,
     UITableViewDelegate, UITableViewStyle, UITraitCollection, UIView,
@@ -34,6 +35,7 @@ use crate::app;
 use crate::leaf;
 use crate::message::{rich, when};
 use crate::screen::{self, Place};
+use crate::touches::{self, Aimed, Instead, Touches};
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
@@ -50,6 +52,8 @@ pub struct ListIvars {
     place: Place,
     /// Whether it was on the screen before.
     was_seen: Cell<bool>,
+    /// Once the table is there.
+    touches: OnceCell<Touches>,
 }
 
 define_class!(
@@ -69,6 +73,8 @@ define_class!(
                 table.setBackgroundColor(Some(&color(|p| p.surface_1)));
                 table.setSeparatorColor(Some(&color(|p| p.border)));
                 register(&table);
+                let touches = Touches::on(self, &table, self.mtm());
+                let _ = self.ivars().touches.set(touches);
             }
             if let Some(kind) = self.search() {
                 self.add_search(kind);
@@ -111,7 +117,22 @@ define_class!(
             app::search(&words.map_or_else(String::new, |words| words.to_string()));
         }
     }
-    unsafe impl UIScrollViewDelegate for List {}
+    unsafe impl UIScrollViewDelegate for List {
+        #[unsafe(method(scrollViewWillBeginDragging:))]
+        fn scrolls(&self, _: &UIScrollView) {
+            self.moved();
+        }
+
+        #[unsafe(method(scrollViewDidEndDragging:willDecelerate:))]
+        fn let_go(&self, _: &UIScrollView, _: bool) {
+            self.moved();
+        }
+
+        #[unsafe(method(scrollViewDidEndDecelerating:))]
+        fn rests(&self, _: &UIScrollView) {
+            self.moved();
+        }
+    }
 
     unsafe impl UITableViewDataSource for List {
         /// The first one says what is happening, if anything is.
@@ -167,7 +188,8 @@ define_class!(
             path: &NSIndexPath,
             _: NSPoint,
         ) -> Option<Retained<UIContextMenuConfiguration>> {
-            if let Some(more) = self.row(path).and_then(|row| row.more) {
+            let more = self.row(path).and_then(|row| row.more);
+            if let Some(more) = touches::more(more) {
                 app::act(&more, &Typed::default());
             }
             None
@@ -176,7 +198,8 @@ define_class!(
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn selected(&self, table: &UITableView, path: &NSIndexPath) {
             table.deselectRowAtIndexPath_animated(path, true);
-            if let Some((action, _)) = self.row(path).and_then(|row| row.tap) {
+            let tap = self.row(path).and_then(|row| row.tap);
+            if let Some(action) = touches::tap(tap.map(|(action, _)| action)) {
                 app::act(&action, &Typed::default());
             }
         }
@@ -432,9 +455,12 @@ fn beside(row: &Row, mtm: MainThreadMarker) -> Option<Retained<UIView>> {
         }
         _ => {}
     }
-    if let Some(more) = &row.more {
-        let more = more.clone();
-        let run = move || app::act(&more, &Typed::default());
+    if let Some(more) = row.more.clone() {
+        let run = move || {
+            if let Some(more) = touches::more(Some(more.clone())) {
+                app::act(&more, &Typed::default());
+            }
+        };
         let tap = action("", Some("ellipsis"), run, mtm);
         let button = UIButton::buttonWithType_primaryAction(UIButtonType::System, Some(&tap), mtm);
         for side in [button.widthAnchor(), button.heightAnchor()] {
@@ -597,12 +623,32 @@ fn dress(cell: &UITableViewCell, can_tap: bool) {
     });
 }
 
+impl Aimed for List {
+    fn stands(&self) -> Vec<aim::Place> {
+        let table = self.isViewLoaded().then(|| self.tableView()).flatten();
+        let Some(table) = table else { return vec![] };
+        let name = |at: usize| self.ivars().view.borrow().rows.get(at).map(|row| row.id);
+        touches::places(&table, 1, name)
+    }
+
+    fn instead(&self, id: i64) -> Instead {
+        let view = self.ivars().view.borrow();
+        let row = view.rows.iter().find(|row| row.id == id).cloned();
+        row.map_or_else(Instead::default, |row| Instead {
+            tap: row.tap.map(|(action, _)| action),
+            more: row.more,
+            ..Instead::default()
+        })
+    }
+}
+
 impl List {
     pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ListIvars {
             view: RefCell::new(view.clone()),
             place,
             was_seen: Cell::new(false),
+            touches: OnceCell::new(),
         });
         // SAFETY: UITableViewController's designated initializer.
         let this: Retained<Self> =
@@ -672,6 +718,12 @@ impl List {
         view.rows.get(at).filter(|_| path.section() == 1).cloned()
     }
 
+    fn moved(&self) {
+        if let Some(touches) = self.ivars().touches.get() {
+            touches.moved();
+        }
+    }
+
     /// False if `view` is another screen.
     pub fn show(&self, view: &View) -> bool {
         let old = self.ivars().view.borrow().clone();
@@ -684,6 +736,19 @@ impl List {
             }
             return true;
         }
+        let kinds = |view: &View| {
+            let each = view.rows.iter().map(|row| (row.id, kind(row)));
+            each.collect::<Vec<_>>()
+        };
+        let is_other = old.status != view.status || kinds(&old) != kinds(view);
+        if let Some(touches) = self.ivars().touches.get() {
+            // UIKit forgets a touch when it loads the rows again. Until then both the rows and what
+            // they do stay as they are.
+            if is_other && touches.holds() {
+                return true;
+            }
+            touches.before();
+        }
         self.ivars().view.replace(view.clone());
         if old.shape != view.shape {
             self.dress();
@@ -695,11 +760,7 @@ impl List {
         let Some(table) = self.tableView() else {
             return true;
         };
-        let places = |view: &View| {
-            let each = view.rows.iter().map(|row| (row.id, kind(row)));
-            each.collect::<Vec<_>>()
-        };
-        if old.status != view.status || places(&old) != places(view) {
+        if is_other {
             // It keeps its place.
             table.reloadData();
         } else {

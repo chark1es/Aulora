@@ -5,6 +5,7 @@
 use aulora_account::{Account, Do, Now};
 use aulora_api::{
     Id,
+    access::{Channel, Permission},
     files::{File, FilePlace, Person, Version},
     people as api,
 };
@@ -113,10 +114,16 @@ pub(super) fn offer(account: &Account, file: &File, list: &mut List<'_>) {
     }
 }
 
+/// Whether this person may add files to a channel. The server asks for the same, and not whether
+/// they have joined it.
+pub(super) fn takes_files(channel: &Channel) -> bool {
+    channel.permissions.has(Permission::AttachFiles) && !channel.archived
+}
+
 /// Every place that a file can be in, with its name: one's own, and then the channels.
 pub(super) fn everywhere(account: &Account) -> Vec<(String, FilePlace)> {
     let channels = account.lists.channels();
-    let channels = channels.filter(|own| own.joined && !own.kind.is_direct());
+    let channels = channels.filter(|own| !own.kind.is_direct() && takes_files(own));
     let mut channels: Vec<(String, FilePlace)> = channels
         .map(|own| (account.lists.title(own), FilePlace::Channel(own.id.clone())))
         .collect();

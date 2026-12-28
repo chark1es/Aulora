@@ -4,7 +4,7 @@
 
 use std::{
     collections::HashMap,
-    fs::File,
+    fs::{self, File},
     io::Read,
     os::fd::FromRawFd,
     sync::atomic::Ordering::Relaxed,
@@ -16,7 +16,7 @@ use jni::{
     Env, JavaVM,
     errors::Result,
     jni_sig, jni_str,
-    objects::{JCharSequence, JString},
+    objects::{JCharSequence, JObjectArray, JString},
     refs::{Global, Reference as _},
     sys::jint,
 };
@@ -50,6 +50,47 @@ const FLAG_REPORT_VIEW_IDS: jint = 0x10;
 const FLAG_RETRIEVE_INTERACTIVE_WINDOWS: jint = 0x40;
 
 pub type Outcome<T = ()> = std::result::Result<T, String>;
+
+/// What a picture of the app took, in milliseconds. The first two are on its main thread.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Frame {
+    /// Measuring and placing the views.
+    pub layout: f64,
+    /// Writing down what they draw.
+    pub record: f64,
+    /// From there until it is on its way to the screen.
+    pub draw: f64,
+}
+
+/// The lines between two marks are one window: first the names of the columns, and then each
+/// picture with a time in nanoseconds in all of them. Another version of Android has other columns.
+fn frames(dump: &str) -> Vec<Frame> {
+    let windows = dump.split("---PROFILEDATA---").skip(1).step_by(2);
+    let of_window = |window: &str| {
+        let mut lines = window.trim().lines();
+        let names: Vec<&str> = lines.next().unwrap_or_default().split(',').collect();
+        let place = |name: &str| names.iter().position(|own| own.trim() == name);
+        let of_line = |line: &str| {
+            let all: Vec<&str> = line.split(',').collect();
+            let at = |name: &str| all.get(place(name)?)?.trim().parse::<i64>().ok();
+            // Anything else is a picture that isn't like the others, such as the first one.
+            if at("Flags")? != 0 {
+                return None;
+            }
+            let from = |begin: &str, end: &str| {
+                let nanos = at(end)?.checked_sub(at(begin)?)?;
+                (nanos >= 0).then_some(nanos as f64 / 1e6)
+            };
+            Some(Frame {
+                layout: from("PerformTraversalsStart", "DrawStart")?,
+                record: from("DrawStart", "SyncQueued")?,
+                draw: from("SyncQueued", "FrameCompleted")?,
+            })
+        };
+        lines.filter_map(of_line).collect::<Vec<_>>()
+    };
+    windows.flat_map(of_window).collect()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -692,6 +733,21 @@ impl Phone {
             .collect())
     }
 
+    /// Android forgets the pictures that the app has drawn until now.
+    pub fn forget_frames(&self) -> Outcome {
+        self.shell(&format!("dumpsys gfxinfo {APP} reset"))
+            .map(drop)
+    }
+
+    /// Those that it has drawn since. Android keeps the last 120.
+    pub fn frames(&self) -> Outcome<Vec<Frame>> {
+        let all = frames(&self.shell(&format!("dumpsys gfxinfo {APP} framestats"))?);
+        if all.is_empty() {
+            return Err("Android says nothing of any picture".into());
+        }
+        Ok(all)
+    }
+
     pub fn counter(&self, name: &str) -> Outcome<u64> {
         let counters = self.counters()?;
         let value = counters.get(name).copied();
@@ -799,6 +855,22 @@ impl Phone {
         }
     }
 
+    /// Whether the field that the keyboard writes into says that it takes pictures.
+    pub fn wants_pictures(&self) -> Outcome<bool> {
+        android(|env| {
+            let keyboard = KEYBOARD.lock().unwrap();
+            let Some(service) = keyboard.as_ref().map(|keyboard| &keyboard.service) else {
+                return Ok(false);
+            };
+            let editor = service.get_current_input_editor_info(env)?;
+            if editor.is_null() {
+                return Ok(false);
+            }
+            let kinds = editor.content_mime_types(env)?;
+            Ok(!kinds.is_null() && kinds.len(env)? > 0)
+        })
+    }
+
     /// The keyboard's current connection to the text field that has the focus, once it answers.
     pub fn connect(&self) -> Outcome<Typist> {
         self.until("connection from the keyboard to a field", 15, || {
@@ -893,6 +965,29 @@ impl Typist {
         android(|env| {
             let text = env.new_string(text)?;
             self.0.commit_text(env, &text, 1)
+        })
+    }
+
+    /// Hands over a picture of the keyboard under this name, and lets the app read it.
+    pub fn picture(&self, name: &str, bytes: &[u8]) -> Outcome<bool> {
+        /// `InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION`.
+        const LETS_READ: jint = 1;
+        /// Where `KeyboardPicture` looks.
+        const FOLDER: &str = "/data/data/dev.spwnd.aulora.device/cache";
+        fs::create_dir_all(FOLDER)
+            .and_then(|()| fs::write(format!("{FOLDER}/picture"), bytes))
+            .map_err(|error| format!("the keyboard has no picture: {error}"))?;
+        android(|env| {
+            let address = format!("content://dev.spwnd.aulora.device.picture/{name}");
+            let address = env.new_string(address)?;
+            let address = Uri::parse(env, &address)?;
+            let kind = env.new_string("image/jpeg")?;
+            let kinds = JObjectArray::<JString>::new(env, 1, &kind)?;
+            let label = env.new_string(name)?;
+            let about = ClipDescription::new(env, &label, &kinds)?;
+            let picture = InputContentInfo::new(env, &address, &about)?;
+            self.0
+                .commit_content(env, &picture, LETS_READ, Bundle::null())
         })
     }
 

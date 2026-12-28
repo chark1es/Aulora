@@ -13,7 +13,9 @@ use jni::{
 
 use crate::{
     android::{Context, Intent, NoticeReceiver, PushService, RemoteMessage, Task},
+    app,
     notices::{self, Heard},
+    reminders,
 };
 
 /// Android may stop the app as soon as this returns, and after ten seconds it does so anyway.
@@ -59,7 +61,8 @@ pub fn on_new_token<'local>(
     notices::hear(env, &context, Heard::Address(Some(token)))
 }
 
-/// Someone declined a call in its notice. This one is on the main thread.
+/// Someone declined a call in its notice, or it is time for a reminder. This one is on the main
+/// thread.
 pub fn on_receive<'local>(
     env: &mut Env<'local>,
     _: JClass<'local>,
@@ -68,7 +71,12 @@ pub fn on_receive<'local>(
     context: Context<'local>,
     intent: Intent<'local>,
 ) -> Result<()> {
-    if let Some((id, place)) = notices::named(env, &intent)? {
+    // A reminder has everything that there is to show, so nobody has to start the app. After a
+    // restart of the phone it only sets them again.
+    let folder = |env: &mut Env| app::private_folder(env, &context);
+    if !reminders::hear(env, &context, &intent, folder)?
+        && let Some((id, place)) = notices::named(env, &intent)?
+    {
         notices::hear(env, &context, Heard::Declined(id, place))?;
     }
     Ok(())

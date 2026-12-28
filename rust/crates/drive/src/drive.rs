@@ -1070,6 +1070,14 @@ impl Drive {
         }
     }
 
+    /// The account isn't in the workspace any more. The streams say so only to whoever follows them,
+    /// and not after it happened while the app was closed. Call it once this [is
+    /// ready](Self::is_ready).
+    pub fn leave(&mut self, now: Now) -> Out {
+        self.all_gone();
+        self.finish(now)
+    }
+
     /// This person isn't in the workspace any more. Nothing of it stays here.
     fn all_gone(&mut self) {
         self.lists.all_gone(&mut self.hub);

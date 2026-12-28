@@ -10,11 +10,11 @@ use std::{
 
 use super::{
     accessibility::{BUTTON, audit},
-    ensure,
+    ensure, leaves_out,
 };
 use crate::{
     android,
-    phone::{ACTION_SCROLL_FORWARD, APP, MAIN, Node, Outcome, Phone},
+    phone::{ACTION_SCROLL_FORWARD, APP, Frame, MAIN, Node, Outcome, Phone, Typist},
 };
 
 pub(super) const SERVER: &str = "localhost:38443";
@@ -72,6 +72,9 @@ pub(super) fn press_button(phone: &Phone, label: &str) -> Outcome {
 /// Somebody else does something on the server while the app is open: `act.mjs` of the iPhone's
 /// checks says who there is and what `args` are, as JSON. Returns what the server returned.
 pub(super) fn does(who: &str, command: &str, args: &str) -> Outcome<String> {
+    if leaves_out(command) {
+        return Ok("null".into());
+    }
     let body = format!(r#"{{"who": "{who}", "command": "{command}", "args": {args}}}"#);
     let length = body.len();
     let ask = || {
@@ -337,11 +340,49 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
         picture.bounds
     );
 
-    saves_clean(phone)
+    saves_clean(phone, PHOTO)
+}
+
+/// The keyboard has a photo that says where it was taken, and lets the app read it only for this.
+pub fn sends_from_the_keyboard(phone: &Phone) -> Outcome {
+    const NAME: &str = "aulora-keyboard.jpg";
+    phone.use_scripted_keyboard()?;
+    signed_in(phone)?;
+    open_channel(phone)?;
+    // It is there once files can be added.
+    phone.find("Add files")?;
+    phone.touch(MESSAGE)?;
+    let keyboard = phone.connect()?;
+    phone.until("a field that takes pictures", 10, || {
+        Ok(phone.wants_pictures()?.then_some(()))
+    })?;
+    let photo = phone.shell_bytes(&format!("cat {KEPT}"))?;
+    ensure!(
+        keyboard.picture(NAME, &photo)?,
+        "the field refused the picture"
+    );
+    phone.find_start(&format!("{NAME} · "))?;
+    sending(phone, true)?;
+    press_button(phone, "Send")?;
+    let row = phone.until("the picture in a message", 60, || {
+        let mut nodes = phone.app()?.into_iter();
+        Ok(nodes.find(|node| {
+            let label = node.label();
+            label.contains("You, ") && label.contains(&format!("{NAME}, Picture, "))
+        }))
+    })?;
+    phone.press(row.label())?;
+    phone.press(&format!("Open {NAME}"))?;
+    phone.until("the picture in large", 30, || {
+        let nodes = phone.app()?;
+        Ok((!nodes.iter().any(|node| node.label() == "Loading…")).then_some(()))
+    })?;
+    saves_clean(phone, NAME)
 }
 
 /// Saves the photo that is open. What others get says nothing of its place.
-pub(super) fn saves_clean(phone: &Phone) -> Outcome {
+pub(super) fn saves_clean(phone: &Phone, name: &str) -> Outcome {
+    let saved_as = format!("/sdcard/Download/{name}");
     // `device/server/photo.mjs` writes these into it.
     const SECRETS: [&[u8]; 2] = [b"AuloraTestCamera", b"AuloraTestPlace"];
     let contains = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
@@ -352,10 +393,10 @@ pub(super) fn saves_clean(phone: &Phone) -> Outcome {
         original.len()
     );
     // The one that was picked can lie there. What is there afterwards has to be the app's.
-    phone.shell(&format!("rm -f {SAVED}"))?;
+    phone.shell(&format!("rm -f {saved_as}"))?;
     press_button(phone, "Save")?;
     phone.find("Saved in Downloads.")?;
-    let saved = phone.shell_bytes(&format!("cat {SAVED}"))?;
+    let saved = phone.shell_bytes(&format!("cat {saved_as}"))?;
     ensure!(
         saved.starts_with(&[0xff, 0xd8]) && saved.ends_with(&[0xff, 0xd9]),
         "what was saved is no whole photo, in {} bytes",
@@ -705,23 +746,83 @@ pub fn writes_a_note(phone: &Phone) -> Outcome {
 /// a second.
 const FRAME: f64 = 1000. / 60.;
 
-/// Fails if letters take a frame longer in a note of 500 paragraphs than in an empty one. The time
-/// between this and the app is in both.
-pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
-    makes_a_note(phone, "The whole tour")?;
-    let keyboard = phone.connect()?;
-    let per_letter = || -> Outcome<f64> {
-        let words = "along the ridge and down ".repeat(4);
+/// So many letters are typed each time.
+const LETTERS: &str = "along the ridge and down along the ridge and down along the ridge and down along the ridge and down ";
+
+/// What a letter takes, in milliseconds.
+struct Letter {
+    /// From the keyboard until the app answers it again. That is what a test can see. Android lets
+    /// nothing in between a change and the picture of it, so the wait for the next picture is in it.
+    whole: f64,
+    /// Asking the app something when it has nothing to do: what is between this and the app.
+    way: f64,
+    /// What the app itself does for it.
+    own: f64,
+    /// How many pictures there are for one, and what each takes.
+    pictures: f64,
+    each: Frame,
+}
+
+impl Letter {
+    fn measure(phone: &Phone, keyboard: &Typist) -> Outcome<Self> {
+        let count = LETTERS.len() as f64;
+        let millis = |begun: Instant| begun.elapsed().as_secs_f64() * 1000. / count;
         let begun = Instant::now();
-        for letter in words.chars() {
+        for _ in 0..LETTERS.len() {
+            keyboard.waits()?;
+        }
+        let way = millis(begun);
+        let before = phone.counters_of(MAIN)?["work_micros"];
+        phone.forget_frames()?;
+        let begun = Instant::now();
+        for letter in LETTERS.chars() {
             keyboard.commit(letter.encode_utf8(&mut [0; 4]))?;
             keyboard.waits()?;
         }
-        Ok(begun.elapsed().as_secs_f64() * 1000. / words.len() as f64)
-    };
+        let whole = millis(begun);
+        let frames = phone.frames()?;
+        let micros = phone.counters_of(MAIN)?["work_micros"].saturating_sub(before);
+        let all = frames.len() as f64;
+        let mean = |part: fn(&Frame) -> f64| frames.iter().map(part).sum::<f64>() / all;
+        Ok(Self {
+            whole,
+            way,
+            own: micros as f64 / 1000. / count,
+            pictures: all / count,
+            each: Frame {
+                layout: mean(|frame| frame.layout),
+                record: mean(|frame| frame.record),
+                draw: mean(|frame| frame.draw),
+            },
+        })
+    }
+
+    fn say(&self, phone: &Phone, place: &str) -> Outcome {
+        let Self {
+            whole,
+            way,
+            own,
+            pictures,
+            each,
+        } = self;
+        phone.note(&format!(
+            "a letter in {place}: {whole:.1} ms, of which {way:.1} there and back and {own:.1} in \
+             the app. {pictures:.2} pictures, each {:.1} layout, {:.1} recording, {:.1} drawing",
+            each.layout, each.record, each.draw
+        ))
+    }
+}
+
+/// Fails if letters take a frame longer in a note of 500 paragraphs than in an empty one. The time
+/// between this and the app is in both. The log says what a letter is made of.
+pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
+    makes_a_note(phone, "The whole tour")?;
+    let keyboard = phone.connect()?;
     // The first letters load what the next ones need.
-    per_letter()?;
-    let short = per_letter()?;
+    Letter::measure(phone, &keyboard)?;
+    let short = Letter::measure(phone, &keyboard)?;
+    short.say(phone, "a few words")?;
+    ensure!(short.own > 0., "the app counts nothing that it does");
     let paragraph = "\n\nFrom the hut along the ridge, and down to the lake before noon.";
     keyboard.commit(&paragraph.repeat(500))?;
     keyboard.waits()?;
@@ -734,11 +835,9 @@ pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
     // In view, though the text fills more than the screen.
     phone.find("Saved")?;
     phone.picture("note-long")?;
-    let long = per_letter()?;
-    phone.note(&format!(
-        "a letter takes {long:.1} ms in 500 paragraphs, and {short:.1} ms in a few words"
-    ))?;
-    let more = long - short;
+    let long = Letter::measure(phone, &keyboard)?;
+    long.say(phone, "500 paragraphs")?;
+    let more = long.whole - short.whole;
     ensure!(
         more < FRAME,
         "a letter takes {more:.1} ms more in a long note"
@@ -805,7 +904,9 @@ pub fn signs_out(phone: &Phone) -> Outcome {
     }
     press_button(phone, "Sign out")?;
     phone.find("Sign out of Ridgeline?")?;
-    press_button(phone, "Sign out")?;
+    if !leaves_out("sign out") {
+        press_button(phone, "Sign out")?;
+    }
     field(phone, ADDRESS)?;
     phone.shell(&format!("am force-stop {APP}"))?;
     open(phone)?;

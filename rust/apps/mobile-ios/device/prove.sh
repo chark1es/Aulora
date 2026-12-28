@@ -320,6 +320,8 @@ check_server() {
   "${all[@]}" "signing in" \
     testServerSignIn passed "someone signs in and sees the lists" || return 0
 
+  step "no list of devices is made up" "${run[@]}" testAccountLook 0/1 devices || true
+  step "nobody is signed out without a yes" "${run[@]}" testAccountSignOut 0/1 "sign out" || true
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "nobody comes back to a conversation that they never opened" \
     "${run[@]}" testServerReturns 0/1 conversation || true
@@ -330,6 +332,9 @@ check_server() {
   step "nobody else's title is made up" \
     "${run[@]}" testBoardTwoWrite 0/1 board.update_card || true
   step "a board that nobody takes away stays" "${run[@]}" testBoardLost 0/1 board.share || true
+  step "a meeting that nobody cancels stays" \
+    "${run[@]}" testMeetingComes 0/1 meetings.cancel || true
+  step "no draft of a meeting is made up" "${run[@]}" testMeetingPlan 0/1 type || true
   step "a message that isn't an answer doesn't look like one" \
     "${run[@]}" testTalkAnswer 0/1 reply || true
   step "another emoji isn't taken for the right one" \
@@ -360,14 +365,19 @@ check_server() {
   step "no change of somebody else is made up" \
     "${run[@]}" testNoteTwoWrite 0/1 notes.update || true
   step "no draft is made up" "${run[@]}" testNoteStays 0/1 type || true
+  step "a note opens to be read if nobody wrote in it" \
+    "${run[@]}" testNoteOpens 0/1 edit || true
   step "a text doesn't grow by itself" "${run[@]}" testNoteGrows 0/1 type || true
   step "notes that nobody takes away stay" \
     "${run[@]}" testNoteLost 0/1 access.unassign_role || true
 
   "${all[@]}" "signed in" \
+    testAccountLook passed "they see where they are signed in, and a question before the end" \
     testBoardLost passed "a lost board goes, and the words for it stay" \
     testBoardMove passed "a card is made, moved, and found with a swipe" \
     testBoardTwoWrite passed "someone decides between two titles" \
+    testMeetingComes passed "a meeting comes, changes and goes, in the calendar too" \
+    testMeetingPlan passed "a meeting is planned, and a draft is there after the app was ended" \
     testServerGivesUp passed "a page that ended the app isn't opened again" \
     testServerMessage passed "they read and answer a message" \
     testServerNews passed "what somebody else writes comes in" \
@@ -377,6 +387,7 @@ check_server() {
     testNoteWrite passed "a note is written, marked and read" \
     testNoteTwoWrite passed "two write in a note, and the cursor stays" \
     testNoteStays passed "a draft is there after the app was ended" \
+    testNoteOpens passed "a note opens in its fields, also if its text comes late" \
     testNoteGrows passed "a text grows while someone types, and the cursor stays" \
     testNoteLost passed "lost notes go, and the words for them stay" \
     testNoteTyping passed "a letter is as fast in a long note" \
@@ -393,6 +404,9 @@ check_server() {
   "${all[@]}" "with the largest letters" \
     testTalkTitle passed "a title keeps its place beside its buttons" || true
   xcrun simctl ui "$2" content_size large || true
+  # Nobody is signed in after it.
+  "${all[@]}" "at the end" \
+    testAccountSignOut passed "signing out leaves nothing" || true
   step "every check has a step that it has to pass" all_proven || true
 }
 

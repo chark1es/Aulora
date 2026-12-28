@@ -16,7 +16,7 @@ const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const FORM: Paper = Paper::Services(Text::Meeting);
 
-fn meeting(name: &str, from: i64) -> Value {
+pub(super) fn meeting(name: &str, from: i64) -> Value {
     json!({
         "id": name, "title": name, "description": "", "startsAt": from, "durationMinutes": 30,
         "leadMinutes": 5, "opensAt": from - 5 * MINUTE, "endsAt": from + 30 * MINUTE,
@@ -94,7 +94,8 @@ fn the_meetings_stand_below_their_days() {
     let gone = json!({"id": "roadmap", "meeting": null});
     phone.tell("meetings", "meeting", gone);
     assert_ne!(phone.title(), "roadmap");
-    phone.answer("/v2/query/meetings.list", json!([]));
+    let gone = json!({"code": "not_found", "message": "Not here."});
+    assert!(phone.reply("/v2/query/meetings.get", 404, &gone));
     assert!(status(&mut phone.client).contains("isn’t here"));
     phone.act(&Action::Back);
     assert_eq!(
@@ -318,6 +319,71 @@ fn a_host_changes_a_meeting_and_answers_its_door() {
     assert!(phone.left("meetings.cancel").is_empty());
     phone.press("Cancel the meeting");
     assert_eq!(phone.args("meetings.cancel")["meeting"], "roadmap");
+}
+
+/// With these rights to notes, which this workspace has.
+fn with_notes(meetings: &[Value], rights: &[Permission]) -> Phone {
+    let mut phone = planned(meetings);
+    let mut data = workspace(&[], &[]);
+    data["workspace"]["addons"] = json!(["notes", "scheduledCalls"]);
+    let me = &mut data["access"]["me"];
+    me["permissions"] = json!(Permissions::of(rights));
+    me["sections"] = json!([["meetings", "available"], ["notes", "available"]]);
+    phone.hear(snapshot("workspace", data));
+    phone
+}
+
+#[test]
+fn a_meeting_has_one_note() {
+    let mut own = meeting("roadmap", NOW.unix + HOUR);
+    let both = [Permission::ViewNotes, Permission::CreateNotes];
+    let mut phone = with_notes(&[own.clone()], &both);
+    at(&mut phone, "roadmap");
+    // Who can read it stands there before the first word.
+    let row = phone.row("Make a note");
+    assert!(row.detail.starts_with("Everyone who may see notes"));
+    phone.press("Make a note");
+    assert_eq!(phone.args("meetings.note"), json!({"meeting": "roadmap"}));
+    assert!(phone.row("Make a note").tap.is_none());
+    phone.finish("meetings.note", json!("n1"));
+    let note = crate::Pane::Notes(crate::notes::Pane::Note(id("n1")));
+    assert_eq!(phone.client.panes.top(), Some(&note));
+
+    // From then on it is there for everyone who may see notes, and nobody makes a second one.
+    phone.act(&Action::Back);
+    own["note"] = json!("n1");
+    phone.tell(
+        "meetings",
+        "meeting",
+        json!({"id": "roadmap", "meeting": own}),
+    );
+    phone.press("Open the note");
+    assert_eq!(phone.client.panes.top(), Some(&note));
+
+    // Whoever may only read them can't make the first one.
+    let first = [meeting("roadmap", NOW.unix + HOUR)];
+    let mut phone = with_notes(&first, &both[..1]);
+    at(&mut phone, "roadmap");
+    assert!(!titles(&mut phone.client).contains(&"Make a note".to_owned()));
+}
+
+#[test]
+fn a_note_takes_nobody_away_from_another_screen() {
+    let both = [Permission::ViewNotes, Permission::CreateNotes];
+    let mut phone = with_notes(&[meeting("roadmap", NOW.unix + HOUR)], &both);
+    phone.press("Meetings");
+    phone.press("roadmap");
+    phone.press("Make a note");
+    phone.act(&Action::Back);
+    phone.finish("meetings.note", json!("n1"));
+    assert_eq!(phone.title(), "Meetings");
+
+    // What the server refuses is said, and can be tried again.
+    phone.press("roadmap");
+    phone.press("Make a note");
+    phone.refuse("meetings.note", Code::Denied);
+    assert_eq!(status(&mut phone.client), "Not like this.");
+    assert!(phone.row("Make a note").tap.is_some());
 }
 
 #[test]

@@ -121,7 +121,10 @@ bind! { ClipData => "android.content.ClipData",
 }
 
 bind! { ClipDataItem => "android.content.ClipData$Item",
-    methods { fn get_uri() -> Uri },
+    methods {
+        fn get_text() -> JCharSequence,
+        fn get_uri() -> Uri,
+    },
 }
 
 bind! { ClipDescription => "android.content.ClipDescription",
@@ -141,14 +144,18 @@ bind! { Activity => "android.app.Activity",
     is_instance_of = { Context },
     methods {
         fn add_content_view(view: View, layout: LayoutParams),
+        fn enter_picture_in_picture_mode(how: PictureInPictureParams) -> jboolean,
         fn find_view_by_id(id: jint) -> View,
+        fn finish(),
         fn get_intent() -> Intent,
         #[jni(requires = since(33))]
         fn get_on_back_invoked_dispatcher() -> OnBackInvokedDispatcher,
         fn get_window() -> Window,
         fn get_window_manager() -> WindowManager,
         fn is_changing_configurations() -> jboolean,
+        fn is_in_picture_in_picture_mode() -> jboolean,
         fn request_permissions(permissions: JString[], code: jint),
+        fn set_picture_in_picture_params(how: PictureInPictureParams),
         fn move_task_to_back(also_if_not_first: jboolean) -> jboolean,
         fn set_content_view(view: View),
         fn start_activity_for_result(intent: Intent, code: jint),
@@ -170,11 +177,38 @@ bind! { WindowManager => "android.view.WindowManager",
         fn get_current_window_metrics() -> WindowMetrics,
     },
 }
+bind! { PictureInPictureParams => "android.app.PictureInPictureParams", }
+bind! { PictureInPictureParamsBuilder => "android.app.PictureInPictureParams$Builder",
+    constructors { fn new() },
+    methods {
+        fn build() -> PictureInPictureParams,
+        fn set_actions(actions: JavaList) -> PictureInPictureParamsBuilder,
+        fn set_aspect_ratio(shape: Rational) -> PictureInPictureParamsBuilder,
+        #[jni(requires = since(31))]
+        fn set_auto_enter_enabled(enabled: jboolean) -> PictureInPictureParamsBuilder,
+    },
+}
+bind! { Rational => "android.util.Rational",
+    constructors { fn new(across: jint, down: jint) },
+}
+bind! { JavaList => "java.util.List", }
+bind! { ArrayList => "java.util.ArrayList",
+    is_instance_of = { JavaList },
+    constructors { fn new() },
+    methods { fn add(item: JObject) -> jboolean },
+}
 bind! { DisplayManager => "android.hardware.display.DisplayManager",
     methods { fn get_display(id: jint) -> Display },
 }
 bind! { Display => "android.view.Display",
-    methods { fn get_rotation() -> jint },
+    methods {
+        fn get_real_size(size: Point),
+        fn get_rotation() -> jint,
+    },
+}
+bind! { Point => "android.graphics.Point",
+    constructors { fn new() },
+    fields { x: jint, y: jint },
 }
 
 bind! { #[jni(requires = since(30))] WindowMetrics => "android.view.WindowMetrics",

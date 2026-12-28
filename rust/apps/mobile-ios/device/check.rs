@@ -14,7 +14,7 @@ use objc2::{
 use objc2_foundation::{NSInteger, NSString, NSUInteger};
 
 use crate::{
-    boards, drive, notes,
+    account, boards, drive, meetings, notes,
     phone::{App, Held, Kind, hold},
     server, talk,
 };
@@ -57,6 +57,8 @@ extern "C" fn register() {
     }
     // Only with a server. prove.sh runs them by their names, and notices one that it forgot.
     checks! { c"AuloraServerChecks":
+        testAccountLook: account::looks,
+        testAccountSignOut: account::signs_out,
         testServerRefused: server::refuses,
         testServerSignIn: server::signs_in,
         testServerStays: server::stays,
@@ -74,11 +76,14 @@ extern "C" fn register() {
         testBoardMove: boards::makes_and_moves,
         testBoardTwoWrite: boards::two_write,
         testBoardLost: boards::loses_it,
+        testMeetingComes: meetings::comes_and_goes,
+        testMeetingPlan: meetings::plans,
         testDriveAdds: drive::adds_a_photo,
         testDriveReads: drive::finds_and_reads,
         testNoteWrite: notes::writes,
         testNoteTwoWrite: notes::two_write,
         testNoteStays: notes::stays,
+        testNoteOpens: notes::opens_late,
         testNoteGrows: notes::grows,
         testNoteLost: notes::loses_them,
         testNoteTyping: notes::typing,

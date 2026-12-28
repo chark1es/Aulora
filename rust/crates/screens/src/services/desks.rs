@@ -1,25 +1,32 @@
 //! `aulora-connections` for every account that is signed in, and what is half done on its screens.
 
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use aulora_account::{Account, Accounts, Now, Told};
 use aulora_api::{
     Id,
+    calendar::Event,
     connections::Service,
     identity::Return,
-    meetings::{MAX_DESCRIPTION, MAX_TITLE},
+    meetings::{MAX_DESCRIPTION, MAX_DURATION, MAX_TITLE, MIN_DURATION},
 };
 use aulora_client_chat::outbox::Posted;
-use aulora_client_connections::{day::Offset, event::soon, meeting::Form};
-use aulora_connections::{Back, Say, Services, Shown, Step, Subject, comment_draft};
+use aulora_client_connections::{
+    calendar::{Change, Entry, Span, View as Days, title, writable},
+    day::{Date, Offset, local, start_of},
+    event::{self, soon},
+    meeting::Form,
+};
+use aulora_connections::{
+    Back, Part as About, Say, Services, Shown, Step, Subject, Wish, comment_draft,
+};
 
 use super::{
-    Act, Pane, Text, action,
+    Act, Pane, Put, Text, Zone, action,
+    calendar::{FIRST, access, calendars},
+    event::{DRAFT as EVENT, Writing},
     github::is_asked,
+    linked::offering,
     plan::{Command, DRAFT, Plan, Set},
     seen::Drawn,
 };
@@ -27,6 +34,7 @@ use crate::{
     Errand,
     asking::Ask,
     input::Held,
+    notes,
     paper::{self, At, Paper, Typing},
     people::time,
     prose::{self, Line},
@@ -42,6 +50,7 @@ fn is_comment(pane: &crate::Pane) -> bool {
 fn fields(text: &Text) -> usize {
     match text {
         Text::Meeting => 2,
+        Text::Event => 3,
         Text::Comment(_) => 1,
     }
 }
@@ -49,9 +58,28 @@ fn fields(text: &Text) -> usize {
 /// How long after a change it is written down. Nobody waits for it.
 const SOON: u64 = 400;
 const MINUTE: i64 = 60_000;
+/// When a new event begins on a day other than today, in minutes after midnight.
+const MORNING: u16 = 9 * 60;
 
 fn is_plan(pane: &crate::Pane) -> bool {
     matches!(pane, crate::Pane::Services(Pane::Plan))
+}
+
+fn is_event_form(pane: &crate::Pane) -> bool {
+    matches!(pane, crate::Pane::Services(Pane::EventForm))
+}
+
+fn is_event(pane: &crate::Pane) -> bool {
+    matches!(pane, crate::Pane::Services(Pane::Event(..)))
+}
+
+/// A field of a form.
+struct Blank<'a> {
+    label: &'static str,
+    text: &'a str,
+    /// In characters.
+    most: usize,
+    is_long: bool,
 }
 
 pub(crate) struct Desk {
@@ -59,6 +87,15 @@ pub(crate) struct Desk {
     pub services: Services,
     /// The form for a meeting, while someone fills it in or its draft waits.
     pub plan: Option<Plan>,
+    /// The first note of a meeting, on its way: the operation, and the meeting.
+    noting: Option<(Id, Id)>,
+    /// The same for an event, and the day on which a new one begins.
+    pub event: Option<Writing>,
+    begins: Option<Date>,
+    /// Something in the calendar is different, so the reminders may be too.
+    pub reminds: bool,
+    /// The marks of events that nobody may be reminded of any more.
+    pub forgotten: Vec<String>,
     /// The screens that are open now, and the one that someone looks at.
     open: Vec<Pane>,
     front: Option<Pane>,
@@ -68,9 +105,9 @@ pub(crate) struct Desk {
     comments: BTreeMap<String, String>,
     /// They were asked whose account came back from the browser.
     pub asks: bool,
+    /// They were asked whether others may see what a link leads to.
+    pub offers: bool,
     drawn: RefCell<Drawn>,
-    /// The meetings that were looked for among those that are over.
-    looked: BTreeSet<Id>,
     wake: Option<u64>,
     /// When the form is written down.
     keep_at: Option<u64>,
@@ -90,13 +127,18 @@ impl Desk {
             me,
             services,
             plan: None,
+            noting: None,
+            event: None,
+            begins: None,
+            reminds: true,
+            forgotten: vec![],
             open: vec![],
             front: None,
             find: String::new(),
             comments: BTreeMap::new(),
             asks: false,
+            offers: false,
             drawn: RefCell::default(),
-            looked: BTreeSet::new(),
             wake: None,
             keep_at: None,
             minute: None,
@@ -111,6 +153,13 @@ impl Desk {
     pub fn has_draft(&self) -> bool {
         let kept = self.services.draft(DRAFT);
         let is_touched = self.plan.as_ref().is_some_and(|plan| plan.is_touched);
+        is_touched || kept.is_some_and(|text| !text.is_empty())
+    }
+
+    /// The same for the form of an event.
+    pub fn has_event(&self) -> bool {
+        let kept = self.services.draft(EVENT);
+        let is_touched = self.event.as_ref().is_some_and(|own| own.is_touched);
         is_touched || kept.is_some_and(|text| !text.is_empty())
     }
 
@@ -133,13 +182,28 @@ impl Desk {
             match say {
                 Say::Tell(words) => out.tells.push(words),
                 Say::Enter(meeting) => out.enters.push((account, meeting)),
+                Say::Changed(About::Calendar) => self.reminds = true,
                 // Whatever is open is drawn after every call.
                 Say::Changed(_) => {}
-                // Calendars and transcripts have no screens on the phones yet.
-                Say::Remind(_) | Say::Forget(_) | Say::Exported { .. } => {}
+                Say::Offer { question, .. } => {
+                    self.offers = true;
+                    let pane = crate::Pane::Ask(Box::new(offering(account, question)));
+                    out.opens.push((account, pane));
+                }
+                Say::NotOffered { why, .. } => out.tells.push(why),
+                // The system shows it by itself, also while the app is stopped. Now it has room for
+                // another one.
+                Say::Remind(_) => self.reminds = true,
+                Say::Forget(entry) => {
+                    self.forgotten.push(entry.key.mark());
+                    self.reminds = true;
+                }
+                // Transcripts have no screens on the phones.
+                Say::Exported { .. } => {}
             }
         }
         self.settle(account, &mut out);
+        self.settle_note(account, &mut out);
         out
     }
 
@@ -152,7 +216,7 @@ impl Desk {
         match ended {
             Ok(answer) => {
                 let is_new = self.plan.take().is_some_and(|plan| plan.of.is_none());
-                self.held.retain(|(text, _), _| *text != Text::Meeting);
+                self.leave_fields(&Text::Meeting);
                 let words = if is_new {
                     "The meeting is planned."
                 } else {
@@ -173,6 +237,30 @@ impl Desk {
                     plan.problem = Some(failure.message);
                 }
             }
+        }
+    }
+
+    pub fn makes_note(&self) -> bool {
+        self.noting.is_some()
+    }
+
+    /// Whether the note of a meeting is there. It opens if the person still looks at that meeting,
+    /// and otherwise its page has the way there.
+    fn settle_note(&mut self, account: u64, out: &mut Outcome) {
+        let op = self.noting.as_ref().map(|(op, _)| op.clone());
+        let Some(ended) = op.and_then(|op| self.services.ended(&op)) else {
+            return;
+        };
+        let meeting = self.noting.take().map(|(_, meeting)| meeting);
+        match ended {
+            Ok(answer) => {
+                let is_front = self.front == meeting.map(Pane::Meeting);
+                let note = serde_json::from_value::<Id>(answer).ok();
+                let note = note.filter(|_| is_front).map(notes::Pane::Note);
+                let note = note.map(|pane| (account, crate::Pane::Notes(pane)));
+                out.opens.extend(note);
+            }
+            Err(failure) => out.tells.push(failure.message),
         }
     }
 
@@ -240,6 +328,14 @@ impl Desk {
         }
     }
 
+    fn touched_event(&mut self, now: Now) {
+        if let Some(event) = &mut self.event {
+            event.is_touched = true;
+            event.problem = None;
+            self.keep_at.get_or_insert(now.ticks + SOON);
+        }
+    }
+
     /// Something other than a field of the form.
     pub fn set(&mut self, set: &Set, now: Now) {
         if let Some(plan) = self.plan.as_mut().filter(|plan| plan.sent.is_none()) {
@@ -258,10 +354,110 @@ impl Desk {
             return of.as_ref() != Some(meeting);
         }
         if let Some(one) = self.services.meetings().get(meeting) {
-            self.held.clear();
-            self.plan = Some(Plan::new(Form::of(one, offset), Some(one.id.clone())));
+            let plan = Plan::new(Form::of(one, offset), Some(one.id.clone()));
+            self.leave_fields(&Text::Meeting);
+            self.plan = Some(plan);
         }
         false
+    }
+
+    // The calendar.
+
+    /// What a screen of it asks for, as two moments. Nothing for any other screen.
+    pub fn range(&self, pane: &Pane, today: Date, offset: Offset) -> Option<(i64, i64)> {
+        let of = |days: Days, on: Option<Date>| days.range(on.unwrap_or(today), FIRST, offset);
+        match pane {
+            Pane::Calendar(days, on) => Some(of(*days, *on)),
+            Pane::Event(day, _) => {
+                // What it was opened from has the event already.
+                let at = start_of(*day, offset);
+                let mut below = self.open.iter().filter_map(|pane| match pane {
+                    Pane::Calendar(days, on) => Some(of(*days, *on)),
+                    _ => None,
+                });
+                let below = below.find(|(from, to)| (*from..*to).contains(&at));
+                Some(below.unwrap_or_else(|| of(Days::Day, Some(*day))))
+            }
+            _ => None,
+        }
+    }
+
+    /// An event by one of its days and its mark. It can be gone by now.
+    pub fn entry(&self, day: Date, mark: &str, today: Date, offset: Offset) -> Option<Entry> {
+        let range = self.range(&Pane::Event(day, mark.to_owned()), today, offset)?;
+        let all = self.services.calendar().entries(range, &[], offset);
+        all.into_iter().find(|one| one.key.mark() == mark)
+    }
+
+    /// The next form for a new event begins on this day. A draft that is there stays.
+    pub fn new_event(&mut self, day: Option<Date>) {
+        self.begins = day;
+    }
+
+    /// Something other than a field of the form for an event.
+    pub fn put(&mut self, put: &Put, now: Now) {
+        if let Some(event) = &mut self.event {
+            event.put(put);
+            self.touched_event(now);
+        }
+    }
+
+    /// Fills the form with what this event has. True if there is another draft, which stays.
+    /// Nothing if it can't be changed.
+    pub fn change_event(
+        &mut self,
+        (day, mark): (Date, &str),
+        today: Date,
+        zone: &Zone,
+    ) -> Option<bool> {
+        let event = self.entry(day, mark, today, &zone.offset)?.event?;
+        if self.has_event() {
+            let kept = || Writing::read(self.services.draft(EVENT)?)?.rough.of;
+            let of = match &self.event {
+                Some(own) => own.rough.of.clone(),
+                None => kept(),
+            };
+            return Some(of.is_none_or(|(id, _)| id != event.event));
+        }
+        if Change::of(&event, access(&self.services)) != Change::Yes {
+            return None;
+        }
+        let form = event::Form::of(&event, &zone.name, &zone.offset)?;
+        self.leave_fields(&Text::Event);
+        self.event = Some(Writing::of(form, &event));
+        Some(false)
+    }
+
+    /// Fills the form for a meeting with the title and the time of an event. True if there is a
+    /// draft of another one, which stays.
+    pub fn meet_at(
+        &mut self,
+        (day, mark): (Date, &str),
+        today: Date,
+        offset: Offset,
+    ) -> Option<bool> {
+        let entry = self.entry(day, mark, today, offset)?;
+        let Span::Time(from, to) = entry.span else {
+            return None;
+        };
+        if self.has_draft() {
+            return Some(true);
+        }
+        let (first, start) = local(from, offset);
+        let mut form = Form::new(first, start);
+        form.title = entry.title;
+        if to > from {
+            let minutes = (to - from) / MINUTE;
+            form.minutes = Some(minutes.clamp(MIN_DURATION, MAX_DURATION));
+        }
+        self.leave_fields(&Text::Meeting);
+        self.plan = Some(Plan::new(form, None));
+        Some(false)
+    }
+
+    /// What the fields of a form had before belongs to another one.
+    fn leave_fields(&mut self, text: &Text) {
+        self.held.retain(|(own, _), _| own != text);
     }
 
     /// What the store had of the form.
@@ -292,59 +488,54 @@ impl Desk {
         }
     }
 
+    /// The fields of a form, and whether one of them has too much.
+    fn fields(&self, text: &Text, all: &[Blank<'_>], is_locked: bool) -> (Vec<paper::Field>, bool) {
+        let mut is_over = false;
+        let fields = all.iter().enumerate().map(|(at, one)| {
+            let over = one.text.trim().chars().count().saturating_sub(one.most);
+            is_over |= over > 0;
+            let held = self.held.get(&(text.clone(), at));
+            paper::Field {
+                label: one.label,
+                fill: match held {
+                    Some(held) => held.fill(one.text),
+                    None => Held::default().fill(one.text),
+                },
+                is_long: one.is_long,
+                is_locked,
+                state: (over > 0).then(|| (format!("This is {over} characters too long."), true)),
+                ..paper::Field::default()
+            }
+        });
+        let fields = fields.collect();
+        (fields, is_over)
+    }
+
     fn page(&self, account: u64) -> Option<paper::Page> {
         let plan = self.plan.as_ref()?;
         let is_sent = plan.sent.is_some();
-        let texts = [
-            ("Title", &plan.form.title, MAX_TITLE),
-            (
-                "Description, optional",
-                &plan.form.description,
-                MAX_DESCRIPTION,
-            ),
+        let parts = [
+            Blank {
+                label: "Title",
+                text: &plan.form.title,
+                most: MAX_TITLE,
+                is_long: false,
+            },
+            Blank {
+                label: "Description, optional",
+                text: &plan.form.description,
+                most: MAX_DESCRIPTION,
+                is_long: true,
+            },
         ];
-        let mut is_over = false;
-        let fields = texts
-            .into_iter()
-            .enumerate()
-            .map(|(at, (label, text, most))| {
-                let over = text.trim().chars().count().saturating_sub(most);
-                is_over |= over > 0;
-                let held = self.held.get(&(Text::Meeting, at));
-                paper::Field {
-                    label,
-                    fill: match held {
-                        Some(held) => held.fill(text),
-                        None => Held::default().fill(text),
-                    },
-                    is_long: at == 1,
-                    is_locked: is_sent,
-                    state: (over > 0)
-                        .then(|| (format!("This is {over} characters too long."), true)),
-                    ..paper::Field::default()
-                }
-            });
-        let fields = fields.collect();
+        let (fields, is_over) = self.fields(&Text::Meeting, &parts, is_sent);
         let mut buttons = vec![];
         if !is_sent {
             if !is_over && !plan.form.title.trim().is_empty() {
                 let words = if plan.of.is_none() { "Plan it" } else { "Save" };
                 buttons.push(Button::main(action(account, Act::Save), words));
             }
-            let discard = action(account, Act::Discard);
-            let discard = if plan.is_touched {
-                let ask = Ask {
-                    title: "Discard this draft?".into(),
-                    text: "What you filled in is gone then.".into(),
-                    word: "Discard".into(),
-                    is_danger: true,
-                    then: discard,
-                };
-                Action::Ask(account, Box::new(ask))
-            } else {
-                discard
-            };
-            buttons.push(Button::other(discard, "Discard"));
+            buttons.push(discarding(account, plan.is_touched, Act::Discard));
         }
         Some(paper::Page {
             fields,
@@ -353,6 +544,77 @@ impl Desk {
             starts_in: (!is_sent && plan.form.title.is_empty()).then_some(0),
         })
     }
+
+    fn event_page(&self, account: u64) -> Option<paper::Page> {
+        let own = self.event.as_ref()?;
+        let form = &own.rough.form;
+        let parts = [
+            Blank {
+                label: "Title",
+                text: &form.title,
+                most: event::MAX_TITLE,
+                is_long: false,
+            },
+            Blank {
+                label: "Place, optional",
+                text: &form.place,
+                most: event::MAX_PLACE,
+                is_long: false,
+            },
+            Blank {
+                label: "Description, optional",
+                text: &form.description,
+                most: event::MAX_DESCRIPTION,
+                is_long: true,
+            },
+        ];
+        let (fields, is_over) = self.fields(&Text::Event, &parts, false);
+        let mut buttons = vec![];
+        if !is_over {
+            buttons.push(Button::main(action(account, Act::SaveEvent), "Save"));
+        }
+        buttons.push(discarding(account, own.is_touched, Act::DiscardEvent));
+        Some(paper::Page {
+            fields,
+            buttons,
+            has_marks: false,
+            starts_in: form.title.is_empty().then_some(0),
+        })
+    }
+
+    /// What the form for an event begins with: the draft that is there, or a new one. Nothing
+    /// until the phone has said whether there is a draft, or if there is no calendar for it.
+    fn writing(&self, now: i64, zone: &Zone) -> Option<Writing> {
+        let kept = self.services.draft(EVENT)?;
+        Writing::read(kept).or_else(|| {
+            let calendar = writable(calendars(&self.services)).first()?.id.clone();
+            let near = soon(now, &zone.offset);
+            let today = local(now, &zone.offset).0;
+            // The next half hour says nothing on another day.
+            let chosen = self.begins.filter(|day| *day != today);
+            let (first, from) = chosen.map_or(near, |day| (day, MORNING));
+            Some(Writing::new(
+                event::Form::new(first, from, &zone.name),
+                calendar,
+            ))
+        })
+    }
+}
+
+/// Closes a form. It asks first if someone has filled something in.
+fn discarding(account: u64, is_touched: bool, then: Act) -> Button {
+    let mut discard = action(account, then);
+    if is_touched {
+        let ask = Ask {
+            title: "Discard this draft?".into(),
+            text: "What you filled in is gone then.".into(),
+            word: "Discard".into(),
+            is_danger: true,
+            then: discard,
+        };
+        discard = Action::Ask(account, Box::new(ask));
+    }
+    Button::other(discard, "Discard")
 }
 
 #[derive(Default)]
@@ -367,14 +629,29 @@ impl Desks {
         self.0.get_mut(&account)
     }
 
+    /// Whether something about the reminders may have changed since the last time, and the marks
+    /// of events that nobody may be reminded of any more.
+    pub fn reminds(&mut self) -> (bool, Vec<String>) {
+        let (mut is_other, mut gone) = (false, vec![]);
+        for desk in self.0.values_mut() {
+            is_other |= std::mem::take(&mut desk.reminds);
+            gone.append(&mut desk.forgotten);
+        }
+        (is_other, gone)
+    }
+
     pub fn accounts(&self) -> Vec<u64> {
         self.0.keys().copied().collect()
     }
 
-    /// Whether something is filled in here and not sent. It goes with the account.
-    pub fn has_words(&self, account: u64) -> bool {
-        self.of(account)
-            .is_some_and(|desk| desk.has_draft() || !desk.comments.is_empty())
+    /// Whether something is written here and not sent, also before this start. It goes with the
+    /// account. Nothing as long as nobody knows.
+    pub fn has_words(&self, account: u64) -> Option<bool> {
+        let desk = self.of(account)?;
+        if desk.has_draft() || desk.has_event() || !desk.comments.is_empty() {
+            return Some(true);
+        }
+        desk.services.has_drafts()
     }
 
     /// Lets the services of an account decide something.
@@ -425,9 +702,10 @@ impl Desks {
         accounts: &mut Accounts,
         account: u64,
         (open, front): (Vec<Pane>, Option<Pane>),
-        offset: Offset,
+        zone: &Zone,
         now: Now,
     ) -> Outcome {
+        let offset: Offset = &zone.offset;
         let own = accounts.account(account).map(|own| time(own, now));
         let (Some(desk), Some(server)) = (self.0.get_mut(&account), own) else {
             return Outcome::default();
@@ -441,38 +719,32 @@ impl Desks {
             desk.plan
                 .take_if(|plan| !plan.is_touched && plan.sent.is_none());
         } else if desk.plan.is_none() && desk.services.draft(DRAFT).is_some() {
-            desk.held.clear();
+            desk.leave_fields(&Text::Meeting);
             desk.plan = Some(desk.kept().unwrap_or_else(|| {
                 let (first, from) = soon(server, offset);
                 Plan::new(Form::new(first, from), None)
             }));
         }
+        if !open.contains(&Pane::EventForm) {
+            desk.event.take_if(|own| !own.is_touched);
+        } else if desk.event.is_none()
+            && let Some(event) = desk.writing(server, zone)
+        {
+            desk.leave_fields(&Text::Event);
+            desk.event = Some(event);
+        }
+        let today = local(server, offset).0;
         let meetings = desk.services.meetings();
         let wants_past = open.contains(&Pane::Past) && !desk.open.contains(&Pane::Past);
-        let mut reads = wants_past && meetings.past().is_empty();
-        // It can be one of those that are over. Nobody says so before all others are here.
-        for pane in &open {
-            if let Pane::Meeting(id) = pane
-                && meetings.is_live()
-                && meetings.get(id).is_none()
-                && desk.looked.insert(id.clone())
-            {
-                reads = true;
-            }
-        }
-        desk.looked.retain(|id| {
-            let mut open = open.iter();
-            open.any(|pane| matches!(pane, Pane::Meeting(own) if own == id))
-        });
-        reads &= !desk.services.meetings().is_loading_past();
+        let reads = wants_past && meetings.past().is_empty() && !meetings.is_loading_past();
         // Whoever comes to a screen, also from another one on top of it, sees what is new.
         let is_new = |pane: &Pane| desk.front.as_ref() != Some(pane) || !desk.open.contains(pane);
         let mut wants = match &front {
-            Some(pane) if is_new(pane) => desk.news(pane),
+            Some(pane) if is_new(pane) => desk.news(pane, desk.range(pane, today, offset)),
             _ => vec![],
         };
         for pane in &open {
-            wants.extend(desk.misses(pane));
+            wants.extend(desk.misses(pane, desk.range(pane, today, offset)));
         }
         if desk.open != open {
             desk.drawn.borrow_mut().clear();
@@ -525,11 +797,15 @@ impl Desks {
         pane: &Pane,
         now: Now,
     ) -> Outcome {
-        let mut reads = self.of(account).map(|desk| desk.news(pane));
-        if *pane == Pane::GitHub {
-            reads = Some(vec![Read::Queue]);
-        }
-        self.read(accounts, account, reads.unwrap_or_default(), true, now)
+        let reads = match pane {
+            Pane::GitHub => vec![Read::Queue],
+            Pane::Calendar(..) | Pane::Event(..) => vec![Read::Google],
+            _ => {
+                let desk = self.of(account);
+                desk.map(|desk| desk.news(pane, None)).unwrap_or_default()
+            }
+        };
+        self.read(accounts, account, reads, true, now)
     }
 
     /// Gives a connection back, with the files that the person has seen.
@@ -607,16 +883,131 @@ impl Desks {
         out
     }
 
+    /// Makes the first note of a meeting. If somebody else was faster, the server says which one
+    /// that is.
+    pub fn make_note(
+        &mut self,
+        accounts: &mut Accounts,
+        account: u64,
+        meeting: &Id,
+        now: Now,
+    ) -> Outcome {
+        let desk = self.0.get_mut(&account);
+        let Some(desk) = desk.filter(|desk| desk.noting.is_none()) else {
+            return Outcome::default();
+        };
+        let (sent, step) = desk
+            .services
+            .note_of_meeting(accounts, meeting.clone(), now);
+        desk.noting = sent.map(|op| (op, meeting.clone()));
+        let is_sent = desk.makes_note();
+        let mut out = desk.carried(account, step, now);
+        if !is_sent {
+            out.tells.push(super::NO_CHANCE.to_owned());
+        }
+        out
+    }
+
     /// Gives the form up, and closes it.
     pub fn discard(&mut self, accounts: &mut Accounts, account: u64, now: Now) -> Outcome {
         if let Some(desk) = self.0.get_mut(&account) {
             desk.plan = None;
-            desk.held.retain(|(text, _), _| *text != Text::Meeting);
+            desk.leave_fields(&Text::Meeting);
         }
         let mut out = self.call(accounts, account, now, |services, accounts, now| {
             services.typed(accounts, DRAFT, String::new(), now)
         });
         out.closes.push((account, is_plan));
+        out
+    }
+
+    /// Sends the event, and closes its form. The calendar shows it until Google has it, also
+    /// without a connection.
+    pub fn save_event(
+        &mut self,
+        accounts: &mut Accounts,
+        account: u64,
+        offset: Offset,
+        now: Now,
+    ) -> Outcome {
+        let mut out = self.write_down(accounts, account, now);
+        let Some(desk) = self.0.get_mut(&account) else {
+            return out;
+        };
+        let Some(event) = &mut desk.event else {
+            return out;
+        };
+        let is_old = event.rough.of.is_some() && !event.rough.form.is_changed(offset);
+        if is_old {
+            // It has nothing new, so there is nothing to do.
+            out.join(self.discard_event(accounts, account, now));
+            return out;
+        }
+        let wish = match event.wish(offset) {
+            Ok(wish) => wish,
+            Err(problem) => {
+                event.problem = Some(problem.words().to_owned());
+                return out;
+            }
+        };
+        desk.event = None;
+        desk.leave_fields(&Text::Event);
+        out.join(
+            self.call(accounts, account, now, |services, accounts, now| {
+                services.change_event(accounts, wish, EVENT, now)
+            }),
+        );
+        out.closes.push((account, is_event_form));
+        out
+    }
+
+    /// Gives the form for an event up, and closes it.
+    pub fn discard_event(&mut self, accounts: &mut Accounts, account: u64, now: Now) -> Outcome {
+        if let Some(desk) = self.0.get_mut(&account) {
+            desk.event = None;
+            desk.leave_fields(&Text::Event);
+        }
+        let mut out = self.call(accounts, account, now, |services, accounts, now| {
+            services.typed(accounts, EVENT, String::new(), now)
+        });
+        out.closes.push((account, is_event_form));
+        out
+    }
+
+    /// Deletes an event after a yes, and closes its page. It can have become somebody else's
+    /// meanwhile, or be gone.
+    pub fn delete_event(
+        &mut self,
+        accounts: &mut Accounts,
+        account: u64,
+        event: Option<Event>,
+        notify: bool,
+        now: Now,
+    ) -> Outcome {
+        let mut out = Outcome::default();
+        let services = self.of(account).map(|desk| &desk.services);
+        let may = |event: &Event| {
+            let access = services.and_then(access);
+            Change::of(event, access) == Change::Yes
+        };
+        let Some(event) = event.filter(may) else {
+            out.tells.push(super::NO_CHANCE.to_owned());
+            return out;
+        };
+        let wish = Wish::Delete {
+            title: title(&event).to_owned(),
+            calendar: event.calendar,
+            event: event.event,
+            version: event.version,
+            notify,
+        };
+        // It was written in no form, so it must not take somebody's draft with it.
+        out.join(
+            self.call(accounts, account, now, |services, accounts, now| {
+                services.change_event(accounts, wish, "", now)
+            }),
+        );
+        out.closes.push((account, is_event));
         out
     }
 
@@ -633,6 +1024,8 @@ impl Desks {
         let mut drafts: Vec<(String, String)> = comments.into_iter().collect();
         let plan = desk.plan.as_ref().filter(|plan| plan.is_touched);
         drafts.extend(plan.map(|plan| (DRAFT.to_owned(), plan.text())));
+        let event = desk.event.as_ref().filter(|event| event.is_touched);
+        drafts.extend(event.map(|event| (EVENT.to_owned(), event.text())));
         for (draft, text) in drafts {
             out.join(
                 self.call(accounts, account, now, |services, accounts, now| {
@@ -651,12 +1044,18 @@ enum Read {
     Affected,
     /// Has the server ask GitHub what waits.
     Queue,
+    /// One that no list here has.
+    Meeting(Id),
     Owners,
     Repositories(u64),
     Items(Shown),
     Thread(Subject),
     Files(Subject),
     Draft(String),
+    /// The events between two moments.
+    Calendar((i64, i64)),
+    /// Has the server ask Google for what is new.
+    Google,
 }
 
 impl Read {
@@ -666,12 +1065,15 @@ impl Read {
             Self::Links => services.refresh_links(accounts, now),
             Self::Affected => services.open_affected(accounts, now),
             Self::Queue => services.sync_queue(accounts, now),
+            Self::Meeting(id) => services.open_meeting(accounts, &id, again, now),
             Self::Owners => services.open_owners(accounts, again, now),
             Self::Repositories(owner) => services.open_repositories(accounts, owner, again, now),
             Self::Items(shown) => services.open_items(accounts, &shown, again, now),
             Self::Thread(subject) => services.open_thread(accounts, &subject, again, now),
             Self::Files(subject) => services.open_files(accounts, &subject, now),
             Self::Draft(draft) => services.open_draft(accounts, &draft, now),
+            Self::Calendar(range) => services.open_calendar(accounts, range, now),
+            Self::Google => services.sync_calendar(accounts, now),
         }
     }
 }
@@ -684,10 +1086,13 @@ impl Desk {
         owners.map(|owner| Read::Repositories(owner.id)).collect()
     }
 
-    /// What to read when someone comes to this screen, or wants to see it anew.
-    fn news(&self, pane: &Pane) -> Vec<Read> {
+    /// What to read when someone comes to this screen, or wants to see it anew. `range` is that of
+    /// [`Desk::range`].
+    fn news(&self, pane: &Pane, range: Option<(i64, i64)>) -> Vec<Read> {
         match pane {
-            Pane::Connections => vec![Read::Links],
+            Pane::Connections | Pane::Calendars => vec![Read::Links],
+            Pane::Calendar(..) | Pane::Event(..) => range.map(Read::Calendar).into_iter().collect(),
+            Pane::Meeting(id) => vec![Read::Meeting(id.clone())],
             Pane::Leave(Service::GoogleDrive) => vec![Read::Affected],
             Pane::Repositories => {
                 let mut reads = vec![Read::Owners];
@@ -703,7 +1108,25 @@ impl Desk {
 
     /// What this screen needs and nobody has asked for yet, such as because the connection
     /// wasn't known before.
-    fn misses(&self, pane: &Pane) -> Vec<Read> {
+    fn misses(&self, pane: &Pane, range: Option<(i64, i64)>) -> Vec<Read> {
+        if let Some(range) = range {
+            let services = &self.services;
+            let there = services.calendar().events(range);
+            let is_asked = there.is_some_and(|there| {
+                there.get().is_some() || there.is_loading() || there.problem().is_some()
+            });
+            let has_calendar = services.links().active(Service::GoogleCalendar).is_some();
+            let asks = has_calendar && services.is_online() && !is_asked;
+            return asks.then_some(Read::Calendar(range)).into_iter().collect();
+        }
+        if let Pane::Meeting(id) = pane {
+            // Nobody says that one is missing before all others are here.
+            let meetings = self.services.meetings();
+            let is_missing = meetings.is_live() && meetings.get(id).is_none();
+            let asks = is_missing && meetings.search(id).is_none();
+            let one = asks.then(|| Read::Meeting(id.clone()));
+            return one.into_iter().collect();
+        }
         if self.services.links().active(Service::Github).is_none() {
             return vec![];
         }
@@ -750,9 +1173,11 @@ impl Part for Desks {
                     self.0.insert(number, Desk::new(own, services));
                     out.join(self.call(accounts, number, now, |_, _, _| step));
                     // So that the button and the question before signing out know of it.
-                    out.join(self.call(accounts, number, now, |services, accounts, now| {
-                        services.open_draft(accounts, DRAFT, now)
-                    }));
+                    for draft in [DRAFT, EVENT] {
+                        out.join(self.call(accounts, number, now, |services, accounts, now| {
+                            services.open_draft(accounts, draft, now)
+                        }));
+                    }
                 }
             }
             Told::Left { number, .. } => {
@@ -824,6 +1249,7 @@ impl Part for Desks {
     fn page(&self, _: &Accounts, (account, paper): (u64, &Paper), _: Now) -> Option<paper::Page> {
         match paper {
             Paper::Services(Text::Meeting) => self.of(account)?.page(account),
+            Paper::Services(Text::Event) => self.of(account)?.event_page(account),
             Paper::Services(Text::Comment(draft)) => self.of(account)?.comment_page(account, draft),
             Paper::Board(_)
             | Paper::Note(_)
@@ -858,6 +1284,10 @@ impl Part for Desks {
             (Text::Comment(draft), 0, _) => desk.written(draft).to_owned(),
             (Text::Meeting, 0, Some(form)) => form.title.clone(),
             (Text::Meeting, 1, Some(form)) => form.description.clone(),
+            (Text::Event, ..) => match &mut desk.event {
+                Some(event) => event.text_of(field).clone(),
+                None => return Outcome::default(),
+            },
             _ => return Outcome::default(),
         };
         let held = desk.held.entry((text.clone(), field)).or_default();
@@ -868,6 +1298,11 @@ impl Part for Desks {
         if let Text::Comment(draft) = text {
             desk.comments.insert(draft.clone(), both);
             desk.keep_at.get_or_insert(now.ticks + SOON);
+        } else if *text == Text::Event {
+            if let Some(event) = &mut desk.event {
+                *event.text_of(field) = both;
+            }
+            desk.touched_event(now);
         } else if let Some(plan) = &mut desk.plan {
             if field == 0 {
                 plan.form.title = both;

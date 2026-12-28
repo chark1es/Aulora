@@ -195,7 +195,7 @@ fn a_pull_request_shows_its_text_its_talk_and_its_changes() {
     // As everywhere in Aulora, a link never hides where it leads.
     let link = rows.iter().find(|row| row.detail.contains("a.example"));
     let link = link.unwrap();
-    assert_eq!(link.detail, "[notes](https://a.example/n)");
+    assert_eq!(link.detail, "notes (https://a.example/n)");
     phone.client.hints();
     phone.act(&link.tap.clone().unwrap().0);
     let open = Hint::Open("https://a.example/n".into());
@@ -260,4 +260,89 @@ fn a_connection_ends_only_after_a_question() {
     let args = phone.args("connections.disconnect");
     assert_eq!(args["service"], "github");
     assert_eq!(phone.title(), "Connected accounts");
+}
+
+fn shared(number: u64, title: &str) -> Value {
+    let url = format!("https://github.com/ridgeline/maps/pull/{number}");
+    json!({"url": url, "title": title, "kind": "pull", "state": "open"})
+}
+
+fn linking(seq: i64, author: &str, number: u64) -> Message {
+    let words = format!("See https://github.com/ridgeline/maps/pull/{number}.");
+    Message {
+        body: Some(words),
+        ..message(seq, author)
+    }
+}
+
+#[test]
+fn a_title_stands_below_a_message_only_for_whoever_may_see_it() {
+    let mut phone = Phone::with(vec![linking(1, "theo", 7), linking(2, "mira", 8)]);
+    let before = phone.board().keys;
+    let cards = json!([{"message": "m1", "shared": shared(7, "Faster maps")}]);
+    assert!(phone.answer("/v2/query/github.cards", cards));
+    let rows = phone.rows();
+    assert_eq!(rows[0].cards[0].title, "Faster maps");
+    assert_eq!(
+        rows[0].cards[0].about,
+        "ridgeline/maps#7 · Pull request, open"
+    );
+    assert!(rows[0].spoken(None).contains("From GitHub: Faster maps"));
+    assert!(rows[1].cards.is_empty());
+    // Only that row looks different.
+    let after = phone.board().keys;
+    assert!(before[0] != after[0] && before[1] == after[1]);
+    // Without an account at GitHub the browser opens it, and nobody can show others anything.
+    phone.client.hints();
+    phone.act(&rows[0].cards[0].tap);
+    let open = Hint::Open("https://github.com/ridgeline/maps/pull/7".into());
+    assert_eq!(phone.client.hints(), [open]);
+    phone.does("m2", Does::Choose);
+    assert!(
+        titles(&mut phone.client)
+            .iter()
+            .all(|one| !one.contains("the title of"))
+    );
+    phone.act(&Action::Back);
+
+    phone.services(Act::Open(Of::Connections));
+    assert!(phone.answer(LIST, connection("active")));
+    phone.act(&Action::Back);
+    let now = json!([{
+        "url": "https://github.com/ridgeline/maps/pull/8", "now": shared(8, "Secret maps"),
+    }]);
+    assert!(phone.answer("/v2/github/resolve", now));
+    let own = phone.rows().remove(1).cards.remove(0);
+    assert_eq!(own.title, "Secret maps");
+    assert!(own.about.ends_with("Only you see this, with your account"));
+    phone.act(&own.tap);
+    assert_eq!(phone.title(), "maps#8");
+    phone.act(&Action::Back);
+
+    // Others see it after a question, which says exactly what.
+    phone.does("m1", Does::Choose);
+    assert!(
+        titles(&mut phone.client)
+            .iter()
+            .all(|one| !one.contains("the title of"))
+    );
+    phone.act(&Action::Back);
+    phone.does("m2", Does::Choose);
+    phone.press("Show others the title of ridgeline/maps#8");
+    let preview = json!({"id": "p1", "private": true, "shared": shared(8, "Secret maps")});
+    assert!(phone.answer("/v2/github/preview", preview));
+    let shape = view(&mut phone.client).shape;
+    assert_eq!(shape.title, "Show others the title?");
+    let text = shape.text.unwrap();
+    assert!(
+        text.contains("“Secret maps”") && text.contains("private repository"),
+        "{text}"
+    );
+    assert!(phone.left("github.shareLink").is_empty());
+    phone.press("Show it");
+    assert_eq!(
+        phone.args("github.shareLink"),
+        json!({"message": "m2", "preview": "p1"})
+    );
+    assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
 }

@@ -16,14 +16,16 @@ desktop has its own screens.
 | [`notes`](src/notes/mod.rs) | The library of notes, a note to read and to write in, its history, and what others change meanwhile |
 | [`paper`](src/paper.rs) | A screen on which someone writes a text that stays: its fields and its buttons |
 | [`input`](src/input.rs) | A field for a text that others may change at the same time |
+| [`aim`](src/aim.rs) | Which row a finger meant, if the rows of a list have just moved |
 | [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
 | [`board`](src/board/mod.rs) | The boards: their list, one with its columns, a card, and what someone can change there |
 | [`asking`](src/asking.rs) | A question before something happens, and one out of several |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
 | [`reacting`](src/reacting.rs) | All emojis, to react with one |
 | [`calling`](src/calling.rs), [`before`](src/before.rs) | The call that someone is in, and the page before one in a voice channel |
+| [`own_screen`](src/own_screen.rs) | Sharing one's own screen in a call: the system's question, whether its answer still counts, and what every screen says meanwhile |
 | [`camera`](src/camera.rs) | One's own camera in a call: the questions before it goes on, front and back, and when it goes off |
-| [`seeing`](src/seeing.rs) | The pictures of others in a call: where they stand, how large they are loaded, and their way to the screen |
+| [`seeing`](src/seeing.rs) | The pictures of others in a call: where they stand, how large they are loaded, their way to the screen, and the one for a small window |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
 | [`alerts`](src/alerts.rs), [`reach`](src/reach.rs) | Notices of the system, and whether a server can wake this phone |
@@ -35,7 +37,7 @@ desktop has its own screens.
 | [`tuning`](src/tuning.rs) | What someone chose for calls on this phone, and what the app keeps of it |
 | [`review`](src/review.rs) | A workspace without a server, for whoever reviews the app for a store |
 | [`licences`](src/licences.rs) | What others made that is in the app |
-| [`services`](src/services/mod.rs) | Planned meetings, GitHub, and the accounts at other services |
+| [`services`](src/services/mod.rs) | Planned meetings, the calendar, GitHub, and the accounts at other services |
 | [`account`](src/account/mod.rs), [`setting`](src/setting.rs) | One's own account, and the state of all settings |
 | [`log`](src/log.rs) | What went wrong on this phone |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
@@ -66,7 +68,10 @@ Android begins with the lists at every start, so it needs none.
 1. When it wakes the main thread, hand `Disk::found()` to `Client::found_past`.
 2. Call `Disk::look()` whenever the app comes to the front. A phone that nobody has unlocked yet can't read the store of
    1.x, and then this asks again.
-3. Pass `Hint::Leave1x` on to `Disk::leave()`.
+3. Pass `Hint::Leave1x` on to `Disk::leave()`, and `Hint::Forget1x` to `Disk::forget()`. The second one comes when
+   somebody has deleted their account. Hand `Disk::left_behind()` to `Client::say_left_behind`.
+4. Whenever the main thread wakes, hand `Client::signed_in()` to `Disk::signed_in()`. It removes what an earlier start
+   couldn't, but nothing of anybody who is signed in.
 
 The workspaces of 1.x stand by name where someone adds one, and below those where they are signed in. Its unsent messages
 stand in a list, for everybody before the sign-in, and for one person in their workspace. **None is ever sent by itself.**
@@ -347,6 +352,56 @@ A touched notice about a card opens the card on its board, and none comes for a 
 
 [`keeping`](src/keeping.rs) seals words that nobody has saved, for a part whose rules have no draft of their own.
 
+## Meetings
+
+[`services`](src/services/mod.rs) runs one `Services` of [`aulora-connections`](../connections/README.md) for each account,
+also while no screen shows it. Its work goes to the store with everything else, and its orders to the account's outbox.
+
+- **Tell it the time zone** with `use_zone`, at the start and whenever the app comes to the front: its name, and a function
+  that says how far the clocks are ahead of UTC at any moment, also one that is months away.
+- **The form** has fields for its title and description. Everything else is chosen from lists, so nobody writes a day or
+  a time. It is a draft in the account's sealed store until the server has the meeting.
+- **Whoever waits at a door** goes in by themselves when it opens, but only while they look at the phone and have a
+  connection. In another call they are told instead.
+- **Its note** is one of the workspace's, so whoever may see notes can read it, and that stands there before the first
+  one is made. It opens only if someone still looks at the meeting then.
+- **Nothing reminds of a meeting on the phone itself.** The server sends a notice when it opens, and that leads here.
+
+A `Call::question` can also be about a meeting whose channel is in use. `Call::goes_on` says that someone is still in a call,
+whatever there is to say about another one: don't give the sound back then.
+
+## GitHub and connected accounts
+
+The same module has the page for accounts at GitHub and Google. A question with what Aulora may do comes before the
+browser, and another one with the name of the account after it. Nothing is connected without that yes.
+
+- **The browser** opens with `Do::Browse` and comes back as after a sign-in, through `Client::returned`. The app may end
+  meanwhile. Say `visit_closed` or `no_browser` as for a sign-in.
+- **An issue or a pull request** is a list of rows: Markdown is [`prose`](src/prose.rs), and so are the lines of a change.
+  A row with a link opens it.
+- **A comment** is a draft in the sealed store. After that it stands below the others as not sent, until GitHub has it.
+- **Names of repositories** are never in `Client::place`, because that goes into a plain file.
+
+- **What a link to GitHub leads to** stands below its message, in `Said::cards`, for whoever may see it. Someone who
+  writes such a link is asked before others see its title.
+
+## The calendar
+
+It is in the same module too: the person's own events at Google and the meetings between them, by day. Only they see it.
+
+- **Every view is a list.** `Shape::title` says which days it shows. `use_zone` decides where a day begins.
+- **An event** is named by one of its days and by a mark, which says nothing about it. So its page may be in
+  `Client::place`, and in the address of a notice.
+- **The form** works as the one for a meeting: three fields, and rows for the rest. Its draft is in the sealed store. What
+  is saved goes through the outbox, also without a connection, and stands in the calendar until Google has it.
+- **Reminders** are for the system, because nobody else shows them while the app is stopped. `Alert::Later` gives one
+  for a moment and `Alert::TakeBack` takes it away, whenever the event, the settings for notices or the zone change. They
+  reach about two days ahead, so a phone on which nobody opens Aulora for longer says nothing. An event that is
+  moved or deleted elsewhere is still announced at its old time if the app doesn't run before that. Quiet hours count as
+  the clocks were when the reminder was given: after a change to summer or winter time they are an hour off until Aulora
+  runs again. Meetings have none: the
+  server announces those.
+
 ## Files of a workspace
 
 [`drive`](src/drive/mod.rs) shows what [`aulora-drive`](../drive/README.md) keeps current. A phone shows files and changes
@@ -369,34 +424,6 @@ nothing in them, so every file says that the desktop app does that.
   after its terms and what is known of its history were shown together. A document is only read here, as a whole.
 - **A linked file** says in its details how the link stands and what someone can do. Only the desktop app takes a missing
   version, and decides between two that wait. A link ends after a question that says what is still open. Going back keeps it.
-
-## Meetings
-
-[`services`](src/services/mod.rs) runs one `Services` of [`aulora-connections`](../connections/README.md) for each account,
-also while no screen shows it. Its work goes to the store with everything else, and its orders to the account's outbox.
-
-- **Tell it the time zone** with `use_zone`, at the start and whenever the app comes to the front: its name, and a function
-  that says how far the clocks are ahead of UTC at any moment, also one that is months away.
-- **The form** has fields for its title and description. Everything else is chosen from lists, so nobody writes a day or
-  a time. It is a draft in the account's sealed store until the server has the meeting.
-- **Whoever waits at a door** goes in by themselves when it opens, but only while they look at the phone and have a
-  connection. In another call they are told instead.
-- **Nothing reminds of a meeting on the phone itself.** The server sends a notice when it opens, and that leads here.
-
-A `Call::question` can also be about a meeting whose channel is in use. `Call::goes_on` says that someone is still in a call,
-whatever there is to say about another one: don't give the sound back then.
-
-## GitHub and connected accounts
-
-The same module has the page for accounts at GitHub and Google. A question with what Aulora may do comes before the
-browser, and another one with the name of the account after it. Nothing is connected without that yes.
-
-- **The browser** opens with `Do::Browse` and comes back as after a sign-in, through `Client::returned`. The app may end
-  meanwhile. Say `visit_closed` or `no_browser` as for a sign-in.
-- **An issue or a pull request** is a list of rows: Markdown is [`prose`](src/prose.rs), and so are the lines of a change.
-  A row with a link opens it.
-- **A comment** is a draft in the sealed store. After that it stands below the others as not sent, until GitHub has it.
-- **Names of repositories** are never in `Client::place`, because that goes into a plain file.
 
 ## Notices
 

@@ -207,8 +207,8 @@ impl Desks {
             Paper::Board(_)
             | Paper::Setting(..)
             | Paper::People(_)
-            | Paper::Drive(_)
-            | Paper::Services(_) => None,
+            | Paper::Services(_)
+            | Paper::Drive(_) => None,
         }
     }
 }

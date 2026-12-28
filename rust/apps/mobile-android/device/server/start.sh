@@ -77,7 +77,8 @@ done
 node "$here/people.mjs" "$work/conversation.json"
 node "$here/files.mjs" "$work/conversation.json"
 if [[ $calls ]]; then
-    nohup node "$here/mira.mjs" "$work" >"$out/mira.txt" 2>&1 &
+    # She has a screen that she can share. Playwright's packages for Chromium bring xvfb.
+    nohup xvfb-run -a -s "-screen 0 1280x720x24" node "$here/mira.mjs" "$work" >"$out/mira.txt" 2>&1 &
     for _ in {1..60}; do
         grep -q "Mira is there" "$out/mira.txt" && break
         sleep 1

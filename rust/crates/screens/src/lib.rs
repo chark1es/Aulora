@@ -6,6 +6,7 @@
 //! screen is made of, and `panes` what is open.
 
 pub mod account;
+pub mod aim;
 pub mod alerts;
 pub mod apart;
 pub mod arriving;
@@ -25,10 +26,12 @@ mod finding;
 mod foryou;
 pub mod input;
 pub mod keeping;
+mod known;
 mod licences;
 mod log;
 pub mod naming;
 pub mod notes;
+pub mod own_screen;
 pub mod panes;
 pub mod paper;
 pub mod people;
@@ -128,9 +131,9 @@ enum Pane {
     /// Something about people, or about channels beside what is said in them.
     People(people::Pane),
     Channels(channels::Pane),
-    Drive(drive::Pane),
     /// Something about meetings, GitHub, or the accounts at other services.
     Services(services::Pane),
+    Drive(drive::Pane),
     /// Words that couldn't be sent any more.
     Rescued,
     /// The search for messages.
@@ -178,8 +181,8 @@ impl Pane {
             Self::Own(pane) => pane.lasts(),
             Self::People(pane) => pane.lasts(),
             Self::Channels(pane) => pane.lasts(),
-            Self::Drive(pane) => pane.lasts(),
             Self::Services(pane) => pane.lasts(),
+            Self::Drive(pane) => pane.lasts(),
             Self::Message(..)
             | Self::Delete(..)
             | Self::Emoji(..)
@@ -592,6 +595,11 @@ impl Client {
                     self.sections.drive.kept(account, back.what);
                     vec![]
                 }
+                Backs::Words(Some(back)) if back.slot == known::SLOT => {
+                    let known = &mut self.sections.known;
+                    known.back(&mut self.accounts, account, back.what, now);
+                    vec![]
+                }
                 Backs::Words(Some(back)) if back.slot == searches::SLOT => {
                     self.sections.searches.back(account, back.what, now);
                     vec![]
@@ -907,8 +915,8 @@ impl Client {
             Action::Setting(number, act) => return self.setting_act(*number, act, now),
             Action::People(number, act) => return self.people_act(*number, act, now),
             Action::Channels(number, act) => return self.channels_act(*number, act, now),
-            Action::Drive(number, act) => return self.drive_act(*number, act, now),
             Action::Services(number, act) => return self.services_act(*number, act, now),
+            Action::Drive(number, act) => return self.drive_act(*number, act, now),
             Action::OpenChannel(account, channel) => {
                 self.notice = None;
                 // Someone may have come to the page before its call from there.
@@ -1218,8 +1226,8 @@ impl Client {
             Pane::Notes(pane) => return self.notes_view(account, pane, notice),
             Pane::People(pane) => return self.people_view(account, pane, notice),
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
-            Pane::Drive(pane) => return self.drive_view(account, pane, notice),
             Pane::Services(pane) => return self.services_view(account, pane, notice),
+            Pane::Drive(pane) => return self.drive_view(account, pane, notice),
             Pane::Reveal => return Some(self.reveal_view(account)),
             Pane::Before(channel) => return self.before_view(account, channel, notice),
             Pane::Tuning => return self.tuning_view(account, notice),

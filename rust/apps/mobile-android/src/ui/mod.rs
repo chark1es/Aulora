@@ -6,14 +6,17 @@ mod call;
 mod day;
 mod emoji;
 mod form;
+mod guard;
 mod list;
 mod message;
+mod page;
 mod paper;
 mod parts;
 mod ring;
 mod row;
 mod stage;
 mod talk;
+mod touches;
 mod wall;
 
 use std::rc::Rc;
@@ -30,12 +33,19 @@ const FIRST_BUTTON: jint = 100;
 
 const CLIPBOARD_SERVICE: &str = "clipboard";
 
+pub use guard::Guard;
 pub use paper::At;
 pub use ring::{Card, spoken as ringing_spoken};
 pub use stage::Drawn;
 
-/// Replaces what the activity shows.
-pub fn show(env: &mut Env, host: &Host, app: &Rc<App>, view: &view::View) -> Result<()> {
+/// Replaces what the activity shows. `is_small` if it is the small window over other apps.
+pub fn show(
+    env: &mut Env,
+    host: &Host,
+    app: &Rc<App>,
+    view: &view::View,
+    is_small: bool,
+) -> Result<()> {
     let app = app.clone();
     host.show(env, |env, number| {
         let screen: Rc<dyn Screen> = if let Some(room) = &view.shape.room {
@@ -52,7 +62,13 @@ pub fn show(env: &mut Env, host: &Host, app: &Rc<App>, view: &view::View) -> Res
         } else if let Some(first) = &view.shape.day {
             Rc::new(day::Day::new(env, host, app, view, first, number)?)
         } else if view.shape.call {
-            Rc::new(call::CallScreen::new(env, host, app, view, number)?)
+            Rc::new(call::CallScreen::new(
+                env,
+                host,
+                app,
+                view,
+                (number, is_small),
+            )?)
         } else if view.shape.emojis {
             Rc::new(emoji::Emojis::new(env, host, app, view, number)?)
         } else if view.shape.paper.is_some() {

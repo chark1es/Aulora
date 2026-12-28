@@ -5,6 +5,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 
 use aulora_screens::{
+    aim,
     chat::{Does, Field, Hint, Key, Room},
     naming::Offer,
     view::{Action, Button, Typed, View},
@@ -19,17 +20,19 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{
-    NSArray, NSIndexPath, NSInteger, NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSIndexPath, NSInteger, NSItemProvider, NSPoint, NSRect, NSSize, NSString, ns_string,
 };
 use objc2_ui_kit::{
     NSDirectionalEdgeInsets, NSIndexPathUIKitAdditions, NSLayoutConstraint,
     NSObjectUIAccessibility, UIButton, UIButtonConfiguration, UIContentSizeCategoryAdjusting,
-    UIControlEvents, UIFontTextStyleBody, UIFontTextStyleFootnote, UIImage, UILabel,
-    UILayoutConstraintAxis, UIMenu, UIMenuElement, UIScrollView, UIScrollViewDelegate,
-    UIScrollViewKeyboardDismissMode, UIStackView, UIStackViewAlignment, UISwitch, UITableView,
-    UITableViewCell, UITableViewCellSeparatorStyle, UITableViewDataSource, UITableViewDelegate,
+    UIContentSizeCategoryIsAccessibilityCategory, UIControlEvents, UIDragDropSession as _,
+    UIDropInteraction, UIDropInteractionDelegate, UIDropOperation, UIDropProposal, UIDropSession,
+    UIFontTextStyleBody, UIFontTextStyleFootnote, UIImage, UILabel, UILayoutConstraintAxis, UIMenu,
+    UIMenuElement, UIScrollView, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode,
+    UIStackView, UIStackViewAlignment, UISwitch, UITableView, UITableViewCell,
+    UITableViewCellSeparatorStyle, UITableViewDataSource, UITableViewDelegate,
     UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle, UITextView,
-    UITextViewDelegate, UIView, UIViewController,
+    UITextViewDelegate, UITraitEnvironment, UIView, UIViewController,
 };
 
 use crate::app;
@@ -38,11 +41,15 @@ use crate::going::List;
 use crate::message::Message;
 use crate::pick::{self, Goal, Origin};
 use crate::screen::{self, Place};
+use crate::touches::{self, Aimed, Instead, Touches};
 
 /// The least that a finger hits, and the field's height with one line, in points.
 pub const TARGET: f64 = 44.;
 /// The field grows to this many lines, then scrolls.
 const LINES: f64 = 5.;
+/// How much of the height between the title and the keyboard it takes at most, so that very large
+/// letters leave some for the messages.
+const SHARE: f64 = 0.4;
 const ALSO: &str = "Also send to channel";
 /// Rows from the start of the list at which older ones are loaded.
 const NEAR: usize = 10;
@@ -89,6 +96,7 @@ impl Line {
 struct Parts {
     status: Line,
     table: Retained<UITableView>,
+    touches: Touches,
     typing: Line,
     /// Why nobody can write here, in place of the field.
     refusal: Line,
@@ -109,6 +117,8 @@ struct Parts {
     add: Retained<UIButton>,
     /// The field and its buttons.
     bar: Retained<UIStackView>,
+    /// Under the field, for the buttons while the letters are very large. Hidden otherwise.
+    foot: Retained<UIStackView>,
     field: Retained<Entry>,
     hint: Retained<UILabel>,
     height: Retained<NSLayoutConstraint>,
@@ -175,6 +185,14 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), viewWillDisappear: animated] };
         }
 
+        /// Also after the letters got another size, because UIKit notes what is asked here.
+        #[unsafe(method(viewWillLayoutSubviews))]
+        fn view_will_layout_subviews(&self) {
+            // SAFETY: matches UIViewController's declaration.
+            let _: () = unsafe { msg_send![super(self), viewWillLayoutSubviews] };
+            self.arrange();
+        }
+
         /// The keyboard came or went, the phone was turned, or the field grew.
         #[unsafe(method(viewDidLayoutSubviews))]
         fn view_did_layout_subviews(&self) {
@@ -200,13 +218,20 @@ define_class!(
             app::soon();
         }
 
+        #[unsafe(method(scrollViewWillBeginDragging:))]
+        fn scrolls(&self, what: &UIScrollView) {
+            self.moved(what);
+        }
+
         #[unsafe(method(scrollViewDidEndDragging:willDecelerate:))]
-        fn let_go(&self, _: &UIScrollView, _: bool) {
+        fn let_go(&self, what: &UIScrollView, _: bool) {
+            self.moved(what);
             app::soon();
         }
 
         #[unsafe(method(scrollViewDidEndDecelerating:))]
-        fn rests(&self, _: &UIScrollView) {
+        fn rests(&self, what: &UIScrollView) {
+            self.moved(what);
             app::soon();
         }
     }
@@ -223,6 +248,36 @@ define_class!(
         #[unsafe(method(textViewDidChangeSelection:))]
         fn selected_text(&self, _: &UITextView) {
             app::soon();
+        }
+    }
+
+    /// Files of another app can be dropped anywhere in the conversation. Words go to the field,
+    /// which takes them by itself.
+    unsafe impl UIDropInteractionDelegate for Talk {
+        #[unsafe(method(dropInteraction:canHandleSession:))]
+        fn may_drop(
+            &self,
+            _: &UIDropInteraction,
+            session: &ProtocolObject<dyn UIDropSession>,
+        ) -> bool {
+            let takes = |parts: &Parts| parts.field.takes_files();
+            self.parts().is_some_and(takes) && !dropped(session).is_empty()
+        }
+
+        /// UIKit drops nothing without an answer to this.
+        #[unsafe(method_id(dropInteraction:sessionDidUpdate:))]
+        fn hovers(
+            &self,
+            _: &UIDropInteraction,
+            _: &ProtocolObject<dyn UIDropSession>,
+        ) -> Retained<UIDropProposal> {
+            UIDropProposal::initWithDropOperation(self.mtm().alloc(), UIDropOperation::Copy)
+        }
+
+        #[unsafe(method(dropInteraction:performDrop:))]
+        fn drops(&self, _: &UIDropInteraction, session: &ProtocolObject<dyn UIDropSession>) {
+            let goal = Goal::Message(self.ivars().room.clone());
+            app::photos(&goal, dropped(session));
         }
     }
 
@@ -257,15 +312,20 @@ define_class!(
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn selected(&self, table: &UITableView, path: &NSIndexPath) {
             table.deselectRowAtIndexPath_animated(path, false);
-            let room = &self.ivars().room;
-            let place = self.key(path).and_then(|id| self.now_at(id));
-            if let Some(said) = place.and_then(|at| app::said(room, at)) {
-                let choose = Action::Message(room.clone(), said.message, Does::Choose);
+            let choose = self.key(path).and_then(|id| self.choose(id));
+            if let Some(choose) = touches::tap(choose) {
                 app::act(&choose, &Typed::default());
             }
         }
     }
 );
+
+/// The files in what someone drags.
+fn dropped(session: &ProtocolObject<dyn UIDropSession>) -> Vec<Retained<NSItemProvider>> {
+    let items = session.items().to_vec();
+    let all = items.iter().map(|item| item.itemProvider());
+    all.filter(|one| pick::kind(one).is_some()).collect()
+}
 
 pub fn path(row: usize) -> Retained<NSIndexPath> {
     NSIndexPath::indexPathForRow_inSection(row as NSInteger, 0)
@@ -301,6 +361,23 @@ pub fn names(mtm: MainThreadMarker) -> (Retained<UIScrollView>, Retained<UIStack
     ];
     NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
     (scroll, row)
+}
+
+impl Aimed for Talk {
+    fn stands(&self) -> Vec<aim::Place> {
+        let Some(parts) = self.parts() else {
+            return vec![];
+        };
+        let name = |at: usize| self.ivars().keys.borrow().get(at).map(|(id, _)| *id);
+        touches::places(&parts.table, 0, name)
+    }
+
+    fn instead(&self, id: i64) -> Instead {
+        Instead {
+            tap: self.choose(id),
+            ..Instead::default()
+        }
+    }
 }
 
 impl Talk {
@@ -353,6 +430,22 @@ impl Talk {
     fn row(&self, id: i64) -> Option<usize> {
         let keys = self.ivars().keys.borrow();
         keys.iter().position(|(own, _)| *own == id)
+    }
+
+    /// What a tap on the message with this name does. Nothing if it is gone.
+    fn choose(&self, id: i64) -> Option<Action> {
+        let room = &self.ivars().room;
+        let said = self.now_at(id).and_then(|at| app::said(room, at))?;
+        Some(Action::Message(room.clone(), said.message, Does::Choose))
+    }
+
+    /// Somebody scrolls the messages, or has. The field scrolls too.
+    fn moved(&self, what: &UIScrollView) {
+        if let Some(parts) = self.parts()
+            && what.downcast_ref::<UITableView>().is_some()
+        {
+            parts.touches.moved();
+        }
     }
 
     fn is_scrolling(&self) -> bool {
@@ -435,6 +528,11 @@ impl Talk {
         bar.addArrangedSubview(&add);
         bar.addArrangedSubview(&field);
         bar.addArrangedSubview(&send);
+        let foot = UIStackView::new(mtm);
+        // It takes the room between the two buttons.
+        foot.addArrangedSubview(&UIView::new(mtm));
+        foot.setHidden(true);
+        bar.addArrangedSubview(&foot);
 
         let cue = Line::new(|p| p.text, 2, mtm);
         let cancel = self.button("Cancel", false, |talk: &Self| {
@@ -464,6 +562,7 @@ impl Talk {
         let (names, names_row) = names(mtm);
         let parts = Parts {
             status: Line::new(|p| p.accent_text, 0, mtm),
+            touches: Touches::on(self, &table, mtm),
             table,
             typing: Line::new(|p| p.text_muted, 1, mtm),
             refusal: Line::new(|p| p.text_muted, 0, mtm),
@@ -477,6 +576,7 @@ impl Talk {
             jumps,
             add,
             bar,
+            foot,
             field,
             hint,
             height,
@@ -492,6 +592,10 @@ impl Talk {
         let mtm = self.mtm();
         let root = self.view().expect("viewDidLoad has a view");
         root.setBackgroundColor(Some(&color(|p| p.surface_1)));
+        // The view keeps it, and it holds its delegate weakly.
+        let new = mtm.alloc();
+        let drops = UIDropInteraction::initWithDelegate(new, ProtocolObject::from_ref(self));
+        root.addInteraction(ProtocolObject::from_ref(&*drops));
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
         let rows: [&UIView; 10] = [
@@ -685,6 +789,32 @@ impl Talk {
         input::caret(field).filter(|_| field.isFirstResponder())
     }
 
+    /// Puts the buttons under the field while the letters are very large. Beside it they would
+    /// leave it no room for a single word.
+    fn arrange(&self) {
+        let Some(parts) = self.parts() else { return };
+        // SAFETY: a plain getter, on the main thread.
+        let size = unsafe { self.traitCollection().preferredContentSizeCategory() };
+        let is_large = UIContentSizeCategoryIsAccessibilityCategory(&size);
+        let (bar, foot) = (&parts.bar, &parts.foot);
+        if foot.isHidden() != is_large {
+            return;
+        }
+        // The field stays where it is, because it would lose the keyboard on the way.
+        if is_large {
+            foot.insertArrangedSubview_atIndex(&parts.add, 0);
+            foot.addArrangedSubview(&parts.send);
+            bar.setAxis(UILayoutConstraintAxis::Vertical);
+            bar.setAlignment(UIStackViewAlignment::Fill);
+        } else {
+            bar.insertArrangedSubview_atIndex(&parts.add, 0);
+            bar.insertArrangedSubview_atIndex(&parts.send, 2);
+            bar.setAxis(UILayoutConstraintAxis::Horizontal);
+            bar.setAlignment(UIStackViewAlignment::Bottom);
+        }
+        foot.setHidden(!is_large);
+    }
+
     /// Makes the field as high as its text, within bounds.
     fn fit(&self) {
         let Some(parts) = self.parts() else { return };
@@ -698,7 +828,10 @@ impl Talk {
         // SAFETY: a plain getter.
         let line = field.font().map_or(0., |font| unsafe { font.lineHeight() });
         let inset = field.textContainerInset();
-        let most = (line * LINES + inset.top + inset.bottom).max(TARGET);
+        let high = |lines: f64| line * lines + inset.top + inset.bottom;
+        let column = parts.bar.superview();
+        let share = column.map_or(0., |column| column.bounds().size.height * SHARE);
+        let most = high(LINES).min(share).max(high(1.)).max(TARGET);
         let height = wanted.clamp(TARGET, most).ceil();
         if parts.height.constant() != height {
             parts.height.setConstant(height);
@@ -715,6 +848,8 @@ impl Talk {
                 speech::say(words, self.mtm());
             }
         };
+        // A line above them can come or go too.
+        parts.touches.before();
         let status = ivars.view.borrow().status.clone();
         let is_new = parts.status.say(status.as_deref());
         say(status.as_ref(), is_new);
@@ -794,9 +929,10 @@ impl Talk {
         let ivars = self.ivars();
         let Some(parts) = self.parts() else { return };
         let (old, new) = (ivars.keys.borrow().clone(), ivars.latest.borrow().clone());
-        if old == new || self.is_scrolling() {
+        if old == new || parts.touches.holds() || self.is_scrolling() {
             return;
         }
+        parts.touches.before();
         let was_behind = ivars.behind.replace(app::has_newer(&ivars.room));
         let reading = if old.is_empty() {
             let place = app::reading(&ivars.room);
@@ -907,14 +1043,25 @@ impl Talk {
         self.seen().is_none_or(|(_, bottom)| end - bottom < TARGET)
     }
 
+    /// They wanted to go there themselves.
+    fn has_gone(&self) {
+        if let Some(parts) = self.parts() {
+            parts.touches.moved();
+        }
+    }
+
     fn follow_hints(&self) {
         for hint in app::moves(&self.ivars().room) {
             match hint {
                 Hint::Show(_, id) => {
                     self.go(Some((id, 0.)));
+                    self.has_gone();
                     self.focus(id);
                 }
-                Hint::End(_) => self.go(None),
+                Hint::End(_) => {
+                    self.go(None);
+                    self.has_gone();
+                }
                 Hint::Write(_) => {
                     self.ivars().writes.set(true);
                     app::soon();
@@ -926,7 +1073,7 @@ impl Talk {
                 }
                 // `App::draw` has done these itself: it opens the store's page, and has 1.x's
                 // files and sign-ins removed.
-                Hint::Store | Hint::Leave1x { .. } => {}
+                Hint::Store | Hint::Leave1x { .. } | Hint::Forget1x { .. } => {}
                 Hint::Say(_)
                 | Hint::Copy(_)
                 | Hint::CopySecret(_)
@@ -940,6 +1087,8 @@ impl Talk {
                 | Hint::Choose(..)
                 | Hint::Microphone
                 | Hint::Camera
+                | Hint::Float
+                | Hint::Screen
                 | Hint::Cue(..)
                 | Hint::Tick
                 | Hint::KeepCalls(_)

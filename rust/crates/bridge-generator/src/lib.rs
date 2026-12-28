@@ -33,6 +33,7 @@ const LONG: Type = Type("long", "jlong");
 const TEXT: Type = Type("java.lang.CharSequence", "JCharSequence");
 const BUNDLE: Type = Type("android.os.Bundle", "Bundle");
 const VIEW: Type = Type("android.view.View", "View");
+const TOUCH: Type = Type("android.view.MotionEvent", "MotionEvent");
 const GROUP: Type = Type("android.view.ViewGroup", "ViewGroup");
 
 struct Param {
@@ -60,12 +61,16 @@ const fn skip(ty: Type, name: &'static str) -> Param {
 }
 
 struct Method {
+    /// Nothing for what only the class's own `fixed` Java calls.
     visibility: &'static str,
     returns: Option<Type>,
     name: &'static str,
     params: &'static [Param],
     /// Run the parent's method first.
     inherits: bool,
+    /// Run it last, and give back what it answers. If Rust answers too, then with whether that
+    /// was all, and the parent doesn't hear of it.
+    watches: Option<Type>,
 }
 
 /// A callback that returns nothing.
@@ -76,6 +81,7 @@ const fn event(name: &'static str, params: &'static [Param]) -> Method {
         name,
         params,
         inherits: false,
+        watches: None,
     }
 }
 
@@ -87,10 +93,11 @@ const fn question(returns: Type, name: &'static str, params: &'static [Param]) -
         name,
         params,
         inherits: false,
+        watches: None,
     }
 }
 
-/// A protected step in an activity's life, which its parent takes too.
+/// A protected step, such as in an activity's life, which its parent takes too.
 const fn step(name: &'static str, params: &'static [Param]) -> Method {
     Method {
         visibility: "protected",
@@ -98,6 +105,31 @@ const fn step(name: &'static str, params: &'static [Param]) -> Method {
         name,
         params,
         inherits: true,
+        watches: None,
+    }
+}
+
+/// Something that the parent decides once Rust has seen it.
+const fn watch(answer: Type, name: &'static str, params: &'static [Param]) -> Method {
+    Method {
+        watches: Some(answer),
+        ..event(name, params)
+    }
+}
+
+/// The same, but nothing more happens if Rust says yes.
+const fn guard(name: &'static str, params: &'static [Param]) -> Method {
+    Method {
+        watches: Some(BOOLEAN),
+        ..question(BOOLEAN, name, params)
+    }
+}
+
+/// What the `fixed` Java of a class asks Rust, by its native name. Android knows nothing of it.
+const fn ask(returns: Type, name: &'static str, params: &'static [Param]) -> Method {
+    Method {
+        visibility: "",
+        ..question(returns, name, params)
     }
 }
 

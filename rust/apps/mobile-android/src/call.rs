@@ -23,6 +23,7 @@ use crate::{
     android::*,
     app::{self, App},
     model::voice::{Choice, Output, next, output_name, sound},
+    screen,
     voice::{self, notification, output, tidy},
 };
 
@@ -34,9 +35,10 @@ const CHANNEL: &str = "calls";
 pub const OPEN: &str = "call";
 // What the service is told, by the app and by the buttons of the notification.
 const BEGIN: &str = "call-begin";
-const MUTE: &str = "call-mute";
-const UNMUTE: &str = "call-unmute";
-const LEAVE: &str = "call-leave";
+pub const MUTE: &str = "call-mute";
+pub const UNMUTE: &str = "call-unmute";
+const UNSHARE: &str = "call-unshare";
+pub const LEAVE: &str = "call-leave";
 
 // Which question an answer is for.
 const ASKS_MICROPHONE: jint = 2;
@@ -44,6 +46,8 @@ const ASKS_NOTIFICATIONS: jint = 3;
 const ASKS_CAMERA: jint = 4;
 const ASKS_PHOTO: jint = 5;
 
+/// What others see while the phone's screen is shared.
+const SHARES: &str = "Others see your screen.";
 const REFUSED: &str = "Android didn’t let the call begin. Open Aulora and try again.";
 const INTERRUPTED: &str = "Something else has the sound now.";
 
@@ -85,12 +89,14 @@ struct Notice {
     mute: Option<bool>,
     /// Whether the service may use the microphone.
     records: bool,
+    /// Whether it records the screen, or is about to.
+    shares: bool,
 }
 
 impl Notice {
     /// `allowed` says whether the app may use the microphone. Without that, nobody can be asked
     /// from a notification, so it has no button for it.
-    fn of(call: &Call, allowed: bool) -> Self {
+    fn of(call: &Call, allowed: bool, shares: bool) -> Self {
         let how = if call.is_interrupted {
             INTERRUPTED
         } else {
@@ -101,12 +107,13 @@ impl Notice {
             })
         };
         let transcript = call.transcript.map(|about| about.sentence);
-        let parts = [Some(how), transcript];
+        let parts = [shares.then_some(SHARES), Some(how), transcript];
         Self {
             title: call.title.clone(),
             text: parts.into_iter().flatten().collect::<Vec<_>>().join(" "),
             mute: allowed.then_some(!call.is_muted),
             records: allowed,
+            shares,
         }
     }
 
@@ -122,6 +129,9 @@ impl Notice {
             Some(true) => buttons.push(("Mute", MUTE)),
             Some(false) => buttons.push(("Unmute", UNMUTE)),
             None => {}
+        }
+        if self.shares {
+            buttons.push(("Stop sharing", UNSHARE));
         }
         buttons.push(("Leave call", LEAVE));
         let content = notification::Content {
@@ -139,13 +149,18 @@ impl Notice {
         let notice = self.build(env, service.as_ref())?;
         // Android 11 brought the type for the microphone, and Android 14 refuses it to an app
         // that may not use that. Whoever says no can still listen.
-        let kind = match (since(30), self.records) {
-            (false, _) => voice::FOREGROUND_SERVICE_TYPE_MANIFEST,
-            (true, false) => voice::FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-            (true, true) => {
-                voice::FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    | voice::FOREGROUND_SERVICE_TYPE_MICROPHONE
+        let kind = if since(30) {
+            let mut kind = voice::FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+            if self.records {
+                kind |= voice::FOREGROUND_SERVICE_TYPE_MICROPHONE;
             }
+            if self.shares {
+                // Only after someone has allowed it, or Android 14 ends the app.
+                kind |= voice::FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+            }
+            kind
+        } else {
+            voice::FOREGROUND_SERVICE_TYPE_MANIFEST
         };
         service.start_foreground(env, NOTICE, &notice, kind)
     }
@@ -213,12 +228,13 @@ fn update(env: &mut Env, call: &Call) -> Result<()> {
         return Ok(());
     };
     let context: &Context = service.as_ref();
-    let new = Notice::of(call, is_allowed(env, context, voice::MICROPHONE)?);
+    let allowed = is_allowed(env, context, voice::MICROPHONE)?;
+    let new = Notice::of(call, allowed, screen::is_held());
     let old = HELD.with_borrow_mut(|held| held.as_mut()?.notice.replace(new.clone()));
     if old.as_ref() == Some(&new) {
         return Ok(());
     }
-    let shown = if old.is_some_and(|old| old.records == new.records) {
+    let shown = if old.is_some_and(|old| (old.records, old.shares) == (new.records, new.shares)) {
         new.build(env, context)
             .and_then(|notice| notification::show(env, context, NOTICE, &notice))
     } else {
@@ -244,6 +260,7 @@ pub fn began(env: &mut Env, id: jlong, service: &Service, intent: &Intent) -> Re
         BEGIN => return begin(env, id, service).map(|()| true),
         MUTE => Act::Mute(true),
         UNMUTE => Act::Mute(false),
+        UNSHARE => Act::Share(false),
         LEAVE => Act::Leave,
         _ => return Ok(false),
     };
@@ -262,13 +279,14 @@ fn begin(env: &mut Env, id: jlong, service: &Service) -> Result<()> {
     let call = app.as_ref().and_then(|app| current(app));
     let allowed = is_allowed(env, context, voice::MICROPHONE)?;
     let notice = match &call {
-        Some(call) => Notice::of(call, allowed),
+        Some(call) => Notice::of(call, allowed, screen::is_held()),
         // It has ended meanwhile, and Android wants to see a notification all the same.
         None => Notice {
             title: "Call".into(),
             text: "The call has ended.".into(),
             mute: None,
             records: false,
+            shares: false,
         },
     };
     let promoted = notice.promote(env, service);
@@ -475,6 +493,11 @@ fn tell_outputs(env: &mut Env, manager: &AudioManager) -> Result<()> {
     }
 }
 
+/// Whether one of Android's questions stands over the app. Going there isn't leaving it.
+pub fn is_asking() -> bool {
+    ASKS.get() || screen::is_asking()
+}
+
 /// Someone wants to be heard. Android asks once, and later only in its settings.
 pub fn ask_for_microphone(env: &mut Env, app: &Rc<App>, activity: &Activity) -> Result<()> {
     if is_allowed(env, activity.as_ref(), voice::MICROPHONE)? {
@@ -574,6 +597,8 @@ mod tests {
             is_muted: true,
             is_deafened: false,
             camera: None,
+            can_float: false,
+            screen: None,
             is_interrupted: false,
             wants_microphone: false,
             transcript: None,
@@ -587,14 +612,14 @@ mod tests {
 
     #[test]
     fn the_notification_says_whether_the_others_can_hear() {
-        let muted = Notice::of(&call(), true);
+        let muted = Notice::of(&call(), true, false);
         assert_eq!((muted.title.as_str(), muted.mute), ("general", Some(false)));
         assert_eq!(muted.text, "You’re muted.");
         let heard = Call {
             is_muted: false,
             ..call()
         };
-        let notice = Notice::of(&heard, true);
+        let notice = Notice::of(&heard, true, false);
         assert_eq!(notice.text, "The others can hear you.");
         assert_eq!(notice.mute, Some(true));
         // Nobody hears them during a phone call, whatever they chose.
@@ -602,12 +627,15 @@ mod tests {
             is_interrupted: true,
             ..heard
         };
-        assert_eq!(Notice::of(&waits, true).text, INTERRUPTED);
+        assert_eq!(Notice::of(&waits, true, false).text, INTERRUPTED);
+        // What others see comes first.
+        let shares = Notice::of(&call(), true, true);
+        assert_eq!(shares.text, "Others see your screen. You’re muted.");
     }
 
     #[test]
     fn whoever_refused_the_microphone_gets_no_button_that_does_nothing() {
-        let notice = Notice::of(&call(), false);
+        let notice = Notice::of(&call(), false, false);
         assert_eq!((notice.mute, notice.records), (None, false));
     }
 }

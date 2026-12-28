@@ -16,7 +16,7 @@ pub(super) fn close(memory: u64) -> io::Result<Guard> {
     // Last, because Landlock's calls aren't on the list.
     let seccomp = filter();
     Ok(Guard {
-        closed: landlock || seccomp,
+        closed: is_closed(&landlock, seccomp),
         memory: true,
         ends: seccomp,
     })
@@ -59,7 +59,13 @@ fn limit(memory: u64) -> io::Result<()> {
     Ok(())
 }
 
-fn landlock() -> bool {
+/// Whether nothing can be opened any more. The filter alone sees to that. Landlock does only with
+/// all of what is asked for here, which Linux has since 7.2: before, some connections stay open.
+fn is_closed(landlock: &RulesetStatus, seccomp: bool) -> bool {
+    seccomp || *landlock == RulesetStatus::FullyEnforced
+}
+
+fn landlock() -> RulesetStatus {
     let close = || -> Result<_, RulesetError> {
         Ruleset::default()
             .handle_access(AccessFs::from_all(ABI::V10))?
@@ -68,7 +74,7 @@ fn landlock() -> bool {
             .create()?
             .restrict_self()
     };
-    close().is_ok_and(|status| status.ruleset != RulesetStatus::NotEnforced)
+    close().map_or(RulesetStatus::NotEnforced, |status| status.ruleset)
 }
 
 /// What PDFium, the allocator and the end of a process need. None of them takes a name of
@@ -141,4 +147,22 @@ fn filter() -> bool {
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn filter() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_of_landlock_does_not_close_the_process() {
+        use RulesetStatus::{FullyEnforced, NotEnforced, PartiallyEnforced};
+        for (landlock, alone) in [
+            (NotEnforced, false),
+            (PartiallyEnforced, false),
+            (FullyEnforced, true),
+        ] {
+            assert_eq!(is_closed(&landlock, false), alone, "{landlock:?}");
+            assert!(is_closed(&landlock, true), "{landlock:?}");
+        }
+    }
 }

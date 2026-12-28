@@ -1,4 +1,5 @@
-//! One file for each part of the M7 trial, [`server`] and [`boards`] for the app with a real server,
+//! One file for each part of the M7 trial, [`server`], [`boards`], [`people`] and [`meetings`] for the
+//! app with a real server,
 //! and [`call`] for calls, which only a build with LiveKit has.
 
 mod accessibility;
@@ -7,19 +8,24 @@ mod boards;
 mod call;
 mod drive;
 mod lifecycle;
+mod meetings;
 mod people;
 mod reopen;
 mod server;
 mod timeline;
 mod typing;
 
-use std::time::Instant;
+use std::{
+    sync::{Mutex, PoisonError},
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
 use crate::{
     android::{Bundle, Instrumentation},
-    phone::{Outcome, Phone},
+    phone::{APP, Outcome, Phone},
 };
 
 type Check = fn(&Phone) -> Outcome;
@@ -52,6 +58,10 @@ const SERVER: &[(&str, Check)] = &[
         server::sends_a_photo,
     ),
     (
+        "server: a picture of the keyboard is sent without its place",
+        server::sends_from_the_keyboard,
+    ),
+    (
         "server: a title keeps its place with the largest text",
         server::keeps_the_title,
     ),
@@ -78,6 +88,14 @@ const SERVER: &[(&str, Check)] = &[
     (
         "boards: a lost board goes, and the words for it stay",
         boards::loses_it,
+    ),
+    (
+        "meetings: one comes, changes and goes, in the calendar too",
+        meetings::comes_and_goes,
+    ),
+    (
+        "meetings: one is planned, and a draft survives a restart",
+        meetings::plans,
     ),
     (
         "drive: a table is found by its name, and read",
@@ -117,13 +135,80 @@ const CALL: &[(&str, Check)] = &[
         "call: two people hear each other, also in the background",
         call::calls,
     ),
-    ("call: the other one’s camera is on the screen", call::sees),
+    (
+        "call: the other one’s camera is on the screen, and in a small window",
+        call::sees,
+    ),
     (
         "call: the phone’s own camera is seen, and goes off with the app",
         call::shows,
     ),
+    (
+        "call: the phone’s own screen is seen, also behind other apps",
+        call::shares,
+    ),
     ("call: one that comes in is answered", call::answers),
+    // Last, because it takes the longest and only measures.
+    (
+        "call: a screen that a browser shares is on the phone",
+        call::colors,
+    ),
 ];
+
+/// Each of these leaves out this step, such as what somebody else does meanwhile, and has to
+/// notice. One that fails before it gets there has shown nothing. They take long, so the workflow
+/// runs them only when somebody asks for it, once for each new check.
+const FAULTS: &[(&str, Check, &str)] = &[
+    (
+        "nobody is signed out without a yes",
+        server::signs_out,
+        "sign out",
+    ),
+    (
+        "nobody else's title is made up",
+        boards::two_write,
+        "board.update_card",
+    ),
+    (
+        "a board that nobody takes away stays",
+        boards::loses_it,
+        "board.share",
+    ),
+    (
+        "a meeting that nobody cancels stays",
+        meetings::comes_and_goes,
+        "meetings.cancel",
+    ),
+    ("no draft of a meeting is made up", meetings::plans, "type"),
+];
+
+/// The step that is left out now, and whether the check got there.
+static LEFT_OUT: Mutex<Option<(&str, bool)>> = Mutex::new(None);
+
+/// Whether this run leaves out this step, so that the check has to fail.
+fn leaves_out(step: &str) -> bool {
+    let mut left = LEFT_OUT.lock().unwrap_or_else(PoisonError::into_inner);
+    match left.as_mut() {
+        Some((own, is_reached)) if *own == step => {
+            *is_reached = true;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Runs a check without this step. It is good if the check says that something is wrong then.
+fn notices(phone: &Phone, check: Check, step: &'static str) -> Outcome<String> {
+    let left = || LEFT_OUT.lock().unwrap_or_else(PoisonError::into_inner);
+    *left() = Some((step, false));
+    let outcome = check(phone);
+    let is_reached = left().take().is_some_and(|(_, is_reached)| is_reached);
+    match outcome {
+        Err(why) if is_reached => Ok(why),
+        Err(why) => Err(format!("it never got to “{step}”: {why}")),
+        Ok(()) => Err(format!("it passed without “{step}”")),
+    }
+}
 
 const TRIAL: &[(&str, Check)] = &[
     (
@@ -234,21 +319,39 @@ pub fn run(
         "server" => SERVER,
         "call" => CALL,
         "trial" => TRIAL,
-        // Nothing to run counts as a failure below.
+        // Nothing to run counts as a failure below, and `FAULTS` run apart from these.
         _ => &[],
     };
     let phone = Phone::new(env, &instrumentation)?;
     let mut failed = 0;
-    for (name, check) in checks {
+    let faults = if suite == "faults" { FAULTS } else { &[] };
+    let all = checks.iter().map(|(name, check)| (*name, *check, None));
+    let faults = faults
+        .iter()
+        .map(|(name, check, step)| (*name, *check, Some(*step)));
+    let all: Vec<(&str, Check, Option<&'static str>)> = all.chain(faults).collect();
+    let total = all.len();
+    for (name, check, step) in all {
         let start = Instant::now();
-        let outcome = check(&phone);
+        // Why it failed is for a person, who can tell whether that is what the step is about.
+        let outcome = match step {
+            Some(step) => notices(&phone, check, step).map(|why| format!(", by “{why}”")),
+            None => check(&phone).map(|()| String::new()),
+        };
         let seconds = start.elapsed().as_secs();
         let line = match outcome {
-            Ok(()) => format!("PASS {name} ({seconds} s)\n"),
+            Ok(how) => format!("PASS {name} ({seconds} s){how}\n"),
             Err(error) => {
                 failed += 1;
                 let file = format!("/data/local/tmp/aulora-failure-{failed}.png");
                 let _ = phone.shell(&format!("screencap -p {file}"));
+                if suite != "trial" {
+                    // A question of Android's can lie over the app. Then Android takes a second to
+                    // clear it away, and ends whatever process the app has by that time, which
+                    // would be the next check's.
+                    let _ = phone.shell(&format!("pm clear {APP}"));
+                    sleep(Duration::from_secs(3));
+                }
                 format!("FAIL {name} ({seconds} s): {error}\n")
             }
         };
@@ -271,7 +374,6 @@ pub fn run(
     }
     let results = Bundle::new(env)?;
     let key = env.new_string("stream")?;
-    let total = checks.len();
     let passed = failed == 0 && total > 0;
     let summary = env.new_string(if passed {
         format!("\nALL {total} DEVICE CHECKS PASSED\n")

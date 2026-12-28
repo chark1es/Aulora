@@ -3,6 +3,7 @@
 mod alerts;
 mod arriving;
 mod board;
+mod calendar;
 mod calling;
 mod camera;
 mod channels;
@@ -15,6 +16,7 @@ mod lists;
 mod meetings;
 mod notes;
 mod own;
+mod own_screen;
 mod people;
 mod reacting;
 mod reading;
@@ -82,6 +84,9 @@ struct Phone {
     account: u64,
     socket: u64,
     ticks: u64,
+    /// Whether the time of day goes on too, as on every phone. Without it, only what counts
+    /// from a moment passes.
+    has_clock: bool,
     /// The last event that a test made up, of each stream. The connection takes a gap for a
     /// loss.
     seqs: BTreeMap<String, i64>,
@@ -99,6 +104,7 @@ impl Phone {
             stores,
             socket: socket(out),
             ticks: 0,
+            has_clock: false,
             seqs: BTreeMap::new(),
             out: vec![],
             errands: vec![],
@@ -151,10 +157,15 @@ impl Phone {
     }
 
     fn now(&self) -> Now {
-        later(self.ticks)
+        let mut now = later(self.ticks);
+        if self.has_clock {
+            now.unix += self.ticks as i64;
+        }
+        now
     }
 
     fn settle(&mut self, out: Vec<Do>) {
+        let now = self.now();
         self.out.extend(out);
         loop {
             let errands = self.client.errands();
@@ -175,14 +186,14 @@ impl Phone {
                         let (store, hands) = self.stores.get_mut(&account).unwrap();
                         let backs = hands.run(store, work);
                         let stored = Stored::Back { account, backs };
-                        let out = self.client.stored(stored, later(self.ticks));
+                        let out = self.client.stored(stored, now);
                         self.out.extend(out);
                     }
                     Errand::Remember { account, job } => {
                         let (store, _) = self.stores.get_mut(&account).unwrap();
                         if let Some(back) = job.run(store) {
                             let stored = Stored::Remembered(back);
-                            let out = self.client.stored(stored, later(self.ticks));
+                            let out = self.client.stored(stored, now);
                             self.out.extend(out);
                         }
                     }

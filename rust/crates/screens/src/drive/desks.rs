@@ -20,7 +20,7 @@ use aulora_storage::{Account as Owner, Store};
 
 use super::{
     Goes, Pane, Text,
-    adding::{Adding, Settled},
+    adding::{self, Adding, Settled},
     changing::{CLEANED, Doing, MOST_IN_NAME, known_name},
     google,
     loads::{Loads, State},
@@ -235,6 +235,8 @@ pub(crate) struct Desk {
     pub(super) adding: Adding,
     /// The copies that an earlier run left are looked through.
     has_swept: bool,
+    /// This person isn't in the workspace any more, and nothing of its files is here.
+    has_left: bool,
     old: BTreeMap<(Id, i64), Reading>,
     /// Open Google documents.
     docs: BTreeMap<Id, Reading>,
@@ -291,6 +293,7 @@ impl Desk {
             loads: Loads::default(),
             adding: Adding::default(),
             has_swept: false,
+            has_left: false,
             old: BTreeMap::new(),
             docs: BTreeMap::new(),
             deeds: BTreeMap::new(),
@@ -851,6 +854,17 @@ impl Desk {
         self.copying(Copying::KeepOnly(sources))
     }
 
+    /// Whether this person is in the workspace now.
+    pub fn belongs(&mut self, accounts: &mut Accounts, is_in: bool, now: Now) -> Outcome {
+        // Before that nobody knows what there is.
+        if is_in || self.has_left || !self.drive().is_ready() {
+            self.has_left &= !is_in;
+            return Outcome::default();
+        }
+        self.has_left = true;
+        self.call(accounts, now, |drive, now| drive.leave(now))
+    }
+
     // What an app loads.
 
     pub fn load(
@@ -1324,6 +1338,27 @@ impl Desks {
                 desk.carried(accounts, step, now)
             }
         }
+    }
+}
+
+impl Desks {
+    /// Whether this phone has something for Drive that the server doesn't have, and that goes with
+    /// the account: a file on its way, one that waits for an answer, or a change. Nothing until the
+    /// store has said what an earlier run left.
+    pub(crate) fn has_unsaved(&self, account: u64) -> Option<bool> {
+        let desk = self.of(account)?;
+        let is_sent = |own: &Going| matches!(own.stage, Stage::Done(_));
+        let uploads = desk.drive().uploads();
+        let mut coming = desk.adding.items();
+        let mut names = desk.names.iter();
+        let has = uploads.iter().any(|own| !is_sent(own))
+            || coming.any(|(_, item)| !matches!(item.state, adding::State::Lost(_)))
+            || !desk.acts.is_empty()
+            || names.any(|(file, name)| {
+                let known = desk.known(file).map(known_name);
+                known.as_ref() != Some(name)
+            });
+        (has || desk.drive().is_ready()).then_some(has)
     }
 }
 

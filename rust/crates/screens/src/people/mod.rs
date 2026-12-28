@@ -632,8 +632,8 @@ impl Client {
         let of = match self.panes.top()? {
             crate::Pane::People(pane) => pane.list(),
             crate::Pane::Channels(pane) => pane.list(),
-            crate::Pane::Drive(pane) => pane.list(),
             crate::Pane::Services(pane) => pane.list(),
+            crate::Pane::Drive(pane) => pane.list(),
             _ => None,
         };
         Some((*self.panes.here()?, of?))
@@ -740,6 +740,9 @@ impl Client {
                 match pane {
                     crate::Pane::People(pane) => pane.wants(&mut wanted),
                     crate::Pane::Channels(pane) => wanted.lists.extend(pane.list()),
+                    crate::Pane::Services(pane) => {
+                        self.wanted_by_services(account, pane, &mut wanted);
+                    }
                     crate::Pane::Drive(pane) => {
                         wanted.lists.extend(pane.list());
                         let file = pane.shared();
@@ -747,9 +750,6 @@ impl Client {
                         let file = desk.zip(file).and_then(|(desk, file)| desk.known(file));
                         let people = file.into_iter().flat_map(|file| &file.people);
                         wanted.people.extend(people.map(|own| own.user.clone()));
-                    }
-                    crate::Pane::Services(pane) => {
-                        self.wanted_by_services(account, pane, &mut wanted);
                     }
                     crate::Pane::Room(room) => {
                         wanted.people.extend(beside::authors(&self.rooms, room));

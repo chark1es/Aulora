@@ -2,19 +2,20 @@
 //! form with everything below its texts.
 
 use aulora_api::{
-    Id,
+    Code, Id,
+    access::Section,
     calendar::COPY_NOTICE,
     connections::{Access, Service},
     meetings::{Meeting, MeetingStatus, WaitingKind},
 };
 use aulora_client_connections::{
     day::{clock, local},
-    meeting::Door,
+    meeting::{Door, NOTE_FOR_ALL, Note},
     words::as_of,
 };
 
 use super::{
-    Act, Choose, Pane, Set, Text, may_plan, open,
+    Act, Choose, Pane, Set, Text, may_make_notes, may_plan, open,
     plan::{Plan, lasts, lead},
     profile,
     seen::{Seen, listed, unread},
@@ -23,9 +24,11 @@ use crate::{
     Numbers,
     asking::Ask,
     before::transcribed,
+    notes,
     paper::Paper,
     people::{choice, choice_state, face},
     rows::List,
+    sections::is_there,
     view::{Action, Button, Kind, Shape, Sign, Spot, View},
 };
 
@@ -71,7 +74,7 @@ impl Seen<'_> {
         }
     }
 
-    fn door(&self, one: &Meeting) -> Door {
+    pub(super) fn door(&self, one: &Meeting) -> Door {
         let planned = self.desk.services.meetings().planned();
         // One of the past ones isn't among them.
         let known = planned.door(&one.id, self.now);
@@ -177,11 +180,19 @@ impl Seen<'_> {
         let mut list = self.list(numbers, format!("meeting {id}"));
         let Some(one) = meetings.get(id) else {
             let mut view = listed("Meeting", None, list);
-            let waits = meetings.at().is_none() && services.is_online();
-            let status = match self.age() {
-                Some(age) => age,
-                None if waits || meetings.is_loading_past() => "Loading…".into(),
-                None => GONE.into(),
+            let search = meetings.search(id);
+            let problem = search.and_then(|search| search.problem());
+            // Nobody says whether there is none, or whether this person may not see it.
+            let is_refused = |code| matches!(code, Code::Denied | Code::NotFound);
+            let status = match (self.age(), problem) {
+                (Some(age), _) => age,
+                (None, None) => "Loading…".into(),
+                (None, Some(why)) if is_refused(why.code) => GONE.into(),
+                (None, Some(why)) => {
+                    let again = self.act(Act::Refresh);
+                    view.shape.buttons.push(Button::main(again, "Try again"));
+                    why.message.clone()
+                }
             };
             view.status = Some(status);
             return view;
@@ -202,6 +213,7 @@ impl Seen<'_> {
             list.heading("About");
             list.row("about", "", about);
         }
+        self.note(one, &mut list);
         self.at_door(one, &mut list);
         self.invited(one, &mut list);
         if is_live {
@@ -214,6 +226,30 @@ impl Seen<'_> {
         view.shape.buttons.extend(self.way_in(one, door));
         view.status = self.age();
         view
+    }
+
+    /// The way to its note, also once it is over. Whoever may see notes can read it without being
+    /// invited, and that stands there before the first word.
+    fn note(&self, one: &Meeting, list: &mut List<'_>) {
+        let sees = is_there(self.account, Section::Notes);
+        let Some(note) = Note::of(one, sees, may_make_notes(self.account)) else {
+            return;
+        };
+        let words = note.words();
+        match note {
+            Note::Open(id) => {
+                let to = notes::Act::Open(notes::Pane::Note(id));
+                let to = Action::Notes(self.account.number, to);
+                list.tap("note", words, "", to, "Open");
+            }
+            Note::Make if self.desk.makes_note() => {
+                list.row("note", words, "It is being made…");
+            }
+            Note::Make => {
+                let make = self.act(Act::MakeNote(one.id.clone()));
+                list.tap("note", words, NOTE_FOR_ALL, make, "Make");
+            }
+        }
     }
 
     fn place(&self, one: &Meeting, list: &mut List<'_>) {

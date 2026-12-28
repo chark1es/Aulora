@@ -232,7 +232,10 @@ fn constructor(stub: &Stub) -> String {
 fn java_method(stub: &Stub, method: &Method) -> String {
     let name = method.name;
     let visibility = method.visibility;
-    let returns = method.returns.map_or("void".into(), |ty| nested(ty.0));
+    let java = |ty: Option<Type>| ty.map_or("void".into(), |ty| nested(ty.0));
+    let returns = java(method.returns);
+    let answers = java(method.returns.or(method.watches));
+    let inherited = join(method.params.iter().map(|p| p.name.into()));
     let native = native_name(name);
     let declared = join(method.params.iter().map(java_param));
     let forwarded = || method.params.iter().filter(|p| p.forward);
@@ -252,22 +255,25 @@ fn java_method(stub: &Stub, method: &Method) -> String {
             .chain(forwarded().map(|p| p.name))
             .map(String::from),
     );
-    let mut out = format!("\n    @Override {visibility} {returns} {name}({declared}) {{\n");
+    let declaration = format!("    private static native {returns} {native}({native_params});\n");
+    if visibility.is_empty() {
+        return format!("\n{declaration}");
+    }
+    let mut out = format!("\n    @Override {visibility} {answers} {name}({declared}) {{\n");
     if method.inherits {
-        let inherited = join(method.params.iter().map(|p| p.name.into()));
         let _ = writeln!(out, "        super.{name}({inherited});");
     }
-    let give_back = if method.returns.is_some() {
-        "return "
-    } else {
-        ""
+    let _ = match (method.returns, method.watches) {
+        (Some(_), Some(_)) => {
+            writeln!(out, "        if ({native}({arguments})) return true;")
+        }
+        (Some(_), None) => writeln!(out, "        return {native}({arguments});"),
+        (None, _) => writeln!(out, "        {native}({arguments});"),
     };
-    let _ = write!(
-        out,
-        "        {give_back}{native}({arguments});\n    }}\n    \
-         private static native {returns} {native}({native_params});\n"
-    );
-    out
+    if method.watches.is_some() {
+        let _ = writeln!(out, "        return super.{name}({inherited});");
+    }
+    out + "    }\n" + &declaration
 }
 
 fn native_binding(stub: &Stub, method: &Method) -> String {

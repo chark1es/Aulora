@@ -13,6 +13,7 @@ use aulora_people::{People, name};
 use super::{Act, action, desks::Desk};
 use crate::{
     Numbers,
+    alerts::Allowed,
     rows::List,
     view::{Action, Shape, Spot, View},
 };
@@ -28,6 +29,9 @@ pub(super) struct Seen<'a> {
     pub is_here: bool,
     /// The call of this meeting, if it has one that this person can see.
     pub call: Option<&'a Call>,
+    /// Whether the system shows notices.
+    pub allowed: Allowed,
+    pub is_iphone: bool,
 }
 
 pub(super) fn listed(title: impl Into<String>, spot: Option<Spot>, list: List<'_>) -> View {

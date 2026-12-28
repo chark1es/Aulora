@@ -31,7 +31,7 @@ use aulora_storage::SqliteBackend;
 use jni::{
     Env,
     errors::{Error, Result},
-    objects::{JObjectArray, JString},
+    objects::{JObject, JObjectArray, JString},
     refs::{Global, Reference as _},
     sys::jint,
 };
@@ -51,6 +51,12 @@ const UNSAVED: &str = "Couldn’t save the file. This phone may have no room for
 pub enum Held {
     /// Another app has it.
     App(Global<Uri<'static>>),
+    /// The same, but this app may read it only as long as `_leave` is there: a picture of a
+    /// keyboard, or something that somebody dropped.
+    Lent {
+        address: Global<Uri<'static>>,
+        _leave: Global<JObject<'static>>,
+    },
     /// The camera app has just written it for this one. It goes as soon as it is read.
     Camera(PathBuf),
 }
@@ -448,12 +454,13 @@ impl Desk {
     /// Opens a file. A picture is read at once, for a small one that others see first.
     fn prepare(self: &Arc<Self>, chosen: &Chosen) -> std::result::Result<(About, Source), Lost> {
         let opened = match &chosen.from {
-            Held::App(from) => self.open(from),
+            Held::App(from) | Held::Lent { address: from, .. } => self.open(from),
             Held::Camera(path) => taken(path),
         };
         let (mut about, file) = opened.ok_or(Lost::Unreadable)?;
         let mime = about.mime.clone().unwrap_or_default();
-        let is_small = about.size.is_some_and(|size| size < LARGEST_PICTURE);
+        // Some keyboards don't say how large their pictures are. Then it shows while reading.
+        let is_small = about.size.is_none_or(|size| size < LARGEST_PICTURE);
         let mut from = Foreign {
             desk: self.clone(),
             key: (chosen.account, chosen.file),

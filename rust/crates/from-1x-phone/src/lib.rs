@@ -11,7 +11,10 @@ use aulora_from_1x::{Past, Places};
 mod android;
 mod choices;
 mod convert;
+mod gone;
 mod iphone;
+
+pub use gone::{forget, forget_again, returned};
 
 const PROFILES: &str = "aulora.profiles.v1";
 const ACTIVE: &str = "aulora.activeProfile.v1";
@@ -117,10 +120,18 @@ impl Store {
     }
 
     /// Nothing if 1.x was never here.
-    fn read(&self) -> Result<Option<Entries>, Problem> {
+    fn read(&self, wanted: fn(&str) -> bool) -> Result<Option<Entries>, Problem> {
         match self {
-            Self::Android(path) => android::read(path),
-            Self::Iphone(path) => iphone::read(path),
+            Self::Android(path) => android::read(path, wanted),
+            Self::Iphone(path) => iphone::read(path, wanted),
+        }
+    }
+
+    /// Removes every key that `goes`, and puts other values under the `new` ones.
+    fn change(&self, goes: &dyn Fn(&str) -> bool, new: &[(&str, String)]) -> Result<(), Problem> {
+        match self {
+            Self::Android(path) => android::change(path, goes, new),
+            Self::Iphone(path) => iphone::change(path, goes, new),
         }
     }
 }
@@ -138,10 +149,13 @@ pub fn find(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Left> {
     let is_read = read.try_exists()?;
     if !is_read {
         hand_over(store, theirs, ours)?;
+        // Somebody deleted their account while nobody could read the store.
+        gone::leave_out(ours)?;
     }
     let places = Places {
         data: Some(ours.to_owned()),
         web: store.trace(),
+        cache: None,
     };
     let past = Past::open(ours, &places)?;
     if !is_read {
@@ -200,7 +214,7 @@ pub fn leave(store: &Store, ours: &Path, messages: bool) -> io::Result<()> {
 /// If something can't be read now, or the files can't be written. Ask again at the next start,
 /// and don't look at the files before that.
 fn hand_over(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Found> {
-    let (entries, is_damaged) = match store.read() {
+    let (entries, is_damaged) = match store.read(is_wanted) {
         Ok(entries) => (entries, false),
         Err(Problem::Damaged) => (None, true),
         Err(Problem::NotNow(error)) => return Err(error),
@@ -280,11 +294,7 @@ fn copy(from: &Path, to: &Path, name: &str) -> io::Result<bool> {
 ///
 /// If they can still be there. Ask again at the next start.
 fn forget_sign_ins(store: &Store) -> io::Result<bool> {
-    let done = match store {
-        Store::Android(path) => android::forget(path),
-        Store::Iphone(path) => iphone::forget(path),
-    };
-    match done {
+    match store.change(&is_sign_in, &[]) {
         Ok(()) => Ok(true),
         Err(Problem::NotNow(error)) => Err(error),
         Err(Problem::Damaged) => Ok(false),

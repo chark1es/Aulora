@@ -218,6 +218,34 @@ jni::bind_java_type! {
 }
 
 jni::bind_java_type! {
+    pub PageScroll => "dev.spwnd.aulora.ui.PageScroll",
+    type_map = {
+        MotionEvent => "android.view.MotionEvent",
+        Context => "android.content.Context",
+        ScrollView => "android.widget.ScrollView",
+    },
+    is_instance_of = { ScrollView },
+    constructors { fn new(session: jlong, screen: jint, context: Context) },
+    native_methods {
+        static extern fn dispatch_touch_event {
+            sig = (session: jlong, screen: jint, touch: MotionEvent),
+            name = "nativeDispatchTouchEvent",
+            fn = callbacks::list::dispatch_touch_event,
+        },
+        static extern fn on_generic_motion_event {
+            sig = (session: jlong, screen: jint, touch: MotionEvent),
+            name = "nativeOnGenericMotionEvent",
+            fn = callbacks::list::on_generic_motion_event,
+        },
+        static extern fn on_scroll_changed {
+            sig = (session: jlong, screen: jint, top: jint, old_top: jint),
+            name = "nativeOnScrollChanged",
+            fn = callbacks::list::on_scroll_changed,
+        },
+    },
+}
+
+jni::bind_java_type! {
     pub ButtonListener => "dev.spwnd.aulora.ui.ButtonListener",
     type_map = {
         View => "android.view.View",
@@ -373,6 +401,24 @@ jni::bind_java_type! {
     },
     is_instance_of = { EditText },
     constructors { fn new(context: Context) },
+}
+
+jni::bind_java_type! {
+    pub MessageField => "dev.spwnd.aulora.ui.MessageField",
+    type_map = {
+        ClipData => "android.content.ClipData",
+        Context => "android.content.Context",
+        EditText => "android.widget.EditText",
+    },
+    is_instance_of = { EditText },
+    constructors { fn new(session: jlong, screen: jint, context: Context) },
+    native_methods {
+        static extern fn handed {
+            sig = (session: jlong, screen: jint, clip: ClipData, leave: JObject) -> jboolean,
+            name = "nativeHanded",
+            fn = callbacks::controls::handed,
+        },
+    },
 }
 
 jni::bind_java_type! {

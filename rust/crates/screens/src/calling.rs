@@ -2,7 +2,10 @@
 //! stage. `aulora-calls` runs the engine and has the words, and `aulora-client-calls` knows who
 //! stands where.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+};
 
 use aulora_account::{Account, Do, Now};
 use aulora_api::{
@@ -27,7 +30,8 @@ use crate::{
     before::way_in,
     camera::{Camera, Own, trouble},
     chat::Hint,
-    seeing::Seen,
+    own_screen::{self, OwnScreen},
+    seeing::{Seen, main},
     tuning::Tuning,
     view::{Action, Button, Face, Shape, View},
 };
@@ -63,8 +67,12 @@ pub enum Act {
     Camera(bool),
     /// The front camera instead of the one at the back, or the other way round.
     TurnAround,
+    /// Shows one picture in a small window, over everything.
+    Float,
     /// They want the camera on, although everyone will see what is behind them.
     Reveal,
+    /// Shows others the screen of this phone, once the system has asked, or stops that.
+    Share(bool),
 }
 
 /// A call that someone hasn't answered yet. It lies over everything, in every workspace.
@@ -177,6 +185,11 @@ pub struct Call {
     pub is_deafened: bool,
     /// Nothing if this app has none.
     pub camera: Option<Camera>,
+    /// Whether there is a picture for a small window, this app can show one, and the workspace
+    /// lets it.
+    pub can_float: bool,
+    /// Whether one's own screen is shared. Nothing if this app or this person can't.
+    pub screen: Option<bool>,
     /// Something else has the sound. Nobody hears them, and what they chose stays.
     pub is_interrupted: bool,
     /// They want to be heard, and the system hasn't been asked for the microphone yet. It can
@@ -210,7 +223,25 @@ impl Call {
             (_, _, true) => "Muted",
             _ => "You’re in this call.",
         };
-        format!("{}. {how}", self.title)
+        // Whoever comes back to the app sees it at once, whatever else is happening.
+        let shares = if self.screen == Some(true) {
+            " Others see your screen."
+        } else {
+            ""
+        };
+        format!("{}.{shares} {how}", self.title)
+    }
+
+    /// Whether each button is where it was in `old`. The one that says "Unmute" now is still the
+    /// same. Otherwise others came by themselves, such as those of a question: see
+    /// [`Came`](crate::aim::Came).
+    pub fn keeps_buttons(&self, old: &Self) -> bool {
+        let kinds = |call: &Self| {
+            let all = call.buttons().into_iter();
+            all.map(|(act, _)| mem::discriminant(&act))
+                .collect::<Vec<_>>()
+        };
+        kinds(self) == kinds(old)
     }
 
     /// The buttons, the most important first. The app may draw them as signs with these names.
@@ -236,6 +267,13 @@ impl Call {
             .camera
             .filter(|_| self.state.is_none() || self.since.is_some());
         all.extend(camera.into_iter().flat_map(Camera::buttons));
+        if self.can_float {
+            all.push((Act::Float, "Small window"));
+        }
+        let screen = self
+            .screen
+            .filter(|_| self.state.is_none() || self.since.is_some());
+        all.extend(screen.map(own_screen::button));
         all.push((Act::Leave, "Leave call"));
         all
     }
@@ -248,6 +286,10 @@ pub(crate) struct Calling {
     pub tuning: Tuning,
     pub seen: Seen,
     pub camera: Own,
+    /// See [`Client::with_small_window`].
+    pub can_float: bool,
+    pub floats: bool,
+    pub screen: OwnScreen,
     stage: Stage,
     /// The system's answer, once it was asked.
     pub microphone: Option<bool>,
@@ -457,6 +499,7 @@ impl Client {
         }
         // The engine knows it from the answer already. The stream can say it later.
         let channel = snapshot.and_then(|call| Id::new(call.channel.as_ref()?.0.as_str()));
+        let stage = self.stage(account, &view);
         Some(Call {
             account: number,
             title: match self.meeting_in(number, &view) {
@@ -473,10 +516,12 @@ impl Client {
             },
             since: live.map(|live| live.started_at),
             people: people(account, &view),
-            stage: self.stage(account, &view),
+            can_float: calling.can_float && self.may_float() && main(&stage).is_some(),
+            stage,
             is_muted: view.media.muted,
             is_deafened: view.media.deafened,
             camera: calling.camera.describe(&view),
+            screen: calling.screen.describe(&view),
             is_interrupted: view.interrupted,
             wants_microphone: calling.wants,
             transcript: view.transcription.as_ref().map(|_| Transcript {
@@ -599,7 +644,9 @@ impl Client {
             Act::JoinMuted(on) => self.join_muted(*on),
             Act::Camera(on) => self.turn_camera(account, *on),
             Act::TurnAround => self.turn_around(),
+            Act::Share(on) => self.share_screen(account, *on),
             Act::Reveal => self.reveal(account),
+            Act::Float => self.hints.push(Hint::Float),
             Act::Mute(true) => {
                 self.calling.wants = false;
                 self.order(account, Command::Mute(true));
@@ -611,6 +658,7 @@ impl Client {
             Act::Leave => {
                 self.calling.wants = false;
                 self.calling.camera.forget();
+                self.calling.screen.forget();
                 self.order(account, Command::Leave);
                 self.close_call(account);
             }
@@ -820,6 +868,7 @@ impl Client {
         if on.is_none() {
             self.calling.wants = false;
             self.calling.camera.forget();
+            self.calling.screen.forget();
             self.panes.cut(|pane| *pane == Pane::Reveal);
         }
     }

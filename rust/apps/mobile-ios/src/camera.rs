@@ -275,9 +275,11 @@ fn known() -> Option<bool> {
         .then_some(status == AVAuthorizationStatus::Authorized)
 }
 
+/// The answer that comes on another thread, and who hears it.
+type Answer = (Receiver<bool>, fn(bool));
+
 thread_local! {
-    /// The answer that comes on another thread, and who hears it.
-    static ANSWER: RefCell<Option<(Receiver<bool>, fn(bool))>> = const { RefCell::new(None) };
+    static ANSWER: RefCell<Option<Answer>> = const { RefCell::new(None) };
 }
 
 fn answered() {

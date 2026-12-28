@@ -4,7 +4,9 @@
 //! An app switches them on with [`Client::use_notices`], and then does what
 //! [`Client::alerts`] says, after every call.
 
-use std::mem;
+mod ahead;
+
+use std::{collections::BTreeMap, mem};
 
 use aulora_account::{Accounts, Do, Now, Told};
 use aulora_api::{Id, access::Section, calls::DeclineCall, notifications::PushTarget};
@@ -16,6 +18,7 @@ use aulora_client_notices::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use self::ahead::Given;
 pub use crate::reach::Allowed;
 use crate::{
     Client, Pane, board,
@@ -36,6 +39,13 @@ pub enum Alert {
     Hide(String),
     /// Show it. Give the system its `id` and its `place` along, for [`Client::tapped`].
     Show(Box<Notice>),
+    /// Show it at this moment, in Unix milliseconds of this phone, also if the app is stopped by
+    /// then. A system may do so up to ten minutes early. One with the same ID replaces the one
+    /// before. Once it is due, leave it alone, also if the system is late, but don't show it
+    /// after [`Notice::until`]. A touch on it leads to [`Client::tapped`] as well.
+    Later(i64, Box<Notice>),
+    /// Forget what [`Alert::Later`] gave with this [`Notice::id`], and hide it if it is there.
+    TakeBack(String),
     /// What came of [`Client::woken`]. If it was shown, that is an [`Alert::Show`] too. If the
     /// system insists on something for every push, say only that there is something.
     Done(Option<Id>, Outcome),
@@ -71,6 +81,8 @@ struct Memory {
     known: Known,
     /// The sounds of 1.x were looked at. That happens once.
     has_sounds_of_1x: bool,
+    /// The reminders that the system has, by the IDs of their notices.
+    reminders: BTreeMap<String, Given>,
 }
 
 /// Something that someone touched before the accounts were here.
@@ -102,6 +114,11 @@ pub(crate) struct Alerts {
     /// The same when the app started, so it is on the disk.
     had_sounds_of_1x: bool,
     kept: Memory,
+    /// As in [`Memory`], and what the system got of them since the start.
+    reminders: BTreeMap<String, Given>,
+    given: BTreeMap<String, (i64, Notice)>,
+    /// Something happened that they may depend on.
+    looks: bool,
     out: Vec<Alert>,
     front: Vec<Front>,
     /// The accounts whose list is open.
@@ -148,6 +165,9 @@ impl Client {
             later: kept.later,
             has_sounds_of_1x: kept.has_sounds_of_1x,
             had_sounds_of_1x: kept.has_sounds_of_1x,
+            reminders: kept.reminders.clone(),
+            given: BTreeMap::new(),
+            looks: true,
             kept,
             out: vec![],
             front: vec![],
@@ -176,6 +196,7 @@ impl Client {
     pub fn allowed(&mut self, allowed: Allowed, now: Now) -> Vec<Do> {
         if let Some(alerts) = &mut self.alerts {
             alerts.reach.allowed = allowed;
+            alerts.looks = true;
         }
         self.after(vec![], now)
     }
@@ -441,6 +462,7 @@ impl Client {
         let Some(alerts) = &mut self.alerts else {
             return vec![];
         };
+        alerts.looks = true;
         let step = decide(&mut alerts.notices, &mut self.accounts);
         for id in step.hides {
             alerts.hide(id);
@@ -559,6 +581,7 @@ impl Client {
         for touch in touched {
             out.extend(self.touch(touch, now));
         }
+        self.remind_ahead(now);
         out.extend(self.keep_in_reach(now));
         out.extend(self.enter_answered(now));
         out.extend(self.stop_lingering(now));
@@ -687,6 +710,7 @@ impl Client {
             later: alerts.later,
             known: alerts.reach.known.clone(),
             has_sounds_of_1x: alerts.has_sounds_of_1x,
+            reminders: alerts.reminders.clone(),
         };
         if memory != alerts.kept {
             if let Ok(text) = serde_json::to_string(&memory) {
@@ -856,6 +880,10 @@ impl Client {
             }
             Place::Review { repository, number } => {
                 self.open_review(account, repository, *number);
+            }
+            Place::Own { route } => {
+                let pane = services::leads_to(route).map(Pane::Services);
+                self.panes.push(account, pane.unwrap_or(Pane::ForYou));
             }
             Place::Connections => {
                 self.panes

@@ -6,16 +6,28 @@ use std::cell::RefCell;
 use jni::{
     Env,
     errors::Result,
+    objects::JObject,
     refs::Global,
     sys::{jfloat, jint, jlong},
 };
 
 use crate::{
     Host,
-    android::{Button, OnApplyWindowInsetsListener, View, ViewGroup},
+    android::{Button, ClipData, OnApplyWindowInsetsListener, View, ViewGroup},
     diagnostics::Alive,
     widgets::{Back, Frame, Style, empty_row, set_text, show_if},
 };
+
+/// Who gets a touch on a list, once its screen has seen it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goes {
+    /// The rows, with everything in them.
+    ToRows,
+    /// The rows, but no link in their texts.
+    PastLinks,
+    /// Nobody. The rows get nothing more of it.
+    Nowhere,
+}
 
 /// Android's callbacks, for the screen whose views they come from. The defaults suit
 /// a screen without the control in question.
@@ -66,6 +78,15 @@ pub trait Screen {
         Ok(())
     }
 
+    /// Somebody pasted or dropped this into a [`Style::message_field`], or chose a picture on
+    /// their keyboard. A keyboard asks only once what the field takes, so this can also come
+    /// while nobody may add files.
+    /// False if it is words, with which Android does what it always does. The app may read the
+    /// files at least as long as `leave` is there, which can be null.
+    fn handed(&self, _: &mut Env, _: &ClipData, _: &JObject) -> Result<bool> {
+        Ok(false)
+    }
+
     fn rows(&self) -> usize {
         0
     }
@@ -100,13 +121,18 @@ pub trait Screen {
         Ok(())
     }
 
-    /// A finger on a list that asked for this, with [`List::watch_touches`]. `action` is a
-    /// value of `MotionEvent.ACTION_*`, and the place is in pixels. True if the rows should
-    /// get nothing more of this touch.
+    /// A finger on a list that asked for this, with [`List::watch_touches`], or on a [`Page`].
+    /// `action` is a value of `MotionEvent.ACTION_*`, and the place is in pixels.
     ///
     /// [`List::watch_touches`]: crate::widgets::List::watch_touches
-    fn touched(&self, _: &mut Env, _: &Host, _: jint, _: (jfloat, jfloat)) -> Result<bool> {
-        Ok(false)
+    /// [`Page`]: crate::widgets::Page
+    fn touched(&self, _: &mut Env, _: &Host, _: jint, _: (jfloat, jfloat)) -> Result<Goes> {
+        Ok(Goes::ToRows)
+    }
+
+    /// Everything on a [`Page`](crate::widgets::Page) is further down now, by this many pixels.
+    fn page_scrolled(&self, _: &mut Env, _: jint) -> Result<()> {
+        Ok(())
     }
 
     fn laid_out(&self, _: &mut Env, _: &Host) -> Result<()> {

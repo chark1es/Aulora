@@ -21,6 +21,7 @@ use crate::{
     drive,
     files::Chore,
     input::Held,
+    known::Knows,
     notes,
     paper::{At, Page, Paper, Typing},
     people,
@@ -40,6 +41,7 @@ pub(crate) type Fits = fn(&Pane) -> bool;
 /// Those that this version has, in the order of their rows, with their names.
 const READY: &[(Section, &str, Opens)] = &[
     (Section::Meetings, "Meetings", services::open_meetings),
+    (Section::Calendar, "Calendar", services::open_calendar),
     (Section::Github, "GitHub", services::open_github),
     (Section::Board, "Boards", |account| {
         Action::Board(account, board::Act::Open(board::Pane::List))
@@ -152,12 +154,13 @@ pub(crate) struct Sections {
     pub people: people::Desks,
     pub threads: Threads,
     pub searches: Searches,
-    pub drive: drive::Desks,
     pub services: services::Desks,
+    pub known: Knows,
+    pub drive: drive::Desks,
 }
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 7] {
+    fn all(&self) -> [&dyn Part; 9] {
         [
             &self.board,
             &self.notes,
@@ -165,12 +168,13 @@ impl Sections {
             &self.people,
             &self.threads,
             &self.searches,
-            &self.drive,
             &self.services,
+            &self.known,
+            &self.drive,
         ]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 7] {
+    fn all_mut(&mut self) -> [&mut dyn Part; 9] {
         [
             &mut self.board,
             &mut self.notes,
@@ -178,8 +182,9 @@ impl Sections {
             &mut self.people,
             &mut self.threads,
             &mut self.searches,
-            &mut self.drive,
             &mut self.services,
+            &mut self.known,
+            &mut self.drive,
         ]
     }
 
@@ -190,8 +195,8 @@ impl Sections {
             Paper::Note(_) | Paper::NoteName(_) => &self.notes,
             Paper::Setting(..) => &self.setting,
             Paper::People(_) => &self.people,
-            Paper::Drive(_) => &self.drive,
             Paper::Services(_) => &self.services,
+            Paper::Drive(_) => &self.drive,
         }
     }
 
@@ -201,8 +206,8 @@ impl Sections {
             Paper::Note(_) | Paper::NoteName(_) => &mut self.notes,
             Paper::Setting(..) => &mut self.setting,
             Paper::People(_) => &mut self.people,
-            Paper::Drive(_) => &mut self.drive,
             Paper::Services(_) => &mut self.services,
+            Paper::Drive(_) => &mut self.drive,
         }
     }
 

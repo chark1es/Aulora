@@ -431,6 +431,122 @@ fn a_page_that_never_comes_is_given_up() {
 }
 
 #[test]
+fn a_channel_shows_its_files_also_to_whoever_has_not_joined_it() {
+    let mut phone = Phone::new();
+    let only = |right| json!(Permissions::of(&[right]).bits().to_string());
+    let mut ridge = channel("ridge", "text", 1);
+    ridge["joined"] = false.into();
+    ridge["permissions"] = only(Permission::ViewChannel);
+    // Its members see a private channel in any case, and read its files only with that right.
+    let mut secret = channel("secret", "text", 2);
+    secret["private"] = true.into();
+    secret["permissions"] = only(Permission::ReadHistory);
+    phone.hear(snapshot(
+        "workspace",
+        workspace(&[], &[ridge.clone(), secret]),
+    ));
+    phone.press("Drive");
+    assert!(!titles(&mut phone.client).contains(&"secret".to_owned()));
+    phone.press("ridge");
+    let can_add = |phone: &mut Phone| {
+        let buttons = view(&mut phone.client).shape.buttons;
+        buttons.iter().any(|button| button.label == "Add")
+    };
+    // Adding takes a right of its own, and a channel that is still in use.
+    assert!(!can_add(&mut phone));
+    ridge["permissions"] = json!(Permissions::ALL.bits().to_string());
+    phone.tell("workspace", "channel", ridge.clone());
+    assert!(can_add(&mut phone));
+    ridge["archived"] = true.into();
+    phone.tell("workspace", "channel", ridge);
+    assert!(!can_add(&mut phone));
+}
+
+/// What the phone keeps, apart from what is this person's own.
+fn kept_streams(phone: &Phone) -> BTreeSet<String> {
+    let own = BTreeSet::from(["user:mira"]);
+    let stores = phone.stores.values();
+    stores
+        .flat_map(|(store, _)| store.unauthorized("", &own))
+        .collect()
+}
+
+/// A phone that has read a message and a list of files in this private channel, and a file.
+fn with_a_secret() -> Phone {
+    let mut phone = Phone::new();
+    let may = json!(Permissions::ALL.bits().to_string());
+    let [mut general, mut secret] =
+        [("general", 0), ("secret", 1)].map(|(name, position)| channel(name, "text", position));
+    general["permissions"] = may.clone();
+    secret["permissions"] = may;
+    secret["private"] = true.into();
+    phone.hear(snapshot("workspace", workspace(&[], &[general, secret])));
+    phone.act(&Action::OpenChannel(phone.account, id("secret")));
+    let window = Window {
+        messages: vec![Message {
+            channel: id("secret"),
+            ..message(1, "theo")
+        }],
+        older: false,
+        newer: false,
+    };
+    let data = serde_json::to_value(ChannelSnapshot { window, read: 0 }).unwrap();
+    phone.hear(snapshot("chat:secret", data));
+    phone.drive(Act::Open(Of::List(Place::Channel(id("secret")))));
+    let mut plan = file("plan.txt", "text", "theo");
+    plan["place"] = json!({"kind": "channel", "id": "secret"});
+    phone.hear(snapshot(
+        "files:channel:secret",
+        page(std::slice::from_ref(&plan)),
+    ));
+    phone.press("plan.txt");
+    phone.answer(OPEN, opened(&plan));
+    phone.holds(&text("a secret"), 1);
+    phone.pass(5_000);
+    phone
+}
+
+#[test]
+fn whoever_was_removed_while_offline_keeps_nothing() {
+    let phone = with_a_secret();
+    assert!(!kept_streams(&phone).is_empty());
+    let mut phone = phone.again_without_network();
+    // The first answer says so, and there is no stream of the workspace that could end.
+    phone.hear(welcome());
+    phone.hear(snapshot("user:mira", user(false, &[], false)));
+    phone.pass(5_000);
+    assert_eq!(kept_streams(&phone), BTreeSet::new());
+    let mut phone = phone.again_without_network();
+    let shown = format!("{:?}", view(&mut phone.client));
+    assert!(!shown.contains("secret") && !shown.contains("Ridgeline"));
+}
+
+#[test]
+fn a_private_channel_that_was_lost_while_offline_goes_with_all_that_was_in_it() {
+    let phone = with_a_secret();
+    let of_it = |phone: &Phone| {
+        let all = kept_streams(phone).into_iter();
+        all.filter(|own| own.contains("secret")).count()
+    };
+    assert!(of_it(&phone) >= 2, "the messages and the list of files");
+    let mut phone = phone.again_without_network();
+    assert!(titles(&mut phone.client).contains(&"secret".to_owned()));
+    phone.hear(welcome());
+    phone.hear(snapshot("user:mira", user(true, &[], false)));
+    let mut general = channel("general", "text", 0);
+    general["permissions"] = json!(Permissions::ALL.bits().to_string());
+    phone.hear(snapshot("workspace", workspace(&[], &[general])));
+    // One question about all kept files goes out with each connection.
+    assert!(phone.answer("/v2/query/files.readable", json!([])));
+    phone.pass(5_000);
+    let shown = titles(&mut phone.client);
+    assert!(shown.contains(&"general".to_owned()) && !shown.contains(&"secret".to_owned()));
+    assert_eq!(of_it(&phone), 0);
+    let kept = kept_streams(&phone);
+    assert!(!kept.iter().any(|own| own.contains("plan")), "{kept:?}");
+}
+
+#[test]
 fn a_file_that_was_read_opens_without_a_connection() {
     let mut phone = Phone::new();
     phone.drive(Act::Open(Of::List(Place::Mine)));
@@ -441,13 +557,10 @@ fn a_file_that_was_read_opens_without_a_connection() {
     phone.holds(&text("one"), 1);
     phone.pass(5_000);
 
-    // The next run finds no server.
-    let (client, out) = one_account();
-    let stores = phone.stores.into_iter();
-    let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
-    let mut phone = Phone::before(client, &out, stores.collect());
-    phone.settle(out);
-    phone.drive(Act::Open(Of::List(Place::Mine)));
+    // The next run finds no server. Someone gets there from the lists of the workspace.
+    let mut phone = phone.again_without_network();
+    phone.press("Drive");
+    phone.press("My files");
     assert_eq!(titles(&mut phone.client), ["plan.txt"]);
     let old = "You’re offline, so this can be old.";
     assert_eq!(status(&mut phone.client), old);
@@ -745,6 +858,33 @@ fn whoever_goes_back_from_the_question_adds_nothing() {
 }
 
 #[test]
+fn whoever_signs_out_hears_of_files_that_are_not_in_drive_yet() {
+    const LOST: &str = "Files that aren’t in Drive yet will be lost.";
+    let asks = |phone: &mut Phone| {
+        phone.act(&Action::OpenAccount(phone.account));
+        let text = own::asks(phone, "Sign out");
+        phone.act(&Action::Back);
+        text
+    };
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let mine = Goes::New(FilePlace::Private);
+    phone.hand_over(&mine, "lake.jpg").unwrap();
+    assert!(asks(&mut phone).starts_with(LOST));
+    // With something else beside it, both are meant.
+    phone.write("Half a thought");
+    assert!(asks(&mut phone).starts_with("Whatever you haven’t sent or saved"));
+
+    // A file that waits for an answer is lost too.
+    let mut phone = Phone::new();
+    let file = phone.hand_over(&general(), "lake.jpg").unwrap();
+    let finding = PLACE;
+    phone.copied(Copied::Looked { file, finding });
+    assert_eq!(phone.title(), "Before others can see it");
+    phone.act(&Action::OpenAccount(phone.account));
+    assert!(own::asks(&mut phone, "Sign out").starts_with(LOST));
+}
+
+#[test]
 fn a_file_has_one_next_version_at_a_time() {
     let mut phone = Phone::new();
     phone.copying();
@@ -771,7 +911,7 @@ const DIRECTORY: &str = "/v2/query/people.directory";
 
 impl Phone {
     /// At the people who may use Mira's plan. Mal calls themselves what Theo is called.
-    fn shares(&mut self) -> Value {
+    fn sharing_plan(&mut self) -> Value {
         let plan = file("plan.txt", "text", "mira");
         self.about(&plan);
         self.press("Share");
@@ -814,7 +954,7 @@ impl Phone {
 #[test]
 fn a_file_goes_to_the_right_one_of_two_who_are_called_the_same() {
     let mut phone = Phone::new();
-    let mut plan = phone.shares();
+    let mut plan = phone.sharing_plan();
     let row = |name: &str, detail: &str| (name.to_owned(), detail.to_owned());
     let nobody = [
         row("Theo Park", "Account name: Mal Lory"),
@@ -883,7 +1023,7 @@ fn a_file_is_taken_back_from_one_and_stays_with_the_other() {
 #[test]
 fn a_refused_share_is_said_and_nobody_seems_to_have_the_file() {
     let mut phone = Phone::new();
-    phone.shares();
+    phone.sharing_plan();
     let before = phone.sharers();
     phone.lets("Theo Parker", "", "Can edit");
     phone.refuse("files.share", Code::Denied);

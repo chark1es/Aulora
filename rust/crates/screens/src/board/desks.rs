@@ -449,8 +449,8 @@ fn written(paper: &Paper) -> Option<&Text> {
         | Paper::NoteName(_)
         | Paper::Setting(..)
         | Paper::People(_)
-        | Paper::Drive(_)
-        | Paper::Services(_) => None,
+        | Paper::Services(_)
+        | Paper::Drive(_) => None,
     }
 }
 

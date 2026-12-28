@@ -218,8 +218,9 @@ pub fn explains_calls() {
 }
 
 /// Only with the largest letters, which `prove.sh` chooses. The bar has one height, so its title
-/// doesn't grow, but the two buttons beside it must leave it its place. The pictures are for
-/// people, because nothing here can tell whether a screen is easy to read.
+/// doesn't grow, but the two buttons beside it must leave it its place. In a conversation the
+/// field needs the whole width, also while someone writes. The pictures are for people, because
+/// nothing here can tell whether a screen is easy to read.
 pub fn keeps_the_title() {
     /// Higher than a row with one line in the usual letters, in points.
     const LARGE: f64 = 60.;
@@ -249,9 +250,27 @@ pub fn keeps_the_title() {
     app.begins(Kind::Row, CHANNEL).tap();
     app.contains(Kind::Row, FIRST).wait();
     keep("large-conversation");
+    let field = app.element(Kind::Area, "Message");
+    let send = app.element(Kind::Button, "Send");
+    let (place, below) = (field.frame(), send.frame());
+    // Most words fit in one line then.
+    assert!(place.size.width > 250., "the field is narrow: {place:?}");
+    assert!(
+        below.origin.y >= place.origin.y + place.size.height,
+        "Send isn't under the field: {place:?}, {below:?}"
+    );
     app.contains(Kind::Row, FIRST).tap();
     app.element(Kind::Row, "Reply").wait();
     keep("large-message");
+    // Only one screen, to the conversation.
+    way_back(&app).tap();
+    // More lines than there is room for, over the keyboard.
+    let words = once("The way over the ridge is open again, and the hut has room for all of us");
+    field.tap();
+    app.types(&words);
+    keep("large-writing");
+    send.tap();
+    app.contains(Kind::Row, &words).wait();
 }
 
 /// Apple's audit, on each of the screens above.

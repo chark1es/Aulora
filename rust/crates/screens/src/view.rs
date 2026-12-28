@@ -174,10 +174,10 @@ pub enum Action {
     /// Something about people, or about channels beside what is said in them.
     People(u64, people::Act),
     Channels(u64, channels::Act),
-    /// Something about files.
-    Drive(u64, drive::Act),
     /// Something about meetings, GitHub, or the accounts at other services.
     Services(u64, services::Act),
+    /// Something about files.
+    Drive(u64, drive::Act),
     /// Everything that waits for someone in a workspace.
     OpenForYou(u64),
     /// Where an entry of that leads, with its own ID. It is seen then.
@@ -253,15 +253,16 @@ pub enum Spot {
     Members(u64),
     Threads(u64),
     ForYou(u64),
-    /// Where files are found, a list of them, and one that is open.
-    Drive(u64),
-    Files(u64),
-    File(u64),
     Meetings(u64),
     /// The meetings that are over.
     Past(u64),
     GitHub(u64),
     Repositories(u64),
+    Calendar(u64),
+    /// Where files are found, a list of them, and one that is open.
+    Drive(u64),
+    Files(u64),
+    File(u64),
     /// Where something from another app goes.
     Sharing,
     /// Unsent messages of 1.x: this account's, or everybody's.
@@ -282,13 +283,14 @@ impl Spot {
             | Self::Members(number)
             | Self::Threads(number)
             | Self::ForYou(number)
+            | Self::Meetings(number)
+            | Self::Past(number)
+            | Self::GitHub(number)
+            | Self::Repositories(number)
+            | Self::Calendar(number)
             | Self::Drive(number)
             | Self::Files(number)
             | Self::File(number) => Some(number),
-            Self::Meetings(number)
-            | Self::Past(number)
-            | Self::GitHub(number)
-            | Self::Repositories(number) => Some(number),
             Self::Earlier(number) => number,
         }
     }
