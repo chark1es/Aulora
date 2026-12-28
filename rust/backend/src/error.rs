@@ -1,0 +1,123 @@
+use aulora_api::{Code, Failure};
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug)]
+pub enum Error {
+    /// Shown to the client.
+    Failure(Failure),
+    Database(sqlx::Error),
+    /// Logged on the server. The client learns only that it can try again.
+    Internal(anyhow::Error),
+}
+
+impl Error {
+    pub fn new(code: Code, message: impl Into<String>) -> Self {
+        Self::Failure(Failure {
+            code,
+            message: message.into(),
+            retry_after_ms: None,
+        })
+    }
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new(Code::Invalid, message)
+    }
+    pub fn denied() -> Self {
+        Self::new(Code::Denied, "You don't have permission to do that.")
+    }
+    pub fn not_found() -> Self {
+        Self::new(Code::NotFound, "That doesn't exist, or you can't see it.")
+    }
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::new(Code::Conflict, message)
+    }
+    pub fn sign_in() -> Self {
+        Self::new(Code::SignInRequired, "Sign in again to continue.")
+    }
+    pub fn rate_limited(retry_after_ms: u64) -> Self {
+        Self::Failure(Failure {
+            code: Code::RateLimited,
+            message: "You're doing that too often. Wait a moment and try again.".into(),
+            retry_after_ms: Some(retry_after_ms),
+        })
+    }
+
+    pub fn code(&self) -> Code {
+        match self {
+            Self::Failure(failure) => failure.code,
+            _ => Code::Unavailable,
+        }
+    }
+
+    /// The transaction lost to another one. Running it again from the start is safe.
+    pub(crate) fn lost_race(&self) -> bool {
+        matches!(self, Self::Database(sqlx::Error::Database(e))
+            if matches!(e.code().as_deref(), Some("40001" | "40P01")))
+    }
+
+    /// What the client may know. Anything internal is logged here, once.
+    pub fn into_failure(self) -> Failure {
+        let detail = match self {
+            Self::Failure(failure) => return failure,
+            Self::Database(e) => database_detail(&e),
+            Self::Internal(e) => format!("{e:#}"),
+        };
+        eprintln!("internal error: {detail}");
+        Failure {
+            code: Code::Unavailable,
+            message: "The server couldn't finish that. Try again.".into(),
+            retry_after_ms: None,
+        }
+    }
+}
+
+/// Postgres puts row values in `DETAIL`. They could be private, so only the
+/// code, the constraint and the primary message are logged.
+fn database_detail(e: &sqlx::Error) -> String {
+    match e {
+        sqlx::Error::Database(e) => format!(
+            "database {} {} {}",
+            e.code().unwrap_or_default(),
+            e.constraint().unwrap_or_default(),
+            e.message()
+        ),
+        other => format!("database {other}"),
+    }
+}
+
+impl From<sqlx::Error> for Error {
+    fn from(e: sqlx::Error) -> Self {
+        Self::Database(e)
+    }
+}
+impl From<anyhow::Error> for Error {
+    fn from(e: anyhow::Error) -> Self {
+        Self::Internal(e)
+    }
+}
+impl From<serde_json::Error> for Error {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Internal(e.into())
+    }
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let failure = self.into_failure();
+        let status = match failure.code {
+            Code::Invalid => StatusCode::BAD_REQUEST,
+            Code::SignInRequired => StatusCode::UNAUTHORIZED,
+            Code::Denied => StatusCode::FORBIDDEN,
+            Code::NotFound => StatusCode::NOT_FOUND,
+            Code::Conflict | Code::Expired => StatusCode::CONFLICT,
+            Code::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            Code::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        (status, Json(failure)).into_response()
+    }
+}

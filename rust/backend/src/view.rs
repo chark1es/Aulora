@@ -1,0 +1,43 @@
+use crate::{Caller, Error, Result, State};
+use serde_json::Value;
+use sqlx::{PgConnection, Postgres, Transaction};
+
+/// A read-only transaction that sees one moment, for one account.
+pub struct View {
+    pub tx: Transaction<'static, Postgres>,
+    pub state: State,
+    pub caller: Caller,
+    pub now: i64,
+}
+
+impl View {
+    /// Opens the snapshot and proves in it that the session is still good.
+    pub(crate) async fn open(state: &State, caller: &Caller) -> Result<Self> {
+        let now = state.now();
+        let mut tx = state.pool().begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        caller.again(&mut tx, now, false).await?;
+        Ok(Self {
+            tx,
+            state: state.clone(),
+            caller: caller.clone(),
+            now,
+        })
+    }
+
+    pub fn db(&mut self) -> &mut PgConnection {
+        &mut self.tx
+    }
+}
+
+pub async fn query(state: &State, caller: &Caller, name: &str, args: Value) -> Result<Value> {
+    let run = *state
+        .registry()
+        .queries
+        .get(name)
+        .ok_or_else(|| Error::invalid("This server doesn't know that query."))?;
+    let mut view = View::open(state, caller).await?;
+    run(&mut view, args).await
+}

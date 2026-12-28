@@ -1,0 +1,65 @@
+//! What every feature relies on: accounts, receipts, streams and jobs.
+use crate::{Job, Module, Result, Run};
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// Twice an epoch and more, so that no operation outlives its receipt.
+const KEEP_MS: i64 = 31 * DAY_MS;
+const BATCH: i64 = 5_000;
+
+#[derive(Serialize, Deserialize)]
+struct Prune {}
+
+impl Job for Prune {
+    const KIND: &'static str = "core.prune";
+    const EVERY: Option<Duration> = Some(Duration::from_secs(60 * 60));
+
+    fn periodic() -> Option<Self> {
+        Some(Self {})
+    }
+
+    async fn run(self, run: &Run) -> Result<()> {
+        let now = run.state.now();
+        for (sql, before) in [
+            (
+                "DELETE FROM receipts WHERE ctid = ANY(ARRAY(
+                    SELECT ctid FROM receipts WHERE created_at < $1 LIMIT $2))",
+                now - KEEP_MS,
+            ),
+            (
+                "DELETE FROM stream_events WHERE ctid = ANY(ARRAY(
+                    SELECT ctid FROM stream_events WHERE created_at < $1 LIMIT $2))",
+                now - KEEP_MS,
+            ),
+            (
+                "DELETE FROM rate_limits WHERE ctid = ANY(ARRAY(
+                    SELECT ctid FROM rate_limits WHERE at < $1 LIMIT $2))",
+                now - DAY_MS,
+            ),
+        ] {
+            loop {
+                let done = sqlx::query(sql)
+                    .bind(before)
+                    .bind(BATCH)
+                    .execute(run.state.pool())
+                    .await?;
+                if done.rows_affected() < BATCH as u64 {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn module() -> Module {
+    Module::new()
+        .migration(
+            100,
+            "identity",
+            include_str!("../migrations/0100_identity.sql"),
+        )
+        .migration(300, "core", include_str!("../migrations/0300_core.sql"))
+        .job::<Prune>()
+}
