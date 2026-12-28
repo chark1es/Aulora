@@ -15,6 +15,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use backup::space;
 pub use doctor::watch_calls;
 pub(crate) use doctor::{Effort, Finding, Level, encryption, examine};
 pub(crate) use jobs::{Queue, requeue};
@@ -48,6 +49,11 @@ pub fn module() -> Module {
             1603,
             "nights",
             include_str!("../../migrations/1603_nights.sql"),
+        )
+        .migration(
+            1604,
+            "recovery",
+            include_str!("../../migrations/1604_recovery.sql"),
         )
         .kept("host_updates")
         .query::<Backups>()

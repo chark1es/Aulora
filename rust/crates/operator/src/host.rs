@@ -59,6 +59,15 @@ pub fn download(machine: &dyn Machine, args: &[&str]) -> anyhow::Result<()> {
     machine.show(args)
 }
 
+/// Makes sure that an image is on this machine, also without a network if it is already.
+pub fn have(machine: &dyn Machine, image: &str) -> anyhow::Result<()> {
+    let here = ["image", "inspect", "--format", "{{.Id}}", image];
+    if machine.docker(&here, None).is_ok() {
+        return Ok(());
+    }
+    download(machine, &["pull", "--quiet", image])
+}
+
 pub struct Host {
     folder: PathBuf,
 }

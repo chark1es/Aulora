@@ -106,6 +106,9 @@ jobs:
           . deploy/test/wait.sh
           wait_for_container deploy-pg docker exec deploy-pg pg_isready -h 127.0.0.1 -U postgres
           cargo test -p aulora-backend --lib --locked --no-fail-fast -- operations installation
+          # In a process of its own, because it measures that.
+          cargo test -p aulora-backend --lib --locked -- --ignored --exact --nocapture \
+            operations::backup::tests::the_lists_of_a_backup_take_what_the_guide_says
       - name: Bundle two stand-ins for the web client
         working-directory: rust/web
         run: |

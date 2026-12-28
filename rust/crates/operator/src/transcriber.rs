@@ -105,10 +105,7 @@ pub(crate) fn ready<'a>(
         folder,
         progress: &|_| {},
     };
-    ensure!(
-        !updater.interrupted()?,
-        "an update was interrupted. Run auloractl resume first"
-    );
+    updater.undisturbed()?;
     Ok(updater)
 }
 
