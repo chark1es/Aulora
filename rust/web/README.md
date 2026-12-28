@@ -256,7 +256,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: the list of transcripts | 19 kB (now 18 kB) |
 | Later: settings for transcripts | 17 kB (now 16 kB) |
 | Later: what the parts of meetings share | 52 kB (now 50 kB) |
-| Later: what calls, their stage and meetings share | 80 kB (now 61 kB) |
+| Later: what calls, their stage and meetings share | 80 kB (now 77 kB) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
