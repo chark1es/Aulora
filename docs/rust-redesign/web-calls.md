@@ -175,7 +175,8 @@ turned on.
 - A device that isn't connected gives way to the system's own, and the dialog shows that.
 - The space bar talks only where it means nothing else. In 1.x it also took it from buttons, so nobody could press
   one with it. There is a button to hold as well, for phones and for whoever can't hold a key.
-- The others can't be made louder than they are, because a browser's player ends at 100 %. 1.x showed 200 %.
+- **Still missing:** making the others louder than they are. 1.x went to 200 %, by playing them through Web Audio.
+  Here a browser's own player plays them, and it ends at 100 %.
 
 So only two really hang on Q1: finding the person (6), and Hush (7), which Q8 decides first. The transcriber's
 runtime is Q1 as well, but on the server.

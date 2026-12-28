@@ -53,7 +53,8 @@ impl Switch {
 pub enum Level {
     /// Of the microphone, where 1 leaves it alone.
     Own,
-    /// Of everybody else. A browser can't play louder than 1.
+    /// Of everybody else. A browser's own player ends at 1, so what 1.x kept above it
+    /// counts as 1.
     Others,
     /// How loud something has to be to be sent. 0 sends everything.
     Gate,
