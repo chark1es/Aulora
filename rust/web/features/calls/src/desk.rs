@@ -8,8 +8,8 @@ use aulora_api::{
         LeaveCall, ReportConnected, SetMedia, StartCall, StayInCall,
     },
 };
-use aulora_client_calls::{Effect, Line as Number, Session, Target};
-use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status, Track};
+use aulora_client_calls::{Effect as Step, Line as Number, Session, Target};
+use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status, Track as Heard};
 use aulora_web_client::{StreamUpdate, Subscription, new_id};
 use aulora_web_shell::{Shell, pause};
 use aulora_web_storage::Turn;
@@ -285,7 +285,7 @@ impl Desk {
     }
 
     /// Lets the session decide, then does what it says.
-    pub fn act(self, decide: impl FnOnce(&mut Session, u64) -> Vec<Effect>) {
+    pub fn act(self, decide: impl FnOnce(&mut Session, u64) -> Vec<Step>) {
         let now = self.shell.live().clock();
         let effects = self
             .session
@@ -431,7 +431,14 @@ impl Desk {
             let opened = opening.await;
             // Only what is said about the present line is of interest.
             if self.microphone.get_value() == Some(number) {
-                self.trouble.set(opened.err().map(|error| trouble(&error)));
+                let found = opened.err().map(|error| trouble(&error));
+                self.trouble.update(|now| {
+                    // That nothing is heard has nothing to do with it.
+                    let deaf = matches!(now, Some(Trouble::Blocked | Trouble::Silent));
+                    if found.is_some() || !deaf {
+                        *now = found;
+                    }
+                });
             }
         });
     }
@@ -456,15 +463,15 @@ impl Desk {
         });
     }
 
-    fn carry_out(self, effect: Effect) {
-        match effect {
-            Effect::Enter {
+    fn carry_out(self, step: Step) {
+        match step {
+            Step::Enter {
                 ask,
                 target,
                 takeover,
             } => self.enter(ask, target, takeover),
-            Effect::Connect(number) => self.connect(number),
-            Effect::Disconnect(number) => {
+            Step::Connect(number) => self.connect(number),
+            Step::Disconnect(number) => {
                 self.with_line(number, |connection| connection.line.leave());
                 self.connections
                     .update_value(|all| all.retain(|one| one.number != number));
@@ -474,13 +481,13 @@ impl Desk {
                     self.trouble.set(None);
                 }
             }
-            Effect::Allow { line, identities } => {
+            Step::Allow { line, identities } => {
                 self.with_line(line, |connection| connection.line.allow(identities));
             }
-            Effect::Hold(_) => self.follow_media(),
-            Effect::StopCamera => self.each(|line| line.stop(Source::Camera)),
-            Effect::StopShare => self.each(|line| line.stop(Source::Share)),
-            Effect::SetMedia {
+            Step::Hold(_) => self.follow_media(),
+            Step::StopCamera => self.each(|line| line.stop(Source::Camera)),
+            Step::StopShare => self.each(|line| line.stop(Source::Share)),
+            Step::SetMedia {
                 call,
                 generation,
                 media,
@@ -496,14 +503,14 @@ impl Desk {
                 };
                 self.run(command, |_| {});
             }
-            Effect::Leave { call, generation } => {
+            Step::Leave { call, generation } => {
                 self.run(LeaveCall { call, generation }, |_| {});
             }
-            Effect::Decline(call) => self.run(DeclineCall { call }, |_| {}),
-            Effect::Stay { call, generation } => {
+            Step::Decline(call) => self.run(DeclineCall { call }, |_| {}),
+            Step::Stay { call, generation } => {
                 self.run(StayInCall { call, generation }, |_| {});
             }
-            Effect::Report { call, generation } => {
+            Step::Report { call, generation } => {
                 self.run(ReportConnected { call, generation }, |_| {});
             }
         }
@@ -667,7 +674,7 @@ impl Page for Listener {
     }
 
     // Who is muted comes from the server, with the list of people.
-    fn track(&self, _: &str, _: Source, _: Track) {}
+    fn track(&self, _: &str, _: Source, _: Heard) {}
 
     // The stage will show them.
     fn picture(&self, _: &str, _: Source, _: Option<&MediaStream>) {}

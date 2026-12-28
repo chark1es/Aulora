@@ -16,9 +16,9 @@ mod text;
 mod tone;
 
 pub use desk::{Names, Place as Room, begin};
-pub use line::{Engine, Line, Open, engine};
+pub use line::{Engine, Line, Open, Opening, engine};
 
-use aulora_api::Config;
+use aulora_api::{Config, Id};
 use aulora_web_client::Link;
 use aulora_web_shell::{Draw, Feature, Part, Place, Route, Shell, View};
 use leptos::{prelude::*, task::spawn_local};
@@ -35,7 +35,7 @@ impl Feature for Calls {
         None
     }
     fn home(&self) -> Route {
-        Route::Home
+        Route::Call(Id::new("call").expect("a valid ID"))
     }
     fn available(&self, config: &Config) -> bool {
         config.capabilities.iter().any(|name| name == CAPABILITY)

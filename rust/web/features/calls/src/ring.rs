@@ -1,5 +1,5 @@
 //! Somebody calls. It is said once, and the focus stays where it is.
-use crate::{desk::Desk, text, tone::Tone};
+use crate::{desk::Desk, tone::Tone};
 use aulora_api::{Id, calls::Call};
 use aulora_client_calls::Target;
 use leptos::prelude::*;

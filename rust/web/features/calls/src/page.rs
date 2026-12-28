@@ -5,10 +5,7 @@ use crate::{
     join::is_busy,
     text,
 };
-use aulora_api::{
-    Id,
-    calls::{Call, CallStatus, Participant},
-};
+use aulora_api::calls::{Call, CallStatus, Participant};
 use aulora_client_calls::Target;
 use aulora_web_shell::{Place, Route, Shell};
 use leptos::{prelude::*, task::spawn_local};
