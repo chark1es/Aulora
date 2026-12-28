@@ -1,12 +1,12 @@
-//! Names that are offered while someone types `@` or `#`.
+//! Names that are offered while someone types `@` or `#`. Which ones there are is in
+//! `aulora_conversation::naming`, for every client.
 
-use aulora_account::{Do, Lists, Now};
-use aulora_api::{Id, access::EVERYONE};
+use aulora_account::{Do, Now};
 use aulora_client_chat::{
-    Names,
     mentions::{Token, complete, suggest, token},
     text::{from_utf16, to_utf16},
 };
+use aulora_conversation::naming::{choices, nameable};
 
 use crate::{Client, chat::Room};
 
@@ -20,56 +20,6 @@ pub struct Offer {
     pub name: String,
     /// What it is, for a screen reader.
     pub kind: &'static str,
-}
-
-/// Whom and what a text can name, as far as this phone knows them. `people` are those who
-/// can read it, or everyone while that isn't known.
-pub(crate) fn names(lists: &Lists, people: Option<&[Id]>, everyone: bool) -> Names {
-    let readers = |id: &Id| people.is_none_or(|people| people.contains(id));
-    let own = |(id, name): (&Id, &str)| (id.clone(), name.to_owned());
-    let roles = lists.roles().iter();
-    let roles = roles.filter(|role| role.mentionable && role.id.as_str() != EVERYONE);
-    let channels = lists.channels();
-    let categories = lists.categories().iter();
-    Names {
-        people: lists
-            .people()
-            .filter(|(id, _)| readers(id))
-            .map(own)
-            .collect(),
-        roles: roles
-            .map(|role| own((&role.id, role.name.as_str())))
-            .collect(),
-        channels: channels
-            .filter_map(|channel| Some(own((&channel.id, channel.name.as_deref()?))))
-            .collect(),
-        categories: categories
-            .map(|category| own((&category.id, category.name.as_str())))
-            .collect(),
-        everyone,
-        here: everyone,
-    }
-}
-
-/// Everything that can stand after this mark.
-fn choices(names: &Names, mark: char) -> Vec<(&str, &'static str)> {
-    fn of<'a>(
-        list: &'a [(Id, String)],
-        kind: &'static str,
-    ) -> impl Iterator<Item = (&'a str, &'static str)> {
-        list.iter().map(move |(_, name)| (name.as_str(), kind))
-    }
-    if mark == '#' {
-        let channels = of(&names.channels, "channel");
-        return channels.chain(of(&names.categories, "category")).collect();
-    }
-    let people = of(&names.people, "person");
-    let mut all: Vec<_> = people.chain(of(&names.roles, "role")).collect();
-    if names.everyone {
-        all.push(("everyone", "all who can read this"));
-        all.push(("here", "all who are online"));
-    }
-    all
 }
 
 impl Client {
@@ -90,7 +40,7 @@ impl Client {
         };
         // Until it is known who can read this, a name could be somebody's who can't.
         let readers = Some(talk.readers().unwrap_or_default());
-        let names = names(lists, readers, self.may_call_everyone(room, now));
+        let names = nameable(lists, readers, self.may_call_everyone(room, now));
         let all = choices(&names, token.mark);
         let best = suggest(&token.query, all.iter().map(|one| one.0), OFFERED);
         let offer = |at: usize| Offer {

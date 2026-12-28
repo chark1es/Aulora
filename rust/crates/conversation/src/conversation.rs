@@ -878,7 +878,7 @@ impl Conversation {
         if self.caught_up || self.main.position(&message).is_some() {
             self.seek(message.clone(), &mut out);
         }
-        self.target = Some(message).filter(|_| !self.caught_up && !self.closed);
+        self.target = (!self.caught_up && !self.closed).then_some(message);
         self.finish(out, now)
     }
 

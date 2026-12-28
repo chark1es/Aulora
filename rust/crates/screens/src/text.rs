@@ -4,8 +4,7 @@
 use aulora_account::Lists;
 use aulora_api::{Id, chat::Mentions};
 use aulora_client_chat::{Block, Names, Span, markup, mentions::Named, text::to_utf16};
-
-use crate::naming;
+use aulora_conversation::naming::named;
 
 /// A part of a text, counted in UTF-16 units, as both phones do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,28 +77,6 @@ impl Paper<'_> {
     }
 }
 
-/// What a message names, under the names that they have now.
-fn names(lists: &Lists, mentions: &Mentions) -> Names {
-    let mut names = naming::names(lists, Some(&mentions.users), false);
-    names
-        .channels
-        .retain(|(id, _)| mentions.channels.contains(id));
-    names
-        .categories
-        .retain(|(id, _)| mentions.categories.contains(id));
-    // Also one that nobody may mention any more.
-    let roles = lists.roles().iter();
-    let roles = roles.filter(|role| mentions.roles.contains(&role.id));
-    Names {
-        roles: roles
-            .map(|role| (role.id.clone(), role.name.clone()))
-            .collect(),
-        everyone: mentions.everyone,
-        here: mentions.here,
-        ..names
-    }
-}
-
 /// The text of a message to draw, and its marks. An outer one comes before those inside it.
 pub(crate) fn draw(lists: &Lists, me: &Id, body: &str, mentions: &Mentions) -> (String, Vec<Mark>) {
     let mut paper = Paper {
@@ -108,7 +85,7 @@ pub(crate) fn draw(lists: &Lists, me: &Id, body: &str, mentions: &Mentions) -> (
         marks: vec![],
         me,
     };
-    for block in markup::parse(body, &names(lists, mentions)) {
+    for block in markup::parse(body, &named(lists, mentions)) {
         if !paper.text.is_empty() {
             paper.write("\n");
         }

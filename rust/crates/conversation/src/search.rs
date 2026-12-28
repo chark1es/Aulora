@@ -454,6 +454,7 @@ impl Search {
         Some(self.look(true))
     }
 
+    /// Whether [`Self::more`] finds something.
     pub fn has_more(&self) -> bool {
         self.end.is_some()
     }

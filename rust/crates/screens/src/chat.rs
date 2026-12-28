@@ -7,12 +7,14 @@ use aulora_api::{
     chat::{Message, System},
 };
 use aulora_client_chat::{Rights, Unsent, text::Unsendable, typing};
-use aulora_conversation::{Change, Conversation, Line, Now as Clock, Out, Place, Say, Slot, Talks};
+use aulora_conversation::{
+    Change, Conversation, Line, Now as Clock, Out, Place, Say, Slot, Talks, naming::nameable,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Client, Pane,
-    naming::{Offer, names},
+    naming::Offer,
     text::{self, Mark},
     view::{Action, Button, Row, Shape, View},
 };
@@ -641,7 +643,7 @@ impl Client {
         let everyone = self.may_call_everyone(room, now);
         let names = self
             .lists(room)
-            .map(|lists| names(lists, None, everyone))
+            .map(|lists| nameable(lists, None, everyone))
             .unwrap_or_default();
         let Some(id) = self.accounts.new_id() else {
             self.tell(NO_CHANCE);

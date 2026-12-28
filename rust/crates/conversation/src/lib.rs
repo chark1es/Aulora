@@ -8,6 +8,7 @@
 mod conversation;
 mod drawer;
 mod line;
+pub mod naming;
 mod post;
 mod search;
 mod shelf;
