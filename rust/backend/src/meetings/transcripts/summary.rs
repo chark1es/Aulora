@@ -220,7 +220,10 @@ impl Write {
             let user = format!("<<<TRANSCRIPT_DATA\n{text}\nTRANSCRIPT_DATA>>>");
             match send(state, next.writer, &system, &user).await {
                 Ok((answer, by)) => {
-                    partial.push(parse(&answer));
+                    let Some(part) = useful(parse(&answer)) else {
+                        return Ok(Outcome::Failed(EMPTY.into()));
+                    };
+                    partial.push(part);
                     model = by;
                 }
                 Err(e) => return Ok(Outcome::Failed(e)),
@@ -236,7 +239,10 @@ impl Write {
             );
             match send(state, next.writer, &merging(), &user).await {
                 Ok((answer, by)) => {
-                    partial = vec![parse(&answer)];
+                    let Some(whole) = useful(parse(&answer)) else {
+                        return Ok(Outcome::Failed(EMPTY.into()));
+                    };
+                    partial = vec![whole];
                     model = by;
                 }
                 Err(e) => return Ok(Outcome::Failed(e)),
@@ -390,6 +396,19 @@ fn clean(text: &str) -> String {
 fn cut(value: &Value, max: usize) -> String {
     let text = clean(value.as_str().unwrap_or_default());
     text.chars().take(max).collect::<String>().trim().to_owned()
+}
+
+const EMPTY: &str = "The summary service sent an answer without a summary.";
+
+/// Nothing if it says nothing about the call. A title alone doesn't, and must not take the
+/// place of a summary that somebody may have corrected.
+fn useful(summary: Summary) -> Option<Summary> {
+    let nothing = summary.overview.is_empty()
+        && summary.key_points.is_empty()
+        && summary.decisions.is_empty()
+        && summary.action_items.is_empty()
+        && summary.speaker_highlights.is_empty();
+    (!nothing).then_some(summary)
 }
 
 /// Reads what a model answered. It keeps what has the right shape and cuts what is

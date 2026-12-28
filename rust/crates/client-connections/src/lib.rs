@@ -5,6 +5,7 @@
 //! whoever calls says what time it is and how far its clocks are from UTC.
 
 pub mod calendar;
+pub mod card;
 pub mod connect;
 pub mod day;
 pub mod event;
