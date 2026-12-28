@@ -71,5 +71,10 @@ pub fn module() -> Module {
             include_str!("../migrations/0102_session_details.sql"),
         )
         .migration(300, "core", include_str!("../migrations/0300_core.sql"))
+        .migration(
+            301,
+            "keyed receipts",
+            include_str!("../migrations/0301_keyed_receipts.sql"),
+        )
         .job::<Prune>()
 }
