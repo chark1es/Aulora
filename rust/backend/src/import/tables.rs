@@ -82,7 +82,7 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("joinCodes", Behind("codes that have expired")),
     ("rateLimits", Behind("counters")),
     // Members, roles and channels.
-    ("members", Parts(&["access", "people"])),
+    ("members", Parts(&["access", "people", "files"])),
     ("memberRoles", Behind("a copy of what members already say")),
     ("roles", Parts(&["access"])),
     ("categories", Parts(&["access"])),
@@ -94,7 +94,7 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("inviteAllowlist", Parts(&["access"])),
     ("auditLog", Parts(&["access"])),
     // Conversations.
-    ("messages", Parts(&["chat"])),
+    ("messages", Parts(&["chat", "files"])),
     ("threadParticipants", Parts(&["chat"])),
     ("reactions", Parts(&["chat"])),
     ("readStates", Parts(&["chat"])),

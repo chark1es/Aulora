@@ -22,6 +22,7 @@ thrown away.
    | `AULORA_RETIRED_KEYS` | Older versions from a key manager |
    | `BETTER_AUTH_SECRET` | Opens the second factors. Remove it after the move |
    | `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
+   | `S3_*` | Where the new server keeps files. The bucket must exist. It needs room for all stored files, and may hold other things |
    | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
 4. Create a database that no server has started on. Set the
@@ -41,7 +42,12 @@ thrown away.
 Don't let Compose start the server between steps 4 and 6. A server that starts on the empty database
 makes it unusable for the import.
 
-**If it stops,** run the same command again. It continues after the last committed batch.
+**If it stops,** run the same command again. It continues after the last committed batch, or with the
+file that it was copying. Each start reads the whole export once before it goes on.
+
+**How long it takes** depends on the stored files. The import reads each of them three times and writes
+it once, and verification reads the export and the bucket again. It says how far it is after every 100
+files. A file is never held in memory as a whole, however large it is.
 
 **To go back before step 7,** stop the new server, drop its database and
 [unfreeze the old one](bridge-export.md#operator-procedure). What was written on the new server while
@@ -57,6 +63,7 @@ Nothing is written until all of this is right, and every problem is listed at on
 - the archive, each table and each stored file against the manifest
 - every key version, by opening real content with it, and `BETTER_AUTH_SECRET` with a second factor
 - an owner for each table, and an importer for each part of it
+- the file storage, if the export has stored files
 - an empty database, or one with an unfinished import of the same export.
 
 The server refuses to start on an import that is unfinished or unverified. Once it has started, the
@@ -92,7 +99,7 @@ Such a database never becomes a real server. To look at it, start the server wit
 - **IDs stay,** because the encryption is bound to them. `@everyone` becomes `everyone`. Other roles
   keep the name that members and overrides use, which is their key or else their ID.
 - **Nothing leaves the server.** An importer gets the database, the keys and the export. It can't queue
-  a job, send mail or make a request. Verification also fails if a session, a job or an event exists.
+  a job, send mail or make a request, except that files go to the server's own storage. Verification also fails if a session, a job or an event exists.
 - **Two answers for each permission.** Verification asks 2.0 what everyone may do in each channel. It
   compares that with a second copy of the 1.x rules, which reads the export and not the database.
 
@@ -139,6 +146,10 @@ impl Import for Reactions {
 - **Numbers** are floats in 1.x. Use `Ms` for times, `Whole` for counts and `Mask` for permissions.
 - **Sealed values** move as they are. `to.sealed` checks that one opens, and seals what 1.x had left
   open. Read stored files with `to.source().copy_object` on a blocking thread.
+- **Rows that take long** can have a transaction of their own, with `const BATCH: usize = 1`.
+- **Pictures and files.** `files` has made an attachment for each before you come. A profile names its
+  picture by `avatarStorageId`, a card its files by their IDs. Name `("files", "members")` or
+  `("files", "files")` in `AFTER` if you check that they are there.
 - **Work that was planned** in 1.x, such as opening a scheduled call, comes back from your own records
   once the server runs. An importer can't queue it.
 - If something should be compared as a whole, implement `Check` and add it with `.import_check`.
@@ -147,12 +158,12 @@ impl Import for Reactions {
 
 Done: accounts, passwords, providers, second factors, sign-in and mail settings, the workspace, its
 settings and owners, members, roles, overrides, categories, channels, conversations, bots' accounts and
-permissions, bans, invites, the audit log and the key registry.
+permissions, bans, invites, the audit log, the key registry, files with their bytes, which message has
+which files, profile pictures, the logo and the largest upload.
 
 | Feature | Still has to import |
 | --- | --- |
 | chat | `messages`, `threadParticipants`, `reactions`, `readStates`, `broadcastMentionJobs` |
-| files | `_storage`, `files`, the logo in `server`, the limits in `instanceSettings` |
 | people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs`, the push relay in `instanceSettings` |
 | meetings | `scheduledCalls`, `callGuestLinks`, `callGuestSessions`, `transcriptionSessions`, `transcriptSegments`, `transcriptionConfig` |
 | board | `kanbanBoards`, `kanbanCards`, `kanbanComments`, `kanbanActivity` |

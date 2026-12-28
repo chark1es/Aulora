@@ -24,10 +24,10 @@ use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
 /// As in 1.x.
-const DEFAULT_MAX: u64 = 25 * 1024 * 1024;
+pub(super) const DEFAULT_MAX: u64 = 25 * 1024 * 1024;
 /// The most that anybody can allow. A file's parts are counted in 32 bits, and a
 /// larger one would keep a backup busy for hours.
-const MOST: u64 = 16 * 1024 * 1024 * 1024;
+pub(super) const MOST: u64 = 16 * 1024 * 1024 * 1024;
 
 fn mebibytes(bytes: u64) -> String {
     format!("{} MB", bytes.div_ceil(1024 * 1024))

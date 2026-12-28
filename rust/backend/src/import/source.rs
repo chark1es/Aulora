@@ -1,6 +1,6 @@
 //! The export itself: its manifest, and the archive read piece by piece.
 //! `docs/rust-redesign/bridge-export.md` on the bridge's branch is the contract.
-use crate::Env;
+use crate::Settings;
 use anyhow::{Context as _, anyhow, bail};
 use aulora_crypto::{Keyring, Secret};
 use serde::Deserialize;
@@ -24,7 +24,7 @@ pub(super) const STORAGE: &str = "_storage";
 const CHUNK: usize = 64 * 1024;
 /// Far above what Convex stores in one document.
 const MAX_LINE: usize = 32 * 1024 * 1024;
-const BATCH_ROWS: usize = 500;
+pub(super) const BATCH_ROWS: usize = 500;
 const BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -293,7 +293,7 @@ pub struct Source {
     pub(super) manifest: Manifest,
     pub(super) keys: Arc<Keyring>,
     pub(super) auth_secret: Option<Secret>,
-    pub(super) env: Env,
+    pub(super) settings: Settings,
     objects: Mutex<Archive>,
 }
 
@@ -303,7 +303,7 @@ impl Source {
         digest: String,
         manifest: Manifest,
         keys: Arc<Keyring>,
-        env: Env,
+        settings: Settings,
     ) -> anyhow::Result<Self> {
         let path = directory.join(SNAPSHOT);
         Ok(Self {
@@ -312,8 +312,8 @@ impl Source {
             digest,
             manifest,
             keys,
-            auth_secret: env.get("BETTER_AUTH_SECRET").map(Secret::from),
-            env,
+            auth_secret: settings.env.get("BETTER_AUTH_SECRET").map(Secret::from),
+            settings,
         })
     }
 
@@ -332,14 +332,19 @@ impl Source {
         }
     }
 
-    /// Reads a table in batches on a thread of its own, from line `skip`. The
+    /// Reads a table on a thread of its own, from line `skip`, in batches of `rows`. The
     /// digest is checked again, so a changed archive ends in an error.
-    pub(super) fn batches(&self, table: &str, skip: u64) -> mpsc::Receiver<anyhow::Result<Batch>> {
+    pub(super) fn batches(
+        &self,
+        table: &str,
+        skip: u64,
+        rows: usize,
+    ) -> mpsc::Receiver<anyhow::Result<Batch>> {
         let (send, receive) = mpsc::channel(2);
         let expected = self.manifest.tables.get(table).cloned();
         let (path, table) = (self.path.clone(), table.to_owned());
         tokio::task::spawn_blocking(move || {
-            let result = read_batches(&path, &table, skip, expected, &send);
+            let result = read_batches(&path, &table, skip, rows, expected, &send);
             if let Err(e) = result {
                 // The reader may be gone already, and then nobody needs this.
                 drop(send.blocking_send(Err(e)));
@@ -353,6 +358,7 @@ fn read_batches(
     path: &Path,
     table: &str,
     skip: u64,
+    rows: usize,
     expected: Option<TableInfo>,
     send: &mpsc::Sender<anyhow::Result<Batch>>,
 ) -> anyhow::Result<()> {
@@ -371,7 +377,7 @@ fn read_batches(
         }
         size += text.len();
         lines.push((number, text.to_owned()));
-        if lines.len() == BATCH_ROWS || size >= BATCH_BYTES {
+        if lines.len() == rows || size >= BATCH_BYTES {
             let batch = Batch {
                 lines: std::mem::take(&mut lines),
             };

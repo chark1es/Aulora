@@ -9,7 +9,7 @@ use super::{
     },
     tables::{Plan, TABLES},
 };
-use crate::{Settings, keys};
+use crate::{Settings, attachments, keys};
 use anyhow::{Context as _, anyhow};
 use aulora_crypto::{
     Context, FactorError, FileHead, KeyState, Keyring, LegacyFactor, ProviderKind, Providers,
@@ -132,6 +132,12 @@ pub(super) async fn check(
     complete(&manifest, &mut problems);
     unclaimed(&manifest, options, plan, &mut problems);
     sign_in(&manifest, settings, &mut problems);
+    if manifest.storage.objects > 0
+        && plan.steps.iter().any(|entry| entry.table == STORAGE)
+        && let Some(problem) = attachments::import_problem(settings).await
+    {
+        problems.add(problem);
+    }
     let keyed = open_keys(&manifest, settings, &mut problems).await;
 
     let path = directory.join(SNAPSHOT);
@@ -157,9 +163,8 @@ pub(super) async fn check(
     let Some((providers, ring)) = keyed.filter(|_| problems.0.is_empty()) else {
         return Err(problems.into());
     };
-    let env = settings.env.clone();
     Ok(Checked {
-        source: Source::new(directory, digest, manifest, ring, env)?,
+        source: Source::new(directory, digest, manifest, ring, settings.clone())?,
         providers,
     })
 }

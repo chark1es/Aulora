@@ -27,10 +27,11 @@ use std::{
 /// One import or verification at a time on one database.
 const LOCK: i64 = 0x696d_706f_7274;
 /// What a migration writes by itself, and how to see that nobody used it.
-const SEEDED: [(&str, &str); 5] = [
+const SEEDED: [(&str, &str); 6] = [
     ("workspace", "id IS NOT NULL"),
     ("setup", "claimed_at IS NOT NULL OR token_hash IS NOT NULL"),
     ("attachment_limits", "max_bytes IS NOT NULL"),
+    ("attachment_import_name", "false"),
     ("file_gate", "restored OR NOT writes_open"),
     ("file_policy", "generation > 0"),
 ];
@@ -347,7 +348,7 @@ async fn copy(
         let tx = pool.begin().await?;
         Ok(Target::new(tx, source.clone(), settings.clock.now()))
     };
-    let mut batches = source.batches(table, position.unsigned_abs());
+    let mut batches = source.batches(table, position.unsigned_abs(), entry.batch);
     while let Some(batch) = batches.recv().await {
         let batch = batch?;
         let Some((last, _)) = batch.lines.last() else {
@@ -360,6 +361,13 @@ async fn copy(
             .map_err(plain)
             .with_context(|| format!("{feature} couldn't import {table}"))?;
         commit(to, entry, Some(next), fuse).await?;
+        // Each of these can take a while, so say that something happens.
+        if entry.batch == 1 && next % 100 == 0 {
+            eprintln!(
+                "{feature}: {table}, {next} of {}",
+                source.manifest.rows(table)
+            );
+        }
     }
     let mut to = target().await?;
     (entry.finish)(&mut to)
@@ -728,7 +736,7 @@ async fn compare(
 ) -> anyhow::Result<()> {
     let (feature, table) = (entry.feature, entry.table);
     let mut to = Target::new(pool.begin().await?, source.clone(), settings.clock.now());
-    let mut batches = source.batches(table, 0);
+    let mut batches = source.batches(table, 0, entry.batch);
     let mut seen = 0;
     while let Some(batch) = batches.recv().await {
         let batch = batch?;

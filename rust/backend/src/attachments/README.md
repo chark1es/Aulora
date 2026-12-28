@@ -81,20 +81,26 @@ An account that is deleted takes its unused uploads with it. What it shared stay
   used twice, and a store that already has the key refuses the write.
 - **Locks.** The policy first, then attachments by ID, then objects.
 
-## For the importer
+## The import from 1.x
 
-Every row of `files` in 1.x fits, with its ID and time, those of boards too. Each stored file becomes one
-part: `attachment_objects.record` is what its seal is bound to, the ID of the original upload, and that
-ID with `:thumb` for a preview. `size` is the length before sealing, `bytes` and `sha256` are those of
-the sealed object. Names keep the scopes of 1.x, so they aren't sealed again.
+[`import.rs`](import.rs) has the rows and [`import_bytes.rs`](import_bytes.rs) the bytes.
+[The guide](../../../../docs/rust-redesign/import.md) says how an import runs.
 
 | 1.x | `place`, `place_id` | Kept by |
 | --- | --- | --- |
-| `files.channelId` | `channel`, the channel | A row in `attachment_uses` for each message, and an empty `idle_since` |
-| `files.kanbanBoardId` | `board`, the board | The board. Its importer writes `board_files` and `card_files`. Here `idle_since` is the time of the import |
-| `members.avatarStorageId` | `profile`, the person | The profile. The attachment's ID is the storage ID. `idle_since` as for a board |
-| The logo | `workspace` | A row in `attachment_uses` for the holder `workspace`, `logo` |
-| Neither | `own` | Nothing. It is an unused upload, and goes a day later |
+| `files.channelId` | `channel`, the channel | A row in `attachment_uses` for each message that isn't deleted |
+| `files.kanbanBoardId` | `board`, the board | The board. Its importer writes `board_files` and `card_files` |
+| `members.avatarStorageId` | `profile`, the person | The profile, which people imports. The attachment has the ID of the stored file |
+| `server.logoStorageId` | `workspace` | A row in `attachment_uses` for the holder `workspace`, `logo`. The ID as for a picture |
+| Neither | `own` | Nothing. It is an unused upload, and goes a day after the server starts |
 
-Avatars and the logo weren't sealed in 1.x and have no row in `files`. The importer seals them, bound to
-the storage ID, and takes size and type from the stored object.
+- **First the rows, then the bytes.** Each stored file is one transaction. `attachment_imports` says
+  which attachment waits for it, and what became of it.
+- **Every file is sealed again, in parts of 4 MiB.** 1.x put one tag at the end of a file, so serving one
+  would mean holding all of it. The first reading checks the export's digest and that tag, the second
+  one opens the file. Names and the like keep their envelopes.
+- **An object's name** comes from the stored file and a random value of this database. A run that goes
+  on replaces what the last one left, and never touches what another database wrote to the same bucket.
+- **What 1.x couldn't open** is still named, without content. The report lists it.
+- **Until people is merged,** `places::shown` doesn't know profile pictures, and the sweep would take the
+  imported ones a day after the start. A real move needs every importer, so it can't happen before.

@@ -1,0 +1,676 @@
+//! Files of 1.x: what messages and cards carry, profile pictures and the logo. First
+//! the rows, then the bytes, one stored file at a time.
+use super::{
+    content,
+    import_bytes::{self, Found, Wanted},
+    places,
+    storage::Storage,
+    store::{self, BLURHASH, DIMENSIONS, MIME, NAME},
+    upload::{DEFAULT_MAX, MOST},
+};
+use crate::{
+    Error, Module, Result,
+    import::{Import, Ms, Old, Reference, Target, USER},
+};
+use aulora_api::{
+    Id,
+    attachments::{Place, Variant},
+};
+use aulora_crypto::Context;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+
+const FEATURE: &str = "files";
+const STORAGE: &str = "_storage";
+
+pub(super) fn importers(module: Module) -> Module {
+    module
+        .import::<Files>()
+        .import::<Messages>()
+        .import::<Avatars>()
+        .import::<Logo>()
+        .import::<Limits>()
+        .import::<Objects>()
+}
+
+/// Notes that an attachment waits for a stored file.
+async fn wait(
+    to: &mut Target,
+    storage: &str,
+    attachment: &str,
+    variant: Variant,
+    record: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO attachment_imports (storage_id, attachment_id, variant, record)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(storage)
+    .bind(attachment)
+    .bind(variant.as_str())
+    .bind(record)
+    .execute(to.db())
+    .await?;
+    Ok(())
+}
+
+fn ids<T>(rows: &[Old<T>]) -> Vec<Id> {
+    rows.iter().filter_map(|old| Id::new(&*old.id)).collect()
+}
+
+async fn found(to: &mut Target, ids: &[Id]) -> Result<HashMap<String, store::Row>> {
+    let rows = store::find(to.db(), ids).await?;
+    Ok(rows.into_iter().map(|r| (r.id.to_string(), r)).collect())
+}
+
+struct Files;
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileRow {
+    storage_id: String,
+    /// What the seal is bound to: the upload, which is gone.
+    sealed_storage_id: String,
+    uploader_id: String,
+    /// Whole, as every number of 1.x that counts something.
+    size_bytes: Ms,
+    name_ciphertext: Option<String>,
+    mime_ciphertext: Option<String>,
+    dimensions_ciphertext: Option<String>,
+    blurhash_ciphertext: Option<String>,
+    thumbnail_storage_id: Option<String>,
+    channel_id: Option<String>,
+    kanban_board_id: Option<String>,
+}
+
+impl FileRow {
+    fn place(&self) -> Result<Place> {
+        Ok(match (&self.kanban_board_id, &self.channel_id) {
+            (Some(board), _) => Place::Board(crate::stored_id(board.clone())?),
+            (None, Some(channel)) => Place::Channel(crate::stored_id(channel.clone())?),
+            (None, None) => Place::Own,
+        })
+    }
+}
+
+fn sealed(
+    to: &mut Target,
+    id: &str,
+    what: &str,
+    scope: store::Column,
+    value: Option<String>,
+) -> Result<Option<String>> {
+    let context = Context::new(scope);
+    value.map(|v| to.sealed(id, what, &context, v)).transpose()
+}
+
+impl Import for Files {
+    const FEATURE: &'static str = FEATURE;
+    const TABLE: &'static str = "files";
+    const REFERENCES: &'static [Reference] = &[
+        Reference::person("uploaderId"),
+        Reference::may("channelId", "access", "channels"),
+        Reference::may("kanbanBoardId", "board", "kanbanBoards"),
+    ];
+    type Row = FileRow;
+
+    async fn store(to: &mut Target, rows: Vec<Old<FileRow>>) -> Result<()> {
+        let now = to.now();
+        for old in rows {
+            let (id, row) = (old.id, old.row);
+            let place = row.place()?;
+            let uploader = crate::stored_id(row.uploader_id)?;
+            let (kind, key) = places::columns(&place, &uploader);
+            let name = sealed(to, &id, "its name", NAME, row.name_ciphertext)?;
+            let mime = sealed(to, &id, "its type", MIME, row.mime_ciphertext)?;
+            let size = sealed(to, &id, "its size", DIMENSIONS, row.dimensions_ciphertext)?;
+            let blur = sealed(to, &id, "its preview", BLURHASH, row.blurhash_ciphertext)?;
+            // Nothing uses it so far. Whatever does says so later.
+            sqlx::query(
+                "INSERT INTO attachments (id, uploader, place, place_id, state, size, name, mime,
+                    dimensions, blurhash, created_at, idle_since)
+                 VALUES ($1, $2, $3, $4, 'ready', $5, $6, $7, $8, $9, $10, $11)",
+            )
+            .bind(&id)
+            .bind(uploader.as_str())
+            .bind(kind)
+            .bind(key)
+            .bind(row.size_bytes.0.max(0))
+            .bind(name)
+            .bind(mime)
+            .bind(size)
+            .bind(blur)
+            .bind(old.created_at)
+            .bind(now)
+            .execute(to.db())
+            .await?;
+            let upload = row.sealed_storage_id;
+            wait(to, &row.storage_id, &id, Variant::Original, Some(&upload)).await?;
+            if let Some(preview) = row.thumbnail_storage_id {
+                let record = format!("{upload}:thumb");
+                wait(to, &preview, &id, Variant::Thumbnail, Some(&record)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn compare(to: &mut Target, rows: Vec<Old<FileRow>>) -> Result<()> {
+        let mut stored = found(to, &ids(&rows)).await?;
+        for Old {
+            id,
+            created_at,
+            row,
+        } in rows
+        {
+            let Some(new) = stored.remove(&id) else {
+                to.differs(&id, "the file is missing");
+                continue;
+            };
+            let same = |scope: store::Column, old: &Option<String>, new: &Option<String>| {
+                to.same_sealed(&Context::new(scope), old.as_deref(), new.as_deref())
+            };
+            let texts = same(NAME, &row.name_ciphertext, &new.name)
+                && same(DIMENSIONS, &row.dimensions_ciphertext, &new.dimensions)
+                && same(BLURHASH, &row.blurhash_ciphertext, &new.blurhash)
+                && (same(MIME, &row.mime_ciphertext, &new.mime) || settled(to, &row, &new));
+            let place = new.place == row.place()?;
+            if !texts || !place || new.uploader.as_str() != row.uploader_id {
+                to.differs(&id, "the file isn't the same");
+            }
+            if !new.ready || new.created_at != created_at {
+                to.differs(&id, "the file has another state or time");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether the type is the one that the bytes gave it.
+fn settled(to: &Target, old: &FileRow, new: &store::Row) -> bool {
+    let (keys, context) = (to.keys(), Context::new(MIME));
+    let open = |value: &Option<String>| {
+        let value = value.as_deref()?;
+        // What 1.x never sealed is there as it was.
+        let opened = keys.open_string(&context, value).ok();
+        opened.or_else(|| (!aulora_crypto::is_sealed(value)).then(|| value.to_owned()))
+    };
+    let declared = open(&old.mime_ciphertext).unwrap_or_default();
+    let detected = open(&new.detected);
+    open(&new.mime) == Some(content::settle(&declared, detected.as_deref()))
+}
+
+/// Which messages carry which files. Chat takes the messages themselves.
+struct Messages;
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageRow {
+    #[serde(default)]
+    attachment_ids: Vec<String>,
+    deleted_at: Option<Ms>,
+}
+
+impl MessageRow {
+    /// Each once, in their order. A deleted message has none.
+    fn files(self) -> Vec<String> {
+        if self.deleted_at.is_some() {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let mut files = self.attachment_ids;
+        files.retain(|file| seen.insert(file.clone()));
+        files
+    }
+}
+
+impl Import for Messages {
+    const FEATURE: &'static str = FEATURE;
+    const TABLE: &'static str = "messages";
+    const AFTER: &'static [(&'static str, &'static str)] = &[("chat", "messages")];
+    const REFERENCES: &'static [Reference] = &[Reference::may("attachmentIds", FEATURE, "files")];
+    type Row = MessageRow;
+
+    async fn store(to: &mut Target, rows: Vec<Old<MessageRow>>) -> Result<()> {
+        let messages: Vec<&str> = rows.iter().map(|old| old.id.as_str()).collect();
+        let kept = to.stored("chat", "messages", &messages).await?;
+        for old in rows {
+            let files = old.row.files();
+            if files.is_empty() || !kept.contains(&old.id) {
+                to.pass(&old.id);
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO attachment_uses (feature, holder, attachment_id, position)
+                 SELECT 'chat', $1, file, nth - 1 FROM unnest($2::text[])
+                    WITH ORDINALITY AS files(file, nth)",
+            )
+            .bind(&old.id)
+            .bind(&files)
+            .execute(to.db())
+            .await?;
+            sqlx::query("UPDATE attachments SET idle_since = NULL WHERE id = ANY($1)")
+                .bind(&files)
+                .execute(to.db())
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn compare(to: &mut Target, rows: Vec<Old<MessageRow>>) -> Result<()> {
+        for old in rows {
+            let held: Vec<String> = sqlx::query_scalar(
+                "SELECT attachment_id FROM attachment_uses WHERE feature = 'chat' AND holder = $1
+                 ORDER BY position",
+            )
+            .bind(&old.id)
+            .fetch_all(to.db())
+            .await?;
+            if held != old.row.files() {
+                to.differs(&old.id, "the message doesn't have the same files");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A picture that 1.x stored as it was, without a row of its own.
+async fn picture(
+    to: &mut Target,
+    storage: &str,
+    uploader: &str,
+    place: &Place,
+    created_at: i64,
+) -> Result<bool> {
+    let owner = crate::stored_id(uploader.to_owned())?;
+    let (kind, key) = places::columns(place, &owner);
+    let now = to.now();
+    let made = sqlx::query(
+        "INSERT INTO attachments (id, uploader, place, place_id, state, size, created_at,
+            idle_since)
+         VALUES ($1, $2, $3, $4, 'ready', 0, $5, $6) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(storage)
+    .bind(uploader)
+    .bind(kind)
+    .bind(key)
+    .bind(created_at)
+    .bind(now)
+    .execute(to.db())
+    .await?;
+    if made.rows_affected() == 0 {
+        return Ok(false);
+    }
+    wait(to, storage, storage, Variant::Original, None).await?;
+    Ok(true)
+}
+
+/// Profile pictures. People takes the profiles, and names each picture by the same ID.
+struct Avatars;
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MemberRow {
+    user_id: String,
+    avatar_storage_id: Option<String>,
+}
+
+impl Import for Avatars {
+    const FEATURE: &'static str = FEATURE;
+    const TABLE: &'static str = "members";
+    const AFTER: &'static [(&'static str, &'static str)] =
+        &[("identity", USER), ("identity", "bots")];
+    type Row = MemberRow;
+
+    async fn store(to: &mut Target, rows: Vec<Old<MemberRow>>) -> Result<()> {
+        let users: Vec<&str> = rows.iter().map(|old| old.row.user_id.as_str()).collect();
+        let people = to.people(&users).await?;
+        for Old {
+            id,
+            created_at,
+            row,
+        } in rows
+        {
+            let Some(avatar) = row.avatar_storage_id else {
+                to.pass(&id);
+                continue;
+            };
+            if !people.contains(&row.user_id) {
+                to.leave(&id, "it has a picture of someone whose account is gone");
+            } else if !picture(to, &avatar, &row.user_id, &Place::Profile, created_at).await? {
+                to.reject(&id, "its picture is already somebody else's");
+            }
+        }
+        Ok(())
+    }
+
+    async fn compare(to: &mut Target, rows: Vec<Old<MemberRow>>) -> Result<()> {
+        for Old { id, row, .. } in rows {
+            let avatar = row.avatar_storage_id.and_then(Id::new);
+            let wanted: Vec<Id> = avatar.into_iter().collect();
+            let kept = store::find(to.db(), &wanted).await?.pop();
+            let same = kept.is_some_and(|new| {
+                new.place == Place::Profile && new.uploader.as_str() == row.user_id
+            });
+            if !same {
+                to.differs(&id, "the profile picture isn't the same");
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Logo;
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerRow {
+    owner_id: String,
+    logo_storage_id: Option<String>,
+}
+
+impl Import for Logo {
+    const FEATURE: &'static str = FEATURE;
+    const TABLE: &'static str = "server";
+    const AFTER: &'static [(&'static str, &'static str)] = &[("access", "server")];
+    const REFERENCES: &'static [Reference] = &[Reference::person("ownerId")];
+    type Row = ServerRow;
+
+    async fn store(to: &mut Target, rows: Vec<Old<ServerRow>>) -> Result<()> {
+        for Old {
+            id,
+            created_at,
+            row,
+        } in rows
+        {
+            // Access has chosen the row that counts.
+            let workspace: Option<String> = sqlx::query_scalar("SELECT id FROM workspace")
+                .fetch_one(to.db())
+                .await?;
+            let Some(logo) = row
+                .logo_storage_id
+                .filter(|_| workspace.as_ref() == Some(&id))
+            else {
+                to.pass(&id);
+                continue;
+            };
+            if !picture(to, &logo, &row.owner_id, &Place::Workspace, created_at).await? {
+                to.reject(&id, "its logo is already somebody's picture");
+                continue;
+            }
+            sqlx::query("INSERT INTO attachment_uses VALUES ($1, $2, $3, 0)")
+                .bind(super::LOGO.feature)
+                .bind(super::LOGO.id)
+                .bind(&logo)
+                .execute(to.db())
+                .await?;
+            sqlx::query("UPDATE attachments SET idle_since = NULL WHERE id = $1")
+                .bind(&logo)
+                .execute(to.db())
+                .await?;
+            sqlx::query("UPDATE workspace SET logo = $1")
+                .bind(&logo)
+                .execute(to.db())
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn compare(to: &mut Target, rows: Vec<Old<ServerRow>>) -> Result<()> {
+        for Old { id, row, .. } in rows {
+            let same: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM workspace w JOIN attachments a ON a.id = w.logo
+                    JOIN attachment_uses u ON u.attachment_id = a.id
+                    WHERE w.logo = $1 AND a.place = 'workspace' AND u.feature = $2
+                        AND u.holder = $3)",
+            )
+            .bind(&row.logo_storage_id)
+            .bind(super::LOGO.feature)
+            .bind(super::LOGO.id)
+            .fetch_one(to.db())
+            .await?;
+            if !same {
+                to.differs(&id, "the logo isn't the same");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The largest upload. 1.x used this row before `UPLOAD_MAX_BYTES` as soon as it was there.
+struct Limits;
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsRow {
+    max_upload_bytes: Ms,
+}
+
+impl SettingsRow {
+    /// As far as this server takes files at all.
+    fn max(&self) -> i64 {
+        let most = i64::try_from(MOST).unwrap_or(i64::MAX);
+        match self.max_upload_bytes.0 {
+            // 1.x never let anybody save this. It would refuse every file.
+            ..1024 => i64::try_from(DEFAULT_MAX).unwrap_or(most),
+            max => max.min(most),
+        }
+    }
+}
+
+impl Import for Limits {
+    const FEATURE: &'static str = FEATURE;
+    const TABLE: &'static str = "instanceSettings";
+    type Row = SettingsRow;
+
+    async fn store(to: &mut Target, rows: Vec<Old<SettingsRow>>) -> Result<()> {
+        for Old { id, row, .. } in rows {
+            let set =
+                sqlx::query("UPDATE attachment_limits SET max_bytes = $1 WHERE max_bytes IS NULL")
+                    .bind(row.max())
+                    .execute(to.db())
+                    .await?;
+            if set.rows_affected() == 0 {
+                to.leave(&id, "1.x used the first row of settings only");
+            }
+        }
+        Ok(())
+    }
+
+    async fn compare(to: &mut Target, rows: Vec<Old<SettingsRow>>) -> Result<()> {
+        for Old { id, row, .. } in rows {
+            let max: Option<i64> = sqlx::query_scalar("SELECT max_bytes FROM attachment_limits")
+                .fetch_one(to.db())
+                .await?;
+            if max != Some(row.max()) {
+                to.differs(&id, "the largest upload isn't the same");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The bytes. One stored file is one transaction, so a run that stops goes on with the
+/// file that it was at.
+struct Objects;
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ObjectRow {
+    /// Base64, as Convex writes it.
+    sha256: String,
+    content_type: Option<String>,
+}
+
+type Waiting = (String, String, Option<String>, String);
+
+async fn waiting(to: &mut Target, storage: &str) -> Result<Vec<Waiting>> {
+    let rows = sqlx::query_as(
+        "SELECT attachment_id, variant, record, state FROM attachment_imports
+         WHERE storage_id = $1 ORDER BY attachment_id, variant",
+    )
+    .bind(storage)
+    .fetch_all(to.db())
+    .await?;
+    Ok(rows)
+}
+
+impl ObjectRow {
+    fn wanted(&self, storage: &str, waiting: &Waiting) -> Result<Wanted> {
+        let sha256 = STANDARD.decode(&self.sha256).ok();
+        let sha256 = sha256.and_then(|digest| digest.try_into().ok());
+        Ok(Wanted {
+            storage: storage.to_owned(),
+            // The check before the import refuses a list without it.
+            sha256: sha256.ok_or_else(|| anyhow::anyhow!("a stored file has no digest"))?,
+            attachment: crate::stored_id(waiting.0.clone())?,
+            variant: Variant::parse(&waiting.1).ok_or_else(Error::not_found)?,
+            record: waiting.2.clone(),
+        })
+    }
+}
+
+impl Import for Objects {
+    const FEATURE: &'static str = FEATURE;
+    const TABLE: &'static str = STORAGE;
+    const AFTER: &'static [(&'static str, &'static str)] = &[
+        (FEATURE, "files"),
+        (FEATURE, "members"),
+        (FEATURE, "server"),
+    ];
+    const BATCH: usize = 1;
+    type Row = ObjectRow;
+
+    async fn store(to: &mut Target, rows: Vec<Old<ObjectRow>>) -> Result<()> {
+        let storage = Storage::new(to.settings())?;
+        for Old {
+            id,
+            created_at,
+            row,
+        } in rows
+        {
+            let waiting = waiting(to, &id).await?;
+            if waiting.is_empty() {
+                to.leave(&id, "nothing in the workspace uses this stored file");
+            }
+            for one in &waiting {
+                let wanted = row.wanted(&id, one)?;
+                let state = match import_bytes::copy(to, &storage, &wanted).await? {
+                    Found::Whole { size, detected } => {
+                        arrived(to, &wanted, &row, created_at, size, detected).await?;
+                        "copied"
+                    }
+                    Found::Damaged => {
+                        let what = "its content can't be opened, as in 1.x";
+                        to.noted(&id, format!("{what} (file {})", wanted.attachment));
+                        "damaged"
+                    }
+                };
+                sqlx::query(
+                    "UPDATE attachment_imports SET state = $4
+                     WHERE storage_id = $1 AND attachment_id = $2 AND variant = $3",
+                )
+                .bind(&id)
+                .bind(wanted.attachment.as_str())
+                .bind(wanted.variant.as_str())
+                .bind(state)
+                .execute(to.db())
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whoever still waits names a file that the old server had lost.
+    async fn finish(to: &mut Target) -> Result<()> {
+        let lost: Vec<(String, String)> = sqlx::query_as(
+            "UPDATE attachment_imports SET state = 'lost' WHERE state = 'waiting'
+             RETURNING storage_id, attachment_id",
+        )
+        .fetch_all(to.db())
+        .await?;
+        for (storage, attachment) in lost {
+            let what = "the old server had lost this stored file";
+            to.noted(&storage, format!("{what} (file {attachment})"));
+        }
+        Ok(())
+    }
+
+    async fn compare(to: &mut Target, rows: Vec<Old<ObjectRow>>) -> Result<()> {
+        let storage = Storage::new(to.settings())?;
+        for Old { id, row, .. } in rows {
+            for one in waiting(to, &id).await? {
+                let wanted = row.wanted(&id, &one)?;
+                if let Some(what) = import_bytes::compare(to, &storage, &wanted, &one.3).await? {
+                    to.differs(&id, format!("{what} (file {})", wanted.attachment));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What only the bytes could tell.
+async fn arrived(
+    to: &mut Target,
+    wanted: &Wanted,
+    object: &ObjectRow,
+    created_at: i64,
+    size: u64,
+    detected: Option<&'static str>,
+) -> Result<()> {
+    let id = &wanted.attachment;
+    if wanted.variant == Variant::Thumbnail {
+        // An empty one is no preview.
+        sqlx::query("UPDATE attachments SET thumbnail_size = nullif($2, 0) WHERE id = $1")
+            .bind(id.as_str())
+            .bind(size as i64)
+            .execute(to.db())
+            .await?;
+        return Ok(());
+    }
+    let row = store::find(to.db(), std::slice::from_ref(id)).await?.pop();
+    let row = row.ok_or_else(Error::not_found)?;
+    let keys = to.keys();
+    let context = Context::new(MIME);
+    let seal = |text: &str| {
+        keys.seal_string(&context, text)
+            .map_err(anyhow::Error::from)
+    };
+    let bare = wanted.record.is_none();
+    // A type that can't be opened stays as it is, like in 1.x.
+    let declared = match &row.mime {
+        Some(mime) => keys.open_string(&context, mime).ok(),
+        None => Some(
+            object
+                .content_type
+                .clone()
+                .filter(|_| bare)
+                .unwrap_or_default(),
+        ),
+    };
+    let mut mime = None;
+    if let Some(declared) = declared {
+        let settled = content::settle(&declared, detected);
+        if bare && !content::picture(&settled) {
+            let what = "browsers don't show this picture, so it is only offered to save";
+            to.noted(&wanted.storage, what);
+        }
+        if settled != declared {
+            mime = Some(seal(&settled)?);
+        }
+    }
+    sqlx::query(
+        "UPDATE attachments SET size = $2, detected = $3, mime = coalesce($4, mime),
+            created_at = CASE WHEN $5 THEN $6 ELSE created_at END WHERE id = $1",
+    )
+    .bind(id.as_str())
+    .bind(size as i64)
+    .bind(detected.map(seal).transpose()?)
+    .bind(mime)
+    .bind(bare)
+    .bind(created_at)
+    .execute(to.db())
+    .await?;
+    Ok(())
+}
