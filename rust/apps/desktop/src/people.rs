@@ -92,6 +92,8 @@ struct Talking {
     drawer: Arc<Mutex<Drawer>>,
     /// How many tabs show each.
     views: BTreeMap<Id, usize>,
+    /// The same for threads, by channel and first message.
+    threads: BTreeMap<(Id, Id), usize>,
     wake: Option<Task<()>>,
 }
 
@@ -363,6 +365,7 @@ impl People {
                 talks,
                 drawer: Arc::default(),
                 views: BTreeMap::new(),
+                threads: BTreeMap::new(),
                 wake: None,
             };
             self.talking.insert(number, talking);
@@ -411,6 +414,36 @@ impl People {
             talking.views.remove(channel);
             self.talk(number, cx, |talks, accounts, now| {
                 talks.close(accounts, channel, now)
+            });
+        }
+    }
+
+    /// A tab shows this thread of an open conversation.
+    pub fn open_thread(&mut self, number: u64, channel: &Id, root: &Id, cx: &mut Context<Self>) {
+        if let Some(talking) = self.talking.get_mut(&number) {
+            let key = (channel.clone(), root.clone());
+            *talking.threads.entry(key).or_default() += 1;
+            // It also loads one again that another tab has open, which costs one question.
+            self.with(number, channel, cx, |talk, now| {
+                talk.open_thread(root.clone(), now)
+            });
+        }
+    }
+
+    pub fn close_thread(&mut self, number: u64, channel: &Id, root: &Id, cx: &mut Context<Self>) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let key = (channel.clone(), root.clone());
+        let Some(tabs) = talking.threads.get_mut(&key) else {
+            return;
+        };
+        *tabs -= 1;
+        if *tabs == 0 {
+            talking.threads.remove(&key);
+            self.with(number, channel, cx, |talk, _| {
+                talk.close_thread(root);
+                Out::default()
             });
         }
     }

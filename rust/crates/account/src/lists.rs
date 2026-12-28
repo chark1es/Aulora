@@ -81,6 +81,7 @@ pub struct Lists {
     about: Option<Workspace>,
     categories: Vec<Category>,
     channels: BTreeMap<Id, Channel>,
+    timeout_until: Option<i64>,
     /// The conversations, newest first.
     recent: Vec<Id>,
     preferences: BTreeMap<Id, Preference>,
@@ -285,10 +286,12 @@ impl Lists {
     }
 
     fn set_access(&mut self, access: Access) -> Vec<Need> {
-        if access.me.is_none() {
+        let Some(me) = &access.me else {
             return self.outside();
-        }
+        };
+        let until = me.timeout_until;
         let mut needs = self.member();
+        self.timeout_until = until;
         if access.more && !access.channels.is_empty() {
             let after = access.channels.last().map(|channel| channel.id.clone());
             let round = self.channel_pages.restart(access.channels);
@@ -396,6 +399,11 @@ impl Lists {
     /// A channel or conversation that this person may see.
     pub fn channel(&self, id: &Id) -> Option<&Channel> {
         self.channels.get(id)
+    }
+
+    /// Until when this person can read, and not take part. It can have passed.
+    pub fn timeout_until(&self) -> Option<i64> {
+        self.timeout_until
     }
 
     /// Whether this person put the channel away.
