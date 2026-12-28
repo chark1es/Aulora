@@ -66,6 +66,13 @@ copy of the output for 31 days. Use a route instead.
 `identity::confirmed`, which wants a password or second factor from the last ten minutes. Send
 mail with `mail::enqueue` inside the transaction.
 
+**Notices.** To wake people's devices, call `notifications::notify` in the transaction of what
+happened, see [its guide](src/notifications/README.md#send-a-notice).
+
+**Addresses from people.** Mark a request with `Request::public` when a person chose its address, and
+check the address with `outbound::public_url` when it is saved. It then can't reach the server's own
+network. `Outbound::deliver` also says after a failure whether the request may have arrived.
+
 **Append-only tables.** List them with `Module::append_only`, and the serving role can't change
 their rows.
 
