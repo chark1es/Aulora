@@ -14,10 +14,11 @@ use crate::{
     view::{Sign, View},
 };
 
-/// Everything that a name can stand on: a page, a list, and a message that names the reader.
+/// Everything that a name can stand on: a page, a conversation, and a message in it that names
+/// the reader.
 pub(crate) fn backgrounds(scheme: Scheme) -> [[u8; 3]; 3] {
     let palette = scheme.palette();
-    [palette.bg, palette.surface_1, palette.accent_soft].map(|Color(all)| {
+    [palette.bg, palette.chat, palette.accent_soft].map(|Color(all)| {
         let [_, red, green, blue] = all.to_be_bytes();
         [red, green, blue]
     })
