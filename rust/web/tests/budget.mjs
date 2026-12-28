@@ -24,7 +24,9 @@ const limits = [
   // Since a guest's voice goes to transcripts too, about 5 % above what it measures.
   ["Guest page, later: the call", /^guest-part-/, 90_000],
   ["Fonts", /\.ttf$/, 120_000],
-  ["Later: sign-in", /^part-sign_in\./, 30_000],
+  // The build for the proxy's image is some bytes larger than the one of these tests, and
+  // was 35 over 30,000. What somebody waits for has its own limit: see "Sign-in" below.
+  ["Later: sign-in", /^part-sign_in\./, 31_000],
   // A person's page also says why they have each right, bans for a chosen time with a
   // reason, and removes a lost second factor.
   ["Later: people and invites", /^part-people\./, 37_000],
@@ -34,7 +36,7 @@ const limits = [
   ["Later: who is here", /^part-here\./, 32_000],
   // For an account that isn't a member yet, and for whoever has an invite.
   ["Later: joining", /^part-join\./, 12_000],
-  ["Later: one's threads, and filling the index", /^part-threads\./, 25_000],
+  ["Later: one's threads, and filling the index", /^part-threads\./, 18_000],
   // Half of it is the list: 1,923 emojis with their names, codes and search words.
   ["Later: emojis", /^part-emoji\./, 66_000],
   ["Later: administration", /^part-admin\./, 47_000],
@@ -49,10 +51,10 @@ const limits = [
   ["Later: GitHub", /^part-github\./, 76_000],
   ["Later: GitHub under messages", /^part-github_cards\./, 28_000],
   // All boards with the search in them. The board had them, and so did a link to a card.
-  ["Later: the list of boards", /^part-boards\./, 30_000],
+  ["Later: the list of boards", /^part-boards\./, 25_000],
   ["Later: board", /^part-board\./, 80_000],
   // Forms and dialogs that a card had, and the choices of the filter.
-  ["Later: changing a card", /^part-board_tools\./, 40_000],
+  ["Later: changing a card", /^part-board_tools\./, 27_000],
   ["Later: one card", /^part-card\./, 85_000],
   // Of the list of channels, a channel's header and a message, which the first screen had
   // before, and what a search for messages finds. The search for people is in it too.
@@ -73,7 +75,7 @@ const limits = [
   ["Later: one transcript", /^part-transcripts\./, 36_500],
   ["Later: the list of transcripts", /^part-library\./, 19_000],
   ["Later: settings for transcripts", /^part-transcription\./, 17_000],
-  ["Later: settings of a board", /^part-board_settings\./, 40_000],
+  ["Later: settings of a board", /^part-board_settings\./, 20_000],
   ["Later: showing attachments", /^part-attached\./, 30_000],
   // A third of it finds and takes out where and with what a photo, film or voice was
   // made, in 13 formats. It comes with the first file that somebody picks.

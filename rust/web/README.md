@@ -272,14 +272,14 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Guest page, Wasm | 82 kB (now 78 kB) |
 | Guest page, later: the call | 90 kB (now 85 kB, with the way of a voice to transcripts) |
 | Fonts | 120 kB (now 118 kB) |
-| Later: signing in | 30 kB (now 27 kB) |
+| Later: signing in | 31 kB (now 30 kB) |
 | Later: people and invites | 37 kB (now 35 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
 | Later: going somewhere by name | 18 kB (now 14 kB) |
 | Later: who is here | 32 kB (now 28 kB) |
-| Later: emojis, of which the list is 31 kB | 66 kB (now 65 kB) |
-| Later: joining | 12 kB (not measured yet) |
-| Later: one's threads, and filling the index | 25 kB (not measured yet) |
+| Later: emojis, of which the list is 31 kB | 66 kB (now 62 kB) |
+| Later: joining | 12 kB (now 10 kB) |
+| Later: one's threads, and filling the index | 18 kB (now 16 kB) |
 | Later: administration | 47 kB (now 43 kB) |
 | Later: invites, bans and the audit log | 45 kB (now 36 kB) |
 | Later: the server, for its owners | 51.5 kB (now 49 kB) |
@@ -290,11 +290,11 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: dialogs of the calendar | 45 kB (not measured yet) |
 | Later: GitHub | 76 kB (was 74 kB) |
 | Later: GitHub under messages | 28 kB (now 27 kB) |
-| Later: boards | 80 kB (was 80 kB with its settings) |
-| Later: one card | 85 kB (now 75 kB) |
-| Later: the list of boards, and the search in it | 30 kB (not measured yet) |
-| Later: changing a card, and the filter's choices | 40 kB (not measured yet) |
-| Later: settings of a board | 40 kB (not measured yet) |
+| Later: boards | 80 kB (now 47 kB) |
+| Later: one card | 85 kB (now 59 kB) |
+| Later: the list of boards, and the search in it | 25 kB (now 22 kB) |
+| Later: changing a card, and the filter's choices | 27 kB (now 23 kB) |
+| Later: settings of a board | 20 kB (now 16 kB) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
 | Later: calls | 44 kB (now 43 kB, with moderating) |
@@ -324,7 +324,7 @@ what someone waits for who opens a page first: the first screen, its part, and w
 | Opened first | Limit, Brotli |
 | --- | --- |
 | Signing in | 660 kB (now 600 kB) |
-| One card, by its link, with its board | 750 kB (now 715 kB) |
+| One card, by its link, with its board | 750 kB (732 kB before choosing from GitHub) |
 | A call, by its link, with its stage and engine | 750 kB (now 714 kB) |
 | Something over the page of meetings, with that page | 750 kB (not measured yet) |
 | Any other page | 700 kB (now at most 666 kB, for the settings of a board) |

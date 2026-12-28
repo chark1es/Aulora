@@ -23,7 +23,8 @@ pub(crate) enum Late {
         show: Callback<Id>,
     },
     /// What can be done with one message, correcting it, and deleting it.
-    Message(Actions),
+    /// In a box, because it is many times as large as the others.
+    Message(Box<Actions>),
 }
 
 /// Draws nothing until one of `opens` is true for the first time.
@@ -41,7 +42,10 @@ pub fn dialog() -> AnyView {
             channel,
             show,
         }) => view! { <PinList open channel show /> }.into_any(),
-        Some(Late::Message(actions)) => view! { <MessageDialogs actions /> }.into_any(),
+        Some(Late::Message(actions)) => {
+            let actions = *actions;
+            view! { <MessageDialogs actions /> }.into_any()
+        }
         None => ().into_any(),
     }
 }
