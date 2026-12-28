@@ -581,7 +581,7 @@ fn rewritten(
     };
     for at in 0..old.len() {
         let mut entry = old.by_index(at).unwrap();
-        let (name, mut text) = (entry.name().to_owned(), String::new());
+        let (name, mut text) = (entry.name().unwrap().into_owned(), String::new());
         entry.read_to_string(&mut text).unwrap();
         put(&name, change(&name, text).as_bytes());
     }

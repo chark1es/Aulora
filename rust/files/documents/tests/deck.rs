@@ -44,42 +44,26 @@ fn place([x, y, width, height]: [i64; 4]) -> Geometry {
 
 const BOX: [i64; 4] = [500_000, 3_000_000, 2_000_000, 1_000_000];
 
-/// The presentation with other text in some of its parts.
-fn changed(changes: &[(&str, &str, &str)]) -> Vec<u8> {
-    let mut parts = unzip(&show());
-    for (name, from, to) in changes {
-        let (_, bytes) = parts.iter_mut().find(|part| part.0 == *name).unwrap();
-        let text = String::from_utf8(bytes.clone()).unwrap();
-        assert!(text.contains(from), "{from} in {name}");
-        *bytes = text.replacen(from, to, 1).into_bytes();
-    }
-    let parts: Vec<(&str, &[u8])> = parts
-        .iter()
-        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-        .collect();
-    fixtures::zip(&parts)
-}
-
 const FLAT: &str = "<a:srgbClr val=\"3366CC\"/>";
 
 #[test]
 fn a_slide_says_what_is_behind_it() {
     let behind = |bytes: &[u8]| model(bytes).slides[0].background.clone();
     let color = |bytes: &[u8]| behind(bytes).and_then(|own| own.color);
-    let with = |own: &str| format!("<p:cSld><p:bg>{own}</p:bg>");
+    let ground = |own: &str| format!("<p:cSld><p:bg>{own}</p:bg>");
     // By the name that the master gives to a colour of the theme, a little darker.
-    let named = with(
+    let named = ground(
         "<p:bgRef idx=\"1001\"><a:schemeClr val=\"accent1\"><a:lumMod val=\"50000\"/></a:schemeClr></p:bgRef>",
     );
-    let bytes = changed(&[(FIRST, "<p:cSld>", &named)]);
+    let bytes = with(FIRST, "<p:cSld>", &named);
     let dark = color(&bytes).unwrap();
     assert_ne!(dark, "2563EB");
     assert!(dark.ends_with(|last: char| last.is_ascii_hexdigit()) && dark.len() == 6);
     // A picture, of which a part is cut off.
-    let picture = with(
+    let picture = ground(
         "<p:bgPr><a:blipFill><a:blip r:embed=\"rId3\"/><a:srcRect l=\"10000\" b=\"-5\"/></a:blipFill></p:bgPr>",
     );
-    let bytes = changed(&[(FIRST, "<p:cSld>", &picture)]);
+    let bytes = with(FIRST, "<p:cSld>", &picture);
     let image = behind(&bytes).unwrap().image.unwrap();
     assert_eq!(image.crop, Some([10_000, 0, 0, -5]));
     // Whatever makes no sense is left out, and the file can still be read.
@@ -88,7 +72,7 @@ fn a_slide_says_what_is_behind_it() {
         "<p:bgPr><a:blipFill><a:blip r:embed=\"rId99\"/></a:blipFill></p:bgPr>",
         "<p:bgRef idx=\"x\"/>",
     ] {
-        let found = behind(&changed(&[(FIRST, "<p:cSld>", &with(odd))])).unwrap();
+        let found = behind(&with(FIRST, "<p:cSld>", &ground(odd))).unwrap();
         assert_eq!((found.color, found.image), (None, None), "{odd}");
     }
 }
@@ -96,7 +80,7 @@ fn a_slide_says_what_is_behind_it() {
 #[test]
 fn a_shape_is_shaded_as_its_design_says() {
     let named = "<a:schemeClr val=\"accent2\"/>";
-    let bytes = changed(&[(FIRST, FLAT, named)]);
+    let bytes = with(FIRST, FLAT, named);
     let shape = |bytes: &[u8]| {
         let shapes = model(bytes).slides[0].shapes.clone();
         shapes.into_iter().find(|own| own.id == 10).unwrap()
